@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Html, Line, OrbitControls } from "@react-three/drei";
-import { Canvas } from "@react-three/fiber";
+import { Canvas, useFrame } from "@react-three/fiber";
+import type * as THREE from "three";
 
 import type { GraphEdge3D, GraphNode3D } from "@/components/graph/graph-layout";
 import {
@@ -310,6 +311,38 @@ function ConstellationSvgFallback({
   );
 }
 
+function EdgePulse3D({
+  edge,
+  index,
+}: {
+  edge: GraphEdge3D;
+  index: number;
+}) {
+  const meshRef = React.useRef<THREE.Mesh>(null);
+  useFrame(({ clock }) => {
+    const mesh = meshRef.current;
+    if (!mesh) return;
+    const speed = edge.active ? 0.55 : 0.24;
+    const t = ((clock.getElapsedTime() * speed + index * 0.29) % 1 + 1) % 1;
+    mesh.position.set(
+      edge.from[0] + (edge.to[0] - edge.from[0]) * t,
+      edge.from[1] + (edge.to[1] - edge.from[1]) * t,
+      edge.from[2] + (edge.to[2] - edge.from[2]) * t,
+    );
+  });
+
+  return (
+    <mesh ref={meshRef}>
+      <sphereGeometry args={[edge.active ? 0.075 : 0.045, 10, 10]} />
+      <meshBasicMaterial
+        color={edge.active ? "#60a5fa" : "#e4e4e7"}
+        transparent
+        opacity={edge.active ? 0.95 : 0.55}
+      />
+    </mesh>
+  );
+}
+
 function ConstellationScene3D({
   nodes,
   edges,
@@ -324,114 +357,130 @@ function ConstellationScene3D({
   reducedMotion: boolean;
 }) {
   const [hoveredId, setHoveredId] = React.useState<string | null>(null);
+  const groupRef = React.useRef<THREE.Group>(null);
   const hasDimming = nodes.some((n) => n.dim);
   const highlightedCount = nodes.filter((n) => n.highlighted).length;
+
+  useFrame(({ clock }, delta) => {
+    const group = groupRef.current;
+    if (!group || reducedMotion) return;
+    if (!hoveredId) {
+      group.rotation.y += Math.min(delta, 0.05) * 0.08;
+    }
+    group.position.y = Math.sin(clock.getElapsedTime() * 0.55) * 0.14;
+  });
 
   return (
     <>
       <color attach="background" args={["#09090b"]} />
       <ambientLight intensity={0.8} />
 
-      <Line
-        points={INNER_RING_POINTS}
-        color="#ffffff"
-        transparent
-        opacity={0.05}
-        lineWidth={0.75}
-      />
-      <Line
-        points={MID_RING_POINTS}
-        color="#ffffff"
-        transparent
-        opacity={0.05}
-        lineWidth={0.75}
-      />
-      <Line
-        points={OUTER_RING_POINTS}
-        color="#ffffff"
-        transparent
-        opacity={0.04}
-        lineWidth={0.75}
-      />
-
-      {edges.map((edge) => (
+      <group ref={groupRef}>
         <Line
-          key={edge.id}
-          points={[edge.from, edge.to]}
-          color={edge.active ? "#2b7fff" : "#ffffff"}
-          lineWidth={edge.active ? 2 : 1}
+          points={INNER_RING_POINTS}
+          color="#ffffff"
           transparent
-          opacity={edge.active ? 0.92 : hasDimming ? 0.06 : 0.16}
+          opacity={0.07}
+          lineWidth={0.75}
         />
-      ))}
+        <Line
+          points={MID_RING_POINTS}
+          color="#ffffff"
+          transparent
+          opacity={0.06}
+          lineWidth={0.75}
+        />
+        <Line
+          points={OUTER_RING_POINTS}
+          color="#ffffff"
+          transparent
+          opacity={0.05}
+          lineWidth={0.75}
+        />
 
-      {nodes.map((node) => {
-        const isSelected = selectedNodeId === node.id;
-        const isHovered = hoveredId === node.id;
-        const baseRadius =
-          node.kind === "causal"
-            ? 0.17
-            : node.kind === "rule"
-              ? 0.14
-              : 0.12;
-        const radius =
-          isSelected || isHovered || node.highlighted
-            ? baseRadius * 1.3
-            : baseRadius;
+        {edges.map((edge, idx) => (
+          <React.Fragment key={edge.id}>
+            <Line
+              points={[edge.from, edge.to]}
+              color={edge.active ? "#3b82f6" : "#ffffff"}
+              lineWidth={edge.active ? 2 : 1}
+              transparent
+              opacity={edge.active ? 0.92 : hasDimming ? 0.06 : 0.2}
+            />
+            {!reducedMotion && <EdgePulse3D edge={edge} index={idx} />}
+          </React.Fragment>
+        ))}
 
-        const color =
-          isSelected || node.highlighted
-            ? "#2b7fff"
-            : node.dim
-              ? "#52525b"
-              : "#ededec";
+        {nodes.map((node) => {
+          const isSelected = selectedNodeId === node.id;
+          const isHovered = hoveredId === node.id;
+          const baseRadius =
+            node.kind === "causal"
+              ? 0.17
+              : node.kind === "rule"
+                ? 0.14
+                : 0.12;
+          const radius =
+            isSelected || isHovered || node.highlighted
+              ? baseRadius * 1.32
+              : baseRadius;
 
-        const showLabel =
-          isSelected ||
-          isHovered ||
-          (node.highlighted && highlightedCount <= 10);
+          const color =
+            isSelected || node.highlighted
+              ? "#3b82f6"
+              : node.dim
+                ? "#52525b"
+                : "#f4f4f5";
 
-        return (
-          <group key={node.id} position={node.position}>
-            <mesh
-              onClick={(event) => {
-                event.stopPropagation();
-                onSelectNode(node);
-              }}
-              onPointerOver={(event) => {
-                event.stopPropagation();
-                setHoveredId(node.id);
-              }}
-              onPointerOut={() => {
-                setHoveredId((prev) => (prev === node.id ? null : prev));
-              }}
-            >
-              <sphereGeometry args={[radius, 16, 16]} />
-              <meshBasicMaterial
-                color={color}
-                transparent
-                opacity={node.dim ? 0.28 : 0.95}
-              />
-            </mesh>
-            {showLabel && (
-              <Html
-                distanceFactor={12}
-                center
-                style={{ pointerEvents: "none" }}
+          const showLabel =
+            isSelected ||
+            isHovered ||
+            (node.highlighted && highlightedCount <= 10);
+
+          return (
+            <group key={node.id} position={node.position}>
+              <mesh
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onSelectNode(node);
+                }}
+                onPointerOver={(event) => {
+                  event.stopPropagation();
+                  setHoveredId(node.id);
+                }}
+                onPointerOut={() => {
+                  setHoveredId((prev) => (prev === node.id ? null : prev));
+                }}
               >
-                <div className="whitespace-nowrap rounded border border-white/[0.16] bg-[#0e0e12]/95 px-2 py-0.5 font-mono text-[11px] text-[#ededec]">
-                  {truncateLabel(node.label, 30)}
-                </div>
-              </Html>
-            )}
-          </group>
-        );
-      })}
+                <sphereGeometry args={[radius, 16, 16]} />
+                <meshBasicMaterial
+                  color={color}
+                  transparent
+                  opacity={node.dim ? 0.28 : 0.96}
+                />
+              </mesh>
+              {showLabel && (
+                <Html
+                  distanceFactor={12}
+                  center
+                  style={{ pointerEvents: "none" }}
+                >
+                  <div className="whitespace-nowrap rounded-lg border border-white/[0.16] bg-[#0e0e12]/95 px-2.5 py-1 font-mono text-xs text-[#f4f4f5]">
+                    {truncateLabel(node.label, 30)}
+                  </div>
+                </Html>
+              )}
+            </group>
+          );
+        })}
+      </group>
 
       <OrbitControls
         makeDefault
+        autoRotate={!reducedMotion && !hoveredId}
+        autoRotateSpeed={0.35}
         enableDamping={!reducedMotion}
-        dampingFactor={0.08}
+        dampingFactor={0.07}
         minDistance={4}
         maxDistance={24}
       />
@@ -495,7 +544,7 @@ export function NeuralConstellation({
       )}
     >
       <div className="pointer-events-none absolute left-3 top-3 z-10 flex items-center gap-2">
-        <span className="rounded border border-white/[0.08] bg-[#0e0e12]/90 px-2 py-0.5 font-mono-tabular text-[10px] uppercase tracking-wider text-[#8e8e93]">
+        <span className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)]/92 px-2.5 py-1 font-mono-tabular text-xs text-[var(--text-secondary)]">
           {show3D ? "3D WebGL Constellation" : "2D Fallback · SVG"}
         </span>
       </div>
@@ -505,7 +554,7 @@ export function NeuralConstellation({
           <button
             type="button"
             onClick={() => setViewMode("obsidian")}
-            className="rounded border border-white/[0.08] bg-[#0e0e12]/90 px-2.5 py-1 font-mono text-[10px] text-[#8e8e93] transition-colors duration-150 hover:border-white/[0.16] hover:text-[#ededec]"
+            className="h-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)]/92 px-3 text-xs font-medium text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
           >
             Obsidian Graph
           </button>

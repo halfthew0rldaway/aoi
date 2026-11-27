@@ -160,7 +160,7 @@ describe("TelemetryStrip", () => {
     expect(screen.getByText("Lv.206")).toBeInTheDocument();
     expect(screen.getByText(/3 \/ 4/)).toBeInTheDocument();
     expect(screen.getByText(/1 alert/i)).toBeInTheDocument();
-    expect(screen.getByText(/Awaiting sync/i)).toBeInTheDocument();
+    expect(screen.getByText(/Awaiting VPS sync/i)).toBeInTheDocument();
     expect(screen.getAllByText(/Workshop/i).length).toBeGreaterThan(0);
   });
 });
@@ -208,6 +208,47 @@ describe("CampusCommutePanel", () => {
 
     fireEvent.click(screen.getByRole("tab", { name: /GitHub/i }));
     expect(screen.getByText(/openclaw\/friday/i)).toBeInTheDocument();
+  });
+
+  it("parses nested real profile.json objects (workplace, schedule, automation_triggers) cleanly without fallback slop", () => {
+    const nestedPulse: PulseData = {
+      ...SAMPLE_PULSE_NULL_CACHES,
+      profile: {
+        user: {
+          name: "Bleu",
+          metrics: {
+            height_cm: 166,
+            weight_kg: 98,
+            target: "weight_loss_and_health",
+          },
+          career: {
+            workplace: { city: "Bekasi", province: "Jawa Barat" },
+            schedule: {
+              work_hours: { start: "09:00", end: "18:00" },
+              departure_window: { typical: "07:30", latest: "08:00" },
+            },
+          },
+          automation_triggers: {
+            traffic_notification: {
+              enabled: true,
+              time: "18:00",
+              route: "Pekayon Jaya, Bekasi -> Cikarang Utara",
+            },
+            night_eating_reminder: { enabled: true },
+          },
+        },
+      },
+    };
+
+    render(<CampusCommutePanel pulse={nestedPulse} />);
+
+    expect(
+      screen.getByText(/Pekayon Jaya, Bekasi ↔ Cikarang Utara/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/09:00–18:00/i)).toBeInTheDocument();
+    expect(screen.getByText(/Bekasi, Jawa Barat/i)).toBeInTheDocument();
+    expect(screen.getByText(/Weight Loss & Health/i)).toBeInTheDocument();
+    expect(screen.getByText(/Traffic Notification · 18:00/i)).toBeInTheDocument();
   });
 });
 

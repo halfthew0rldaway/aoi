@@ -1,3 +1,4 @@
+import { stripEmojis } from "@/lib/humanize";
 import type {
   CausalEdge,
   DreamEntry,
@@ -230,7 +231,7 @@ export function buildConstellationLayout(
     allNodes.push({
       id,
       kind: "causal",
-      label: entry.label,
+      label: stripEmojis(entry.label),
       sublabel: `${totalLinks} ${totalLinks === 1 ? "link" : "links"}`,
       position,
       highlighted,
@@ -260,8 +261,8 @@ export function buildConstellationLayout(
     allNodes.push({
       id,
       kind: "rule",
-      label: rule.lesson || `Rule #${rule.id}`,
-      sublabel: rule.category || "rule",
+      label: stripEmojis(rule.lesson || `Rule #${rule.id}`),
+      sublabel: stripEmojis(rule.category || "rule"),
       position,
       highlighted,
       dim: hasAnyHighlight ? !highlighted : false,
@@ -292,8 +293,8 @@ export function buildConstellationLayout(
     allNodes.push({
       id,
       kind: "skill",
-      label: skill.name || skill.slug,
-      sublabel: skill.slug,
+      label: stripEmojis(skill.name || skill.slug),
+      sublabel: stripEmojis(skill.slug),
       position,
       highlighted,
       dim: hasAnyHighlight ? !highlighted : false,
@@ -323,8 +324,8 @@ export function buildConstellationLayout(
     allNodes.push({
       id,
       kind: "dream",
-      label: dream.title,
-      sublabel: date || "dream",
+      label: stripEmojis(dream.title),
+      sublabel: stripEmojis(date || "dream"),
       position,
       highlighted,
       dim: hasAnyHighlight ? !highlighted : false,

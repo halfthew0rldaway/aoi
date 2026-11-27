@@ -1,9 +1,11 @@
 import * as React from "react";
+import { motion } from "motion/react";
 import { Check, CheckSquare, Inbox, Plus } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
 import { ApiAuthError, nexusApi } from "@/lib/api";
 import { humanizeSlug, stripEmojis } from "@/lib/humanize";
 import { cn } from "@/lib/utils";
@@ -31,6 +33,7 @@ export function PocketDockPanel({
   onRefresh,
   onAuthRequired,
 }: PocketDockPanelProps) {
+  const reducedMotion = usePrefersReducedMotion();
   const [draftTitle, setDraftTitle] = React.useState("");
   const [busyId, setBusyId] = React.useState<string | null>(null);
   const [submittingNew, setSubmittingNew] = React.useState(false);
@@ -124,9 +127,12 @@ export function PocketDockPanel({
   const todoCount = tasks.filter((t) => t.statusName === "TODO").length;
 
   return (
-    <section
+    <motion.section
+      initial={reducedMotion ? false : { opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.24, delay: 0.18, ease: "easeOut" }}
       aria-label="PocketDock Tasks"
-      className="@container surface-card flex min-w-0 flex-col overflow-hidden lg:h-[460px]"
+      className="@container surface-card flex min-w-0 flex-col overflow-hidden transition-colors duration-200 hover:border-[var(--border-default)] lg:h-[468px]"
     >
       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4">
         <div className="flex min-w-0 items-center gap-2">
@@ -265,7 +271,7 @@ export function PocketDockPanel({
           </ul>
         )}
       </ScrollArea>
-    </section>
+    </motion.section>
   );
 }
 

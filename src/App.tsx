@@ -1,4 +1,5 @@
 import * as React from "react";
+import { motion } from "motion/react";
 import { AlertTriangle, RefreshCw, RotateCcw } from "lucide-react";
 
 import { CouncilView } from "@/components/council/CouncilView";
@@ -10,6 +11,7 @@ import { TopBar } from "@/components/shell/TopBar";
 import { SituationView } from "@/components/situation/SituationView";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
 import { ApiAuthError, nexusApi, setAuthToken } from "@/lib/api";
 import type {
   ActiveSurface,
@@ -151,6 +153,7 @@ function readInitialSidebarCollapsed(): boolean {
 }
 
 export function App() {
+  const reducedMotion = usePrefersReducedMotion();
   const [activeSurface, setActiveSurface] =
     React.useState<ActiveSurface>("situation");
   const [selectedNodeName, setSelectedNodeName] = React.useState<string | null>(
@@ -570,7 +573,15 @@ export function App() {
               resetKey={activeSurface}
               onReset={() => void loadAll()}
             >
-              {renderSurface()}
+              <motion.div
+                key={initialLoading ? "loading" : activeSurface}
+                initial={reducedMotion ? false : { opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.18, ease: "easeOut" }}
+                className="flex min-h-0 flex-1 flex-col"
+              >
+                {renderSurface()}
+              </motion.div>
             </SurfaceErrorBoundary>
           </main>
         </div>

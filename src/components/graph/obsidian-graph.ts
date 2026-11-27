@@ -462,6 +462,7 @@ export function stepForceSimulation(
   params: ForceParams,
   alpha: number,
   pinnedNodeId: string | null,
+  timeSec?: number,
 ): void {
   const count = nodes.length;
   if (count === 0) return;
@@ -533,17 +534,35 @@ export function stepForceSimulation(
     }
   }
 
-  // 3. Center gravity + velocity damping integration
-  const damping = 0.82;
-  for (const node of nodes) {
+  // 3. Center gravity + organic harmonic micro-drift + velocity damping integration
+  const damping = 0.84;
+  for (let i = 0; i < count; i += 1) {
+    const node = nodes[i];
     if (node.id === pinnedNodeId) {
       node.vx = 0;
       node.vy = 0;
       continue;
     }
-    const gravity = node.id === "hub:core" ? params.centerForce * 2.8 : params.centerForce;
+    const gravity =
+      node.id === "hub:core" ? params.centerForce * 2.8 : params.centerForce;
     node.vx += -node.x * gravity * alpha;
     node.vy += -node.y * gravity * alpha;
+
+    // Gentle living buoyancy + slow angular flow so settled nodes feel fluid, never frozen
+    if (timeSec !== undefined && node.id !== "hub:core") {
+      const phase = (i * 1.6180339) % (Math.PI * 2);
+      const driftAmp = node.kind === "hub" ? 0.035 : 0.065;
+      node.vx += Math.cos(timeSec * 0.62 + phase) * driftAmp;
+      node.vy += Math.sin(timeSec * 0.54 + phase * 1.3) * driftAmp;
+
+      // Subtle slow tangential swirl around center
+      const r = Math.hypot(node.x, node.y);
+      if (r > 18) {
+        const swirl = 0.012;
+        node.vx += (-node.y / r) * swirl;
+        node.vy += (node.x / r) * swirl;
+      }
+    }
 
     node.vx *= damping;
     node.vy *= damping;

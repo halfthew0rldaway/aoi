@@ -536,7 +536,10 @@ def create_app(
                 candidate = (resolved_dist / full_path).resolve()
                 if candidate.is_relative_to(resolved_dist) and candidate.is_file():
                     return FileResponse(candidate)
-            return FileResponse(resolved_dist / "index.html")
+            return FileResponse(
+                resolved_dist / "index.html",
+                headers={"Cache-Control": "no-store"},
+            )
 
     return app
 

@@ -96,6 +96,8 @@ export function ObsidianForceGraph({
   const alphaRef = React.useRef(1);
   const forcesRef = React.useRef(forces);
   const cameraRef = React.useRef<CameraState>({ x: 0, y: 0, zoom: 1 });
+  const targetCameraRef = React.useRef<CameraState>({ x: 0, y: 0, zoom: 1 });
+  const focusBlendRef = React.useRef<Map<string, number>>(new Map());
   const hoveredIdRef = React.useRef<string | null>(null);
   const selectedIdRef = React.useRef<string | null>(selectedNodeId);
   const showArrowsRef = React.useRef(showArrows);
@@ -170,21 +172,24 @@ export function ObsidianForceGraph({
     });
     const nextEdges = built.edges.map((edge) => ({ ...edge }));
 
-    // Warm-start settle ticks so graph opens already looking cohesive (like Obsidian)
-    const warmTicks = prev.size === 0 ? 90 : 25;
+    // Light pre-settle so user sees nodes organically bloom and settle smoothly into place
+    const warmTicks = prev.size === 0 ? 22 : 10;
     for (let i = 0; i < warmTicks; i += 1) {
-      stepForceSimulation(nextNodes, nextEdges, forcesRef.current, 0.55, null);
+      stepForceSimulation(nextNodes, nextEdges, forcesRef.current, 0.52, null);
     }
 
     simNodesRef.current = nextNodes;
     simEdgesRef.current = nextEdges;
-    alphaRef.current = reducedMotion ? 0 : 0.45;
+    alphaRef.current = reducedMotion ? 0 : 0.88;
   }, [built, reducedMotion]);
 
   const handleRecenter = React.useCallback(() => {
-    cameraRef.current = { x: 0, y: 0, zoom: 1 };
-    alphaRef.current = Math.max(alphaRef.current, 0.35);
-  }, []);
+    targetCameraRef.current = { x: 0, y: 0, zoom: 1 };
+    if (reducedMotion) {
+      cameraRef.current = { x: 0, y: 0, zoom: 1 };
+    }
+    alphaRef.current = Math.max(alphaRef.current, 0.45);
+  }, [reducedMotion]);
 
   const toggleGroup = React.useCallback((kind: ObsidianNodeKind) => {
     setVisibleGroups((prev) => ({ ...prev, [kind]: !prev[kind] }));
@@ -219,9 +224,20 @@ export function ObsidianForceGraph({
     observer.observe(container);
 
     const draw = (timeMs: number) => {
+      const timeSec = timeMs * 0.001;
       const simNodes = simNodesRef.current;
       const simEdges = simEdgesRef.current;
       const cam = cameraRef.current;
+      const targetCam = targetCameraRef.current;
+
+      // Silky camera spring-lerp toward target zoom/pan
+      if (!reducedMotion && dragStateRef.current.mode !== "pan") {
+        const lerp = 0.14;
+        cam.x += (targetCam.x - cam.x) * lerp;
+        cam.y += (targetCam.y - cam.y) * lerp;
+        cam.zoom += (targetCam.zoom - cam.zoom) * lerp;
+      }
+
       const hoveredId = hoveredIdRef.current;
       const activeSelectedId = selectedIdRef.current;
       const pinnedId =
@@ -229,15 +245,21 @@ export function ObsidianForceGraph({
           ? dragStateRef.current.nodeId
           : null;
 
-      if (!reducedMotion && (alphaRef.current > 0.008 || pinnedId !== null)) {
+      // Continuous living physics: settles rapidly then maintains calm harmonic buoyancy
+      if (!reducedMotion) {
+        const liveAlpha = Math.max(
+          pinnedId !== null ? 0.38 : 0.045,
+          alphaRef.current,
+        );
         stepForceSimulation(
           simNodes,
           simEdges,
           forcesRef.current,
-          Math.max(alphaRef.current, pinnedId ? 0.35 : 0.008),
+          liveAlpha,
           pinnedId,
+          timeSec,
         );
-        alphaRef.current = Math.max(0.006, alphaRef.current * 0.985);
+        alphaRef.current = Math.max(0.045, alphaRef.current * 0.978);
       }
 
       // Persist coordinates for smooth topology updates
@@ -305,9 +327,9 @@ export function ObsidianForceGraph({
       }
       ctx.restore();
 
-      // 1. Draw edges (pure monochrome ThinkingOrb hairlines)
-      const pulsePhase = (timeMs * 0.00055) % 1;
-      for (const edge of simEdges) {
+      // 1. Draw edges (pure monochrome ThinkingOrb hairlines with ambient causal pulses)
+      for (let eIdx = 0; eIdx < simEdges.length; eIdx += 1) {
+        const edge = simEdges[eIdx];
         const src = nodeById.get(edge.sourceId);
         const tgt = nodeById.get(edge.targetId);
         if (!src || !tgt) continue;
@@ -320,20 +342,20 @@ export function ObsidianForceGraph({
         let lineWidth: number;
 
         if (edge.active) {
-          strokeColor = "rgba(43, 127, 255, 0.88)";
-          lineWidth = 1.65 / cam.zoom;
+          strokeColor = "rgba(59, 130, 246, 0.9)";
+          lineWidth = 1.75 / cam.zoom;
         } else if (isNeighborEdge) {
           strokeColor = edge.synthetic
-            ? "rgba(237, 237, 236, 0.44)"
-            : "rgba(237, 237, 236, 0.72)";
+            ? "rgba(244, 244, 245, 0.44)"
+            : "rgba(244, 244, 245, 0.78)";
           lineWidth = (edge.synthetic ? 1.05 : 1.35) / cam.zoom;
         } else if (focusId !== null) {
-          strokeColor = "rgba(237, 237, 236, 0.035)";
+          strokeColor = "rgba(244, 244, 245, 0.035)";
           lineWidth = 0.7 / cam.zoom;
         } else {
           strokeColor = edge.synthetic
-            ? "rgba(237, 237, 236, 0.095)"
-            : "rgba(237, 237, 236, 0.24)";
+            ? "rgba(244, 244, 245, 0.095)"
+            : "rgba(244, 244, 245, 0.26)";
           lineWidth = (edge.synthetic ? 0.75 : 1.0) / cam.zoom;
         }
 
@@ -372,50 +394,68 @@ export function ObsidianForceGraph({
           }
         }
 
-        // Animated traveling signal particle along active domino edges (or subtle core spokes)
-        if (edge.active && !reducedMotion) {
-          const px = src.x + (tgt.x - src.x) * pulsePhase;
-          const py = src.y + (tgt.y - src.y) * pulsePhase;
+        // Animated traveling signal particle along active cascade edges AND subtle ambient causal flow
+        if (!reducedMotion && (edge.active || (!edge.synthetic && (focusId === null || isNeighborEdge)))) {
+          const speed = edge.active ? 0.55 : 0.22;
+          const phase = ((timeSec * speed + eIdx * 0.27) % 1 + 1) % 1;
+          const px = src.x + (tgt.x - src.x) * phase;
+          const py = src.y + (tgt.y - src.y) * phase;
+          const dotR = (edge.active ? 2.8 : 1.7) / Math.sqrt(cam.zoom);
           ctx.beginPath();
-          ctx.arc(px, py, 2.6 / Math.sqrt(cam.zoom), 0, Math.PI * 2);
-          ctx.fillStyle = "#ededec";
+          ctx.arc(px, py, dotR, 0, Math.PI * 2);
+          ctx.fillStyle = edge.active
+            ? "#60a5fa"
+            : isNeighborEdge
+              ? "rgba(244, 244, 245, 0.72)"
+              : "rgba(244, 244, 245, 0.34)";
           ctx.fill();
         }
       }
 
-      // 2. Draw nodes (pure monochrome geometry matching ThinkingOrb & TreeNav)
+      // 2. Draw nodes with smooth per-node focus blend (zero jarring 1-frame snap)
+      const blendMap = focusBlendRef.current;
       for (const node of simNodes) {
         const isFocused = node.id === focusId;
         const isNeighbor = neighborIds.has(node.id);
         const isCascade = node.highlighted;
 
+        const targetBlend = isFocused ? 1 : 0;
+        const prevBlend = blendMap.get(node.id) ?? 0;
+        const focusBlend = reducedMotion
+          ? targetBlend
+          : prevBlend + (targetBlend - prevBlend) * 0.18;
+        blendMap.set(node.id, focusBlend);
+
         let alpha = node.kind === "hub" ? 0.96 : 0.88;
         if (focusId !== null && !isNeighbor && !isCascade) {
-          alpha = 0.13;
+          alpha = 0.14;
         } else if (node.dim && !isFocused && !isNeighbor) {
           alpha = 0.18;
         }
 
         const baseHex = isCascade
-          ? "#2b7fff"
+          ? "#3b82f6"
           : OBSIDIAN_GROUP_COLOR[node.kind];
-        const drawR = isFocused ? node.radius * 1.18 : node.radius;
+        const drawR = node.radius * (1 + focusBlend * 0.22);
 
-        // Crisp outer hairline ring on hubs, causal nodes, focused, or cascade nodes (zero blur/glow)
+        // Crisp outer hairline ring on hubs, causal nodes, focused, or cascade nodes
         if (
-          isFocused ||
+          focusBlend > 0.04 ||
           isCascade ||
           node.kind === "hub" ||
           node.kind === "causal"
         ) {
-          const ringPad = node.id === "hub:core" ? 4.5 : 3;
+          const ringPad = (node.id === "hub:core" ? 4.8 : 3.2) + focusBlend * 2;
           ctx.beginPath();
           ctx.arc(node.x, node.y, drawR + ringPad, 0, Math.PI * 2);
           ctx.strokeStyle = hexToRgba(
-            isFocused ? "#ededec" : baseHex,
-            isFocused ? 0.65 : node.kind === "hub" ? alpha * 0.34 : alpha * 0.24,
+            focusBlend > 0.4 ? "#f4f4f5" : baseHex,
+            Math.max(
+              focusBlend * 0.68,
+              node.kind === "hub" ? alpha * 0.34 : alpha * 0.24,
+            ),
           );
-          ctx.lineWidth = (isFocused ? 1.1 : 0.85) / cam.zoom;
+          ctx.lineWidth = (0.85 + focusBlend * 0.35) / cam.zoom;
           ctx.stroke();
         }
 
@@ -623,6 +663,8 @@ export function ObsidianForceGraph({
     if (drag.mode === "pan") {
       cameraRef.current.x = drag.startCamX + dxScreen;
       cameraRef.current.y = drag.startCamY + dyScreen;
+      targetCameraRef.current.x = cameraRef.current.x;
+      targetCameraRef.current.y = cameraRef.current.y;
       return;
     }
 
@@ -685,14 +727,18 @@ export function ObsidianForceGraph({
     const mx = event.clientX - rect.left - rect.width / 2;
     const my = event.clientY - rect.top - rect.height / 2;
 
-    const cam = cameraRef.current;
-    const factor = event.deltaY < 0 ? 1.12 : 0.89;
-    const nextZoom = Math.max(0.35, Math.min(3.6, cam.zoom * factor));
-    const ratio = nextZoom / cam.zoom;
+    const target = targetCameraRef.current;
+    const factor = event.deltaY < 0 ? 1.14 : 0.87;
+    const nextZoom = Math.max(0.35, Math.min(3.6, target.zoom * factor));
+    const ratio = nextZoom / target.zoom;
 
-    cam.x = mx - (mx - cam.x) * ratio;
-    cam.y = my - (my - cam.y) * ratio;
-    cam.zoom = nextZoom;
+    target.x = mx - (mx - target.x) * ratio;
+    target.y = my - (my - target.y) * ratio;
+    target.zoom = nextZoom;
+
+    if (reducedMotion) {
+      cameraRef.current = { ...target };
+    }
   };
 
   return (
@@ -726,27 +772,27 @@ export function ObsidianForceGraph({
 
       {/* Top-left subtle instrument status & mode toggle */}
       <div className="pointer-events-none absolute left-3 top-3 z-10 flex items-center gap-2">
-        <span className="rounded border border-white/[0.08] bg-[#0e0e12]/90 px-2 py-0.5 font-mono-tabular text-[10px] text-[#8e8e93]">
+        <span className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)]/92 px-2.5 py-1 font-mono-tabular text-xs text-[var(--text-secondary)]">
           Force Graph · {built.nodes.length} nodes · {built.edges.length} links
         </span>
         {hoveredLabel && (
-          <span className="hidden max-w-[300px] truncate rounded border border-white/[0.12] bg-[#0e0e12]/95 px-2 py-0.5 font-mono text-[10px] text-[#ededec] sm:inline-block">
+          <span className="hidden max-w-[300px] truncate rounded-lg border border-[var(--border-default)] bg-[var(--surface-1)]/95 px-2.5 py-1 font-mono text-xs text-[var(--text-primary)] sm:inline-block">
             {hoveredLabel}
           </span>
         )}
       </div>
 
       {/* Top-right Obsidian-style floating control drawer */}
-      <div className="absolute right-3 top-3 z-20 flex flex-col items-end gap-1.5">
+      <div className="absolute right-3 top-3 z-20 flex flex-col items-end gap-2">
         <div className="flex items-center gap-1.5">
           {canSwitchTo3D && onSwitchTo3D && (
             <button
               type="button"
               onClick={onSwitchTo3D}
-              className="inline-flex h-7 items-center gap-1.5 rounded border border-white/[0.08] bg-[#0e0e12]/92 px-2.5 font-mono text-[10px] text-[#8e8e93] transition-colors duration-150 hover:border-white/[0.16] hover:text-[#ededec]"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)]/92 px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
             >
-              <Compass className="size-3" />
-              3D Orbit
+              <Compass className="size-3.5" strokeWidth={1.5} />
+              <span>3D Orbit</span>
             </button>
           )}
           <button
@@ -754,9 +800,9 @@ export function ObsidianForceGraph({
             onClick={handleRecenter}
             aria-label="Re-center graph"
             title="Re-center graph"
-            className="inline-flex size-7 items-center justify-center rounded border border-white/[0.08] bg-[#0e0e12]/92 text-[#8e8e93] transition-colors duration-150 hover:border-white/[0.16] hover:text-[#ededec]"
+            className="inline-flex size-8 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)]/92 text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
           >
-            <RotateCcw className="size-3.5" />
+            <RotateCcw className="size-3.5" strokeWidth={1.5} />
           </button>
           <button
             type="button"
@@ -764,16 +810,16 @@ export function ObsidianForceGraph({
             aria-label="Toggle graph controls"
             aria-expanded={controlsOpen}
             className={cn(
-              "inline-flex h-7 items-center gap-1.5 rounded border px-2.5 font-mono text-[10px] transition-colors duration-150",
+              "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors duration-150",
               controlsOpen
-                ? "border-white/[0.2] bg-[#141419] text-[#ededec]"
-                : "border-white/[0.08] bg-[#0e0e12]/92 text-[#8e8e93] hover:border-white/[0.16] hover:text-[#ededec]",
+                ? "border-[var(--border-default)] bg-[var(--surface-2)] text-[var(--text-primary)]"
+                : "border-[var(--border-subtle)] bg-[var(--surface-1)]/92 text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]",
             )}
           >
             {controlsOpen ? (
-              <X className="size-3" />
+              <X className="size-3.5" strokeWidth={1.5} />
             ) : (
-              <SlidersHorizontal className="size-3" />
+              <SlidersHorizontal className="size-3.5" strokeWidth={1.5} />
             )}
             <span>Controls</span>
           </button>

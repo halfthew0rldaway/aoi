@@ -1,9 +1,11 @@
 import * as React from "react";
+import { motion } from "motion/react";
 import { Server, ShieldAlert, Terminal, X } from "lucide-react";
 
 import { asRecord } from "@/components/situation/pulse-helpers";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
 import { ApiAuthError, nexusApi } from "@/lib/api";
 import { formatShortTimestamp, stripEmojis } from "@/lib/humanize";
 import { cn } from "@/lib/utils";
@@ -147,6 +149,7 @@ export function NodeInspectorDrawer({
   onActionResult,
   onAuthRequired,
 }: NodeInspectorDrawerProps) {
+  const reducedMotion = usePrefersReducedMotion();
   const [killTarget, setKillTarget] = React.useState<string>(
     PC_KILL_PROCESSES[0],
   );
@@ -241,7 +244,11 @@ export function NodeInspectorDrawer({
   const isBusy = runningKey !== null;
 
   return (
-    <aside
+    <motion.aside
+      key={node.name}
+      initial={reducedMotion ? false : { x: 28, opacity: 0 }}
+      animate={{ x: 0, opacity: 1 }}
+      transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
       aria-label={`Node inspector for ${node.name}`}
       className="fixed inset-y-0 right-0 z-40 flex w-full max-w-md flex-col border-l border-[var(--border-default)] bg-[var(--surface-1)] text-[var(--text-primary)] shadow-2xl"
     >
@@ -502,7 +509,7 @@ export function NodeInspectorDrawer({
           )}
         </div>
       </ScrollArea>
-    </aside>
+    </motion.aside>
   );
 }
 
