@@ -66,3 +66,30 @@
    - **Situation HUD:** 12-col grid with `@container` cards. Row 1: 4 equal KPI cards with Lucide icons + Recharts/SVG radial gauges & sparklines (replacing noisy particle orbs). Row 2: equal-height balanced cards with sticky headers, Baseline Health stat block with visual progress bar, tabbed Radar + paginated expandable Learning Journey (`5` items/page), and PocketDock with designed empty state & quick actions.
    - **Sibling Surfaces:** Preserve our monochrome Obsidian force-directed graph in `NeuralLabView` (fitting cleanly inside `100dvh` without `calc(100vh-3rem)` overflow) and refine `CouncilView` / `CouncilArena` with the unified design tokens, Lucide icons, and zero emojis.
 4. **Phase 6 (Verification):** Update tests, run `tsc --noEmit`, `vitest run`, `bridge/pytest`, `npm run build`, update live `:18891` server, and record before/after verification results below.
+
+---
+
+## Phase 6: Before / After Verification
+
+**Verified:** 2026-11-27 on branch `feat/friday-nexus`
+
+| Audit Finding | Status | Verification Evidence |
+| --- | --- | --- |
+| 1. Overloaded Top Bar & 2-line tab wrapping | **Resolved** | `TopBar.tsx` slimmed to `56px` (`h-14`) with sidebar toggle, single-line breadcrumb, single Radix protocol dropdown, Snapshot/Live `<Badge>` with tooltip, and `⌘K` button. Zero surface tabs or wrapped mood text in header. |
+| 2. Duplicated navigation & dual active states | **Resolved** | Single collapsible sidebar (`LeftRail.tsx`, `256px` / `64px` icon mode, `Cmd/Ctrl+B`, persisted in `localStorage`, mobile `Sheet`). Strictly ONE active item enforced across Surfaces, Tailnet Nodes, and Brain & Skills (`shell.test.tsx`). |
+| 3. Unmanaged full-page scroll & uneven cards | **Resolved** | App shell locked to `h-[100dvh] overflow-hidden` (`App.tsx`). Only `<main>` scrolls; `SituationView` Row 2 cards (`UNDIRA & Commute`, `Radar & Journey`, `PocketDock`) share matched `lg:h-[460px]` heights with sticky headers and Radix `<ScrollArea>`. |
+| 4. Raw emojis & unhumanized strings | **Resolved** | `stripEmojis`, `parseMoodDisplay`, `humanizeSlug`, `humanizeJourneyType`, `extractHealthBaseline` (`src/lib/humanize.ts`) strip `⚡` and humanize `skill_created`, `rule_learned`, `weight_loss_and_health`, `profile fallback`, and `gameradar · ghradar`. Verified via repo-wide grep + `humanize.test.ts`. |
+| 5. Typography & WCAG AA contrast | **Resolved** | CSS token scale (`--bg-base`, `--surface-1/2/3`, `--text-primary` `#f4f4f5`, `--text-secondary` `#a1a1aa`, `--text-muted` `#7a7a85`) in `src/index.css`. `Inter` for UI + `IBM Plex Mono` (`tabular-nums`) for metrics/IDs/timestamps only. Body `>= 13px`, fluid `clamp()` headings. |
+| 6. Decorative particle orbs in KPI cards | **Resolved** | Replaced all 4 particle canvases in `TelemetryStrip.tsx` with Recharts radial gauges (`PieChart`), a 5-step protocol posture bar, Lucide icons (`strokeWidth={1.5}`), and tooltips. Preserved monochrome `ObsidianForceGraph` on `Neural Graph`. |
+| 7. Inconsistent status color semantics | **Resolved** | Semantic `<Badge>` variants (`success` green for `Online`/`Live`, `neutral` muted for `Offline`/`Snapshot`, `warning` amber for alerts/`[LOCAL PREVIEW]`, `danger` red for errors, single `#3b82f6` accent for active controls). |
+| 8. Under-designed empty states | **Resolved** | Shared `EmptyState` primitive (`src/components/ui/empty-state.tsx`) with Lucide icon, clear title/description, and primary recovery actions across Campus Schedule, Gaming Deals, GitHub Trending, and PocketDock. |
+| 9. Non-collapsible desktop sidebar | **Resolved** | `LeftRail.tsx` collapses to `64px` icon-only rail with Radix `<Tooltip>` labels and `Cmd/Ctrl+B` keyboard toggle; `<768px` uses Radix `<Sheet>` with `44px` touch targets. |
+| 10. Responsive / zoom / container queries | **Resolved** | Added `@container/kpi` and `@container/card` queries, `max-w-[1600px]` ultra-wide centering, `viewport-fit=cover` + `env(safe-area-inset-*)`, `min-w-0` flex safety, and `prefers-reduced-motion` compliance. |
+| 11. Sibling surfaces (`Council`, `Neural Graph`) | **Resolved** | Removed `01 // STRUCTURE` eyebrows & decorative orbs from `CouncilArena` and `SimBar`; unified tokens, Lucide icons, `<ScrollArea>`, and `>= 13px` prose across `CouncilView`, `VerdictPushDrawer`, `NeuralLabView`, `MemoryInspector`, `CommandPalette`, and `TokenPromptModal`. |
+
+### Automated Checks Executed
+- `npx tsc --noEmit`: **0 errors**
+- `npx vitest run`: **8 test files, 52/52 tests passed**
+- `bridge/.venv/bin/pytest bridge/tests/test_api.py -v`: **13/13 tests passed**
+- `npm run build` (`tsc -b && vite build`): **Built cleanly** (`dist/index.html`, `dist/assets/index-*.css`, `dist/assets/index-*.js`)
+- **Browser / Lighthouse Note:** Automated headless Chromium screenshots and Lighthouse audits could not be captured because neither Chrome remote debugging (`DevToolsActivePort`) nor a local Chromium binary is installed in this environment. Live HTTP serving at `http://127.0.0.1:18891` was verified directly against the built `dist/` bundle.

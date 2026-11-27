@@ -278,7 +278,7 @@ describe("NeuralLabView & MemoryInspector", () => {
       name: /^Memory inspector$/i,
     });
     expect(inspector).toBeInTheDocument();
-    expect(inspector).toHaveTextContent("infra");
+    expect(inspector).toHaveTextContent(/infra/i);
 
     fireEvent.click(screen.getByRole("button", { name: /Forget Rule/i }));
     await waitFor(() => {
@@ -486,10 +486,6 @@ describe("SimBar & Domino Simulation", () => {
         onAuthRequired={vi.fn()}
       />,
     );
-
-    // OrbShaping size=44 canvas renders cleanly
-    const orbCanvas = screen.getByRole("img");
-    expect(orbCanvas.tagName.toLowerCase()).toBe("canvas");
 
     const promptInput = screen.getByLabelText(/What-if simulation scenario/i);
     fireEvent.change(promptInput, {

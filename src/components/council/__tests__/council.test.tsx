@@ -40,9 +40,7 @@ describe("CouncilView & Council War Room", () => {
         await deferred.promise;
       });
 
-    const { container } = render(
-      <CouncilView onTasksPushed={vi.fn()} onAuthRequired={vi.fn()} />,
-    );
+    render(<CouncilView onTasksPushed={vi.fn()} onAuthRequired={vi.fn()} />);
 
     expect(
       screen.getByRole("heading", { name: "The Pragmatic Architect" }),
@@ -53,7 +51,6 @@ describe("CouncilView & Council War Room", () => {
     expect(
       screen.getByRole("heading", { name: "Friday Prime Verdict" }),
     ).toBeInTheDocument();
-    expect(container.querySelectorAll("canvas").length).toBe(3);
 
     const campusChip = screen.getByRole("button", { name: /Include Campus/i });
     const graphChip = screen.getByRole("button", {

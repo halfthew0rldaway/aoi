@@ -9,11 +9,14 @@ import {
 } from "@/lib/humanize";
 
 describe("humanize utilities", () => {
-  it("strips emojis completely from mood and arbitrary strings", () => {
+  it("strips emojis completely from mood and arbitrary strings while preserving arrows", () => {
     expect(stripEmojis("⚡ Tactical & Hyper-Sharp (Executive Engineer)")).toBe(
       "Tactical & Hyper-Sharp (Executive Engineer)",
     );
     expect(stripEmojis("🟢 Protocol Normal 🚀")).toBe("Protocol Normal");
+    expect(stripEmojis("Pekayon ↔ Cikarang 06:30–17:30 ⚡")).toBe(
+      "Pekayon ↔ Cikarang 06:30–17:30",
+    );
   });
 
   it("parses mood display into clean title, role, level, and counts", () => {

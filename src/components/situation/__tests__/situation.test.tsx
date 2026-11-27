@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { ApiAuthError, nexusApi } from "@/lib/api";
 import { CampusCommutePanel } from "@/components/situation/CampusCommutePanel";
 import { NodeInspectorDrawer } from "@/components/situation/NodeInspectorDrawer";
@@ -135,41 +136,50 @@ afterEach(() => {
 });
 
 describe("TelemetryStrip", () => {
-  it("renders all 4 ThinkingOrb canvases alongside mood_name, node online count, and protocol mode", () => {
+  it("renders all 4 KPI telemetry visuals alongside stripped mood title, node online count, alerts, and protocol mode", () => {
     render(
-      <TelemetryStrip
-        pulse={SAMPLE_PULSE_NULL_CACHES}
-        nodes={SAMPLE_NODES}
-        sentinel={SAMPLE_SENTINEL}
-      />,
+      <TooltipProvider>
+        <TelemetryStrip
+          pulse={{
+            ...SAMPLE_PULSE_NULL_CACHES,
+            mood: {
+              ...SAMPLE_PULSE_NULL_CACHES.mood!,
+              mood_name: "⚡ Focused Sentinel (Executive Engineer)",
+              intelligence_index: "Lv.206 (20 Procedural Skills, 3 FTS5 Learned Rules)",
+            },
+          }}
+          nodes={SAMPLE_NODES}
+          sentinel={SAMPLE_SENTINEL}
+        />
+      </TooltipProvider>,
     );
 
-    const canvases = screen.getAllByRole("img");
-    expect(canvases).toHaveLength(4);
-    for (const canvas of canvases) {
-      expect(canvas.tagName.toLowerCase()).toBe("canvas");
-    }
-
+    expect(screen.getAllByRole("img")).toHaveLength(4);
     expect(screen.getByText("Focused Sentinel")).toBeInTheDocument();
-    expect(screen.getByText(/94/)).toBeInTheDocument();
-    expect(screen.getByText(/3 \/ 4 nodes online/i)).toBeInTheDocument();
+    expect(screen.queryByText(/⚡/)).not.toBeInTheDocument();
+    expect(screen.getByText("Lv.206")).toBeInTheDocument();
+    expect(screen.getByText(/3 \/ 4/)).toBeInTheDocument();
     expect(screen.getByText(/1 alert/i)).toBeInTheDocument();
-    expect(screen.getByText(/Awaiting VPS cache/i)).toBeInTheDocument();
-    expect(screen.getByText(/workshop/i)).toBeInTheDocument();
+    expect(screen.getByText(/Awaiting sync/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/Workshop/i).length).toBeGreaterThan(0);
   });
 });
 
 describe("CampusCommutePanel", () => {
-  it("renders cleanly when campus, gaming, and github are null (Snapshot Mode missing runtime caches)", () => {
+  it("renders cleanly with designed empty states when campus, gaming, and github are null", () => {
     render(<CampusCommutePanel pulse={SAMPLE_PULSE_NULL_CACHES} />);
 
     expect(
-      screen.getByText(/Live campus cache available when VPS bridge runs/i),
+      screen.getByText(/Campus schedule not synced/i),
     ).toBeInTheDocument();
     expect(screen.getByText(/Pekayon ↔ Cikarang 06:30–17:30/i)).toBeInTheDocument();
     expect(screen.getByText(/^Cikarang$/i)).toBeInTheDocument();
     expect(screen.getByText(/Tailscale ACL verified/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: /Deals/i }));
     expect(screen.getByText(/No gaming deals cached/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: /GitHub/i }));
     expect(screen.getByText(/No GitHub trending repos cached/i)).toBeInTheDocument();
   });
 
@@ -192,7 +202,11 @@ describe("CampusCommutePanel", () => {
 
     expect(screen.getByText(/Distributed Systems/i)).toBeInTheDocument();
     expect(screen.getByText(/Lab Report 4/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: /Deals/i }));
     expect(screen.getByText(/Dota Plus Bundle/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: /GitHub/i }));
     expect(screen.getByText(/openclaw\/friday/i)).toBeInTheDocument();
   });
 });
@@ -426,17 +440,19 @@ describe("PocketDockPanel", () => {
 describe("SituationView", () => {
   it("renders telemetry, panels, and opens NodeInspectorDrawer when selectedNodeName is provided", () => {
     render(
-      <SituationView
-        pulse={SAMPLE_PULSE_NULL_CACHES}
-        nodes={SAMPLE_NODES}
-        sentinel={SAMPLE_SENTINEL}
-        tasks={SAMPLE_TASKS}
-        selectedNodeName="vps"
-        onSelectNode={vi.fn()}
-        onCloseNode={vi.fn()}
-        onRefreshAll={vi.fn()}
-        onAuthRequired={vi.fn()}
-      />,
+      <TooltipProvider>
+        <SituationView
+          pulse={SAMPLE_PULSE_NULL_CACHES}
+          nodes={SAMPLE_NODES}
+          sentinel={SAMPLE_SENTINEL}
+          tasks={SAMPLE_TASKS}
+          selectedNodeName="vps"
+          onSelectNode={vi.fn()}
+          onCloseNode={vi.fn()}
+          onRefreshAll={vi.fn()}
+          onAuthRequired={vi.fn()}
+        />
+      </TooltipProvider>,
     );
 
     expect(screen.getAllByRole("img")).toHaveLength(4);

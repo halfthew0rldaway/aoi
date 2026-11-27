@@ -6,6 +6,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import App, { SurfaceErrorBoundary } from "@/App";
@@ -194,7 +195,7 @@ describe("App", () => {
     expect(
       await screen.findByRole("heading", { name: "Situation HUD" }),
     ).toBeInTheDocument();
-    expect(screen.getByText("LIVE VPS")).toBeInTheDocument();
+    expect(screen.getByText(/Live VPS/i)).toBeInTheDocument();
     expect(screen.getAllByText("Focused Sentinel").length).toBeGreaterThan(0);
     expect(
       screen.getByText("Verify friday-doctor cron output"),
@@ -204,7 +205,7 @@ describe("App", () => {
     const rail = screen.getByRole("complementary", {
       name: "Primary navigation",
     });
-    fireEvent.click(within(rail).getByRole("link", { name: "Neural Graph" }));
+    fireEvent.click(within(rail).getByRole("button", { name: /Neural Graph/i }));
 
     expect(
       await screen.findByRole("heading", { name: "Neural Memory Constellation" }),
@@ -213,8 +214,8 @@ describe("App", () => {
       screen.getByTestId("constellation-svg-fallback"),
     ).toBeInTheDocument();
 
-    // Switch to Council via TopBar or LeftRail
-    fireEvent.click(within(rail).getByRole("link", { name: "Council" }));
+    // Switch to Council via LeftRail
+    fireEvent.click(within(rail).getByRole("button", { name: /Council/i }));
     expect(
       await screen.findByRole("heading", { name: "Council War Room" }),
     ).toBeInTheDocument();
@@ -248,12 +249,12 @@ describe("App", () => {
     });
 
     // Navigating away from "sim" and back to "sim" does not re-run the old query
-    fireEvent.click(within(rail).getByRole("link", { name: "Situation" }));
+    fireEvent.click(within(rail).getByRole("button", { name: /Situation/i }));
     expect(
       await screen.findByRole("heading", { name: "Situation HUD" }),
     ).toBeInTheDocument();
 
-    fireEvent.click(within(rail).getByRole("link", { name: "What-If Sim" }));
+    fireEvent.click(within(rail).getByRole("button", { name: /What-If Sim/i }));
     expect(
       await screen.findByRole("heading", { name: "Neural Memory Constellation" }),
     ).toBeInTheDocument();
@@ -292,15 +293,19 @@ describe("App", () => {
         },
       });
 
+    const user = userEvent.setup();
     render(<App />);
 
     expect(
       await screen.findByRole("heading", { name: "Situation HUD" }),
     ).toBeInTheDocument();
 
-    // Trigger a protected mutation from TopBar protocol switcher
-    const workshopBtn = screen.getByRole("button", { name: "workshop" });
-    fireEvent.click(workshopBtn);
+    // Trigger a protected mutation from TopBar protocol dropdown
+    const protocolTrigger = screen.getByRole("button", {
+      name: /Protocol mode:/i,
+    });
+    await user.click(protocolTrigger);
+    await user.click(await screen.findByRole("menuitem", { name: /Workshop/i }));
 
     const modal = await screen.findByRole("dialog", {
       name: /Bridge Authorization Required/i,
@@ -320,7 +325,9 @@ describe("App", () => {
       expect(
         screen.queryByRole("dialog", { name: /Bridge Authorization Required/i }),
       ).not.toBeInTheDocument();
-      expect(workshopBtn).toHaveAttribute("aria-pressed", "true");
+      expect(
+        screen.getByRole("button", { name: /Protocol mode: Workshop/i }),
+      ).toBeInTheDocument();
     });
   });
 
@@ -415,7 +422,7 @@ describe("App", () => {
     const rail = screen.getByRole("complementary", {
       name: "Primary navigation",
     });
-    fireEvent.click(within(rail).getByRole("link", { name: "Council" }));
+    fireEvent.click(within(rail).getByRole("button", { name: /Council/i }));
 
     fireEvent.change(screen.getByLabelText(/Council topic/i), {
       target: { value: "Verify bridge rollout" },
@@ -436,7 +443,7 @@ describe("App", () => {
       expect(fetchTasksSpy).toHaveBeenCalledTimes(2);
     });
 
-    fireEvent.click(within(rail).getByRole("link", { name: "Situation" }));
+    fireEvent.click(within(rail).getByRole("button", { name: /Situation/i }));
     expect(await screen.findByText("Run bridge dry-run")).toBeInTheDocument();
   });
 
