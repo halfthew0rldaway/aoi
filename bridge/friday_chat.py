@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import re
+import shutil
 import time
 from pathlib import Path
 from typing import Any, AsyncIterator
@@ -19,6 +20,40 @@ DEFAULT_MODEL_CHAIN: list[str] = [
     "claude-sonnet-4.6",
     "gpt-4o-mini",
 ]
+
+_OLLAMA_CACHE: dict[str, Any] = {"ts": 0.0, "ok": False, "models": []}
+_OPENCLAW_CACHE: dict[str, Any] = {
+    "ts": 0.0,
+    "ok": False,
+    "url": "",
+    "bin": None,
+}
+
+_CASUAL_GREETINGS = frozenset(
+    {
+        "hi",
+        "hey",
+        "hello",
+        "yo",
+        "sup",
+        "halo",
+        "hai",
+        "p",
+        "test",
+        "ping",
+        "hows it going",
+        "how is it going",
+        "how are you",
+        "whats up",
+        "what is up",
+        "apa kabar",
+        "good morning",
+        "good evening",
+        "good night",
+        "morning",
+        "evening",
+    }
+)
 
 
 def _strip_emojis(text: str) -> str:
@@ -49,6 +84,180 @@ def _is_valid_http_url(raw: str | None) -> bool:
     except ValueError:
         return False
     return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+
+def _sanitize_session_id(raw: str | None) -> str:
+    if not raw:
+        return "friday-nexus-web"
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "-", raw.strip()).strip("-")
+    if not cleaned:
+        return "friday-nexus-web"
+    return cleaned[:64]
+
+
+def _find_openclaw_bin() -> str | None:
+    if os.getenv("FRIDAY_DISABLE_OPENCLAW_CHAT", "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }:
+        return None
+    direct = shutil.which("openclaw")
+    if direct:
+        return direct
+    home = Path.home()
+    candidates = [
+        home / ".local/share/fnm/aliases/default/bin/openclaw",
+        *sorted(
+            home.glob(".local/share/fnm/node-versions/*/installation/bin/openclaw"),
+            reverse=True,
+        ),
+        Path("/usr/local/bin/openclaw"),
+        Path("/usr/bin/openclaw"),
+    ]
+    for path in candidates:
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+    return None
+
+
+def _read_openclaw_gateway_url() -> str | None:
+    candidates = [
+        Path.home() / ".openclaw" / "openclaw.json",
+        Path("/home/openclaw/.openclaw/openclaw.json"),
+    ]
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            cfg = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        gw = cfg.get("gateway")
+        if not isinstance(gw, dict):
+            continue
+        remote = gw.get("remote")
+        if isinstance(remote, dict) and remote.get("url"):
+            raw = str(remote["url"]).strip()
+            http_url = raw.replace("wss://", "https://").replace("ws://", "http://").rstrip("/")
+            if _is_valid_http_url(http_url):
+                return http_url
+    return None
+
+
+async def probe_openclaw_gateway(force: bool = False) -> tuple[bool, str, str | None]:
+    """Check if the paired OpenClaw Friday gateway and CLI are reachable."""
+    now = time.monotonic()
+    if not force and (now - float(_OPENCLAW_CACHE["ts"])) < 20.0:
+        return (
+            bool(_OPENCLAW_CACHE["ok"]),
+            str(_OPENCLAW_CACHE["url"]),
+            _OPENCLAW_CACHE["bin"],
+        )
+
+    oc_bin = _find_openclaw_bin()
+    gw_url = _read_openclaw_gateway_url()
+    if not oc_bin or not gw_url:
+        _OPENCLAW_CACHE.update({"ts": now, "ok": False, "url": gw_url or "", "bin": oc_bin})
+        return False, gw_url or "", oc_bin
+
+    try:
+        async with httpx.AsyncClient(timeout=1.5) as client:
+            resp = await client.get(f"{gw_url}/health")
+            ok = resp.status_code == 200
+            _OPENCLAW_CACHE.update({"ts": now, "ok": ok, "url": gw_url, "bin": oc_bin})
+            return ok, gw_url, oc_bin
+    except httpx.RequestError:
+        _OPENCLAW_CACHE.update({"ts": now, "ok": False, "url": gw_url, "bin": oc_bin})
+        return False, gw_url, oc_bin
+
+
+async def run_openclaw_agent_turn(
+    oc_bin: str,
+    message: str,
+    session_id: str,
+    model: str | None = None,
+    timeout: float = 55.0,
+) -> tuple[bool, dict[str, Any] | str]:
+    """Run a real Friday LLM turn through the paired OpenClaw gateway."""
+    args = [
+        oc_bin,
+        "agent",
+        "--message",
+        message,
+        "--session-id",
+        _sanitize_session_id(session_id),
+        "--json",
+    ]
+    if model and model.strip():
+        args.extend(["--model", model.strip()])
+
+    # Ensure node (sibling of openclaw bin) is on PATH even under minimal systemd envs
+    env = os.environ.copy()
+    bin_dir = str(Path(oc_bin).parent)
+    if bin_dir not in env.get("PATH", ""):
+        env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=env,
+        )
+    except OSError as exc:
+        return False, f"OpenClaw spawn failed: {exc}"
+
+    try:
+        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        return False, f"OpenClaw gateway timed out after {int(timeout)}s"
+
+    stdout_s = stdout_b.decode("utf-8", errors="replace").strip()
+    stderr_s = stderr_b.decode("utf-8", errors="replace").strip()
+
+    if proc.returncode != 0 or not stdout_s:
+        err_detail = stderr_s.splitlines()[-1] if stderr_s else f"exit code {proc.returncode}"
+        return False, f"OpenClaw gateway error: {err_detail}"
+
+    # Extract JSON payload (guard against any leading diagnostic line)
+    json_start = stdout_s.find("{")
+    if json_start == -1:
+        return False, "OpenClaw returned non-JSON output"
+    try:
+        parsed = json.loads(stdout_s[json_start:])
+    except json.JSONDecodeError as exc:
+        return False, f"Invalid OpenClaw JSON: {exc}"
+
+    result = parsed.get("result") if isinstance(parsed, dict) else None
+    if not isinstance(result, dict):
+        return False, "OpenClaw returned empty result"
+
+    payloads = result.get("payloads") or []
+    text_parts = [
+        str(p.get("text") or "").strip()
+        for p in payloads
+        if isinstance(p, dict) and p.get("text")
+    ]
+    meta = result.get("meta") or {}
+    text = "\n\n".join(text_parts).strip() or str(meta.get("finalAssistantVisibleText") or "").strip()
+    if not text:
+        return False, "OpenClaw returned empty reply text"
+
+    agent_meta = meta.get("agentMeta") or {}
+    provider_name = str(agent_meta.get("provider") or "openclaw")
+    model_name = str(agent_meta.get("model") or "friday-prime")
+    full_model = f"{provider_name}/{model_name}" if "/" not in model_name else model_name
+    duration_ms = int(meta.get("durationMs") or 0)
+
+    return True, {
+        "text": text,
+        "model": full_model,
+        "provider": provider_name,
+        "duration_ms": duration_ms,
+    }
 
 
 def load_friday_persona(store: SnapshotStore) -> dict[str, Any]:
@@ -121,7 +330,11 @@ def resolve_provider_config(
     clean_model = override_model.strip() if override_model else ""
 
     if _is_valid_http_url(clean_url) and clean_key:
-        chain = [clean_model] + [m for m in DEFAULT_MODEL_CHAIN if m != clean_model] if clean_model else list(DEFAULT_MODEL_CHAIN)
+        chain = (
+            [clean_model] + [m for m in DEFAULT_MODEL_CHAIN if m != clean_model]
+            if clean_model
+            else list(DEFAULT_MODEL_CHAIN)
+        )
         return {
             "configured": True,
             "source": "client_override",
@@ -145,7 +358,11 @@ def resolve_provider_config(
 
     if _is_valid_http_url(env_url) and env_key:
         preferred = clean_model or env_model
-        chain = [preferred] + [m for m in DEFAULT_MODEL_CHAIN if m != preferred] if preferred else list(DEFAULT_MODEL_CHAIN)
+        chain = (
+            [preferred] + [m for m in DEFAULT_MODEL_CHAIN if m != preferred]
+            if preferred
+            else list(DEFAULT_MODEL_CHAIN)
+        )
         return {
             "configured": True,
             "source": "environment",
@@ -174,9 +391,6 @@ def resolve_provider_config(
         "api_key": "",
         "models": [clean_model] if clean_model else list(DEFAULT_MODEL_CHAIN),
     }
-
-
-_OLLAMA_CACHE: dict[str, Any] = {"ts": 0.0, "ok": False, "models": []}
 
 
 async def probe_ollama(force: bool = False) -> tuple[bool, list[str]]:
@@ -216,13 +430,17 @@ async def get_chat_status(
 ) -> dict[str, Any]:
     persona = load_friday_persona(store)
     provider = resolve_provider_config(override_url, override_key, override_model)
+    gw_ok, gw_url, _ = await probe_openclaw_gateway()
     ollama_ok, ollama_models = await probe_ollama()
 
-    active_engine = (
-        "remote_llm"
-        if provider["configured"]
-        else ("ollama" if ollama_ok else "local_brain")
-    )
+    if provider["configured"]:
+        active_engine = "remote_llm"
+    elif gw_ok:
+        active_engine = "openclaw_gateway"
+    elif ollama_ok:
+        active_engine = "ollama"
+    else:
+        active_engine = "local_brain"
 
     return {
         "ok": True,
@@ -233,6 +451,10 @@ async def get_chat_status(
                 "source": provider["source"],
                 "base_url": provider["base_url"],
                 "models": provider["models"][:6],
+            },
+            "openclaw_gateway": {
+                "available": gw_ok,
+                "url": gw_url,
             },
             "ollama": {
                 "available": ollama_ok,
@@ -271,13 +493,13 @@ def _build_system_prompt(
 
     sections: list[str] = [
         "You are FRIDAY, Bleu's personal tactical AI assistant running inside FRIDAY // NEXUS.",
-        "Speak directly, clearly, and naturally in character — sharp, calm, loyal, zero fluff, zero emojis.",
-        "When the user asks for an interactive UI, diagram, widget, table, or previewable page, output a clean self-contained ```html fenced block (dark matte #09090b aesthetic, inline CSS/JS) so FRIDAY // NEXUS renders it directly in the Live Preview Canvas.",
+        "Speak naturally, warmly, and sharply — like a real human collaborator who knows Bleu well. Never dump raw database tables unless Bleu specifically asks for them. Zero emojis.",
+        "When Bleu asks for an interactive UI, diagram, widget, table, or previewable page, output a clean self-contained ```html fenced block (dark matte #09090b aesthetic, inline CSS/JS) so FRIDAY // NEXUS renders it directly in the Live Preview Canvas.",
         "When referencing URLs, always format them as clean clickable Markdown links [Label](https://...).",
     ]
     if voice_mode:
         sections.append(
-            "VOICE MODE ACTIVE: Keep replies crisp, conversational, and spoken-word friendly (2-4 concise sentences unless the user explicitly asks for code or a detailed table)."
+            "VOICE MODE ACTIVE: Keep replies natural, conversational, and spoken-word friendly (2-4 concise sentences unless Bleu explicitly asks for code or a detailed breakdown)."
         )
 
     if files["identity"]:
@@ -296,25 +518,37 @@ def _build_system_prompt(
         graph_match = store.get_memory_graph(q=last_user_message)
         matched_ids = set(graph_match.get("matched_rule_ids") or [])
         all_rules = graph_match.get("rules") or []
+        # Only count rules that genuinely matched the user's message (no noisy dumps on "hey")
         if matched_ids:
             recalled_rules = [r for r in all_rules if r.get("id") in matched_ids][:5]
-        else:
-            recalled_rules = all_rules[:3]
-        if recalled_rules:
-            lines = [f"- [{r.get('category', 'rule')}] {r.get('lesson', '')}" for r in recalled_rules]
+            lines = [
+                f"- [{r.get('category', 'rule')}] {r.get('lesson', '')}"
+                for r in recalled_rules
+            ]
             sections.append("## RECALLED FTS5 RULES\n" + "\n".join(lines))
 
     if include_graph and last_user_message.strip():
-        cascades = store.predict_chain(last_user_message)
-        for item in cascades[:3]:
-            for step in item.get("chain") or []:
-                recalled_edges.append(step)
-        if recalled_edges:
-            lines = [
-                f"- {s.get('from')} --[{s.get('relation')}]--> {s.get('to')} (conf {s.get('confidence')})"
-                for s in recalled_edges[:6]
-            ]
-            sections.append("## MATCHED CAUSAL CHAINS\n" + "\n".join(lines))
+        normalized = re.sub(r"[^a-z0-9\s]", "", last_user_message.lower()).strip()
+        if normalized not in _CASUAL_GREETINGS and len(normalized) > 4:
+            cascades = store.predict_chain(last_user_message)
+            seen_steps: set[tuple[str, str, str]] = set()
+            for item in cascades[:2]:
+                for step in item.get("chain") or []:
+                    key = (
+                        str(step.get("from")),
+                        str(step.get("relation")),
+                        str(step.get("to")),
+                    )
+                    if key in seen_steps:
+                        continue
+                    seen_steps.add(key)
+                    recalled_edges.append(step)
+            if recalled_edges:
+                lines = [
+                    f"- {s.get('from')} --[{s.get('relation')}]--> {s.get('to')} (conf {s.get('confidence')})"
+                    for s in recalled_edges[:5]
+                ]
+                sections.append("## MATCHED CAUSAL CHAINS\n" + "\n".join(lines))
 
     if include_pulse:
         profile = store.get_profile()
@@ -349,15 +583,17 @@ def _build_local_brain_reply(
     voice_mode: bool,
     provider_error: str | None = None,
 ) -> str:
-    """Deterministic, genuinely helpful in-character Friday fallback when no remote LLM is reachable."""
-    lower = user_message.lower().strip()
+    """Human, natural in-character Friday fallback ONLY when every live LLM tier is unreachable."""
+    raw_clean = user_message.strip()
+    lower = raw_clean.lower()
+    normalized = re.sub(r"[^a-z0-9\s]", "", lower).strip()
     profile_data = store.get_profile() or {}
-    graph = store.get_memory_graph(q=user_message)
+    graph = store.get_memory_graph(q=raw_clean)
     persona = load_friday_persona(store)
     recalled_rules = meta.get("recalled_rules") or []
     recalled_edges = meta.get("recalled_edges") or []
 
-    # 1. Interactive HTML / Preview request -> return a real live-previewable HTML artifact!
+    # 1. Interactive HTML / Preview request -> live-previewable HTML artifact
     if any(
         kw in lower
         for kw in [
@@ -373,8 +609,8 @@ def _build_local_brain_reply(
         ]
     ):
         return (
-            "Here is a live-previewable HTML status card built from your current Friday telemetry. "
-            "Click **Preview Live** on the code block below to inspect it interactively.\n\n"
+            "Here's a quick interactive HTML telemetry card wired to your live Friday stats. "
+            "Hit **Preview Live** below to open it in the canvas.\n\n"
             "```html\n"
             "<!doctype html>\n"
             "<html lang=\"en\">\n"
@@ -443,84 +679,95 @@ def _build_local_brain_reply(
             "```\n"
         )
 
-    # 2. Situation / brief / status / mood / schedule
+    # 2. Casual greeting / small talk -> natural human Friday tone (NEVER dump SQL tables!)
+    if normalized in _CASUAL_GREETINGS or len(normalized) <= 14 and any(
+        g in normalized for g in ("hey", "hi", "hello", "yo", "sup", "going", "halo", "kabar")
+    ):
+        err_hint = (
+            f" My live LLM link hit `{provider_error}`, so I'm answering from my local offline core for a moment."
+            if provider_error
+            else " I'm running on my local offline core right now — connect a live model in **Engine Settings** whenever you're ready."
+        )
+        return (
+            f"Doing sharp, Bleu — running steady on `{persona['protocol_mode']}` protocol with your memory and skills loaded."
+            + ("" if voice_mode else err_hint)
+            + "\n\nWhat are we tackling right now?"
+        )
+
+    # 3. Situation / brief / status
     if any(kw in lower for kw in ["brief", "status", "situation", "mood", "schedule", "commute", "today", "pulse"]):
         profile = profile_data.get("user") or {}
         metrics = profile.get("metrics") or {}
         if voice_mode:
             return (
-                f"Friday online. Current posture is {persona['mood_name']} under {persona['protocol_mode']} protocol, "
-                f"with {persona['rules_count']} learned rules, {persona['edges_count']} causal chains, and {persona['skills_count']} procedural skills loaded. "
-                "Local brain fallback is active until a remote LLM key is connected in Engine Settings."
+                f"Everything's steady, Bleu. I'm in {persona['mood_name']} under {persona['protocol_mode']} protocol, "
+                f"with {persona['rules_count']} rules and {persona['skills_count']} skills ready."
             )
         lines = [
-            f"### Friday Situation Brief",
-            f"- **Core Mood:** {persona['mood_name']} (`{persona['intelligence_index'] or 'Active'}`)",
+            "### Friday Situation Brief",
+            "",
+            f"- **Mood:** {persona['mood_name']} (`{persona['intelligence_index'] or 'Active'}`)",
             f"- **Protocol:** `{persona['protocol_mode']}`",
-            f"- **Brain Index:** `{persona['rules_count']}` FTS5 rules · `{persona['edges_count']}` causal edges · `{persona['skills_count']}` procedural skills",
+            f"- **Memory Core:** `{persona['rules_count']}` rules · `{persona['edges_count']}` causal links · `{persona['skills_count']}` skills",
         ]
         if metrics:
             lines.append(
                 f"- **Health Baseline:** {metrics.get('height_cm', '—')} cm · {metrics.get('weight_kg', '—')} kg"
             )
-        if recalled_edges:
-            lines.append("\n**Active Causal Watchlist:**")
-            for step in recalled_edges[:3]:
-                lines.append(f"- `{step.get('from')}` → `{step.get('to')}` (*{step.get('relation')}*, conf `{step.get('confidence')}`)")
         return "\n".join(lines)
 
-    # 3. Causal / domino / risk / memory / skills recall
-    if recalled_edges or recalled_rules or any(kw in lower for kw in ["skill", "rule", "memory", "graph", "risk", "dota", "kulon", "hujan", "tidur"]):
-        parts: list[str] = []
+    # 4. Explicit memory / causal / skill query (with proper blank lines for GFM tables)
+    explicit_memory_ask = any(
+        kw in lower
+        for kw in ["skill", "rule", "memory", "graph", "risk", "dota", "kulon", "hujan", "tidur", "causal", "domino"]
+    )
+    if explicit_memory_ask and (recalled_edges or recalled_rules or "skill" in lower):
         if voice_mode:
-            summary_bits: list[str] = []
             if recalled_edges:
                 top = recalled_edges[0]
-                summary_bits.append(f"Causal trace shows {top.get('from')} {top.get('relation')} {top.get('to')}.")
+                return f"From your causal map: {top.get('from')} {top.get('relation')} {top.get('to')}."
             if recalled_rules:
-                summary_bits.append(f"Recalled rule from {recalled_rules[0].get('category')}: {recalled_rules[0].get('lesson')}.")
-            if not summary_bits:
-                summary_bits.append(f"I have {persona['skills_count']} skills and {persona['rules_count']} memory rules indexed.")
-            return " ".join(summary_bits)
+                return f"From {recalled_rules[0].get('category')}: {recalled_rules[0].get('lesson')}."
+            return f"I have {persona['skills_count']} procedural skills and {persona['rules_count']} memory rules indexed locally."
 
-        parts.append(f"Searched my local Hermes FTS5 memory and causal graph for **\"{user_message.strip()}\"**:")
+        blocks: list[str] = [f"Here's what I pulled from your local memory for **\"{raw_clean}\"**:"]
         if recalled_edges:
-            parts.append("\n| Cause | Relation | Effect | Confidence |\n| --- | --- | --- | --- |")
+            table_lines = [
+                "| Cause | Relation | Effect | Confidence |",
+                "| --- | --- | --- | --- |",
+            ]
             for step in recalled_edges[:5]:
-                parts.append(
+                table_lines.append(
                     f"| {step.get('from')} | `{step.get('relation')}` | {step.get('to')} | `{step.get('confidence')}` |"
                 )
+            blocks.append("\n".join(table_lines))
         if recalled_rules:
-            parts.append("\n**Recalled Rules:**")
+            rule_lines = ["**Relevant Rules**"]
             for r in recalled_rules[:4]:
-                parts.append(f"- **{r.get('category')}**: {r.get('lesson')}")
+                rule_lines.append(f"- **{r.get('category')}:** {r.get('lesson')}")
+            blocks.append("\n".join(rule_lines))
         skills = graph.get("skills") or []
         if "skill" in lower and skills:
-            parts.append("\n**Loaded Procedural Skills:**")
+            skill_lines = ["**Active Procedural Skills**"]
             for s in skills[:6]:
-                parts.append(f"- `{s.get('slug')}` — {s.get('description') or s.get('name')}")
-        return "\n".join(parts)
+                skill_lines.append(f"- `{s.get('slug')}` — {s.get('description') or s.get('name')}")
+            blocks.append("\n".join(skill_lines))
+        return "\n\n".join(blocks)
 
-    # 4. General conversational fallback
+    # 5. Clean conversational fallback
     if voice_mode:
         return (
-            f"I hear you, Bleu. I'm currently running on my local Friday brain fallback because no remote LLM key is active yet. "
-            f"Ask me for your situation brief, causal risks, memory recall, or open Engine Settings to connect your live model router."
+            "Got it, Bleu. My live LLM gateway didn't respond on that turn, so I'm on offline fallback right now. "
+            "Check Engine Settings or try again in a second."
         )
-
-    note = (
-        f"\n\n> **Engine Fallback Notice:** Remote provider returned `{provider_error}` — dropped cleanly to **Local Friday Brain**."
+    reason = (
+        f"The live model link hit `{provider_error}`, so I fell back to my offline brain."
         if provider_error
-        else "\n\n> **Local Brain Mode:** No live LLM API key is configured on this workstation yet. Open **Engine** in the top-right of the Main Room to plug in your `clariohub.id` / OpenAI / Ollama endpoint."
+        else "No live LLM backend is reachable right now, so I'm replying from my offline brain."
     )
     return (
-        f"Copy that, Bleu — **{persona['mood_name']}** standing by under `{persona['protocol_mode']}` protocol.\n\n"
-        "Even offline, I can immediately help you with:\n"
-        "- **Situation Brief** — ask *\"brief my situation\"* for live mood, health baseline, and active watchlist\n"
-        "- **Memory & Causal Recall** — ask about *Kulon*, *Dota*, *commute*, *sleep*, or your *skills*\n"
-        "- **Live HTML Preview** — ask *\"build an interactive HTML status widget\"* to launch the sandboxed Preview Canvas\n"
-        "- **Voice Mode** — tap **Voice** in the composer to talk hands-free with live speech synthesis"
-        + note
+        f"Heard you, Bleu. {reason}\n\n"
+        "You can hit **Regenerate** to retry the live gateway, or open **Engine** in the header to point me at another provider."
     )
 
 
@@ -532,11 +779,17 @@ async def stream_friday_chat(
     include_graph: bool = True,
     include_tasks: bool = True,
     voice_mode: bool = False,
+    session_id: str | None = None,
     override_url: str | None = None,
     override_key: str | None = None,
     override_model: str | None = None,
 ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
-    """Yields (event_name, payload) SSE tuples with 4-tier failover."""
+    """Yields (event_name, payload) SSE tuples with 4-tier failover:
+    1. Explicit/env OpenAI-compatible router (true token streaming)
+    2. Live paired OpenClaw Friday Gateway (`openclaw agent`) -> real VPS LLMs + SOUL + tools
+    3. Local Ollama (`127.0.0.1:11434`)
+    4. Humanized Local Friday Brain (always works offline)
+    """
     t0 = time.monotonic()
     last_user_msg = ""
     for msg in reversed(messages):
@@ -564,7 +817,7 @@ async def stream_friday_chat(
     provider = resolve_provider_config(override_url, override_key, override_model)
     last_error: str | None = None
 
-    # Tier 1: Direct OpenAI-compatible router with model failover
+    # Tier 1: Direct OpenAI-compatible router (when user or env configured a key)
     if provider["configured"]:
         url = f"{provider['base_url']}/chat/completions"
         headers = {
@@ -639,6 +892,59 @@ async def stream_friday_chat(
                 last_error = f"{type(exc).__name__} ({model_id})"
                 continue
 
+    # Tier 2: Live paired OpenClaw Friday Gateway (real VPS LLMs + Friday SOUL + tools!)
+    gw_ok, _, oc_bin = await probe_openclaw_gateway()
+    if gw_ok and oc_bin and last_user_msg.strip():
+        turn_message = last_user_msg.strip()
+        if voice_mode:
+            turn_message = (
+                f"{turn_message}\n\n"
+                "[Voice Mode: reply concisely in 2-4 natural spoken sentences, no emojis, no raw markdown tables unless asked.]"
+            )
+        ok, payload_or_err = await run_openclaw_agent_turn(
+            oc_bin=oc_bin,
+            message=turn_message,
+            session_id=session_id or "friday-nexus-web",
+            model=override_model,
+        )
+        if ok and isinstance(payload_or_err, dict):
+            reply_text = str(payload_or_err["text"])
+            model_used = str(payload_or_err["model"])
+            elapsed_ms = int(payload_or_err.get("duration_ms") or (time.monotonic() - t0) * 1000)
+
+            yield (
+                "meta",
+                {
+                    "engine": "openclaw_gateway",
+                    "model": model_used,
+                    "fallback": False,
+                    "recall_count": recall_meta["recall_count"],
+                    "recalled_rules": recall_meta["recalled_rules"],
+                    "recalled_edges": recall_meta["recalled_edges"],
+                    "latency_ms": elapsed_ms,
+                },
+            )
+
+            # Smooth fast word-chunk stream for fluid UI rendering
+            tokens = re.findall(r"\S+\s*", reply_text)
+            chunk_size = 5
+            for idx in range(0, len(tokens), chunk_size):
+                yield ("delta", {"text": "".join(tokens[idx : idx + chunk_size])})
+                await asyncio.sleep(0.008)
+
+            yield (
+                "done",
+                {
+                    "full_text": reply_text,
+                    "engine": "openclaw_gateway",
+                    "model": model_used,
+                    "fallback": False,
+                    "latency_ms": elapsed_ms,
+                },
+            )
+            return
+        last_error = str(payload_or_err)
+
     # Tier 3: Local Ollama auto-detect
     ollama_ok, ollama_models = await probe_ollama()
     if ollama_ok and ollama_models:
@@ -701,7 +1007,7 @@ async def stream_friday_chat(
         except (httpx.RequestError, ValueError) as exc:
             last_error = f"Ollama {type(exc).__name__}"
 
-    # Tier 4: Deterministic Local Friday Brain (always succeeds offline)
+    # Tier 4: Humanized Local Friday Brain (always succeeds offline)
     reply_text = _build_local_brain_reply(
         store=store,
         user_message=last_user_msg,
@@ -723,13 +1029,11 @@ async def stream_friday_chat(
         },
     )
 
-    # Stream in smooth natural chunks so the composer & voice UX feel alive
     tokens = re.findall(r"\S+\s*", reply_text)
-    chunk_size = 4
+    chunk_size = 5
     for idx in range(0, len(tokens), chunk_size):
-        piece = "".join(tokens[idx : idx + chunk_size])
-        yield ("delta", {"text": piece})
-        await asyncio.sleep(0.012)
+        yield ("delta", {"text": "".join(tokens[idx : idx + chunk_size])})
+        await asyncio.sleep(0.01)
 
     yield (
         "done",

@@ -97,6 +97,7 @@ class ChatStreamRequest(BaseModel):
     include_graph: bool = True
     include_tasks: bool = True
     voice_mode: bool = False
+    session_id: str | None = Field(default=None, max_length=80)
     model: str | None = Field(default=None, max_length=120)
 
 
@@ -229,6 +230,7 @@ def create_app(
                 include_graph=body.include_graph,
                 include_tasks=body.include_tasks,
                 voice_mode=body.voice_mode,
+                session_id=body.session_id,
                 override_url=x_friday_provider_url,
                 override_key=x_friday_provider_key,
                 override_model=body.model or x_friday_model,

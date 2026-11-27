@@ -217,6 +217,7 @@ export type ChatStreamRequestPayload = {
   include_graph?: boolean;
   include_tasks?: boolean;
   voice_mode?: boolean;
+  session_id?: string;
   model?: string;
 };
 

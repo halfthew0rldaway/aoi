@@ -582,9 +582,12 @@ def test_run_doctor_heal_executes_once_on_non_json_or_error(monkeypatch: pytest.
     assert res_error == {"returncode": 1, "stdout": '{"partial": true}', "stderr": "heal failed"}
 
 
-def test_chat_status_and_stream_local_brain_fallback(tmp_path: Path) -> None:
+def test_chat_status_and_stream_local_brain_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from friday_api import create_app
 
+    monkeypatch.setenv("FRIDAY_DISABLE_OPENCLAW_CHAT", "1")
     ws = _seed_workspace(tmp_path)
     (ws / "brain").mkdir(parents=True, exist_ok=True)
     (ws / "brain" / "SOUL.md").write_text("Bleu is Maker & Master.", encoding="utf-8")
@@ -599,6 +602,17 @@ def test_chat_status_and_stream_local_brain_fallback(tmp_path: Path) -> None:
     assert status_body["ok"] is True
     assert status_body["engines"]["local_brain"]["available"] is True
     assert "soul" in status_body["persona"]["loaded_files"]
+
+    # Casual greeting must get a natural human reply, NOT a raw SQL/causal table dump
+    with client.stream(
+        "POST",
+        "/api/chat/stream",
+        json={"messages": [{"role": "user", "content": "hows it going"}]},
+    ) as greet_resp:
+        assert greet_resp.status_code == 200
+        greet_raw = "".join(greet_resp.iter_text())
+    assert "| Cause |" not in greet_raw
+    assert "Doing sharp, Bleu" in greet_raw
 
     # Stream an HTML preview request -> returns meta, delta, done with ```html block
     with client.stream(

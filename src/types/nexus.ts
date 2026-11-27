@@ -200,7 +200,11 @@ export type PocketDockTask = {
   completedAt: number | null;
 };
 
-export type ChatEngineId = "remote_llm" | "ollama" | "local_brain";
+export type ChatEngineId =
+  | "remote_llm"
+  | "openclaw_gateway"
+  | "ollama"
+  | "local_brain";
 
 export type ChatStatusResponse = {
   ok: boolean;
@@ -211,6 +215,10 @@ export type ChatStatusResponse = {
       source: string;
       base_url: string;
       models: string[];
+    };
+    openclaw_gateway?: {
+      available: boolean;
+      url: string;
     };
     ollama: {
       available: boolean;

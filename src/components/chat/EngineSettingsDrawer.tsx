@@ -186,7 +186,7 @@ export function EngineSettingsDrawer({
                 <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-[13px]">
                   <div className="min-w-0">
                     <p className="font-medium text-[var(--text-primary)]">
-                      1. Remote LLM Router
+                      1. Direct LLM Router
                     </p>
                     <p className="truncate font-mono text-xs text-[var(--text-muted)]">
                       {status?.engines.remote_llm.base_url || "https://clariohub.id/v1"}
@@ -197,14 +197,36 @@ export function EngineSettingsDrawer({
                       status?.engines.remote_llm.available ? "success" : "neutral"
                     }
                   >
-                    {status?.engines.remote_llm.available ? "Ready" : "No Key"}
+                    {status?.engines.remote_llm.available ? "Ready" : "Optional"}
                   </Badge>
                 </div>
 
                 <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-[13px]">
                   <div className="min-w-0">
                     <p className="font-medium text-[var(--text-primary)]">
-                      2. Local Ollama
+                      2. Friday VPS Gateway (Live LLMs)
+                    </p>
+                    <p className="truncate font-mono text-xs text-[var(--text-muted)]">
+                      {status?.engines.openclaw_gateway?.url || "100.111.24.88:18789"}
+                    </p>
+                  </div>
+                  <Badge
+                    variant={
+                      status?.engines.openclaw_gateway?.available
+                        ? "success"
+                        : "neutral"
+                    }
+                  >
+                    {status?.engines.openclaw_gateway?.available
+                      ? "Live"
+                      : "Offline"}
+                  </Badge>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-[13px]">
+                  <div className="min-w-0">
+                    <p className="font-medium text-[var(--text-primary)]">
+                      3. Local Ollama
                     </p>
                     <p className="truncate font-mono text-xs text-[var(--text-muted)]">
                       127.0.0.1:11434
@@ -222,7 +244,7 @@ export function EngineSettingsDrawer({
                 <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-[13px]">
                   <div className="min-w-0">
                     <p className="font-medium text-[var(--text-primary)]">
-                      3. Local Friday Brain
+                      4. Local Friday Brain
                     </p>
                     <p className="truncate text-xs text-[var(--text-muted)]">
                       SOUL + FTS5 ({status?.engines.local_brain.rules_count ?? 0} rules,{" "}
@@ -235,7 +257,7 @@ export function EngineSettingsDrawer({
                 <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-[13px]">
                   <div className="min-w-0">
                     <p className="font-medium text-[var(--text-primary)]">
-                      4. Browser Voice (STT / TTS)
+                      5. Browser Voice (STT / TTS)
                     </p>
                     <p className="text-xs text-[var(--text-muted)]">
                       Keyboard fallback active if mic unavailable

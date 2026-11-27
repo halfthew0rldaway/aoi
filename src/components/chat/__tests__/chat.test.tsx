@@ -205,7 +205,7 @@ describe("FridayChatView (Main Room, Live Preview, Voice & Fallbacks)", () => {
     });
     expect(engineDialog).toBeInTheDocument();
     expect(
-      within(engineDialog).getByText(/3\. Local Friday Brain/i),
+      within(engineDialog).getByText(/4\. Local Friday Brain/i),
     ).toBeInTheDocument();
   });
 });

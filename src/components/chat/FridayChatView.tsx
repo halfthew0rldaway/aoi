@@ -319,6 +319,7 @@ export function FridayChatView({
             include_graph: includeGraph,
             include_tasks: includeTasks,
             voice_mode: voiceOpen || Boolean(opts?.fromVoice),
+            session_id: `friday-nexus-${threadId.slice(0, 24)}`,
             model: providerOverride.model.trim() || undefined,
           },
           (event) => {
@@ -564,9 +565,11 @@ export function FridayChatView({
   const engineLabel =
     chatStatus?.active_engine === "remote_llm"
       ? "Live LLM"
-      : chatStatus?.active_engine === "ollama"
-        ? "Ollama"
-        : "Local Brain";
+      : chatStatus?.active_engine === "openclaw_gateway"
+        ? "Friday Live"
+        : chatStatus?.active_engine === "ollama"
+          ? "Ollama"
+          : "Local Brain";
 
   const lastUserMsg =
     [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
@@ -706,8 +709,9 @@ export function FridayChatView({
                 aria-hidden="true"
                 className={cn(
                   "size-1.5 rounded-full",
-                  chatStatus?.active_engine === "remote_llm"
-                    ? "bg-[var(--status-success)]"
+                  chatStatus?.active_engine === "remote_llm" ||
+                    chatStatus?.active_engine === "openclaw_gateway"
+                    ? "bg-[var(--status-success)] motion-safe:animate-pulse"
                     : chatStatus?.active_engine === "ollama"
                       ? "bg-[var(--accent-signal)]"
                       : "bg-[var(--status-warning)]",
