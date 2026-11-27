@@ -7,7 +7,13 @@ import type {
   SkillSummary,
 } from "@/types/nexus";
 
-export type GraphNodeKind = "rule" | "causal" | "skill" | "dream";
+export type GraphNodeKind = "rule" | "causal" | "skill" | "dream" | "hub";
+
+export type HubNodeRaw = {
+  label: string;
+  connected: string[];
+  degree: number;
+};
 
 export type CausalNodeRaw = {
   label: string;

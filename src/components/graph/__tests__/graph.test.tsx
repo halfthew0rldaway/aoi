@@ -9,6 +9,11 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { buildConstellationLayout } from "@/components/graph/graph-layout";
+import {
+  buildObsidianGraph,
+  DEFAULT_FORCE_PARAMS,
+  stepForceSimulation,
+} from "@/components/graph/obsidian-graph";
 import { NeuralConstellation } from "@/components/graph/NeuralConstellation";
 import { NeuralLabView } from "@/components/graph/NeuralLabView";
 import { SimBar } from "@/components/graph/SimBar";
@@ -666,5 +671,49 @@ describe("SimBar & Domino Simulation", () => {
       expect(streamSpy).toHaveBeenCalledTimes(2);
       expect(onInitialQueryConsumed).toHaveBeenCalledTimes(2);
     });
+  });
+});
+
+describe("Obsidian force graph topology & physics", () => {
+  it("builds FRIDAY CORE and domain hubs with degree-scaled radii and settles finite coordinates", () => {
+    const base = buildConstellationLayout(SAMPLE_GRAPH_DATA);
+    const graph = buildObsidianGraph(base.nodes, base.edges, {
+      showHubs: true,
+      showCrossLinks: true,
+      visibleGroups: {
+        hub: true,
+        rule: true,
+        causal: true,
+        skill: true,
+        dream: true,
+      },
+    });
+
+    const core = graph.nodes.find((n) => n.id === "hub:core");
+    expect(core).toBeDefined();
+    expect(core!.degree).toBeGreaterThan(0);
+    expect(core!.radius).toBeGreaterThan(7);
+
+    // Every edge connects valid node ids
+    const idSet = new Set(graph.nodes.map((n) => n.id));
+    for (const edge of graph.edges) {
+      expect(idSet.has(edge.sourceId)).toBe(true);
+      expect(idSet.has(edge.targetId)).toBe(true);
+    }
+
+    // Run 30 physics steps and confirm all coordinates stay finite
+    for (let i = 0; i < 30; i += 1) {
+      stepForceSimulation(
+        graph.nodes,
+        graph.edges,
+        DEFAULT_FORCE_PARAMS,
+        0.5,
+        null,
+      );
+    }
+    for (const node of graph.nodes) {
+      expect(Number.isFinite(node.x)).toBe(true);
+      expect(Number.isFinite(node.y)).toBe(true);
+    }
   });
 });

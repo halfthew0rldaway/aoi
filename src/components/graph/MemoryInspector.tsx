@@ -6,6 +6,7 @@ import {
   type CausalNodeRaw,
   type DreamEntryCompat,
   type GraphNode3D,
+  type HubNodeRaw,
 } from "@/components/graph/graph-layout";
 import { ApiAuthError, nexusApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -334,6 +335,41 @@ export function MemoryInspector({
           <p className="text-xs leading-relaxed text-[#8e8e93]">
             {skill.description || "No skill description available."}
           </p>
+        </section>
+      );
+    }
+
+    if (node.kind === "hub") {
+      const hub = node.raw as HubNodeRaw | undefined;
+      const members = hub?.connected ?? [];
+      return (
+        <section
+          aria-label="Domain hub details"
+          className="space-y-3 border-b border-white/[0.08] pb-4"
+        >
+          <div>
+            <span className="font-mono text-[11px] text-[#8e8e93]">
+              Domain Cluster Hub
+            </span>
+            <h3 className="mt-0.5 text-xs font-medium text-[#ededec]">
+              {node.label}
+            </h3>
+            <p className="mt-1 font-mono-tabular text-[11px] text-[#8e8e93]">
+              {hub?.degree ?? members.length} linked nodes
+            </p>
+          </div>
+          {members.length > 0 && (
+            <ul className="max-h-56 space-y-1.5 overflow-y-auto pr-1">
+              {members.map((label, idx) => (
+                <li
+                  key={`${label}-${idx}`}
+                  className="rounded border border-white/[0.08] bg-[#09090b] px-2.5 py-1.5 font-mono text-[11px] text-[#ededec]"
+                >
+                  {label}
+                </li>
+              ))}
+            </ul>
+          )}
         </section>
       );
     }

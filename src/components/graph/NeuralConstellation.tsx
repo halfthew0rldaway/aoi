@@ -3,6 +3,10 @@ import { Html, Line, OrbitControls } from "@react-three/drei";
 import { Canvas } from "@react-three/fiber";
 
 import type { GraphEdge3D, GraphNode3D } from "@/components/graph/graph-layout";
+import {
+  detectCanvas2DSupport,
+  ObsidianForceGraph,
+} from "@/components/graph/ObsidianForceGraph";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
 import { cn } from "@/lib/utils";
 
@@ -443,11 +447,45 @@ export function NeuralConstellation({
   className,
 }: NeuralConstellationProps) {
   const reducedMotion = usePrefersReducedMotion();
+  const [canvas2DAvailable] = React.useState<boolean>(() =>
+    detectCanvas2DSupport(),
+  );
   const [webglAvailable] = React.useState<boolean>(() => detectWebGLSupport());
   const [webglFailed, setWebglFailed] = React.useState(false);
-  const [prefer2D, setPrefer2D] = React.useState(false);
+  const [viewMode, setViewMode] = React.useState<"obsidian" | "3d">("obsidian");
 
-  const canRender3D = webglAvailable && !webglFailed && !prefer2D;
+  const canRender3D = webglAvailable && !webglFailed;
+  const showObsidian = viewMode === "obsidian" && canvas2DAvailable;
+  const show3D = viewMode === "3d" && canRender3D;
+
+  if (nodes.length === 0) {
+    return (
+      <div
+        className={cn(
+          "relative flex h-full w-full items-center justify-center overflow-hidden bg-[#09090b] p-6 text-center",
+          className,
+        )}
+      >
+        <p className="font-mono text-xs text-[#8e8e93]">
+          No memory nodes match the current filter.
+        </p>
+      </div>
+    );
+  }
+
+  if (showObsidian) {
+    return (
+      <ObsidianForceGraph
+        nodes={nodes}
+        edges={edges}
+        selectedNodeId={selectedNodeId}
+        onSelectNode={onSelectNode}
+        canSwitchTo3D={canRender3D}
+        onSwitchTo3D={() => setViewMode("3d")}
+        className={className}
+      />
+    );
+  }
 
   return (
     <div
@@ -458,29 +496,23 @@ export function NeuralConstellation({
     >
       <div className="pointer-events-none absolute left-3 top-3 z-10 flex items-center gap-2">
         <span className="rounded border border-white/[0.08] bg-[#0e0e12]/90 px-2 py-0.5 font-mono-tabular text-[10px] uppercase tracking-wider text-[#8e8e93]">
-          {canRender3D ? "3D WebGL Constellation" : "2D Fallback · SVG"}
+          {show3D ? "3D WebGL Constellation" : "2D Fallback · SVG"}
         </span>
       </div>
 
-      {webglAvailable && !webglFailed && (
+      {canvas2DAvailable && (
         <div className="absolute right-3 top-3 z-10">
           <button
             type="button"
-            onClick={() => setPrefer2D((prev) => !prev)}
+            onClick={() => setViewMode("obsidian")}
             className="rounded border border-white/[0.08] bg-[#0e0e12]/90 px-2.5 py-1 font-mono text-[10px] text-[#8e8e93] transition-colors duration-150 hover:border-white/[0.16] hover:text-[#ededec]"
           >
-            {prefer2D ? "Switch to 3D" : "2D Projection"}
+            Obsidian Graph
           </button>
         </div>
       )}
 
-      {nodes.length === 0 ? (
-        <div className="flex h-full w-full items-center justify-center p-6 text-center">
-          <p className="font-mono text-xs text-[#8e8e93]">
-            No memory nodes match the current filter.
-          </p>
-        </div>
-      ) : canRender3D ? (
+      {show3D ? (
         <CanvasErrorBoundary onError={() => setWebglFailed(true)}>
           <Canvas
             dpr={[1, 2]}

@@ -1,0 +1,561 @@
+import type {
+  GraphEdge3D,
+  GraphNode3D,
+  GraphNodeKind,
+} from "@/components/graph/graph-layout";
+
+export type ObsidianNodeKind = GraphNodeKind | "hub";
+
+export interface ObsidianSimNode {
+  id: string;
+  kind: ObsidianNodeKind;
+  label: string;
+  sublabel: string;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  degree: number;
+  radius: number;
+  highlighted: boolean;
+  dim: boolean;
+  sourceNode: GraphNode3D | null;
+  connectedLabels: string[];
+}
+
+export interface ObsidianSimEdge {
+  id: string;
+  sourceId: string;
+  targetId: string;
+  relation: string;
+  confidence: number;
+  active: boolean;
+  synthetic: boolean;
+}
+
+export interface ObsidianGraphConfig {
+  showHubs: boolean;
+  showCrossLinks: boolean;
+  visibleGroups: Record<ObsidianNodeKind, boolean>;
+}
+
+export interface ForceParams {
+  centerForce: number; // 0.01 .. 0.12
+  repelForce: number; // 1200 .. 9000
+  linkDistance: number; // 45 .. 160
+}
+
+export const DEFAULT_FORCE_PARAMS: ForceParams = {
+  centerForce: 0.045,
+  repelForce: 3600,
+  linkDistance: 88,
+};
+
+export const OBSIDIAN_GROUP_META: readonly {
+  kind: ObsidianNodeKind;
+  label: string;
+  color: string;
+  glyph: "hub" | "dot" | "ring-dot" | "diamond" | "hollow";
+}[] = [
+  { kind: "hub", label: "Domain Hubs", color: "#ededec", glyph: "hub" },
+  { kind: "rule", label: "Hermes Rules", color: "#e4e4e7", glyph: "dot" },
+  { kind: "causal", label: "Causal Matrix", color: "#d4d4d8", glyph: "ring-dot" },
+  { kind: "skill", label: "Skills", color: "#a1a1aa", glyph: "diamond" },
+  { kind: "dream", label: "Dreams", color: "#8e8e93", glyph: "hollow" },
+];
+
+export const OBSIDIAN_GROUP_COLOR: Record<ObsidianNodeKind, string> = {
+  hub: "#ededec",
+  rule: "#e4e4e7",
+  causal: "#d4d4d8",
+  skill: "#a1a1aa",
+  dream: "#8e8e93",
+};
+
+interface DomainDef {
+  id: string;
+  label: string;
+  keywords: string[];
+}
+
+const DOMAIN_DEFS: readonly DomainDef[] = [
+  {
+    id: "hub:campus",
+    label: "Campus & Kulon",
+    keywords: [
+      "kulon",
+      "undira",
+      "kuliah",
+      "gmeet",
+      "dosen",
+      "handrie",
+      "forum",
+      "kuis",
+      "campus",
+      "tugas",
+    ],
+  },
+  {
+    id: "hub:health",
+    label: "Health & Commute",
+    keywords: [
+      "tidur",
+      "sleep",
+      "makan",
+      "sirkadian",
+      "berat",
+      "health",
+      "habit",
+      "hujan",
+      "pekayon",
+      "cikarang",
+      "commute",
+      "riding",
+      "motor",
+      "lelah",
+    ],
+  },
+  {
+    id: "hub:gaming",
+    label: "Gaming & Radar",
+    keywords: [
+      "dota",
+      "turbo",
+      "gaming",
+      "gameradar",
+      "steam",
+      "epic",
+      "wishlist",
+      "deadlock",
+      "patch",
+    ],
+  },
+  {
+    id: "hub:engineering",
+    label: "Engineering & Dev",
+    keywords: [
+      "github",
+      "ghradar",
+      "code",
+      "engineering",
+      "pocketdock",
+      "windows",
+      "glass",
+      "desktop",
+      "youtube",
+      "research",
+      "verify",
+      "router",
+      "llm",
+    ],
+  },
+  {
+    id: "hub:ops",
+    label: "Ops & Protocol",
+    keywords: [
+      "protocol",
+      "ghost",
+      "afterhours",
+      "sentinel",
+      "beszel",
+      "clario",
+      "guard",
+      "vetter",
+      "security",
+      "tailscale",
+      "vps",
+      "pulse",
+      "situation",
+      "stark",
+    ],
+  },
+  {
+    id: "hub:cognition",
+    label: "Cognition & Memory",
+    keywords: [
+      "council",
+      "tier4",
+      "knowledge",
+      "search",
+      "dream",
+      "memory",
+      "hermes",
+      "graph",
+      "learn",
+      "sim",
+    ],
+  },
+];
+
+const CROSS_LINK_TOKENS = [
+  "kulon",
+  "undira",
+  "dota",
+  "gameradar",
+  "ghradar",
+  "pocketdock",
+  "commute",
+  "health",
+  "research",
+  "council",
+  "verify",
+  "protocol",
+  "windows",
+  "glass",
+  "github",
+  "sleep",
+  "tidur",
+  "hujan",
+];
+
+function hashAngle(seed: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return ((hash >>> 0) / 4294967296) * Math.PI * 2;
+}
+
+function nodeSearchText(node: GraphNode3D): string {
+  const rawDesc =
+    node.raw &&
+    typeof node.raw === "object" &&
+    "description" in node.raw &&
+    typeof (node.raw as { description?: unknown }).description === "string"
+      ? (node.raw as { description: string }).description
+      : "";
+  return `${node.label} ${node.sublabel} ${rawDesc}`.toLowerCase();
+}
+
+function classifyDomain(node: GraphNode3D): DomainDef {
+  if (node.kind === "dream") {
+    return DOMAIN_DEFS[5]; // Cognition & Memory
+  }
+  const text = nodeSearchText(node);
+  let best = DOMAIN_DEFS[3]; // Engineering & Dev default
+  let bestScore = 0;
+
+  for (const domain of DOMAIN_DEFS) {
+    let score = 0;
+    for (const kw of domain.keywords) {
+      if (text.includes(kw)) {
+        score += 1;
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = domain;
+    }
+  }
+  return best;
+}
+
+export function buildObsidianGraph(
+  sourceNodes: GraphNode3D[],
+  sourceEdges: GraphEdge3D[],
+  config: ObsidianGraphConfig,
+): { nodes: ObsidianSimNode[]; edges: ObsidianSimEdge[] } {
+  const simNodes: ObsidianSimNode[] = [];
+  const simEdges: ObsidianSimEdge[] = [];
+  const nodeMap = new Map<string, ObsidianSimNode>();
+  const edgeKeys = new Set<string>();
+
+  const hasAnyDim = sourceNodes.some((n) => n.dim);
+
+  const addEdge = (edge: ObsidianSimEdge) => {
+    const key =
+      edge.sourceId < edge.targetId
+        ? `${edge.sourceId}::${edge.targetId}`
+        : `${edge.targetId}::${edge.sourceId}`;
+    if (edge.sourceId === edge.targetId) return;
+    if (edgeKeys.has(key) && edge.synthetic) return;
+    edgeKeys.add(key);
+    simEdges.push(edge);
+  };
+
+  // 1. Add visible real nodes
+  for (const node of sourceNodes) {
+    if (!config.visibleGroups[node.kind]) continue;
+    const angle = hashAngle(node.id);
+    const dist =
+      node.kind === "causal"
+        ? 95 + (hashAngle(`${node.id}:d`) / (Math.PI * 2)) * 80
+        : node.kind === "rule"
+          ? 135 + (hashAngle(`${node.id}:d`) / (Math.PI * 2)) * 65
+          : 155 + (hashAngle(`${node.id}:d`) / (Math.PI * 2)) * 90;
+
+    const simNode: ObsidianSimNode = {
+      id: node.id,
+      kind: node.kind,
+      label: node.label,
+      sublabel: node.sublabel,
+      x: Math.cos(angle) * dist,
+      y: Math.sin(angle) * dist,
+      vx: 0,
+      vy: 0,
+      degree: 0,
+      radius: 4.5,
+      highlighted: node.highlighted,
+      dim: node.dim,
+      sourceNode: node,
+      connectedLabels: [],
+    };
+    simNodes.push(simNode);
+    nodeMap.set(simNode.id, simNode);
+  }
+
+  // 2. Add real causal edges first
+  for (const edge of sourceEdges) {
+    if (!nodeMap.has(edge.fromId) || !nodeMap.has(edge.toId)) continue;
+    addEdge({
+      id: edge.id,
+      sourceId: edge.fromId,
+      targetId: edge.toId,
+      relation: edge.relation,
+      confidence: edge.confidence,
+      active: edge.active,
+      synthetic: false,
+    });
+  }
+
+  // 3. Domain Hubs & FRIDAY CORE (Obsidian hub-and-spoke topology)
+  if (config.showHubs && config.visibleGroups.hub && simNodes.length > 0) {
+    const coreHub: ObsidianSimNode = {
+      id: "hub:core",
+      kind: "hub",
+      label: "FRIDAY CORE",
+      sublabel: "Central index",
+      x: 0,
+      y: 0,
+      vx: 0,
+      vy: 0,
+      degree: 0,
+      radius: 10,
+      highlighted: false,
+      dim: hasAnyDim,
+      sourceNode: null,
+      connectedLabels: [],
+    };
+    simNodes.push(coreHub);
+    nodeMap.set(coreHub.id, coreHub);
+
+    const activeDomainHubs = new Map<string, ObsidianSimNode>();
+
+    for (const node of sourceNodes) {
+      if (!nodeMap.has(node.id)) continue;
+      const domain = classifyDomain(node);
+      let hub = activeDomainHubs.get(domain.id);
+      if (!hub) {
+        const domainIndex = DOMAIN_DEFS.findIndex((d) => d.id === domain.id);
+        const angle = (domainIndex / DOMAIN_DEFS.length) * Math.PI * 2 - Math.PI / 2;
+        hub = {
+          id: domain.id,
+          kind: "hub",
+          label: domain.label,
+          sublabel: "Domain cluster",
+          x: Math.cos(angle) * 72,
+          y: Math.sin(angle) * 72,
+          vx: 0,
+          vy: 0,
+          degree: 0,
+          radius: 7.5,
+          highlighted: false,
+          dim: hasAnyDim,
+          sourceNode: null,
+          connectedLabels: [],
+        };
+        activeDomainHubs.set(domain.id, hub);
+        simNodes.push(hub);
+        nodeMap.set(hub.id, hub);
+
+        addEdge({
+          id: `syn:core->${hub.id}`,
+          sourceId: coreHub.id,
+          targetId: hub.id,
+          relation: "domain",
+          confidence: 1,
+          active: false,
+          synthetic: true,
+        });
+      }
+
+      // Link every rule, skill, dream, and causal root (no incoming causal edges) to its domain hub
+      const isCausalNonRoot =
+        node.kind === "causal" &&
+        sourceEdges.some((e) => e.toId === node.id && nodeMap.has(e.fromId));
+
+      if (!isCausalNonRoot) {
+        addEdge({
+          id: `syn:${hub.id}->${node.id}`,
+          sourceId: hub.id,
+          targetId: node.id,
+          relation: "contains",
+          confidence: 0.7,
+          active: false,
+          synthetic: true,
+        });
+      }
+    }
+  }
+
+  // 4. Semantic cross-links between nodes sharing domain tokens (creates authentic Obsidian web bridges)
+  if (config.showCrossLinks && simNodes.length > 1) {
+    const tokenIndex = new Map<string, string[]>();
+    for (const node of sourceNodes) {
+      if (!nodeMap.has(node.id)) continue;
+      const text = nodeSearchText(node);
+      for (const token of CROSS_LINK_TOKENS) {
+        if (text.includes(token)) {
+          const list = tokenIndex.get(token) ?? [];
+          list.push(node.id);
+          tokenIndex.set(token, list);
+        }
+      }
+    }
+
+    for (const [token, ids] of tokenIndex.entries()) {
+      if (ids.length < 2) continue;
+      // Chain or star conservatively (max 4 cross-links per token to avoid hairball)
+      const anchor = ids[0];
+      for (let i = 1; i < Math.min(ids.length, 5); i += 1) {
+        addEdge({
+          id: `syn:token:${token}:${anchor}->${ids[i]}`,
+          sourceId: anchor,
+          targetId: ids[i],
+          relation: token,
+          confidence: 0.45,
+          active: false,
+          synthetic: true,
+        });
+      }
+    }
+  }
+
+  // 5. Compute degrees, neighbor labels, and Obsidian-style degree-scaled radii
+  for (const edge of simEdges) {
+    const src = nodeMap.get(edge.sourceId);
+    const tgt = nodeMap.get(edge.targetId);
+    if (!src || !tgt) continue;
+    src.degree += 1;
+    tgt.degree += 1;
+    src.connectedLabels.push(tgt.label);
+    tgt.connectedLabels.push(src.label);
+  }
+
+  for (const node of simNodes) {
+    if (node.id === "hub:core") {
+      node.radius = Math.min(14, 9.5 + Math.sqrt(node.degree) * 1.1);
+    } else if (node.kind === "hub") {
+      node.radius = Math.min(11, 6 + Math.sqrt(node.degree) * 1.2);
+    } else {
+      node.radius = Math.min(8.5, 3.4 + Math.sqrt(node.degree) * 1.35);
+    }
+  }
+
+  return { nodes: simNodes, edges: simEdges };
+}
+
+export function stepForceSimulation(
+  nodes: ObsidianSimNode[],
+  edges: ObsidianSimEdge[],
+  params: ForceParams,
+  alpha: number,
+  pinnedNodeId: string | null,
+): void {
+  const count = nodes.length;
+  if (count === 0) return;
+
+  const nodeById = new Map<string, ObsidianSimNode>();
+  for (const node of nodes) {
+    nodeById.set(node.id, node);
+  }
+
+  // 1. Repulsion (all-pairs soft Coulomb)
+  for (let i = 0; i < count; i += 1) {
+    const a = nodes[i];
+    for (let j = i + 1; j < count; j += 1) {
+      const b = nodes[j];
+      let dx = b.x - a.x;
+      let dy = b.y - a.y;
+      let distSq = dx * dx + dy * dy;
+      if (distSq < 1) {
+        dx = ((i % 7) - 3) * 0.5 || 0.35;
+        dy = ((j % 7) - 3) * 0.5 || -0.35;
+        distSq = dx * dx + dy * dy;
+      }
+      const dist = Math.sqrt(distSq);
+      const minSep = (a.radius + b.radius) * 2.2;
+      const effectiveDistSq = Math.max(distSq, minSep * minSep);
+      const force = (params.repelForce / effectiveDistSq) * alpha;
+      const fx = (dx / dist) * force;
+      const fy = (dy / dist) * force;
+
+      if (a.id !== pinnedNodeId) {
+        a.vx -= fx;
+        a.vy -= fy;
+      }
+      if (b.id !== pinnedNodeId) {
+        b.vx += fx;
+        b.vy += fy;
+      }
+    }
+  }
+
+  // 2. Spring attraction along edges
+  for (const edge of edges) {
+    const a = nodeById.get(edge.sourceId);
+    const b = nodeById.get(edge.targetId);
+    if (!a || !b) continue;
+
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const dist = Math.sqrt(dx * dx + dy * dy) || 0.001;
+    const ideal =
+      a.id === "hub:core" || b.id === "hub:core"
+        ? params.linkDistance * 1.15
+        : edge.synthetic
+          ? params.linkDistance * 0.92
+          : params.linkDistance * 0.85;
+    const stiffness = edge.synthetic ? 0.045 : 0.075;
+    const displacement = dist - ideal;
+    const force = displacement * stiffness * alpha;
+    const fx = (dx / dist) * force;
+    const fy = (dy / dist) * force;
+
+    if (a.id !== pinnedNodeId) {
+      a.vx += fx;
+      a.vy += fy;
+    }
+    if (b.id !== pinnedNodeId) {
+      b.vx -= fx;
+      b.vy -= fy;
+    }
+  }
+
+  // 3. Center gravity + velocity damping integration
+  const damping = 0.82;
+  for (const node of nodes) {
+    if (node.id === pinnedNodeId) {
+      node.vx = 0;
+      node.vy = 0;
+      continue;
+    }
+    const gravity = node.id === "hub:core" ? params.centerForce * 2.8 : params.centerForce;
+    node.vx += -node.x * gravity * alpha;
+    node.vy += -node.y * gravity * alpha;
+
+    node.vx *= damping;
+    node.vy *= damping;
+
+    // Clamp max velocity for smooth motion
+    const speed = Math.sqrt(node.vx * node.vx + node.vy * node.vy);
+    if (speed > 26) {
+      node.vx = (node.vx / speed) * 26;
+      node.vy = (node.vy / speed) * 26;
+    }
+
+    node.x += node.vx;
+    node.y += node.vy;
+  }
+}

@@ -63,6 +63,8 @@ export function NeuralLabView({
   const [selectedNodeId, setSelectedNodeId] = React.useState<string | null>(
     null,
   );
+  const [selectedSyntheticNode, setSelectedSyntheticNode] =
+    React.useState<GraphNode3D | null>(null);
   const [inspectorOpen, setInspectorOpen] = React.useState(false);
 
   const [cascadeSteps, setCascadeSteps] = React.useState<CascadeStep[]>([]);
@@ -174,16 +176,19 @@ export function NeuralLabView({
     ],
   );
 
-  const selectedNode = React.useMemo(
-    () =>
-      selectedNodeId
-        ? (layout.nodes.find((n) => n.id === selectedNodeId) ?? null)
-        : null,
-    [layout.nodes, selectedNodeId],
-  );
+  const selectedNode = React.useMemo(() => {
+    if (!selectedNodeId) return null;
+    const fromLayout = layout.nodes.find((n) => n.id === selectedNodeId);
+    if (fromLayout) return fromLayout;
+    if (selectedSyntheticNode && selectedSyntheticNode.id === selectedNodeId) {
+      return selectedSyntheticNode;
+    }
+    return null;
+  }, [layout.nodes, selectedNodeId, selectedSyntheticNode]);
 
   const handleSelectNode = React.useCallback((node: GraphNode3D) => {
     setSelectedNodeId(node.id);
+    setSelectedSyntheticNode(node.kind === "hub" ? node : null);
     setInspectorOpen(true);
   }, []);
 
