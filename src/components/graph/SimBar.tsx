@@ -21,6 +21,7 @@ export interface SimResponseState {
 
 export interface SimBarProps {
   initialQuery?: string | null;
+  onInitialQueryConsumed?: () => void;
   onCascadeUpdate: (
     chains: CascadeChain[],
     telemetry: SimTelemetry | null,
@@ -31,6 +32,7 @@ export interface SimBarProps {
 
 export function SimBar({
   initialQuery,
+  onInitialQueryConsumed,
   onCascadeUpdate,
   onClearCascade,
   onAuthRequired,
@@ -44,14 +46,17 @@ export function SimBar({
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
 
   const mountedRef = React.useRef(true);
+  const inFlightRef = React.useRef(false);
   const lastInitialQueryRef = React.useRef<string | null>(null);
   const onCascadeUpdateRef = React.useRef(onCascadeUpdate);
   const onAuthRequiredRef = React.useRef(onAuthRequired);
+  const onInitialQueryConsumedRef = React.useRef(onInitialQueryConsumed);
 
   React.useEffect(() => {
     onCascadeUpdateRef.current = onCascadeUpdate;
     onAuthRequiredRef.current = onAuthRequired;
-  }, [onCascadeUpdate, onAuthRequired]);
+    onInitialQueryConsumedRef.current = onInitialQueryConsumed;
+  }, [onCascadeUpdate, onAuthRequired, onInitialQueryConsumed]);
 
   React.useEffect(() => {
     mountedRef.current = true;
@@ -62,10 +67,11 @@ export function SimBar({
 
   const executeSimulation = React.useCallback(async (rawScenario: string) => {
     const trimmed = rawScenario.trim();
-    if (!trimmed) {
+    if (!trimmed || inFlightRef.current) {
       return;
     }
 
+    inFlightRef.current = true;
     setIsStreaming(true);
     setPanelOpen(true);
     setErrorMessage(null);
@@ -103,6 +109,7 @@ export function SimBar({
         );
       }
     } finally {
+      inFlightRef.current = false;
       if (mountedRef.current) {
         setIsStreaming(false);
       }
@@ -111,17 +118,22 @@ export function SimBar({
 
   React.useEffect(() => {
     const trimmed = initialQuery?.trim() ?? "";
-    if (!trimmed || trimmed === lastInitialQueryRef.current) {
+    if (!trimmed) {
+      lastInitialQueryRef.current = null;
+      return;
+    }
+    if (trimmed === lastInitialQueryRef.current) {
       return;
     }
     lastInitialQueryRef.current = trimmed;
     setScenario(trimmed);
+    onInitialQueryConsumedRef.current?.();
     void executeSimulation(trimmed);
   }, [initialQuery, executeSimulation]);
 
   const handleSubmit = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (isStreaming) {
+    if (isStreaming || inFlightRef.current) {
       return;
     }
     void executeSimulation(scenario);

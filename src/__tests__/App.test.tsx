@@ -246,6 +246,36 @@ describe("App", () => {
         screen.getByText(/Cascade trace ready for disk full\./i),
       ).toBeInTheDocument();
     });
+
+    // Navigating away from "sim" and back to "sim" does not re-run the old query
+    fireEvent.click(within(rail).getByRole("link", { name: "Situation" }));
+    expect(
+      await screen.findByRole("heading", { name: "Situation HUD" }),
+    ).toBeInTheDocument();
+
+    fireEvent.click(within(rail).getByRole("link", { name: "What-If Sim" }));
+    expect(
+      await screen.findByRole("heading", { name: "Neural Memory Constellation" }),
+    ).toBeInTheDocument();
+    expect(streamSimSpy).toHaveBeenCalledTimes(1);
+
+    // Re-triggering the same scenario from CommandPalette runs it again
+    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+    const paletteAgain = screen.getByRole("dialog", {
+      name: "Command palette",
+    });
+    fireEvent.change(within(paletteAgain).getByRole("textbox"), {
+      target: { value: "vps disk hits 100%" },
+    });
+    fireEvent.click(
+      within(paletteAgain).getByRole("button", {
+        name: /Run Sim: "vps disk hits 100%"/i,
+      }),
+    );
+
+    await waitFor(() => {
+      expect(streamSimSpy).toHaveBeenCalledTimes(2);
+    });
   });
 
   it("recovers from HTTP 401 ApiAuthError by opening TokenPromptModal, saving token via setAuthToken, and retrying", async () => {

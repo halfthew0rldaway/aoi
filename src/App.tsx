@@ -266,11 +266,15 @@ export function App() {
   }, [promptForAuth]);
 
   const handleSelectSurface = React.useCallback((surface: ActiveSurface) => {
+    if (surface !== "sim") {
+      setSimQuery(null);
+    }
     setActiveSurface(surface);
     setMobileNavOpen(false);
   }, []);
 
   const handleSelectNode = React.useCallback((name: string) => {
+    setSimQuery(null);
     setSelectedNodeName(name);
     setActiveSurface("situation");
     setMobileNavOpen(false);
@@ -321,6 +325,10 @@ export function App() {
     setSimQuery(scenario);
     setActiveSurface("sim");
     setMobileNavOpen(false);
+  }, []);
+
+  const handleSimQueryConsumed = React.useCallback(() => {
+    setSimQuery(null);
   }, []);
 
   const handleRunDoctorHeal = React.useCallback(async () => {
@@ -408,6 +416,7 @@ export function App() {
           graphData={graphData}
           knowledgeFilter={knowledgeFilter}
           initialSimQuery={activeSurface === "sim" ? simQuery : null}
+          onSimQueryConsumed={handleSimQueryConsumed}
           onRefreshGraph={refreshMemoryGraph}
           onAuthRequired={handleAuthRequired}
         />
@@ -442,6 +451,8 @@ export function App() {
           knowledgeFilter={knowledgeFilter}
           nodes={nodes}
           counts={counts}
+          protocol={activeProtocol}
+          onSelectProtocol={(mode) => void handleSelectProtocol(mode)}
           onSelectSurface={handleSelectSurface}
           onSelectNode={handleSelectNode}
           onSelectKnowledge={handleSelectKnowledge}

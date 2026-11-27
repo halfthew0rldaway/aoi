@@ -126,14 +126,13 @@ async def run_cli_json(args: list[str], timeout: float = 20.0) -> dict[str, Any]
         return None
 
 
-async def run_protocol(mode: str, hours: float | None = None) -> dict[str, Any] | None:
+async def run_protocol(mode: str, hours: float | None = None) -> tuple[int, str, str]:
     if mode not in ALLOWED_PROTOCOLS:
         raise ValueError(f"Unsupported protocol mode: {mode}")
     cmd = ["friday-protocol", mode]
     if hours is not None:
         cmd.extend(["--hours", str(hours)])
-    await run_cli_exec(cmd)
-    return await run_cli_json(["friday-protocol", "--json"])
+    return await run_cli_exec(cmd)
 
 
 async def run_sentinel() -> dict[str, Any] | None:

@@ -22,6 +22,7 @@ export interface NeuralLabViewProps {
   graphData: MemoryGraphData | null;
   knowledgeFilter?: KnowledgeFilter;
   initialSimQuery?: string | null;
+  onSimQueryConsumed?: () => void;
   onRefreshGraph?: () => void | Promise<void>;
   onAuthRequired?: () => void;
 }
@@ -46,6 +47,7 @@ export function NeuralLabView({
   graphData,
   knowledgeFilter = "all",
   initialSimQuery,
+  onSimQueryConsumed,
   onRefreshGraph,
   onAuthRequired,
 }: NeuralLabViewProps) {
@@ -336,6 +338,7 @@ export function NeuralLabView({
 
       <SimBar
         initialQuery={initialSimQuery}
+        onInitialQueryConsumed={onSimQueryConsumed}
         onCascadeUpdate={handleCascadeUpdate}
         onClearCascade={handleClearCascade}
         onAuthRequired={() => onAuthRequired?.()}

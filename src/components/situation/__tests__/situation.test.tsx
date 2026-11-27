@@ -287,6 +287,84 @@ describe("NodeInspectorDrawer", () => {
       expect(onAuthRequired).toHaveBeenCalledTimes(1);
     });
   });
+
+  it("ignores stale runNodeAction results and errors when switching nodes or closing while in flight", async () => {
+    const fedoraNode = SAMPLE_NODES.find((n) => n.name === "fedora")!;
+    const vpsNode = SAMPLE_NODES.find((n) => n.name === "vps")!;
+    const onActionResult = vi.fn();
+    const onAuthRequired = vi.fn();
+
+    let rejectFirst!: (err: Error) => void;
+    let resolveSecond!: (val: { ok: boolean; node: string; action: string; output: unknown }) => void;
+
+    vi.spyOn(nexusApi, "runNodeAction")
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectFirst = reject;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+
+    const { rerender } = render(
+      <NodeInspectorDrawer
+        node={fedoraNode}
+        sentinel={SAMPLE_SENTINEL}
+        onClose={vi.fn()}
+        onActionResult={onActionResult}
+        onAuthRequired={onAuthRequired}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Sync UNDIRA Kulon/i }));
+
+    // Switch to vps before fedora action finishes
+    rerender(
+      <NodeInspectorDrawer
+        node={vpsNode}
+        sentinel={SAMPLE_SENTINEL}
+        onClose={vi.fn()}
+        onActionResult={onActionResult}
+        onAuthRequired={onAuthRequired}
+      />,
+    );
+
+    // Reject the stale fedora request with an auth error + generic error
+    rejectFirst(new ApiAuthError());
+    await waitFor(() => {
+      expect(onAuthRequired).not.toHaveBeenCalled();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+
+    // Start vps action then close drawer (node=null) before it resolves
+    fireEvent.click(
+      screen.getByRole("button", { name: /Run friday-doctor --heal/i }),
+    );
+    rerender(
+      <NodeInspectorDrawer
+        node={null}
+        sentinel={SAMPLE_SENTINEL}
+        onClose={vi.fn()}
+        onActionResult={onActionResult}
+        onAuthRequired={onAuthRequired}
+      />,
+    );
+
+    resolveSecond({
+      ok: true,
+      node: "vps",
+      action: "doctor_heal",
+      output: { checks: [] },
+    });
+    await waitFor(() => {
+      expect(onActionResult).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe("PocketDockPanel", () => {

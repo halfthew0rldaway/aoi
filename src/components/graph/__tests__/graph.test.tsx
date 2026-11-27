@@ -1,3 +1,4 @@
+import * as React from "react";
 import {
   cleanup,
   fireEvent,
@@ -370,6 +371,48 @@ describe("NeuralLabView & MemoryInspector", () => {
       screen.getByText(/Pruned stale commute rules and reinforced Tailscale ACL edge\./i),
     ).toBeInTheDocument();
   });
+
+  it("keeps Forget Rule confirmation visible when onRefreshGraph removes the node and clears it on next non-null node", async () => {
+    vi.spyOn(nexusApi, "forgetRule").mockResolvedValue({ ok: true, removed: 1 });
+
+    function StatefulGraphHarness() {
+      const [data, setData] = React.useState<MemoryGraphData>(SAMPLE_GRAPH_DATA);
+      return (
+        <NeuralLabView
+          graphData={data}
+          knowledgeFilter="all"
+          onRefreshGraph={() => {
+            setData((prev) => ({
+              ...prev,
+              rules: prev.rules.filter((r) => r.id !== 1),
+            }));
+          }}
+          onAuthRequired={vi.fn()}
+        />
+      );
+    }
+
+    render(<StatefulGraphHarness />);
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /Bind Friday bridge strictly to Tailscale IP/i,
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: /Forget Rule/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("Removed 1 rule");
+    });
+
+    // Selecting a different non-null node clears the previous feedback
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /Sync UNDIRA kulon deadlines/i,
+      }),
+    );
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
 });
 
 describe("SimBar & Domino Simulation", () => {
@@ -557,6 +600,71 @@ describe("SimBar & Domino Simulation", () => {
     const svg = screen.getByTestId("constellation-svg-fallback");
     await waitFor(() => {
       expect(svg.querySelectorAll('line[data-active="true"]').length).toBe(1);
+    });
+  });
+
+  it("resets lastInitialQueryRef when initialQuery becomes null so the same scenario can re-run, and guards in-flight duplicate submissions", async () => {
+    let resolveFirst!: () => void;
+    const streamSpy = vi
+      .spyOn(nexusApi, "streamSim")
+      .mockImplementationOnce(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockResolvedValueOnce();
+
+    const onInitialQueryConsumed = vi.fn();
+
+    const { rerender } = render(
+      <SimBar
+        initialQuery="vps disk full"
+        onInitialQueryConsumed={onInitialQueryConsumed}
+        onCascadeUpdate={vi.fn()}
+        onAuthRequired={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(streamSpy).toHaveBeenCalledTimes(1);
+      expect(onInitialQueryConsumed).toHaveBeenCalledTimes(1);
+    });
+
+    // Duplicate submit while first stream is still in-flight should be ignored
+    const form = screen
+      .getByLabelText(/What-if simulation scenario/i)
+      .closest("form")!;
+    fireEvent.submit(form);
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+
+    resolveFirst();
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: /Run Sim/i })).not.toBeDisabled();
+    });
+
+    // Clearing initialQuery to null then passing the same scenario again re-runs it
+    rerender(
+      <SimBar
+        initialQuery={null}
+        onInitialQueryConsumed={onInitialQueryConsumed}
+        onCascadeUpdate={vi.fn()}
+        onAuthRequired={vi.fn()}
+      />,
+    );
+
+    rerender(
+      <SimBar
+        initialQuery="vps disk full"
+        onInitialQueryConsumed={onInitialQueryConsumed}
+        onCascadeUpdate={vi.fn()}
+        onAuthRequired={vi.fn()}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(streamSpy).toHaveBeenCalledTimes(2);
+      expect(onInitialQueryConsumed).toHaveBeenCalledTimes(2);
     });
   });
 });

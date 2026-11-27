@@ -44,6 +44,7 @@ export function MemoryInspector({
   const selectedId = node?.id ?? null;
   const mountedRef = React.useRef(true);
   const selectedIdRef = React.useRef<string | null>(selectedId);
+  const prevNonNullNodeIdRef = React.useRef<string | null>(node?.id ?? null);
 
   React.useEffect(() => {
     mountedRef.current = true;
@@ -57,9 +58,25 @@ export function MemoryInspector({
   }, [selectedId]);
 
   React.useEffect(() => {
-    setFeedback(null);
-    setErrorMessage(null);
-    if (node?.kind === "causal") {
+    if (!open) {
+      setFeedback(null);
+      setErrorMessage(null);
+      setForgetting(false);
+      prevNonNullNodeIdRef.current = null;
+    }
+  }, [open]);
+
+  React.useEffect(() => {
+    if (!node) {
+      return;
+    }
+    if (node.id !== prevNonNullNodeIdRef.current) {
+      setFeedback(null);
+      setErrorMessage(null);
+      setForgetting(false);
+      prevNonNullNodeIdRef.current = node.id;
+    }
+    if (node.kind === "causal") {
       setCause(node.label);
       const raw = node.raw as CausalNodeRaw | undefined;
       const primary = raw?.outgoing?.[0] ?? raw?.incoming?.[0];
@@ -132,7 +149,10 @@ export function MemoryInspector({
         );
       }
     } finally {
-      if (mountedRef.current) {
+      if (
+        mountedRef.current &&
+        (selectedIdRef.current === targetNodeId || selectedIdRef.current === null)
+      ) {
         setForgetting(false);
       }
     }

@@ -322,6 +322,112 @@ def test_auth_token_required_when_configured(tmp_path: Path) -> None:
     assert authed.json()["protocol"]["mode"] == "workshop"
 
 
+def test_auth_non_ascii_header_returns_401_not_500(tmp_path: Path) -> None:
+    from friday_api import create_app
+
+    ws = _seed_workspace(tmp_path)
+    app = create_app(workspace_dir=ws, live_mode=False, api_token="secret123")
+    client = TestClient(app)
+
+    non_ascii_utf8 = client.post(
+        "/api/protocol",
+        json={"mode": "workshop"},
+        headers=[(b"authorization", "Bearer café".encode("utf-8"))],
+    )
+    assert non_ascii_utf8.status_code == 401
+
+    non_ascii_latin1 = client.post(
+        "/api/protocol",
+        json={"mode": "workshop"},
+        headers=[(b"authorization", "Bearer café".encode("latin-1"))],
+    )
+    assert non_ascii_latin1.status_code == 401
+
+
+def test_protocol_hours_validation_returns_422(tmp_path: Path) -> None:
+    from friday_api import create_app
+
+    ws = _seed_workspace(tmp_path)
+    app = create_app(workspace_dir=ws, live_mode=False)
+    client = TestClient(app)
+
+    for bad_hours in (0, -1, 8761, 1e12):
+        res = client.post("/api/protocol", json={"mode": "workshop", "hours": bad_hours})
+        assert res.status_code == 422, f"Expected 422 for hours={bad_hours}, got {res.status_code}"
+
+    for raw_payload in (
+        '{"mode": "workshop", "hours": NaN}',
+        '{"mode": "workshop", "hours": Infinity}',
+        '{"mode": "workshop", "hours": "NaN"}',
+    ):
+        res = client.post(
+            "/api/protocol",
+            content=raw_payload,
+            headers={"Content-Type": "application/json"},
+        )
+        assert res.status_code == 422, f"Expected 422 for payload={raw_payload}, got {res.status_code}"
+
+
+def test_pocketdock_malformed_task_ints_return_422(tmp_path: Path) -> None:
+    from friday_api import create_app
+
+    ws = _seed_workspace(tmp_path)
+    app = create_app(
+        workspace_dir=ws,
+        live_mode=False,
+        pocketdock_url=f"http://127.0.0.1:{_unused_local_port()}",
+    )
+    client = TestClient(app)
+
+    bad_tasks = [
+        {"id": "t1", "title": "Bad priority", "priorityWeight": "high"},
+        {"id": "t2", "title": "Bad createdAt", "createdAt": "not-a-timestamp"},
+        {"id": "t3", "title": "Bad updatedAt", "updatedAt": None},
+        {"id": "t4", "title": "Bad dueAt", "dueAt": "tomorrow"},
+        {"id": "t5", "title": "Bad completedAt", "completedAt": True},
+    ]
+    for bad_task in bad_tasks:
+        res = client.post("/api/pocketdock/push", json={"tasks": [bad_task]})
+        assert res.status_code == 422, f"Expected 422 for {bad_task}, got {res.status_code}"
+
+
+def test_live_cli_non_zero_exit_codes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import cli_runner
+    from friday_api import create_app
+
+    ws = _seed_workspace(tmp_path)
+    app = create_app(workspace_dir=ws, live_mode=True)
+    client = TestClient(app)
+
+    async def fail_cli(args: list[str], timeout: float = 20.0) -> tuple[int, str, str]:
+        return 1, "", f"failed: {' '.join(args)}"
+
+    monkeypatch.setattr(cli_runner, "run_cli_exec", fail_cli)
+
+    proto_res = client.post("/api/protocol", json={"mode": "workshop"})
+    assert proto_res.status_code == 502
+
+    node_res = client.post(
+        "/api/nodes/fedora/action",
+        json={"action": "kulon_sync"},
+    )
+    assert node_res.status_code == 200
+    node_body = node_res.json()
+    assert node_body["ok"] is False
+    assert node_body["output"]["returncode"] == 1
+
+    link_res = client.post(
+        "/api/memory/link",
+        json={
+            "cause": "disk_full",
+            "relation": "breaks",
+            "effect": "sync",
+            "confidence": 0.9,
+        },
+    )
+    assert link_res.status_code == 502
+
+
 def test_sim_and_council_sse_streams(tmp_path: Path) -> None:
     from friday_api import create_app
 

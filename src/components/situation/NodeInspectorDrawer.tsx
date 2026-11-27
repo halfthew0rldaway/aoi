@@ -146,7 +146,20 @@ export function NodeInspectorDrawer({
   );
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
 
+  const mountedRef = React.useRef(true);
+  const activeNodeNameRef = React.useRef<string | null>(node?.name ?? null);
+  const requestTokenRef = React.useRef(0);
+
   React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  React.useEffect(() => {
+    activeNodeNameRef.current = node?.name ?? null;
+    requestTokenRef.current += 1;
     setLastResult(null);
     setErrorMessage(null);
     setRunningKey(null);
@@ -170,17 +183,33 @@ export function NodeInspectorDrawer({
   }
 
   const executeAction = async (action: string, target?: string) => {
+    const targetNodeName = node.name;
+    const requestToken = requestTokenRef.current;
     const key = target ? `${action}:${target}` : action;
     setRunningKey(key);
     setErrorMessage(null);
     try {
       const result =
         target !== undefined
-          ? await nexusApi.runNodeAction(node.name, action, target)
-          : await nexusApi.runNodeAction(node.name, action);
+          ? await nexusApi.runNodeAction(targetNodeName, action, target)
+          : await nexusApi.runNodeAction(targetNodeName, action);
+      if (
+        !mountedRef.current ||
+        activeNodeNameRef.current !== targetNodeName ||
+        requestTokenRef.current !== requestToken
+      ) {
+        return;
+      }
       setLastResult(result);
       onActionResult?.(result);
     } catch (error) {
+      if (
+        !mountedRef.current ||
+        activeNodeNameRef.current !== targetNodeName ||
+        requestTokenRef.current !== requestToken
+      ) {
+        return;
+      }
       if (error instanceof ApiAuthError) {
         onAuthRequired();
       } else {
@@ -189,7 +218,13 @@ export function NodeInspectorDrawer({
         );
       }
     } finally {
-      setRunningKey(null);
+      if (
+        mountedRef.current &&
+        activeNodeNameRef.current === targetNodeName &&
+        requestTokenRef.current === requestToken
+      ) {
+        setRunningKey(null);
+      }
     }
   };
 

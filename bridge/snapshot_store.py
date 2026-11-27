@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
 import uuid
@@ -452,17 +453,45 @@ class SnapshotStore:
 
         return chains
 
-    def list_ephemeral_tasks(self) -> list[dict[str, Any]]:
-        return sorted(
-            self.ephemeral_tasks.values(),
-            key=lambda t: (int(t.get("priorityWeight", 2)), int(t.get("updatedAt", 0))),
-            reverse=True,
-        )
+    @staticmethod
+    def _parse_int(value: Any, field_name: str, *, allow_none: bool = False) -> int | None:
+        if value is None:
+            if allow_none:
+                return None
+            raise ValueError(f"Field '{field_name}' must be an integer, got null")
+        if isinstance(value, bool):
+            raise ValueError(f"Field '{field_name}' must be an integer, got boolean")
+        if isinstance(value, int):
+            return value
+        if isinstance(value, float):
+            if not math.isfinite(value) or not value.is_integer():
+                raise ValueError(f"Field '{field_name}' must be a finite integer")
+            return int(value)
+        if isinstance(value, str):
+            stripped = value.strip()
+            if not stripped:
+                raise ValueError(f"Field '{field_name}' must be an integer, got empty string")
+            try:
+                return int(stripped, 10)
+            except ValueError as exc:
+                raise ValueError(f"Field '{field_name}' must be an integer: {value!r}") from exc
+        raise ValueError(f"Field '{field_name}' must be an integer, got {type(value).__name__}")
 
-    def upsert_ephemeral_tasks(self, incoming: list[dict[str, Any]]) -> tuple[int, list[dict[str, Any]]]:
-        applied = 0
+    @classmethod
+    def _safe_sort_int(cls, value: Any, fallback: int = 0) -> int:
+        try:
+            parsed = cls._parse_int(value, "sort", allow_none=True)
+            return fallback if parsed is None else parsed
+        except ValueError:
+            return fallback
+
+    @classmethod
+    def normalize_ephemeral_tasks(cls, incoming: list[dict[str, Any]]) -> list[dict[str, Any]]:
         now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
+        normalized: list[dict[str, Any]] = []
         for raw in incoming:
+            if not isinstance(raw, dict):
+                raise ValueError("Each task must be an object")
             task = dict(raw)
             task_id = str(task.get("id") or uuid.uuid4())
             task["id"] = task_id
@@ -476,8 +505,36 @@ class SnapshotStore:
             task.setdefault("updatedAt", now_ms)
             task.setdefault("completedAt", None)
 
+            task["priorityWeight"] = cls._parse_int(task["priorityWeight"], "priorityWeight")
+            task["createdAt"] = cls._parse_int(task["createdAt"], "createdAt")
+            task["updatedAt"] = cls._parse_int(task["updatedAt"], "updatedAt")
+            task["dueAt"] = cls._parse_int(task["dueAt"], "dueAt", allow_none=True)
+            task["completedAt"] = cls._parse_int(task["completedAt"], "completedAt", allow_none=True)
+            normalized.append(task)
+        return normalized
+
+    def list_ephemeral_tasks(self) -> list[dict[str, Any]]:
+        return sorted(
+            self.ephemeral_tasks.values(),
+            key=lambda t: (
+                self._safe_sort_int(t.get("priorityWeight"), 2),
+                self._safe_sort_int(t.get("updatedAt"), 0),
+            ),
+            reverse=True,
+        )
+
+    def upsert_ephemeral_tasks(self, incoming: list[dict[str, Any]]) -> tuple[int, list[dict[str, Any]]]:
+        normalized = self.normalize_ephemeral_tasks(incoming)
+        applied = 0
+        for task in normalized:
+            task_id = str(task["id"])
             existing = self.ephemeral_tasks.get(task_id)
-            if existing is None or int(task["updatedAt"]) >= int(existing.get("updatedAt", 0)):
+            existing_updated = (
+                self._safe_sort_int(existing.get("updatedAt"), 0)
+                if existing is not None
+                else 0
+            )
+            if existing is None or int(task["updatedAt"]) >= existing_updated:
                 self.ephemeral_tasks[task_id] = task
                 applied += 1
 

@@ -3,19 +3,23 @@ from __future__ import annotations
 import copy
 import hmac
 import json
+import math
 import os
 from pathlib import Path
 from typing import Any, AsyncIterator
 
 import httpx
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from cli_runner import (
     ALLOWED_PROTOCOLS,
     DEFAULT_NODES,
+    run_cli_json,
     run_council,
     run_graph_link,
     run_graph_predict,
@@ -32,7 +36,14 @@ from snapshot_store import SnapshotStore
 
 class ProtocolRequest(BaseModel):
     mode: str
-    hours: float | None = None
+    hours: float | None = Field(default=None, gt=0, le=8760)
+
+    @field_validator("hours")
+    @classmethod
+    def validate_hours_finite(cls, value: float | None) -> float | None:
+        if value is not None and not math.isfinite(value):
+            raise ValueError("hours must be a finite number")
+        return value
 
 
 class NodeActionRequest(BaseModel):
@@ -68,6 +79,16 @@ class PocketDockPushRequest(BaseModel):
 
 def _sse_event(event: str, payload: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(payload)}\n\n"
+
+
+def _sanitize_json_value(value: Any) -> Any:
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, list):
+        return [_sanitize_json_value(item) for item in value]
+    if isinstance(value, dict):
+        return {k: _sanitize_json_value(v) for k, v in value.items()}
+    return value
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -115,11 +136,23 @@ def create_app(
 
     app = FastAPI(title="FRIDAY // NEXUS Bridge", version="0.1.0")
 
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception_handler(
+        _request: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=422,
+            content={"detail": _sanitize_json_value(jsonable_encoder(exc.errors()))},
+        )
+
     def require_auth(authorization: str | None = Header(default=None)) -> None:
         if not resolved_token:
             return
         expected = f"Bearer {resolved_token}"
-        if not authorization or not hmac.compare_digest(authorization, expected):
+        if not authorization or not hmac.compare_digest(
+            authorization.encode("utf-8"),
+            expected.encode("utf-8"),
+        ):
             raise HTTPException(status_code=401, detail="Unauthorized")
 
     def _pd_headers() -> dict[str, str]:
@@ -167,7 +200,24 @@ def create_app(
             proto = store.set_protocol_overlay(body.mode, hours=body.hours)
             return {"ok": True, "protocol": proto}
 
-        cli_proto = await run_protocol(body.mode, hours=body.hours)
+        rc, stdout, stderr = await run_protocol(body.mode, hours=body.hours)
+        if rc != 0:
+            detail = stderr or stdout or f"friday-protocol failed with exit code {rc}"
+            raise HTTPException(status_code=502, detail=detail)
+
+        cli_proto: dict[str, Any] | None = None
+        if stdout:
+            try:
+                parsed = json.loads(stdout)
+                if isinstance(parsed, dict) and parsed.get("mode"):
+                    cli_proto = parsed
+            except json.JSONDecodeError:
+                pass
+        if cli_proto is None:
+            queried = await run_cli_json(["friday-protocol", "--json"])
+            if isinstance(queried, dict) and queried.get("mode"):
+                cli_proto = queried
+
         proto = cli_proto if cli_proto is not None else store.get_protocol()
         return {"ok": True, "protocol": proto}
 
@@ -213,7 +263,10 @@ def create_app(
             }
 
         output = await run_node_action(name, body.action, body.target)
-        return {"ok": True, "node": name, "action": body.action, "output": output}
+        ok = True
+        if isinstance(output, dict) and "returncode" in output:
+            ok = output["returncode"] == 0
+        return {"ok": ok, "node": name, "action": body.action, "output": output}
 
     @app.get("/api/memory/graph")
     async def get_memory_graph(q: str = Query(default="")) -> dict[str, Any]:
@@ -240,7 +293,10 @@ def create_app(
 
         edge = await run_graph_link(body.cause, body.relation, body.effect, body.confidence)
         if edge is None:
-            edge = store.link_overlay(body.cause, body.relation, body.effect, body.confidence)
+            raise HTTPException(
+                status_code=502,
+                detail="friday-graph link failed in live mode",
+            )
         return {"ok": True, "edge": edge}
 
     @app.post("/api/sim", dependencies=[Depends(require_auth)])
@@ -421,11 +477,16 @@ def create_app(
     @app.post("/api/pocketdock/push", dependencies=[Depends(require_auth)])
     async def post_pocketdock_push(body: PocketDockPushRequest) -> dict[str, Any]:
         try:
+            normalized_tasks = store.normalize_ephemeral_tasks(body.tasks)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        try:
             async with httpx.AsyncClient(timeout=5.0) as client:
                 push_resp = await client.post(
                     f"{resolved_pd_url}/api/v1/sync/push",
                     headers=_pd_headers(),
-                    json={"tasks": body.tasks},
+                    json={"tasks": normalized_tasks},
                 )
                 push_resp.raise_for_status()
                 list_resp = await client.get(
@@ -438,11 +499,14 @@ def create_app(
                 return {
                     "ok": True,
                     "reachable": True,
-                    "applied": len(body.tasks),
+                    "applied": len(normalized_tasks),
                     "tasks": tasks if isinstance(tasks, list) else [],
                 }
         except (httpx.RequestError, httpx.HTTPStatusError, ValueError):
-            applied, tasks = store.upsert_ephemeral_tasks(body.tasks)
+            try:
+                applied, tasks = store.upsert_ephemeral_tasks(normalized_tasks)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
             return {
                 "ok": True,
                 "reachable": False,

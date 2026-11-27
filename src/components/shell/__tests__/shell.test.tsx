@@ -149,6 +149,37 @@ describe("LeftRail", () => {
     fireEvent.click(screen.getByRole("button", { name: "Close navigation" }));
     expect(onCloseMobile).toHaveBeenCalledTimes(1);
   });
+
+  it("closes mobile drawer on Escape and switches protocol mode inside mobile LeftRail", () => {
+    const onCloseMobile = vi.fn();
+    const onSelectProtocol = vi.fn();
+
+    render(
+      <LeftRail
+        activeSurface="situation"
+        activeNodeName={null}
+        knowledgeFilter="all"
+        nodes={SAMPLE_NODES}
+        counts={{ rules: 18, edges: 12, skills: 20, dreams: 5 }}
+        protocol={{ mode: "workshop", title: "Workshop Deep Focus" }}
+        onSelectProtocol={onSelectProtocol}
+        onSelectSurface={vi.fn()}
+        onSelectNode={vi.fn()}
+        onSelectKnowledge={vi.fn()}
+        mobileOpen={true}
+        onCloseMobile={onCloseMobile}
+      />,
+    );
+
+    const workshopBtn = screen.getByRole("button", { name: "workshop" });
+    expect(workshopBtn).toHaveAttribute("aria-pressed", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: "barndoor" }));
+    expect(onSelectProtocol).toHaveBeenCalledWith("barndoor");
+
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(onCloseMobile).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("TopBar", () => {

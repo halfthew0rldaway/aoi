@@ -2,10 +2,13 @@ import * as React from "react";
 import { X } from "lucide-react";
 
 import { TreeNav, type TreeNavItem } from "@/components/ui/tree-nav";
+import { cn } from "@/lib/utils";
 import type {
   ActiveSurface,
   KnowledgeFilter,
   NodeInfo,
+  ProtocolMode,
+  ProtocolState,
 } from "@/types/nexus";
 
 export interface LeftRailProps {
@@ -14,12 +17,27 @@ export interface LeftRailProps {
   knowledgeFilter: KnowledgeFilter;
   nodes: NodeInfo[];
   counts: { rules: number; edges: number; skills: number; dreams: number };
+  protocol?: ProtocolState;
+  onSelectProtocol?: (mode: ProtocolMode) => void;
   onSelectSurface: (s: ActiveSurface) => void;
   onSelectNode: (name: string) => void;
   onSelectKnowledge: (k: KnowledgeFilter) => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
+
+const DEFAULT_PROTOCOL: ProtocolState = {
+  mode: "normal",
+  title: "Normal Operations",
+};
+
+const PROTOCOL_MODES: readonly ProtocolMode[] = [
+  "normal",
+  "workshop",
+  "afterhours",
+  "barndoor",
+  "ghost",
+];
 
 const SURFACE_ITEMS: TreeNavItem[] = [
   { label: "Situation", href: "#situation" },
@@ -49,6 +67,8 @@ function RailSections({
   knowledgeFilter,
   nodes,
   counts,
+  protocol = DEFAULT_PROTOCOL,
+  onSelectProtocol,
   onSelectSurface,
   onSelectNode,
   onSelectKnowledge,
@@ -174,6 +194,42 @@ function RailSections({
           onSelect={handleKnowledgeSelect}
         />
       </section>
+
+      {closeIfMobile && (
+        <section
+          aria-label="Protocol mode"
+          className="border-t border-white/[0.08] pt-4 md:hidden"
+        >
+          <h2 className="mb-2 px-2 text-[11px] font-medium text-neutral-500">
+            Protocol
+          </h2>
+          <div
+            role="group"
+            aria-label="Mobile protocol mode"
+            className="flex flex-wrap gap-1.5 px-2"
+          >
+            {PROTOCOL_MODES.map((mode) => {
+              const isActive = protocol.mode === mode;
+              return (
+                <button
+                  key={mode}
+                  type="button"
+                  aria-pressed={isActive}
+                  onClick={() => onSelectProtocol?.(mode)}
+                  className={cn(
+                    "rounded border px-2 py-1 font-mono-tabular text-[11px] transition-colors duration-150",
+                    isActive
+                      ? "border-white/[0.16] bg-[#141419] font-medium text-[#ededec]"
+                      : "border-white/[0.08] bg-[#09090b] text-[#8e8e93] hover:text-[#ededec]",
+                  )}
+                >
+                  {mode}
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
     </div>
   );
 }
@@ -184,12 +240,27 @@ export function LeftRail({
   knowledgeFilter,
   nodes,
   counts,
+  protocol = DEFAULT_PROTOCOL,
+  onSelectProtocol,
   onSelectSurface,
   onSelectNode,
   onSelectKnowledge,
   mobileOpen,
   onCloseMobile,
 }: LeftRailProps) {
+  React.useEffect(() => {
+    if (!mobileOpen) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onCloseMobile();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [mobileOpen, onCloseMobile]);
+
   return (
     <>
       <aside
@@ -241,6 +312,8 @@ export function LeftRail({
               knowledgeFilter={knowledgeFilter}
               nodes={nodes}
               counts={counts}
+              protocol={protocol}
+              onSelectProtocol={onSelectProtocol}
               onSelectSurface={onSelectSurface}
               onSelectNode={onSelectNode}
               onSelectKnowledge={onSelectKnowledge}
