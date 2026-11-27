@@ -1,0 +1,524 @@
+import * as React from "react";
+import { Html, Line, OrbitControls } from "@react-three/drei";
+import { Canvas } from "@react-three/fiber";
+
+import type { GraphEdge3D, GraphNode3D } from "@/components/graph/graph-layout";
+import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
+import { cn } from "@/lib/utils";
+
+export interface NeuralConstellationProps {
+  nodes: GraphNode3D[];
+  edges: GraphEdge3D[];
+  selectedNodeId: string | null;
+  onSelectNode: (node: GraphNode3D) => void;
+  className?: string;
+}
+
+export function detectWebGLSupport(): boolean {
+  if (
+    typeof window === "undefined" ||
+    typeof document === "undefined" ||
+    typeof window.WebGLRenderingContext === "undefined"
+  ) {
+    return false;
+  }
+
+  try {
+    const canvas = document.createElement("canvas");
+    const gl =
+      canvas.getContext("webgl2", { failIfMajorPerformanceCaveat: false }) ??
+      canvas.getContext("webgl", { failIfMajorPerformanceCaveat: false });
+    if (!gl) {
+      return false;
+    }
+    const loseContext =
+      typeof gl.getExtension === "function"
+        ? gl.getExtension("WEBGL_lose_context")
+        : null;
+    loseContext?.loseContext?.();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+interface CanvasErrorBoundaryProps {
+  onError: () => void;
+  children: React.ReactNode;
+}
+
+interface CanvasErrorBoundaryState {
+  hasError: boolean;
+}
+
+class CanvasErrorBoundary extends React.Component<
+  CanvasErrorBoundaryProps,
+  CanvasErrorBoundaryState
+> {
+  constructor(props: CanvasErrorBoundaryProps) {
+    super(props);
+    this.state = { hasError: false };
+  }
+
+  static getDerivedStateFromError(): CanvasErrorBoundaryState {
+    return { hasError: true };
+  }
+
+  componentDidCatch(): void {
+    this.props.onError();
+  }
+
+  render(): React.ReactNode {
+    if (this.state.hasError) {
+      return null;
+    }
+    return this.props.children;
+  }
+}
+
+function truncateLabel(text: string, maxLength = 26): string {
+  if (text.length <= maxLength) {
+    return text;
+  }
+  return `${text.slice(0, maxLength - 1)}…`;
+}
+
+function buildRingPoints(
+  radius: number,
+  segments = 72,
+): Array<[number, number, number]> {
+  const points: Array<[number, number, number]> = [];
+  for (let i = 0; i <= segments; i += 1) {
+    const angle = (i / segments) * Math.PI * 2;
+    points.push([Math.cos(angle) * radius, 0, Math.sin(angle) * radius]);
+  }
+  return points;
+}
+
+const INNER_RING_POINTS = buildRingPoints(3.2);
+const MID_RING_POINTS = buildRingPoints(5.2);
+const OUTER_RING_POINTS = buildRingPoints(7.0);
+
+function projectToSvg(position: [number, number, number]): {
+  x: number;
+  y: number;
+} {
+  const [px, py, pz] = position;
+  const clampedZ = Math.max(-7, Math.min(7, pz));
+  const perspective = 1 / (1 - clampedZ * 0.045);
+  const rawX = 420 + px * 41 * perspective;
+  const rawY = 260 - py * 34 * perspective;
+  return {
+    x: Math.max(54, Math.min(786, rawX)),
+    y: Math.max(36, Math.min(484, rawY)),
+  };
+}
+
+function NodeGlyph2D({
+  node,
+  cx,
+  cy,
+  isSelected,
+}: {
+  node: GraphNode3D;
+  cx: number;
+  cy: number;
+  isSelected: boolean;
+}) {
+  const activeColor = node.highlighted || isSelected ? "#2b7fff" : "#ededec";
+  const fill = node.dim ? "#52525b" : activeColor;
+  const radius =
+    node.kind === "causal" ? 6.5 : node.kind === "rule" ? 5 : 4.5;
+
+  if (node.kind === "skill") {
+    const size = isSelected || node.highlighted ? 9.5 : 8;
+    return (
+      <g transform={`translate(${cx}, ${cy}) rotate(45)`}>
+        <rect
+          x={-size / 2}
+          y={-size / 2}
+          width={size}
+          height={size}
+          fill={fill}
+          stroke={isSelected ? "#ededec" : "rgba(255,255,255,0.28)"}
+          strokeWidth={isSelected ? 1.5 : 1}
+        />
+      </g>
+    );
+  }
+
+  if (node.kind === "dream") {
+    return (
+      <circle
+        cx={cx}
+        cy={cy}
+        r={radius + (isSelected ? 1.5 : 0)}
+        fill="#09090b"
+        stroke={fill}
+        strokeWidth={isSelected ? 2 : 1.5}
+      />
+    );
+  }
+
+  return (
+    <>
+      {node.kind === "causal" && (
+        <circle
+          cx={cx}
+          cy={cy}
+          r={radius + 4}
+          fill="none"
+          stroke={node.highlighted || isSelected ? "#2b7fff" : "rgba(255,255,255,0.2)"}
+          strokeWidth={1}
+        />
+      )}
+      <circle
+        cx={cx}
+        cy={cy}
+        r={radius + (isSelected ? 1.5 : 0)}
+        fill={fill}
+        stroke={isSelected ? "#ededec" : "rgba(9,9,11,0.9)"}
+        strokeWidth={1.25}
+      />
+    </>
+  );
+}
+
+function ConstellationSvgFallback({
+  nodes,
+  edges,
+  selectedNodeId,
+  onSelectNode,
+}: {
+  nodes: GraphNode3D[];
+  edges: GraphEdge3D[];
+  selectedNodeId: string | null;
+  onSelectNode: (node: GraphNode3D) => void;
+}) {
+  const projectedById = React.useMemo(() => {
+    const map = new Map<string, { x: number; y: number }>();
+    for (const node of nodes) {
+      map.set(node.id, projectToSvg(node.position));
+    }
+    return map;
+  }, [nodes]);
+
+  const hasDimming = nodes.some((n) => n.dim);
+
+  return (
+    <svg
+      data-testid="constellation-svg-fallback"
+      role="img"
+      aria-label="2D Neural Memory Constellation"
+      viewBox="0 0 840 520"
+      className="h-full w-full select-none"
+    >
+      <circle
+        cx={420}
+        cy={260}
+        r={110}
+        fill="none"
+        stroke="rgba(255,255,255,0.06)"
+        strokeDasharray="3 4"
+      />
+      <circle
+        cx={420}
+        cy={260}
+        r={210}
+        fill="none"
+        stroke="rgba(255,255,255,0.05)"
+        strokeDasharray="3 5"
+      />
+
+      <g aria-label="Causal edges">
+        {edges.map((edge) => {
+          const fromPt =
+            projectedById.get(edge.fromId) ?? projectToSvg(edge.from);
+          const toPt = projectedById.get(edge.toId) ?? projectToSvg(edge.to);
+          return (
+            <line
+              key={edge.id}
+              x1={fromPt.x}
+              y1={fromPt.y}
+              x2={toPt.x}
+              y2={toPt.y}
+              data-active={String(edge.active)}
+              stroke={edge.active ? "#2b7fff" : "rgba(255,255,255,0.16)"}
+              strokeWidth={edge.active ? 2 : 1}
+              strokeOpacity={edge.active ? 0.95 : hasDimming ? 0.35 : 1}
+            />
+          );
+        })}
+      </g>
+
+      <g aria-label="Memory nodes">
+        {nodes.map((node) => {
+          const pt = projectedById.get(node.id) ?? projectToSvg(node.position);
+          const isSelected = selectedNodeId === node.id;
+          const opacity = node.dim ? 0.3 : 1;
+
+          return (
+            <g
+              key={node.id}
+              role="button"
+              tabIndex={0}
+              aria-label={`${node.kind}: ${node.label}`}
+              data-node-id={node.id}
+              data-node-kind={node.kind}
+              data-highlighted={String(node.highlighted)}
+              data-dim={String(node.dim)}
+              onClick={() => onSelectNode(node)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  onSelectNode(node);
+                }
+              }}
+              style={{ cursor: "pointer", opacity }}
+            >
+              <title>{`${node.kind.toUpperCase()} · ${node.label}`}</title>
+              <NodeGlyph2D
+                node={node}
+                cx={pt.x}
+                cy={pt.y}
+                isSelected={isSelected}
+              />
+              <text
+                x={pt.x + 11}
+                y={pt.y + 3.5}
+                fill={
+                  isSelected || node.highlighted
+                    ? "#ededec"
+                    : node.dim
+                      ? "#52525b"
+                      : "#a1a1aa"
+                }
+                fontSize={10.5}
+                fontFamily="IBM Plex Mono, ui-monospace, monospace"
+              >
+                {truncateLabel(node.label, 24)}
+              </text>
+            </g>
+          );
+        })}
+      </g>
+    </svg>
+  );
+}
+
+function ConstellationScene3D({
+  nodes,
+  edges,
+  selectedNodeId,
+  onSelectNode,
+  reducedMotion,
+}: {
+  nodes: GraphNode3D[];
+  edges: GraphEdge3D[];
+  selectedNodeId: string | null;
+  onSelectNode: (node: GraphNode3D) => void;
+  reducedMotion: boolean;
+}) {
+  const [hoveredId, setHoveredId] = React.useState<string | null>(null);
+  const hasDimming = nodes.some((n) => n.dim);
+  const highlightedCount = nodes.filter((n) => n.highlighted).length;
+
+  return (
+    <>
+      <color attach="background" args={["#09090b"]} />
+      <ambientLight intensity={0.8} />
+
+      <Line
+        points={INNER_RING_POINTS}
+        color="#ffffff"
+        transparent
+        opacity={0.05}
+        lineWidth={0.75}
+      />
+      <Line
+        points={MID_RING_POINTS}
+        color="#ffffff"
+        transparent
+        opacity={0.05}
+        lineWidth={0.75}
+      />
+      <Line
+        points={OUTER_RING_POINTS}
+        color="#ffffff"
+        transparent
+        opacity={0.04}
+        lineWidth={0.75}
+      />
+
+      {edges.map((edge) => (
+        <Line
+          key={edge.id}
+          points={[edge.from, edge.to]}
+          color={edge.active ? "#2b7fff" : "#ffffff"}
+          lineWidth={edge.active ? 2 : 1}
+          transparent
+          opacity={edge.active ? 0.92 : hasDimming ? 0.06 : 0.16}
+        />
+      ))}
+
+      {nodes.map((node) => {
+        const isSelected = selectedNodeId === node.id;
+        const isHovered = hoveredId === node.id;
+        const baseRadius =
+          node.kind === "causal"
+            ? 0.17
+            : node.kind === "rule"
+              ? 0.14
+              : 0.12;
+        const radius =
+          isSelected || isHovered || node.highlighted
+            ? baseRadius * 1.3
+            : baseRadius;
+
+        const color =
+          isSelected || node.highlighted
+            ? "#2b7fff"
+            : node.dim
+              ? "#52525b"
+              : "#ededec";
+
+        const showLabel =
+          isSelected ||
+          isHovered ||
+          (node.highlighted && highlightedCount <= 10);
+
+        return (
+          <group key={node.id} position={node.position}>
+            <mesh
+              onClick={(event) => {
+                event.stopPropagation();
+                onSelectNode(node);
+              }}
+              onPointerOver={(event) => {
+                event.stopPropagation();
+                setHoveredId(node.id);
+              }}
+              onPointerOut={() => {
+                setHoveredId((prev) => (prev === node.id ? null : prev));
+              }}
+            >
+              <sphereGeometry args={[radius, 16, 16]} />
+              <meshBasicMaterial
+                color={color}
+                transparent
+                opacity={node.dim ? 0.28 : 0.95}
+              />
+            </mesh>
+            {showLabel && (
+              <Html
+                distanceFactor={12}
+                center
+                style={{ pointerEvents: "none" }}
+              >
+                <div className="whitespace-nowrap rounded border border-white/[0.16] bg-[#0e0e12]/95 px-2 py-0.5 font-mono text-[11px] text-[#ededec]">
+                  {truncateLabel(node.label, 30)}
+                </div>
+              </Html>
+            )}
+          </group>
+        );
+      })}
+
+      <OrbitControls
+        makeDefault
+        enableDamping={!reducedMotion}
+        dampingFactor={0.08}
+        minDistance={4}
+        maxDistance={24}
+      />
+    </>
+  );
+}
+
+export function NeuralConstellation({
+  nodes,
+  edges,
+  selectedNodeId,
+  onSelectNode,
+  className,
+}: NeuralConstellationProps) {
+  const reducedMotion = usePrefersReducedMotion();
+  const [webglAvailable] = React.useState<boolean>(() => detectWebGLSupport());
+  const [webglFailed, setWebglFailed] = React.useState(false);
+  const [prefer2D, setPrefer2D] = React.useState(false);
+
+  const canRender3D = webglAvailable && !webglFailed && !prefer2D;
+
+  return (
+    <div
+      className={cn(
+        "relative h-full w-full overflow-hidden bg-[#09090b]",
+        className,
+      )}
+    >
+      <div className="pointer-events-none absolute left-3 top-3 z-10 flex items-center gap-2">
+        <span className="rounded border border-white/[0.08] bg-[#0e0e12]/90 px-2 py-0.5 font-mono-tabular text-[10px] uppercase tracking-wider text-[#8e8e93]">
+          {canRender3D ? "3D WebGL Constellation" : "2D Fallback · SVG"}
+        </span>
+      </div>
+
+      {webglAvailable && !webglFailed && (
+        <div className="absolute right-3 top-3 z-10">
+          <button
+            type="button"
+            onClick={() => setPrefer2D((prev) => !prev)}
+            className="rounded border border-white/[0.08] bg-[#0e0e12]/90 px-2.5 py-1 font-mono text-[10px] text-[#8e8e93] transition-colors duration-150 hover:border-white/[0.16] hover:text-[#ededec]"
+          >
+            {prefer2D ? "Switch to 3D" : "2D Projection"}
+          </button>
+        </div>
+      )}
+
+      {nodes.length === 0 ? (
+        <div className="flex h-full w-full items-center justify-center p-6 text-center">
+          <p className="font-mono text-xs text-[#8e8e93]">
+            No memory nodes match the current filter.
+          </p>
+        </div>
+      ) : canRender3D ? (
+        <CanvasErrorBoundary onError={() => setWebglFailed(true)}>
+          <Canvas
+            dpr={[1, 2]}
+            camera={{ position: [0, 3.2, 11.5], fov: 46 }}
+            gl={{ antialias: true, powerPreference: "high-performance" }}
+          >
+            <ConstellationScene3D
+              nodes={nodes}
+              edges={edges}
+              selectedNodeId={selectedNodeId}
+              onSelectNode={onSelectNode}
+              reducedMotion={reducedMotion}
+            />
+          </Canvas>
+        </CanvasErrorBoundary>
+      ) : (
+        <ConstellationSvgFallback
+          nodes={nodes}
+          edges={edges}
+          selectedNodeId={selectedNodeId}
+          onSelectNode={onSelectNode}
+        />
+      )}
+
+      <div className="pointer-events-none absolute inset-x-3 bottom-3 z-10 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-3 rounded border border-white/[0.08] bg-[#0e0e12]/90 px-2.5 py-1 font-mono text-[10px] text-[#8e8e93]">
+          <span>● Rule</span>
+          <span>◎ Causal</span>
+          <span>◆ Skill</span>
+          <span>○ Dream</span>
+          <span className="text-[#2b7fff]">— Cascade</span>
+        </div>
+        <div className="rounded border border-white/[0.08] bg-[#0e0e12]/90 px-2.5 py-1 font-mono-tabular text-[10px] text-[#8e8e93]">
+          {nodes.length} nodes · {edges.length} edges
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default NeuralConstellation;
