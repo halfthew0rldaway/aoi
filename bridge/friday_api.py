@@ -109,7 +109,11 @@ def create_app(
     resolved_workspace = Path(
         workspace_dir
         if workspace_dir is not None
-        else os.getenv("FRIDAY_WORKSPACE", "/run/media/bleu/DATA/dev/cobaopenclaw/friday-suite")
+        else (
+            os.getenv("FRIDAY_WORKSPACE")
+            or os.getenv("FRIDAY_WORKSPACE_DIR")
+            or "/run/media/bleu/DATA/dev/cobaopenclaw/friday-suite"
+        )
     )
     resolved_live = live_mode if live_mode is not None else _env_bool("FRIDAY_LIVE_MODE", False)
     resolved_pd_url = (
@@ -127,8 +131,13 @@ def create_app(
     if resolved_dist_raw:
         dist_candidate = Path(resolved_dist_raw)
         if not dist_candidate.is_absolute():
-            dist_candidate = Path(__file__).resolve().parent / dist_candidate
-        resolved_dist: Path | None = dist_candidate.resolve()
+            cwd_candidate = (Path.cwd() / dist_candidate).resolve()
+            file_candidate = (Path(__file__).resolve().parent / dist_candidate).resolve()
+            resolved_dist: Path | None = (
+                cwd_candidate if (cwd_candidate / "index.html").is_file() else file_candidate
+            )
+        else:
+            resolved_dist = dist_candidate.resolve()
     else:
         resolved_dist = None
 
