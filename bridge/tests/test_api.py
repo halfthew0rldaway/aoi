@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import socket
 import sqlite3
@@ -407,3 +408,69 @@ def test_pocketdock_offline_graceful_fallback(tmp_path: Path) -> None:
     get_after = client.get("/api/pocketdock/tasks")
     assert get_after.status_code == 200
     assert len(get_after.json()["tasks"]) == 1
+
+
+def test_ephemeral_tasks_sort_newer_ahead_of_older_at_same_priority(tmp_path: Path) -> None:
+    from friday_api import create_app
+
+    ws = _seed_workspace(tmp_path)
+    app = create_app(
+        workspace_dir=ws,
+        live_mode=False,
+        pocketdock_url=f"http://127.0.0.1:{_unused_local_port()}",
+    )
+    client = TestClient(app)
+
+    tasks = [
+        {
+            "id": "older-p2",
+            "title": "Older priority 2",
+            "priorityWeight": 2,
+            "createdAt": 1732680001000,
+            "updatedAt": 1732680001000,
+        },
+        {
+            "id": "newer-p2",
+            "title": "Newer priority 2",
+            "priorityWeight": 2,
+            "createdAt": 1732680005000,
+            "updatedAt": 1732680005000,
+        },
+        {
+            "id": "high-p5",
+            "title": "Highest priority 5",
+            "priorityWeight": 5,
+            "createdAt": 1732680000000,
+            "updatedAt": 1732680000000,
+        },
+    ]
+    push_res = client.post("/api/pocketdock/push", json={"tasks": tasks})
+    assert push_res.status_code == 200
+    ordered_ids = [t["id"] for t in push_res.json()["tasks"]]
+    assert ordered_ids == ["high-p5", "newer-p2", "older-p2"]
+
+
+def test_run_doctor_heal_executes_once_on_non_json_or_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    import cli_runner
+
+    calls: list[list[str]] = []
+
+    async def fake_non_json(args: list[str], timeout: float = 20.0) -> tuple[int, str, str]:
+        calls.append(args)
+        return 0, "not valid json", ""
+
+    monkeypatch.setattr(cli_runner, "run_cli_exec", fake_non_json)
+    res_non_json = asyncio.run(cli_runner.run_doctor_heal())
+    assert len(calls) == 1
+    assert res_non_json == {"returncode": 0, "stdout": "not valid json", "stderr": ""}
+
+    calls.clear()
+
+    async def fake_error(args: list[str], timeout: float = 20.0) -> tuple[int, str, str]:
+        calls.append(args)
+        return 1, '{"partial": true}', "heal failed"
+
+    monkeypatch.setattr(cli_runner, "run_cli_exec", fake_error)
+    res_error = asyncio.run(cli_runner.run_doctor_heal())
+    assert len(calls) == 1
+    assert res_error == {"returncode": 1, "stdout": '{"partial": true}', "stderr": "heal failed"}

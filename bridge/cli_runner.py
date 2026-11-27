@@ -142,10 +142,14 @@ async def run_sentinel() -> dict[str, Any] | None:
 
 
 async def run_doctor_heal() -> dict[str, Any]:
-    data = await run_cli_json(["friday-doctor", "--heal", "--json"])
-    if isinstance(data, dict):
-        return data
     rc, stdout, stderr = await run_cli_exec(["friday-doctor", "--heal", "--json"])
+    if rc == 0 and stdout:
+        try:
+            parsed = json.loads(stdout)
+            if isinstance(parsed, dict):
+                return parsed
+        except json.JSONDecodeError:
+            pass
     return {"returncode": rc, "stdout": stdout, "stderr": stderr}
 
 

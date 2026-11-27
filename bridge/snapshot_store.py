@@ -455,7 +455,7 @@ class SnapshotStore:
     def list_ephemeral_tasks(self) -> list[dict[str, Any]]:
         return sorted(
             self.ephemeral_tasks.values(),
-            key=lambda t: (int(t.get("priorityWeight", 2)), -int(t.get("updatedAt", 0))),
+            key=lambda t: (int(t.get("priorityWeight", 2)), int(t.get("updatedAt", 0))),
             reverse=True,
         )
 
