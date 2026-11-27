@@ -232,7 +232,7 @@ export function NeuralLabView({
   }, [layout.nodes, searchQuery]);
 
   return (
-    <div className="flex h-[calc(100vh-3rem)] min-h-[540px] w-full flex-col bg-[#09090b] text-[#ededec]">
+    <div className="flex h-full min-h-0 w-full flex-1 flex-col bg-[var(--bg-base)] text-[var(--text-primary)]">
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] bg-[#0e0e12] px-4 py-2.5">
         <div className="flex items-center gap-3">
           <h1 className="text-sm font-medium text-[#ededec]">

@@ -1,15 +1,38 @@
+import * as React from "react";
 import {
-  Activity,
+  Check,
+  ChevronDown,
+  Code2,
   Database,
-  Menu,
+  EyeOff,
+  Gamepad2,
+  Lock,
+  PanelLeft,
   Search,
   Server,
+  Shield,
 } from "lucide-react";
 
+import { Badge } from "@/components/ui/badge";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { PROTOCOL_META } from "@/lib/humanize";
 import { cn } from "@/lib/utils";
 import type {
   ActiveSurface,
   HealthStatus,
+  KnowledgeFilter,
   MoodState,
   ProtocolMode,
   ProtocolState,
@@ -17,16 +40,19 @@ import type {
 
 export interface TopBarProps {
   health: HealthStatus | null;
-  mood: MoodState | null;
+  mood?: MoodState | null;
   protocol: ProtocolState;
   activeSurface: ActiveSurface;
+  knowledgeFilter?: KnowledgeFilter;
+  sidebarCollapsed?: boolean;
+  onToggleSidebar?: () => void;
   onSelectSurface: (s: ActiveSurface) => void;
   onSelectProtocol: (mode: ProtocolMode) => void;
   onOpenCommandPalette: () => void;
   onOpenMobileNav: () => void;
 }
 
-const PROTOCOL_MODES: readonly ProtocolMode[] = [
+const PROTOCOL_ORDER: readonly ProtocolMode[] = [
   "normal",
   "workshop",
   "afterhours",
@@ -34,138 +60,209 @@ const PROTOCOL_MODES: readonly ProtocolMode[] = [
   "ghost",
 ];
 
-const SURFACE_TABS: readonly { id: ActiveSurface; label: string }[] = [
-  { id: "situation", label: "Situation" },
-  { id: "graph", label: "Neural Graph" },
-  { id: "sim", label: "What-If Sim" },
-  { id: "council", label: "Council" },
-];
+const PROTOCOL_ICONS: Record<ProtocolMode, React.ComponentType<{ className?: string; strokeWidth?: number }>> = {
+  normal: Shield,
+  workshop: Code2,
+  afterhours: Gamepad2,
+  barndoor: Lock,
+  ghost: EyeOff,
+};
+
+const SURFACE_TITLES: Record<ActiveSurface, string> = {
+  situation: "Situation HUD",
+  graph: "Neural Graph",
+  sim: "What-If Simulator",
+  council: "Council War Room",
+};
+
+const FILTER_LABELS: Record<KnowledgeFilter, string> = {
+  all: "All Memory",
+  rules: "Hermes Rules",
+  edges: "Causal Matrix",
+  skills: "Skills",
+  dreams: "Dreams",
+};
 
 export function TopBar({
   health,
-  mood,
   protocol,
   activeSurface,
-  onSelectSurface,
+  knowledgeFilter = "all",
+  onToggleSidebar,
   onSelectProtocol,
   onOpenCommandPalette,
   onOpenMobileNav,
 }: TopBarProps) {
   const isLive = health?.mode === "live";
+  const currentMeta = PROTOCOL_META[protocol.mode] ?? PROTOCOL_META.normal;
+  const ActiveProtocolIcon = PROTOCOL_ICONS[protocol.mode] ?? Shield;
+  const surfaceTitle = SURFACE_TITLES[activeSurface];
+  const showFilterCrumb =
+    (activeSurface === "graph" || activeSurface === "sim") &&
+    knowledgeFilter !== "all";
 
   return (
-    <header className="flex h-12 shrink-0 items-center justify-between gap-3 border-b border-white/[0.08] bg-[#09090b] px-3 sm:px-4">
+    <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-white/[0.08] bg-[var(--bg-base)] px-3 sm:px-5">
+      {/* Left: Sidebar Trigger + Breadcrumb / Page Title */}
       <div className="flex min-w-0 items-center gap-2.5">
+        {/* Mobile sheet trigger (44px touch target) */}
         <button
           type="button"
           onClick={onOpenMobileNav}
           aria-label="Open navigation"
-          className="inline-flex size-8 items-center justify-center rounded border border-white/[0.08] bg-[#0e0e12] text-[#8e8e93] transition-colors duration-150 hover:border-white/[0.16] hover:text-[#ededec] lg:hidden"
+          className="inline-flex size-11 shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-[var(--surface-1)] text-[var(--text-secondary)] transition-colors duration-150 hover:border-white/[0.16] hover:text-[var(--text-primary)] md:hidden"
         >
-          <Menu className="size-4" />
+          <PanelLeft className="size-4" strokeWidth={1.5} />
         </button>
 
-        <button
-          type="button"
-          onClick={() => onSelectSurface("situation")}
-          className="shrink-0 font-mono text-xs font-medium tracking-wider text-[#ededec] transition-colors duration-150 hover:text-white"
-        >
-          FRIDAY // NEXUS
-        </button>
+        {/* Desktop sidebar collapse trigger */}
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <button
+              type="button"
+              onClick={onToggleSidebar}
+              aria-label="Toggle sidebar"
+              className="hidden size-8 shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-[var(--surface-1)] text-[var(--text-secondary)] transition-colors duration-150 hover:border-white/[0.16] hover:text-[var(--text-primary)] md:inline-flex"
+            >
+              <PanelLeft className="size-4" strokeWidth={1.5} />
+            </button>
+          </TooltipTrigger>
+          <TooltipContent side="bottom">
+            Toggle sidebar <span className="ml-1 font-mono text-[11px] text-[var(--text-secondary)]">⌘B</span>
+          </TooltipContent>
+        </Tooltip>
 
         <nav
-          aria-label="Quick surface switcher"
-          className="ml-2 hidden items-center gap-1 border-l border-white/[0.08] pl-3 xl:flex"
+          aria-label="Breadcrumb"
+          className="flex min-w-0 items-center gap-2 text-sm"
         >
-          {SURFACE_TABS.map((surface) => {
-            const isActive = activeSurface === surface.id;
-            return (
-              <button
-                key={surface.id}
-                type="button"
-                aria-current={isActive ? "page" : undefined}
-                onClick={() => onSelectSurface(surface.id)}
-                className={cn(
-                  "rounded px-2 py-1 text-xs transition-colors duration-150",
-                  isActive
-                    ? "bg-white/[0.06] font-medium text-[#ededec]"
-                    : "text-[#8e8e93] hover:text-[#ededec]",
-                )}
+          <span className="truncate font-medium text-[var(--text-primary)]">
+            {surfaceTitle}
+          </span>
+          {showFilterCrumb && (
+            <>
+              <span
+                aria-hidden="true"
+                className="text-[var(--text-muted)]"
               >
-                {surface.label}
-              </button>
-            );
-          })}
+                /
+              </span>
+              <span className="hidden truncate text-[13px] text-[var(--text-secondary)] sm:inline">
+                {FILTER_LABELS[knowledgeFilter]}
+              </span>
+            </>
+          )}
         </nav>
       </div>
 
-      <div className="flex min-w-0 items-center gap-2 sm:gap-2.5">
-        {mood && (
-          <div
-            className="hidden items-center gap-1.5 border-r border-white/[0.08] pr-2.5 font-mono-tabular text-[11px] text-[#8e8e93] xl:flex"
-            title={mood.vibe}
-          >
-            <Activity className="size-3 text-[#52525b]" />
-            <span>{mood.mood_name}</span>
-            <span className="text-[#52525b]">·</span>
-            <span className="text-[#ededec]">{mood.intelligence_index}</span>
-          </div>
-        )}
-
-        <div
-          role="group"
-          aria-label="Protocol mode"
-          className="hidden items-center rounded border border-white/[0.08] bg-[#0e0e12] p-0.5 md:inline-flex"
-        >
-          {PROTOCOL_MODES.map((mode) => {
-            const isActive = protocol.mode === mode;
-            return (
+      {/* Right: Protocol Selector, Snapshot/Live Badge (Tooltip), Command Palette */}
+      <div className="flex shrink-0 items-center gap-2">
+        {/* Protocol Mode Dropdown (hidden on narrow mobile, available in mobile Sheet) */}
+        <div className="hidden md:block">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
               <button
-                key={mode}
                 type="button"
-                aria-pressed={isActive}
-                onClick={() => onSelectProtocol(mode)}
-                className={cn(
-                  "rounded-[4px] px-2 py-0.5 font-mono-tabular text-[11px] transition-colors duration-150",
-                  isActive
-                    ? "bg-[#141419] font-medium text-[#ededec] ring-1 ring-white/[0.16]"
-                    : "text-[#8e8e93] hover:text-[#ededec]",
-                )}
+                aria-label={`Protocol mode: ${currentMeta.label}`}
+                className="inline-flex h-8 items-center gap-2 rounded-lg border border-white/[0.1] bg-[var(--surface-1)] px-2.5 text-[13px] font-medium text-[var(--text-primary)] transition-colors duration-150 hover:border-white/[0.2] hover:bg-[var(--surface-2)]"
               >
-                {mode}
+                <ActiveProtocolIcon
+                  className="size-3.5 text-[var(--accent-soft)]"
+                  strokeWidth={1.5}
+                />
+                <span>{currentMeta.label}</span>
+                <ChevronDown
+                  className="size-3.5 text-[var(--text-secondary)]"
+                  strokeWidth={1.5}
+                />
               </button>
-            );
-          })}
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-64">
+              <DropdownMenuLabel>Operational Protocol</DropdownMenuLabel>
+              <DropdownMenuSeparator />
+              {PROTOCOL_ORDER.map((mode) => {
+                const meta = PROTOCOL_META[mode];
+                const Icon = PROTOCOL_ICONS[mode];
+                const isActive = protocol.mode === mode;
+                return (
+                  <DropdownMenuItem
+                    key={mode}
+                    onSelect={() => onSelectProtocol(mode)}
+                    className={cn(
+                      "flex items-start gap-2.5 py-2",
+                      isActive && "bg-[var(--surface-3)]",
+                    )}
+                  >
+                    <Icon
+                      className={cn(
+                        "mt-0.5 size-4 shrink-0",
+                        isActive
+                          ? "text-[var(--accent-soft)]"
+                          : "text-[var(--text-secondary)]",
+                      )}
+                      strokeWidth={1.5}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[13px] font-medium text-[var(--text-primary)]">
+                          {meta.label}
+                        </span>
+                        {isActive && (
+                          <Check
+                            className="size-3.5 text-[var(--accent-soft)]"
+                            strokeWidth={1.75}
+                          />
+                        )}
+                      </div>
+                      <p className="mt-0.5 text-xs leading-snug text-[var(--text-secondary)]">
+                        {meta.description}
+                      </p>
+                    </div>
+                  </DropdownMenuItem>
+                );
+              })}
+            </DropdownMenuContent>
+          </DropdownMenu>
         </div>
 
-        <div
-          className={cn(
-            "inline-flex h-7 shrink-0 items-center gap-1.5 rounded border px-2 font-mono-tabular text-[11px]",
-            isLive
-              ? "border-white/[0.16] bg-[#141419] text-[#ededec]"
-              : "border-white/[0.08] bg-[#0e0e12] text-[#8e8e93]",
-          )}
-        >
-          {isLive ? (
-            <Server className="size-3 text-[#60a5fa]" />
-          ) : (
-            <Database className="size-3 text-[#8e8e93]" />
-          )}
-          <span>{isLive ? "LIVE VPS" : "LOCAL SNAPSHOT"}</span>
-          {!isLive && (
-            <span className="hidden text-[#52525b] sm:inline">· EPHEMERAL</span>
-          )}
+        {/* Data Source Indicator with Tooltip */}
+        <div className="hidden sm:block">
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <div>
+                <Badge
+                  variant={isLive ? "success" : "neutral"}
+                  className="h-8 cursor-default px-2.5 text-xs"
+                >
+                  {isLive ? (
+                    <Server className="size-3.5" strokeWidth={1.5} />
+                  ) : (
+                    <Database className="size-3.5" strokeWidth={1.5} />
+                  )}
+                  <span>{isLive ? "Live VPS" : "Snapshot"}</span>
+                </Badge>
+              </div>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">
+              {isLive
+                ? `Connected to live VPS workspace (${health?.workspace ?? "VPS"}).`
+                : "Read-only local snapshot mode. Changes remain in-memory for this session."}
+            </TooltipContent>
+          </Tooltip>
         </div>
 
+        {/* Command Palette Trigger */}
         <button
           type="button"
           onClick={onOpenCommandPalette}
           aria-label="Open command palette"
-          className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded border border-white/[0.08] bg-[#0e0e12] px-2 text-xs text-[#8e8e93] transition-colors duration-150 hover:border-white/[0.16] hover:text-[#ededec]"
+          className="inline-flex h-11 min-w-11 items-center justify-center gap-2 rounded-lg border border-white/[0.1] bg-[var(--surface-1)] px-2.5 text-[13px] text-[var(--text-secondary)] transition-colors duration-150 hover:border-white/[0.2] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)] md:h-8 md:min-w-0"
         >
-          <Search className="size-3.5" />
-          <span className="hidden sm:inline">Command</span>
-          <kbd className="font-mono-tabular text-[11px] text-[#52525b]">⌘K</kbd>
+          <Search className="size-4 md:size-3.5" strokeWidth={1.5} />
+          <span className="hidden lg:inline">Search</span>
+          <kbd className="hidden rounded border border-white/[0.1] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono-tabular text-[11px] text-[var(--text-secondary)] md:inline">
+            ⌘K
+          </kbd>
         </button>
       </div>
     </header>

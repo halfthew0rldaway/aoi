@@ -1,7 +1,35 @@
 import * as React from "react";
-import { X } from "lucide-react";
+import { motion } from "motion/react";
+import {
+  BookOpen,
+  ChevronDown,
+  Code2,
+  Cpu,
+  EyeOff,
+  Gamepad2,
+  GitBranch,
+  Laptop,
+  LayoutDashboard,
+  Lock,
+  Monitor,
+  Moon,
+  Network,
+  Scale,
+  Server,
+  Shield,
+  Smartphone,
+  Sparkles,
+  Wrench,
+} from "lucide-react";
 
-import { TreeNav, type TreeNavItem } from "@/components/ui/tree-nav";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { Sheet, SheetContent } from "@/components/ui/sheet";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { PROTOCOL_META } from "@/lib/humanize";
 import { cn } from "@/lib/utils";
 import type {
   ActiveSurface,
@@ -18,6 +46,7 @@ export interface LeftRailProps {
   nodes: NodeInfo[];
   counts: { rules: number; edges: number; skills: number; dreams: number };
   protocol?: ProtocolState;
+  collapsed?: boolean;
   onSelectProtocol?: (mode: ProtocolMode) => void;
   onSelectSurface: (s: ActiveSurface) => void;
   onSelectNode: (name: string) => void;
@@ -39,35 +68,139 @@ const PROTOCOL_MODES: readonly ProtocolMode[] = [
   "ghost",
 ];
 
-const SURFACE_ITEMS: TreeNavItem[] = [
-  { label: "Situation", href: "#situation" },
-  { label: "Neural Graph", href: "#graph" },
-  { label: "What-If Sim", href: "#sim" },
-  { label: "Council", href: "#council" },
+const PROTOCOL_ICONS: Record<
+  ProtocolMode,
+  React.ComponentType<{ className?: string; strokeWidth?: number }>
+> = {
+  normal: Shield,
+  workshop: Code2,
+  afterhours: Gamepad2,
+  barndoor: Lock,
+  ghost: EyeOff,
+};
+
+const SURFACE_ITEMS: readonly {
+  id: ActiveSurface;
+  label: string;
+  icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
+}[] = [
+  { id: "situation", label: "Situation", icon: LayoutDashboard },
+  { id: "graph", label: "Neural Graph", icon: Network },
+  { id: "sim", label: "What-If Sim", icon: GitBranch },
+  { id: "council", label: "Council", icon: Scale },
 ];
 
-const SURFACE_IDS = new Set<ActiveSurface>([
-  "situation",
-  "graph",
-  "sim",
-  "council",
-]);
+const KNOWLEDGE_ITEMS: readonly {
+  filter: KnowledgeFilter;
+  label: string;
+  countKey: "rules" | "edges" | "skills" | "dreams";
+  icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
+}[] = [
+  { filter: "rules", label: "Hermes Rules", countKey: "rules", icon: BookOpen },
+  { filter: "edges", label: "Causal Matrix", countKey: "edges", icon: Cpu },
+  { filter: "skills", label: "Skills", countKey: "skills", icon: Wrench },
+  { filter: "dreams", label: "Dreams", countKey: "dreams", icon: Moon },
+];
 
-const KNOWLEDGE_FILTERS = new Set<KnowledgeFilter>([
-  "all",
-  "rules",
-  "edges",
-  "skills",
-  "dreams",
-]);
+function getNodeIcon(node: NodeInfo) {
+  const lower = `${node.name} ${node.os} ${node.role}`.toLowerCase();
+  if (lower.includes("vps") || lower.includes("server")) return Server;
+  if (lower.includes("desktop") || lower.includes("windows")) return Monitor;
+  if (lower.includes("phone") || lower.includes("infinix") || lower.includes("android")) {
+    return Smartphone;
+  }
+  return Laptop;
+}
 
-function RailSections({
+function SidebarItemButton({
+  active,
+  collapsed,
+  label,
+  tooltipExtra,
+  icon: Icon,
+  trailing,
+  onClick,
+  isMobile = false,
+}: {
+  active: boolean;
+  collapsed: boolean;
+  label: string;
+  tooltipExtra?: string;
+  icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
+  trailing?: React.ReactNode;
+  onClick: () => void;
+  isMobile?: boolean;
+}) {
+  const btn = (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-current={active ? "page" : undefined}
+      aria-label={collapsed ? label : undefined}
+      className={cn(
+        "group relative flex w-full items-center rounded-lg text-left text-[13px] transition-colors duration-150",
+        isMobile ? "min-h-11 px-3" : "h-9 px-2.5",
+        collapsed ? "justify-center px-0" : "gap-2.5",
+        active
+          ? "bg-[var(--surface-3)] font-medium text-[var(--text-primary)]"
+          : "font-normal text-[var(--text-secondary)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]",
+      )}
+    >
+      {active && !collapsed && (
+        <motion.span
+          layoutId={isMobile ? "mobile-nav-accent" : "desktop-nav-accent"}
+          transition={{ duration: 0.18, ease: "easeOut" }}
+          aria-hidden="true"
+          className="absolute inset-y-1.5 left-0 w-0.5 rounded-full bg-[var(--accent-signal)]"
+        />
+      )}
+      <Icon
+        className={cn(
+          "size-4 shrink-0",
+          active
+            ? "text-[var(--accent-soft)]"
+            : "text-[var(--text-secondary)] group-hover:text-[var(--text-primary)]",
+        )}
+        strokeWidth={1.5}
+      />
+      {!collapsed && (
+        <>
+          <span className="min-w-0 flex-1 truncate">{label}</span>
+          {trailing}
+        </>
+      )}
+    </button>
+  );
+
+  if (collapsed) {
+    return (
+      <Tooltip>
+        <TooltipTrigger asChild>{btn}</TooltipTrigger>
+        <TooltipContent side="right">
+          <div className="flex items-center gap-2">
+            <span>{label}</span>
+            {tooltipExtra && (
+              <span className="font-mono-tabular text-[11px] text-[var(--text-secondary)]">
+                {tooltipExtra}
+              </span>
+            )}
+          </div>
+        </TooltipContent>
+      </Tooltip>
+    );
+  }
+
+  return btn;
+}
+
+function SidebarContent({
   activeSurface,
   activeNodeName,
   knowledgeFilter,
   nodes,
   counts,
   protocol = DEFAULT_PROTOCOL,
+  collapsed = false,
   onSelectProtocol,
   onSelectSurface,
   onSelectNode,
@@ -76,161 +209,232 @@ function RailSections({
 }: Omit<LeftRailProps, "mobileOpen" | "onCloseMobile"> & {
   closeIfMobile?: () => void;
 }) {
-  const nodeItems: TreeNavItem[] = React.useMemo(
-    () =>
-      nodes.map((node) => ({
-        label: node.name,
-        href: `#node-${node.name}`,
-        badge: node.online ? "ONLINE" : "OFFLINE",
-      })),
-    [nodes],
-  );
+  const [nodesExpanded, setNodesExpanded] = React.useState(true);
+  const [brainExpanded, setBrainExpanded] = React.useState(true);
+  const isMobile = Boolean(closeIfMobile);
 
-  const knowledgeItems: TreeNavItem[] = React.useMemo(
-    () => [
-      {
-        label: "Hermes FTS5",
-        href: "#knowledge-rules",
-        badge: String(counts.rules),
-      },
-      {
-        label: "Causal Matrix",
-        href: "#knowledge-edges",
-        badge: String(counts.edges),
-      },
-      {
-        label: "Skills",
-        href: "#knowledge-skills",
-        badge: String(counts.skills),
-      },
-      {
-        label: "DREAMS.md",
-        href: "#knowledge-dreams",
-        badge: String(counts.dreams),
-      },
-    ],
-    [counts.dreams, counts.edges, counts.rules, counts.skills],
-  );
-
-  const handleSurfaceSelect = (
-    item: TreeNavItem,
-    event: React.MouseEvent<HTMLAnchorElement>,
-  ) => {
-    event.preventDefault();
-    const candidate = item.href.slice(1) as ActiveSurface;
-    if (SURFACE_IDS.has(candidate)) {
-      onSelectSurface(candidate);
-      closeIfMobile?.();
-    }
-  };
-
-  const handleNodeSelect = (
-    item: TreeNavItem,
-    event: React.MouseEvent<HTMLAnchorElement>,
-  ) => {
-    event.preventDefault();
-    const name = item.href.replace(/^#node-/, "");
-    onSelectNode(name);
-    closeIfMobile?.();
-  };
-
-  const handleKnowledgeSelect = (
-    item: TreeNavItem,
-    event: React.MouseEvent<HTMLAnchorElement>,
-  ) => {
-    event.preventDefault();
-    const filter = item.href.replace(/^#knowledge-/, "") as KnowledgeFilter;
-    if (KNOWLEDGE_FILTERS.has(filter)) {
-      onSelectKnowledge(filter);
-      closeIfMobile?.();
-    }
-  };
+  // Enforce strictly ONE active item across the entire sidebar
+  const isNodeSelected = Boolean(activeNodeName);
+  const isKnowledgeActive =
+    !isNodeSelected &&
+    (activeSurface === "graph" || activeSurface === "sim") &&
+    knowledgeFilter !== "all";
+  const onlineCount = nodes.filter((n) => n.online).length;
 
   return (
-    <div className="flex flex-1 flex-col gap-5 overflow-y-auto px-3 py-4">
-      <section aria-label="Surfaces">
-        <h2 className="mb-1.5 px-2 text-[11px] font-medium text-neutral-500">
-          Surfaces
-        </h2>
-        <TreeNav
-          items={SURFACE_ITEMS}
-          activeHref={`#${activeSurface}`}
-          onSelect={handleSurfaceSelect}
-        />
-      </section>
-
-      <section
-        aria-label="Tailnet Nodes"
-        className="border-t border-white/[0.08] pt-4"
-      >
-        <h2 className="mb-1.5 px-2 text-[11px] font-medium text-neutral-500">
-          Tailnet Nodes
-        </h2>
-        {nodeItems.length > 0 ? (
-          <TreeNav
-            items={nodeItems}
-            activeHref={activeNodeName ? `#node-${activeNodeName}` : undefined}
-            onSelect={handleNodeSelect}
-          />
-        ) : (
-          <p className="px-3 py-2 text-xs text-[#52525b]">No nodes detected</p>
-        )}
-      </section>
-
-      <section
-        aria-label="Brain & Skills"
-        className="border-t border-white/[0.08] pt-4"
-      >
-        <h2 className="mb-1.5 px-2 text-[11px] font-medium text-neutral-500">
-          Brain &amp; Skills
-        </h2>
-        <TreeNav
-          items={knowledgeItems}
-          activeHref={
-            knowledgeFilter !== "all"
-              ? `#knowledge-${knowledgeFilter}`
-              : undefined
-          }
-          onSelect={handleKnowledgeSelect}
-        />
-      </section>
-
-      {closeIfMobile && (
-        <section
-          aria-label="Protocol mode"
-          className="border-t border-white/[0.08] pt-4 md:hidden"
-        >
-          <h2 className="mb-2 px-2 text-[11px] font-medium text-neutral-500">
-            Protocol
-          </h2>
-          <div
-            role="group"
-            aria-label="Mobile protocol mode"
-            className="flex flex-wrap gap-1.5 px-2"
-          >
-            {PROTOCOL_MODES.map((mode) => {
-              const isActive = protocol.mode === mode;
+    <ScrollArea className="min-h-0 flex-1">
+      <div className={cn("flex flex-col gap-5 py-4", collapsed ? "px-2" : "px-3")}>
+        {/* Surfaces */}
+        <section aria-label="Surfaces">
+          {!collapsed && (
+            <h2 className="mb-1.5 px-2.5 text-xs font-medium text-[var(--text-muted)]">
+              Surfaces
+            </h2>
+          )}
+          <div className="space-y-0.5">
+            {SURFACE_ITEMS.map((item) => {
+              const active =
+                !isNodeSelected &&
+                !isKnowledgeActive &&
+                activeSurface === item.id;
               return (
-                <button
-                  key={mode}
-                  type="button"
-                  aria-pressed={isActive}
-                  onClick={() => onSelectProtocol?.(mode)}
-                  className={cn(
-                    "rounded border px-2 py-1 font-mono-tabular text-[11px] transition-colors duration-150",
-                    isActive
-                      ? "border-white/[0.16] bg-[#141419] font-medium text-[#ededec]"
-                      : "border-white/[0.08] bg-[#09090b] text-[#8e8e93] hover:text-[#ededec]",
-                  )}
-                >
-                  {mode}
-                </button>
+                <SidebarItemButton
+                  key={item.id}
+                  active={active}
+                  collapsed={collapsed}
+                  label={item.label}
+                  icon={item.icon}
+                  isMobile={isMobile}
+                  onClick={() => {
+                    onSelectSurface(item.id);
+                    closeIfMobile?.();
+                  }}
+                />
               );
             })}
           </div>
         </section>
-      )}
-    </div>
+
+        {/* Tailnet Nodes (collapsible) */}
+        <section
+          aria-label="Tailnet Nodes"
+          className="border-t border-white/[0.08] pt-4"
+        >
+          {!collapsed && (
+            <button
+              type="button"
+              onClick={() => setNodesExpanded((prev) => !prev)}
+              aria-expanded={nodesExpanded}
+              className="mb-1.5 flex w-full items-center justify-between px-2.5 text-xs font-medium text-[var(--text-muted)] transition-colors duration-150 hover:text-[var(--text-secondary)]"
+            >
+              <span>Tailnet Nodes</span>
+              <span className="flex items-center gap-1.5">
+                <span className="font-mono-tabular text-[11px] text-[var(--text-secondary)]">
+                  {onlineCount}/{nodes.length}
+                </span>
+                <ChevronDown
+                  className={cn(
+                    "size-3.5 transition-transform duration-150",
+                    !nodesExpanded && "-rotate-90",
+                  )}
+                  strokeWidth={1.5}
+                />
+              </span>
+            </button>
+          )}
+
+          {(collapsed || nodesExpanded) && (
+            <div className="space-y-0.5">
+              {nodes.length > 0 ? (
+                nodes.map((node) => {
+                  const Icon = getNodeIcon(node);
+                  const active = activeNodeName === node.name;
+                  const statusLabel = node.online ? "Online" : "Offline";
+                  return (
+                    <SidebarItemButton
+                      key={node.name}
+                      active={active}
+                      collapsed={collapsed}
+                      label={node.name}
+                      tooltipExtra={statusLabel}
+                      icon={Icon}
+                      isMobile={isMobile}
+                      trailing={
+                        <span
+                          className={cn(
+                            "inline-flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium",
+                            node.online
+                              ? "bg-[var(--status-success-bg)] text-[#4ade80]"
+                              : "bg-[var(--surface-2)] text-[var(--text-muted)]",
+                          )}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className={cn(
+                              "size-1.5 rounded-full",
+                              node.online
+                                ? "bg-[var(--status-success)]"
+                                : "bg-[var(--text-muted)]",
+                            )}
+                          />
+                          <span>{statusLabel}</span>
+                        </span>
+                      }
+                      onClick={() => {
+                        onSelectNode(node.name);
+                        closeIfMobile?.();
+                      }}
+                    />
+                  );
+                })
+              ) : (
+                !collapsed && (
+                  <p className="px-2.5 py-1.5 text-xs text-[var(--text-muted)]">
+                    No nodes detected
+                  </p>
+                )
+              )}
+            </div>
+          )}
+        </section>
+
+        {/* Brain & Skills (collapsible) */}
+        <section
+          aria-label="Brain & Skills"
+          className="border-t border-white/[0.08] pt-4"
+        >
+          {!collapsed && (
+            <button
+              type="button"
+              onClick={() => setBrainExpanded((prev) => !prev)}
+              aria-expanded={brainExpanded}
+              className="mb-1.5 flex w-full items-center justify-between px-2.5 text-xs font-medium text-[var(--text-muted)] transition-colors duration-150 hover:text-[var(--text-secondary)]"
+            >
+              <span>Brain &amp; Skills</span>
+              <ChevronDown
+                className={cn(
+                  "size-3.5 transition-transform duration-150",
+                  !brainExpanded && "-rotate-90",
+                )}
+                strokeWidth={1.5}
+              />
+            </button>
+          )}
+
+          {(collapsed || brainExpanded) && (
+            <div className="space-y-0.5">
+              {KNOWLEDGE_ITEMS.map((item) => {
+                const count = counts[item.countKey];
+                const active =
+                  isKnowledgeActive && knowledgeFilter === item.filter;
+                return (
+                  <SidebarItemButton
+                    key={item.filter}
+                    active={active}
+                    collapsed={collapsed}
+                    label={item.label}
+                    tooltipExtra={String(count)}
+                    icon={item.icon}
+                    isMobile={isMobile}
+                    trailing={
+                      <span className="rounded-md bg-[var(--surface-2)] px-1.5 py-0.5 font-mono-tabular text-[11px] text-[var(--text-secondary)]">
+                        {count}
+                      </span>
+                    }
+                    onClick={() => {
+                      onSelectKnowledge(item.filter);
+                      closeIfMobile?.();
+                    }}
+                  />
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* Mobile-only Protocol Switcher inside Sheet */}
+        {isMobile && (
+          <section
+            aria-label="Protocol mode"
+            className="border-t border-white/[0.08] pt-4 md:hidden"
+          >
+            <h2 className="mb-2 px-2.5 text-xs font-medium text-[var(--text-muted)]">
+              Protocol
+            </h2>
+            <div
+              role="group"
+              aria-label="Mobile protocol mode"
+              className="grid grid-cols-2 gap-1.5 px-1"
+            >
+              {PROTOCOL_MODES.map((mode) => {
+                const isActive = protocol.mode === mode;
+                const Icon = PROTOCOL_ICONS[mode];
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    aria-pressed={isActive}
+                    onClick={() => {
+                      onSelectProtocol?.(mode);
+                      closeIfMobile?.();
+                    }}
+                    className={cn(
+                      "inline-flex min-h-11 items-center gap-2 rounded-lg border px-2.5 text-[13px] transition-colors duration-150",
+                      isActive
+                        ? "border-[var(--accent-signal)]/40 bg-[var(--accent-muted)] font-medium text-[var(--text-primary)]"
+                        : "border-white/[0.08] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                    )}
+                  >
+                    <Icon className="size-3.5 shrink-0" strokeWidth={1.5} />
+                    <span className="truncate">{PROTOCOL_META[mode].label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+        )}
+      </div>
+    </ScrollArea>
   );
 }
 
@@ -241,6 +445,7 @@ export function LeftRail({
   nodes,
   counts,
   protocol = DEFAULT_PROTOCOL,
+  collapsed = false,
   onSelectProtocol,
   onSelectSurface,
   onSelectNode,
@@ -248,80 +453,73 @@ export function LeftRail({
   mobileOpen,
   onCloseMobile,
 }: LeftRailProps) {
-  React.useEffect(() => {
-    if (!mobileOpen) {
-      return;
-    }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        onCloseMobile();
-      }
-    };
-    window.addEventListener("keydown", handleKeyDown);
-    return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [mobileOpen, onCloseMobile]);
-
   return (
     <>
-      <aside
+      {/* Desktop Collapsible Sidebar (256px expanded / 64px icon-only) */}
+      <motion.aside
         aria-label="Primary navigation"
-        className="hidden w-[248px] shrink-0 flex-col border-r border-white/[0.08] bg-[#0e0e12] lg:flex"
+        initial={false}
+        animate={{ width: collapsed ? 64 : 256 }}
+        transition={{ duration: 0.2, ease: "easeOut" }}
+        className="hidden h-full shrink-0 flex-col border-r border-white/[0.08] bg-[var(--surface-1)] md:flex"
       >
-        <RailSections
+        <div
+          className={cn(
+            "flex h-14 shrink-0 items-center border-b border-white/[0.08]",
+            collapsed ? "justify-center px-2" : "gap-2.5 px-4",
+          )}
+        >
+          <button
+            type="button"
+            onClick={() => onSelectSurface("situation")}
+            aria-label="FRIDAY // NEXUS home"
+            className="flex min-w-0 items-center gap-2.5 rounded-lg text-left transition-colors duration-150 hover:text-white"
+          >
+            <span className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-white/[0.12] bg-[var(--surface-2)] text-[var(--text-primary)]">
+              <Sparkles className="size-3.5" strokeWidth={1.5} />
+            </span>
+            {!collapsed && (
+              <span className="truncate font-mono text-xs font-semibold tracking-wider text-[var(--text-primary)]">
+                FRIDAY // NEXUS
+              </span>
+            )}
+          </button>
+        </div>
+
+        <SidebarContent
           activeSurface={activeSurface}
           activeNodeName={activeNodeName}
           knowledgeFilter={knowledgeFilter}
           nodes={nodes}
           counts={counts}
+          protocol={protocol}
+          collapsed={collapsed}
+          onSelectProtocol={onSelectProtocol}
           onSelectSurface={onSelectSurface}
           onSelectNode={onSelectNode}
           onSelectKnowledge={onSelectKnowledge}
         />
-      </aside>
+      </motion.aside>
 
-      {mobileOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Navigation menu"
-          className="fixed inset-0 z-50 flex lg:hidden"
-        >
-          <button
-            type="button"
-            aria-label="Close navigation backdrop"
-            onClick={onCloseMobile}
-            className="fixed inset-0 bg-black/70"
+      {/* Mobile Off-Canvas Sheet */}
+      <Sheet open={mobileOpen} onOpenChange={(open) => !open && onCloseMobile()}>
+        <SheetContent side="left" title="FRIDAY // NEXUS">
+          <SidebarContent
+            activeSurface={activeSurface}
+            activeNodeName={activeNodeName}
+            knowledgeFilter={knowledgeFilter}
+            nodes={nodes}
+            counts={counts}
+            protocol={protocol}
+            collapsed={false}
+            onSelectProtocol={onSelectProtocol}
+            onSelectSurface={onSelectSurface}
+            onSelectNode={onSelectNode}
+            onSelectKnowledge={onSelectKnowledge}
+            closeIfMobile={onCloseMobile}
           />
-          <aside className="relative z-10 flex w-[248px] max-w-[85vw] flex-col border-r border-white/[0.08] bg-[#0e0e12]">
-            <div className="flex h-12 shrink-0 items-center justify-between border-b border-white/[0.08] px-4">
-              <span className="font-mono text-xs font-medium tracking-wider text-[#ededec]">
-                FRIDAY // NEXUS
-              </span>
-              <button
-                type="button"
-                onClick={onCloseMobile}
-                aria-label="Close navigation"
-                className="inline-flex size-7 items-center justify-center rounded border border-white/[0.08] text-[#8e8e93] transition-colors duration-150 hover:border-white/[0.16] hover:text-[#ededec]"
-              >
-                <X className="size-4" />
-              </button>
-            </div>
-            <RailSections
-              activeSurface={activeSurface}
-              activeNodeName={activeNodeName}
-              knowledgeFilter={knowledgeFilter}
-              nodes={nodes}
-              counts={counts}
-              protocol={protocol}
-              onSelectProtocol={onSelectProtocol}
-              onSelectSurface={onSelectSurface}
-              onSelectNode={onSelectNode}
-              onSelectKnowledge={onSelectKnowledge}
-              closeIfMobile={onCloseMobile}
-            />
-          </aside>
-        </div>
-      )}
+        </SheetContent>
+      </Sheet>
     </>
   );
 }

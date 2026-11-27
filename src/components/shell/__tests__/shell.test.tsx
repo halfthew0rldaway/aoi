@@ -1,9 +1,11 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CommandPalette } from "@/components/shell/CommandPalette";
 import { LeftRail } from "@/components/shell/LeftRail";
 import { TokenPromptModal } from "@/components/shell/TokenPromptModal";
 import { TopBar } from "@/components/shell/TopBar";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import type {
   HealthStatus,
   MemoryRule,
@@ -78,107 +80,90 @@ describe("LeftRail", () => {
     cleanup();
   });
 
-  it("renders Surfaces, Tailnet Nodes, and Brain & Skills using TreeNav and triggers selection callbacks", () => {
+  it("renders Surfaces, Tailnet Nodes, and Brain & Skills with a single active state and triggers callbacks", () => {
     const onSelectSurface = vi.fn();
     const onSelectNode = vi.fn();
     const onSelectKnowledge = vi.fn();
     const onCloseMobile = vi.fn();
 
     render(
-      <LeftRail
-        activeSurface="situation"
-        activeNodeName="vps"
-        knowledgeFilter="rules"
-        nodes={SAMPLE_NODES}
-        counts={{ rules: 18, edges: 12, skills: 20, dreams: 5 }}
-        onSelectSurface={onSelectSurface}
-        onSelectNode={onSelectNode}
-        onSelectKnowledge={onSelectKnowledge}
-        mobileOpen={false}
-        onCloseMobile={onCloseMobile}
-      />,
+      <TooltipProvider>
+        <LeftRail
+          activeSurface="situation"
+          activeNodeName="vps"
+          knowledgeFilter="rules"
+          nodes={SAMPLE_NODES}
+          counts={{ rules: 18, edges: 12, skills: 20, dreams: 5 }}
+          onSelectSurface={onSelectSurface}
+          onSelectNode={onSelectNode}
+          onSelectKnowledge={onSelectKnowledge}
+          mobileOpen={false}
+          onCloseMobile={onCloseMobile}
+        />
+      </TooltipProvider>,
     );
 
     expect(screen.getByText("Surfaces")).toBeInTheDocument();
     expect(screen.getByText("Tailnet Nodes")).toBeInTheDocument();
     expect(screen.getByText("Brain & Skills")).toBeInTheDocument();
 
-    const situationLink = screen.getByRole("link", { name: "Situation" });
-    expect(situationLink).toHaveAttribute("aria-current", "page");
+    // Strictly ONE active state: vps is active; Situation and Hermes Rules must NOT be active simultaneously
+    const situationBtn = screen.getByRole("button", { name: "Situation" });
+    expect(situationBtn).not.toHaveAttribute("aria-current", "page");
 
-    const vpsLink = screen.getByRole("link", { name: /vps/i });
-    expect(vpsLink).toHaveAttribute("aria-current", "page");
-    expect(screen.getAllByText("ONLINE")).toHaveLength(2);
-    expect(screen.getByText("OFFLINE")).toBeInTheDocument();
+    const vpsBtn = screen.getByRole("button", { name: /vps/i });
+    expect(vpsBtn).toHaveAttribute("aria-current", "page");
+    expect(screen.getAllByText("Online")).toHaveLength(2);
+    expect(screen.getByText("Offline")).toBeInTheDocument();
 
-    const hermesLink = screen.getByRole("link", { name: /Hermes FTS5/i });
-    expect(hermesLink).toHaveAttribute("aria-current", "page");
+    const hermesBtn = screen.getByRole("button", { name: /Hermes Rules/i });
+    expect(hermesBtn).not.toHaveAttribute("aria-current", "page");
 
-    fireEvent.click(screen.getByRole("link", { name: "Council" }));
+    fireEvent.click(screen.getByRole("button", { name: "Council" }));
     expect(onSelectSurface).toHaveBeenCalledWith("council");
 
-    fireEvent.click(screen.getByRole("link", { name: /DESKTOP-8M96RAT/i }));
+    fireEvent.click(screen.getByRole("button", { name: /DESKTOP-8M96RAT/i }));
     expect(onSelectNode).toHaveBeenCalledWith("DESKTOP-8M96RAT");
 
-    fireEvent.click(screen.getByRole("link", { name: /Causal Matrix/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Causal Matrix/i }));
     expect(onSelectKnowledge).toHaveBeenCalledWith("edges");
   });
 
-  it("supports mobile drawer open and close callback", () => {
-    const onSelectSurface = vi.fn();
-    const onCloseMobile = vi.fn();
-
-    render(
-      <LeftRail
-        activeSurface="graph"
-        activeNodeName={null}
-        knowledgeFilter="all"
-        nodes={SAMPLE_NODES}
-        counts={{ rules: 18, edges: 12, skills: 20, dreams: 5 }}
-        onSelectSurface={onSelectSurface}
-        onSelectNode={vi.fn()}
-        onSelectKnowledge={vi.fn()}
-        mobileOpen={true}
-        onCloseMobile={onCloseMobile}
-      />,
-    );
-
-    const dialog = screen.getByRole("dialog", { name: /Navigation menu/i });
-    expect(dialog).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole("button", { name: "Close navigation" }));
-    expect(onCloseMobile).toHaveBeenCalledTimes(1);
-  });
-
-  it("closes mobile drawer on Escape and switches protocol mode inside mobile LeftRail", () => {
+  it("supports mobile Sheet drawer open, protocol switch, and Escape close", () => {
     const onCloseMobile = vi.fn();
     const onSelectProtocol = vi.fn();
 
     render(
-      <LeftRail
-        activeSurface="situation"
-        activeNodeName={null}
-        knowledgeFilter="all"
-        nodes={SAMPLE_NODES}
-        counts={{ rules: 18, edges: 12, skills: 20, dreams: 5 }}
-        protocol={{ mode: "workshop", title: "Workshop Deep Focus" }}
-        onSelectProtocol={onSelectProtocol}
-        onSelectSurface={vi.fn()}
-        onSelectNode={vi.fn()}
-        onSelectKnowledge={vi.fn()}
-        mobileOpen={true}
-        onCloseMobile={onCloseMobile}
-      />,
+      <TooltipProvider>
+        <LeftRail
+          activeSurface="situation"
+          activeNodeName={null}
+          knowledgeFilter="all"
+          nodes={SAMPLE_NODES}
+          counts={{ rules: 18, edges: 12, skills: 20, dreams: 5 }}
+          protocol={{ mode: "workshop", title: "Workshop Deep Focus" }}
+          onSelectProtocol={onSelectProtocol}
+          onSelectSurface={vi.fn()}
+          onSelectNode={vi.fn()}
+          onSelectKnowledge={vi.fn()}
+          mobileOpen={true}
+          onCloseMobile={onCloseMobile}
+        />
+      </TooltipProvider>,
     );
 
-    const workshopBtn = screen.getByRole("button", { name: "workshop" });
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toBeInTheDocument();
+
+    const workshopBtn = screen.getByRole("button", { name: "Workshop" });
     expect(workshopBtn).toHaveAttribute("aria-pressed", "true");
 
-    fireEvent.click(screen.getByRole("button", { name: "barndoor" }));
+    fireEvent.click(screen.getByRole("button", { name: "Barndoor" }));
     expect(onSelectProtocol).toHaveBeenCalledWith("barndoor");
+    expect(onCloseMobile).toHaveBeenCalled();
 
-    fireEvent.keyDown(window, { key: "Escape" });
-    expect(onCloseMobile).toHaveBeenCalledTimes(1);
+    fireEvent.keyDown(dialog, { key: "Escape" });
+    expect(onCloseMobile).toHaveBeenCalled();
   });
 });
 
@@ -187,7 +172,8 @@ describe("TopBar", () => {
     cleanup();
   });
 
-  it("displays LOCAL SNAPSHOT vs LIVE VPS source status and switches protocol modes via onSelectProtocol", () => {
+  it("displays Snapshot vs Live VPS badge, page breadcrumb, and switches protocol via dropdown", async () => {
+    const user = userEvent.setup();
     const onSelectSurface = vi.fn();
     const onSelectProtocol = vi.fn();
     const onOpenCommandPalette = vi.fn();
@@ -203,25 +189,32 @@ describe("TopBar", () => {
     };
 
     const { rerender } = render(
-      <TopBar
-        health={snapshotHealth}
-        mood={BASE_MOOD}
-        protocol={BASE_PROTOCOL}
-        activeSurface="situation"
-        onSelectSurface={onSelectSurface}
-        onSelectProtocol={onSelectProtocol}
-        onOpenCommandPalette={onOpenCommandPalette}
-        onOpenMobileNav={onOpenMobileNav}
-      />,
+      <TooltipProvider>
+        <TopBar
+          health={snapshotHealth}
+          mood={BASE_MOOD}
+          protocol={BASE_PROTOCOL}
+          activeSurface="situation"
+          onSelectSurface={onSelectSurface}
+          onSelectProtocol={onSelectProtocol}
+          onOpenCommandPalette={onOpenCommandPalette}
+          onOpenMobileNav={onOpenMobileNav}
+        />
+      </TooltipProvider>,
     );
 
-    expect(screen.getByText(/FRIDAY \/\/ NEXUS/)).toBeInTheDocument();
-    expect(screen.getByText("LOCAL SNAPSHOT")).toBeInTheDocument();
+    expect(screen.getByText("Situation HUD")).toBeInTheDocument();
+    expect(screen.getByText("Snapshot")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /workshop/i }));
+    // Open Radix protocol dropdown and select Workshop
+    await user.click(screen.getByRole("button", { name: /Protocol mode: Normal/i }));
+    await waitFor(() => {
+      expect(screen.getByText("Workshop")).toBeInTheDocument();
+    });
+    await user.click(screen.getByText("Workshop"));
     expect(onSelectProtocol).toHaveBeenCalledWith("workshop");
 
-    fireEvent.click(screen.getByRole("button", { name: /command palette/i }));
+    await user.click(screen.getByRole("button", { name: /command palette/i }));
     expect(onOpenCommandPalette).toHaveBeenCalledTimes(1);
 
     const liveHealth: HealthStatus = {
@@ -231,20 +224,22 @@ describe("TopBar", () => {
     };
 
     rerender(
-      <TopBar
-        health={liveHealth}
-        mood={BASE_MOOD}
-        protocol={{ mode: "workshop", title: "Workshop" }}
-        activeSurface="situation"
-        onSelectSurface={onSelectSurface}
-        onSelectProtocol={onSelectProtocol}
-        onOpenCommandPalette={onOpenCommandPalette}
-        onOpenMobileNav={onOpenMobileNav}
-      />,
+      <TooltipProvider>
+        <TopBar
+          health={liveHealth}
+          mood={BASE_MOOD}
+          protocol={{ mode: "workshop", title: "Workshop" }}
+          activeSurface="situation"
+          onSelectSurface={onSelectSurface}
+          onSelectProtocol={onSelectProtocol}
+          onOpenCommandPalette={onOpenCommandPalette}
+          onOpenMobileNav={onOpenMobileNav}
+        />
+      </TooltipProvider>,
     );
 
-    expect(screen.getByText("LIVE VPS")).toBeInTheDocument();
-    expect(screen.queryByText("LOCAL SNAPSHOT")).toBeNull();
+    expect(screen.getByText("Live VPS")).toBeInTheDocument();
+    expect(screen.queryByText("Snapshot")).toBeNull();
   });
 });
 

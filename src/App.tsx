@@ -8,6 +8,8 @@ import { LeftRail } from "@/components/shell/LeftRail";
 import { TokenPromptModal } from "@/components/shell/TokenPromptModal";
 import { TopBar } from "@/components/shell/TopBar";
 import { SituationView } from "@/components/situation/SituationView";
+import { Skeleton } from "@/components/ui/skeleton";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { ApiAuthError, nexusApi, setAuthToken } from "@/lib/api";
 import type {
   ActiveSurface,
@@ -99,25 +101,53 @@ function NexusLoadingSkeleton() {
       className="mx-auto flex w-full max-w-7xl flex-col gap-4 p-4 sm:p-5"
     >
       <div className="flex items-center justify-between">
-        <div className="h-5 w-36 animate-pulse rounded bg-[#141419]" />
-        <div className="h-7 w-20 animate-pulse rounded border border-white/[0.08] bg-[#0e0e12]" />
+        <Skeleton className="h-6 w-40" />
+        <Skeleton className="h-8 w-24" />
       </div>
 
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {[0, 1, 2, 3].map((slot) => (
           <div
             key={slot}
-            className="h-24 animate-pulse rounded-md border border-white/[0.08] bg-[#0e0e12]"
-          />
+            className="surface-card flex h-[112px] flex-col justify-between p-4"
+          >
+            <Skeleton className="h-3.5 w-24" />
+            <Skeleton className="h-6 w-32" />
+            <Skeleton className="h-3 w-28" />
+          </div>
         ))}
       </div>
 
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
-        <div className="h-64 animate-pulse rounded-md border border-white/[0.08] bg-[#0e0e12] xl:col-span-8" />
-        <div className="h-64 animate-pulse rounded-md border border-white/[0.08] bg-[#0e0e12] xl:col-span-4" />
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div className="surface-card h-[360px] space-y-3 p-4 lg:col-span-4">
+          <Skeleton className="h-4 w-32" />
+          <Skeleton className="h-16 w-full" />
+          <Skeleton className="h-24 w-full" />
+        </div>
+        <div className="surface-card h-[360px] space-y-3 p-4 lg:col-span-5">
+          <Skeleton className="h-4 w-40" />
+          <Skeleton className="h-12 w-full" />
+          <Skeleton className="h-12 w-full" />
+          <Skeleton className="h-12 w-full" />
+        </div>
+        <div className="surface-card h-[360px] space-y-3 p-4 lg:col-span-3">
+          <Skeleton className="h-4 w-28" />
+          <Skeleton className="h-9 w-full" />
+          <Skeleton className="h-32 w-full" />
+        </div>
       </div>
     </div>
   );
+}
+
+const SIDEBAR_STORAGE_KEY = "nexus_sidebar_collapsed";
+
+function readInitialSidebarCollapsed(): boolean {
+  try {
+    return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
 }
 
 export function App() {
@@ -130,6 +160,9 @@ export function App() {
     React.useState<KnowledgeFilter>("all");
   const [simQuery, setSimQuery] = React.useState<string | null>(null);
 
+  const [sidebarCollapsed, setSidebarCollapsed] = React.useState<boolean>(() =>
+    readInitialSidebarCollapsed(),
+  );
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = React.useState(false);
   const [tokenModalOpen, setTokenModalOpen] = React.useState(false);
@@ -265,22 +298,51 @@ export function App() {
     }
   }, [promptForAuth]);
 
+  const handleToggleSidebar = React.useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(SIDEBAR_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        // Ignore storage errors in restricted contexts
+      }
+      return next;
+    });
+  }, []);
+
+  React.useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "b") {
+        event.preventDefault();
+        handleToggleSidebar();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleToggleSidebar]);
+
   const handleSelectSurface = React.useCallback((surface: ActiveSurface) => {
     if (surface !== "sim") {
       setSimQuery(null);
     }
+    if (surface !== "graph" && surface !== "sim") {
+      setKnowledgeFilter("all");
+    }
+    setSelectedNodeName(null);
     setActiveSurface(surface);
     setMobileNavOpen(false);
   }, []);
 
   const handleSelectNode = React.useCallback((name: string) => {
     setSimQuery(null);
+    setKnowledgeFilter("all");
     setSelectedNodeName(name);
     setActiveSurface("situation");
     setMobileNavOpen(false);
   }, []);
 
   const handleSelectKnowledge = React.useCallback((filter: KnowledgeFilter) => {
+    setSelectedNodeName(null);
     setKnowledgeFilter(filter);
     setActiveSurface((prev) => (prev === "sim" ? "sim" : "graph"));
     setMobileNavOpen(false);
@@ -432,19 +494,8 @@ export function App() {
   };
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#09090b] text-[#ededec]">
-      <TopBar
-        health={health}
-        mood={pulse?.mood ?? null}
-        protocol={activeProtocol}
-        activeSurface={activeSurface}
-        onSelectSurface={handleSelectSurface}
-        onSelectProtocol={(mode) => void handleSelectProtocol(mode)}
-        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
-        onOpenMobileNav={() => setMobileNavOpen(true)}
-      />
-
-      <div className="flex min-h-0 flex-1">
+    <TooltipProvider delayDuration={200}>
+      <div className="flex h-[100dvh] w-full overflow-hidden bg-[var(--bg-base)] text-[var(--text-primary)]">
         <LeftRail
           activeSurface={activeSurface}
           activeNodeName={selectedNodeName}
@@ -452,6 +503,7 @@ export function App() {
           nodes={nodes}
           counts={counts}
           protocol={activeProtocol}
+          collapsed={sidebarCollapsed}
           onSelectProtocol={(mode) => void handleSelectProtocol(mode)}
           onSelectSurface={handleSelectSurface}
           onSelectNode={handleSelectNode}
@@ -460,68 +512,87 @@ export function App() {
           onCloseMobile={() => setMobileNavOpen(false)}
         />
 
-        <main className="flex min-w-0 flex-1 flex-col bg-[#09090b]">
-          {(loadError || actionError) && (
-            <div className="px-4 pt-4 sm:px-5">
-              <div
-                role="alert"
-                className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 rounded-md border border-[#dc2626]/40 bg-[#0e0e12] px-4 py-2.5 text-xs text-[#ededec]"
-              >
-                <div className="flex items-center gap-2">
-                  <AlertTriangle className="size-4 shrink-0 text-[#dc2626]" />
-                  <span>{loadError ?? actionError}</span>
-                </div>
-                <div className="flex items-center gap-2">
-                  {loadError && (
-                    <button
-                      type="button"
-                      onClick={() => void loadAll()}
-                      className="inline-flex items-center gap-1.5 rounded border border-white/[0.16] bg-[#141419] px-2.5 py-1 text-xs text-[#ededec] transition-colors duration-150 hover:border-white/[0.32]"
-                    >
-                      <RefreshCw className="size-3" />
-                      <span>Retry</span>
-                    </button>
-                  )}
-                  {actionError && !loadError && (
-                    <button
-                      type="button"
-                      onClick={() => setActionError(null)}
-                      className="rounded border border-white/[0.08] px-2 py-1 text-xs text-[#8e8e93] hover:text-[#ededec]"
-                    >
-                      Dismiss
-                    </button>
-                  )}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <TopBar
+            health={health}
+            mood={pulse?.mood ?? null}
+            protocol={activeProtocol}
+            activeSurface={activeSurface}
+            knowledgeFilter={knowledgeFilter}
+            sidebarCollapsed={sidebarCollapsed}
+            onToggleSidebar={handleToggleSidebar}
+            onSelectSurface={handleSelectSurface}
+            onSelectProtocol={(mode) => void handleSelectProtocol(mode)}
+            onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+            onOpenMobileNav={() => setMobileNavOpen(true)}
+          />
+
+          <main className="safe-area-inset flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overflow-x-hidden bg-[var(--bg-base)]">
+            {(loadError || actionError) && (
+              <div className="mx-auto w-full max-w-[1600px] px-4 pt-4 sm:px-6">
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--status-danger)]/40 bg-[var(--surface-1)] px-4 py-2.5 text-[13px] text-[var(--text-primary)]"
+                >
+                  <div className="flex items-center gap-2">
+                    <AlertTriangle
+                      className="size-4 shrink-0 text-[var(--status-danger)]"
+                      strokeWidth={1.5}
+                    />
+                    <span>{loadError ?? actionError}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {loadError && (
+                      <button
+                        type="button"
+                        onClick={() => void loadAll()}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.14] bg-[var(--surface-2)] px-3 text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 hover:border-white/[0.24]"
+                      >
+                        <RefreshCw className="size-3.5" strokeWidth={1.5} />
+                        <span>Retry</span>
+                      </button>
+                    )}
+                    {actionError && !loadError && (
+                      <button
+                        type="button"
+                        onClick={() => setActionError(null)}
+                        className="h-8 rounded-lg border border-white/[0.1] px-2.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      >
+                        Dismiss
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
-            </div>
-          )}
+            )}
 
-          <SurfaceErrorBoundary
-            resetKey={activeSurface}
-            onReset={() => void loadAll()}
-          >
-            {renderSurface()}
-          </SurfaceErrorBoundary>
-        </main>
+            <SurfaceErrorBoundary
+              resetKey={activeSurface}
+              onReset={() => void loadAll()}
+            >
+              {renderSurface()}
+            </SurfaceErrorBoundary>
+          </main>
+        </div>
+
+        <CommandPalette
+          open={commandPaletteOpen}
+          onClose={() => setCommandPaletteOpen(false)}
+          nodes={nodes}
+          rules={graphData?.rules ?? []}
+          onSelectSurface={handleSelectSurface}
+          onSelectNode={handleSelectNode}
+          onRunSim={handleRunSim}
+          onRunDoctorHeal={() => void handleRunDoctorHeal()}
+        />
+
+        <TokenPromptModal
+          open={tokenModalOpen}
+          onSubmit={handleTokenSubmit}
+          onClose={handleTokenClose}
+        />
       </div>
-
-      <CommandPalette
-        open={commandPaletteOpen}
-        onClose={() => setCommandPaletteOpen(false)}
-        nodes={nodes}
-        rules={graphData?.rules ?? []}
-        onSelectSurface={handleSelectSurface}
-        onSelectNode={handleSelectNode}
-        onRunSim={handleRunSim}
-        onRunDoctorHeal={() => void handleRunDoctorHeal()}
-      />
-
-      <TokenPromptModal
-        open={tokenModalOpen}
-        onSubmit={handleTokenSubmit}
-        onClose={handleTokenClose}
-      />
-    </div>
+    </TooltipProvider>
   );
 }
 
