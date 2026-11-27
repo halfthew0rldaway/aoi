@@ -160,6 +160,34 @@ function mockInitialApis() {
     reachable: true,
     tasks: SAMPLE_TASKS,
   });
+  vi.spyOn(nexusApi, "fetchChatStatus").mockResolvedValue({
+    ok: true,
+    active_engine: "local_brain",
+    engines: {
+      remote_llm: {
+        available: false,
+        source: "none",
+        base_url: "https://clariohub.id/v1",
+        models: ["gemini-3.5-flash"],
+      },
+      ollama: { available: false, models: [] },
+      local_brain: {
+        available: true,
+        loaded_files: ["soul"],
+        rules_count: 1,
+        edges_count: 1,
+        skills_count: 1,
+      },
+    },
+    persona: {
+      name: "Friday",
+      mood_name: "Focused Sentinel",
+      vibe: "Steady telemetry",
+      intelligence_index: "0.94",
+      protocol_mode: "normal",
+      loaded_files: ["soul"],
+    },
+  });
 }
 
 afterEach(() => {
@@ -191,20 +219,25 @@ describe("App", () => {
 
     render(<App />);
 
-    // Default surface: SituationView with loaded telemetry
+    // Default surface: Friday Main Room, then switch to Situation HUD
+    expect(
+      await screen.findByRole("heading", { name: /Friday is listening, Bleu/i }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Live VPS/i)).toBeInTheDocument();
+
+    const rail = screen.getByRole("complementary", {
+      name: "Primary navigation",
+    });
+    fireEvent.click(within(rail).getByRole("button", { name: /Situation/i }));
     expect(
       await screen.findByRole("heading", { name: "Situation HUD" }),
     ).toBeInTheDocument();
-    expect(screen.getByText(/Live VPS/i)).toBeInTheDocument();
     expect(screen.getAllByText("Focused Sentinel").length).toBeGreaterThan(0);
     expect(
       screen.getByText("Verify friday-doctor cron output"),
     ).toBeInTheDocument();
 
     // Switch to Neural Graph via LeftRail
-    const rail = screen.getByRole("complementary", {
-      name: "Primary navigation",
-    });
     fireEvent.click(within(rail).getByRole("button", { name: /Neural Graph/i }));
 
     expect(
@@ -297,7 +330,7 @@ describe("App", () => {
     render(<App />);
 
     expect(
-      await screen.findByRole("heading", { name: "Situation HUD" }),
+      await screen.findByRole("heading", { name: /Friday is listening, Bleu/i }),
     ).toBeInTheDocument();
 
     // Trigger a protected mutation from TopBar protocol dropdown
@@ -360,7 +393,7 @@ describe("App", () => {
     fireEvent.click(within(alert).getByRole("button", { name: /Retry/i }));
 
     expect(
-      await screen.findByRole("heading", { name: "Situation HUD" }),
+      await screen.findByRole("heading", { name: /Friday is listening, Bleu/i }),
     ).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
@@ -417,7 +450,7 @@ describe("App", () => {
     });
 
     render(<App />);
-    await screen.findByRole("heading", { name: "Situation HUD" });
+    await screen.findByRole("heading", { name: /Friday is listening, Bleu/i });
 
     const rail = screen.getByRole("complementary", {
       name: "Primary navigation",

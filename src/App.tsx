@@ -2,6 +2,7 @@ import * as React from "react";
 import { motion } from "motion/react";
 import { AlertTriangle, RefreshCw, RotateCcw } from "lucide-react";
 
+import { FridayChatView } from "@/components/chat/FridayChatView";
 import { CouncilView } from "@/components/council/CouncilView";
 import { NeuralLabView } from "@/components/graph/NeuralLabView";
 import { CommandPalette } from "@/components/shell/CommandPalette";
@@ -155,7 +156,7 @@ function readInitialSidebarCollapsed(): boolean {
 export function App() {
   const reducedMotion = usePrefersReducedMotion();
   const [activeSurface, setActiveSurface] =
-    React.useState<ActiveSurface>("situation");
+    React.useState<ActiveSurface>("chat");
   const [selectedNodeName, setSelectedNodeName] = React.useState<string | null>(
     null,
   );
@@ -457,6 +458,18 @@ export function App() {
   const renderSurface = () => {
     if (initialLoading) {
       return <NexusLoadingSkeleton />;
+    }
+
+    if (activeSurface === "chat") {
+      return (
+        <FridayChatView
+          pulse={pulse}
+          onAuthRequired={handleAuthRequired}
+          onOpenCouncil={() => handleSelectSurface("council")}
+          onRunSim={handleRunSim}
+          onTasksPushed={() => void refreshPocketDockTasks()}
+        />
+      );
     }
 
     if (activeSurface === "situation") {

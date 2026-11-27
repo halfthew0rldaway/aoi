@@ -84,6 +84,7 @@ const SURFACE_ITEMS: readonly {
   label: string;
   icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
 }[] = [
+  { id: "chat", label: "Friday", icon: Sparkles },
   { id: "situation", label: "Situation", icon: LayoutDashboard },
   { id: "graph", label: "Neural Graph", icon: Network },
   { id: "sim", label: "What-If Sim", icon: GitBranch },
@@ -471,7 +472,7 @@ export function LeftRail({
         >
           <button
             type="button"
-            onClick={() => onSelectSurface("situation")}
+            onClick={() => onSelectSurface("chat")}
             aria-label="FRIDAY // NEXUS home"
             className="flex min-w-0 items-center gap-2.5 rounded-lg text-left transition-colors duration-150 hover:text-white"
           >

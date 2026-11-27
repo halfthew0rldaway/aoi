@@ -69,6 +69,7 @@ const PROTOCOL_ICONS: Record<ProtocolMode, React.ComponentType<{ className?: str
 };
 
 const SURFACE_TITLES: Record<ActiveSurface, string> = {
+  chat: "Friday Main Room",
   situation: "Situation HUD",
   graph: "Neural Graph",
   sim: "What-If Simulator",

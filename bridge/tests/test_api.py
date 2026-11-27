@@ -580,3 +580,41 @@ def test_run_doctor_heal_executes_once_on_non_json_or_error(monkeypatch: pytest.
     res_error = asyncio.run(cli_runner.run_doctor_heal())
     assert len(calls) == 1
     assert res_error == {"returncode": 1, "stdout": '{"partial": true}', "stderr": "heal failed"}
+
+
+def test_chat_status_and_stream_local_brain_fallback(tmp_path: Path) -> None:
+    from friday_api import create_app
+
+    ws = _seed_workspace(tmp_path)
+    (ws / "brain").mkdir(parents=True, exist_ok=True)
+    (ws / "brain" / "SOUL.md").write_text("Bleu is Maker & Master.", encoding="utf-8")
+    (ws / "brain" / "IDENTITY.md").write_text("Name: Friday", encoding="utf-8")
+
+    app = create_app(workspace_dir=ws, live_mode=False)
+    client = TestClient(app)
+
+    status_res = client.get("/api/chat/status")
+    assert status_res.status_code == 200
+    status_body = status_res.json()
+    assert status_body["ok"] is True
+    assert status_body["engines"]["local_brain"]["available"] is True
+    assert "soul" in status_body["persona"]["loaded_files"]
+
+    # Stream an HTML preview request -> returns meta, delta, done with ```html block
+    with client.stream(
+        "POST",
+        "/api/chat/stream",
+        json={
+            "messages": [{"role": "user", "content": "Build an interactive HTML preview card"}],
+            "include_memory": True,
+            "include_pulse": True,
+            "include_graph": True,
+        },
+    ) as resp:
+        assert resp.status_code == 200
+        raw_text = "".join(resp.iter_text())
+
+    assert "event: meta" in raw_text
+    assert "event: delta" in raw_text
+    assert "event: done" in raw_text
+    assert "```html" in raw_text

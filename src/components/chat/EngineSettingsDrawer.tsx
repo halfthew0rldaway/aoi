@@ -1,0 +1,388 @@
+import * as React from "react";
+import { motion } from "motion/react";
+import {
+  CheckCircle2,
+  Cpu,
+  Download,
+  RefreshCw,
+  ShieldCheck,
+  Sliders,
+  Trash2,
+  X,
+} from "lucide-react";
+
+import { Badge } from "@/components/ui/badge";
+import { ScrollArea } from "@/components/ui/scroll-area";
+import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
+import type {
+  ChatProviderOverride,
+  ChatStatusResponse,
+} from "@/types/nexus";
+
+export interface EngineSettingsDrawerProps {
+  open: boolean;
+  status: ChatStatusResponse | null;
+  providerOverride: ChatProviderOverride;
+  sttSupported: boolean;
+  ttsSupported: boolean;
+  onSaveProvider: (next: ChatProviderOverride) => Promise<void>;
+  onExportActiveThread: () => void;
+  onResetAllThreads: () => void;
+  onRefreshStatus: () => void;
+  onClose: () => void;
+}
+
+const PROVIDER_PRESETS = [
+  {
+    label: "ClarioHub",
+    baseUrl: "https://clariohub.id/v1",
+    model: "gemini-3.5-flash",
+  },
+  {
+    label: "OpenAI",
+    baseUrl: "https://api.openai.com/v1",
+    model: "gpt-4o-mini",
+  },
+  {
+    label: "OpenRouter",
+    baseUrl: "https://openrouter.ai/api/v1",
+    model: "google/gemini-2.5-flash",
+  },
+  {
+    label: "Ollama Local",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    model: "llama3.2",
+  },
+] as const;
+
+export function EngineSettingsDrawer({
+  open,
+  status,
+  providerOverride,
+  sttSupported,
+  ttsSupported,
+  onSaveProvider,
+  onExportActiveThread,
+  onResetAllThreads,
+  onRefreshStatus,
+  onClose,
+}: EngineSettingsDrawerProps) {
+  const reducedMotion = usePrefersReducedMotion();
+  const [baseUrl, setBaseUrl] = React.useState(providerOverride.baseUrl);
+  const [apiKey, setApiKey] = React.useState(providerOverride.apiKey);
+  const [model, setModel] = React.useState(providerOverride.model);
+  const [saving, setSaving] = React.useState(false);
+  const [savedNotice, setSavedNotice] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (open) {
+      setBaseUrl(providerOverride.baseUrl);
+      setApiKey(providerOverride.apiKey);
+      setModel(providerOverride.model);
+      setSavedNotice(null);
+    }
+  }, [open, providerOverride]);
+
+  React.useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
+  if (!open) {
+    return null;
+  }
+
+  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    setSaving(true);
+    setSavedNotice(null);
+    try {
+      await onSaveProvider({
+        baseUrl: baseUrl.trim(),
+        apiKey: apiKey.trim(),
+        model: model.trim(),
+      });
+      setSavedNotice("Engine configuration updated and probed.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleClearOverride = async () => {
+    setBaseUrl("");
+    setApiKey("");
+    setModel("");
+    setSaving(true);
+    try {
+      await onSaveProvider({ baseUrl: "", apiKey: "", model: "" });
+      setSavedNotice("Cleared client override. Reverted to server/fallback chain.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Friday Engine and Fallbacks"
+      className="fixed inset-0 z-50 flex justify-end"
+    >
+      <div
+        aria-hidden="true"
+        onClick={onClose}
+        className="fixed inset-0 bg-black/70"
+      />
+
+      <motion.aside
+        initial={reducedMotion ? false : { x: 28, opacity: 0 }}
+        animate={{ x: 0, opacity: 1 }}
+        transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+        className="relative z-10 flex h-full w-full max-w-md flex-col border-l border-[var(--border-default)] bg-[var(--surface-1)] text-[var(--text-primary)] shadow-2xl"
+      >
+        <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5">
+          <div className="flex items-center gap-2">
+            <Sliders
+              className="size-4 text-[var(--text-secondary)]"
+              strokeWidth={1.5}
+            />
+            <h2 className="text-sm font-medium text-[var(--text-primary)]">
+              Friday Engine &amp; Fallbacks
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close engine settings"
+            className="inline-flex size-8 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
+          >
+            <X className="size-4" strokeWidth={1.5} />
+          </button>
+        </header>
+
+        <ScrollArea className="min-h-0 flex-1">
+          <div className="space-y-5 p-5">
+            {/* Automatic Failover Chain Status */}
+            <section className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-medium text-[var(--text-secondary)]">
+                  Automatic Failover Chain
+                </h3>
+                <button
+                  type="button"
+                  onClick={onRefreshStatus}
+                  className="inline-flex items-center gap-1 text-xs text-[var(--accent-soft)] hover:text-[var(--text-primary)]"
+                >
+                  <RefreshCw className="size-3" strokeWidth={1.5} />
+                  <span>Re-probe</span>
+                </button>
+              </div>
+
+              <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-base)]/60">
+                <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-[13px]">
+                  <div className="min-w-0">
+                    <p className="font-medium text-[var(--text-primary)]">
+                      1. Remote LLM Router
+                    </p>
+                    <p className="truncate font-mono text-xs text-[var(--text-muted)]">
+                      {status?.engines.remote_llm.base_url || "https://clariohub.id/v1"}
+                    </p>
+                  </div>
+                  <Badge
+                    variant={
+                      status?.engines.remote_llm.available ? "success" : "neutral"
+                    }
+                  >
+                    {status?.engines.remote_llm.available ? "Ready" : "No Key"}
+                  </Badge>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-[13px]">
+                  <div className="min-w-0">
+                    <p className="font-medium text-[var(--text-primary)]">
+                      2. Local Ollama
+                    </p>
+                    <p className="truncate font-mono text-xs text-[var(--text-muted)]">
+                      127.0.0.1:11434
+                    </p>
+                  </div>
+                  <Badge
+                    variant={
+                      status?.engines.ollama.available ? "success" : "neutral"
+                    }
+                  >
+                    {status?.engines.ollama.available ? "Detected" : "Offline"}
+                  </Badge>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-[13px]">
+                  <div className="min-w-0">
+                    <p className="font-medium text-[var(--text-primary)]">
+                      3. Local Friday Brain
+                    </p>
+                    <p className="truncate text-xs text-[var(--text-muted)]">
+                      SOUL + FTS5 ({status?.engines.local_brain.rules_count ?? 0} rules,{" "}
+                      {status?.engines.local_brain.edges_count ?? 0} edges)
+                    </p>
+                  </div>
+                  <Badge variant="success">Always On</Badge>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-[13px]">
+                  <div className="min-w-0">
+                    <p className="font-medium text-[var(--text-primary)]">
+                      4. Browser Voice (STT / TTS)
+                    </p>
+                    <p className="text-xs text-[var(--text-muted)]">
+                      Keyboard fallback active if mic unavailable
+                    </p>
+                  </div>
+                  <Badge variant={sttSupported && ttsSupported ? "success" : "warning"}>
+                    {sttSupported ? "STT" : "No STT"} · {ttsSupported ? "TTS" : "No TTS"}
+                  </Badge>
+                </div>
+              </div>
+            </section>
+
+            {/* Connect Direct LLM Provider */}
+            <section className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
+              <div className="flex items-center gap-2">
+                <Cpu className="size-4 text-[var(--text-secondary)]" strokeWidth={1.5} />
+                <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
+                  Connect Live LLM Provider
+                </h3>
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {PROVIDER_PRESETS.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    onClick={() => {
+                      setBaseUrl(preset.baseUrl);
+                      setModel(preset.model);
+                    }}
+                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 py-1 text-xs text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+
+              <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3">
+                <div>
+                  <label
+                    htmlFor="friday-provider-url"
+                    className="mb-1 block text-xs text-[var(--text-secondary)]"
+                  >
+                    OpenAI-Compatible Base URL
+                  </label>
+                  <input
+                    id="friday-provider-url"
+                    type="url"
+                    value={baseUrl}
+                    onChange={(e) => setBaseUrl(e.target.value)}
+                    placeholder="https://clariohub.id/v1"
+                    className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-3 font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-signal)] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="friday-provider-key"
+                    className="mb-1 block text-xs text-[var(--text-secondary)]"
+                  >
+                    API Key (stored only in your browser)
+                  </label>
+                  <input
+                    id="friday-provider-key"
+                    type="password"
+                    autoComplete="off"
+                    value={apiKey}
+                    onChange={(e) => setApiKey(e.target.value)}
+                    placeholder="sk-..."
+                    className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-3 font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-signal)] focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="friday-provider-model"
+                    className="mb-1 block text-xs text-[var(--text-secondary)]"
+                  >
+                    Preferred Model
+                  </label>
+                  <input
+                    id="friday-provider-model"
+                    type="text"
+                    value={model}
+                    onChange={(e) => setModel(e.target.value)}
+                    placeholder="gemini-3.5-flash"
+                    className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-3 font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-signal)] focus:outline-none"
+                  />
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-[var(--text-primary)] px-3 text-[13px] font-medium text-[var(--bg-base)] transition-colors duration-150 hover:bg-white disabled:opacity-40"
+                  >
+                    <ShieldCheck className="size-4" strokeWidth={1.5} />
+                    <span>{saving ? "Probing..." : "Save & Probe"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={() => void handleClearOverride()}
+                    className="h-9 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 text-xs text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
+                  >
+                    Clear
+                  </button>
+                </div>
+
+                {savedNotice && (
+                  <p className="flex items-center gap-1.5 text-xs text-[#4ade80]">
+                    <CheckCircle2 className="size-3.5 shrink-0" strokeWidth={1.5} />
+                    <span>{savedNotice}</span>
+                  </p>
+                )}
+              </form>
+            </section>
+
+            {/* Local Recovery Tools */}
+            <section className="space-y-2.5 border-t border-[var(--border-subtle)] pt-4">
+              <h3 className="text-xs font-medium text-[var(--text-secondary)]">
+                Backup &amp; Recovery
+              </h3>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={onExportActiveThread}
+                  className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-default)]"
+                >
+                  <Download className="size-3.5" strokeWidth={1.5} />
+                  <span>Export .md</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onResetAllThreads}
+                  className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 text-xs font-medium text-[var(--text-secondary)] hover:border-[var(--status-danger)] hover:text-[#f87171]"
+                >
+                  <Trash2 className="size-3.5" strokeWidth={1.5} />
+                  <span>Clear History</span>
+                </button>
+              </div>
+            </section>
+          </div>
+        </ScrollArea>
+      </motion.aside>
+    </div>
+  );
+}
+
+export default EngineSettingsDrawer;

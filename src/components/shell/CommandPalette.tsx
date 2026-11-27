@@ -9,6 +9,7 @@ import {
   Stethoscope,
 } from "lucide-react";
 
+import { stripEmojis } from "@/lib/humanize";
 import { cn } from "@/lib/utils";
 import type { ActiveSurface, MemoryRule, NodeInfo } from "@/types/nexus";
 
@@ -33,8 +34,9 @@ interface PaletteItem {
 }
 
 const SURFACES: readonly { id: ActiveSurface; label: string; meta: string }[] = [
+  { id: "chat", label: "Friday Main Room", meta: "Direct Chat, Voice & Live Preview" },
   { id: "situation", label: "Situation", meta: "Telemetry & Tailnet HUD" },
-  { id: "graph", label: "Neural Graph", meta: "3D Hermes Memory Constellation" },
+  { id: "graph", label: "Neural Graph", meta: "Obsidian & 3D Memory Constellation" },
   { id: "sim", label: "What-If Sim", meta: "Domino Cascade Simulator" },
   { id: "council", label: "Council", meta: "Multi-Brain War Room" },
 ];
@@ -174,8 +176,8 @@ export function CommandPalette({
       result.push({
         id: `rule-${rule.id}`,
         group: "Memory Rules",
-        label: rule.lesson,
-        meta: rule.category,
+        label: stripEmojis(rule.lesson),
+        meta: stripEmojis(rule.category),
         icon: Brain,
         onSelect: () => {
           onSelectSurface("graph");

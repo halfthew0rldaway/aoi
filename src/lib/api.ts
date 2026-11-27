@@ -1,5 +1,8 @@
 import type {
   CausalEdge,
+  ChatProviderOverride,
+  ChatStatusResponse,
+  ChatStreamEvent,
   CouncilStreamEvent,
   HealthStatus,
   MemoryGraphData,
@@ -207,7 +210,68 @@ export type PocketDockTaskPayload = Partial<PocketDockTask> & {
   title: string;
 };
 
+export type ChatStreamRequestPayload = {
+  messages: Array<{ role: "user" | "assistant"; content: string }>;
+  include_memory?: boolean;
+  include_pulse?: boolean;
+  include_graph?: boolean;
+  include_tasks?: boolean;
+  voice_mode?: boolean;
+  model?: string;
+};
+
+function applyProviderHeaders(
+  headers: Headers,
+  override?: ChatProviderOverride | null,
+): void {
+  if (!override) return;
+  if (override.baseUrl.trim()) {
+    headers.set("X-Friday-Provider-Url", override.baseUrl.trim());
+  }
+  if (override.apiKey.trim()) {
+    headers.set("X-Friday-Provider-Key", override.apiKey.trim());
+  }
+  if (override.model.trim()) {
+    headers.set("X-Friday-Model", override.model.trim());
+  }
+}
+
 export const nexusApi = {
+  fetchChatStatus(
+    override?: ChatProviderOverride | null,
+  ): Promise<ChatStatusResponse> {
+    const headers = new Headers();
+    applyProviderHeaders(headers, override);
+    return requestJson<ChatStatusResponse>("/api/chat/status", { headers });
+  },
+
+  async streamChat(
+    payload: ChatStreamRequestPayload,
+    onEvent: (event: ChatStreamEvent) => void,
+    options?: {
+      signal?: AbortSignal;
+      providerOverride?: ChatProviderOverride | null;
+    },
+  ): Promise<void> {
+    const headers = buildHeaders("POST", true);
+    applyProviderHeaders(headers, options?.providerOverride);
+    const response = await fetch("/api/chat/stream", {
+      method: "POST",
+      headers,
+      body: JSON.stringify(payload),
+      signal: options?.signal,
+    });
+    await ensureOk(response);
+    await parseSseStream<ChatStreamEvent["data"]>(
+      response,
+      (eventName, data) => {
+        if (eventName === "meta" || eventName === "delta" || eventName === "done") {
+          onEvent({ type: eventName, data } as ChatStreamEvent);
+        }
+      },
+    );
+  },
+
   fetchHealth(): Promise<HealthStatus> {
     return requestJson<HealthStatus>("/api/health");
   },

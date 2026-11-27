@@ -31,6 +31,7 @@ from cli_runner import (
     run_verify_arbitrage,
     validate_node_action,
 )
+from friday_chat import get_chat_status, stream_friday_chat
 from snapshot_store import SnapshotStore
 
 
@@ -75,6 +76,28 @@ class CouncilRequest(BaseModel):
 
 class PocketDockPushRequest(BaseModel):
     tasks: list[dict[str, Any]]
+
+
+class ChatMessageItem(BaseModel):
+    role: str
+    content: str = Field(min_length=1, max_length=24000)
+
+    @field_validator("role")
+    @classmethod
+    def validate_role(cls, value: str) -> str:
+        if value not in {"user", "assistant"}:
+            raise ValueError("role must be 'user' or 'assistant'")
+        return value
+
+
+class ChatStreamRequest(BaseModel):
+    messages: list[ChatMessageItem] = Field(min_length=1, max_length=40)
+    include_memory: bool = True
+    include_pulse: bool = True
+    include_graph: bool = True
+    include_tasks: bool = True
+    voice_mode: bool = False
+    model: str | None = Field(default=None, max_length=120)
 
 
 def _sse_event(event: str, payload: dict[str, Any]) -> str:
@@ -174,6 +197,52 @@ def create_app(
                 return resp.status_code == 200
         except httpx.RequestError:
             return False
+
+    @app.get("/api/chat/status")
+    async def get_friday_chat_status(
+        x_friday_provider_url: str | None = Header(default=None),
+        x_friday_provider_key: str | None = Header(default=None),
+        x_friday_model: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        return await get_chat_status(
+            store=store,
+            override_url=x_friday_provider_url,
+            override_key=x_friday_provider_key,
+            override_model=x_friday_model,
+        )
+
+    @app.post("/api/chat/stream", dependencies=[Depends(require_auth)])
+    async def post_friday_chat_stream(
+        body: ChatStreamRequest,
+        x_friday_provider_url: str | None = Header(default=None),
+        x_friday_provider_key: str | None = Header(default=None),
+        x_friday_model: str | None = Header(default=None),
+    ) -> StreamingResponse:
+        serialized = [{"role": m.role, "content": m.content} for m in body.messages]
+
+        async def _event_gen() -> AsyncIterator[str]:
+            async for event_name, payload in stream_friday_chat(
+                store=store,
+                messages=serialized,
+                include_memory=body.include_memory,
+                include_pulse=body.include_pulse,
+                include_graph=body.include_graph,
+                include_tasks=body.include_tasks,
+                voice_mode=body.voice_mode,
+                override_url=x_friday_provider_url,
+                override_key=x_friday_provider_key,
+                override_model=body.model or x_friday_model,
+            ):
+                yield _sse_event(event_name, payload)
+
+        return StreamingResponse(
+            _event_gen(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     @app.get("/api/health")
     async def get_health() -> dict[str, Any]:

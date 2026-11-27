@@ -1,0 +1,414 @@
+import * as React from "react";
+import { motion } from "motion/react";
+import {
+  AlertTriangle,
+  AudioLines,
+  Globe,
+  Mic,
+  MicOff,
+  Send,
+  Square,
+  Volume2,
+  VolumeX,
+  X,
+} from "lucide-react";
+
+import type { FridayVoiceControls } from "@/components/chat/useFridayVoice";
+import { Badge } from "@/components/ui/badge";
+import {
+  OrbComposing,
+  OrbConnecting,
+  OrbListening,
+  OrbWorking,
+} from "@/components/ui/thinking-orb";
+import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
+import { stripEmojis } from "@/lib/humanize";
+import { cn } from "@/lib/utils";
+
+export interface VoiceSessionOverlayProps {
+  open: boolean;
+  voice: FridayVoiceControls;
+  isStreaming: boolean;
+  handsFree: boolean;
+  onToggleHandsFree: () => void;
+  lastUserText: string;
+  lastAssistantText: string;
+  moodTitle: string;
+  engineLabel: string;
+  onSendMessage: (text: string) => void;
+  onStopGeneration: () => void;
+  onClose: () => void;
+}
+
+export function VoiceSessionOverlay({
+  open,
+  voice,
+  isStreaming,
+  handsFree,
+  onToggleHandsFree,
+  lastUserText,
+  lastAssistantText,
+  moodTitle,
+  engineLabel,
+  onSendMessage,
+  onStopGeneration,
+  onClose,
+}: VoiceSessionOverlayProps) {
+  const reducedMotion = usePrefersReducedMotion();
+  const [fallbackDraft, setFallbackDraft] = React.useState("");
+
+  React.useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        voice.stopListening();
+        voice.stopSpeaking();
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose, voice]);
+
+  if (!open) {
+    return null;
+  }
+
+  const phase: "listening" | "thinking" | "speaking" | "idle" = voice.isListening
+    ? "listening"
+    : isStreaming
+      ? "thinking"
+      : voice.isSpeaking
+        ? "speaking"
+        : "idle";
+
+  const statusCopy =
+    phase === "listening"
+      ? "Listening to you..."
+      : phase === "thinking"
+        ? "Friday is thinking..."
+        : phase === "speaking"
+          ? "Friday is speaking..."
+          : voice.sttSupported
+            ? "Tap the orb or microphone to talk"
+            : "Voice input unavailable — type below to hear Friday";
+
+  const handleOrbClick = () => {
+    if (phase === "thinking") {
+      onStopGeneration();
+      return;
+    }
+    if (phase === "speaking") {
+      voice.stopSpeaking();
+      if (voice.sttSupported) {
+        void voice.startListening();
+      }
+      return;
+    }
+    if (voice.isListening) {
+      voice.stopListening();
+    } else {
+      void voice.startListening();
+    }
+  };
+
+  const handleFallbackSubmit = (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const trimmed = fallbackDraft.trim();
+    if (!trimmed || isStreaming) return;
+    setFallbackDraft("");
+    onSendMessage(trimmed);
+  };
+
+  const ringScale = 1 + Math.min(0.24, voice.audioLevel * 0.35);
+
+  return (
+    <motion.div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Friday Voice Session"
+      initial={reducedMotion ? false : { opacity: 0 }}
+      animate={{ opacity: 1 }}
+      transition={{ duration: 0.2, ease: "easeOut" }}
+      className="fixed inset-0 z-50 flex flex-col bg-[var(--bg-base)]/98 text-[var(--text-primary)] backdrop-blur-md"
+    >
+      {/* Top Bar */}
+      <header className="flex h-16 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4 sm:px-6">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex size-8 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-2)] text-[var(--accent-soft)]">
+            <AudioLines className="size-4" strokeWidth={1.5} />
+          </div>
+          <div className="min-w-0">
+            <h2 className="truncate text-sm font-medium text-[var(--text-primary)]">
+              Friday Live Voice
+            </h2>
+            <p className="truncate text-xs text-[var(--text-secondary)]">
+              {moodTitle} · {engineLabel}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() =>
+              voice.setLang(voice.lang === "en-US" ? "id-ID" : "en-US")
+            }
+            aria-label="Switch speech language"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
+          >
+            <Globe className="size-3.5" strokeWidth={1.5} />
+            <span className="font-mono">{voice.lang === "en-US" ? "EN" : "ID"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onToggleHandsFree}
+            aria-pressed={handsFree}
+            className={cn(
+              "hidden h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors duration-150 sm:inline-flex",
+              handsFree
+                ? "border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] text-[var(--text-primary)]"
+                : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:border-[var(--border-default)]",
+            )}
+          >
+            <span>Hands-Free {handsFree ? "On" : "Off"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              voice.stopListening();
+              voice.stopSpeaking();
+              onClose();
+            }}
+            aria-label="Close voice session"
+            className="inline-flex size-9 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
+          >
+            <X className="size-4" strokeWidth={1.5} />
+          </button>
+        </div>
+      </header>
+
+      {/* Center Stage: Reactive ThinkingOrb + Live Transcript */}
+      <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-6 overflow-y-auto px-6 py-8 text-center">
+        <div className="relative flex items-center justify-center">
+          {/* Audio-level reactive halo ring */}
+          <motion.div
+            aria-hidden="true"
+            animate={
+              reducedMotion
+                ? undefined
+                : {
+                    scale:
+                      phase === "listening"
+                        ? ringScale
+                        : phase === "speaking"
+                          ? [1, 1.08, 1]
+                          : 1,
+                    opacity: phase === "idle" ? 0.25 : 0.75,
+                  }
+            }
+            transition={
+              phase === "speaking"
+                ? { duration: 1.6, repeat: Infinity, ease: "easeInOut" }
+                : { duration: 0.12, ease: "easeOut" }
+            }
+            className={cn(
+              "pointer-events-none absolute size-[244px] rounded-full border transition-colors duration-300",
+              phase === "listening"
+                ? "border-[var(--accent-signal)]/60"
+                : phase === "speaking"
+                  ? "border-white/30"
+                  : phase === "thinking"
+                    ? "border-[var(--accent-soft)]/45"
+                    : "border-white/[0.08]",
+            )}
+          />
+
+          <button
+            type="button"
+            onClick={handleOrbClick}
+            aria-label={
+              phase === "listening"
+                ? "Stop listening"
+                : phase === "thinking"
+                  ? "Stop Friday response"
+                  : "Start talking to Friday"
+            }
+            className="relative flex size-[220px] items-center justify-center rounded-full focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-[var(--accent-signal)]"
+          >
+            {phase === "listening" ? (
+              <OrbListening
+                size={210}
+                surface="dark"
+                showCaption={false}
+                speed={1.25 + voice.audioLevel * 1.1}
+                caption="Listening"
+              />
+            ) : phase === "thinking" ? (
+              <OrbWorking
+                size={210}
+                surface="dark"
+                showCaption={false}
+                speed={1.45}
+                caption="Thinking"
+              />
+            ) : phase === "speaking" ? (
+              <OrbComposing
+                size={210}
+                surface="dark"
+                showCaption={false}
+                speed={1.15}
+                caption="Speaking"
+              />
+            ) : (
+              <OrbConnecting
+                size={210}
+                surface="dark"
+                showCaption={false}
+                speed={0.55}
+                caption="Ready"
+              />
+            )}
+          </button>
+        </div>
+
+        <div className="max-w-xl space-y-3">
+          <div className="flex items-center justify-center gap-2">
+            <Badge
+              variant={
+                phase === "listening"
+                  ? "accent"
+                  : phase === "speaking"
+                    ? "success"
+                    : "neutral"
+              }
+            >
+              {statusCopy}
+            </Badge>
+          </div>
+
+          {voice.interimTranscript && (
+            <p className="text-base font-medium text-[var(--text-primary)]">
+              &ldquo;{voice.interimTranscript}&rdquo;
+            </p>
+          )}
+
+          {!voice.interimTranscript && lastAssistantText && (
+            <p className="line-clamp-4 text-sm leading-relaxed text-[var(--text-secondary)]">
+              {stripEmojis(lastAssistantText)}
+            </p>
+          )}
+
+          {!voice.interimTranscript && !lastAssistantText && lastUserText && (
+            <p className="text-xs text-[var(--text-muted)]">
+              You: {lastUserText}
+            </p>
+          )}
+
+          {voice.voiceError && (
+            <div
+              role="alert"
+              className="mx-auto flex max-w-md items-start gap-2 rounded-xl border border-[var(--status-warning)]/40 bg-[var(--status-warning-bg)] px-3.5 py-2.5 text-left text-xs text-[#fde047]"
+            >
+              <AlertTriangle className="mt-0.5 size-4 shrink-0" strokeWidth={1.5} />
+              <span className="flex-1">{voice.voiceError}</span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Bottom Controls + Guaranteed Keyboard Fallback */}
+      <footer className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--surface-1)]/90 px-4 py-4 sm:px-6">
+        <div className="mx-auto flex w-full max-w-2xl flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-center gap-2.5">
+            <button
+              type="button"
+              onClick={() =>
+                voice.isListening
+                  ? voice.stopListening()
+                  : void voice.startListening()
+              }
+              disabled={isStreaming}
+              className={cn(
+                "inline-flex h-11 items-center gap-2 rounded-xl border px-5 text-[13px] font-medium transition-colors duration-150 disabled:opacity-40",
+                voice.isListening
+                  ? "border-[var(--status-danger)]/60 bg-[var(--status-danger-bg)] text-[#fca5a5]"
+                  : "border-[var(--accent-signal)]/60 bg-[var(--accent-muted)] text-[var(--text-primary)] hover:border-[var(--accent-signal)]",
+              )}
+            >
+              {voice.isListening ? (
+                <>
+                  <MicOff className="size-4" strokeWidth={1.5} />
+                  <span>Stop Mic</span>
+                </>
+              ) : (
+                <>
+                  <Mic className="size-4" strokeWidth={1.5} />
+                  <span>{voice.sttSupported ? "Speak to Friday" : "Mic Unavailable"}</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (voice.isSpeaking) {
+                  voice.stopSpeaking();
+                } else {
+                  voice.setAutoSpeak(!voice.autoSpeak);
+                }
+              }}
+              className="inline-flex h-11 items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-2)] px-4 text-[13px] text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
+            >
+              {voice.isSpeaking ? (
+                <>
+                  <Square className="size-3.5" strokeWidth={1.5} />
+                  <span>Stop Speaking</span>
+                </>
+              ) : voice.autoSpeak ? (
+                <>
+                  <Volume2 className="size-4" strokeWidth={1.5} />
+                  <span>Voice Out On</span>
+                </>
+              ) : (
+                <>
+                  <VolumeX className="size-4" strokeWidth={1.5} />
+                  <span>Muted</span>
+                </>
+              )}
+            </button>
+          </div>
+
+          {/* Always-ready keyboard fallback inside Voice Mode */}
+          <form
+            onSubmit={handleFallbackSubmit}
+            className="flex items-center gap-2"
+          >
+            <input
+              type="text"
+              value={fallbackDraft}
+              onChange={(e) => setFallbackDraft(e.target.value)}
+              placeholder="Or type here — Friday will respond and speak aloud..."
+              aria-label="Voice mode fallback message input"
+              disabled={isStreaming}
+              className="h-10 min-w-0 flex-1 rounded-xl border border-[var(--border-default)] bg-[var(--bg-base)] px-3.5 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-signal)] focus:outline-none disabled:opacity-50"
+            />
+            <button
+              type="submit"
+              disabled={isStreaming || fallbackDraft.trim().length === 0}
+              aria-label="Send voice fallback message"
+              className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-xl border border-[var(--border-default)] bg-[var(--surface-2)] px-3.5 text-[13px] font-medium text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--accent-signal)] disabled:opacity-40"
+            >
+              <Send className="size-4" strokeWidth={1.5} />
+              <span>Send</span>
+            </button>
+          </form>
+        </div>
+      </footer>
+    </motion.div>
+  );
+}
+
+export default VoiceSessionOverlay;

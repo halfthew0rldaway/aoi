@@ -1,4 +1,4 @@
-export type ActiveSurface = "situation" | "graph" | "sim" | "council";
+export type ActiveSurface = "chat" | "situation" | "graph" | "sim" | "council";
 
 export type KnowledgeFilter = "all" | "rules" | "edges" | "skills" | "dreams";
 
@@ -199,3 +199,95 @@ export type PocketDockTask = {
   updatedAt: number;
   completedAt: number | null;
 };
+
+export type ChatEngineId = "remote_llm" | "ollama" | "local_brain";
+
+export type ChatStatusResponse = {
+  ok: boolean;
+  active_engine: ChatEngineId;
+  engines: {
+    remote_llm: {
+      available: boolean;
+      source: string;
+      base_url: string;
+      models: string[];
+    };
+    ollama: {
+      available: boolean;
+      models: string[];
+    };
+    local_brain: {
+      available: boolean;
+      loaded_files: string[];
+      rules_count: number;
+      edges_count: number;
+      skills_count: number;
+    };
+  };
+  persona: {
+    name: string;
+    mood_name: string;
+    vibe: string;
+    intelligence_index: string;
+    protocol_mode: string;
+    loaded_files: string[];
+  };
+};
+
+export type ChatMessageRecord = {
+  id: string;
+  role: "user" | "assistant";
+  content: string;
+  createdAt: number;
+  engine?: ChatEngineId;
+  model?: string;
+  fallback?: boolean;
+  providerError?: string | null;
+  recallCount?: number;
+  latencyMs?: number;
+  status?: "streaming" | "done" | "interrupted" | "error";
+};
+
+export type ChatThread = {
+  id: string;
+  title: string;
+  updatedAt: number;
+  messages: ChatMessageRecord[];
+};
+
+export type ChatProviderOverride = {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+};
+
+export type ChatStreamEvent =
+  | {
+      type: "meta";
+      data: {
+        engine: ChatEngineId;
+        model: string;
+        fallback: boolean;
+        provider_error?: string | null;
+        recall_count: number;
+        recalled_rules: MemoryRule[];
+        recalled_edges: CascadeStep[];
+        latency_ms: number;
+      };
+    }
+  | {
+      type: "delta";
+      data: {
+        text: string;
+      };
+    }
+  | {
+      type: "done";
+      data: {
+        full_text: string;
+        engine: ChatEngineId;
+        model: string;
+        fallback: boolean;
+        latency_ms: number;
+      };
+    };
