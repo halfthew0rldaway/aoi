@@ -1,0 +1,20 @@
+[project]
+name = "friday-nexus-bridge"
+version = "0.1.0"
+description = "FastAPI Tailscale bridge and local snapshot server for FRIDAY // NEXUS"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.115.0",
+  "uvicorn[standard]>=0.32.0",
+  "httpx>=0.28.0",
+  "websockets>=13.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.3.0",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
