@@ -1,5 +1,5 @@
 import * as React from "react";
-import { ArrowRight, Play } from "lucide-react";
+import { ArrowRight, Play, Users } from "lucide-react";
 
 import { CouncilArena } from "@/components/council/CouncilArena";
 import { VerdictPushDrawer } from "@/components/council/VerdictPushDrawer";
@@ -135,13 +135,17 @@ export function CouncilView({
   ];
 
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-4 p-4 sm:p-5">
+    <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-5 p-4 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="space-y-0.5">
-          <h1 className="text-base font-medium text-[#ededec]">
-            Council War Room
+        <div className="min-w-0 space-y-0.5">
+          <h1 className="heading-page flex items-center gap-2 text-[var(--text-primary)]">
+            <Users
+              className="size-5 shrink-0 text-[var(--text-secondary)]"
+              strokeWidth={1.5}
+            />
+            <span>Council War Room</span>
           </h1>
-          <p className="text-xs text-[#8e8e93]">
+          <p className="text-[13px] text-[var(--text-secondary)]">
             Multi-brain deliberation across Architect, Red-Team Skeptic, and
             Friday Prime.
           </p>
@@ -151,22 +155,25 @@ export function CouncilView({
           <button
             type="button"
             onClick={() => setDrawerOpen(true)}
-            className="inline-flex h-8 items-center gap-1.5 rounded border border-[#2b7fff]/50 bg-[#141419] px-3 text-xs font-medium text-[#ededec] transition-colors duration-150 hover:border-[#2b7fff]"
+            className="inline-flex h-9 items-center gap-2 rounded-lg border border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] px-3.5 text-[13px] font-medium text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--accent-signal)]"
           >
             <span>Push Verdict → PocketDock</span>
-            <ArrowRight className="size-3.5 text-[#60a5fa]" />
+            <ArrowRight
+              className="size-4 text-[var(--accent-soft)]"
+              strokeWidth={1.5}
+            />
           </button>
         )}
       </div>
 
       <form
         onSubmit={handleSubmit}
-        className="flex flex-col gap-3 rounded-md border border-white/[0.08] bg-[#0e0e12] p-4"
+        className="surface-card flex flex-col gap-3.5 p-4"
       >
         <div className="space-y-1.5">
           <label
             htmlFor="council-topic-input"
-            className="font-mono-tabular text-[11px] uppercase tracking-wider text-[#8e8e93]"
+            className="block text-xs font-medium text-[var(--text-secondary)]"
           >
             Council topic
           </label>
@@ -177,7 +184,7 @@ export function CouncilView({
             onChange={(event) => setTopic(event.target.value)}
             placeholder="Pose a technical trade-off, deployment decision, or schedule dilemma..."
             disabled={isStreaming}
-            className="w-full resize-none rounded border border-white/[0.08] bg-[#09090b] px-3 py-2 text-xs leading-relaxed text-[#ededec] placeholder:text-[#52525b] focus:border-[#2b7fff] focus:outline-none disabled:opacity-50"
+            className="w-full resize-none rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-3.5 py-2.5 text-[13px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-signal)] focus:outline-none disabled:opacity-50"
           />
         </div>
 
@@ -185,7 +192,7 @@ export function CouncilView({
           <div
             role="group"
             aria-label="Context attachments"
-            className="flex flex-wrap items-center gap-1.5"
+            className="flex flex-wrap items-center gap-2"
           >
             {contextChips.map((chip) => (
               <button
@@ -195,10 +202,10 @@ export function CouncilView({
                 disabled={isStreaming}
                 onClick={chip.toggle}
                 className={cn(
-                  "rounded border px-2.5 py-1 text-xs transition-colors duration-150 disabled:opacity-50",
+                  "min-h-[34px] rounded-lg border px-3 py-1 text-xs font-medium transition-colors duration-150 disabled:opacity-50",
                   chip.active
-                    ? "border-[#2b7fff]/60 bg-[#2b7fff]/10 text-[#ededec]"
-                    : "border-white/[0.08] bg-[#09090b] text-[#8e8e93] hover:border-white/[0.16] hover:text-[#ededec]",
+                    ? "border-[var(--accent-signal)]/60 bg-[var(--accent-muted)] text-[var(--text-primary)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]",
                 )}
               >
                 {chip.label}
@@ -209,9 +216,9 @@ export function CouncilView({
           <button
             type="submit"
             disabled={isStreaming || topic.trim().length === 0}
-            className="inline-flex h-8 items-center gap-1.5 rounded border border-white/[0.16] bg-[#141419] px-3.5 text-xs font-medium text-[#ededec] transition-colors duration-150 hover:border-white/[0.32] disabled:cursor-not-allowed disabled:opacity-40"
+            className="inline-flex h-9 items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-2)] px-4 text-[13px] font-medium text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--surface-3)] disabled:cursor-not-allowed disabled:opacity-40"
           >
-            <Play className="size-3" />
+            <Play className="size-3.5" strokeWidth={1.5} />
             <span>{isStreaming ? "Convening..." : "Convene Council"}</span>
           </button>
         </div>
@@ -219,7 +226,7 @@ export function CouncilView({
         {errorMessage && (
           <div
             role="alert"
-            className="rounded border border-[#dc2626]/40 bg-[#dc2626]/10 px-3 py-2 text-xs text-[#ededec]"
+            className="rounded-lg border border-[var(--status-danger)]/40 bg-[var(--status-danger-bg)] px-3.5 py-2.5 text-[13px] text-[#fca5a5]"
           >
             {errorMessage}
           </div>

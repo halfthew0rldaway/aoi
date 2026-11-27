@@ -1,8 +1,9 @@
 import * as React from "react";
-import { ChevronDown, ChevronUp, Play, RotateCcw } from "lucide-react";
+import { ChevronDown, ChevronUp, Play, RotateCcw, Workflow } from "lucide-react";
 
-import { OrbShaping } from "@/components/ui/thinking-orb";
+import { Badge } from "@/components/ui/badge";
 import { ApiAuthError, nexusApi } from "@/lib/api";
+import { stripEmojis } from "@/lib/humanize";
 import { cn } from "@/lib/utils";
 import type { CascadeChain } from "@/types/nexus";
 
@@ -157,33 +158,37 @@ export function SimBar({
     isStreaming;
 
   return (
-    <div className="shrink-0 border-t border-white/[0.08] bg-[#0e0e12]">
+    <div className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--surface-1)]">
       {hasResults && (
-        <div className="border-b border-white/[0.08]">
-          <div className="flex items-center justify-between gap-2 px-4 py-1.5">
+        <div className="border-b border-[var(--border-subtle)]">
+          <div className="flex items-center justify-between gap-2 px-4 py-2">
             <button
               type="button"
               aria-expanded={panelOpen}
               onClick={() => setPanelOpen((prev) => !prev)}
-              className="inline-flex items-center gap-2 text-xs font-medium text-[#ededec] hover:text-[#60a5fa]"
+              className="inline-flex min-w-0 items-center gap-2 text-[13px] font-medium text-[var(--text-primary)] hover:text-[var(--accent-soft)]"
             >
               {panelOpen ? (
-                <ChevronDown className="size-3.5 text-[#8e8e93]" />
+                <ChevronDown
+                  className="size-4 shrink-0 text-[var(--text-secondary)]"
+                  strokeWidth={1.5}
+                />
               ) : (
-                <ChevronUp className="size-3.5 text-[#8e8e93]" />
+                <ChevronUp
+                  className="size-4 shrink-0 text-[var(--text-secondary)]"
+                  strokeWidth={1.5}
+                />
               )}
               <span>Domino Analysis</span>
               {telemetry && (
-                <span className="font-mono-tabular text-[11px] text-[#8e8e93]">
+                <span className="truncate font-mono-tabular text-xs text-[var(--text-secondary)]">
                   · {telemetry.matched_count}{" "}
                   {telemetry.matched_count === 1 ? "link" : "links"} matched ·{" "}
                   {telemetry.model}
                 </span>
               )}
               {response?.preview && (
-                <span className="rounded border border-white/[0.16] bg-[#141419] px-1.5 py-0.5 font-mono text-[10px] text-[#8e8e93]">
-                  LOCAL PREVIEW
-                </span>
+                <Badge variant="warning">LOCAL PREVIEW</Badge>
               )}
             </button>
 
@@ -191,43 +196,45 @@ export function SimBar({
               type="button"
               onClick={handleReset}
               aria-label="Clear simulation"
-              className="inline-flex items-center gap-1 rounded border border-white/[0.08] px-2 py-0.5 font-mono text-[10px] text-[#8e8e93] transition-colors duration-150 hover:border-white/[0.16] hover:text-[#ededec]"
+              className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] px-2.5 text-xs text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
             >
-              <RotateCcw className="size-3" />
+              <RotateCcw className="size-3.5" strokeWidth={1.5} />
               <span>Clear</span>
             </button>
           </div>
 
           {panelOpen && (
-            <div className="max-h-56 space-y-3 overflow-y-auto border-t border-white/[0.08] bg-[#09090b] px-4 py-3">
+            <div className="max-h-56 space-y-3 overflow-y-auto border-t border-[var(--border-subtle)] bg-[var(--bg-base)] px-4 py-3">
               {chains.length > 0 && (
                 <div className="space-y-2">
                   {chains.map((item) => (
                     <div
                       key={item.trigger}
-                      className="rounded border border-white/[0.08] bg-[#0e0e12] p-2.5"
+                      className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] p-3"
                     >
-                      <div className="mb-1.5 font-mono text-[11px] text-[#8e8e93]">
+                      <div className="mb-1.5 font-mono text-xs text-[var(--text-secondary)]">
                         Trigger:{" "}
-                        <span className="text-[#ededec]">{item.trigger}</span>
+                        <span className="text-[var(--text-primary)]">
+                          {item.trigger}
+                        </span>
                       </div>
-                      <ol className="space-y-1 font-mono text-[11px]">
+                      <ol className="space-y-1 font-mono text-xs">
                         {item.chain.map((step) => (
                           <li
                             key={`${item.trigger}-${step.order}-${step.from}-${step.to}`}
-                            className="flex flex-wrap items-center justify-between gap-2 text-[#ededec]"
+                            className="flex flex-wrap items-center justify-between gap-2 text-[var(--text-primary)]"
                           >
                             <span>
-                              <span className="text-[#2b7fff]">
+                              <span className="text-[var(--accent-signal)]">
                                 #{step.order}
                               </span>{" "}
                               {step.from}{" "}
-                              <span className="text-[#60a5fa]">
+                              <span className="text-[var(--accent-soft)]">
                                 --[{step.relation}]--&gt;
                               </span>{" "}
                               {step.to}
                             </span>
-                            <span className="font-mono-tabular text-[#8e8e93]">
+                            <span className="font-mono-tabular text-[var(--text-secondary)]">
                               conf {step.confidence} · {step.evidence_count}×
                             </span>
                           </li>
@@ -239,11 +246,11 @@ export function SimBar({
               )}
 
               {response ? (
-                <div className="whitespace-pre-wrap text-xs leading-relaxed text-[#ededec]">
-                  {response.friday_response}
+                <div className="whitespace-pre-wrap text-[13px] leading-relaxed text-[var(--text-primary)]">
+                  {stripEmojis(response.friday_response)}
                 </div>
               ) : isStreaming ? (
-                <p className="font-mono text-xs text-[#8e8e93]">
+                <p className="font-mono text-xs text-[var(--text-secondary)]">
                   Tracing causal cascade across friday-sim...
                 </p>
               ) : null}
@@ -251,7 +258,7 @@ export function SimBar({
               {errorMessage && (
                 <div
                   role="alert"
-                  className="rounded border border-[#dc2626]/40 bg-[#0e0e12] px-3 py-2 text-xs text-[#dc2626]"
+                  className="rounded-lg border border-[var(--status-danger)]/40 bg-[var(--status-danger-bg)] px-3 py-2 text-[13px] text-[#fca5a5]"
                 >
                   {errorMessage}
                 </div>
@@ -263,16 +270,18 @@ export function SimBar({
 
       <form
         onSubmit={handleSubmit}
-        className="flex items-center gap-3 px-4 py-2.5"
+        className="flex items-center gap-3 px-4 py-3"
       >
-        <div className="shrink-0">
-          <OrbShaping
-            size={44}
-            surface="dark"
-            speed={isStreaming ? 1.8 : 0.75}
-            playback="play"
-            caption="friday-sim"
-          />
+        <div
+          className={cn(
+            "flex size-9 shrink-0 items-center justify-center rounded-lg border transition-colors duration-150",
+            isStreaming
+              ? "border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
+              : "border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-secondary)]",
+          )}
+          aria-hidden="true"
+        >
+          <Workflow className="size-4" strokeWidth={1.5} />
         </div>
 
         <input
@@ -281,17 +290,17 @@ export function SimBar({
           onChange={(e) => setScenario(e.target.value)}
           placeholder="Run friday-sim what-if cascade (e.g. VPS disk hits 100%)..."
           aria-label="What-if simulation scenario"
-          className="min-w-0 flex-1 rounded border border-white/[0.16] bg-[#09090b] px-3 py-2 text-xs text-[#ededec] placeholder:text-[#52525b] focus:border-[#2b7fff] focus:outline-none"
+          className="h-9 min-w-0 flex-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-3.5 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-signal)] focus:outline-none"
         />
 
         <button
           type="submit"
           disabled={isStreaming || scenario.trim().length === 0}
           className={cn(
-            "inline-flex shrink-0 items-center gap-1.5 rounded border border-white/[0.16] bg-[#141419] px-3.5 py-2 text-xs font-medium text-[#ededec] transition-colors duration-150 hover:border-[#2b7fff] disabled:cursor-not-allowed disabled:opacity-50",
+            "inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-2)] px-3.5 text-[13px] font-medium text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--accent-signal)] hover:bg-[var(--surface-3)] disabled:cursor-not-allowed disabled:opacity-50",
           )}
         >
-          <Play className="size-3.5" />
+          <Play className="size-3.5" strokeWidth={1.5} />
           <span>{isStreaming ? "Running..." : "Run Sim"}</span>
         </button>
       </form>

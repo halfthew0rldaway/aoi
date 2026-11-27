@@ -59,13 +59,16 @@ export function TokenPromptModal({
         onClick={onClose}
         className="fixed inset-0 bg-black/70"
       />
-      <div className="relative z-10 w-full max-w-md rounded-lg border border-white/[0.16] bg-[#0e0e12] p-5 text-[#ededec] shadow-2xl">
+      <div className="relative z-10 w-full max-w-md rounded-xl border border-[var(--border-default)] bg-[var(--surface-1)] p-5 text-[var(--text-primary)] shadow-2xl">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2">
-            <KeyRound className="size-4 text-[#8e8e93]" />
+            <KeyRound
+              className="size-4 text-[var(--text-secondary)]"
+              strokeWidth={1.5}
+            />
             <h2
               id="token-prompt-title"
-              className="text-sm font-medium text-[#ededec]"
+              className="text-sm font-medium text-[var(--text-primary)]"
             >
               Bridge Authorization Required
             </h2>
@@ -74,24 +77,33 @@ export function TokenPromptModal({
             type="button"
             onClick={onClose}
             aria-label="Close authorization prompt"
-            className="inline-flex size-7 items-center justify-center rounded border border-white/[0.08] text-[#8e8e93] transition-colors duration-150 hover:border-white/[0.16] hover:text-[#ededec]"
+            className="inline-flex size-8 items-center justify-center rounded-lg border border-[var(--border-subtle)] text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
           >
-            <X className="size-3.5" />
+            <X className="size-4" strokeWidth={1.5} />
           </button>
         </div>
 
-        <p className="mt-2 text-xs leading-relaxed text-[#8e8e93]">
-          The VPS bridge returned HTTP <span className="font-mono-tabular text-[#ededec]">401</span>.
-          Enter your <code className="font-mono text-[#ededec]">FRIDAY_API_TOKEN</code> to
-          authorize mutating actions. Stored only in browser{" "}
-          <code className="font-mono text-[#ededec]">localStorage</code>.
+        <p className="mt-2.5 text-[13px] leading-relaxed text-[var(--text-secondary)]">
+          The VPS bridge returned HTTP{" "}
+          <span className="font-mono-tabular text-[var(--text-primary)]">
+            401
+          </span>
+          . Enter your{" "}
+          <code className="font-mono text-[var(--text-primary)]">
+            FRIDAY_API_TOKEN
+          </code>{" "}
+          to authorize mutating actions. Stored only in browser{" "}
+          <code className="font-mono text-[var(--text-primary)]">
+            localStorage
+          </code>
+          .
         </p>
 
         <form onSubmit={handleSubmit} className="mt-4 space-y-4">
           <div className="space-y-1.5">
             <label
               htmlFor="nexus-bridge-token"
-              className="block text-xs font-medium text-[#8e8e93]"
+              className="block text-xs font-medium text-[var(--text-secondary)]"
             >
               Bridge API token
             </label>
@@ -103,7 +115,7 @@ export function TokenPromptModal({
               onChange={(event) => setToken(event.target.value)}
               placeholder="Paste token..."
               autoComplete="off"
-              className="w-full rounded border border-white/[0.16] bg-[#09090b] px-3 py-2 font-mono text-xs text-[#ededec] placeholder:text-[#52525b] focus:border-[#2b7fff] focus:outline-none"
+              className="h-10 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-3 font-mono text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-signal)] focus:outline-none"
             />
           </div>
 
@@ -111,14 +123,14 @@ export function TokenPromptModal({
             <button
               type="button"
               onClick={onClose}
-              className="rounded border border-white/[0.08] bg-[#09090b] px-3 py-1.5 text-xs text-[#8e8e93] transition-colors duration-150 hover:border-white/[0.16] hover:text-[#ededec]"
+              className="h-9 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3.5 text-[13px] text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={!trimmed}
-              className="rounded bg-[#ededec] px-3 py-1.5 text-xs font-medium text-[#09090b] transition-colors duration-150 hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
+              className="h-9 rounded-lg bg-[var(--text-primary)] px-3.5 text-[13px] font-medium text-[var(--bg-base)] transition-colors duration-150 hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
             >
               Save Token
             </button>

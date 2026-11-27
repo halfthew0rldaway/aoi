@@ -249,9 +249,12 @@ export function CommandPalette({
         onClick={closePalette}
         className="fixed inset-0 bg-black/70"
       />
-      <div className="relative z-10 w-full max-w-xl overflow-hidden rounded-lg border border-white/[0.16] bg-[#0e0e12] text-[#ededec] shadow-2xl">
-        <div className="flex items-center gap-2.5 border-b border-white/[0.08] px-3.5 py-2.5">
-          <Search className="size-4 shrink-0 text-[#8e8e93]" />
+      <div className="relative z-10 w-full max-w-xl overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-1)] text-[var(--text-primary)] shadow-2xl">
+        <div className="flex items-center gap-2.5 border-b border-[var(--border-subtle)] px-4 py-3">
+          <Search
+            className="size-4 shrink-0 text-[var(--text-secondary)]"
+            strokeWidth={1.5}
+          />
           <input
             ref={inputRef}
             type="text"
@@ -260,17 +263,17 @@ export function CommandPalette({
             onKeyDown={handleInputKeyDown}
             placeholder="Jump to surface, node, rule, or run a simulation..."
             aria-label="Command palette search"
-            className="w-full bg-transparent text-sm text-[#ededec] placeholder:text-[#52525b] focus:outline-none"
+            className="w-full bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
           />
-          <kbd className="shrink-0 rounded border border-white/[0.08] px-1.5 py-0.5 font-mono-tabular text-[11px] text-[#52525b]">
+          <kbd className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-1.5 py-0.5 font-mono-tabular text-xs text-[var(--text-secondary)]">
             ESC
           </kbd>
         </div>
 
-        <div className="max-h-[360px] overflow-y-auto p-1.5">
+        <div className="max-h-[360px] overflow-y-auto p-2">
           {items.length === 0 ? (
-            <div className="flex items-center gap-2 px-3 py-6 text-xs text-[#8e8e93]">
-              <Activity className="size-3.5 text-[#52525b]" />
+            <div className="flex items-center gap-2 px-3 py-6 text-[13px] text-[var(--text-secondary)]">
+              <Activity className="size-4 text-[var(--text-muted)]" strokeWidth={1.5} />
               <span>No matching commands. Type a scenario to run friday-sim.</span>
             </div>
           ) : (
@@ -283,7 +286,7 @@ export function CommandPalette({
               return (
                 <React.Fragment key={item.id}>
                   {showGroup && (
-                    <div className="px-2.5 pb-1 pt-2 text-[11px] font-medium text-neutral-500 first:pt-1">
+                    <div className="px-2.5 pb-1 pt-2.5 text-xs font-medium text-[var(--text-muted)] first:pt-1">
                       {item.group}
                     </div>
                   )}
@@ -292,18 +295,18 @@ export function CommandPalette({
                     onClick={item.onSelect}
                     onMouseEnter={() => setActiveIndex(index)}
                     className={cn(
-                      "flex w-full items-center justify-between gap-3 rounded-md px-2.5 py-2 text-left text-xs transition-colors duration-100",
+                      "flex min-h-[38px] w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-[13px] transition-colors duration-100",
                       isSelected
-                        ? "bg-white/[0.06] text-[#ededec]"
-                        : "text-[#8e8e93] hover:bg-white/[0.04] hover:text-[#ededec]",
+                        ? "bg-[var(--surface-2)] text-[var(--text-primary)]"
+                        : "text-[var(--text-secondary)] hover:bg-[var(--surface-2)]/60 hover:text-[var(--text-primary)]",
                     )}
                   >
                     <span className="flex min-w-0 items-center gap-2.5">
-                      <Icon className="size-3.5 shrink-0 text-[#8e8e93]" />
+                      <Icon className="size-4 shrink-0 text-[var(--text-secondary)]" />
                       <span className="truncate">{item.label}</span>
                     </span>
                     {item.meta && (
-                      <span className="shrink-0 font-mono-tabular text-[11px] text-[#52525b]">
+                      <span className="shrink-0 font-mono-tabular text-xs text-[var(--text-muted)]">
                         {item.meta}
                       </span>
                     )}
@@ -314,7 +317,7 @@ export function CommandPalette({
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-white/[0.08] px-3.5 py-2 font-mono-tabular text-[11px] text-[#52525b]">
+        <div className="flex items-center justify-between border-t border-[var(--border-subtle)] px-4 py-2.5 font-mono-tabular text-xs text-[var(--text-muted)]">
           <span>↑↓ Navigate · ↵ Execute</span>
           <span>ESC Close</span>
         </div>

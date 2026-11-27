@@ -49,16 +49,29 @@ export function SituationView({
     [nodes, selectedNodeName],
   );
 
+  const hasFedoraNode = React.useMemo(
+    () => nodes.some((node) => node.name === "fedora"),
+    [nodes],
+  );
+
   return (
-    <div className="mx-auto flex w-full max-w-7xl flex-col gap-4 p-4 sm:p-5">
-      <div className="flex items-center justify-between gap-3">
-        <h1 className="text-base font-medium text-[#ededec]">Situation HUD</h1>
+    <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-5 p-4 sm:p-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0 space-y-0.5">
+          <h1 className="heading-page text-[var(--text-primary)]">
+            Situation HUD
+          </h1>
+          <p className="text-[13px] text-[var(--text-secondary)]">
+            Live telemetry, tailnet health, and active daily priorities.
+          </p>
+        </div>
+
         <button
           type="button"
           onClick={onRefreshAll}
-          className="inline-flex h-7 items-center gap-1.5 rounded border border-white/[0.08] bg-[#0e0e12] px-2.5 text-xs text-[#8e8e93] transition-colors duration-150 hover:border-white/[0.16] hover:text-[#ededec]"
+          className="inline-flex h-9 items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 text-[13px] font-medium text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
         >
-          <RefreshCw className="size-3.5" />
+          <RefreshCw className="size-4" strokeWidth={1.5} />
           <span>Refresh</span>
         </button>
       </div>
@@ -70,11 +83,17 @@ export function SituationView({
         onSelectNode={onSelectNode}
       />
 
-      <div className="grid grid-cols-1 items-start gap-4 xl:grid-cols-12">
-        <div className="xl:col-span-8">
-          <CampusCommutePanel pulse={pulse} />
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12 xl:items-stretch">
+        <div className="min-w-0 xl:col-span-8">
+          <CampusCommutePanel
+            pulse={pulse}
+            onRefresh={onRefreshAll}
+            onSyncCampus={
+              hasFedoraNode ? () => onSelectNode("fedora") : undefined
+            }
+          />
         </div>
-        <div className="xl:col-span-4">
+        <div className="min-w-0 xl:col-span-4">
           <PocketDockPanel
             tasks={localTasks}
             onTasksUpdated={(nextTasks) => setLocalTasks(nextTasks)}

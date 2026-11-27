@@ -233,41 +233,44 @@ export function NeuralLabView({
 
   return (
     <div className="flex h-full min-h-0 w-full flex-1 flex-col bg-[var(--bg-base)] text-[var(--text-primary)]">
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] bg-[#0e0e12] px-4 py-2.5">
-        <div className="flex items-center gap-3">
-          <h1 className="text-sm font-medium text-[#ededec]">
+      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-1)] px-4 py-3">
+        <div className="flex min-w-0 items-center gap-3">
+          <h1 className="truncate text-sm font-medium text-[var(--text-primary)]">
             Neural Memory Constellation
           </h1>
-          <span className="font-mono-tabular text-[11px] text-[#8e8e93]">
+          <span className="shrink-0 font-mono-tabular text-xs text-[var(--text-secondary)]">
             {baseGraph.rules.length} rules · {baseGraph.edges.length} edges
           </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative flex items-center">
-            <Search className="pointer-events-none absolute left-2.5 size-3.5 text-[#8e8e93]" />
+            <Search
+              className="pointer-events-none absolute left-2.5 size-4 text-[var(--text-secondary)]"
+              strokeWidth={1.5}
+            />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search FTS5 rules, nodes, skills..."
               aria-label="Search memory graph"
-              className="h-7 w-56 rounded border border-white/[0.16] bg-[#09090b] pl-8 pr-7 text-xs text-[#ededec] placeholder:text-[#52525b] focus:border-[#2b7fff] focus:outline-none sm:w-64"
+              className="h-9 w-56 rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] pl-9 pr-8 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-signal)] focus:outline-none sm:w-64"
             />
             {searchQuery.length > 0 && (
               <button
                 type="button"
                 aria-label="Clear search"
                 onClick={() => setSearchQuery("")}
-                className="absolute right-1.5 inline-flex size-5 items-center justify-center text-[#8e8e93] hover:text-[#ededec]"
+                className="absolute right-1.5 inline-flex size-6 items-center justify-center rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
-                <X className="size-3" />
+                <X className="size-3.5" strokeWidth={1.5} />
               </button>
             )}
           </div>
 
           {matchedCount !== null && (
-            <span className="font-mono-tabular text-[11px] text-[#60a5fa]">
+            <span className="font-mono-tabular text-xs text-[var(--accent-soft)]">
               {matchedCount} {matchedCount === 1 ? "match" : "matches"}
             </span>
           )}
@@ -275,7 +278,7 @@ export function NeuralLabView({
           <div
             role="group"
             aria-label="Knowledge layer filter"
-            className="flex items-center rounded border border-white/[0.08] bg-[#09090b] p-0.5"
+            className="flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-0.5"
           >
             {FILTER_OPTIONS.map((opt) => (
               <button
@@ -283,10 +286,10 @@ export function NeuralLabView({
                 type="button"
                 onClick={() => setActiveFilter(opt.id)}
                 className={cn(
-                  "rounded px-2 py-0.5 text-[11px] transition-colors duration-150",
+                  "rounded-md px-2.5 py-1 text-xs font-medium transition-colors duration-150",
                   activeFilter === opt.id
-                    ? "bg-[#141419] text-[#ededec]"
-                    : "text-[#8e8e93] hover:text-[#ededec]",
+                    ? "bg-[var(--surface-2)] text-[var(--text-primary)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
                 )}
               >
                 {opt.label}
@@ -300,9 +303,9 @@ export function NeuralLabView({
               setSelectedNodeId(null);
               setInspectorOpen(true);
             }}
-            className="inline-flex h-7 items-center gap-1.5 rounded border border-white/[0.08] bg-[#09090b] px-2.5 text-xs text-[#8e8e93] transition-colors duration-150 hover:border-white/[0.16] hover:text-[#ededec]"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 text-[13px] text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
           >
-            <GitBranchPlus className="size-3.5" />
+            <GitBranchPlus className="size-4" strokeWidth={1.5} />
             <span>New Edge</span>
           </button>
 
@@ -310,9 +313,9 @@ export function NeuralLabView({
             type="button"
             onClick={() => void handleRefresh()}
             aria-label="Refresh memory graph"
-            className="inline-flex h-7 items-center gap-1.5 rounded border border-white/[0.08] bg-[#09090b] px-2.5 text-xs text-[#8e8e93] transition-colors duration-150 hover:border-white/[0.16] hover:text-[#ededec]"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 text-[13px] text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
           >
-            <RefreshCw className="size-3.5" />
+            <RefreshCw className="size-4" strokeWidth={1.5} />
             <span>Refresh</span>
           </button>
         </div>

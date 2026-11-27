@@ -8,7 +8,10 @@ import {
   type GraphNode3D,
   type HubNodeRaw,
 } from "@/components/graph/graph-layout";
+import { Badge } from "@/components/ui/badge";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { ApiAuthError, nexusApi } from "@/lib/api";
+import { formatShortTimestamp, humanizeSlug, stripEmojis } from "@/lib/humanize";
 import { cn } from "@/lib/utils";
 import type {
   CausalEdge,
@@ -214,9 +217,9 @@ export function MemoryInspector({
   const renderNodeBody = () => {
     if (!node) {
       return (
-        <div className="border-b border-white/[0.08] pb-4 text-xs text-[#8e8e93]">
-          Select any node in the constellation to inspect rule provenance,
-          causal confidence, skill metadata, or dream consolidation notes.
+        <div className="border-b border-[var(--border-subtle)] pb-4 text-[13px] leading-relaxed text-[var(--text-secondary)]">
+          Select any node in the graph to inspect rule provenance, causal
+          confidence, skill metadata, or dream consolidation notes.
         </div>
       );
     }
@@ -226,32 +229,30 @@ export function MemoryInspector({
       return (
         <section
           aria-label="Rule details"
-          className="space-y-3 border-b border-white/[0.08] pb-4"
+          className="space-y-3 border-b border-[var(--border-subtle)] pb-4"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="rounded border border-white/[0.16] bg-[#141419] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[#ededec]">
-              {rule.category}
-            </span>
-            <span className="font-mono-tabular text-[11px] text-[#8e8e93]">
+            <Badge variant="info">{humanizeSlug(rule.category)}</Badge>
+            <span className="font-mono-tabular text-xs text-[var(--text-secondary)]">
               rule #{rule.id}
             </span>
           </div>
 
-          <p className="text-xs leading-relaxed text-[#ededec]">
-            {rule.lesson}
+          <p className="text-[13px] leading-relaxed text-[var(--text-primary)]">
+            {stripEmojis(rule.lesson)}
           </p>
 
-          <div className="font-mono-tabular text-[11px] text-[#52525b]">
-            Recorded {rule.timestamp || "—"}
+          <div className="font-mono-tabular text-xs text-[var(--text-muted)]">
+            Recorded {rule.timestamp ? formatShortTimestamp(rule.timestamp) : "—"}
           </div>
 
           <button
             type="button"
             disabled={forgetting}
             onClick={() => void handleForgetRule(rule)}
-            className="inline-flex w-full items-center justify-center gap-2 rounded border border-white/[0.16] bg-[#141419] px-3 py-1.5 text-xs font-medium text-[#ededec] transition-colors duration-150 hover:border-[#dc2626] hover:text-[#dc2626] disabled:cursor-not-allowed disabled:opacity-50"
+            className="inline-flex h-9 w-full items-center justify-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-2)] px-3 text-[13px] font-medium text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--status-danger)] hover:text-[#f87171] disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <Trash2 className="size-3.5" />
+            <Trash2 className="size-4" strokeWidth={1.5} />
             <span>{forgetting ? "Forgetting..." : "Forget Rule"}</span>
           </button>
         </section>
@@ -269,34 +270,36 @@ export function MemoryInspector({
       return (
         <section
           aria-label="Causal node details"
-          className="space-y-3 border-b border-white/[0.08] pb-4"
+          className="space-y-3 border-b border-[var(--border-subtle)] pb-4"
         >
           <div>
-            <span className="font-mono text-[11px] text-[#8e8e93]">
+            <span className="text-xs text-[var(--text-secondary)]">
               Causal Entity
             </span>
-            <h3 className="mt-0.5 break-words font-mono text-xs font-medium text-[#ededec]">
-              {node.label}
+            <h3 className="mt-0.5 break-words font-mono text-[13px] font-medium text-[var(--text-primary)]">
+              {stripEmojis(node.label)}
             </h3>
           </div>
 
           {connectedEdges.length === 0 ? (
-            <p className="text-xs text-[#8e8e93]">No causal edges linked.</p>
+            <p className="text-[13px] text-[var(--text-secondary)]">
+              No causal edges linked.
+            </p>
           ) : (
             <ul className="space-y-2">
               {connectedEdges.map((edge, idx) => (
                 <li
                   key={`${edge.id}-${edge.cause}-${edge.effect}-${idx}`}
-                  className="rounded border border-white/[0.08] bg-[#09090b] p-2.5 text-xs"
+                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3 text-xs"
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 font-mono text-[11px] text-[#ededec]">
-                      <span className="break-words">{edge.cause}</span>{" "}
-                      <span className="text-[#2b7fff]">--[{edge.relation}]--&gt;</span>{" "}
-                      <span className="break-words">{edge.effect}</span>
-                    </div>
+                  <div className="font-mono text-xs text-[var(--text-primary)]">
+                    <span className="break-words">{edge.cause}</span>{" "}
+                    <span className="text-[var(--accent-soft)]">
+                      --[{edge.relation}]--&gt;
+                    </span>{" "}
+                    <span className="break-words">{edge.effect}</span>
                   </div>
-                  <div className="mt-1.5 flex items-center justify-between gap-2 font-mono-tabular text-[11px] text-[#8e8e93]">
+                  <div className="mt-2 flex items-center justify-between gap-2 font-mono-tabular text-xs text-[var(--text-secondary)]">
                     <span>
                       conf {edge.confidence.toFixed(2)} · {edge.evidence_count}×
                       evidence
@@ -304,7 +307,7 @@ export function MemoryInspector({
                     <button
                       type="button"
                       onClick={() => prefillEdge(edge)}
-                      className="text-[10px] text-[#60a5fa] hover:text-[#ededec]"
+                      className="font-sans text-xs font-medium text-[var(--accent-soft)] hover:text-[var(--text-primary)]"
                     >
                       Load
                     </button>
@@ -322,18 +325,19 @@ export function MemoryInspector({
       return (
         <section
           aria-label="Skill details"
-          className="space-y-2 border-b border-white/[0.08] pb-4"
+          className="space-y-2 border-b border-[var(--border-subtle)] pb-4"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="font-mono text-xs font-medium text-[#ededec]">
-              {skill.name}
+            <span className="text-[13px] font-medium text-[var(--text-primary)]">
+              {stripEmojis(skill.name)}
             </span>
-            <span className="font-mono text-[11px] text-[#8e8e93]">
+            <span className="font-mono text-xs text-[var(--text-secondary)]">
               {skill.slug}
             </span>
           </div>
-          <p className="text-xs leading-relaxed text-[#8e8e93]">
-            {skill.description || "No skill description available."}
+          <p className="text-[13px] leading-relaxed text-[var(--text-secondary)]">
+            {stripEmojis(skill.description || "") ||
+              "No skill description available."}
           </p>
         </section>
       );
@@ -345,16 +349,16 @@ export function MemoryInspector({
       return (
         <section
           aria-label="Domain hub details"
-          className="space-y-3 border-b border-white/[0.08] pb-4"
+          className="space-y-3 border-b border-[var(--border-subtle)] pb-4"
         >
           <div>
-            <span className="font-mono text-[11px] text-[#8e8e93]">
+            <span className="text-xs text-[var(--text-secondary)]">
               Domain Cluster Hub
             </span>
-            <h3 className="mt-0.5 text-xs font-medium text-[#ededec]">
-              {node.label}
+            <h3 className="mt-0.5 text-sm font-medium text-[var(--text-primary)]">
+              {stripEmojis(node.label)}
             </h3>
-            <p className="mt-1 font-mono-tabular text-[11px] text-[#8e8e93]">
+            <p className="mt-1 font-mono-tabular text-xs text-[var(--text-secondary)]">
               {hub?.degree ?? members.length} linked nodes
             </p>
           </div>
@@ -363,9 +367,9 @@ export function MemoryInspector({
               {members.map((label, idx) => (
                 <li
                   key={`${label}-${idx}`}
-                  className="rounded border border-white/[0.08] bg-[#09090b] px-2.5 py-1.5 font-mono text-[11px] text-[#ededec]"
+                  className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 py-2 font-mono text-xs text-[var(--text-primary)]"
                 >
-                  {label}
+                  {stripEmojis(label)}
                 </li>
               ))}
             </ul>
@@ -379,20 +383,20 @@ export function MemoryInspector({
     return (
       <section
         aria-label="Dream entry details"
-        className="space-y-2 border-b border-white/[0.08] pb-4"
+        className="space-y-2 border-b border-[var(--border-subtle)] pb-4"
       >
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-medium text-[#ededec]">
-            {dream.title}
+          <span className="text-[13px] font-medium text-[var(--text-primary)]">
+            {stripEmojis(dream.title)}
           </span>
           {date && (
-            <span className="font-mono-tabular text-[11px] text-[#8e8e93]">
+            <span className="font-mono-tabular text-xs text-[var(--text-secondary)]">
               {date}
             </span>
           )}
         </div>
-        <p className="whitespace-pre-wrap text-xs leading-relaxed text-[#8e8e93]">
-          {summary || "No summary recorded."}
+        <p className="whitespace-pre-wrap text-[13px] leading-relaxed text-[var(--text-secondary)]">
+          {stripEmojis(summary || "") || "No summary recorded."}
         </p>
       </section>
     );
@@ -402,15 +406,15 @@ export function MemoryInspector({
     <aside
       aria-label="Memory inspector"
       className={cn(
-        "absolute inset-y-0 right-0 z-30 flex w-full max-w-full flex-col border-l border-white/[0.08] bg-[#0e0e12] text-[#ededec] md:static md:w-[340px] md:shrink-0",
+        "absolute inset-y-0 right-0 z-30 flex w-full max-w-full flex-col border-l border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-primary)] md:static md:w-[360px] md:shrink-0",
       )}
     >
-      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] px-4">
+      <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4">
         <div className="flex min-w-0 items-center gap-2">
-          <span className="rounded border border-white/[0.08] bg-[#141419] px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-[#8e8e93]">
-            {node ? node.kind : "causal"}
-          </span>
-          <h2 className="truncate text-xs font-medium text-[#ededec]">
+          <Badge variant="neutral">
+            {node ? humanizeSlug(node.kind) : "Causal"}
+          </Badge>
+          <h2 className="truncate text-[13px] font-medium text-[var(--text-primary)]">
             Memory Inspector
           </h2>
         </div>
@@ -418,122 +422,133 @@ export function MemoryInspector({
           type="button"
           onClick={onClose}
           aria-label="Close memory inspector"
-          className="inline-flex size-7 items-center justify-center rounded border border-white/[0.08] bg-[#09090b] text-[#8e8e93] transition-colors duration-150 hover:border-white/[0.16] hover:text-[#ededec]"
+          className="inline-flex size-8 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
         >
-          <X className="size-3.5" />
+          <X className="size-4" strokeWidth={1.5} />
         </button>
       </div>
 
-      <div className="flex-1 space-y-4 overflow-y-auto p-4">
-        {renderNodeBody()}
+      <ScrollArea className="min-h-0 flex-1">
+        <div className="space-y-4 p-4">
+          {renderNodeBody()}
 
-        <section aria-label="Link or reinforce causal edge" className="space-y-3">
-          <div className="flex items-center gap-1.5 text-xs font-medium text-[#ededec]">
-            <GitCommitHorizontal className="size-3.5 text-[#8e8e93]" />
-            <span>Link / Reinforce Causal Edge</span>
-          </div>
-
-          <form onSubmit={(e) => void handleLinkSubmit(e)} className="space-y-2.5">
-            <div>
-              <label
-                htmlFor="link-cause"
-                className="mb-1 block text-[11px] text-[#8e8e93]"
-              >
-                Cause
-              </label>
-              <input
-                id="link-cause"
-                type="text"
-                value={cause}
-                onChange={(e) => setCause(e.target.value)}
-                placeholder="e.g. vps_disk_full"
-                className="w-full rounded border border-white/[0.16] bg-[#09090b] px-2.5 py-1.5 font-mono text-xs text-[#ededec] placeholder:text-[#52525b] focus:border-[#2b7fff] focus:outline-none"
+          <section
+            aria-label="Link or reinforce causal edge"
+            className="space-y-3"
+          >
+            <div className="flex items-center gap-2 text-[13px] font-medium text-[var(--text-primary)]">
+              <GitCommitHorizontal
+                className="size-4 text-[var(--text-secondary)]"
+                strokeWidth={1.5}
               />
+              <span>Link / Reinforce Causal Edge</span>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label
-                  htmlFor="link-relation"
-                  className="mb-1 block text-[11px] text-[#8e8e93]"
-                >
-                  Relation
-                </label>
-                <input
-                  id="link-relation"
-                  type="text"
-                  value={relation}
-                  onChange={(e) => setRelation(e.target.value)}
-                  placeholder="triggers"
-                  className="w-full rounded border border-white/[0.16] bg-[#09090b] px-2.5 py-1.5 font-mono text-xs text-[#ededec] placeholder:text-[#52525b] focus:border-[#2b7fff] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="link-confidence"
-                  className="mb-1 block text-[11px] text-[#8e8e93]"
-                >
-                  Confidence
-                </label>
-                <input
-                  id="link-confidence"
-                  type="number"
-                  min={0}
-                  max={1}
-                  step={0.05}
-                  value={confidence}
-                  onChange={(e) => setConfidence(e.target.value)}
-                  className="w-full rounded border border-white/[0.16] bg-[#09090b] px-2.5 py-1.5 font-mono-tabular text-xs text-[#ededec] focus:border-[#2b7fff] focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label
-                htmlFor="link-effect"
-                className="mb-1 block text-[11px] text-[#8e8e93]"
-              >
-                Effect
-              </label>
-              <input
-                id="link-effect"
-                type="text"
-                value={effect}
-                onChange={(e) => setEffect(e.target.value)}
-                placeholder="e.g. pocketdock_sync_halt"
-                className="w-full rounded border border-white/[0.16] bg-[#09090b] px-2.5 py-1.5 font-mono text-xs text-[#ededec] placeholder:text-[#52525b] focus:border-[#2b7fff] focus:outline-none"
-              />
-            </div>
-
-            <button
-              type="submit"
-              disabled={linking}
-              className="inline-flex w-full items-center justify-center rounded border border-white/[0.16] bg-[#141419] px-3 py-1.5 text-xs font-medium text-[#ededec] transition-colors duration-150 hover:border-[#2b7fff] hover:text-[#ededec] disabled:cursor-not-allowed disabled:opacity-50"
+            <form
+              onSubmit={(e) => void handleLinkSubmit(e)}
+              className="space-y-3"
             >
-              {linking ? "Linking..." : "Link Edge"}
-            </button>
-          </form>
-        </section>
+              <div>
+                <label
+                  htmlFor="link-cause"
+                  className="mb-1 block text-xs text-[var(--text-secondary)]"
+                >
+                  Cause
+                </label>
+                <input
+                  id="link-cause"
+                  type="text"
+                  value={cause}
+                  onChange={(e) => setCause(e.target.value)}
+                  placeholder="e.g. vps_disk_full"
+                  className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-3 font-mono text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-signal)] focus:outline-none"
+                />
+              </div>
 
-        {feedback && (
-          <div
-            role="status"
-            className="rounded border border-white/[0.16] bg-[#09090b] px-3 py-2 font-mono text-[11px] text-[#ededec]"
-          >
-            {feedback}
-          </div>
-        )}
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label
+                    htmlFor="link-relation"
+                    className="mb-1 block text-xs text-[var(--text-secondary)]"
+                  >
+                    Relation
+                  </label>
+                  <input
+                    id="link-relation"
+                    type="text"
+                    value={relation}
+                    onChange={(e) => setRelation(e.target.value)}
+                    placeholder="triggers"
+                    className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-3 font-mono text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-signal)] focus:outline-none"
+                  />
+                </div>
 
-        {errorMessage && (
-          <div
-            role="alert"
-            className="rounded border border-[#dc2626]/40 bg-[#09090b] px-3 py-2 text-xs text-[#dc2626]"
-          >
-            {errorMessage}
-          </div>
-        )}
-      </div>
+                <div>
+                  <label
+                    htmlFor="link-confidence"
+                    className="mb-1 block text-xs text-[var(--text-secondary)]"
+                  >
+                    Confidence
+                  </label>
+                  <input
+                    id="link-confidence"
+                    type="number"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={confidence}
+                    onChange={(e) => setConfidence(e.target.value)}
+                    className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-3 font-mono-tabular text-[13px] text-[var(--text-primary)] focus:border-[var(--accent-signal)] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="link-effect"
+                  className="mb-1 block text-xs text-[var(--text-secondary)]"
+                >
+                  Effect
+                </label>
+                <input
+                  id="link-effect"
+                  type="text"
+                  value={effect}
+                  onChange={(e) => setEffect(e.target.value)}
+                  placeholder="e.g. pocketdock_sync_halt"
+                  className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-3 font-mono text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-signal)] focus:outline-none"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={linking}
+                className="inline-flex h-9 w-full items-center justify-center rounded-lg border border-[var(--border-default)] bg-[var(--surface-2)] px-3 text-[13px] font-medium text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--accent-signal)] hover:bg-[var(--surface-3)] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {linking ? "Linking..." : "Link Edge"}
+              </button>
+            </form>
+          </section>
+
+          {feedback && (
+            <div
+              role="status"
+              className="rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-3 py-2 font-mono text-xs text-[var(--text-primary)]"
+            >
+              {feedback}
+            </div>
+          )}
+
+          {errorMessage && (
+            <div
+              role="alert"
+              className="rounded-lg border border-[var(--status-danger)]/40 bg-[var(--status-danger-bg)] px-3 py-2 text-[13px] text-[#fca5a5]"
+            >
+              {errorMessage}
+            </div>
+          )}
+        </div>
+      </ScrollArea>
     </aside>
   );
 }

@@ -1,7 +1,9 @@
 import * as React from "react";
 import { Plus, Send, X } from "lucide-react";
 
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { ApiAuthError, nexusApi } from "@/lib/api";
+import { stripEmojis } from "@/lib/humanize";
 import { extractVerdictTasks } from "@/lib/verdict-parser";
 import type { CouncilStagePayload, PocketDockTask } from "@/types/nexus";
 
@@ -20,15 +22,17 @@ interface EditableChecklistItem {
   notes: string;
 }
 
-function buildInitialItems(verdict: CouncilStagePayload | null): EditableChecklistItem[] {
+function buildInitialItems(
+  verdict: CouncilStagePayload | null,
+): EditableChecklistItem[] {
   if (!verdict) {
     return [];
   }
   return extractVerdictTasks(verdict.response).map((draft, index) => ({
     key: `verdict-task-${index}`,
     checked: true,
-    title: draft.title,
-    notes: draft.notes,
+    title: stripEmojis(draft.title),
+    notes: stripEmojis(draft.notes),
   }));
 }
 
@@ -160,104 +164,107 @@ export function VerdictPushDrawer({
       <div
         aria-hidden="true"
         onClick={onClose}
-        className="fixed inset-0 bg-black/65"
+        className="fixed inset-0 bg-black/70"
       />
-      <aside className="relative z-10 flex h-full w-full max-w-md flex-col border-l border-white/[0.16] bg-[#0e0e12] text-[#ededec]">
-        <div className="flex items-start justify-between gap-3 border-b border-white/[0.08] px-5 py-4">
-          <div className="space-y-1">
-            <p className="font-mono-tabular text-[10px] tracking-wider text-[#8e8e93]">
-              POCKETDOCK SYNC // COUNCIL
-            </p>
-            <h2
-              id="verdict-push-title"
-              className="text-sm font-medium text-[#ededec]"
-            >
-              Push Verdict to PocketDock
-            </h2>
-          </div>
+      <aside className="relative z-10 flex h-full w-full max-w-md flex-col border-l border-[var(--border-default)] bg-[var(--surface-1)] text-[var(--text-primary)] shadow-2xl">
+        <div className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5">
+          <h2
+            id="verdict-push-title"
+            className="text-sm font-medium text-[var(--text-primary)]"
+          >
+            Push Verdict to PocketDock
+          </h2>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close push drawer"
-            className="inline-flex size-7 items-center justify-center rounded border border-white/[0.08] text-[#8e8e93] transition-colors duration-150 hover:border-white/[0.16] hover:text-[#ededec]"
+            className="inline-flex size-9 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
           >
-            <X className="size-3.5" />
+            <X className="size-4" strokeWidth={1.5} />
           </button>
         </div>
 
-        <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
-          <p className="text-xs leading-relaxed text-[#8e8e93]">
-            Review and edit the extracted checklist items before pushing them to
-            PocketDock with tag{" "}
-            <code className="font-mono text-[#ededec]">council</code>.
-          </p>
+        <ScrollArea className="min-h-0 flex-1">
+          <div className="space-y-4 p-5">
+            <p className="text-[13px] leading-relaxed text-[var(--text-secondary)]">
+              Review and edit extracted checklist items before pushing them to
+              PocketDock with tag{" "}
+              <code className="font-mono text-[var(--text-primary)]">
+                council
+              </code>
+              .
+            </p>
 
-          {items.length === 0 ? (
-            <div className="rounded border border-white/[0.08] bg-[#09090b] px-3.5 py-4 text-xs text-[#8e8e93]">
-              No bulleted action items were detected in the verdict. Add an item
-              manually to push to PocketDock.
-            </div>
-          ) : (
-            <ul className="divide-y divide-white/[0.08] overflow-hidden rounded border border-white/[0.08] bg-[#09090b]">
-              {items.map((item, idx) => (
-                <li key={item.key} className="flex items-start gap-2.5 px-3 py-2.5">
-                  <input
-                    type="checkbox"
-                    checked={item.checked}
-                    onChange={() => handleToggleItem(item.key)}
-                    aria-label={`Include task ${idx + 1}`}
-                    className="mt-1.5 size-3.5 shrink-0 accent-[#2b7fff]"
-                  />
-                  <div className="min-w-0 flex-1 space-y-1">
+            {items.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-[var(--border-default)] bg-[var(--bg-base)] px-4 py-5 text-[13px] text-[var(--text-secondary)]">
+                No bulleted action items were detected in the verdict. Add an
+                item manually to push to PocketDock.
+              </div>
+            ) : (
+              <ul className="divide-y divide-[var(--border-subtle)] overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]">
+                {items.map((item, idx) => (
+                  <li
+                    key={item.key}
+                    className="flex items-start gap-3 px-3.5 py-3"
+                  >
                     <input
-                      type="text"
-                      value={item.title}
-                      onChange={(event) =>
-                        handleTitleChange(item.key, event.target.value)
-                      }
-                      aria-label={`Task title ${idx + 1}`}
-                      placeholder="Task title..."
-                      className="w-full rounded border border-white/[0.08] bg-[#0e0e12] px-2.5 py-1 text-xs text-[#ededec] placeholder:text-[#52525b] focus:border-[#2b7fff] focus:outline-none"
+                      type="checkbox"
+                      checked={item.checked}
+                      onChange={() => handleToggleItem(item.key)}
+                      aria-label={`Include task ${idx + 1}`}
+                      className="mt-2 size-4 shrink-0 accent-[var(--accent-signal)]"
                     />
-                    {item.notes && (
-                      <p className="text-[11px] leading-snug text-[#8e8e93]">
-                        {item.notes}
-                      </p>
-                    )}
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <input
+                        type="text"
+                        value={item.title}
+                        onChange={(event) =>
+                          handleTitleChange(item.key, event.target.value)
+                        }
+                        aria-label={`Task title ${idx + 1}`}
+                        placeholder="Task title..."
+                        className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface-1)] px-3 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-signal)] focus:outline-none"
+                      />
+                      {item.notes && (
+                        <p className="text-xs leading-snug text-[var(--text-secondary)]">
+                          {item.notes}
+                        </p>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
 
-          <button
-            type="button"
-            onClick={handleAddItem}
-            className="inline-flex h-7 items-center gap-1.5 rounded border border-white/[0.08] bg-[#09090b] px-2.5 text-xs text-[#8e8e93] transition-colors duration-150 hover:border-white/[0.16] hover:text-[#ededec]"
-          >
-            <Plus className="size-3.5" />
-            <span>Add action item</span>
-          </button>
-
-          {errorMessage && (
-            <div
-              role="alert"
-              className="rounded border border-[#dc2626]/40 bg-[#dc2626]/10 px-3 py-2 text-xs text-[#ededec]"
+            <button
+              type="button"
+              onClick={handleAddItem}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 text-[13px] text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
             >
-              {errorMessage}
-            </div>
-          )}
-        </div>
+              <Plus className="size-4" strokeWidth={1.5} />
+              <span>Add action item</span>
+            </button>
 
-        <footer className="flex items-center justify-between gap-3 border-t border-white/[0.08] px-5 py-3.5">
-          <span className="font-mono-tabular text-xs text-[#8e8e93]">
+            {errorMessage && (
+              <div
+                role="alert"
+                className="rounded-lg border border-[var(--status-danger)]/40 bg-[var(--status-danger-bg)] px-3.5 py-2.5 text-[13px] text-[#fca5a5]"
+              >
+                {errorMessage}
+              </div>
+            )}
+          </div>
+        </ScrollArea>
+
+        <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-[var(--border-subtle)] px-5 py-3.5">
+          <span className="font-mono-tabular text-xs text-[var(--text-secondary)]">
             {checkedItems.length} selected
           </span>
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={onClose}
-              className="rounded border border-white/[0.08] bg-[#09090b] px-3 py-1.5 text-xs text-[#8e8e93] transition-colors duration-150 hover:border-white/[0.16] hover:text-[#ededec]"
+              className="h-9 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3.5 text-[13px] text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
             >
               Cancel
             </button>
@@ -265,9 +272,9 @@ export function VerdictPushDrawer({
               type="button"
               disabled={submitting || checkedItems.length === 0}
               onClick={handleConfirmPush}
-              className="inline-flex items-center gap-1.5 rounded border border-white/[0.16] bg-[#141419] px-3 py-1.5 text-xs font-medium text-[#ededec] transition-colors duration-150 hover:border-white/[0.32] disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-2)] px-3.5 text-[13px] font-medium text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--surface-3)] disabled:cursor-not-allowed disabled:opacity-40"
             >
-              <Send className="size-3" />
+              <Send className="size-3.5" strokeWidth={1.5} />
               <span>{submitting ? "Pushing..." : "Confirm Push"}</span>
             </button>
           </div>

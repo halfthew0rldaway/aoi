@@ -1,14 +1,42 @@
+import * as React from "react";
+import { motion } from "motion/react";
 import {
-  OrbConnecting,
-  OrbListening,
-  OrbSearching,
-  OrbWorking,
-} from "@/components/ui/thinking-orb";
+  AlertTriangle,
+  ArrowUpRight,
+  Cpu,
+  EyeOff,
+  Lock,
+  Moon,
+  Network,
+  Radar,
+  Shield,
+  Wrench,
+} from "lucide-react";
+import { Cell, Pie, PieChart } from "recharts";
+
 import {
   countCacheItems,
   extractCommuteWindow,
 } from "@/components/situation/pulse-helpers";
-import type { NodeInfo, PulseData, SentinelReport } from "@/types/nexus";
+import { Badge } from "@/components/ui/badge";
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from "@/components/ui/tooltip";
+import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
+import {
+  PROTOCOL_META,
+  parseMoodDisplay,
+  stripEmojis,
+} from "@/lib/humanize";
+import { cn } from "@/lib/utils";
+import type {
+  NodeInfo,
+  ProtocolMode,
+  PulseData,
+  SentinelReport,
+} from "@/types/nexus";
 
 export interface TelemetryStripProps {
   pulse: PulseData | null;
@@ -17,18 +45,81 @@ export interface TelemetryStripProps {
   onSelectNode?: (name: string) => void;
 }
 
+const PROTOCOL_ICONS: Record<ProtocolMode, React.ComponentType<{ className?: string; strokeWidth?: number }>> = {
+  normal: Shield,
+  workshop: Wrench,
+  afterhours: Moon,
+  barndoor: Lock,
+  ghost: EyeOff,
+};
+
+interface RadialGaugeProps {
+  value: number;
+  max: number;
+  color: string;
+  label: string;
+  centerText: string;
+}
+
+function RadialGauge({
+  value,
+  max,
+  color,
+  label,
+  centerText,
+}: RadialGaugeProps) {
+  const safeMax = max > 0 ? max : 1;
+  const clamped = Math.max(0, Math.min(safeMax, value));
+  const data = [
+    { name: "filled", value: clamped },
+    { name: "rest", value: Math.max(0, safeMax - clamped) },
+  ];
+
+  return (
+    <div
+      role="img"
+      aria-label={label}
+      className="relative hidden size-12 shrink-0 items-center justify-center @[220px]/kpi:flex"
+    >
+      <PieChart width={48} height={48}>
+        <Pie
+          data={data}
+          dataKey="value"
+          cx="50%"
+          cy="50%"
+          innerRadius={16}
+          outerRadius={22}
+          startAngle={90}
+          endAngle={-270}
+          stroke="none"
+          isAnimationActive={false}
+        >
+          <Cell fill={color} />
+          <Cell fill="rgba(255, 255, 255, 0.08)" />
+        </Pie>
+      </PieChart>
+      <span className="pointer-events-none absolute inset-0 flex items-center justify-center font-mono-tabular text-[11px] font-medium text-[var(--text-primary)]">
+        {centerText}
+      </span>
+    </div>
+  );
+}
+
 export function TelemetryStrip({
   pulse,
   nodes,
   sentinel,
   onSelectNode,
 }: TelemetryStripProps) {
+  const reducedMotion = usePrefersReducedMotion();
+
   const onlineCount = nodes.filter((node) => node.online).length;
   const totalNodes = nodes.length;
   const alertCount = sentinel?.alerts.length ?? 0;
 
-  const moodName = pulse?.mood?.mood_name ?? "Standby";
-  const intelligenceIndex = pulse?.mood?.intelligence_index ?? "—";
+  const mood = parseMoodDisplay(pulse?.mood ?? null);
+  const levelProgress =
+    mood.levelNumber !== null ? Math.min(100, (mood.levelNumber % 100) || 100) : 0;
 
   const campusCount = countCacheItems(pulse?.campus ?? null, [
     "tasks",
@@ -36,113 +127,265 @@ export function TelemetryStrip({
     "classes",
     "items",
   ]);
+  const gamingCount = countCacheItems(pulse?.gaming ?? null, [
+    "deals",
+    "items",
+    "games",
+  ]);
   const repoCount = countCacheItems(pulse?.github ?? null, [
     "repos",
     "items",
     "trending",
   ]);
-  const hasAnyRadarCache = campusCount !== null || repoCount !== null;
-  const radarPrimary = hasAnyRadarCache
-    ? `kulon ${campusCount ?? 0} · ghradar ${repoCount ?? 0}`
-    : "Awaiting VPS cache";
-  const radarSecondary = hasAnyRadarCache
-    ? "Live cache synced"
-    : "Snapshot runtime offline";
+  const activeCaches = [campusCount, gamingCount, repoCount].filter(
+    (c) => c !== null,
+  ).length;
+  const totalRadarItems = (campusCount ?? 0) + (gamingCount ?? 0) + (repoCount ?? 0);
+  const hasAnyRadarCache = activeCaches > 0;
 
-  const protocolMode = pulse?.protocol?.mode ?? "normal";
-  const commuteSummary = extractCommuteWindow(pulse?.profile ?? null);
+  const protocolMode: ProtocolMode = pulse?.protocol?.mode ?? "normal";
+  const protocolMeta = PROTOCOL_META[protocolMode] ?? PROTOCOL_META.normal;
+  const ProtocolIcon = PROTOCOL_ICONS[protocolMode] ?? Shield;
+  const commuteSummary = stripEmojis(extractCommuteWindow(pulse?.profile ?? null));
+
+  const cardMotion = (index: number) =>
+    reducedMotion
+      ? {}
+      : {
+          initial: { opacity: 0, y: 6 },
+          animate: { opacity: 1, y: 0 },
+          transition: { duration: 0.2, delay: index * 0.04, ease: "easeOut" as const },
+        };
 
   return (
     <section
       aria-label="System telemetry"
-      className="grid grid-cols-1 gap-px overflow-hidden rounded-md border border-white/[0.08] bg-white/[0.08] sm:grid-cols-2 xl:grid-cols-4"
+      className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4"
     >
-      <div className="flex items-center gap-3.5 bg-[#0e0e12] px-4 py-3">
-        <OrbWorking
-          size={72}
-          surface="dark"
-          showCaption={false}
-          speed={pulse?.mood ? 1 : 0.45}
-          caption="Core Mood"
-        />
-        <div className="min-w-0 flex-1">
-          <h2 className="text-xs font-medium text-[#8e8e93]">Core Mood</h2>
-          <p className="truncate text-sm font-medium text-[#ededec]">
-            {moodName}
-          </p>
-          <p className="font-mono-tabular text-xs text-[#8e8e93]">
-            Index {intelligenceIndex}
-          </p>
+      {/* Card 1: Core Mood & Intelligence Index */}
+      <motion.article
+        {...cardMotion(0)}
+        className="@container/kpi surface-card flex min-w-0 flex-col justify-between gap-3 p-4 transition-colors duration-150 hover:border-[var(--border-default)]"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2 text-[var(--text-secondary)]">
+            <Cpu className="size-4 shrink-0" strokeWidth={1.5} />
+            <h2 className="truncate text-[13px] font-medium">Core Mood</h2>
+          </div>
+          <span className="shrink-0 font-mono-tabular text-xs font-medium text-[var(--accent-soft)]">
+            {mood.level}
+          </span>
         </div>
-      </div>
 
-      <div className="flex items-center gap-3.5 bg-[#0e0e12] px-4 py-3">
-        <OrbConnecting
-          size={72}
-          surface="dark"
-          showCaption={false}
-          speed={onlineCount > 0 ? 1 : 0.35}
-          caption="Tailnet Mesh"
-        />
-        <div className="min-w-0 flex-1">
-          <h2 className="text-xs font-medium text-[#8e8e93]">Tailnet Mesh</h2>
-          <p className="font-mono-tabular text-sm font-medium text-[#ededec]">
-            {onlineCount} / {totalNodes} nodes online
-          </p>
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-mono-tabular text-xs text-[#8e8e93]">
-              {alertCount} {alertCount === 1 ? "alert" : "alerts"}
-            </span>
-            {onSelectNode && nodes[0] && (
-              <button
-                type="button"
-                onClick={() => onSelectNode(nodes[0].name)}
-                className="font-mono-tabular text-[11px] text-[#8e8e93] underline-offset-2 transition-colors duration-150 hover:text-[#ededec] hover:underline"
-              >
-                Inspect {nodes[0].name}
-              </button>
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0 flex-1 space-y-1">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <p className="heading-kpi truncate text-[var(--text-primary)]">
+                  {mood.title}
+                </p>
+              </TooltipTrigger>
+              <TooltipContent side="bottom" align="start" className="max-w-xs">
+                <p className="font-medium text-[var(--text-primary)]">
+                  {mood.title}
+                  {mood.role ? ` (${mood.role})` : ""}
+                </p>
+                {mood.vibe && (
+                  <p className="mt-1 text-xs text-[var(--text-secondary)]">
+                    {mood.vibe}
+                  </p>
+                )}
+              </TooltipContent>
+            </Tooltip>
+            <p className="truncate font-mono-tabular text-xs text-[var(--text-secondary)]">
+              {mood.compactSummary}
+            </p>
+          </div>
+
+          <RadialGauge
+            value={mood.levelNumber !== null ? levelProgress : 10}
+            max={100}
+            color="#3b82f6"
+            label={`Intelligence index ${mood.level}`}
+            centerText={
+              mood.skillsCount !== null ? `${mood.skillsCount}s` : mood.level.replace("Lv.", "")
+            }
+          />
+        </div>
+      </motion.article>
+
+      {/* Card 2: Tailnet Mesh */}
+      <motion.article
+        {...cardMotion(1)}
+        className="@container/kpi surface-card flex min-w-0 flex-col justify-between gap-3 p-4 transition-colors duration-150 hover:border-[var(--border-default)]"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2 text-[var(--text-secondary)]">
+            <Network className="size-4 shrink-0" strokeWidth={1.5} />
+            <h2 className="truncate text-[13px] font-medium">Tailnet Mesh</h2>
+          </div>
+          <Badge variant={alertCount > 0 ? "warning" : "success"}>
+            {alertCount > 0 ? (
+              <>
+                <AlertTriangle className="size-3" strokeWidth={1.5} />
+                <span className="font-mono-tabular">
+                  {alertCount} {alertCount === 1 ? "alert" : "alerts"}
+                </span>
+              </>
+            ) : (
+              <span className="font-mono-tabular">0 alerts</span>
+            )}
+          </Badge>
+        </div>
+
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0 flex-1 space-y-1">
+            <p className="heading-kpi font-mono-tabular text-[var(--text-primary)]">
+              {onlineCount} / {totalNodes}
+              <span className="ml-1.5 font-sans text-[13px] font-normal text-[var(--text-secondary)]">
+                online
+              </span>
+            </p>
+            <div className="flex items-center gap-2">
+              {onSelectNode && nodes[0] ? (
+                <button
+                  type="button"
+                  onClick={() => onSelectNode(nodes[0].name)}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent-soft)] transition-colors duration-150 hover:text-[var(--text-primary)]"
+                >
+                  <span>Inspect {nodes[0].name}</span>
+                  <ArrowUpRight className="size-3.5" strokeWidth={1.5} />
+                </button>
+              ) : (
+                <span className="text-xs text-[var(--text-secondary)]">
+                  Mesh telemetry ready
+                </span>
+              )}
+            </div>
+          </div>
+
+          <RadialGauge
+            value={onlineCount}
+            max={Math.max(1, totalNodes)}
+            color={onlineCount === totalNodes && totalNodes > 0 ? "#22c55e" : "#eab308"}
+            label={`Tailnet mesh: ${onlineCount} of ${totalNodes} nodes online`}
+            centerText={`${totalNodes > 0 ? Math.round((onlineCount / totalNodes) * 100) : 0}%`}
+          />
+        </div>
+      </motion.article>
+
+      {/* Card 3: Campus & Repo Radar */}
+      <motion.article
+        {...cardMotion(2)}
+        className="@container/kpi surface-card flex min-w-0 flex-col justify-between gap-3 p-4 transition-colors duration-150 hover:border-[var(--border-default)]"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2 text-[var(--text-secondary)]">
+            <Radar className="size-4 shrink-0" strokeWidth={1.5} />
+            <h2 className="truncate text-[13px] font-medium">
+              Campus &amp; Repo Radar
+            </h2>
+          </div>
+          <Badge variant={hasAnyRadarCache ? "success" : "neutral"}>
+            {hasAnyRadarCache ? "Synced" : "Standby"}
+          </Badge>
+        </div>
+
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0 flex-1 space-y-1">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <p className="heading-kpi truncate text-[var(--text-primary)]">
+                  {hasAnyRadarCache ? (
+                    <span className="font-mono-tabular">
+                      {totalRadarItems} {totalRadarItems === 1 ? "item" : "items"}
+                    </span>
+                  ) : (
+                    "Awaiting sync"
+                  )}
+                </p>
+              </TooltipTrigger>
+              <TooltipContent side="bottom" align="start" className="max-w-xs">
+                {hasAnyRadarCache
+                  ? `Campus: ${campusCount ?? 0} · Deals: ${gamingCount ?? 0} · Repos: ${repoCount ?? 0}`
+                  : "Live campus, gaming, and GitHub caches populate when connected to the VPS bridge."}
+              </TooltipContent>
+            </Tooltip>
+            <p className="truncate text-xs text-[var(--text-secondary)]">
+              {hasAnyRadarCache
+                ? `${activeCaches} of 3 feeds active`
+                : "Offline snapshot cache"}
+            </p>
+          </div>
+
+          <RadialGauge
+            value={activeCaches}
+            max={3}
+            color={hasAnyRadarCache ? "#3b82f6" : "#52525b"}
+            label={`Radar feeds active: ${activeCaches} of 3`}
+            centerText={`${activeCaches}/3`}
+          />
+        </div>
+      </motion.article>
+
+      {/* Card 4: Protocol & Commute */}
+      <motion.article
+        {...cardMotion(3)}
+        className="@container/kpi surface-card flex min-w-0 flex-col justify-between gap-3 p-4 transition-colors duration-150 hover:border-[var(--border-default)]"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2 text-[var(--text-secondary)]">
+            <ProtocolIcon className="size-4 shrink-0" strokeWidth={1.5} />
+            <h2 className="truncate text-[13px] font-medium">
+              Protocol &amp; Commute
+            </h2>
+          </div>
+          <Badge variant="accent">{protocolMeta.shortLabel}</Badge>
+        </div>
+
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0 flex-1 space-y-1">
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <p className="heading-kpi truncate text-[var(--text-primary)]">
+                  {protocolMeta.label}
+                </p>
+              </TooltipTrigger>
+              <TooltipContent side="bottom" align="start" className="max-w-xs">
+                {protocolMeta.description}
+              </TooltipContent>
+            </Tooltip>
+            <p className="truncate text-xs text-[var(--text-secondary)]">
+              {commuteSummary}
+            </p>
+          </div>
+
+          {/* 5-segment protocol posture indicator */}
+          <div
+            role="img"
+            aria-label={`Protocol mode ${protocolMeta.label}`}
+            className="hidden shrink-0 items-end gap-1 @[220px]/kpi:flex"
+          >
+            {(["normal", "workshop", "afterhours", "barndoor", "ghost"] as const).map(
+              (mode, idx) => {
+                const isActive = mode === protocolMode;
+                return (
+                  <span
+                    key={mode}
+                    style={{ height: `${14 + idx * 4}px` }}
+                    className={cn(
+                      "w-1.5 rounded-full transition-colors duration-150",
+                      isActive
+                        ? "bg-[var(--accent-signal)]"
+                        : "bg-white/[0.1]",
+                    )}
+                  />
+                );
+              },
             )}
           </div>
         </div>
-      </div>
-
-      <div className="flex items-center gap-3.5 bg-[#0e0e12] px-4 py-3">
-        <OrbSearching
-          size={72}
-          surface="dark"
-          showCaption={false}
-          speed={hasAnyRadarCache ? 1 : 0.5}
-          caption="Campus & Repo Radar"
-        />
-        <div className="min-w-0 flex-1">
-          <h2 className="text-xs font-medium text-[#8e8e93]">
-            Campus &amp; Repo Radar
-          </h2>
-          <p className="truncate font-mono-tabular text-sm font-medium text-[#ededec]">
-            {radarPrimary}
-          </p>
-          <p className="truncate text-xs text-[#8e8e93]">{radarSecondary}</p>
-        </div>
-      </div>
-
-      <div className="flex items-center gap-3.5 bg-[#0e0e12] px-4 py-3">
-        <OrbListening
-          size={72}
-          surface="dark"
-          showCaption={false}
-          speed={protocolMode === "ghost" ? 0.35 : 0.9}
-          caption="Protocol & Commute"
-        />
-        <div className="min-w-0 flex-1">
-          <h2 className="text-xs font-medium text-[#8e8e93]">
-            Protocol &amp; Commute
-          </h2>
-          <p className="font-mono-tabular text-sm font-medium text-[#ededec]">
-            {protocolMode}
-          </p>
-          <p className="truncate text-xs text-[#8e8e93]">{commuteSummary}</p>
-        </div>
-      </div>
+      </motion.article>
     </section>
   );
 }

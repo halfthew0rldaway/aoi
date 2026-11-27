@@ -1,7 +1,11 @@
 import * as React from "react";
-import { Check, Plus } from "lucide-react";
+import { Check, CheckSquare, Inbox, Plus } from "lucide-react";
 
+import { Badge } from "@/components/ui/badge";
+import { EmptyState } from "@/components/ui/empty-state";
+import { ScrollArea } from "@/components/ui/scroll-area";
 import { ApiAuthError, nexusApi } from "@/lib/api";
+import { humanizeSlug, stripEmojis } from "@/lib/humanize";
 import { cn } from "@/lib/utils";
 import type { PocketDockTask } from "@/types/nexus";
 
@@ -15,7 +19,7 @@ export interface PocketDockPanelProps {
 function parseTags(serializedTags: string): string[] {
   try {
     const parsed = JSON.parse(serializedTags) as unknown;
-    return Array.isArray(parsed) ? parsed.map(String) : [];
+    return Array.isArray(parsed) ? parsed.map((tag) => humanizeSlug(String(tag))) : [];
   } catch {
     return [];
   }
@@ -31,6 +35,7 @@ export function PocketDockPanel({
   const [busyId, setBusyId] = React.useState<string | null>(null);
   const [submittingNew, setSubmittingNew] = React.useState(false);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
+  const inputRef = React.useRef<HTMLInputElement>(null);
 
   const sortedTasks = React.useMemo(() => {
     return [...tasks].sort((a, b) => {
@@ -121,35 +126,44 @@ export function PocketDockPanel({
   return (
     <section
       aria-label="PocketDock Tasks"
-      className="flex flex-col overflow-hidden rounded-md border border-white/[0.08] bg-[#0e0e12]"
+      className="@container surface-card flex min-w-0 flex-col overflow-hidden lg:h-[460px]"
     >
-      <div className="flex items-baseline justify-between gap-2 border-b border-white/[0.08] px-4 py-3">
-        <h2 className="text-sm font-medium text-[#ededec]">PocketDock</h2>
-        <span className="font-mono-tabular text-xs text-[#8e8e93]">
+      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4">
+        <div className="flex min-w-0 items-center gap-2">
+          <CheckSquare
+            className="size-4 shrink-0 text-[var(--text-secondary)]"
+            strokeWidth={1.5}
+          />
+          <h2 className="truncate text-sm font-medium text-[var(--text-primary)]">
+            PocketDock
+          </h2>
+        </div>
+        <Badge variant="neutral" className="font-mono-tabular">
           {todoCount} open / {tasks.length}
-        </span>
-      </div>
+        </Badge>
+      </header>
 
       <form
         onSubmit={handleQuickAdd}
-        className="flex items-center gap-2 border-b border-white/[0.08] px-4 py-2.5"
+        className="flex shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] px-4 py-3"
       >
         <input
+          ref={inputRef}
           type="text"
           value={draftTitle}
           onChange={(event) => setDraftTitle(event.target.value)}
           placeholder="Quick add PocketDock task..."
           aria-label="Quick add PocketDock task"
           disabled={submittingNew}
-          className="min-w-0 flex-1 rounded border border-white/[0.08] bg-[#09090b] px-2.5 py-1.5 text-xs text-[#ededec] placeholder:text-[#52525b] focus:border-[#2b7fff] focus:outline-none disabled:opacity-50"
+          className="h-9 min-w-0 flex-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-3 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-signal)] focus:outline-none disabled:opacity-50"
         />
         <button
           type="submit"
           disabled={submittingNew || draftTitle.trim().length === 0}
           aria-label="Add task"
-          className="inline-flex h-7 shrink-0 items-center gap-1 rounded border border-white/[0.16] bg-[#141419] px-2.5 text-xs font-medium text-[#ededec] transition-colors duration-150 hover:border-white/[0.32] disabled:cursor-not-allowed disabled:opacity-40"
+          className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-2)] px-3 text-[13px] font-medium text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--surface-3)] disabled:cursor-not-allowed disabled:opacity-40"
         >
-          <Plus className="size-3.5" />
+          <Plus className="size-4" strokeWidth={1.5} />
           <span>Add</span>
         </button>
       </form>
@@ -157,82 +171,100 @@ export function PocketDockPanel({
       {errorMessage && (
         <div
           role="alert"
-          className="border-b border-white/[0.08] px-4 py-2 text-xs text-[#dc2626]"
+          className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--status-danger)]/30 bg-[var(--status-danger-bg)] px-4 py-2 text-xs text-[#fca5a5]"
         >
-          {errorMessage}
+          <span className="min-w-0 truncate">{errorMessage}</span>
+          <button
+            type="button"
+            onClick={() => setErrorMessage(null)}
+            className="shrink-0 font-medium underline underline-offset-2 hover:text-white"
+          >
+            Dismiss
+          </button>
         </div>
       )}
 
-      {sortedTasks.length === 0 ? (
-        <p className="px-4 py-6 text-xs text-[#8e8e93]">
-          No PocketDock tasks synced yet.
-        </p>
-      ) : (
-        <ul className="divide-y divide-white/[0.08]">
-          {sortedTasks.map((task) => {
-            const isDone = task.statusName === "DONE";
-            const nextStatus = isDone ? "TODO" : "DONE";
-            const tags = parseTags(task.serializedTags);
-            const isBusy = busyId === task.id;
+      <ScrollArea className="min-h-0 flex-1">
+        {sortedTasks.length === 0 ? (
+          <div className="p-4">
+            <EmptyState
+              icon={<Inbox className="size-4" strokeWidth={1.5} />}
+              title="No PocketDock tasks synced yet"
+              description="Add your first priority above or refresh when PocketDock is reachable."
+              action={{
+                label: "Add first task",
+                onClick: () => inputRef.current?.focus(),
+              }}
+            />
+          </div>
+        ) : (
+          <ul className="divide-y divide-[var(--border-subtle)]">
+            {sortedTasks.map((task) => {
+              const isDone = task.statusName === "DONE";
+              const nextStatus = isDone ? "TODO" : "DONE";
+              const tags = parseTags(task.serializedTags);
+              const isBusy = busyId === task.id;
+              const cleanTitle = stripEmojis(task.title);
+              const cleanNotes = task.notes ? stripEmojis(task.notes) : null;
 
-            return (
-              <li
-                key={task.id}
-                className="flex items-start gap-3 px-4 py-2.5 transition-colors duration-150 hover:bg-[#141419]/60"
-              >
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => void handleToggle(task)}
-                  aria-label={`Mark ${task.title} as ${nextStatus}`}
-                  aria-pressed={isDone}
-                  className={cn(
-                    "mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded border transition-colors duration-150 disabled:opacity-40",
-                    isDone
-                      ? "border-[#ededec] bg-[#ededec] text-[#09090b]"
-                      : "border-white/[0.24] bg-[#09090b] text-transparent hover:border-white/[0.45]",
-                  )}
+              return (
+                <li
+                  key={task.id}
+                  className="flex items-start gap-3 px-4 py-3 transition-colors duration-150 hover:bg-[var(--surface-2)]/50"
                 >
-                  <Check className="size-3" />
-                </button>
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => void handleToggle(task)}
+                    aria-label={`Mark ${cleanTitle} as ${nextStatus}`}
+                    aria-pressed={isDone}
+                    className={cn(
+                      "mt-0.5 inline-flex size-5 shrink-0 items-center justify-center rounded-md border transition-colors duration-150 disabled:opacity-40",
+                      isDone
+                        ? "border-[var(--accent-signal)] bg-[var(--accent-signal)] text-white"
+                        : "border-[var(--border-strong)] bg-[var(--bg-base)] text-transparent hover:border-[var(--accent-soft)]",
+                    )}
+                  >
+                    <Check className="size-3.5" strokeWidth={2} />
+                  </button>
 
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span
-                      className={cn(
-                        "text-xs",
-                        isDone
-                          ? "text-[#52525b] line-through"
-                          : "text-[#ededec]",
-                      )}
-                    >
-                      {task.title}
-                    </span>
-                    <span className="shrink-0 font-mono-tabular text-[11px] text-[#52525b]">
-                      P{task.priorityWeight}
-                    </span>
-                  </div>
-                  {(task.notes || tags.length > 0) && (
-                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] text-[#8e8e93]">
-                      {task.notes && (
-                        <span className="truncate">{task.notes}</span>
-                      )}
-                      {tags.map((tag) => (
-                        <span
-                          key={tag}
-                          className="rounded border border-white/[0.08] bg-[#09090b] px-1.5 py-0 font-mono text-[10px] text-[#8e8e93]"
-                        >
-                          {tag}
-                        </span>
-                      ))}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span
+                        className={cn(
+                          "text-[13px] leading-snug",
+                          isDone
+                            ? "text-[var(--text-muted)] line-through"
+                            : "font-medium text-[var(--text-primary)]",
+                        )}
+                      >
+                        {cleanTitle}
+                      </span>
+                      <span className="shrink-0 font-mono-tabular text-xs text-[var(--text-muted)]">
+                        P{task.priorityWeight}
+                      </span>
                     </div>
-                  )}
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      )}
+                    {(cleanNotes || tags.length > 0) && (
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        {cleanNotes && (
+                          <span className="truncate text-xs text-[var(--text-secondary)]">
+                            {cleanNotes}
+                          </span>
+                        )}
+                        {tags.map((tag) => (
+                          <Badge key={tag} variant="neutral">
+                            {tag}
+                          </Badge>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </ScrollArea>
     </section>
   );
 }
