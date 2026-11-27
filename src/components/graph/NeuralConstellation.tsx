@@ -88,22 +88,6 @@ function truncateLabel(text: string, maxLength = 26): string {
   return `${text.slice(0, maxLength - 1)}…`;
 }
 
-function buildRingPoints(
-  radius: number,
-  segments = 72,
-): Array<[number, number, number]> {
-  const points: Array<[number, number, number]> = [];
-  for (let i = 0; i <= segments; i += 1) {
-    const angle = (i / segments) * Math.PI * 2;
-    points.push([Math.cos(angle) * radius, 0, Math.sin(angle) * radius]);
-  }
-  return points;
-}
-
-const INNER_RING_POINTS = buildRingPoints(3.2);
-const MID_RING_POINTS = buildRingPoints(5.2);
-const OUTER_RING_POINTS = buildRingPoints(7.0);
-
 function projectToSvg(position: [number, number, number]): {
   x: number;
   y: number;
@@ -218,23 +202,6 @@ function ConstellationSvgFallback({
       viewBox="0 0 840 520"
       className="h-full w-full select-none"
     >
-      <circle
-        cx={420}
-        cy={260}
-        r={110}
-        fill="none"
-        stroke="rgba(255,255,255,0.06)"
-        strokeDasharray="3 4"
-      />
-      <circle
-        cx={420}
-        cy={260}
-        r={210}
-        fill="none"
-        stroke="rgba(255,255,255,0.05)"
-        strokeDasharray="3 5"
-      />
-
       <g aria-label="Causal edges">
         {edges.map((edge) => {
           const fromPt =
@@ -376,28 +343,6 @@ function ConstellationScene3D({
       <ambientLight intensity={0.8} />
 
       <group ref={groupRef}>
-        <Line
-          points={INNER_RING_POINTS}
-          color="#ffffff"
-          transparent
-          opacity={0.07}
-          lineWidth={0.75}
-        />
-        <Line
-          points={MID_RING_POINTS}
-          color="#ffffff"
-          transparent
-          opacity={0.06}
-          lineWidth={0.75}
-        />
-        <Line
-          points={OUTER_RING_POINTS}
-          color="#ffffff"
-          transparent
-          opacity={0.05}
-          lineWidth={0.75}
-        />
-
         {edges.map((edge, idx) => (
           <React.Fragment key={edge.id}>
             <Line

@@ -304,28 +304,9 @@ export function ObsidianForceGraph({
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, width, height);
 
-      // Camera transform
+      // Camera transform — open obsidian space (no enclosing circle cage)
       ctx.translate(width / 2 + cam.x, height / 2 + cam.y);
       ctx.scale(cam.zoom, cam.zoom);
-
-      // Subtle ThinkingOrb-inspired monochrome orbital whisper ring around origin
-      ctx.save();
-      const orbitRadius = 158;
-      ctx.beginPath();
-      ctx.arc(0, 0, orbitRadius, 0, Math.PI * 2);
-      ctx.strokeStyle = "rgba(237, 237, 236, 0.045)";
-      ctx.lineWidth = 0.85 / cam.zoom;
-      ctx.stroke();
-
-      if (!reducedMotion) {
-        const sweepStart = (timeMs * 0.00022) % (Math.PI * 2);
-        ctx.beginPath();
-        ctx.arc(0, 0, orbitRadius, sweepStart, sweepStart + Math.PI * 0.42);
-        ctx.strokeStyle = "rgba(237, 237, 236, 0.14)";
-        ctx.lineWidth = 1 / cam.zoom;
-        ctx.stroke();
-      }
-      ctx.restore();
 
       // 1. Draw edges (pure monochrome ThinkingOrb hairlines with ambient causal pulses)
       for (let eIdx = 0; eIdx < simEdges.length; eIdx += 1) {
@@ -438,12 +419,11 @@ export function ObsidianForceGraph({
           : OBSIDIAN_GROUP_COLOR[node.kind];
         const drawR = node.radius * (1 + focusBlend * 0.22);
 
-        // Crisp outer hairline ring on hubs, causal nodes, focused, or cascade nodes
+        // Crisp outer hairline ring on hubs, focused, or cascade nodes
         if (
           focusBlend > 0.04 ||
           isCascade ||
-          node.kind === "hub" ||
-          node.kind === "causal"
+          node.kind === "hub"
         ) {
           const ringPad = (node.id === "hub:core" ? 4.8 : 3.2) + focusBlend * 2;
           ctx.beginPath();
@@ -452,7 +432,7 @@ export function ObsidianForceGraph({
             focusBlend > 0.4 ? "#f4f4f5" : baseHex,
             Math.max(
               focusBlend * 0.68,
-              node.kind === "hub" ? alpha * 0.34 : alpha * 0.24,
+              node.kind === "hub" ? alpha * 0.28 : alpha * 0.22,
             ),
           );
           ctx.lineWidth = (0.85 + focusBlend * 0.35) / cam.zoom;
@@ -951,8 +931,8 @@ export function ObsidianForceGraph({
                 </div>
                 <input
                   type="range"
-                  min={0.01}
-                  max={0.11}
+                  min={0.005}
+                  max={0.08}
                   step={0.005}
                   value={forces.centerForce}
                   onChange={(e) =>
@@ -972,8 +952,8 @@ export function ObsidianForceGraph({
                 <input
                   type="range"
                   min={1200}
-                  max={8500}
-                  step={200}
+                  max={12000}
+                  step={400}
                   value={forces.repelForce}
                   onChange={(e) =>
                     setForces((prev) => ({

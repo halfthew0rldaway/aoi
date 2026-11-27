@@ -46,9 +46,9 @@ export interface ForceParams {
 }
 
 export const DEFAULT_FORCE_PARAMS: ForceParams = {
-  centerForce: 0.045,
-  repelForce: 3600,
-  linkDistance: 88,
+  centerForce: 0.018,
+  repelForce: 6800,
+  linkDistance: 122,
 };
 
 export const OBSIDIAN_GROUP_META: readonly {
@@ -274,24 +274,25 @@ export function buildObsidianGraph(
     simEdges.push(edge);
   };
 
-  // 1. Add visible real nodes
+  // 1. Add visible real nodes scattered organically across open canvas
   for (const node of sourceNodes) {
     if (!config.visibleGroups[node.kind]) continue;
     const angle = hashAngle(node.id);
+    const jitter = (hashAngle(`${node.id}:j`) / (Math.PI * 2) - 0.5) * 0.45;
     const dist =
       node.kind === "causal"
-        ? 95 + (hashAngle(`${node.id}:d`) / (Math.PI * 2)) * 80
+        ? 140 + (hashAngle(`${node.id}:d`) / (Math.PI * 2)) * 165
         : node.kind === "rule"
-          ? 135 + (hashAngle(`${node.id}:d`) / (Math.PI * 2)) * 65
-          : 155 + (hashAngle(`${node.id}:d`) / (Math.PI * 2)) * 90;
+          ? 200 + (hashAngle(`${node.id}:d`) / (Math.PI * 2)) * 145
+          : 230 + (hashAngle(`${node.id}:d`) / (Math.PI * 2)) * 170;
 
     const simNode: ObsidianSimNode = {
       id: node.id,
       kind: node.kind,
       label: node.label,
       sublabel: node.sublabel,
-      x: Math.cos(angle) * dist,
-      y: Math.sin(angle) * dist,
+      x: Math.cos(angle + jitter) * dist * 1.18,
+      y: Math.sin(angle + jitter) * dist * 0.92,
       vx: 0,
       vy: 0,
       degree: 0,
@@ -354,8 +355,8 @@ export function buildObsidianGraph(
           kind: "hub",
           label: domain.label,
           sublabel: "Domain cluster",
-          x: Math.cos(angle) * 72,
-          y: Math.sin(angle) * 72,
+          x: Math.cos(angle) * 145,
+          y: Math.sin(angle) * 115,
           vx: 0,
           vy: 0,
           degree: 0,
@@ -543,8 +544,13 @@ export function stepForceSimulation(
       node.vy = 0;
       continue;
     }
+    // Subtle center gravity only — strong on core hub, light on outer nodes so graph spreads freely
     const gravity =
-      node.id === "hub:core" ? params.centerForce * 2.8 : params.centerForce;
+      node.id === "hub:core"
+        ? params.centerForce * 1.8
+        : node.kind === "hub"
+          ? params.centerForce * 0.75
+          : params.centerForce * 0.45;
     node.vx += -node.x * gravity * alpha;
     node.vy += -node.y * gravity * alpha;
 
