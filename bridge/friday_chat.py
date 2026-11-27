@@ -908,7 +908,8 @@ async def stream_friday_chat(
             model=override_model,
         )
         if ok and isinstance(payload_or_err, dict):
-            reply_text = str(payload_or_err["text"])
+            # Strip emojis server-side so display, copy, PocketDock and TTS all stay clean
+            reply_text = re.sub(r"[ \t]{2,}", " ", _strip_emojis(str(payload_or_err["text"])))
             model_used = str(payload_or_err["model"])
             elapsed_ms = int(payload_or_err.get("duration_ms") or (time.monotonic() - t0) * 1000)
 
