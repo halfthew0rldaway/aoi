@@ -9,8 +9,9 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { CouncilView } from "@/components/council/CouncilView";
+import { VerdictPushDrawer } from "@/components/council/VerdictPushDrawer";
 import { ApiAuthError, nexusApi } from "@/lib/api";
-import type { CouncilStreamEvent } from "@/types/nexus";
+import type { CouncilStagePayload, CouncilStreamEvent } from "@/types/nexus";
 
 afterEach(() => {
   cleanup();
@@ -351,5 +352,72 @@ describe("CouncilView & Council War Room", () => {
     await waitFor(() => {
       expect(onAuthRequired).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it("preserves user-edited checklist items in VerdictPushDrawer when re-rendered with a new onClose reference", () => {
+    const verdict: CouncilStagePayload = {
+      model: "friday-prime-judge",
+      latency_ms: 420,
+      response: [
+        "- Verify systemd restart policy on VPS",
+        "- Run kulon sync before 06:30 commute",
+      ].join("\n"),
+      preview: false,
+    };
+
+    const initialOnClose = vi.fn();
+    const updatedOnClose = vi.fn();
+    const onTasksPushed = vi.fn();
+    const onAuthRequired = vi.fn();
+
+    const { rerender } = render(
+      <VerdictPushDrawer
+        open
+        verdict={verdict}
+        onClose={initialOnClose}
+        onTasksPushed={onTasksPushed}
+        onAuthRequired={onAuthRequired}
+      />,
+    );
+
+    const dialog = screen.getByRole("dialog", {
+      name: /Push Verdict to PocketDock/i,
+    });
+
+    // Edit first title, uncheck second item, and add a custom item
+    fireEvent.change(within(dialog).getByLabelText("Task title 1"), {
+      target: { value: "Edited VPS restart policy" },
+    });
+    fireEvent.click(within(dialog).getByLabelText("Include task 2"));
+    fireEvent.click(within(dialog).getByRole("button", { name: /Add action item/i }));
+    fireEvent.change(within(dialog).getByLabelText("Task title 3"), {
+      target: { value: "Custom follow-up action" },
+    });
+
+    // Re-render with a new onClose callback identity while drawer remains open
+    rerender(
+      <VerdictPushDrawer
+        open
+        verdict={verdict}
+        onClose={updatedOnClose}
+        onTasksPushed={onTasksPushed}
+        onAuthRequired={onAuthRequired}
+      />,
+    );
+
+    expect(within(dialog).getByLabelText("Task title 1")).toHaveValue(
+      "Edited VPS restart policy",
+    );
+    expect(within(dialog).getByLabelText("Include task 1")).toBeChecked();
+    expect(within(dialog).getByLabelText("Include task 2")).not.toBeChecked();
+    expect(within(dialog).getByLabelText("Task title 3")).toHaveValue(
+      "Custom follow-up action",
+    );
+    expect(within(dialog).getByLabelText("Include task 3")).toBeChecked();
+
+    // Pressing Escape invokes the latest onClose reference
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(initialOnClose).not.toHaveBeenCalled();
+    expect(updatedOnClose).toHaveBeenCalledTimes(1);
   });
 });

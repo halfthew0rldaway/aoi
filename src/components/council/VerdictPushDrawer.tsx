@@ -43,6 +43,11 @@ export function VerdictPushDrawer({
   const [submitting, setSubmitting] = React.useState(false);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
   const nextCustomKeyRef = React.useRef(0);
+  const onCloseRef = React.useRef(onClose);
+
+  React.useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   React.useEffect(() => {
     if (!open) {
@@ -52,16 +57,21 @@ export function VerdictPushDrawer({
     }
     setItems(buildInitialItems(verdict));
     setErrorMessage(null);
+  }, [open, verdict]);
 
+  React.useEffect(() => {
+    if (!open) {
+      return;
+    }
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [open, verdict, onClose]);
+  }, [open]);
 
   if (!open || !verdict) {
     return null;

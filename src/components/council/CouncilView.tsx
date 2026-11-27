@@ -109,6 +109,10 @@ export function CouncilView({
     void conveneCouncil();
   };
 
+  const handleCloseDrawer = React.useCallback(() => {
+    setDrawerOpen(false);
+  }, []);
+
   const contextChips = [
     {
       id: "campus",
@@ -233,7 +237,7 @@ export function CouncilView({
       <VerdictPushDrawer
         open={drawerOpen}
         verdict={verdict}
-        onClose={() => setDrawerOpen(false)}
+        onClose={handleCloseDrawer}
         onTasksPushed={onTasksPushed}
         onAuthRequired={onAuthRequired}
       />
