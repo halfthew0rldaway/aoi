@@ -1,12 +1,13 @@
 import type { MoodState, ProtocolMode } from "@/types/nexus";
 
 /**
- * Strips all Unicode emoji / pictographs / variation selectors so zero emojis
- * render anywhere in UI surfaces even when upstream JSON data includes them.
+ * Strips Unicode emoji pictographs & variation selectors so zero emojis render
+ * anywhere in UI surfaces even when upstream JSON data includes them, while
+ * preserving standard typographic arrows (e.g. "↔", "→").
  */
 export function stripEmojis(input: string): string {
   return input
-    .replace(/\p{Extended_Pictographic}|\uFE0F|\u200D/gu, "")
+    .replace(/[\p{Emoji_Presentation}\u{1F000}-\u{1FAFF}\u2600-\u27BF\uFE0F\u200D]/gu, "")
     .replace(/\s{2,}/g, " ")
     .trim();
 }
