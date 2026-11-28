@@ -111,6 +111,7 @@ interface ChatMessageRowProps {
   onRegenerate: () => void;
   onPushToPocketDock: (msg: ChatMessageRecord) => void;
   onOpenArtifact: (artifact: PreviewArtifact) => void;
+  onOpenLightbox?: (media: { url: string; name: string; sizeBytes?: number }) => void;
   onOpenCouncil?: () => void;
 }
 
@@ -128,6 +129,7 @@ const ChatMessageRow = React.memo(function ChatMessageRow({
   onRegenerate,
   onPushToPocketDock,
   onOpenArtifact,
+  onOpenLightbox,
   onOpenCouncil,
 }: ChatMessageRowProps) {
   const isUser = msg.role === "user";
@@ -146,22 +148,62 @@ const ChatMessageRow = React.memo(function ChatMessageRow({
       {isUser ? (
         <div className="flex max-w-[85%] flex-col items-end gap-2">
           {msg.attachments && msg.attachments.length > 0 && (
-            <div className="flex flex-wrap justify-end gap-1.5">
+            <div className="flex flex-wrap justify-end gap-2">
               {msg.attachments.map((att) =>
-                att.previewUrl ? (
-                  <img
+                att.previewUrl && att.mimeType.startsWith("video/") ? (
+                  <video
                     key={att.id}
                     src={att.previewUrl}
-                    alt={att.name}
-                    className="max-h-40 rounded-lg border border-[var(--border-default)] object-cover"
+                    controls
+                    playsInline
+                    className="max-h-60 max-w-[340px] rounded-xl border border-[var(--border-default)] bg-black"
                   />
+                ) : att.previewUrl && att.mimeType.startsWith("audio/") ? (
+                  <div
+                    key={att.id}
+                    className="flex flex-col gap-1 rounded-xl border border-[var(--border-default)] bg-[var(--surface-1)] p-2.5"
+                  >
+                    <span className="max-w-[240px] truncate font-mono text-[11px] text-[var(--text-secondary)]">
+                      {att.name}
+                    </span>
+                    <audio src={att.previewUrl} controls className="h-8 max-w-[260px]" />
+                  </div>
+                ) : att.previewUrl ? (
+                  <button
+                    key={att.id}
+                    type="button"
+                    onClick={() =>
+                      onOpenLightbox?.({
+                        url: att.previewUrl!,
+                        name: att.name,
+                        sizeBytes: att.sizeBytes,
+                      })
+                    }
+                    title={`Click to view ${att.name} full size`}
+                    className="group relative overflow-hidden rounded-xl border border-[var(--border-default)] bg-[#09090b] transition-all hover:border-[var(--accent-signal)]/70 focus:outline-none"
+                  >
+                    <img
+                      src={att.previewUrl}
+                      alt={att.name}
+                      className="max-h-64 max-w-[340px] object-contain transition-transform duration-200 group-hover:scale-[1.02]"
+                    />
+                    <span className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-black/80 via-black/45 to-transparent px-2.5 py-1.5 font-mono text-[10px] text-white/90 opacity-0 transition-opacity group-hover:opacity-100">
+                      <span className="truncate">{att.name}</span>
+                      <span className="shrink-0 text-white/70">
+                        {Math.max(1, Math.round(att.sizeBytes / 1024))} KB
+                      </span>
+                    </span>
+                  </button>
                 ) : (
                   <span
                     key={att.id}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-1)] px-2.5 py-1 font-mono text-[11px] text-[var(--text-secondary)]"
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-1)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--text-secondary)]"
                   >
                     <FileText className="size-3.5 text-[var(--accent-soft)]" />
                     <span className="max-w-[180px] truncate">{att.name}</span>
+                    <span className="text-[10px] text-[var(--text-muted)]">
+                      {Math.max(1, Math.round(att.sizeBytes / 1024))} KB
+                    </span>
                   </span>
                 ),
               )}
@@ -318,6 +360,50 @@ const MAX_ATTACHMENT_BYTES = 6 * 1024 * 1024;
 const TEXT_MIME_PREFIXES = ["text/", "application/json", "application/javascript", "application/xml"];
 const TEXT_EXT_RE = /\.(md|markdown|txt|csv|json|py|ts|tsx|js|jsx|sql|yaml|yml|log|sh|toml)$/i;
 
+async function createCompressedImagePreview(
+  dataUrl: string,
+  maxDim = 960,
+): Promise<string> {
+  if (typeof window === "undefined" || typeof document === "undefined") {
+    return dataUrl;
+  }
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const w = img.naturalWidth || img.width;
+        const h = img.naturalHeight || img.height;
+        if (!w || !h) {
+          resolve(dataUrl);
+          return;
+        }
+        const scale = Math.min(1, maxDim / Math.max(w, h));
+        const tw = Math.max(1, Math.round(w * scale));
+        const th = Math.max(1, Math.round(h * scale));
+        const canvas = document.createElement("canvas");
+        canvas.width = tw;
+        canvas.height = th;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(dataUrl);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, tw, th);
+        const webp = canvas.toDataURL("image/webp", 0.82);
+        const compact =
+          webp && webp.startsWith("data:image/webp")
+            ? webp
+            : canvas.toDataURL("image/jpeg", 0.82);
+        resolve(compact && compact.length < dataUrl.length ? compact : dataUrl);
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+}
+
 async function fileToDraftAttachment(file: File): Promise<DraftAttachment | null> {
   if (file.size <= 0 || file.size > MAX_ATTACHMENT_BYTES) {
     return null;
@@ -326,7 +412,7 @@ async function fileToDraftAttachment(file: File): Promise<DraftAttachment | null
   const isText =
     TEXT_MIME_PREFIXES.some((p) => mime.startsWith(p)) || TEXT_EXT_RE.test(file.name);
 
-  if (isText && !mime.startsWith("image/") && mime !== "application/pdf") {
+  if (isText && !mime.startsWith("image/") && !mime.startsWith("video/") && !mime.startsWith("audio/") && mime !== "application/pdf") {
     const textContent = await file.text();
     return {
       id: makeMessageId(),
@@ -344,12 +430,27 @@ async function fileToDraftAttachment(file: File): Promise<DraftAttachment | null
     reader.readAsDataURL(file);
   });
 
+  let previewUrl: string | undefined;
+  if (mime.startsWith("image/")) {
+    previewUrl = await createCompressedImagePreview(dataUrl, 960);
+  } else if (mime.startsWith("video/") || mime.startsWith("audio/")) {
+    previewUrl = dataUrl;
+  }
+
   return {
     id: makeMessageId(),
-    name: file.name || (mime.startsWith("image/") ? "screenshot.png" : "document.pdf"),
+    name:
+      file.name ||
+      (mime.startsWith("image/")
+        ? "screenshot.png"
+        : mime.startsWith("video/")
+          ? "clip.mp4"
+          : mime.startsWith("audio/")
+            ? "audio.mp3"
+            : "document.pdf"),
     mimeType: mime,
     sizeBytes: file.size,
-    previewUrl: mime.startsWith("image/") ? dataUrl : undefined,
+    previewUrl,
     dataBase64: dataUrl,
   };
 }
@@ -373,6 +474,7 @@ interface ChatComposerProps {
   onStopGeneration: () => void;
   onRegenerate: () => void;
   onOpenEngineDrawer: () => void;
+  onOpenLightbox?: (media: { url: string; name: string; sizeBytes?: number }) => void;
   onToggleDictation: (appendText: (transcript: string) => void) => void;
 }
 
@@ -395,6 +497,7 @@ const ChatComposer = React.memo(function ChatComposer({
   onStopGeneration,
   onRegenerate,
   onOpenEngineDrawer,
+  onOpenLightbox,
   onToggleDictation,
 }: ChatComposerProps) {
   const [draft, setDraft] = React.useState("");
@@ -593,34 +696,90 @@ const ChatComposer = React.memo(function ChatComposer({
         </div>
 
         {attachments.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2">
-            {attachments.map((att) => (
-              <div
-                key={att.id}
-                className="flex items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-2 py-1 text-xs text-[var(--text-primary)]"
-              >
-                {att.previewUrl ? (
-                  <img
-                    src={att.previewUrl}
-                    alt={att.name}
-                    className="size-6 rounded object-cover"
-                  />
-                ) : (
-                  <FileText className="size-3.5 text-[var(--accent-soft)]" />
-                )}
-                <span className="max-w-[150px] truncate">{att.name}</span>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setAttachments((prev) => prev.filter((p) => p.id !== att.id))
-                  }
-                  aria-label={`Remove ${att.name}`}
-                  className="text-[var(--text-muted)] hover:text-[#fca5a5]"
+          <div className="flex flex-wrap items-end gap-2">
+            {attachments.map((att) =>
+              att.previewUrl && att.mimeType.startsWith("image/") ? (
+                <div
+                  key={att.id}
+                  className="group relative overflow-hidden rounded-xl border border-[var(--border-default)] bg-[#09090b] shadow-sm"
                 >
-                  <X className="size-3" />
-                </button>
-              </div>
-            ))}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenLightbox?.({
+                        url: att.dataBase64 || att.previewUrl!,
+                        name: att.name,
+                        sizeBytes: att.sizeBytes,
+                      })
+                    }
+                    title={`Preview ${att.name}`}
+                    className="block focus:outline-none"
+                  >
+                    <img
+                      src={att.previewUrl}
+                      alt={att.name}
+                      className="h-20 w-28 object-cover transition-transform duration-150 group-hover:scale-[1.03]"
+                    />
+                  </button>
+                  <span className="pointer-events-none absolute inset-x-0 bottom-0 truncate bg-gradient-to-t from-black/85 to-transparent px-1.5 py-0.5 font-mono text-[9px] text-white/90">
+                    {att.name}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAttachments((prev) => prev.filter((p) => p.id !== att.id))
+                    }
+                    aria-label={`Remove ${att.name}`}
+                    className="absolute top-1 right-1 inline-flex size-5 items-center justify-center rounded-full bg-black/75 text-white/90 transition-colors hover:bg-[var(--status-danger)] hover:text-white"
+                  >
+                    <X className="size-3" />
+                  </button>
+                </div>
+              ) : att.previewUrl && att.mimeType.startsWith("video/") ? (
+                <div
+                  key={att.id}
+                  className="relative overflow-hidden rounded-xl border border-[var(--border-default)] bg-black"
+                >
+                  <video
+                    src={att.previewUrl}
+                    muted
+                    playsInline
+                    className="h-20 w-28 object-cover"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAttachments((prev) => prev.filter((p) => p.id !== att.id))
+                    }
+                    aria-label={`Remove ${att.name}`}
+                    className="absolute top-1 right-1 inline-flex size-5 items-center justify-center rounded-full bg-black/75 text-white/90 hover:bg-[var(--status-danger)]"
+                  >
+                    <X className="size-3" />
+                  </button>
+                </div>
+              ) : (
+                <div
+                  key={att.id}
+                  className="flex items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+                >
+                  <FileText className="size-3.5 text-[var(--accent-soft)]" />
+                  <span className="max-w-[150px] truncate">{att.name}</span>
+                  <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                    {Math.max(1, Math.round(att.sizeBytes / 1024))} KB
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setAttachments((prev) => prev.filter((p) => p.id !== att.id))
+                    }
+                    aria-label={`Remove ${att.name}`}
+                    className="text-[var(--text-muted)] hover:text-[#fca5a5]"
+                  >
+                    <X className="size-3" />
+                  </button>
+                </div>
+              ),
+            )}
           </div>
         )}
 
@@ -652,7 +811,7 @@ const ChatComposer = React.memo(function ChatComposer({
             ref={fileInputRef}
             type="file"
             multiple
-            accept="image/*,.pdf,.md,.txt,.csv,.json,.py,.ts,.tsx,.js,.sql,.yaml,.yml,.log"
+            accept="image/*,video/*,audio/*,.pdf,.md,.txt,.csv,.json,.py,.ts,.tsx,.js,.sql,.yaml,.yml,.log"
             className="hidden"
             onChange={(e) => {
               if (e.target.files?.length) {
@@ -761,6 +920,20 @@ export function FridayChatView({
   const [chatStatus, setChatStatus] = React.useState<ChatStatusResponse | null>(
     null,
   );
+  const [lightboxMedia, setLightboxMedia] = React.useState<{
+    url: string;
+    name: string;
+    sizeBytes?: number;
+  } | null>(null);
+
+  React.useEffect(() => {
+    if (!lightboxMedia) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLightboxMedia(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [lightboxMedia]);
 
   const [isStreaming, setIsStreaming] = React.useState(false);
   const [streamError, setStreamError] = React.useState<string | null>(null);
@@ -975,7 +1148,7 @@ export function FridayChatView({
               mimeType: a.mimeType,
               sizeBytes: a.sizeBytes,
               previewUrl:
-                a.previewUrl && a.previewUrl.length <= 120000
+                a.previewUrl && a.previewUrl.length <= 450_000
                   ? a.previewUrl
                   : undefined,
             }))
@@ -1687,6 +1860,7 @@ export function FridayChatView({
                   onRegenerate={handleRegenerate}
                   onPushToPocketDock={handlePushMessageToPocketDock}
                   onOpenArtifact={setActiveArtifact}
+                  onOpenLightbox={setLightboxMedia}
                   onOpenCouncil={onOpenCouncil}
                 />
               ))
@@ -1715,6 +1889,7 @@ export function FridayChatView({
           onStopGeneration={handleStopGeneration}
           onRegenerate={handleRegenerate}
           onOpenEngineDrawer={handleOpenEngineDrawer}
+          onOpenLightbox={setLightboxMedia}
           onToggleDictation={handleToggleDictation}
         />
       </div>
@@ -1755,6 +1930,58 @@ export function FridayChatView({
         onRefreshStatus={() => void refreshChatStatus()}
         onClose={() => setEngineDrawerOpen(false)}
       />
+      {/* Full-Screen Media Lightbox */}
+      {lightboxMedia && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Preview ${lightboxMedia.name}`}
+          onClick={() => setLightboxMedia(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative flex max-h-[90vh] max-w-[92vw] flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#0e0e12] shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-2.5 text-xs">
+              <div className="min-w-0">
+                <span className="truncate font-mono text-[var(--text-primary)]">
+                  {lightboxMedia.name}
+                </span>
+                {typeof lightboxMedia.sizeBytes === "number" && (
+                  <span className="ml-2 font-mono text-[10px] text-[var(--text-muted)]">
+                    {Math.max(1, Math.round(lightboxMedia.sizeBytes / 1024))} KB
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <a
+                  href={lightboxMedia.url}
+                  download={lightboxMedia.name}
+                  className="rounded-md border border-white/15 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-white/10"
+                >
+                  Download
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setLightboxMedia(null)}
+                  aria-label="Close media preview"
+                  className="inline-flex size-7 items-center justify-center rounded-md border border-white/15 bg-white/5 text-[var(--text-secondary)] hover:text-white"
+                >
+                  <X className="size-3.5" />
+                </button>
+              </div>
+            </div>
+            <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-[#09090b] p-3">
+              <img
+                src={lightboxMedia.url}
+                alt={lightboxMedia.name}
+                className="max-h-[78vh] max-w-[86vw] rounded-lg object-contain"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

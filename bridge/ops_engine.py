@@ -529,8 +529,24 @@ class OpsEngine:
             dest = self.drops_dir / f"{drop_id}_{safe_fn}"
             dest.write_bytes(raw_bytes)
             saved_path = str(dest)
-            if mime_type and mime_type.startswith("image/") and len(raw_b64) <= 180_000:
-                preview_url = f"data:{mime_type};base64,{raw_b64}"
+            if mime_type and mime_type.startswith("image/"):
+                if len(raw_b64) <= 180_000:
+                    preview_url = f"data:{mime_type};base64,{raw_b64}"
+                else:
+                    try:
+                        import io as _io
+                        from PIL import Image as _Image, ImageOps as _ImageOps
+
+                        im = _ImageOps.exif_transpose(_Image.open(_io.BytesIO(raw_bytes)))
+                        if im.mode != "RGB":
+                            im = im.convert("RGB")
+                        im.thumbnail((900, 900))
+                        buf = _io.BytesIO()
+                        im.save(buf, format="JPEG", quality=80, optimize=True)
+                        thumb_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+                        preview_url = f"data:image/jpeg;base64,{thumb_b64}"
+                    except Exception:
+                        pass
             if mime_type and mime_type.startswith("image/"):
                 try:
                     from ocr_engine import ocr_image_bytes
