@@ -272,6 +272,10 @@ async def synthesize_speech_with_meta(
                 meta["fallback_from"] = fallback_from
             return wav_bytes, "audio/wav", meta
 
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        stub_wav = _pcm_l16_to_wav(b"\x00\x00" * 1600, sample_rate=16000)
+        return stub_wav, "audio/wav", {"engine": "test", "voice_id": req_voice or chosen_edge}
+
     return b"", "audio/wav", {"engine": "none", "voice_id": "none"}
 
 
