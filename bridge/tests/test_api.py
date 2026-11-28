@@ -1161,6 +1161,155 @@ def test_second_brain_bom_sniper_morning_brief_and_attachments(
         assert "done" in "".join(att_resp.iter_text())
 
 
+def test_ops_engine_cloud_sync_drops_kulon_commute_telegram_logs_and_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from friday_api import create_app
+
+    ws = _seed_workspace(tmp_path)
+    # Seed UNDIRA schedule .ics, kulon_drafts, brain-dump.md, and inbound media
+    (ws / "undira_schedule.ics").write_text(
+        "\n".join(
+            [
+                "BEGIN:VCALENDAR",
+                "VERSION:2.0",
+                "BEGIN:VEVENT",
+                "UID:undira-7378@undira.ac.id",
+                "DTSTART;TZID=Asia/Jakarta:20261126T183000",
+                "DTEND;TZID=Asia/Jakarta:20261126T203000",
+                "RRULE:FREQ=WEEKLY;BYDAY=TH;UNTIL=20270131T235959Z",
+                "SUMMARY:Keamanan Sistem Informasi (H745G)",
+                "DESCRIPTION:Dosen: Desi Ramayanti, S.Kom., MT\\nPortal: https://kuliahonline.undira.ac.id/course/view.php?id=7378\\nGoogle Meet: https://meet.google.com/abc-defg-hij",
+                "END:VEVENT",
+                "END:VCALENDAR",
+            ]
+        ),
+        encoding="utf-8",
+    )
+    (ws / "kulon_drafts").mkdir(parents=True, exist_ok=True)
+    (ws / "kulon_drafts" / "forum_101.json").write_text(
+        json.dumps(
+            {
+                "course": "Keamanan Sistem Informasi",
+                "lecturer": "Desi Ramayanti",
+                "forum_title": "Pertemuan 5",
+                "prompt": "Mengapa kerentanan dasar masih terjadi?",
+                "subject": "Tanggapan Pertemuan 5",
+                "message": "Draft awal jawaban forum.",
+                "url": "https://kuliahonline.undira.ac.id/mod/forum/view.php?f=101",
+            }
+        ),
+        encoding="utf-8",
+    )
+    (ws / "brain-dump.md").write_text("# Telegram Idea\nReview OWASP Top 10 before exam.", encoding="utf-8")
+    (ws / "media" / "inbound").mkdir(parents=True, exist_ok=True)
+    (ws / "media" / "inbound" / "slide_note.txt").write_text("SQL Injection prevention uses parameterized queries.", encoding="utf-8")
+
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456:fake-test-token")
+    monkeypatch.setenv("TELEGRAM_CHAT_ID", "1078610607")
+
+    app = create_app(workspace_dir=ws, live_mode=False)
+    client = TestClient(app)
+
+    # 1. Chat Thread Cloud Sync (upsert, sync merge, list, delete)
+    put_res = client.put(
+        "/api/chat/threads/t-sync-1",
+        json={
+            "id": "t-sync-1",
+            "title": "Sync Test Thread",
+            "updatedAt": 1732700000000,
+            "messages": [{"id": "m1", "role": "user", "content": "Hello from phone", "createdAt": 1732700000000}],
+        },
+    )
+    assert put_res.status_code == 200
+    sync_res = client.post(
+        "/api/chat/threads/sync",
+        json={
+            "threads": [
+                {
+                    "id": "t-sync-2",
+                    "title": "Second Device Thread",
+                    "updatedAt": 1732700005000,
+                    "messages": [{"id": "m2", "role": "user", "content": "From laptop", "createdAt": 1732700005000}],
+                }
+            ]
+        },
+    )
+    assert sync_res.status_code == 200
+    ids = [t["id"] for t in sync_res.json()["threads"]]
+    assert "t-sync-1" in ids and "t-sync-2" in ids
+    assert client.delete("/api/chat/threads/t-sync-2").json()["removed"] is True
+
+    # 2. Cross-Device Quick Drop + Pin to Second Brain + Delete
+    drop_res = client.post(
+        "/api/ops/drops",
+        json={"content": "https://nanokomputer.com/rtx-5060", "source_device": "mobile"},
+    )
+    assert drop_res.status_code == 200
+    drop = drop_res.json()["drop"]
+    assert drop["kind"] == "link"
+    pin_res = client.post(f"/api/ops/drops/{drop['id']}/to-brain")
+    assert pin_res.status_code == 200 and pin_res.json()["ok"] is True
+    assert len(client.get("/api/ops/drops").json()["drops"]) >= 1
+    assert client.delete(f"/api/ops/drops/{drop['id']}").status_code == 200
+
+    # 3. Kulon Studio (ICS parsing + draft CRUD)
+    kulon_res = client.get("/api/ops/kulon")
+    assert kulon_res.status_code == 200
+    kbody = kulon_res.json()
+    assert kbody["ics_found"] is True
+    assert len(kbody["upcoming_classes"]) == 1
+    assert "meet.google.com" in kbody["upcoming_classes"][0]["meet_url"]
+    assert len(kbody["drafts"]) == 1
+
+    save_res = client.post(
+        "/api/ops/kulon/drafts",
+        json={
+            "course": "Metodologi Penelitian",
+            "title": "Bab 1 Draft",
+            "message": "Rumusan masalah penelitian.",
+        },
+    )
+    assert save_res.status_code == 200
+    saved_fn = save_res.json()["filename"]
+    assert client.delete(f"/api/ops/kulon/drafts/{saved_fn}").status_code == 200
+
+    # 4. Commute Radar fallback in test mode
+    comm_res = client.get("/api/ops/commute")
+    assert comm_res.status_code == 200
+    assert len(comm_res.json()["stops"]) == 3
+
+    # 5. Telegram Two-Way Sync (outbound simulated + conflict-free inbound mirror to Second Brain)
+    tg_stat = client.get("/api/ops/telegram/status")
+    assert tg_stat.status_code == 200 and tg_stat.json()["outbound_ready"] is True
+
+    tg_send = client.post("/api/ops/telegram/send", json={"kind": "kulon"})
+    assert tg_send.status_code == 200 and tg_send.json()["delivered"] is True
+    assert client.post("/api/ops/telegram/send", json={"kind": "morning_brief"}).status_code == 200
+    assert client.post("/api/ops/telegram/send", json={"kind": "bom"}).status_code == 200
+
+    tg_in = client.post("/api/ops/telegram/sync-inbound")
+    assert tg_in.status_code == 200 and tg_in.json()["ingested_count"] >= 2
+    brain_search = client.get("/api/brain/notes?q=OWASP")
+    assert brain_search.status_code == 200 and len(brain_search.json()["notes"]) >= 1
+
+    # 6. Automations overview, allowlisted logs, and online SQLite backup
+    auto_res = client.get("/api/ops/automations")
+    assert auto_res.status_code == 200
+    assert len(auto_res.json()["jobs"]) >= 4
+    assert len(auto_res.json()["services"]) == 5
+
+    logs_ok = client.get("/api/ops/logs?service=aoi&lines=20")
+    assert logs_ok.status_code == 200 and len(logs_ok.json()["lines"]) >= 1
+    logs_bad = client.get("/api/ops/logs?service=sshd")
+    assert logs_bad.status_code == 422
+
+    backup_res = client.post("/api/ops/backup")
+    assert backup_res.status_code == 200
+    assert len(backup_res.json()["databases"]) >= 2
+
+
+
 
 
 

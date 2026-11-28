@@ -530,6 +530,10 @@ export function App() {
           onRefreshAll={() => void loadAll()}
           onAuthRequired={handleAuthRequired}
           onOpenIntel={() => handleSelectSurface("intel")}
+          onAskFriday={(prompt) => {
+            setChatSeed({ id: `ops-${Date.now()}`, text: prompt });
+            handleSelectSurface("chat");
+          }}
         />
       );
     }

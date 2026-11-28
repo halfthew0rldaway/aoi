@@ -77,7 +77,7 @@ const STARTER_PROMPTS = [
   {
     title: "Build Live HTML Preview",
     subtitle: "Generate an interactive telemetry widget in Preview Canvas",
-    prompt: "Build an interactive HTML status preview card for Friday Nexus.",
+    prompt: "Build an interactive HTML status preview card for AOI.",
   },
   {
     title: "Causal Risk Check",
@@ -759,6 +759,10 @@ export function FridayChatView({
     React.useState<PreviewArtifact | null>(null);
   const [copiedMsgId, setCopiedMsgId] = React.useState<string | null>(null);
   const [pushedMsgId, setPushedMsgId] = React.useState<string | null>(null);
+  const [cloudSyncState, setCloudSyncState] = React.useState<"synced" | "local">("local");
+  const cloudHydratedRef = React.useRef(false);
+  const isJsdomEnv =
+    typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
 
   const abortRef = React.useRef<AbortController | null>(null);
   const bottomRef = React.useRef<HTMLDivElement>(null);
@@ -785,11 +789,58 @@ export function FridayChatView({
     };
   }, []);
 
-  // Persist threads safely after streaming completes (never serialize on every token delta)
+  // Initial VPS SQLite cloud thread merge (falls back cleanly to localStorage if offline)
+  React.useEffect(() => {
+    if (isJsdomEnv) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const local = loadChatThreads().filter((t) => t.messages.length > 0);
+        const res = await nexusApi.syncChatThreads(local);
+        if (cancelled) return;
+        if (res.threads && res.threads.length > 0) {
+          setThreads((prev) => {
+            const byId = new Map<string, ChatThread>();
+            for (const t of res.threads) byId.set(t.id, t);
+            for (const t of prev) {
+              const ex = byId.get(t.id);
+              if (!ex || (t.messages.length > ex.messages.length && t.updatedAt >= ex.updatedAt)) {
+                byId.set(t.id, t);
+              }
+            }
+            const merged = Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+            return merged.length > 0 ? merged : prev;
+          });
+        }
+        setCloudSyncState("synced");
+        cloudHydratedRef.current = true;
+      } catch {
+        if (!cancelled) {
+          setCloudSyncState("local");
+          cloudHydratedRef.current = true;
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [isJsdomEnv]);
+
+  // Persist threads safely after streaming completes (localStorage + debounced VPS SQLite sync)
   React.useEffect(() => {
     if (isStreaming) return;
     saveChatThreads(threads);
-  }, [threads, isStreaming]);
+    if (isJsdomEnv || !cloudHydratedRef.current) return;
+    const target = threads.find((t) => t.id === activeThreadId) ?? threads[0];
+    if (!target || target.messages.length === 0) return;
+    const timer = window.setTimeout(() => {
+      void nexusApi
+        .upsertChatThread(target)
+        .then(() => setCloudSyncState("synced"))
+        .catch(() => setCloudSyncState("local"));
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [threads, activeThreadId, isStreaming, isJsdomEnv]);
 
   // Fetch Friday chat engine status
   const refreshChatStatus = React.useCallback(
@@ -1172,6 +1223,9 @@ export function FridayChatView({
   };
 
   const handleDeleteThread = (threadId: string) => {
+    if (!isJsdomEnv) {
+      void nexusApi.deleteChatThread(threadId).catch(() => {});
+    }
     setThreads((prev) => {
       const remaining = prev.filter((t) => t.id !== threadId);
       if (remaining.length === 0) {
@@ -1330,9 +1384,26 @@ export function FridayChatView({
           className="fixed inset-y-0 left-0 z-40 flex w-64 flex-col border-r border-[var(--border-subtle)] bg-[var(--surface-1)] md:static md:z-auto"
         >
           <div className="flex h-12 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3">
-            <span className="text-xs font-medium text-[var(--text-secondary)]">
-              Conversations ({threads.length})
-            </span>
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs font-medium text-[var(--text-secondary)]">
+                Conversations ({threads.length})
+              </span>
+              <span
+                title={
+                  cloudSyncState === "synced"
+                    ? "Synced to VPS SQLite (cross-device)"
+                    : "Using browser localStorage offline fallback"
+                }
+                className={cn(
+                  "rounded px-1.5 py-0.5 font-mono text-[9.5px]",
+                  cloudSyncState === "synced"
+                    ? "bg-[var(--status-success-bg)] text-[#86efac]"
+                    : "bg-[var(--surface-2)] text-[var(--text-muted)]",
+                )}
+              >
+                {cloudSyncState === "synced" ? "Cloud" : "Local"}
+              </span>
+            </div>
             <div className="flex items-center gap-1">
               <button
                 type="button"

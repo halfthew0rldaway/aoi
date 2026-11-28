@@ -1,9 +1,12 @@
 import type {
+  AutomationsOverviewResponse,
   CanonicalIntelNode,
   CausalEdge,
   ChatProviderOverride,
   ChatStatusResponse,
   ChatStreamEvent,
+  ChatThread,
+  CommuteRadarResponse,
   CouncilStreamEvent,
   DoctorReport,
   HealthStatus,
@@ -11,6 +14,7 @@ import type {
   IntelResourceGuard,
   IntelStatusResponse,
   IntelWatchlist,
+  KulonStudioResponse,
   LiveTelemetryResponse,
   MemoryGraphData,
   NodeActionResult,
@@ -19,8 +23,14 @@ import type {
   ProtocolMode,
   ProtocolState,
   PulseData,
+  QuickDropItem,
   RadarSyncResponse,
+  ServiceLogsResponse,
   SimStreamEvent,
+  SqliteBackupResponse,
+  TelegramInboundSyncResponse,
+  TelegramSendResponse,
+  TelegramStatusResponse,
 } from "@/types/nexus";
 
 const TOKEN_STORAGE_KEY = "nexus_bridge_token";
@@ -59,7 +69,8 @@ function buildHeaders(method: string, hasBody: boolean): Headers {
   if (hasBody) {
     headers.set("Content-Type", "application/json");
   }
-  if (method.toUpperCase() === "POST" || method.toUpperCase() === "DELETE") {
+  const upper = method.toUpperCase();
+  if (upper === "POST" || upper === "PUT" || upper === "DELETE") {
     const token = getAuthToken();
     if (token) {
       headers.set("Authorization", `Bearer ${token}`);
@@ -626,5 +637,153 @@ export const nexusApi = {
       method: "POST",
       body: JSON.stringify({ tasks }),
     });
+  },
+
+  // ── Chat Thread Cloud Sync ──────────────────────────────────────────────
+  fetchChatThreads(): Promise<{ ok: boolean; threads: ChatThread[] }> {
+    return requestJson<{ ok: boolean; threads: ChatThread[] }>("/api/chat/threads");
+  },
+
+  upsertChatThread(thread: ChatThread): Promise<{ ok: boolean; thread: ChatThread }> {
+    return requestJson<{ ok: boolean; thread: ChatThread }>(
+      `/api/chat/threads/${encodeURIComponent(thread.id)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(thread),
+      },
+    );
+  },
+
+  syncChatThreads(threads: ChatThread[]): Promise<{ ok: boolean; threads: ChatThread[] }> {
+    return requestJson<{ ok: boolean; threads: ChatThread[] }>("/api/chat/threads/sync", {
+      method: "POST",
+      body: JSON.stringify({ threads }),
+    });
+  },
+
+  deleteChatThread(threadId: string): Promise<{ ok: boolean; removed: boolean }> {
+    return requestJson<{ ok: boolean; removed: boolean }>(
+      `/api/chat/threads/${encodeURIComponent(threadId)}`,
+      { method: "DELETE" },
+    );
+  },
+
+  // ── Cross-Device Quick Drop ─────────────────────────────────────────────
+  fetchDrops(): Promise<{ ok: boolean; drops: QuickDropItem[] }> {
+    return requestJson<{ ok: boolean; drops: QuickDropItem[] }>("/api/ops/drops");
+  },
+
+  createDrop(payload: {
+    content?: string;
+    title?: string;
+    kind?: "text" | "link" | "code" | "file";
+    source_device?: string;
+    file_name?: string;
+    mime_type?: string;
+    data_base64?: string;
+    pin_to_brain?: boolean;
+  }): Promise<{ ok: boolean; drop: QuickDropItem }> {
+    return requestJson<{ ok: boolean; drop: QuickDropItem }>("/api/ops/drops", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  pinDropToBrain(dropId: string): Promise<{ ok: boolean; drop_id: string }> {
+    return requestJson<{ ok: boolean; drop_id: string }>(
+      `/api/ops/drops/${encodeURIComponent(dropId)}/to-brain`,
+      { method: "POST" },
+    );
+  },
+
+  deleteDrop(dropId: string): Promise<{ ok: boolean; removed: boolean }> {
+    return requestJson<{ ok: boolean; removed: boolean }>(
+      `/api/ops/drops/${encodeURIComponent(dropId)}`,
+      { method: "DELETE" },
+    );
+  },
+
+  // ── Kulon Drafts & Assignment Studio ────────────────────────────────────
+  fetchKulonStudio(): Promise<KulonStudioResponse> {
+    return requestJson<KulonStudioResponse>("/api/ops/kulon");
+  },
+
+  saveKulonDraft(payload: {
+    filename?: string | null;
+    course: string;
+    title: string;
+    message: string;
+    lecturer?: string;
+    prompt?: string;
+    subject?: string;
+    url?: string;
+  }): Promise<{ ok: boolean; filename: string; saved_at: string }> {
+    return requestJson<{ ok: boolean; filename: string; saved_at: string }>(
+      "/api/ops/kulon/drafts",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  deleteKulonDraft(filename: string): Promise<{ ok: boolean; removed: boolean }> {
+    return requestJson<{ ok: boolean; removed: boolean }>(
+      `/api/ops/kulon/drafts/${encodeURIComponent(filename)}`,
+      { method: "DELETE" },
+    );
+  },
+
+  // ── Live Commute Radar ──────────────────────────────────────────────────
+  fetchCommuteRadar(force = false): Promise<CommuteRadarResponse> {
+    const q = force ? "?force=true" : "";
+    return requestJson<CommuteRadarResponse>(`/api/ops/commute${q}`);
+  },
+
+  // ── Telegram Two-Way Sync ───────────────────────────────────────────────
+  fetchTelegramStatus(): Promise<TelegramStatusResponse> {
+    return requestJson<TelegramStatusResponse>("/api/ops/telegram/status");
+  },
+
+  sendTelegram(payload: {
+    text?: string;
+    kind?: "custom" | "morning_brief" | "bom" | "kulon";
+  }): Promise<TelegramSendResponse> {
+    return requestJson<TelegramSendResponse>("/api/ops/telegram/send", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  syncTelegramInbound(): Promise<TelegramInboundSyncResponse> {
+    return requestJson<TelegramInboundSyncResponse>("/api/ops/telegram/sync-inbound", {
+      method: "POST",
+    });
+  },
+
+  // ── Automations, Live Logs & SQLite Backup ──────────────────────────────
+  fetchAutomations(): Promise<AutomationsOverviewResponse> {
+    return requestJson<AutomationsOverviewResponse>("/api/ops/automations");
+  },
+
+  runAutomation(jobId: string): Promise<{
+    ok: boolean;
+    job_id: string;
+    summary: string;
+    duration_ms: number;
+  }> {
+    return requestJson(`/api/ops/automations/${encodeURIComponent(jobId)}/run`, {
+      method: "POST",
+    });
+  },
+
+  fetchServiceLogs(service: string, lines = 80): Promise<ServiceLogsResponse> {
+    return requestJson<ServiceLogsResponse>(
+      `/api/ops/logs?service=${encodeURIComponent(service)}&lines=${lines}`,
+    );
+  },
+
+  runSqliteBackup(): Promise<SqliteBackupResponse> {
+    return requestJson<SqliteBackupResponse>("/api/ops/backup", { method: "POST" });
   },
 };

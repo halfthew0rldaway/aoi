@@ -644,3 +644,178 @@ export type RadarSyncResponse = {
   errors: Record<string, string>;
   synced_at: string | null;
 };
+
+export type QuickDropItem = {
+  id: string;
+  kind: "text" | "link" | "code" | "file";
+  title: string;
+  content: string;
+  source_device: string;
+  file_name?: string | null;
+  mime_type?: string | null;
+  preview_data_url?: string | null;
+  pinned_to_brain: boolean;
+  created_at: string;
+};
+
+export type KulonClassEvent = {
+  id: string;
+  course: string;
+  lecturer: string;
+  day: string;
+  time_window: string;
+  next_start_iso: string;
+  minutes_until: number;
+  is_live_now: boolean;
+  portal_url: string;
+  meet_url: string;
+};
+
+export type KulonDeadlineItem = {
+  id: string;
+  kind: string;
+  title: string;
+  course: string;
+  due: string;
+  status: string;
+  url: string;
+};
+
+export type KulonDraftItem = {
+  filename: string;
+  format: "json" | "markdown";
+  course: string;
+  lecturer: string;
+  title: string;
+  prompt: string;
+  subject: string;
+  message: string;
+  url: string;
+  updated_at: string;
+};
+
+export type KulonStudioResponse = {
+  ok: boolean;
+  ics_found: boolean;
+  drafts_dir: string;
+  upcoming_classes: KulonClassEvent[];
+  deadlines: KulonDeadlineItem[];
+  drafts: KulonDraftItem[];
+  checked_at: string;
+};
+
+export type CommuteHourlySlot = {
+  hour: string;
+  temp_c: number;
+  rain_prob: number;
+  rain_mm: number;
+};
+
+export type CommuteStopForecast = {
+  id: string;
+  label: string;
+  current_temp_c: number;
+  current_rain_mm: number;
+  wind_kmh: number;
+  max_rain_prob_6h: number;
+  risk: "clear" | "moderate" | "high";
+  hourly: CommuteHourlySlot[];
+};
+
+export type CommuteRadarResponse = {
+  ok: boolean;
+  source: string;
+  stale: boolean;
+  corridor: string;
+  overall_risk: "clear" | "moderate" | "high";
+  advisory: string;
+  error?: string;
+  stops: CommuteStopForecast[];
+  checked_at: string;
+};
+
+export type TelegramEventItem = {
+  id: number;
+  direction: "inbound" | "outbound";
+  kind: string;
+  summary: string;
+  ok: boolean;
+  error?: string | null;
+  created_at: string;
+};
+
+export type TelegramStatusResponse = {
+  ok: boolean;
+  outbound_ready: boolean;
+  chat_id_masked: string;
+  inbound_mode: string;
+  openclaw_conflict_safe: boolean;
+  synced_inbound_count: number;
+  events: TelegramEventItem[];
+};
+
+export type TelegramSendResponse = {
+  ok: boolean;
+  delivered: boolean;
+  fallback_used?: boolean;
+  simulated?: boolean;
+  kind?: string;
+  detail?: string;
+  sent_at?: string;
+};
+
+export type TelegramInboundSyncResponse = {
+  ok: boolean;
+  ingested_count: number;
+  skipped_count: number;
+  ingested: Array<{ source: string; title: string }>;
+  checked_at: string;
+};
+
+export type AutomationRunRecord = {
+  id: number;
+  job_id: string;
+  status: string;
+  summary: string;
+  duration_ms: number;
+  ran_at: string;
+};
+
+export type AutomationJobItem = {
+  id: string;
+  label: string;
+  schedule: string;
+  enabled: boolean;
+  last_run?: AutomationRunRecord | null;
+};
+
+export type ServiceHealthItem = {
+  id: string;
+  label: string;
+  unit: string;
+  state: string;
+};
+
+export type AutomationsOverviewResponse = {
+  ok: boolean;
+  jobs: AutomationJobItem[];
+  services: ServiceHealthItem[];
+  recent_runs: AutomationRunRecord[];
+  checked_at: string;
+};
+
+export type ServiceLogsResponse = {
+  ok: boolean;
+  service: string;
+  label: string;
+  source: string;
+  lines: string[];
+};
+
+export type SqliteBackupResponse = {
+  ok: boolean;
+  snapshot_dir: string;
+  databases: Array<{ name: string; size_kb: number }>;
+  pruned_old_snapshots: number;
+  created_at: string;
+};

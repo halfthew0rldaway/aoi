@@ -26,6 +26,7 @@ py-modules = [
   "intel_engine",
   "live_telemetry",
   "media_engine",
+  "ops_engine",
   "snapshot_store",
   "voice_engine",
 ]

@@ -37,6 +37,7 @@ from cli_runner import (
 from friday_chat import get_chat_status, stream_friday_chat
 from intel_engine import IntelEngine, check_resource_guard
 from live_telemetry import LiveTelemetryService, _now_wib_iso, _run_cli_path, probe_tailscale_nodes
+from ops_engine import OpsEngine
 from snapshot_store import SnapshotStore
 from voice_engine import VOICE_CATALOG, synthesize_speech_with_meta, transcribe_audio
 
@@ -177,6 +178,44 @@ class BrainUploadRequest(BaseModel):
     tags: list[str] = Field(default_factory=list, max_length=12)
 
 
+class ChatThreadUpsertRequest(BaseModel):
+    id: str = Field(min_length=1, max_length=80)
+    title: str = Field(default="New conversation", max_length=120)
+    updatedAt: int = Field(default=0)
+    messages: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class ChatThreadsSyncRequest(BaseModel):
+    threads: list[ChatThreadUpsertRequest] = Field(default_factory=list)
+
+
+class QuickDropCreateRequest(BaseModel):
+    content: str = Field(default="", max_length=40_000)
+    title: str = Field(default="", max_length=120)
+    kind: str = Field(default="text")
+    source_device: str = Field(default="web", max_length=40)
+    file_name: str | None = Field(default=None, max_length=160)
+    mime_type: str | None = Field(default=None, max_length=100)
+    data_base64: str | None = Field(default=None, max_length=8_500_000)
+    pin_to_brain: bool = False
+
+
+class KulonDraftSaveRequest(BaseModel):
+    filename: str | None = Field(default=None, max_length=120)
+    course: str = Field(default="UNDIRA", max_length=120)
+    title: str = Field(min_length=1, max_length=160)
+    message: str = Field(min_length=1, max_length=60_000)
+    lecturer: str = Field(default="", max_length=120)
+    prompt: str = Field(default="", max_length=4_000)
+    subject: str = Field(default="", max_length=200)
+    url: str = Field(default="", max_length=500)
+
+
+class TelegramSendRequest(BaseModel):
+    text: str | None = Field(default=None, max_length=4_000)
+    kind: str = Field(default="custom")  # custom | morning_brief | bom | kulon
+
+
 def _sse_event(event: str, payload: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(payload)}\n\n"
 
@@ -245,6 +284,7 @@ def create_app(
     telemetry_service = LiveTelemetryService(workspace_dir=resolved_workspace)
     intel_engine = IntelEngine(workspace_dir=resolved_workspace, auto_init=False)
     second_brain = SecondBrainStore(workspace_dir=resolved_workspace, auto_init=False)
+    ops_engine = OpsEngine(workspace_dir=resolved_workspace, auto_init=False)
 
     app = FastAPI(title="AOI Bridge", version="0.1.0")
 
@@ -900,6 +940,227 @@ def create_app(
     @app.get("/api/voice/voices")
     async def get_voice_catalog() -> dict[str, Any]:
         return {"ok": True, "voices": VOICE_CATALOG}
+
+    # ── Chat Thread Cloud Sync (SQLite on VPS, with localStorage fallback) ────
+
+    @app.get("/api/chat/threads")
+    async def get_chat_threads(limit: int = Query(default=40, ge=1, le=80)) -> dict[str, Any]:
+        return {"ok": True, "threads": ops_engine.list_chat_threads(limit=limit)}
+
+    @app.put("/api/chat/threads/{thread_id}", dependencies=[Depends(require_auth)])
+    async def put_chat_thread(thread_id: str, body: ChatThreadUpsertRequest) -> dict[str, Any]:
+        try:
+            saved = ops_engine.upsert_chat_thread(
+                {
+                    "id": thread_id,
+                    "title": body.title,
+                    "updatedAt": body.updatedAt,
+                    "messages": body.messages,
+                }
+            )
+            return {"ok": True, "thread": saved}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/chat/threads/sync", dependencies=[Depends(require_auth)])
+    async def post_chat_threads_sync(body: ChatThreadsSyncRequest) -> dict[str, Any]:
+        merged = ops_engine.sync_chat_threads([t.model_dump() for t in body.threads])
+        return {"ok": True, "threads": merged}
+
+    @app.delete("/api/chat/threads/{thread_id}", dependencies=[Depends(require_auth)])
+    async def delete_chat_thread_route(thread_id: str) -> dict[str, Any]:
+        removed = ops_engine.delete_chat_thread(thread_id)
+        return {"ok": True, "removed": removed}
+
+    # ── Cross-Device Quick Drop & Clipboard ───────────────────────────────────
+
+    @app.get("/api/ops/drops")
+    async def get_ops_drops(limit: int = Query(default=30, ge=1, le=80)) -> dict[str, Any]:
+        return {"ok": True, "drops": ops_engine.list_drops(limit=limit)}
+
+    @app.post("/api/ops/drops", dependencies=[Depends(require_auth)])
+    async def post_ops_drop(body: QuickDropCreateRequest) -> dict[str, Any]:
+        try:
+            drop = ops_engine.create_drop(
+                content=body.content,
+                title=body.title,
+                kind=body.kind,
+                source_device=body.source_device,
+                file_name=body.file_name,
+                mime_type=body.mime_type,
+                data_base64=body.data_base64,
+                second_brain=second_brain,
+                pin_to_brain=body.pin_to_brain,
+            )
+            return {"ok": True, "drop": drop}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/ops/drops/{drop_id}/to-brain", dependencies=[Depends(require_auth)])
+    async def post_ops_drop_to_brain(drop_id: str) -> dict[str, Any]:
+        try:
+            return ops_engine.pin_drop_to_brain(drop_id, second_brain)
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.delete("/api/ops/drops/{drop_id}", dependencies=[Depends(require_auth)])
+    async def delete_ops_drop(drop_id: str) -> dict[str, Any]:
+        removed = ops_engine.delete_drop(drop_id)
+        if not removed:
+            raise HTTPException(status_code=404, detail="Drop not found")
+        return {"ok": True, "removed": True}
+
+    # ── Kulon Drafts & UNDIRA Assignment Studio ───────────────────────────────
+
+    @app.get("/api/ops/kulon")
+    async def get_ops_kulon() -> dict[str, Any]:
+        return ops_engine.get_kulon_studio(campus_cache=store.get_campus())
+
+    @app.post("/api/ops/kulon/drafts", dependencies=[Depends(require_auth)])
+    async def post_ops_kulon_draft(body: KulonDraftSaveRequest) -> dict[str, Any]:
+        try:
+            return ops_engine.save_kulon_draft(
+                filename=body.filename,
+                course=body.course,
+                title=body.title,
+                message=body.message,
+                lecturer=body.lecturer,
+                prompt=body.prompt,
+                subject=body.subject,
+                url=body.url,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.delete("/api/ops/kulon/drafts/{filename}", dependencies=[Depends(require_auth)])
+    async def delete_ops_kulon_draft(filename: str) -> dict[str, Any]:
+        removed = ops_engine.delete_kulon_draft(filename)
+        if not removed:
+            raise HTTPException(status_code=404, detail="Draft not found")
+        return {"ok": True, "removed": True}
+
+    # ── Live Commute Radar (Pekayon ↔ Cikarang ↔ UNDIRA) ──────────────────────
+
+    @app.get("/api/ops/commute")
+    async def get_ops_commute(force: bool = Query(default=False)) -> dict[str, Any]:
+        return await ops_engine.get_commute_radar(force=force)
+
+    # ── Telegram Two-Way Sync (Conflict-Free with OpenClaw) ───────────────────
+
+    @app.get("/api/ops/telegram/status")
+    async def get_ops_telegram_status() -> dict[str, Any]:
+        return ops_engine.get_telegram_status()
+
+    @app.post("/api/ops/telegram/send", dependencies=[Depends(require_auth)])
+    async def post_ops_telegram_send(body: TelegramSendRequest) -> dict[str, Any]:
+        kind = (body.kind or "custom").strip().lower()
+        text = (body.text or "").strip()
+        if not text:
+            if kind == "morning_brief":
+                campus = store.get_campus() or telemetry_service.radar_cache.get("campus")
+                brief = intel_engine.generate_morning_brief(campus_data=campus, force=False)
+                commute = await ops_engine.get_commute_radar(force=False)
+                kulon = ops_engine.get_kulon_studio(campus_cache=store.get_campus())
+                text = ops_engine.format_telegram_brief(
+                    morning_brief=brief,
+                    commute=commute,
+                    kulon=kulon,
+                )
+            elif kind == "bom":
+                targets = intel_engine.refresh_hardware_targets()
+                total_best = sum(int(t.get("best_price_idr") or 0) for t in targets)
+                total_target = sum(int(t.get("target_price_idr") or 0) for t in targets)
+                text = ops_engine.format_telegram_brief(
+                    bom_summary={
+                        "total_best_idr": total_best,
+                        "target_budget_idr": total_target,
+                    }
+                )
+            elif kind == "kulon":
+                kulon = ops_engine.get_kulon_studio(campus_cache=store.get_campus())
+                text = ops_engine.format_telegram_brief(kulon=kulon)
+            else:
+                raise HTTPException(status_code=422, detail="Message text is required for custom Telegram send")
+        return await ops_engine.send_telegram_message(text, kind=kind, intel_engine=intel_engine)
+
+    @app.post("/api/ops/telegram/sync-inbound", dependencies=[Depends(require_auth)])
+    async def post_ops_telegram_sync_inbound() -> dict[str, Any]:
+        return await ops_engine.sync_telegram_inbound(
+            second_brain=second_brain,
+            intel_engine=intel_engine,
+        )
+
+    # ── Automations Studio, Live Service Logs & Online SQLite Backup ──────────
+
+    @app.get("/api/ops/automations")
+    async def get_ops_automations() -> dict[str, Any]:
+        snap = intel_engine.get_status_snapshot()
+        intel_auto = bool(snap.get("auto_scheduler") or snap.get("auto_scheduler_enabled"))
+        return ops_engine.get_automations_overview(intel_auto_enabled=intel_auto)
+
+    @app.post("/api/ops/automations/{job_id}/run", dependencies=[Depends(require_auth)])
+    async def post_ops_automation_run(job_id: str) -> dict[str, Any]:
+        import time as _time
+
+        t0 = _time.monotonic()
+        try:
+            if job_id == "intel_crawl":
+                res = await intel_engine.run_autonomous_cycle(force=True)
+                summary = f"Crawled {res.get('fetched_items', 0)} items"
+            elif job_id == "morning_brief":
+                campus = store.get_campus() or telemetry_service.radar_cache.get("campus")
+                brief = intel_engine.generate_morning_brief(campus_data=campus, force=True, notify=False)
+                commute = await ops_engine.get_commute_radar(force=False)
+                kulon = ops_engine.get_kulon_studio(campus_cache=store.get_campus())
+                tg = await ops_engine.send_telegram_message(
+                    ops_engine.format_telegram_brief(morning_brief=brief, commute=commute, kulon=kulon),
+                    kind="morning_brief",
+                    intel_engine=intel_engine,
+                )
+                res = {"brief": brief, "telegram": tg}
+                summary = f"Brief generated · Telegram {'sent' if tg.get('delivered') else 'fallback'}"
+            elif job_id == "commute_refresh":
+                res = await ops_engine.get_commute_radar(force=True)
+                summary = f"Risk: {res.get('overall_risk', 'unknown')} ({res.get('source', 'fallback')})"
+            elif job_id == "telegram_inbound":
+                res = await ops_engine.sync_telegram_inbound(second_brain=second_brain, intel_engine=intel_engine)
+                summary = f"Ingested {res.get('ingested_count', 0)} Telegram item(s)"
+            elif job_id == "sqlite_backup":
+                res = ops_engine.run_sqlite_backup(keep=7)
+                summary = f"Backed up {len(res.get('databases', []))} SQLite DB(s)"
+            else:
+                raise HTTPException(status_code=404, detail=f"Unknown automation job: {job_id}")
+
+            dur = int((_time.monotonic() - t0) * 1000)
+            ops_engine.record_automation_run(job_id, "ok", summary, dur)
+            return {"ok": True, "job_id": job_id, "summary": summary, "duration_ms": dur, "result": res}
+        except HTTPException:
+            raise
+        except Exception as exc:
+            dur = int((_time.monotonic() - t0) * 1000)
+            ops_engine.record_automation_run(job_id, "error", str(exc), dur)
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    @app.get("/api/ops/logs")
+    async def get_ops_logs(
+        service: str = Query(default="aoi"),
+        lines: int = Query(default=80, ge=10, le=250),
+    ) -> dict[str, Any]:
+        try:
+            return ops_engine.read_service_logs(service=service, lines=lines)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/ops/backup", dependencies=[Depends(require_auth)])
+    async def post_ops_backup() -> dict[str, Any]:
+        res = ops_engine.run_sqlite_backup(keep=7)
+        ops_engine.record_automation_run(
+            "sqlite_backup",
+            "ok",
+            f"Backed up {len(res.get('databases', []))} SQLite DB(s)",
+            0,
+        )
+        return res
 
     @app.post("/api/voice/tts")
     async def post_voice_tts(body: VoiceTtsRequest) -> Response:

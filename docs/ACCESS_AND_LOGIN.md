@@ -125,3 +125,26 @@ sudo fail2ban-client status sshd
 # Pull latest GitHub changes, rebuild frontend, and restart AOI
 sudo -u openclaw bash -lc 'cd /opt/aoi && git pull --ff-only && npm ci --no-audit --no-fund && NODE_OPTIONS=--max-old-space-size=1024 npm run build' && sudo systemctl restart aoi
 ```
+
+---
+
+## Automated Fallbacks & Disaster Recovery
+
+1. **Tunnel URL Watchdog (`aoi-watchdog.timer`, every 2 minutes):**
+   - Verifies `aoi`, `caddy`, and `aoi-tunnel` are healthy and restarts any crashed unit automatically.
+   - Detects if the Cloudflare Quick Tunnel URL changes (e.g., after a VPS reboot) and **automatically sends the new HTTPS URL to your Telegram chat** so you are never locked out.
+2. **Online SQLite Daily Backup (`aoi-backup.timer`, daily 03:30 WIB + manual button in AOI):**
+   - Safely snapshots `hermes_memory.db`, `second_brain.db`, `intel_engine.db`, and `aoi_ops.db` into `/home/openclaw/.openclaw/backups/aoi/YYYYMMDD-HHMMSS/` (retaining the 7 most recent snapshots).
+   - **Restore command if a DB ever gets corrupted:**
+     ```bash
+     sudo systemctl stop aoi
+     sudo ls -la /home/openclaw/.openclaw/backups/aoi/
+     sudo -u openclaw cp /home/openclaw/.openclaw/backups/aoi/<STAMP>/*.db /home/openclaw/.openclaw/workspace/memory/
+     sudo systemctl start aoi
+     ```
+3. **Multi-Path Access Fallback Order:**
+   - Primary (no Tailscale needed): Cloudflare Tunnel (`aoi-url`, auto-messaged to Telegram on change)
+   - Permanent Fallback A (no domain): `https://43-134-84-144.sslip.io` (open TCP 443 in Tencent Cloud once)
+   - Permanent Fallback B (zero open ports): `https://vm-0-4-ubuntu.taila787fd.ts.net` (enable Tailscale Funnel once)
+   - Emergency Direct Mesh Fallback: `http://100.111.24.88:18895` (Tailscale WireGuard)
+

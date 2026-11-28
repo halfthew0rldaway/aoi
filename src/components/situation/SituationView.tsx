@@ -3,6 +3,7 @@ import { ArrowUpRight, Layers, Radar, RefreshCw } from "lucide-react";
 
 import { CampusCommutePanel } from "@/components/situation/CampusCommutePanel";
 import { NodeInspectorDrawer } from "@/components/situation/NodeInspectorDrawer";
+import { OpsStudioPanel } from "@/components/situation/OpsStudioPanel";
 import { PocketDockPanel } from "@/components/situation/PocketDockPanel";
 import { TelemetryChartsGrid } from "@/components/situation/TelemetryChartsGrid";
 import { TelemetryStrip } from "@/components/situation/TelemetryStrip";
@@ -35,6 +36,7 @@ export interface SituationViewProps {
   onRefreshAll: () => void;
   onAuthRequired: () => void;
   onOpenIntel?: () => void;
+  onAskFriday?: (prompt: string) => void;
 }
 
 const IS_JSDOM =
@@ -53,6 +55,7 @@ export function SituationView({
   onRefreshAll,
   onAuthRequired,
   onOpenIntel,
+  onAskFriday,
 }: SituationViewProps) {
   const [localTasks, setLocalTasks] = React.useState<PocketDockTask[]>(tasks);
   const [liveTelemetry, setLiveTelemetry] =
@@ -331,6 +334,12 @@ export function SituationView({
           )}
         </div>
       </section>
+
+      <OpsStudioPanel
+        onAuthRequired={onAuthRequired}
+        onRefreshAll={onRefreshAll}
+        onAskFriday={onAskFriday}
+      />
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12 xl:items-stretch">
         <div className="min-w-0 xl:col-span-8">
