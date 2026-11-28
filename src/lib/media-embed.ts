@@ -67,12 +67,15 @@ export function parseMediaEmbedUrl(
         ytId = u.searchParams.get("v");
       }
       if (ytId && /^[A-Za-z0-9_-]{11}$/.test(ytId)) {
+        // enablejsapi=1 activates the YT IFrame API postMessage wire so the
+        // embed can report errors (e.g. Error 153 / embed-disabled) to the
+        // parent page via window.postMessage.
         return {
           id: `yt-${ytId}`,
           platform: isShorts ? "youtube_shorts" : "youtube",
           label: isShorts ? "YouTube Shorts" : "YouTube",
           originalUrl: clean,
-          embedUrl: `https://www.youtube-nocookie.com/embed/${ytId}`,
+          embedUrl: `https://www.youtube-nocookie.com/embed/${ytId}?enablejsapi=1`,
           title: titleHint?.trim() || (isShorts ? "YouTube Short" : "YouTube Video"),
           aspect: isShorts ? "portrait" : "video",
         };

@@ -98,7 +98,52 @@ function CodeBlock({
 function MediaEmbedCard({ item }: { item: MediaEmbedItem }) {
   const [collapsed, setCollapsed] = React.useState(false);
   const [failed, setFailed] = React.useState(false);
+  const iframeRef = React.useRef<HTMLIFrameElement>(null);
   const player = useMediaPlayer();
+
+  // YouTube iframes communicate errors (incl. Error 153 / embed-disabled) via
+  // postMessage using the YT IFrame API wire format — NOT via the DOM onerror
+  // event. We listen globally and match against our specific iframe's
+  // contentWindow so we don't react to unrelated messages.
+  React.useEffect(() => {
+    if (item.platform !== "youtube" && item.platform !== "youtube_shorts") return;
+
+    function onMessage(evt: MessageEvent) {
+      // Only handle messages from our iframe
+      if (iframeRef.current && evt.source !== iframeRef.current.contentWindow) return;
+
+      // YouTube postMessage payloads are JSON strings
+      let data: Record<string, unknown>;
+      try {
+        data = typeof evt.data === "string" ? (JSON.parse(evt.data) as Record<string, unknown>) : (evt.data as Record<string, unknown>);
+      } catch {
+        return;
+      }
+
+      // YouTube IFrame API: { event: "onError", info: <errorCode> }
+      // Error codes: 2=bad param, 5=HTML5 error, 100=not found/private,
+      //              101/150=embed disabled (same as Error 153 in player UI).
+      if (data?.event === "onError") {
+        const code = data.info as number;
+        if ([2, 5, 100, 101, 150].includes(code)) {
+          setFailed(true);
+        }
+      }
+
+      // Some YouTube iframe builds send { info: { error: 153 } } or flat { error: 153 }
+      if (
+        (typeof (data?.info as Record<string, unknown>)?.error === "number" &&
+          [100, 101, 150, 153].includes((data.info as Record<string, unknown>).error as number)) ||
+        (typeof data?.error === "number" && [100, 101, 150, 153].includes(data.error as number))
+      ) {
+        setFailed(true);
+      }
+    }
+
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [item.platform]);
+
   const isPinned = Boolean(player?.queue.some((q) => q.id === item.id));
 
   return (
@@ -158,14 +203,18 @@ function MediaEmbedCard({ item }: { item: MediaEmbedItem }) {
         <div className="p-2.5">
           {failed ? (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3 text-xs text-[var(--text-secondary)]">
-              <span>Embedded player was blocked by browser/source policy.</span>
+              <span>
+                {item.platform === "youtube" || item.platform === "youtube_shorts"
+                  ? "This video has embedding disabled by the uploader."
+                  : "Embedded player was blocked by browser/source policy."}
+              </span>
               <a
                 href={item.originalUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="font-medium text-[var(--accent-soft)] underline"
               >
-                Watch directly on {item.label}
+                Watch on {item.label}
               </a>
             </div>
           ) : item.platform === "video_file" ? (
@@ -188,6 +237,7 @@ function MediaEmbedCard({ item }: { item: MediaEmbedItem }) {
             ) : item.aspect === "portrait" ? (
             <div className="mx-auto w-full max-w-[340px]">
               <iframe
+                ref={item.platform === "youtube_shorts" ? iframeRef : undefined}
                 src={item.embedUrl}
                 title={item.title}
                 loading="lazy"
@@ -220,6 +270,7 @@ function MediaEmbedCard({ item }: { item: MediaEmbedItem }) {
             />
           ) : (
             <iframe
+              ref={item.platform === "youtube" ? iframeRef : undefined}
               src={item.embedUrl}
               title={item.title}
               loading="lazy"
