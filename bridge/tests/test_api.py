@@ -588,6 +588,8 @@ def test_chat_status_and_stream_local_brain_fallback(
     from friday_api import create_app
 
     monkeypatch.setenv("FRIDAY_DISABLE_OPENCLAW_CHAT", "1")
+    for k in ("OPENAI_API_KEY", "FRIDAY_API_KEY", "FRIDAY_ROUTER_KEY", "DEEPSEEK_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
     ws = _seed_workspace(tmp_path)
     (ws / "brain").mkdir(parents=True, exist_ok=True)
     (ws / "brain" / "SOUL.md").write_text("Bleu is Maker & Master.", encoding="utf-8")
@@ -1115,6 +1117,8 @@ def test_second_brain_bom_sniper_morning_brief_and_attachments(
     from intel_engine import _extract_sane_idr_prices
 
     monkeypatch.setenv("FRIDAY_DISABLE_OPENCLAW_CHAT", "1")
+    for k in ("OPENAI_API_KEY", "FRIDAY_API_KEY", "FRIDAY_ROUTER_KEY", "DEEPSEEK_API_KEY"):
+        monkeypatch.delenv(k, raising=False)
     ws = _seed_workspace(tmp_path)
     app = create_app(workspace_dir=ws, live_mode=False)
     client = TestClient(app)
