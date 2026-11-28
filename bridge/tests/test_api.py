@@ -1472,6 +1472,57 @@ def test_self_learning_all_five_metacognitive_loops(tmp_path: Path) -> None:
     assert client.delete(f"/api/learning/facts/{fid}").status_code == 200
 
 
+def test_vector_engine_chunking_rrf_rerank_and_api_fallback(tmp_path: Path) -> None:
+    from friday_api import create_app
+    from vector_engine import VectorRecallEngine, chunk_text, reciprocal_rank_fusion
+
+    # 1. Sliding-window chunker splits long text with overlap
+    long_doc = " ".join(f"Kalimat panjang nomor {i} tentang keamanan jaringan kampus." for i in range(45))
+    chunks = chunk_text(long_doc, max_chars=300, overlap=60)
+    assert len(chunks) >= 3
+    assert all(len(c) <= 300 for c in chunks)
+
+    # 2. RRF boosts docs that agree across both Qdrant semantic and SQLite FTS5
+    sem = [
+        {"doc_key": "brain_note:a", "kind": "brain_note", "title": "PKI P9", "text": "Public Key Infrastructure", "semantic_score": 0.91},
+        {"doc_key": "brain_note:b", "kind": "brain_note", "title": "Other", "text": "Unrelated", "semantic_score": 0.72},
+    ]
+    fts = [
+        {"doc_key": "brain_note:c", "kind": "brain_note", "title": "Lexical only", "text": "Only keyword"},
+        {"doc_key": "brain_note:a", "kind": "brain_note", "title": "PKI P9", "text": "Public Key Infrastructure"},
+    ]
+    fused = reciprocal_rank_fusion(sem, fts)
+    assert fused[0]["doc_key"] == "brain_note:a"
+    assert set(fused[0]["sources"]) == {"qdrant", "fts5"}
+
+    # 3. Hybrid search with custom reranker + graceful FTS5 fallback when Qdrant unreachable
+    ws = _seed_workspace(tmp_path)
+    ve = VectorRecallEngine(
+        ws,
+        qdrant_url="http://127.0.0.1:1",
+        rerank_fn=lambda q, cands: list(reversed(cands)),
+    )
+    hits, mode = ve.hybrid_search(
+        "keamanan jaringan",
+        fts_candidates=fts,
+        top_k=2,
+        use_reranker=True,
+    )
+    assert mode == "fts5_reranked"
+    assert len(hits) == 2
+    assert hits[0]["doc_key"] == "brain_note:a"
+
+    # 4. REST API endpoints (/api/vector/status & /api/vector/search) degrade gracefully when Qdrant offline
+    app = create_app(workspace_dir=ws, live_mode=False)
+    client = TestClient(app)
+    vst = client.get("/api/vector/status")
+    assert vst.status_code == 200
+    assert vst.json()["ok"] is True
+    vsearch = client.get("/api/vector/search", params={"q": "keamanan jaringan"})
+    assert vsearch.status_code == 200
+    assert vsearch.json()["ok"] is True
+
+
 
 
 

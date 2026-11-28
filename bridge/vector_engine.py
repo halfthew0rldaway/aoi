@@ -1,0 +1,892 @@
+"""AOI Hybrid Semantic Memory Engine (Qdrant + Multilingual ONNX Embeddings + Cross-Encoder Reranker).
+
+Architecture designed for 2-vCPU / 1.4 GB free RAM VPS reliability:
+- Qdrant via lightweight httpx REST API (no heavy grpcio/protobuf wheel overhead)
+- Circuit breaker (3 failures -> 60s cooldown) with silent SQLite FTS5 fallback
+- Multilingual FastEmbed ONNX (`intfloat/multilingual-e5-small`, 384-dim, Indo+English)
+- Proper E5 passage/query prefixing + 256-entry LRU query embedding cache
+- Sliding-window chunking with deterministic UUIDv5 point IDs (idempotent upserts & clean pruning)
+- Reciprocal Rank Fusion (RRF, k=60) combining Qdrant semantic + SQLite FTS5 BM25 candidates
+- Multilingual FlashRank ONNX cross-encoder reranker (`ms-marco-MultiBERT-L-12`) with latency guard
+- Incremental hash-based sync ledger (`vector_sync.db`) so unchanged docs are never re-embedded
+"""
+
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import sqlite3
+import threading
+import time
+import uuid
+from collections import OrderedDict
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, Callable
+
+import httpx
+
+WIB = timezone(timedelta(hours=7))
+_POINT_NAMESPACE = uuid.UUID("7f3c9d10-8e42-4b61-9a14-2c8a0f3b1e90")
+
+DEFAULT_QDRANT_URL = "http://127.0.0.1:6333"
+DEFAULT_COLLECTION = "aoi_memory"
+DEFAULT_EMBED_MODEL = "intfloat/multilingual-e5-small"
+DEFAULT_RERANK_MODEL = "ms-marco-MultiBERT-L-12"
+DEFAULT_VECTOR_SIZE = 384
+
+_CHUNK_MAX_CHARS = 900
+_CHUNK_OVERLAP = 150
+_MAX_CHUNKS_PER_DOC = 12
+
+
+def _now_wib_str() -> str:
+    return datetime.now(WIB).strftime("%Y-%m-%d %H:%M:%S WIB")
+
+
+def _point_uuid(doc_key: str, chunk_idx: int = 0) -> str:
+    return str(uuid.uuid5(_POINT_NAMESPACE, f"{doc_key}#chunk:{chunk_idx}"))
+
+
+def _content_hash(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", errors="ignore")).hexdigest()[:24]
+
+
+def chunk_text(text: str, max_chars: int = _CHUNK_MAX_CHARS, overlap: int = _CHUNK_OVERLAP) -> list[str]:
+    """Split long text into overlapping chunks along paragraph/sentence boundaries."""
+    cleaned = re.sub(r"\s+", " ", (text or "").strip())
+    if not cleaned:
+        return []
+    if len(cleaned) <= max_chars:
+        return [cleaned]
+
+    chunks: list[str] = []
+    start = 0
+    n = len(cleaned)
+    while start < n and len(chunks) < _MAX_CHUNKS_PER_DOC:
+        end = min(n, start + max_chars)
+        if end < n:
+            # Prefer breaking on sentence/word boundary near the end
+            cut = cleaned.rfind(". ", start + int(max_chars * 0.6), end)
+            if cut == -1:
+                cut = cleaned.rfind(" ", start + int(max_chars * 0.7), end)
+            if cut != -1 and cut > start + 80:
+                end = cut + 1
+        piece = cleaned[start:end].strip()
+        if piece:
+            chunks.append(piece)
+        if end >= n:
+            break
+        start = max(end - overlap, start + 1)
+    return chunks
+
+
+def reciprocal_rank_fusion(
+    semantic_hits: list[dict[str, Any]],
+    fts_hits: list[dict[str, Any]],
+    *,
+    k: int = 60,
+    semantic_weight: float = 1.0,
+    fts_weight: float = 1.0,
+) -> list[dict[str, Any]]:
+    """Fuse semantic (Qdrant) and lexical (SQLite FTS5) ranked lists via RRF."""
+    by_key: dict[str, dict[str, Any]] = {}
+    scores: dict[str, float] = {}
+
+    for rank, item in enumerate(semantic_hits, start=1):
+        dkey = str(item.get("doc_key") or "")
+        if not dkey:
+            continue
+        scores[dkey] = scores.get(dkey, 0.0) + semantic_weight / (k + rank)
+        if dkey not in by_key:
+            by_key[dkey] = {**item, "sources": ["qdrant"]}
+        else:
+            if "qdrant" not in by_key[dkey]["sources"]:
+                by_key[dkey]["sources"].append("qdrant")
+            if float(item.get("semantic_score") or 0.0) > float(by_key[dkey].get("semantic_score") or 0.0):
+                by_key[dkey]["semantic_score"] = item.get("semantic_score")
+
+    for rank, item in enumerate(fts_hits, start=1):
+        dkey = str(item.get("doc_key") or "")
+        if not dkey:
+            continue
+        scores[dkey] = scores.get(dkey, 0.0) + fts_weight / (k + rank)
+        if dkey not in by_key:
+            by_key[dkey] = {**item, "sources": ["fts5"]}
+        else:
+            if "fts5" not in by_key[dkey]["sources"]:
+                by_key[dkey]["sources"].append("fts5")
+            # Preserve richer metadata from FTS5 if present
+            if item.get("meta") and not by_key[dkey].get("meta"):
+                by_key[dkey]["meta"] = item["meta"]
+
+    fused: list[dict[str, Any]] = []
+    for dkey, item in by_key.items():
+        # Small boost when both semantic & lexical agree + slight priority for active deadlines/verified items
+        both_bonus = 0.004 if len(item.get("sources") or []) >= 2 else 0.0
+        kind = str(item.get("kind") or "")
+        meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
+        priority_bonus = 0.002 if (kind == "personal_fact" and meta.get("category") in {"deadline", "goal", "preference"}) else 0.0
+        rrf_score = round(scores[dkey] + both_bonus + priority_bonus, 6)
+        fused.append({**item, "rrf_score": rrf_score})
+
+    fused.sort(key=lambda x: x["rrf_score"], reverse=True)
+    return fused
+
+
+class VectorRecallEngine:
+    """Qdrant + Multilingual ONNX Embedder + Cross-Encoder Reranker with FTS5 fallback."""
+
+    def __init__(
+        self,
+        workspace_dir: Path | str,
+        *,
+        qdrant_url: str | None = None,
+        collection: str | None = None,
+        embed_model: str | None = None,
+        rerank_model: str | None = None,
+        embed_fn: Callable[[list[str], bool], list[list[float]]] | None = None,
+        rerank_fn: Callable[[str, list[dict[str, Any]]], list[dict[str, Any]]] | None = None,
+        auto_init: bool = False,
+    ) -> None:
+        self.workspace_dir = Path(workspace_dir)
+        self.qdrant_url = (qdrant_url or os.getenv("AOI_QDRANT_URL", DEFAULT_QDRANT_URL)).rstrip("/")
+        self.collection = collection or os.getenv("AOI_QDRANT_COLLECTION", DEFAULT_COLLECTION)
+        self.embed_model_name = embed_model or os.getenv("AOI_EMBED_MODEL", DEFAULT_EMBED_MODEL)
+        self.rerank_model_name = rerank_model or os.getenv("AOI_RERANK_MODEL", DEFAULT_RERANK_MODEL)
+        self.enabled = os.getenv("AOI_VECTOR_ENABLED", "1").strip().lower() not in {"0", "false", "no", "off"}
+
+        # Writable ONNX cache inside OpenClaw workspace (compatible with systemd ProtectSystem=strict)
+        self.cache_dir = Path(
+            os.getenv("AOI_ONNX_CACHE_DIR", str(self.workspace_dir / "cache" / "onnx"))
+        )
+        self.sync_db_path = self.workspace_dir / "memory" / "vector_sync.db"
+
+        self._custom_embed_fn = embed_fn
+        self._custom_rerank_fn = rerank_fn
+        self._embedder: Any = None
+        self._embedder_error: str | None = None
+        self._reranker: Any = None
+        self._reranker_error: str | None = None
+        self._collection_ready = False
+
+        self._lock = threading.Lock()
+        self._model_lock = threading.Lock()
+        self._schema_ready = False
+
+        # Circuit breaker for Qdrant HTTP
+        self._consecutive_failures = 0
+        self._circuit_open_until = 0.0
+        self._last_error: str | None = None
+
+        # 256-entry LRU cache for query embeddings
+        self._query_cache: OrderedDict[str, list[float]] = OrderedDict()
+        self._cache_hits = 0
+        self._cache_misses = 0
+
+        self._client = httpx.Client(
+            base_url=self.qdrant_url,
+            timeout=httpx.Timeout(4.0, connect=1.0),
+        )
+        if auto_init:
+            self.ensure_sync_schema()
+
+    def close(self) -> None:
+        try:
+            self._client.close()
+        except Exception:
+            pass
+
+    # ── Sync Ledger SQLite ────────────────────────────────────────────────────
+
+    def _connect_sync(self) -> sqlite3.Connection:
+        self.sync_db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(self.sync_db_path, timeout=8.0, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        return conn
+
+    def ensure_sync_schema(self) -> None:
+        if self._schema_ready and self.sync_db_path.is_file():
+            return
+        with self._lock:
+            if self._schema_ready and self.sync_db_path.is_file():
+                return
+            conn = self._connect_sync()
+            try:
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS vector_sync_state (
+                        doc_key TEXT PRIMARY KEY,
+                        kind TEXT NOT NULL,
+                        content_hash TEXT NOT NULL,
+                        chunk_count INTEGER NOT NULL DEFAULT 1,
+                        updated_at TEXT NOT NULL
+                    );
+                    """
+                )
+                conn.commit()
+                self._schema_ready = True
+            finally:
+                conn.close()
+
+    # ── Circuit Breaker & Qdrant HTTP Helpers ─────────────────────────────────
+
+    def _circuit_is_open(self) -> bool:
+        return time.monotonic() < self._circuit_open_until
+
+    def _record_qdrant_ok(self) -> None:
+        self._consecutive_failures = 0
+        self._circuit_open_until = 0.0
+        self._last_error = None
+
+    def _record_qdrant_failure(self, err: str) -> None:
+        self._consecutive_failures += 1
+        self._last_error = err[:200]
+        if self._consecutive_failures >= 3:
+            self._circuit_open_until = time.monotonic() + 60.0
+
+    def is_qdrant_healthy(self, *, bypass_circuit: bool = False) -> bool:
+        if not self.enabled:
+            return False
+        if not bypass_circuit and self._circuit_is_open():
+            return False
+        try:
+            resp = self._client.get("/healthz", timeout=1.5)
+            if resp.status_code == 200:
+                self._record_qdrant_ok()
+                return True
+            self._record_qdrant_failure(f"HTTP {resp.status_code}")
+            return False
+        except Exception as exc:
+            self._record_qdrant_failure(str(exc))
+            return False
+
+    def ensure_collection(self, vector_size: int = DEFAULT_VECTOR_SIZE) -> bool:
+        if self._collection_ready and not self._circuit_is_open():
+            return True
+        if not self.enabled or self._circuit_is_open():
+            return False
+        try:
+            r = self._client.get(f"/collections/{self.collection}", timeout=2.0)
+            if r.status_code == 200:
+                self._collection_ready = True
+                self._record_qdrant_ok()
+                return True
+            create_payload = {
+                "vectors": {
+                    "size": vector_size,
+                    "distance": "Cosine",
+                },
+                "optimizers_config": {
+                    "default_segment_number": 2,
+                },
+            }
+            cr = self._client.put(f"/collections/{self.collection}", json=create_payload, timeout=4.0)
+            if cr.status_code in (200, 201):
+                # Create payload index on `kind` and `doc_key` for fast filtered retrieval & deletes
+                for field in ("kind", "doc_key"):
+                    try:
+                        self._client.put(
+                            f"/collections/{self.collection}/index",
+                            json={"field_name": field, "field_schema": "keyword"},
+                            timeout=2.5,
+                        )
+                    except Exception:
+                        pass
+                self._collection_ready = True
+                self._record_qdrant_ok()
+                return True
+            self._record_qdrant_failure(f"Create collection HTTP {cr.status_code}: {cr.text[:120]}")
+            return False
+        except Exception as exc:
+            self._record_qdrant_failure(str(exc))
+            return False
+
+    # ── Lazy ONNX Embedder & Reranker ─────────────────────────────────────────
+
+    def _get_embedder(self) -> Any:
+        if self._embedder is not None:
+            return self._embedder
+        if self._embedder_error is not None:
+            return None
+        with self._model_lock:
+            if self._embedder is not None:
+                return self._embedder
+            if self._embedder_error is not None:
+                return None
+            try:
+                self.cache_dir.mkdir(parents=True, exist_ok=True)
+                from fastembed import TextEmbedding
+
+                self._embedder = TextEmbedding(
+                    model_name=self.embed_model_name,
+                    cache_dir=str(self.cache_dir / "fastembed"),
+                    threads=2,
+                )
+                return self._embedder
+            except Exception as exc:
+                self._embedder_error = str(exc)[:200]
+                return None
+
+    def _get_reranker(self) -> Any:
+        if self._reranker is not None:
+            return self._reranker
+        if self._reranker_error is not None:
+            return None
+        with self._model_lock:
+            if self._reranker is not None:
+                return self._reranker
+            if self._reranker_error is not None:
+                return None
+            try:
+                self.cache_dir.mkdir(parents=True, exist_ok=True)
+                from flashrank import Ranker
+
+                self._reranker = Ranker(
+                    model_name=self.rerank_model_name,
+                    cache_dir=str(self.cache_dir / "flashrank"),
+                )
+                return self._reranker
+            except Exception as exc:
+                self._reranker_error = str(exc)[:200]
+                return None
+
+    def embed_texts(self, texts: list[str], *, is_query: bool = False) -> list[list[float]] | None:
+        if not texts:
+            return []
+        if self._custom_embed_fn is not None:
+            return self._custom_embed_fn(texts, is_query)
+
+        # Single-query LRU cache
+        if is_query and len(texts) == 1:
+            qkey = texts[0].strip().lower()
+            with self._lock:
+                cached = self._query_cache.get(qkey)
+                if cached is not None:
+                    self._query_cache.move_to_end(qkey)
+                    self._cache_hits += 1
+                    return [cached]
+                self._cache_misses += 1
+
+        embedder = self._get_embedder()
+        if embedder is None:
+            return None
+
+        # Multilingual E5 models require explicit query/passage prefixes for best recall
+        is_e5 = "e5" in self.embed_model_name.lower()
+        prefixed = [
+            (f"query: {t}" if is_query else f"passage: {t}") if is_e5 else t
+            for t in texts
+        ]
+        try:
+            vectors = [vec.tolist() if hasattr(vec, "tolist") else list(vec) for vec in embedder.embed(prefixed)]
+            if is_query and len(texts) == 1 and vectors:
+                qkey = texts[0].strip().lower()
+                with self._lock:
+                    self._query_cache[qkey] = vectors[0]
+                    if len(self._query_cache) > 256:
+                        self._query_cache.popitem(last=False)
+            return vectors
+        except Exception as exc:
+            self._embedder_error = str(exc)[:200]
+            return None
+
+    def rerank_candidates(
+        self,
+        query: str,
+        candidates: list[dict[str, Any]],
+        *,
+        top_k: int = 5,
+        budget_sec: float = 1.5,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Cross-encoder rerank fused candidates with a strict latency guard."""
+        if not candidates:
+            return [], False
+        if len(candidates) <= 1:
+            return candidates[:top_k], False
+
+        if self._custom_rerank_fn is not None:
+            try:
+                ranked = self._custom_rerank_fn(query, candidates)
+                return ranked[:top_k], True
+            except Exception:
+                return candidates[:top_k], False
+
+        ranker = self._get_reranker()
+        if ranker is None:
+            return candidates[:top_k], False
+
+        t0 = time.monotonic()
+        try:
+            from flashrank import RerankRequest
+
+            passages = [
+                {
+                    "id": idx,
+                    "text": f"{c.get('title') or ''}. {c.get('text') or ''}".strip()[:700],
+                }
+                for idx, c in enumerate(candidates[:15])
+            ]
+            results = ranker.rerank(RerankRequest(query=query[:300], passages=passages))
+            if (time.monotonic() - t0) > budget_sec and not results:
+                return candidates[:top_k], False
+
+            reranked: list[dict[str, Any]] = []
+            seen_idx: set[int] = set()
+            for r in results:
+                idx = int(r["id"])
+                if 0 <= idx < len(candidates) and idx not in seen_idx:
+                    seen_idx.add(idx)
+                    reranked.append(
+                        {
+                            **candidates[idx],
+                            "rerank_score": round(float(r.get("score") or 0.0), 4),
+                        }
+                    )
+            return reranked[:top_k], True
+        except Exception as exc:
+            self._reranker_error = str(exc)[:200]
+            return candidates[:top_k], False
+
+    # ── Document Upsert / Delete / Semantic Search ────────────────────────────
+
+    def upsert_document(
+        self,
+        *,
+        doc_key: str,
+        kind: str,
+        title: str,
+        text: str,
+        meta: dict[str, Any] | None = None,
+        force: bool = False,
+    ) -> bool:
+        """Chunk, embed, and upsert one logical document into Qdrant (skips if hash unchanged)."""
+        if not self.enabled or self._circuit_is_open():
+            return False
+        full_body = f"{title.strip()}\n{text.strip()}".strip()
+        if len(full_body) < 8:
+            return False
+
+        chash = _content_hash(full_body)
+        self.ensure_sync_schema()
+        if not force:
+            with self._lock:
+                conn = self._connect_sync()
+                try:
+                    row = conn.execute(
+                        "SELECT content_hash FROM vector_sync_state WHERE doc_key = ?",
+                        (doc_key,),
+                    ).fetchone()
+                    if row and str(row["content_hash"]) == chash:
+                        return False
+                finally:
+                    conn.close()
+
+        chunks = chunk_text(full_body)
+        if not chunks:
+            return False
+
+        vectors = self.embed_texts(chunks, is_query=False)
+        if not vectors or len(vectors) != len(chunks):
+            return False
+
+        if not self.ensure_collection(vector_size=len(vectors[0])):
+            return False
+
+        # Delete stale chunks first if doc previously had more chunks
+        self._delete_qdrant_points_for_doc(doc_key)
+
+        now_str = _now_wib_str()
+        points = [
+            {
+                "id": _point_uuid(doc_key, idx),
+                "vector": vec,
+                "payload": {
+                    "doc_key": doc_key,
+                    "kind": kind,
+                    "title": title[:180],
+                    "text": chunk,
+                    "chunk_idx": idx,
+                    "meta": meta or {},
+                    "updated_at": now_str,
+                },
+            }
+            for idx, (chunk, vec) in enumerate(zip(chunks, vectors))
+        ]
+        try:
+            resp = self._client.put(
+                f"/collections/{self.collection}/points?wait=false",
+                json={"points": points},
+                timeout=4.0,
+            )
+            if resp.status_code not in (200, 201):
+                self._record_qdrant_failure(f"Upsert HTTP {resp.status_code}")
+                return False
+            self._record_qdrant_ok()
+        except Exception as exc:
+            self._record_qdrant_failure(str(exc))
+            return False
+
+        with self._lock:
+            conn = self._connect_sync()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO vector_sync_state (doc_key, kind, content_hash, chunk_count, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(doc_key) DO UPDATE SET
+                        kind = excluded.kind,
+                        content_hash = excluded.content_hash,
+                        chunk_count = excluded.chunk_count,
+                        updated_at = excluded.updated_at
+                    """,
+                    (doc_key, kind, chash, len(chunks), now_str),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return True
+
+    def _delete_qdrant_points_for_doc(self, doc_key: str) -> None:
+        if not self.enabled or self._circuit_is_open() or not self._collection_ready:
+            return
+        try:
+            self._client.post(
+                f"/collections/{self.collection}/points/delete?wait=false",
+                json={"filter": {"must": [{"key": "doc_key", "match": {"value": doc_key}}]}},
+                timeout=2.5,
+            )
+        except Exception:
+            pass
+
+    def delete_document(self, doc_key: str) -> None:
+        self._delete_qdrant_points_for_doc(doc_key)
+        if self.sync_db_path.is_file():
+            self.ensure_sync_schema()
+            with self._lock:
+                conn = self._connect_sync()
+                try:
+                    conn.execute("DELETE FROM vector_sync_state WHERE doc_key = ?", (doc_key,))
+                    conn.commit()
+                finally:
+                    conn.close()
+
+    def semantic_search(
+        self,
+        query: str,
+        *,
+        kinds: list[str] | None = None,
+        limit: int = 15,
+        score_threshold: float = 0.25,
+    ) -> list[dict[str, Any]]:
+        if not self.enabled or self._circuit_is_open():
+            return []
+        clean_q = (query or "").strip()
+        if len(clean_q) < 3:
+            return []
+        if not self.ensure_collection():
+            return []
+
+        vecs = self.embed_texts([clean_q], is_query=True)
+        if not vecs:
+            return []
+
+        body: dict[str, Any] = {
+            "vector": vecs[0],
+            "limit": max(limit, 12),
+            "with_payload": True,
+            "score_threshold": score_threshold,
+        }
+        if kinds:
+            if len(kinds) == 1:
+                body["filter"] = {"must": [{"key": "kind", "match": {"value": kinds[0]}}]}
+            else:
+                body["filter"] = {"must": [{"key": "kind", "match": {"any": kinds}}]}
+
+        try:
+            resp = self._client.post(
+                f"/collections/{self.collection}/points/search",
+                json=body,
+                timeout=3.0,
+            )
+            if resp.status_code != 200:
+                self._record_qdrant_failure(f"Search HTTP {resp.status_code}")
+                return []
+            self._record_qdrant_ok()
+            raw_hits = resp.json().get("result") or []
+        except Exception as exc:
+            self._record_qdrant_failure(str(exc))
+            return []
+
+        # Deduplicate multi-chunk hits by doc_key (keep best scoring chunk per logical doc)
+        dedup: dict[str, dict[str, Any]] = {}
+        for hit in raw_hits:
+            payload = hit.get("payload") or {}
+            dkey = str(payload.get("doc_key") or "")
+            if not dkey:
+                continue
+            sc = round(float(hit.get("score") or 0.0), 4)
+            if dkey not in dedup or sc > dedup[dkey]["semantic_score"]:
+                dedup[dkey] = {
+                    "doc_key": dkey,
+                    "kind": str(payload.get("kind") or "unknown"),
+                    "title": str(payload.get("title") or ""),
+                    "text": str(payload.get("text") or ""),
+                    "meta": payload.get("meta") if isinstance(payload.get("meta"), dict) else {},
+                    "semantic_score": sc,
+                }
+        ranked = sorted(dedup.values(), key=lambda x: x["semantic_score"], reverse=True)
+        return ranked[:limit]
+
+    def hybrid_search(
+        self,
+        query: str,
+        *,
+        kinds: list[str] | None = None,
+        fts_candidates: list[dict[str, Any]] | None = None,
+        top_k: int = 5,
+        use_reranker: bool = True,
+    ) -> tuple[list[dict[str, Any]], str]:
+        """Full Hybrid Retrieval: Qdrant Semantic + SQLite FTS5 -> RRF -> Cross-Encoder Rerank."""
+        fts_list = fts_candidates or []
+        sem_list = self.semantic_search(query, kinds=kinds, limit=max(16, top_k * 3))
+
+        if not sem_list and not fts_list:
+            return [], "empty"
+
+        fused = reciprocal_rank_fusion(sem_list, fts_list)
+        reranked = False
+        if use_reranker and len(fused) > 1:
+            final_hits, reranked = self.rerank_candidates(query, fused, top_k=top_k)
+        else:
+            final_hits = fused[:top_k]
+
+        if sem_list and reranked:
+            mode = "hybrid_qdrant_reranked"
+        elif sem_list:
+            mode = "hybrid_qdrant_rrf"
+        elif reranked:
+            mode = "fts5_reranked"
+        else:
+            mode = "fts5_fallback"
+        return final_hits, mode
+
+    # ── Incremental Multi-Store Sync ──────────────────────────────────────────
+
+    def sync_all(
+        self,
+        *,
+        learning_engine: Any | None = None,
+        second_brain: Any | None = None,
+        intel_engine: Any | None = None,
+        store: Any | None = None,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        """Incrementally sync all AOI knowledge stores into Qdrant and prune deleted docs."""
+        t0 = time.monotonic()
+        if not self.enabled:
+            return {"ok": False, "error": "Vector engine disabled via AOI_VECTOR_ENABLED=0"}
+        if not self.is_qdrant_healthy(bypass_circuit=True):
+            return {
+                "ok": False,
+                "error": f"Qdrant unreachable at {self.qdrant_url} ({self._last_error or 'offline'})",
+                "fallback": "fts5",
+            }
+
+        self.ensure_sync_schema()
+        docs: list[dict[str, Any]] = []
+
+        # 1. Personal Memory facts + Reflexion guardrails
+        if learning_engine is not None:
+            try:
+                for fact in learning_engine.list_personal_facts(limit=500):
+                    docs.append(
+                        {
+                            "doc_key": f"personal_fact:{fact['id']}",
+                            "kind": "personal_fact",
+                            "title": f"Personal ({fact.get('category', 'context')})",
+                            "text": str(fact.get("fact") or ""),
+                            "meta": {
+                                "id": fact["id"],
+                                "category": fact.get("category", "context"),
+                                "updated_at": fact.get("updated_at", ""),
+                            },
+                        }
+                    )
+                for ref in learning_engine.list_reflexions(limit=200):
+                    docs.append(
+                        {
+                            "doc_key": f"reflexion:{ref['id']}",
+                            "kind": "reflexion",
+                            "title": f"Guardrail: {str(ref.get('preventive_rule') or '')[:80]}",
+                            "text": f"{ref.get('preventive_rule', '')} Avoid: {ref.get('symptom', '')} Cause: {ref.get('root_cause', '')}",
+                            "meta": {
+                                "id": ref["id"],
+                                "symptom": ref.get("symptom", ""),
+                                "preventive_rule": ref.get("preventive_rule", ""),
+                            },
+                        }
+                    )
+            except Exception:
+                pass
+
+        # 2. Second Brain Notes (includes Kuliah PDFs, Saved Live Web Knowledge, Quick Drops, Telegram)
+        if second_brain is not None and getattr(second_brain, "db_path", None) and second_brain.db_path.is_file():
+            try:
+                for note in second_brain.list_notes(limit=1000):
+                    content = str(note.get("content") or note.get("excerpt") or "")
+                    docs.append(
+                        {
+                            "doc_key": f"brain_note:{note['note_key']}",
+                            "kind": "brain_note",
+                            "title": str(note.get("title") or "Note"),
+                            "text": content,
+                            "meta": {
+                                "note_key": note.get("note_key"),
+                                "folder_label": note.get("folder_label", ""),
+                                "source_type": note.get("source_type", ""),
+                                "tags": note.get("tags", []),
+                            },
+                        }
+                    )
+            except Exception:
+                pass
+
+        # 3. Canonical Intel Nodes
+        if intel_engine is not None and getattr(intel_engine, "db_path", None) and intel_engine.db_path.is_file():
+            try:
+                for node in intel_engine.list_nodes(limit=1000):
+                    if node.get("status") == "archived":
+                        continue
+                    docs.append(
+                        {
+                            "doc_key": f"intel_node:{node['id']}",
+                            "kind": "intel_node",
+                            "title": str(node.get("title") or ""),
+                            "text": f"{node.get('summary') or ''} {node.get('personal_relevance') or ''}".strip(),
+                            "meta": {
+                                "id": node["id"],
+                                "category": node.get("category", ""),
+                                "status": node.get("status", ""),
+                                "confidence": node.get("confidence", 0.7),
+                                "last_updated": node.get("last_updated", ""),
+                            },
+                        }
+                    )
+            except Exception:
+                pass
+
+        # 4. Hermes Learned Rules
+        if store is not None:
+            try:
+                g = store.get_memory_graph()
+                for r in g.get("rules") or []:
+                    docs.append(
+                        {
+                            "doc_key": f"rule:{r['id']}",
+                            "kind": "rule",
+                            "title": f"Rule ({r.get('category', 'general')})",
+                            "text": str(r.get("lesson") or ""),
+                            "meta": {"id": r["id"], "category": r.get("category", "general")},
+                        }
+                    )
+            except Exception:
+                pass
+
+        upserted = 0
+        skipped = 0
+        active_keys: set[str] = set()
+        for doc in docs:
+            active_keys.add(doc["doc_key"])
+            changed = self.upsert_document(
+                doc_key=doc["doc_key"],
+                kind=doc["kind"],
+                title=doc["title"],
+                text=doc["text"],
+                meta=doc["meta"],
+                force=force,
+            )
+            if changed:
+                upserted += 1
+            else:
+                skipped += 1
+
+        # Prune vectors for deleted/archived docs
+        pruned = 0
+        with self._lock:
+            conn = self._connect_sync()
+            try:
+                existing_keys = [
+                    str(r["doc_key"])
+                    for r in conn.execute("SELECT doc_key FROM vector_sync_state").fetchall()
+                ]
+            finally:
+                conn.close()
+        for old_key in existing_keys:
+            if old_key not in active_keys:
+                self.delete_document(old_key)
+                pruned += 1
+
+        dur_ms = int((time.monotonic() - t0) * 1000)
+        return {
+            "ok": True,
+            "scanned": len(docs),
+            "upserted": upserted,
+            "skipped": skipped,
+            "pruned": pruned,
+            "duration_ms": dur_ms,
+            "synced_at": _now_wib_str(),
+        }
+
+    # ── Status & Diagnostics ──────────────────────────────────────────────────
+
+    def get_status(self) -> dict[str, Any]:
+        healthy = self.is_qdrant_healthy(bypass_circuit=False)
+        points_count = 0
+        if healthy:
+            try:
+                r = self._client.get(f"/collections/{self.collection}", timeout=1.5)
+                if r.status_code == 200:
+                    points_count = int((r.json().get("result") or {}).get("points_count") or 0)
+            except Exception:
+                pass
+
+        by_kind: dict[str, int] = {}
+        if self.sync_db_path.is_file():
+            try:
+                self.ensure_sync_schema()
+                with self._lock:
+                    conn = self._connect_sync()
+                    try:
+                        for row in conn.execute(
+                            "SELECT kind, COUNT(*) AS cnt FROM vector_sync_state GROUP BY kind"
+                        ).fetchall():
+                            by_kind[str(row["kind"])] = int(row["cnt"])
+                    finally:
+                        conn.close()
+            except Exception:
+                pass
+
+        return {
+            "ok": True,
+            "enabled": self.enabled,
+            "qdrant_reachable": healthy,
+            "qdrant_url": self.qdrant_url,
+            "collection": self.collection,
+            "points_count": points_count,
+            "indexed_docs_by_kind": by_kind,
+            "embed_model": self.embed_model_name,
+            "embedder_loaded": self._embedder is not None or self._custom_embed_fn is not None,
+            "embedder_error": self._embedder_error,
+            "rerank_model": self.rerank_model_name,
+            "reranker_loaded": self._reranker is not None or self._custom_rerank_fn is not None,
+            "reranker_error": self._reranker_error,
+            "circuit_open": self._circuit_is_open(),
+            "last_error": self._last_error,
+            "query_cache_size": len(self._query_cache),
+            "query_cache_hits": self._cache_hits,
+            "query_cache_misses": self._cache_misses,
+            "checked_at": _now_wib_str(),
+        }

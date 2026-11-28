@@ -40,6 +40,7 @@ from learning_engine import SelfLearningEngine
 from live_telemetry import LiveTelemetryService, _now_wib_iso, _run_cli_path, probe_tailscale_nodes
 from ops_engine import OpsEngine
 from snapshot_store import SnapshotStore
+from vector_engine import VectorRecallEngine
 from voice_engine import VOICE_CATALOG, synthesize_speech_with_meta, transcribe_audio
 
 
@@ -322,6 +323,7 @@ def create_app(
     second_brain = SecondBrainStore(workspace_dir=resolved_workspace, auto_init=False)
     ops_engine = OpsEngine(workspace_dir=resolved_workspace, auto_init=False)
     learning_engine = SelfLearningEngine(workspace_dir=resolved_workspace, auto_init=False)
+    vector_engine = VectorRecallEngine(workspace_dir=resolved_workspace, auto_init=False)
 
     app = FastAPI(title="AOI Bridge", version="0.1.0")
 
@@ -394,6 +396,7 @@ def create_app(
                 override_key=x_friday_provider_key,
                 override_model=body.model or x_friday_model,
                 attachments=attachments_payload,
+                vector_engine=vector_engine if resolved_live else None,
             ):
                 yield _sse_event(event_name, payload)
 
@@ -1352,6 +1355,15 @@ def create_app(
                 evidence=body.evidence or "manual",
                 confidence=0.92,
             )
+            if resolved_live and fact.get("id"):
+                await asyncio.to_thread(
+                    vector_engine.upsert_document,
+                    doc_key=f"personal_fact:{fact['id']}",
+                    kind="personal_fact",
+                    title=f"Personal ({fact.get('category', 'context')})",
+                    text=str(fact.get("fact") or ""),
+                    meta={"id": fact["id"], "category": fact.get("category", "context")},
+                )
             return {"ok": True, "fact": fact}
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -1360,7 +1372,74 @@ def create_app(
     async def delete_learning_fact(fact_id: int) -> dict[str, Any]:
         if not learning_engine.archive_personal_fact(fact_id):
             raise HTTPException(status_code=404, detail="Personal fact not found")
+        if resolved_live:
+            await asyncio.to_thread(vector_engine.delete_document, f"personal_fact:{fact_id}")
         return {"ok": True, "archived": True}
+
+    # ── Hybrid Semantic Vector Memory (Qdrant + ONNX Embeddings + Reranker) ──
+
+    @app.get("/api/vector/status")
+    async def get_vector_status() -> dict[str, Any]:
+        return await asyncio.to_thread(vector_engine.get_status)
+
+    @app.post("/api/vector/sync", dependencies=[Depends(require_auth)])
+    async def post_vector_sync(force: bool = Query(default=False)) -> dict[str, Any]:
+        return await asyncio.to_thread(
+            vector_engine.sync_all,
+            learning_engine=learning_engine,
+            second_brain=second_brain,
+            intel_engine=intel_engine,
+            store=store,
+            force=force,
+        )
+
+    @app.get("/api/vector/search")
+    async def get_vector_search(
+        q: str = Query(..., min_length=2, max_length=240),
+        kind: str | None = Query(default=None),
+        limit: int = Query(default=8, ge=1, le=20),
+    ) -> dict[str, Any]:
+        kinds = [k.strip() for k in kind.split(",") if k.strip()] if kind else None
+        fts_hits: list[dict[str, Any]] = []
+        if not kinds or "brain_note" in kinds:
+            try:
+                if second_brain.db_path.is_file():
+                    for n in second_brain.list_notes(query=q, limit=6):
+                        fts_hits.append(
+                            {
+                                "doc_key": f"brain_note:{n.get('note_key')}",
+                                "kind": "brain_note",
+                                "title": str(n.get("title") or ""),
+                                "text": str(n.get("excerpt") or ""),
+                                "meta": {"folder_label": n.get("folder_label")},
+                            }
+                        )
+            except Exception:
+                pass
+        if not kinds or "personal_fact" in kinds:
+            try:
+                if learning_engine.db_path.is_file():
+                    for f in learning_engine.recall_personal_facts(q, limit=6):
+                        fts_hits.append(
+                            {
+                                "doc_key": f"personal_fact:{f['id']}",
+                                "kind": "personal_fact",
+                                "title": f"Personal ({f.get('category', 'context')})",
+                                "text": str(f.get("fact") or ""),
+                                "meta": {"category": f.get("category")},
+                            }
+                        )
+            except Exception:
+                pass
+        results, mode = await asyncio.to_thread(
+            vector_engine.hybrid_search,
+            q,
+            kinds=kinds,
+            fts_candidates=fts_hits,
+            top_k=limit,
+            use_reranker=True,
+        )
+        return {"ok": True, "query": q, "mode": mode, "count": len(results), "results": results}
 
     @app.post("/api/voice/tts")
     async def post_voice_tts(body: VoiceTtsRequest) -> Response:
@@ -1414,10 +1493,27 @@ def create_app(
     async def _startup_autonomous_learning() -> None:
         if not os.getenv("PYTEST_CURRENT_TEST") and _env_bool("FRIDAY_INTEL_AUTO", True):
             intel_engine.toggle_auto_scheduler(True)
+        if resolved_live and not os.getenv("PYTEST_CURRENT_TEST"):
+            async def _warm_vectors() -> None:
+                await asyncio.sleep(10)
+                try:
+                    await asyncio.to_thread(
+                        vector_engine.sync_all,
+                        learning_engine=learning_engine,
+                        second_brain=second_brain,
+                        intel_engine=intel_engine,
+                        store=store,
+                        force=False,
+                    )
+                except Exception:
+                    pass
+
+            asyncio.create_task(_warm_vectors())
 
     @app.on_event("shutdown")
     async def _shutdown_autonomous_learning() -> None:
         intel_engine.toggle_auto_scheduler(False)
+        vector_engine.close()
 
     return app
 

@@ -954,6 +954,28 @@ export type DailyLearningGrowth = {
   total_web_learnings: number;
 };
 
+export type VectorStatusResponse = {
+  ok: boolean;
+  enabled: boolean;
+  qdrant_reachable: boolean;
+  qdrant_url: string;
+  collection: string;
+  points_count: number;
+  indexed_docs_by_kind: Record<string, number>;
+  embed_model: string;
+  embedder_loaded: boolean;
+  embedder_error?: string | null;
+  rerank_model: string;
+  reranker_loaded: boolean;
+  reranker_error?: string | null;
+  circuit_open: boolean;
+  last_error?: string | null;
+  query_cache_size: number;
+  query_cache_hits: number;
+  query_cache_misses: number;
+  checked_at: string;
+};
+
 export type LearningStatusResponse = {
   ok: boolean;
   installed_learning_skills: string[];

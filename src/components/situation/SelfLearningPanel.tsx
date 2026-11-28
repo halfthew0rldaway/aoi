@@ -17,7 +17,7 @@ import {
 
 import { Badge } from "@/components/ui/badge";
 import { ApiAuthError, nexusApi } from "@/lib/api";
-import type { LearningStatusResponse } from "@/types/nexus";
+import type { LearningStatusResponse, VectorStatusResponse } from "@/types/nexus";
 
 export interface SelfLearningPanelProps {
   onAuthRequired: () => void;
@@ -32,6 +32,7 @@ export function SelfLearningPanel({
   onRefreshAll,
 }: SelfLearningPanelProps) {
   const [status, setStatus] = React.useState<LearningStatusResponse | null>(null);
+  const [vectorStatus, setVectorStatus] = React.useState<VectorStatusResponse | null>(null);
   const [busy, setBusy] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
 
@@ -47,8 +48,12 @@ export function SelfLearningPanel({
 
   const loadStatus = React.useCallback(async () => {
     try {
-      const res = await nexusApi.fetchLearningStatus();
+      const [res, vec] = await Promise.all([
+        nexusApi.fetchLearningStatus(),
+        nexusApi.fetchVectorStatus().catch(() => null),
+      ]);
       setStatus(res);
+      if (vec) setVectorStatus(vec);
     } catch {
       // ignore offline
     }
@@ -117,9 +122,29 @@ export function SelfLearningPanel({
           <Badge variant={status?.pending_approvals ? "warning" : "neutral"}>
             Approvals: {status?.pending_approvals ?? 0}
           </Badge>
+          <Badge variant={vectorStatus?.qdrant_reachable ? "success" : "neutral"}>
+            {vectorStatus?.qdrant_reachable
+              ? `Qdrant: ${vectorStatus.points_count} vecs · Rerank ON`
+              : "Qdrant: Standby (FTS5)"}
+          </Badge>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            disabled={busy !== null}
+            onClick={() =>
+              void runAction("vec-sync", async () => {
+                const res = await nexusApi.syncVectorMemory(false);
+                if (!res.ok) return res.error ?? "Qdrant offline — using FTS5 fallback.";
+                return `Vector sync: ${res.upserted ?? 0} indexed, ${res.skipped ?? 0} unchanged, ${res.pruned ?? 0} pruned (${res.duration_ms ?? 0}ms).`;
+              })
+            }
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-45"
+          >
+            <Sparkles className="size-3" />
+            <span>{busy === "vec-sync" ? "Syncing..." : "Sync Vectors"}</span>
+          </button>
           <button
             type="button"
             disabled={busy !== null}

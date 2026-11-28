@@ -33,6 +33,7 @@ import type {
   TelegramInboundSyncResponse,
   TelegramSendResponse,
   TelegramStatusResponse,
+  VectorStatusResponse,
 } from "@/types/nexus";
 
 const TOKEN_STORAGE_KEY = "nexus_bridge_token";
@@ -899,6 +900,24 @@ export const nexusApi = {
   deletePersonalFact(factId: number): Promise<{ ok: boolean }> {
     return requestJson(`/api/learning/facts/${factId}`, {
       method: "DELETE",
+    });
+  },
+
+  fetchVectorStatus(): Promise<VectorStatusResponse> {
+    return requestJson<VectorStatusResponse>("/api/vector/status");
+  },
+
+  syncVectorMemory(force = false): Promise<{
+    ok: boolean;
+    scanned?: number;
+    upserted?: number;
+    skipped?: number;
+    pruned?: number;
+    duration_ms?: number;
+    error?: string;
+  }> {
+    return requestJson(`/api/vector/sync?force=${force ? "true" : "false"}`, {
+      method: "POST",
     });
   },
 };

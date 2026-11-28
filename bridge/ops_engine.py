@@ -1496,7 +1496,7 @@ class OpsEngine:
         snap_dir = backup_root / stamp
         snap_dir.mkdir(parents=True, exist_ok=True)
 
-        db_names = ["hermes_memory.db", "second_brain.db", "intel_engine.db", "aoi_ops.db", "aoi_learning.db"]
+        db_names = ["hermes_memory.db", "second_brain.db", "intel_engine.db", "aoi_ops.db", "aoi_learning.db", "vector_sync.db"]
         backed_up: list[dict[str, Any]] = []
         for name in db_names:
             src = self.workspace_dir / "memory" / name

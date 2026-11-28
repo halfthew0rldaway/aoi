@@ -688,6 +688,7 @@ def _build_system_prompt(
     include_graph: bool,
     include_tasks: bool,
     voice_mode: bool,
+    vector_engine: Any | None = None,
 ) -> tuple[str, dict[str, Any]]:
     persona = load_friday_persona(store)
     files = persona["files"]
@@ -717,6 +718,9 @@ def _build_system_prompt(
 
     recalled_rules: list[dict[str, Any]] = []
     recalled_edges: list[dict[str, Any]] = []
+    fts_candidates: list[dict[str, Any]] = []
+    already_injected_keys: set[str] = set()
+    recall_mode = "fts5_fallback"
 
     if include_memory and last_user_message.strip():
         graph_match = store.get_memory_graph(q=last_user_message)
@@ -725,6 +729,18 @@ def _build_system_prompt(
         # Only count rules that genuinely matched the user's message (no noisy dumps on "hey")
         if matched_ids:
             recalled_rules = [r for r in all_rules if r.get("id") in matched_ids][:5]
+            for r in recalled_rules:
+                dkey = f"rule:{r.get('id')}"
+                already_injected_keys.add(dkey)
+                fts_candidates.append(
+                    {
+                        "doc_key": dkey,
+                        "kind": "rule",
+                        "title": f"Rule ({r.get('category', 'rule')})",
+                        "text": str(r.get("lesson", "")),
+                        "meta": {"id": r.get("id"), "category": r.get("category", "rule")},
+                    }
+                )
             lines = [
                 f"- [{r.get('category', 'rule')}] {r.get('lesson', '')}"
                 for r in recalled_rules
@@ -740,6 +756,18 @@ def _build_system_prompt(
                 ie = IntelEngine(store.workspace_dir, auto_init=False)
                 canon_matches = ie.list_nodes(query=last_user_message, limit=4)
                 if canon_matches:
+                    for c in canon_matches:
+                        dkey = f"intel_node:{c['id']}"
+                        already_injected_keys.add(dkey)
+                        fts_candidates.append(
+                            {
+                                "doc_key": dkey,
+                                "kind": "intel_node",
+                                "title": str(c.get("title") or ""),
+                                "text": str(c.get("summary") or ""),
+                                "meta": {"category": c.get("category"), "status": c.get("status")},
+                            }
+                        )
                     canon_lines = [
                         f"- [{c['category']}|{c['status']}|conf:{c['confidence']}] {c['title']}: {c['summary']} (Updated {c['last_updated']}; Impact: {c['personal_relevance']})"
                         for c in canon_matches
@@ -756,6 +784,18 @@ def _build_system_prompt(
                 sb = SecondBrainStore(store.workspace_dir, auto_init=False)
                 note_matches = sb.list_notes(query=last_user_message, limit=4)
                 if note_matches:
+                    for n in note_matches:
+                        dkey = f"brain_note:{n.get('note_key')}"
+                        already_injected_keys.add(dkey)
+                        fts_candidates.append(
+                            {
+                                "doc_key": dkey,
+                                "kind": "brain_note",
+                                "title": str(n.get("title") or ""),
+                                "text": str(n.get("excerpt") or ""),
+                                "meta": {"folder_label": n.get("folder_label"), "source_type": n.get("source_type")},
+                            }
+                        )
                     note_lines = [
                         f"- [{n['folder_label']}|{n['source_type']}] {n['title']}: {n['excerpt']} (Tags: {', '.join(n['tags'])})"
                         for n in note_matches
@@ -772,11 +812,47 @@ def _build_system_prompt(
                 learner = SelfLearningEngine(store.workspace_dir, auto_init=False)
                 personal_facts = learner.recall_personal_facts(last_user_message, limit=6)
                 if personal_facts:
+                    for f in personal_facts:
+                        dkey = f"personal_fact:{f['id']}"
+                        already_injected_keys.add(dkey)
+                        fts_candidates.append(
+                            {
+                                "doc_key": dkey,
+                                "kind": "personal_fact",
+                                "title": f"Personal ({f['category']})",
+                                "text": str(f.get("fact") or ""),
+                                "meta": {"category": f.get("category")},
+                            }
+                        )
                     fact_lines = [
                         f"- [{f['category']}] {f['fact']} (learned {f['updated_at'][:10]})"
                         for f in personal_facts
                     ]
                     sections.append("## LEARNED ABOUT BLEU (PERSISTENT PERSONAL MEMORY)\n" + "\n".join(fact_lines))
+            except Exception:
+                pass
+
+        # Hybrid Semantic Recall (Qdrant Vector + FTS5 RRF + Cross-Encoder Reranker)
+        if vector_engine is not None and normalized_q not in _CASUAL_GREETINGS and len(normalized_q) > 3:
+            try:
+                hybrid_hits, recall_mode = vector_engine.hybrid_search(
+                    last_user_message,
+                    fts_candidates=fts_candidates,
+                    top_k=5,
+                    use_reranker=True,
+                )
+                extra_semantic = [
+                    h for h in hybrid_hits if str(h.get("doc_key") or "") not in already_injected_keys
+                ]
+                if extra_semantic:
+                    sem_lines = [
+                        f"- [{h.get('kind', 'memory')}] {h.get('title', '')}: {str(h.get('text') or '')[:260]}"
+                        for h in extra_semantic[:4]
+                    ]
+                    sections.append(
+                        f"## HYBRID SEMANTIC & RERANKED MEMORY ({recall_mode})\n"
+                        + "\n".join(sem_lines)
+                    )
             except Exception:
                 pass
 
@@ -832,6 +908,7 @@ def _build_system_prompt(
         "recalled_rules": recalled_rules,
         "recalled_edges": recalled_edges,
         "recall_count": len(recalled_rules) + len(recalled_edges),
+        "recall_mode": recall_mode,
         "mood_name": persona["mood_name"],
         "protocol_mode": persona["protocol_mode"],
     }
@@ -1132,6 +1209,7 @@ def _record_turn_learning(
     assistant_reply: str,
     web_tool_outputs: list[dict[str, Any]],
     session_id: str | None,
+    vector_engine: Any | None = None,
 ) -> None:
     """Persist personal facts & live web research from a completed turn (live mode only)."""
     if not getattr(store, "live_mode", False):
@@ -1143,21 +1221,38 @@ def _record_turn_learning(
         from learning_engine import SelfLearningEngine
 
         learner = SelfLearningEngine(store.workspace_dir, auto_init=False)
-        learner.extract_personal_facts_from_turn(
+        saved_facts = learner.extract_personal_facts_from_turn(
             user_message=clean_u,
             assistant_reply=assistant_reply,
             source=f"chat:{(session_id or 'aoi-web')[:24]}",
         )
+        if vector_engine is not None and saved_facts:
+            for f in saved_facts:
+                vector_engine.upsert_document(
+                    doc_key=f"personal_fact:{f['id']}",
+                    kind="personal_fact",
+                    title=f"Personal ({f.get('category', 'context')})",
+                    text=str(f.get("fact") or ""),
+                    meta={"id": f["id"], "category": f.get("category", "context")},
+                )
         if web_tool_outputs and len((assistant_reply or "").strip()) >= 40:
             from brain_notes import SecondBrainStore
 
             sb = SecondBrainStore(store.workspace_dir, auto_init=False)
-            learner.persist_live_web_learning(
+            saved_web = learner.persist_live_web_learning(
                 query=clean_u,
                 answer=assistant_reply,
                 tool_outputs=web_tool_outputs,
                 second_brain=sb,
             )
+            if vector_engine is not None and saved_web and saved_web.get("note_key"):
+                vector_engine.upsert_document(
+                    doc_key=f"brain_note:{saved_web['note_key']}",
+                    kind="brain_note",
+                    title=f"Learned: {clean_u[:76]}",
+                    text=assistant_reply[:3000],
+                    meta={"folder_label": "Learned Web Knowledge", "source_type": "web_learning"},
+                )
     except Exception:
         pass
 
@@ -1175,6 +1270,7 @@ async def stream_friday_chat(
     override_key: str | None = None,
     override_model: str | None = None,
     attachments: list[dict[str, Any]] | None = None,
+    vector_engine: Any | None = None,
 ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
     """Yields (event_name, payload) SSE tuples with 4-tier failover:
     1. Explicit/env OpenAI-compatible router (true token streaming)
@@ -1200,6 +1296,7 @@ async def stream_friday_chat(
         include_graph=include_graph,
         include_tasks=include_tasks,
         voice_mode=voice_mode,
+        vector_engine=vector_engine,
     )
 
     # Closed-loop Mistake Reflexion: auto-capture user corrections & inject matching guardrails
@@ -1526,6 +1623,7 @@ async def stream_friday_chat(
                             assistant_reply=full_text,
                             web_tool_outputs=captured_web_outputs,
                             session_id=session_id,
+                            vector_engine=vector_engine,
                         )
                         yield (
                             "done",
@@ -1593,6 +1691,7 @@ async def stream_friday_chat(
                 assistant_reply=reply_text,
                 web_tool_outputs=[],
                 session_id=session_id,
+                vector_engine=vector_engine,
             )
             yield (
                 "done",
