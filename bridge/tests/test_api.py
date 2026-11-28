@@ -1523,6 +1523,114 @@ def test_vector_engine_chunking_rrf_rerank_and_api_fallback(tmp_path: Path) -> N
     assert vsearch.json()["ok"] is True
 
 
+def test_campus_engine_date_exact_sunday_and_stale_meet_guard(tmp_path: Path) -> None:
+    from datetime import datetime
+    from campus_engine import WIB, build_campus_briefing, format_campus_briefing_for_prompt
+    from friday_api import create_app
+
+    sample_campus = {
+        "last_synced": "2026-11-28 16:05:45 WIB",
+        "courses": [
+            {
+                "id": 7452,
+                "subject": "Penulisan Karya Ilmiah",
+                "day": "Senin",
+                "time": "18:30 WIB",
+                "code": "H715T",
+                "lecturer": "Dr. Handrie Noprisson",
+                "url": "https://kuliahonline.undira.ac.id/course/view.php?id=7452",
+                "assignments": [],
+                "quizzes": [
+                    {"title": "Kuis Pertemuan 10", "due_date_display": "No close date", "status": "-", "needs_action": True, "url": "https://kuliahonline.undira.ac.id/mod/quiz/view.php?id=1"}
+                ],
+                "forums": [
+                    {"title": "Forum Pertemuan 10", "due_date_display": "-", "status": "pending", "needs_action": True, "url": "https://kuliahonline.undira.ac.id/mod/forum/view.php?id=2"}
+                ],
+                "meet_links": [],
+            },
+            {
+                "id": 7488,
+                "subject": "Metodologi Penelitian",
+                "day": "Jumat",
+                "time": "18:30 WIB",
+                "code": "H655U",
+                "lecturer": "Desi Ramayanti",
+                "url": "https://kuliahonline.undira.ac.id/course/view.php?id=7488",
+                "assignments": [],
+                "quizzes": [],
+                "forums": [],
+                "meet_links": [
+                    {"title": "Pertemuan 9", "url": "https://meet.google.com/bod-iqgy-bay", "section": "27 November - 3 December"}
+                ],
+            },
+            {
+                "id": 7464,
+                "subject": "Pemrograman Mobile Lanjut",
+                "day": "Sabtu",
+                "time": "08:00 WIB",
+                "code": "H762T",
+                "lecturer": "Sahrial Ihsani",
+                "url": "https://kuliahonline.undira.ac.id/course/view.php?id=7464",
+                "assignments": [],
+                "quizzes": [],
+                "forums": [],
+                "meet_links": [
+                    {"title": "Pertemuan 8 Tatap Maya URL", "url": "https://meet.google.com/zfm-btqm-kcs", "section": "21 November - 27 November"}
+                ],
+            },
+        ],
+    }
+
+    sat_now = datetime(2026, 11, 28, 16, 50, tzinfo=WIB)
+
+    # 1. Asking "besok ada jadwal kuliah apa?" on Saturday -> Sunday (NO CLASSES + pending tasks!)
+    sun = build_campus_briefing(sample_campus, query="besok ada jadwal kuliah apa?", now=sat_now)
+    assert sun["is_sunday"] is True
+    assert sun["weekday"] == "Minggu"
+    assert sun["target_iso"] == "2026-11-29"
+    assert sun["classes"] == []
+    assert sun["pending_count"] == 2
+    assert sun["next_class_preview"]["date_iso"] == "2026-11-30"
+
+    # 2. Asking "hari ini ada link gmeet?" on Saturday 28 Nov -> Pertemuan 8 (21-27 Nov) is STALE!
+    sat = build_campus_briefing(sample_campus, query="hari ini ada link gmeet?", now=sat_now)
+    assert sat["weekday"] == "Sabtu"
+    assert len(sat["classes"]) == 1
+    m = sat["classes"][0]["meeting"]
+    assert m["status"] == "stale_only"
+    assert m["active_meet_url"] is None  # NEVER hand out expired link as active!
+    assert m["expected_pertemuan"] == 9
+    assert "Pertemuan 8" in m["advisory"]
+    assert "Pertemuan 9" in m["advisory"]
+    assert "WhatsApp" in m["advisory"]
+
+    # 3. Asking about Friday 27 Nov -> section 27 Nov - 3 Dec is VERIFIED_CURRENT!
+    fri = build_campus_briefing(sample_campus, query="27 november ada gmeet?", now=sat_now)
+    assert fri["weekday"] == "Jumat"
+    assert fri["classes"][0]["meeting"]["status"] == "verified_current"
+    assert fri["classes"][0]["meeting"]["active_meet_url"] == "https://meet.google.com/bod-iqgy-bay"
+
+    # 4. Asking about Monday -> missing GMeet + pending tasks listed
+    mon = build_campus_briefing(sample_campus, query="senin ada kuliah apa?", now=sat_now)
+    assert mon["weekday"] == "Senin"
+    assert mon["target_iso"] == "2026-11-30"
+    assert mon["classes"][0]["meeting"]["status"] == "missing"
+    assert len(mon["classes"][0]["course_pending_tasks"]) == 2
+    prompt_txt = format_campus_briefing_for_prompt(sun)
+    assert "HARI MINGGU" in prompt_txt
+    assert "Kuis Pertemuan 10" in prompt_txt
+
+    # 5. REST endpoint /api/ops/campus/briefing
+    ws = _seed_workspace(tmp_path)
+    (ws / "campus_cache.json").write_text(json.dumps(sample_campus), encoding="utf-8")
+    app = create_app(workspace_dir=ws, live_mode=False)
+    client = TestClient(app)
+    res = client.get("/api/ops/campus/briefing", params={"q": "minggu ini"})
+    assert res.status_code == 200
+    assert res.json()["mode"] == "week"
+    assert len(res.json()["week"]) == 7
+
+
 
 
 

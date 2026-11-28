@@ -324,8 +324,25 @@ FRIDAY_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "get_campus_schedule",
-            "description": "Fetch UNDIRA Kulon courses, deadlines, and meeting links.",
-            "parameters": {"type": "object", "properties": {}, "required": []},
+            "description": (
+                "Fetch date-exact UNDIRA Kulon schedule, verified Google Meet link status (detects stale/unposted meetings), "
+                "and pending assignments/quizzes/forums. Always pass `date_query` when Bleu asks about a specific day "
+                "(e.g. 'hari ini', 'besok', 'lusa', 'senin', 'sabtu', 'minggu', '30 nov', 'minggu ini')."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "date_query": {
+                        "type": "string",
+                        "description": "Natural date/day query like 'hari ini', 'besok', 'senin', 'minggu', '2026-11-30', or 'minggu ini'.",
+                    },
+                    "refresh": {
+                        "type": "boolean",
+                        "description": "Set true to force a fresh live crawl from Kulon UNDIRA portal.",
+                    },
+                },
+                "required": [],
+            },
         },
     },
     {
@@ -1045,28 +1062,54 @@ async def execute_friday_tool(
             return json.dumps(gh, ensure_ascii=False)
 
         if name == "get_campus_schedule":
+            from campus_engine import build_campus_briefing
+
+            date_query = str(args.get("date_query") or "").strip()
             force_refresh = bool(args.get("refresh"))
-            if not force_refresh:
-                cached_campus = store.get_campus()
-                if cached_campus:
-                    return json.dumps(cached_campus, ensure_ascii=False)
-            if not _is_test_or_disabled():
-                # Run ONLY kulon directly instead of blocking on gaming/github radars
+            campus_raw = store.get_campus()
+
+            # Auto-refresh if cache is missing or older than 90 minutes (live VPS only)
+            cache_stale = False
+            if not campus_raw:
+                cache_stale = True
+            else:
+                cache_path = store.workspace_dir / "campus_cache.json"
+                if cache_path.is_file():
+                    try:
+                        age_sec = time.time() - cache_path.stat().st_mtime
+                        if age_sec > 5400:
+                            cache_stale = True
+                    except OSError:
+                        pass
+
+            if (force_refresh or cache_stale) and not _is_test_or_disabled():
                 rc, out, _err = await _exec_allowlisted_cli(
-                    store.workspace_dir, "kulon", ["json"], timeout=10.0
+                    store.workspace_dir, "kulon", ["json"], timeout=12.0
                 )
                 if rc == 0 and out.strip():
                     try:
                         parsed = json.loads(out)
-                        return json.dumps(parsed, ensure_ascii=False)
+                        if isinstance(parsed, dict) and parsed.get("courses"):
+                            campus_raw = parsed
                     except json.JSONDecodeError:
-                        return out[:6000]
-            radar = await _get_fast_radar(store, force=force_refresh)
-            campus = radar.get("campus") or store.get_campus() or {
-                "synced": False,
-                "error": radar.get("errors", {}).get("campus", "Kulon schedule not synced locally"),
-            }
-            return json.dumps(campus, ensure_ascii=False)
+                        pass
+
+            if not campus_raw:
+                radar = await _get_fast_radar(store, force=force_refresh)
+                campus_raw = radar.get("campus") or store.get_campus()
+
+            if not isinstance(campus_raw, dict):
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "synced": False,
+                        "error": "Kulon schedule not synced locally yet. Run kulon sync.",
+                    },
+                    ensure_ascii=False,
+                )
+
+            briefing = build_campus_briefing(campus_raw, query=date_query)
+            return json.dumps(briefing, ensure_ascii=False)
 
         if name == "search_media":
             from media_engine import search_media

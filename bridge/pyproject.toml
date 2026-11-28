@@ -19,6 +19,7 @@ dev = [
 [tool.setuptools]
 py-modules = [
   "brain_notes",
+  "campus_engine",
   "cli_runner",
   "friday_api",
   "friday_chat",

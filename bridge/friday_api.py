@@ -1067,6 +1067,14 @@ def create_app(
     async def get_ops_kulon() -> dict[str, Any]:
         return ops_engine.get_kulon_studio(campus_cache=store.get_campus())
 
+    @app.get("/api/ops/campus/briefing")
+    async def get_ops_campus_briefing(
+        q: str = Query(default="", max_length=160),
+    ) -> dict[str, Any]:
+        from campus_engine import build_campus_briefing
+
+        return build_campus_briefing(store.get_campus(), query=q)
+
     @app.post("/api/ops/kulon/drafts", dependencies=[Depends(require_auth)])
     async def post_ops_kulon_draft(body: KulonDraftSaveRequest) -> dict[str, Any]:
         try:

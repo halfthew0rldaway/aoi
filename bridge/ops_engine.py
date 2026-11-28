@@ -660,6 +660,22 @@ class OpsEngine:
 
         deadlines: list[dict[str, Any]] = []
         if isinstance(campus_cache, dict):
+            # 1. Real Kulon UNDIRA schema: courses[].assignments / quizzes / forums with needs_action
+            from campus_engine import collect_pending_tasks
+
+            for idx, p in enumerate(collect_pending_tasks(campus_cache)):
+                deadlines.append(
+                    {
+                        "id": f"pending-{idx}",
+                        "kind": p["kind"],
+                        "title": p["title"],
+                        "course": p["course"],
+                        "due": p["due"],
+                        "status": p["status"],
+                        "url": p["url"],
+                    }
+                )
+            # 2. Legacy flat lists fallback
             for key in ("tasks", "assignments", "deadlines", "quizzes", "pending", "forums"):
                 arr = campus_cache.get(key)
                 if not isinstance(arr, list):

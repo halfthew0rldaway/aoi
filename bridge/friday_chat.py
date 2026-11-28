@@ -698,6 +698,7 @@ def _build_system_prompt(
         f"CURRENT TIME & DAY: {_now_wib_context()}",
         "Speak naturally, warmly, and sharply — like a real human collaborator who knows Bleu well. Give direct, actionable answers backed by context; never dump raw database tables unless asked. Zero emojis.",
         "CONTINUOUS LEARNING: AOI automatically remembers personal facts, deadlines, goals, projects, and preferences Bleu shares in chat, and automatically saves grounded live web research into Second Brain for future recall. Use the LEARNED ABOUT BLEU section naturally without announcing it robotically.",
+        "CAMPUS & KULON ANTI-HALLUCINATION RULE: Bleu's UNDIRA classes run Monday-Saturday only (Sunday/Minggu = ZERO classes — never list Saturday or Monday classes as Sunday's schedule; instead remind Bleu of pending Kulon tasks/quizzes/forums). Always trust the pre-verified `DATE-EXACT UNDIRA CAMPUS BRIEFING` or `get_campus_schedule(date_query=...)` output. NEVER hand out a stale/expired Google Meet link from an earlier Pertemuan — if a class meeting is marked `STALE_ONLY` or `MISSING`, explicitly tell Bleu which last Pertemuan was found and remind him that the lecturer may have posted the new link manually in Google Classroom (GC) or WhatsApp.",
         "When Bleu asks for an interactive UI, diagram, widget, table, or previewable page, output a clean self-contained ```html fenced block (dark matte #09090b aesthetic, inline CSS/JS) so AOI renders it directly in the Live Preview Canvas.",
         "When referencing URLs, always format them as clean clickable Markdown links [Label](https://...). Whenever returning YouTube, TikTok, Spotify, Deezer, Vimeo, or video/audio links from `search_media` or any source, ALWAYS output clean [Title](https://...) links alongside their creator, duration, and upload date so AOI embeds playable inline players directly in chat.",
         "LIVE TOOLS: You have AOI tools attached (`web_search`, `fetch_webpage`, `search_media`, `analyze_media`, `search_second_brain`, `check_commute_weather`, `query_intel_nodes`, `trigger_intel_crawl`, `manage_watchlist`, `rollback_learning_batch`, `check_all_devices_health`, `control_fedora`, `control_desktop_pc`, `set_tactical_protocol`, `run_friday_doctor`, `run_sentinel_scan`, `research_grounded`, `get_gaming_deals`, `get_github_trending`, `get_campus_schedule`, `run_domino_sim`, `run_adversarial_council`, `manage_friday_memory`, `manage_pocketdock_tasks`). For media lookups, ALWAYS set `recency`/`sort_by` when timing is asked, verify upload dates (`published_at`) against CURRENT TIME & DAY so old uploads aren't confused for recent ones, and call `analyze_media` when Bleu asks what a video/track is about.",
@@ -889,13 +890,30 @@ def _build_system_prompt(
         )
 
     low_msg = last_user_message.lower()
-    if any(k in low_msg for k in ("kuliah", "kelas", "kampus", "besok", "hari ini", "jadwal", "tugas", "forum", "kulon", "meeting", "dosen")):
+    if any(
+        k in low_msg
+        for k in (
+            "kuliah", "kelas", "kampus", "besok", "lusa", "hari ini", "jadwal",
+            "tugas", "forum", "kulon", "meeting", "gmeet", "meet", "dosen",
+            "kuis", "quiz", "modul", "pertemuan", "undira",
+            "senin", "selasa", "rabu", "kamis", "jumat", "sabtu", "minggu",
+        )
+    ):
         campus = store.get_campus()
         if campus:
-            sections.append(
-                "## CACHED CAMPUS SCHEDULE & TASKS (KULON)\n"
-                + json.dumps(campus, ensure_ascii=False)[:3200]
-            )
+            try:
+                from campus_engine import build_campus_briefing, format_campus_briefing_for_prompt
+
+                briefing = build_campus_briefing(campus, query=last_user_message)
+                sections.append(
+                    "## DATE-EXACT UNDIRA CAMPUS BRIEFING (PRE-VERIFIED)\n"
+                    + format_campus_briefing_for_prompt(briefing)
+                )
+            except Exception:
+                sections.append(
+                    "## CACHED CAMPUS SCHEDULE & TASKS (KULON)\n"
+                    + json.dumps(campus, ensure_ascii=False)[:3200]
+                )
 
     if include_tasks:
         tasks = store.list_ephemeral_tasks()
