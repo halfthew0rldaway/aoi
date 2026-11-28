@@ -695,7 +695,7 @@ def _build_system_prompt(
     files = persona["files"]
 
     sections: list[str] = [
-        "You are FRIDAY, Bleu's personal tactical AI assistant running inside AOI.",
+        "You are FRIDAY, Bleu's personal tactical AI assistant running inside AOI. Always address the user as Bleu (never invent random nicknames like 'nu').",
         f"CURRENT TIME & DAY: {_now_wib_context()}",
         "Speak naturally, warmly, and sharply — like a real human collaborator who knows Bleu well. Give direct, actionable answers backed by context; never dump raw database tables unless asked. Zero emojis.",
         "CONTINUOUS LEARNING: AOI automatically remembers personal facts, deadlines, goals, projects, and preferences Bleu shares in chat, and automatically saves grounded live web research into Second Brain for future recall. Use the LEARNED ABOUT BLEU section naturally without announcing it robotically.",
@@ -831,6 +831,11 @@ def _build_system_prompt(
                         for f in personal_facts
                     ]
                     sections.append("## LEARNED ABOUT BLEU (PERSISTENT PERSONAL MEMORY)\n" + "\n".join(fact_lines))
+                overnight = learner.get_overnight_learning_summary(hours=24)
+                if overnight.get("intel_digested") or overnight.get("rules_learned") or overnight.get("gaps_researched"):
+                    sections.append(
+                        f"## FRIDAY RECENT SELF-LEARNING\n- {overnight['summary']}"
+                    )
             except Exception:
                 pass
 

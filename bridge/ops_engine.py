@@ -1603,6 +1603,12 @@ class OpsEngine:
             lines.append("")
             lines.append(f"<b>Weather:</b> {html_lib.escape(str(morning_brief.get('weather_summary') or ''))}")
             lines.append(f"<b>Campus:</b> {html_lib.escape(str(morning_brief.get('campus_summary') or ''))}")
+            overnight = morning_brief.get("overnight_learning")
+            if isinstance(overnight, dict) and overnight.get("summary"):
+                lines.append(f"<b>Learned Overnight:</b> {html_lib.escape(str(overnight['summary']))}")
+            feeling = morning_brief.get("friday_feeling")
+            if isinstance(feeling, dict) and feeling.get("note"):
+                lines.append(f"<b>Friday Feeling:</b> {html_lib.escape(str(feeling['note']))}")
             if morning_brief.get("bom_signals"):
                 sigs = morning_brief.get("bom_signals")
                 sig_txt = ", ".join(str(s) for s in sigs) if isinstance(sigs, list) else str(sigs)

@@ -426,6 +426,20 @@ export function TopBar({
                 <p className="leading-snug text-[var(--text-secondary)]">
                   {morningBrief.campus_summary}
                 </p>
+                {morningBrief.overnight_learning?.summary && (
+                  <p className="leading-snug text-[var(--accent-soft)]">
+                    <span className="font-mono text-[10px] uppercase">Learned: </span>
+                    {morningBrief.overnight_learning.summary}
+                  </p>
+                )}
+                {morningBrief.friday_feeling?.note && (
+                  <p className="leading-snug text-[var(--text-secondary)]">
+                    <span className="font-mono text-[10px] uppercase text-[var(--text-muted)]">
+                      Feeling:{" "}
+                    </span>
+                    {morningBrief.friday_feeling.note}
+                  </p>
+                )}
               </div>
             )}
 

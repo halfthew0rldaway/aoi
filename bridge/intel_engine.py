@@ -1755,6 +1755,58 @@ class IntelEngine:
         bom_rows = self.refresh_hardware_targets()
         bom_hits = [b["slot"] for b in bom_rows if "Hit" in str(b.get("verdict") or "") or "Favorable" in str(b.get("verdict") or "")]
 
+        overnight_learning: dict[str, Any] = {
+            "intel_digested": 0,
+            "rules_learned": 0,
+            "edges_learned": 0,
+            "gaps_researched": 0,
+            "top_topics": [],
+            "summary": "Memori inti & konteks standby.",
+        }
+        try:
+            from learning_engine import SelfLearningEngine
+
+            learner = SelfLearningEngine(self.workspace_dir, auto_init=False)
+            if (self.workspace_dir / "memory" / "aoi_learning.db").is_file() or nodes:
+                overnight_learning = learner.get_overnight_learning_summary(
+                    hours=24, intel_engine=self
+                )
+        except Exception:
+            pass
+
+        mood_title = "Tactical & Hyper-Sharp"
+        mood_source = ""
+        for cand_mood in (
+            self.workspace_dir / "brain" / "friday_mood.json",
+            self.workspace_dir / "friday_mood.json",
+        ):
+            if cand_mood.is_file():
+                try:
+                    m_data = json.loads(cand_mood.read_text(encoding="utf-8"))
+                    if isinstance(m_data, dict):
+                        mood_source = str(
+                            m_data.get("mood") or m_data.get("title") or m_data.get("state") or ""
+                        ).strip()
+                        if mood_source:
+                            mood_title = _strip_emojis(mood_source) or mood_title
+                            break
+                except Exception:
+                    pass
+
+        digested_n = int(overnight_learning.get("intel_digested") or 0)
+        if guard["level"] == "CRITICAL":
+            feeling_note = f"{mood_title} — Beban VPS lagi agak berat ({guard['level']}), tapi otak inti tetep fokus."
+        elif digested_n > 0:
+            feeling_note = f"{mood_title} — Berasa makin tajam habis nyerna {digested_n} intel update semalam; siap gas bareng lu, Bleu."
+        else:
+            feeling_note = f"{mood_title} — Kondisi tenang & fokus, siap nemenin lu eksekusi hari ini, Bleu."
+
+        friday_feeling = {
+            "mood_title": mood_title,
+            "guard_level": guard["level"],
+            "note": feeling_note,
+        }
+
         brief = {
             "brief_date": today_wib,
             "generated_at": now_str,
@@ -1762,13 +1814,17 @@ class IntelEngine:
             "campus_summary": kuliah_line,
             "guard_level": guard["level"],
             "bom_signals": bom_hits,
+            "overnight_learning": overnight_learning,
+            "friday_feeling": friday_feeling,
             "highlights": [
                 {"id": n["id"], "category": n["category"], "title": n["title"], "summary": n["summary"]}
                 for n in top_intel
             ],
             "spoken_summary": (
                 f"Selamat pagi Bleu. Ringkasan {today_wib}: {weather_line} "
-                + f"{kuliah_line} Status sistem {guard['level']}."
+                f"{kuliah_line} "
+                f"Rangkuman belajar semalam: {overnight_learning['summary']} "
+                f"Perasaan gw hari ini: {feeling_note}"
             ),
         }
 
@@ -2722,6 +2778,27 @@ class IntelEngine:
             }
         )
 
+        # Immediately digest new/updated intel into Friday's self-learning & semantic vector memory
+        if (created_count > 0 or merged_count > 0) and not _is_test_or_disabled():
+            try:
+                from brain_notes import SecondBrainStore
+                from learning_engine import SelfLearningEngine
+                from vector_engine import VectorEngine
+
+                learner = SelfLearningEngine(self.workspace_dir, auto_init=False)
+                learner.digest_intel_nodes(nodes=touched_nodes, intel_engine=self)
+                sb = SecondBrainStore(self.workspace_dir, auto_init=False)
+                ve = VectorEngine(self.workspace_dir)
+                await asyncio.to_thread(
+                    ve.sync_all,
+                    learning_engine=learner,
+                    second_brain=sb,
+                    intel_engine=self,
+                    force=False,
+                )
+            except Exception:
+                pass
+
         return {
             "ok": True,
             "batch_id": batch_id,
@@ -2771,6 +2848,7 @@ class IntelEngine:
 
                                 learner = SelfLearningEngine(self.workspace_dir, auto_init=False)
                                 sb = SecondBrainStore(self.workspace_dir, auto_init=False)
+                                learner.scan_knowledge_gaps(intel_engine=self, second_brain=sb)
                                 next_gap = learner.get_next_open_gap()
                                 if next_gap is not None:
                                     await learner.research_gap(
@@ -2782,6 +2860,8 @@ class IntelEngine:
                                 if top_interest:
                                     await self.crawl_custom_topic(top_interest)
                                     learner.mark_interest_crawled(top_interest)
+                                if (now_wib.hour % 6) == 0 and now_wib.minute < 35:
+                                    learner.run_dream_consolidation(second_brain=sb, intel_engine=self)
                             except Exception:
                                 pass
                             self.live_progress["last_summary"] = (

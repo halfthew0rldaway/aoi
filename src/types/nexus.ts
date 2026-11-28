@@ -285,6 +285,20 @@ export type IntelMorningBrief = {
   campus_summary: string;
   guard_level: string;
   bom_signals: string[];
+  overnight_learning?: {
+    hours?: number;
+    intel_digested: number;
+    rules_learned: number;
+    edges_learned: number;
+    gaps_researched: number;
+    top_topics?: string[];
+    summary: string;
+  };
+  friday_feeling?: {
+    mood_title: string;
+    guard_level: string;
+    note: string;
+  };
   highlights: Array<{
     id: number;
     category: string;

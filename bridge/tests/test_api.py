@@ -1416,6 +1416,38 @@ def test_self_learning_all_five_metacognitive_loops(tmp_path: Path) -> None:
     assert cryst_res.status_code == 200
     draft = cryst_res.json()["draft"]
     assert draft["vetter_passed"] is True
+
+    # 6. Intel Digestion -> Overnight Learning Summary + Morning Brief Feeling
+    from learning_engine import SelfLearningEngine
+    from intel_engine import IntelEngine
+
+    ie = IntelEngine(ws, auto_init=False)
+    ie.upsert_node(
+        topic_key="ai_ml:deepseek-v4-update",
+        category="ai_ml",
+        title="DeepSeek V4.1 Fast Tooling",
+        summary="Lower latency structured tool calling.",
+        personal_relevance="Speeds up AOI Friday responses.",
+        status="verified",
+        confidence=0.88,
+    )
+    learner = SelfLearningEngine(ws, auto_init=False)
+    dig = learner.digest_intel_nodes(intel_engine=ie)
+    assert dig["ok"] is True
+    assert dig["digested"] >= 1
+    assert dig["auto_promoted"] >= 1
+
+    ov = learner.get_overnight_learning_summary(hours=24, intel_engine=ie)
+    assert ov["intel_digested"] >= 1
+    assert "summary" in ov and ov["summary"]
+
+    brief_res = client.post("/api/intel/morning-brief")
+    assert brief_res.status_code == 200
+    brief_data = brief_res.json()["brief"]
+    assert "overnight_learning" in brief_data
+    assert "friday_feeling" in brief_data
+    assert brief_data["friday_feeling"]["mood_title"]
+    assert "Rangkuman belajar semalam" in brief_data["spoken_summary"]
     inst_res = client.post(f"/api/learning/skills/{draft['id']}/install")
     assert inst_res.status_code == 200
     assert (ws / "skills" / draft["slug"] / "SKILL.md").is_file()

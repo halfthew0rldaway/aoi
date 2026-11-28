@@ -1478,6 +1478,211 @@ class SelfLearningEngine:
             finally:
                 conn.close()
 
+    def digest_intel_nodes(
+        self,
+        *,
+        nodes: list[dict[str, Any]] | None = None,
+        intel_engine: Any | None = None,
+        max_nodes: int = 20,
+    ) -> dict[str, Any]:
+        """Autonomously digest crawled intel nodes into learned rules, causal edges, and Hermes memory."""
+        self.ensure_schema()
+        source_nodes = list(nodes or [])
+        if not source_nodes and intel_engine is not None and getattr(intel_engine, "db_path", None) and intel_engine.db_path.is_file():
+            source_nodes = intel_engine.list_nodes(limit=max_nodes)
+
+        digested = 0
+        rules_staged = 0
+        edges_staged = 0
+        auto_promoted = 0
+
+        for node in source_nodes[:max_nodes]:
+            title = str(node.get("title") or "").strip()
+            summary = str(node.get("summary") or "").strip()
+            category = str(node.get("category") or "intel").strip() or "intel"
+            relevance = str(node.get("personal_relevance") or "").strip()
+            status = str(node.get("status") or "candidate").strip().lower()
+            try:
+                conf = float(node.get("confidence") or 0.72)
+            except (TypeError, ValueError):
+                conf = 0.72
+
+            if not title or not summary:
+                continue
+            if status not in {"verified", "candidate"} or conf < 0.70:
+                continue
+
+            digested += 1
+            lesson_text = f"[{category}] {title}: {summary}"
+            if relevance:
+                lesson_text = f"{lesson_text} (Relevance: {relevance})"
+            lesson_text = lesson_text[:280]
+
+            if self._propose_candidate(
+                kind="rule",
+                category=category[:40],
+                lesson_or_cause=lesson_text,
+                confidence=round(min(0.95, conf), 2),
+                source_loop="intel_digest",
+                source_ref=f"intel:{node.get('id') or _slugify(title)[:24]}",
+            ):
+                rules_staged += 1
+
+            cause = _slugify(title)[:42]
+            eff = _slugify(category)[:42]
+            if cause and eff and cause != eff:
+                if self._propose_candidate(
+                    kind="causal_edge",
+                    category=category[:40],
+                    lesson_or_cause=cause,
+                    relation="updates",
+                    effect=eff,
+                    confidence=round(min(0.92, conf), 2),
+                    source_loop="intel_digest",
+                    source_ref=f"intel:{node.get('id') or _slugify(title)[:24]}",
+                ):
+                    edges_staged += 1
+
+        # Auto-promote high-confidence intel_digest candidates directly into fast Hermes FTS5/graph memory
+        with self._lock:
+            conn = self._connect()
+            try:
+                high_conf_rows = conn.execute(
+                    """
+                    SELECT * FROM learned_candidates
+                    WHERE status = 'candidate' AND source_loop = 'intel_digest' AND confidence >= 0.78
+                    ORDER BY id DESC LIMIT 12
+                    """
+                ).fetchall()
+            finally:
+                conn.close()
+
+        for row in high_conf_rows:
+            cand = dict(row)
+            if self._promote_to_hermes(cand):
+                with self._lock:
+                    conn = self._connect()
+                    try:
+                        conn.execute(
+                            "UPDATE learned_candidates SET status = 'promoted', decided_at = ? WHERE id = ?",
+                            (_now_wib_str(), cand["id"]),
+                        )
+                        conn.commit()
+                        auto_promoted += 1
+                    finally:
+                        conn.close()
+
+        return {
+            "ok": True,
+            "digested": digested,
+            "rules_staged": rules_staged,
+            "edges_staged": edges_staged,
+            "auto_promoted": auto_promoted,
+        }
+
+    def get_overnight_learning_summary(
+        self,
+        *,
+        hours: int = 24,
+        intel_engine: Any | None = None,
+    ) -> dict[str, Any]:
+        """Summarize what Friday learned over the last N hours for Morning Brief & chat."""
+        self.ensure_schema()
+        cutoff_str = (_now_wib() - timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S WIB")
+        cutoff_ts = time.time() - (hours * 3600)
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                recent_cands = [
+                    dict(r)
+                    for r in conn.execute(
+                        """
+                        SELECT kind, category, lesson_or_cause, status, source_loop, created_at
+                        FROM learned_candidates
+                        WHERE created_at >= ?
+                        ORDER BY id DESC LIMIT 40
+                        """,
+                        (cutoff_str,),
+                    ).fetchall()
+                ]
+                gaps_done = conn.execute(
+                    "SELECT COUNT(*) AS c FROM knowledge_gaps WHERE status = 'researched' AND resolved_at >= ?",
+                    (cutoff_str,),
+                ).fetchone()["c"]
+                facts_recent = conn.execute(
+                    "SELECT COUNT(*) AS c FROM personal_facts WHERE status = 'active' AND updated_at >= ?",
+                    (cutoff_str,),
+                ).fetchone()["c"]
+                dreams_recent = conn.execute(
+                    "SELECT COUNT(*) AS c FROM dream_runs WHERE ran_at >= ?",
+                    (cutoff_str,),
+                ).fetchone()["c"]
+            finally:
+                conn.close()
+
+        intel_nodes_recent: list[dict[str, Any]] = []
+        if intel_engine is not None and getattr(intel_engine, "db_path", None) and intel_engine.db_path.is_file():
+            try:
+                intel_nodes_recent = [
+                    n
+                    for n in intel_engine.list_nodes(limit=40)
+                    if float(n.get("updated_ts") or 0) >= cutoff_ts
+                ]
+            except Exception:
+                intel_nodes_recent = []
+
+        rules_learned = sum(1 for c in recent_cands if c.get("kind") == "rule")
+        edges_learned = sum(1 for c in recent_cands if c.get("kind") == "causal_edge")
+        intel_digested = len(intel_nodes_recent)
+
+        top_topics: list[str] = []
+        seen_topics: set[str] = set()
+        for n in intel_nodes_recent:
+            t = str(n.get("title") or "").strip()
+            if t and t not in seen_topics:
+                seen_topics.add(t)
+                top_topics.append(t)
+            if len(top_topics) >= 3:
+                break
+        if len(top_topics) < 3:
+            for c in recent_cands:
+                if c.get("kind") == "rule":
+                    t = str(c.get("lesson_or_cause") or "").strip()[:90]
+                    if t and t not in seen_topics:
+                        seen_topics.add(t)
+                        top_topics.append(t)
+                    if len(top_topics) >= 3:
+                        break
+
+        parts: list[str] = []
+        if intel_digested > 0:
+            parts.append(f"nyerna {intel_digested} intel update")
+        if rules_learned > 0 or edges_learned > 0:
+            parts.append(f"nambah {rules_learned} insight & {edges_learned} koneksi kausal")
+        if gaps_done > 0:
+            parts.append(f"riset {gaps_done} knowledge gap")
+        if facts_recent > 0:
+            parts.append(f"nyimpen {facts_recent} konteks personal baru")
+
+        if parts:
+            topic_tail = f" Topik utama: {'; '.join(top_topics[:2])}." if top_topics else ""
+            summary_text = f"Dalam 24 jam terakhir gw {', '.join(parts)}.{topic_tail}"
+        else:
+            summary_text = "Belum ada intel baru masuk semalam — memori inti & konteks lu tetep standby."
+
+        return {
+            "hours": hours,
+            "intel_digested": intel_digested,
+            "rules_learned": rules_learned,
+            "edges_learned": edges_learned,
+            "gaps_researched": int(gaps_done),
+            "personal_facts_learned": int(facts_recent),
+            "dream_runs": int(dreams_recent),
+            "top_topics": top_topics,
+            "summary": summary_text,
+        }
+
     def get_status(self) -> dict[str, Any]:
         self.ensure_schema()
         today_prefix = _now_wib().strftime("%Y-%m-%d")
