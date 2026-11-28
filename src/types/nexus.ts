@@ -898,6 +898,25 @@ export type DreamRunItem = {
   ran_at: string;
 };
 
+export type MarketAssetTicker = {
+  symbol: string;
+  name: string;
+  kind: "crypto" | "gold";
+  price_usd: number;
+  price_idr: number;
+  unit_idr?: string;
+  change_24h: number;
+};
+
+export type LiveMarketsResponse = {
+  ok: boolean;
+  source: string;
+  stale: boolean;
+  usd_idr: number;
+  assets: MarketAssetTicker[];
+  checked_at: string;
+};
+
 export type LearningStatusResponse = {
   ok: boolean;
   installed_learning_skills: string[];

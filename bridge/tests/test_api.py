@@ -1405,6 +1405,17 @@ def test_self_learning_all_five_metacognitive_loops(tmp_path: Path) -> None:
     assert inst_res.status_code == 200
     assert (ws / "skills" / draft["slug"] / "SKILL.md").is_file()
 
+    # 6. Live Crypto & Gold Markets API fallback + new categories registered
+    mkt_res = client.get("/api/intel/markets")
+    assert mkt_res.status_code == 200
+    mbody = mkt_res.json()
+    assert mbody["ok"] is True
+    syms = {a["symbol"] for a in mbody["assets"]}
+    assert {"BTC", "ETH", "SOL", "XAU"}.issubset(syms)
+    from intel_engine import CATEGORIES
+
+    assert {"indonesia_politics", "crypto", "gold_markets"}.issubset(set(CATEGORIES))
+
 
 
 

@@ -16,6 +16,7 @@ import type {
   IntelWatchlist,
   KulonStudioResponse,
   LearningStatusResponse,
+  LiveMarketsResponse,
   LiveTelemetryResponse,
   MemoryGraphData,
   NodeActionResult,
@@ -348,6 +349,12 @@ export const nexusApi = {
 
   fetchIntelStatus(): Promise<IntelStatusResponse> {
     return requestJson<IntelStatusResponse>("/api/intel/status");
+  },
+
+  fetchLiveMarkets(force = false): Promise<LiveMarketsResponse> {
+    return requestJson<LiveMarketsResponse>(
+      force ? "/api/intel/markets?force=true" : "/api/intel/markets",
+    );
   },
 
   fetchIntelProgress(): Promise<IntelLiveProgress & { guard: IntelResourceGuard; checked_at: string }> {

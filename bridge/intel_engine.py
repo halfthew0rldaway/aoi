@@ -35,6 +35,9 @@ CATEGORIES: tuple[str, ...] = (
     "gaming",
     "weather_commute",
     "indonesia_tech",
+    "indonesia_politics",
+    "crypto",
+    "gold_markets",
 )
 
 DEFAULT_FEEDS: list[dict[str, Any]] = [
@@ -198,6 +201,105 @@ DEFAULT_FEEDS: list[dict[str, Any]] = [
         "url": "https://news.google.com/rss/search?q=ekonomi+digital+OR+kurs+rupiah+OR+Bank+Indonesia&hl=id&gl=ID&ceid=ID:id",
         "trust_score": 0.79,
     },
+    # ── Indonesia Politics (Balanced Multi-Source) ──────────────────────────
+    {
+        "feed_id": "antara_politik_rss",
+        "category": "indonesia_politics",
+        "label": "ANTARA News Politik Indonesia",
+        "kind": "rss",
+        "url": "https://www.antaranews.com/rss/politik.xml",
+        "trust_score": 0.88,
+    },
+    {
+        "feed_id": "cnn_id_nasional_rss",
+        "category": "indonesia_politics",
+        "label": "CNN Indonesia Nasional & Politik",
+        "kind": "rss",
+        "url": "https://www.cnnindonesia.com/nasional/rss",
+        "trust_score": 0.84,
+    },
+    {
+        "feed_id": "tempo_nasional_rss",
+        "category": "indonesia_politics",
+        "label": "Tempo Nasional & Kebijakan",
+        "kind": "rss",
+        "url": "https://rss.tempo.co/nasional",
+        "trust_score": 0.85,
+    },
+    {
+        "feed_id": "bbc_indonesia_rss",
+        "category": "indonesia_politics",
+        "label": "BBC Indonesia News",
+        "kind": "rss",
+        "url": "https://feeds.bbci.co.uk/indonesia/rss.xml",
+        "trust_score": 0.90,
+    },
+    {
+        "feed_id": "gnews_id_politik",
+        "category": "indonesia_politics",
+        "label": "Google News Politik Indonesia (DPR/Kabinet/KPK/MK)",
+        "kind": "rss",
+        "url": "https://news.google.com/rss/search?q=politik+Indonesia+OR+DPR+OR+kabinet+OR+KPK+OR+MK+OR+kebijakan+pemerintah&hl=id&gl=ID&ceid=ID:id",
+        "trust_score": 0.80,
+    },
+    # ── Crypto (Free Live Price APIs + News RSS) ────────────────────────────
+    {
+        "feed_id": "coingecko_crypto_api",
+        "category": "crypto",
+        "label": "CoinGecko Live Crypto & Gold Token API (USD/IDR)",
+        "kind": "coingecko_json",
+        "url": "https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum,solana,tether-gold,pax-gold&vs_currencies=usd,idr&include_24hr_change=true",
+        "trust_score": 0.95,
+    },
+    {
+        "feed_id": "indodax_idr_api",
+        "category": "crypto",
+        "label": "Indodax Indonesia IDR Crypto Market API",
+        "kind": "indodax_json",
+        "url": "https://indodax.com/api/summaries",
+        "trust_score": 0.93,
+    },
+    {
+        "feed_id": "coindesk_rss",
+        "category": "crypto",
+        "label": "CoinDesk Crypto News",
+        "kind": "rss",
+        "url": "https://www.coindesk.com/arc/outboundfeeds/rss/",
+        "trust_score": 0.86,
+    },
+    {
+        "feed_id": "cointelegraph_rss",
+        "category": "crypto",
+        "label": "Cointelegraph Markets & Web3",
+        "kind": "rss",
+        "url": "https://cointelegraph.com/rss",
+        "trust_score": 0.83,
+    },
+    {
+        "feed_id": "gnews_crypto_id",
+        "category": "crypto",
+        "label": "Google News Kripto & Regulasi OJK Indonesia",
+        "kind": "rss",
+        "url": "https://news.google.com/rss/search?q=Bitcoin+OR+Ethereum+OR+Solana+OR+kripto+Indonesia+OJK&hl=id&gl=ID&ceid=ID:id",
+        "trust_score": 0.80,
+    },
+    # ── Gold & Emas Antam / Spot XAU (Live API + News RSS) ──────────────────
+    {
+        "feed_id": "gold_spot_api",
+        "category": "gold_markets",
+        "label": "Gold Spot XAU/USD + Estimasi IDR/gram API",
+        "kind": "gold_spot_json",
+        "url": "https://api.gold-api.com/price/XAU",
+        "trust_score": 0.96,
+    },
+    {
+        "feed_id": "gnews_gold_antam",
+        "category": "gold_markets",
+        "label": "Harga Emas Antam, Logam Mulia & XAU Dunia",
+        "kind": "rss",
+        "url": "https://news.google.com/rss/search?q=harga+emas+Antam+OR+Logam+Mulia+OR+harga+emas+dunia+XAU&hl=id&gl=ID&ceid=ID:id",
+        "trust_score": 0.84,
+    },
 ]
 
 DEFAULT_WATCHLISTS: list[dict[str, Any]] = [
@@ -241,6 +343,27 @@ DEFAULT_WATCHLISTS: list[dict[str, Any]] = [
         "label": "Indonesia Tech & Rupiah Macro Signals",
         "kind": "topic",
         "pattern": "indonesia|rupiah|idr|data center|komdigi|startup",
+        "threshold": None,
+    },
+    {
+        "id": "watch-id-politics",
+        "label": "Indonesia Politics, DPR, Cabinet & Policy",
+        "kind": "topic",
+        "pattern": "dpr|kabinet|prabowo|kpk|mahkamah konstitusi|ruu|pemerintah|politik|apbn|pajak|ppn",
+        "threshold": None,
+    },
+    {
+        "id": "watch-crypto-movers",
+        "label": "Crypto Volatility & OJK Regulation (BTC/ETH/SOL)",
+        "kind": "topic",
+        "pattern": "bitcoin|btc|ethereum|eth|solana|sol|crypto|kripto|ojk|etf|indodax",
+        "threshold": None,
+    },
+    {
+        "id": "watch-gold-antam",
+        "label": "Gold Spot XAU & Emas Antam IDR Signals",
+        "kind": "topic",
+        "pattern": "emas|antam|logam mulia|gold|xau|bullion|buyback",
         "threshold": None,
     },
 ]
@@ -457,6 +580,12 @@ def _compute_personal_relevance(category: str, text_blob: str) -> str:
         notes.append("Matches Bleu's Dota 2 Turbo / Deadlock / IDR Deals radar")
     if any(k in lower for k in ("rain", "hujan", "bekasi", "cikarang", "cuaca")) or category == "weather_commute":
         notes.append("Impacts Pekayon <-> Cikarang 24.3 km commute window")
+    if category == "indonesia_politics" or any(k in lower for k in ("dpr", "kabinet", "kpk", "ruu", "apbn", "politik")):
+        notes.append("Indonesia political & public-policy briefing (multi-source)")
+    if category == "crypto" or any(k in lower for k in ("bitcoin", "ethereum", "solana", "kripto", "indodax")):
+        notes.append("Live crypto market & Indonesia IDR liquidity signal")
+    if category == "gold_markets" or any(k in lower for k in ("emas", "antam", "logam mulia", "xau", "gold")):
+        notes.append("Gold spot XAU/USD & Indonesia Emas Antam IDR hedge signal")
     return " | ".join(notes[:2]) if notes else f"Tracked under {category} watchlist"
 
 
@@ -2144,11 +2273,96 @@ class IntelEngine:
                     for v in vulns
                     if v.get("cveID")
                 ]
+
+            if kind == "coingecko_json" and isinstance(data, dict):
+                hour_stamp = _now_wib().strftime("%Y-%m-%d-%H")
+                out_cg: list[dict[str, Any]] = []
+                coin_meta = (
+                    ("bitcoin", "Bitcoin (BTC)"),
+                    ("ethereum", "Ethereum (ETH)"),
+                    ("solana", "Solana (SOL)"),
+                )
+                parts: list[str] = []
+                for cid, label in coin_meta:
+                    c = data.get(cid)
+                    if not isinstance(c, dict) or not c.get("usd"):
+                        continue
+                    usd = float(c.get("usd") or 0)
+                    idr = int(float(c.get("idr") or 0))
+                    chg = float(c.get("usd_24h_change") or 0)
+                    sign = "+" if chg >= 0 else ""
+                    parts.append(f"{label}: ${usd:,.2f} / Rp {idr:,} ({sign}{chg:.2f}% 24h)".replace(",", "."))
+                if parts:
+                    out_cg.append(
+                        {
+                            "title": f"[Live Crypto] BTC, ETH & SOL Spot Snapshot ({_now_wib().strftime('%H:%M WIB')})",
+                            "summary": " · ".join(parts),
+                            "url": f"https://www.coingecko.com/#aoi-crypto-{hour_stamp}",
+                            "published_at": _now_wib_str(),
+                            "category": cat,
+                            "trust_score": trust,
+                        }
+                    )
+                return out_cg
+
+            if kind == "indodax_json" and isinstance(data, dict):
+                tickers = data.get("tickers") or {}
+                hour_stamp = _now_wib().strftime("%Y-%m-%d-%H")
+                pairs = (("btc_idr", "BTC/IDR"), ("eth_idr", "ETH/IDR"), ("sol_idr", "SOL/IDR"), ("usdt_idr", "USDT/IDR"))
+                parts = []
+                for key, label in pairs:
+                    tk = tickers.get(key)
+                    if not isinstance(tk, dict) or not tk.get("last"):
+                        continue
+                    last_p = int(float(tk["last"]))
+                    parts.append(f"{label}: Rp {last_p:,}".replace(",", "."))
+                if parts:
+                    return [
+                        {
+                            "title": f"[Indodax IDR] Kurs Kripto Rupiah ({_now_wib().strftime('%H:%M WIB')})",
+                            "summary": " · ".join(parts),
+                            "url": f"https://indodax.com/market/BTCIDR#aoi-{hour_stamp}",
+                            "published_at": _now_wib_str(),
+                            "category": cat,
+                            "trust_score": trust,
+                        }
+                    ]
+                return []
+
+            if kind == "gold_spot_json" and isinstance(data, dict):
+                xau_usd = float(data.get("price") or 0)
+                if xau_usd <= 0:
+                    return []
+                usd_idr = 16000.0
+                try:
+                    er_resp = await client.get("https://open.er-api.com/v6/latest/USD")
+                    if er_resp.status_code == 200:
+                        rates = (er_resp.json() or {}).get("rates") or {}
+                        if rates.get("IDR"):
+                            usd_idr = float(rates["IDR"])
+                except Exception:
+                    pass
+                idr_per_gram = int(round((xau_usd * usd_idr) / 31.1034768))
+                hour_stamp = _now_wib().strftime("%Y-%m-%d-%H")
+                return [
+                    {
+                        "title": f"[Live Gold XAU] Emas Spot ${xau_usd:,.2f}/oz (~Rp {idr_per_gram:,}/gram)".replace(",", "."),
+                        "summary": (
+                            f"Harga emas spot dunia XAU/USD di ${xau_usd:,.2f} per troy ounce. "
+                            f"Dengan kurs USD/IDR Rp {int(round(usd_idr)):,}, estimasi harga spot emas murni sekitar "
+                            f"Rp {idr_per_gram:,}/gram (harga ritel Antam/Logam Mulia biasanya membawa premium cetak & pajak)."
+                        ).replace(",", "."),
+                        "url": f"https://api.gold-api.com/price/XAU#aoi-gold-{hour_stamp}",
+                        "published_at": _now_wib_str(),
+                        "category": cat,
+                        "trust_score": trust,
+                    }
+                ]
         return []
 
     @staticmethod
     def _balance_articles_by_category(
-        raw_articles: list[dict[str, Any]], max_items: int = 24
+        raw_articles: list[dict[str, Any]], max_items: int = 44
     ) -> list[dict[str, Any]]:
         """Round-robin pick articles across every category so early feeds never starve weather/campus/id_tech."""
         buckets: dict[str, list[dict[str, Any]]] = {}
@@ -2566,6 +2780,159 @@ class IntelEngine:
                 except RuntimeError:
                     pass
         return self._auto_enabled
+
+    async def get_live_markets(self, force: bool = False) -> dict[str, Any]:
+        """Fetch live BTC, ETH, SOL, Gold XAU (USD/oz + IDR/gram) & USD/IDR with multi-provider + disk cache fallback."""
+        cache_path = self.mem_dir / "markets_cache.json"
+        now_ts = time.monotonic()
+        cached_mem = getattr(self, "_markets_cache", None)
+        cached_ts = float(getattr(self, "_markets_cache_ts", 0.0))
+        if not force and cached_mem and (now_ts - cached_ts) < 300:
+            return dict(cached_mem)
+
+        def _read_disk() -> dict[str, Any] | None:
+            if not cache_path.is_file():
+                return None
+            try:
+                d = json.loads(cache_path.read_text(encoding="utf-8"))
+                return d if isinstance(d, dict) else None
+            except (OSError, json.JSONDecodeError):
+                return None
+
+        if _is_test_or_disabled():
+            disk = _read_disk()
+            if disk:
+                return {**disk, "source": "disk_cache", "stale": True}
+            return {
+                "ok": True,
+                "source": "fallback",
+                "stale": True,
+                "usd_idr": 16000.0,
+                "assets": [
+                    {"symbol": "BTC", "name": "Bitcoin", "kind": "crypto", "price_usd": 60000.0, "price_idr": 960000000, "change_24h": 0.0},
+                    {"symbol": "ETH", "name": "Ethereum", "kind": "crypto", "price_usd": 2500.0, "price_idr": 40000000, "change_24h": 0.0},
+                    {"symbol": "SOL", "name": "Solana", "kind": "crypto", "price_usd": 140.0, "price_idr": 2240000, "change_24h": 0.0},
+                    {"symbol": "XAU", "name": "Gold Spot", "kind": "gold", "price_usd": 2650.0, "price_idr": 1363000, "unit_idr": "/gram", "change_24h": 0.0},
+                ],
+                "checked_at": _now_wib_str(),
+            }
+
+        usd_idr = 16000.0
+        cg_data: dict[str, Any] = {}
+        indodax_tickers: dict[str, Any] = {}
+        xau_usd = 0.0
+        sources_used: list[str] = []
+
+        async with httpx.AsyncClient(timeout=7.0, headers={"User-Agent": "aoi/1.0"}) as client:
+            async def _get_json(url: str) -> Any:
+                try:
+                    r = await client.get(url)
+                    if r.status_code == 200:
+                        return r.json()
+                except Exception:
+                    return None
+                return None
+
+            cg_res, ind_res, gold_res, er_res = await asyncio.gather(
+                _get_json("https://api.coingecko.com/api/v3/simple/price?ids=bitcoin,ethereum,solana,pax-gold,tether-gold&vs_currencies=usd,idr&include_24hr_change=true"),
+                _get_json("https://indodax.com/api/summaries"),
+                _get_json("https://api.gold-api.com/price/XAU"),
+                _get_json("https://open.er-api.com/v6/latest/USD"),
+            )
+
+        if isinstance(er_res, dict) and (er_res.get("rates") or {}).get("IDR"):
+            usd_idr = float(er_res["rates"]["IDR"])
+            sources_used.append("exchangerate-api")
+        if isinstance(cg_res, dict) and cg_res:
+            cg_data = cg_res
+            sources_used.append("coingecko")
+        if isinstance(ind_res, dict) and isinstance(ind_res.get("tickers"), dict):
+            indodax_tickers = ind_res["tickers"]
+            sources_used.append("indodax")
+            if usd_idr == 16000.0 and isinstance(indodax_tickers.get("usdt_idr"), dict):
+                try:
+                    usd_idr = float(indodax_tickers["usdt_idr"]["last"])
+                except (KeyError, ValueError, TypeError):
+                    pass
+        if isinstance(gold_res, dict) and gold_res.get("price"):
+            xau_usd = float(gold_res["price"])
+            sources_used.append("gold-api")
+
+        assets: list[dict[str, Any]] = []
+        for sym, name, cg_id, ind_key in (
+            ("BTC", "Bitcoin", "bitcoin", "btc_idr"),
+            ("ETH", "Ethereum", "ethereum", "eth_idr"),
+            ("SOL", "Solana", "solana", "sol_idr"),
+        ):
+            cg = cg_data.get(cg_id) if isinstance(cg_data.get(cg_id), dict) else {}
+            ind = indodax_tickers.get(ind_key) if isinstance(indodax_tickers.get(ind_key), dict) else {}
+            p_idr = int(float(ind["last"])) if ind.get("last") else int(float(cg.get("idr") or 0))
+            p_usd = float(cg.get("usd") or 0) or (round(p_idr / usd_idr, 2) if p_idr and usd_idr else 0.0)
+            chg = round(float(cg.get("usd_24h_change") or 0.0), 2)
+            if p_usd > 0 or p_idr > 0:
+                assets.append(
+                    {
+                        "symbol": sym,
+                        "name": name,
+                        "kind": "crypto",
+                        "price_usd": round(p_usd, 2),
+                        "price_idr": p_idr,
+                        "change_24h": chg,
+                    }
+                )
+
+        # Gold XAU (spot price USD/oz + calculated IDR/gram; fallback to pax-gold/tether-gold if gold-api fails)
+        gold_cg = (
+            cg_data.get("pax-gold")
+            if isinstance(cg_data.get("pax-gold"), dict)
+            else (cg_data.get("tether-gold") if isinstance(cg_data.get("tether-gold"), dict) else {})
+        )
+        if xau_usd <= 0 and gold_cg.get("usd"):
+            xau_usd = float(gold_cg["usd"])
+        gold_chg = round(float(gold_cg.get("usd_24h_change") or 0.0), 2)
+        if xau_usd > 0:
+            idr_per_gram = int(round((xau_usd * usd_idr) / 31.1034768))
+            assets.append(
+                {
+                    "symbol": "XAU",
+                    "name": "Gold Spot",
+                    "kind": "gold",
+                    "price_usd": round(xau_usd, 2),
+                    "price_idr": idr_per_gram,
+                    "unit_idr": "/gram",
+                    "change_24h": gold_chg,
+                }
+            )
+
+        if not assets:
+            disk = _read_disk()
+            if disk:
+                return {**disk, "source": "disk_cache_fallback", "stale": True}
+            return {
+                "ok": False,
+                "source": "offline",
+                "stale": True,
+                "usd_idr": usd_idr,
+                "assets": [],
+                "checked_at": _now_wib_str(),
+            }
+
+        payload = {
+            "ok": True,
+            "source": "+".join(sources_used) or "live",
+            "stale": False,
+            "usd_idr": round(usd_idr, 1),
+            "assets": assets,
+            "checked_at": _now_wib_str(),
+        }
+        self._markets_cache = payload
+        self._markets_cache_ts = now_ts
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            cache_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        except OSError:
+            pass
+        return payload
 
     def get_status_snapshot(self) -> dict[str, Any]:
         conn = self._connect()

@@ -529,6 +529,10 @@ def create_app(
     async def get_intel_status() -> dict[str, Any]:
         return intel_engine.get_status_snapshot()
 
+    @app.get("/api/intel/markets")
+    async def get_intel_markets(force: bool = Query(default=False)) -> dict[str, Any]:
+        return await intel_engine.get_live_markets(force=force)
+
     @app.get("/api/intel/progress")
     async def get_intel_progress() -> dict[str, Any]:
         return {

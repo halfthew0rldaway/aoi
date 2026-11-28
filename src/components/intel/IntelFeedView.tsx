@@ -26,8 +26,9 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { PaginationControls } from "@/components/ui/pagination-controls";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
 import type { IntelOperationsController } from "@/hooks/useIntelOperations";
+import { nexusApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import type { CanonicalIntelNode } from "@/types/nexus";
+import type { CanonicalIntelNode, LiveMarketsResponse } from "@/types/nexus";
 
 export interface IntelFeedViewProps {
   intelOps: IntelOperationsController;
@@ -39,6 +40,9 @@ type FeedTab = "briefings" | "bom" | "ops";
 
 const CATEGORY_OPTIONS: readonly { key: string; label: string }[] = [
   { key: "all", label: "All Topics" },
+  { key: "indonesia_politics", label: "Indonesia Politics" },
+  { key: "crypto", label: "Crypto" },
+  { key: "gold_markets", label: "Gold & Emas" },
   { key: "silicon", label: "Silicon & RAM/SSD" },
   { key: "ai_ml", label: "AI & Models" },
   { key: "infra_security", label: "Infra & CVEs" },
@@ -48,6 +52,9 @@ const CATEGORY_OPTIONS: readonly { key: string; label: string }[] = [
   { key: "weather_commute", label: "Weather & Commute" },
   { key: "indonesia_tech", label: "Indonesia Tech & IDR" },
 ];
+
+const IS_JSDOM =
+  typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
 
 const STATUS_OPTIONS: readonly {
   key: "all" | "verified" | "candidate" | "contested";
@@ -108,6 +115,25 @@ export function IntelFeedView({
   const [customTopic, setCustomTopic] = React.useState("");
   const [page, setPage] = React.useState(1);
   const [linkedIds, setLinkedIds] = React.useState<Record<number, boolean>>({});
+  const [markets, setMarkets] = React.useState<LiveMarketsResponse | null>(null);
+  const [marketsLoading, setMarketsLoading] = React.useState(false);
+
+  const loadMarkets = React.useCallback(async (force = false) => {
+    setMarketsLoading(true);
+    try {
+      const res = await nexusApi.fetchLiveMarkets(force);
+      setMarkets(res);
+    } catch {
+      // keep existing markets cleanly
+    } finally {
+      setMarketsLoading(false);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (IS_JSDOM) return;
+    void loadMarkets(false);
+  }, [loadMarkets]);
 
   const {
     intelStatus,
@@ -336,6 +362,88 @@ export function IntelFeedView({
           </button>
         </div>
       </div>
+
+      {/* Live Crypto, Gold Spot (XAU/IDR) & USD/IDR Markets Strip */}
+      {markets && markets.assets.length > 0 && (
+        <section
+          aria-label="Live Crypto and Gold Markets"
+          className="surface-card flex flex-col gap-2.5 p-3.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-medium text-[var(--text-primary)]">
+                Live Crypto &amp; Gold Markets
+              </span>
+              <Badge variant="neutral">
+                USD/IDR Rp {Math.round(markets.usd_idr).toLocaleString("id-ID")}
+              </Badge>
+              {markets.stale && <Badge variant="warning">Cached</Badge>}
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                {markets.source} · {markets.checked_at}
+              </span>
+              <button
+                type="button"
+                onClick={() => void loadMarkets(true)}
+                disabled={marketsLoading}
+                className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-45"
+              >
+                <RefreshCw className={marketsLoading ? "size-3 animate-spin" : "size-3"} />
+                <span>Refresh</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+            {markets.assets.map((asset) => {
+              const up = asset.change_24h >= 0;
+              return (
+                <button
+                  key={asset.symbol}
+                  type="button"
+                  onClick={() =>
+                    setCategoryFilter(asset.kind === "gold" ? "gold_markets" : "crypto")
+                  }
+                  className="flex flex-col gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/60 p-2.5 text-left transition-colors hover:border-[var(--border-default)]"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-mono text-xs font-semibold text-[var(--text-primary)]">
+                      {asset.symbol}{" "}
+                      <span className="font-sans font-normal text-[var(--text-muted)]">
+                        {asset.name}
+                      </span>
+                    </span>
+                    <span
+                      className={cn(
+                        "rounded px-1.5 py-0.5 font-mono-tabular text-[10px] font-medium",
+                        up
+                          ? "bg-[var(--status-success-bg)] text-[#86efac]"
+                          : "bg-[var(--status-danger-bg)] text-[#fca5a5]",
+                      )}
+                    >
+                      {up ? "+" : ""}
+                      {asset.change_24h.toFixed(2)}%
+                    </span>
+                  </div>
+                  <div className="font-mono-tabular text-sm font-semibold text-[var(--text-primary)]">
+                    ${asset.price_usd.toLocaleString("en-US", { maximumFractionDigits: 2 })}
+                    {asset.kind === "gold" ? (
+                      <span className="ml-1 text-[10px] font-normal text-[var(--text-muted)]">
+                        /oz
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="font-mono-tabular text-[11px] text-[var(--text-secondary)]">
+                    Rp {asset.price_idr.toLocaleString("id-ID")}
+                    {asset.unit_idr || ""}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </section>
+      )}
 
       {/* Always-Visible Autonomous Learning Pipeline & Live Progress */}
       <section

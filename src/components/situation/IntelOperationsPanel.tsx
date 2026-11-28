@@ -72,6 +72,10 @@ const CATEGORY_LABELS: Record<string, string> = {
   gaming: "Gaming",
   weather_commute: "Weather & Commute",
   infra_security: "Infra & Security",
+  indonesia_tech: "Indonesia Tech",
+  indonesia_politics: "Indonesia Politics",
+  crypto: "Crypto",
+  gold_markets: "Gold & Emas",
 };
 
 const RUNNABLE_CLIS = new Set([
