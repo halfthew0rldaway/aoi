@@ -289,6 +289,13 @@ export function App() {
     }
   }, [promptForAuth]);
 
+  // Auto-refresh Neural Graph whenever the user switches to it so newly learned nodes appear and flash in
+  React.useEffect(() => {
+    if (!initialLoading && activeSurface === "graph") {
+      void refreshMemoryGraph();
+    }
+  }, [activeSurface, initialLoading, refreshMemoryGraph]);
+
   const refreshPocketDockTasks = React.useCallback(async () => {
     try {
       const nextTasks = await nexusApi.fetchPocketDockTasks();
@@ -497,24 +504,7 @@ export function App() {
 
   const activeProtocol = pulse?.protocol ?? DEFAULT_PROTOCOL;
 
-  const renderSurface = () => {
-    if (initialLoading) {
-      return <NexusLoadingSkeleton />;
-    }
-
-    if (activeSurface === "chat") {
-      return (
-        <FridayChatView
-          pulse={pulse}
-          onAuthRequired={handleAuthRequired}
-          onOpenCouncil={() => handleSelectSurface("council")}
-          onTasksPushed={() => void loadAll()}
-          initialDraft={chatSeed}
-          onInitialDraftConsumed={() => setChatSeed(null)}
-        />
-      );
-    }
-
+  const renderSecondarySurface = () => {
     if (activeSurface === "situation") {
       return (
         <SituationView
@@ -662,15 +652,43 @@ export function App() {
               resetKey={activeSurface}
               onReset={() => void loadAll()}
             >
-              <motion.div
-                key={initialLoading ? "loading" : activeSurface}
-                initial={reducedMotion ? false : { opacity: 0, y: 6 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.18, ease: "easeOut" }}
-                className="flex min-h-0 flex-1 flex-col bg-[var(--bg-base)]"
-              >
-                {renderSurface()}
-              </motion.div>
+              {initialLoading ? (
+                <div className="flex min-h-0 flex-1 flex-col bg-[var(--bg-base)]">
+                  <NexusLoadingSkeleton />
+                </div>
+              ) : (
+                <>
+                  {/* Keep FridayChatView mounted so active streams, drafts & replies keep running in the background across tabs */}
+                  <div
+                    className={
+                      activeSurface === "chat"
+                        ? "flex min-h-0 flex-1 flex-col bg-[var(--bg-base)]"
+                        : "hidden"
+                    }
+                    aria-hidden={activeSurface !== "chat"}
+                  >
+                    <FridayChatView
+                      pulse={pulse}
+                      onAuthRequired={handleAuthRequired}
+                      onOpenCouncil={() => handleSelectSurface("council")}
+                      onTasksPushed={() => void loadAll()}
+                      initialDraft={chatSeed}
+                      onInitialDraftConsumed={() => setChatSeed(null)}
+                    />
+                  </div>
+                  {activeSurface !== "chat" && (
+                    <motion.div
+                      key={activeSurface}
+                      initial={reducedMotion ? false : { opacity: 0, y: 6 }}
+                      animate={{ opacity: 1, y: 0 }}
+                      transition={{ duration: 0.18, ease: "easeOut" }}
+                      className="flex min-h-0 flex-1 flex-col bg-[var(--bg-base)]"
+                    >
+                      {renderSecondarySurface()}
+                    </motion.div>
+                  )}
+                </>
+              )}
             </SurfaceErrorBoundary>
           </main>
         </div>

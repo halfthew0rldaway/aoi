@@ -36,12 +36,54 @@ function truncateLabel(text: string, max = 28): string {
   return text.length <= max ? text : `${text.slice(0, max - 1)}…`;
 }
 
+const SEEN_NODES_STORAGE_KEY = "aoi.graph.seenNodeIds.v1";
+const NEW_NODE_FLASH_HEX = "#facc15"; // Electric gold flash before morphing into native node color
+const NEW_NODE_RING_HEX = "#38bdf8"; // Electric cyan synaptic shockwave ring
+const NEW_NODE_FLASH_MS = 3800;
+
 function hexToRgba(hex: string, alpha: number): string {
   const clean = hex.replace("#", "");
   const r = parseInt(clean.slice(0, 2), 16);
   const g = parseInt(clean.slice(2, 4), 16);
   const b = parseInt(clean.slice(4, 6), 16);
   return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function lerpHexColor(hexA: string, hexB: string, t: number): string {
+  const clamped = Math.max(0, Math.min(1, t));
+  const a = hexA.replace("#", "");
+  const b = hexB.replace("#", "");
+  const r1 = parseInt(a.slice(0, 2), 16);
+  const g1 = parseInt(a.slice(2, 4), 16);
+  const b1 = parseInt(a.slice(4, 6), 16);
+  const r2 = parseInt(b.slice(0, 2), 16);
+  const g2 = parseInt(b.slice(2, 4), 16);
+  const b2 = parseInt(b.slice(4, 6), 16);
+  const r = Math.round(r1 + (r2 - r1) * clamped);
+  const g = Math.round(g1 + (g2 - g1) * clamped);
+  const bl = Math.round(b1 + (b2 - b1) * clamped);
+  return `#${r.toString(16).padStart(2, "0")}${g.toString(16).padStart(2, "0")}${bl.toString(16).padStart(2, "0")}`;
+}
+
+function readSeenNodeIds(): Set<string> | null {
+  try {
+    const raw = window.localStorage.getItem(SEEN_NODES_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    return new Set(parsed.filter((x): x is string => typeof x === "string"));
+  } catch {
+    return null;
+  }
+}
+
+function writeSeenNodeIds(ids: Iterable<string>): void {
+  try {
+    const arr = Array.from(new Set(ids)).slice(-4000);
+    window.localStorage.setItem(SEEN_NODES_STORAGE_KEY, JSON.stringify(arr));
+  } catch {
+    // ignore quota/private-mode storage errors
+  }
 }
 
 export function detectCanvas2DSupport(): boolean {
@@ -87,12 +129,14 @@ export function ObsidianForceGraph({
   });
   const [forces, setForces] = React.useState<ForceParams>(DEFAULT_FORCE_PARAMS);
   const [hoveredLabel, setHoveredLabel] = React.useState<string | null>(null);
+  const [recentNewCount, setRecentNewCount] = React.useState<number>(0);
 
   // Build Obsidian topology while preserving existing node coordinates across minor updates
   const prevPositionsRef = React.useRef<Map<string, { x: number; y: number }>>(
     new Map(),
   );
   const spawnTimesRef = React.useRef<Map<string, number>>(new Map());
+  const birthFlashRef = React.useRef<Map<string, number>>(new Map());
   const simNodesRef = React.useRef<ObsidianSimNode[]>([]);
   const simEdgesRef = React.useRef<ObsidianSimEdge[]>([]);
   const alphaRef = React.useRef(1);
@@ -166,10 +210,35 @@ export function ObsidianForceGraph({
     return counts;
   }, [built.nodes]);
 
-  // Seed simulation nodes, preserving coordinates for surviving nodes and pre-settling smoothly
+  // Seed simulation nodes, detect genuinely new nodes vs last-seen snapshot, and trigger staggered flash-in
   React.useEffect(() => {
     const prev = prevPositionsRef.current;
     const nowPerf = typeof performance !== "undefined" ? performance.now() : Date.now();
+
+    const realNodeIds = built.nodes
+      .filter((n) => n.kind !== "hub")
+      .map((n) => n.id);
+    if (realNodeIds.length > 0) {
+      const persistedSeen = readSeenNodeIds();
+      if (persistedSeen === null) {
+        // First-ever visit: baseline existing nodes silently so only future additions flash
+        writeSeenNodeIds(realNodeIds);
+      } else {
+        const newlyArrived = realNodeIds.filter((id) => !persistedSeen.has(id));
+        if (newlyArrived.length > 0) {
+          newlyArrived.forEach((id, idx) => {
+            const staggerMs = Math.min(idx, 16) * 95;
+            birthFlashRef.current.set(id, nowPerf + staggerMs);
+          });
+          for (const id of newlyArrived) {
+            persistedSeen.add(id);
+          }
+          writeSeenNodeIds(persistedSeen);
+          setRecentNewCount(newlyArrived.length);
+        }
+      }
+    }
+
     const nextNodes = built.nodes.map((node) => {
       if (!spawnTimesRef.current.has(node.id)) {
         spawnTimesRef.current.set(node.id, nowPerf);
@@ -189,6 +258,12 @@ export function ObsidianForceGraph({
     simEdgesRef.current = nextEdges;
     alphaRef.current = reducedMotion ? 0 : 0.88;
   }, [built, reducedMotion]);
+
+  React.useEffect(() => {
+    if (recentNewCount <= 0) return;
+    const timer = window.setTimeout(() => setRecentNewCount(0), 6500);
+    return () => window.clearTimeout(timer);
+  }, [recentNewCount]);
 
   const handleRecenter = React.useCallback(() => {
     targetCameraRef.current = { x: 0, y: 0, zoom: 1 };
@@ -425,6 +500,60 @@ export function ObsidianForceGraph({
           ? "#3b82f6"
           : OBSIDIAN_GROUP_COLOR[node.kind];
 
+        // Newly discovered node: staggered elastic pop-in + twin synaptic shockwaves + color flash -> native color
+        const birthTs = birthFlashRef.current.get(node.id);
+        let drawHex = baseHex;
+        let birthScale = 1;
+        let flashIntensity = 0;
+
+        if (birthTs !== undefined) {
+          const birthElapsed = timeMs - birthTs;
+          if (birthElapsed < 0) {
+            // Waiting for stagger ignition slot
+            birthScale = 0.18;
+            drawHex = NEW_NODE_FLASH_HEX;
+            flashIntensity = 0.4;
+          } else if (birthElapsed >= NEW_NODE_FLASH_MS) {
+            birthFlashRef.current.delete(node.id);
+          } else {
+            // 0..650ms elastic pop-in overshoot (0.15 -> 1.72 -> 1.0)
+            if (!reducedMotion && birthElapsed < 650) {
+              const p = birthElapsed / 650;
+              const overshoot = 1 + Math.sin(p * Math.PI) * 0.72 * (1 - p * 0.35);
+              birthScale = Math.max(0.15, (0.15 + 0.85 * Math.min(1, p * 2.2)) * overshoot);
+            }
+            // Hold vivid flash color for 900ms, then smoothstep-morph into native node color over remaining 2900ms
+            const holdMs = reducedMotion ? 1100 : 900;
+            const morphT =
+              birthElapsed <= holdMs
+                ? 0
+                : Math.min(1, (birthElapsed - holdMs) / (NEW_NODE_FLASH_MS - holdMs));
+            const smoothT = morphT * morphT * (3 - 2 * morphT);
+            drawHex = lerpHexColor(NEW_NODE_FLASH_HEX, baseHex, smoothT);
+            flashIntensity = 1 - smoothT;
+
+            // Twin expanding synaptic shockwave rings during first 1.2s
+            if (!reducedMotion && birthElapsed < 1200) {
+              const ringP = birthElapsed / 1200;
+              const easeRing = 1 - Math.pow(1 - ringP, 3);
+              ctx.beginPath();
+              ctx.arc(node.x, node.y, node.radius * birthScale + easeRing * 30, 0, Math.PI * 2);
+              ctx.strokeStyle = hexToRgba(NEW_NODE_RING_HEX, (1 - ringP) * 0.82);
+              ctx.lineWidth = (1.9 - ringP * 1.1) / cam.zoom;
+              ctx.stroke();
+
+              if (birthElapsed < 850) {
+                const innerP = birthElapsed / 850;
+                ctx.beginPath();
+                ctx.arc(node.x, node.y, node.radius * birthScale + innerP * 16, 0, Math.PI * 2);
+                ctx.strokeStyle = hexToRgba(NEW_NODE_FLASH_HEX, (1 - innerP) * 0.78);
+                ctx.lineWidth = 1.4 / cam.zoom;
+                ctx.stroke();
+              }
+            }
+          }
+        }
+
         // Smooth organic spawn scale + expanding halo when a new node enters the constellation
         const spawnTs = spawnTimesRef.current.get(node.id) ?? 0;
         const spawnElapsed = Math.max(0, timeMs - spawnTs);
@@ -434,14 +563,24 @@ export function ObsidianForceGraph({
             : Math.min(1, spawnElapsed / 950);
         const easeOut = 1 - Math.pow(1 - spawnProgress, 3);
         const drawR =
-          node.radius * (1 + focusBlend * 0.22) * (0.3 + 0.7 * easeOut);
+          node.radius *
+          (1 + focusBlend * 0.22) *
+          (birthTs !== undefined ? birthScale : 0.3 + 0.7 * easeOut);
 
-        if (!reducedMotion && spawnProgress < 1) {
+        if (!reducedMotion && birthTs === undefined && spawnProgress < 1) {
           ctx.beginPath();
           ctx.arc(node.x, node.y, drawR + spawnProgress * 18, 0, Math.PI * 2);
           ctx.strokeStyle = hexToRgba("#3b82f6", (1 - spawnProgress) * 0.72);
           ctx.lineWidth = 1.5 / cam.zoom;
           ctx.stroke();
+        }
+
+        // Soft glowing aura while a newly arrived node is flashing before settling to native color
+        if (flashIntensity > 0.04) {
+          ctx.beginPath();
+          ctx.arc(node.x, node.y, drawR + 4 + flashIntensity * 5, 0, Math.PI * 2);
+          ctx.fillStyle = hexToRgba(NEW_NODE_FLASH_HEX, flashIntensity * 0.28);
+          ctx.fill();
         }
 
         // Crisp outer hairline ring on hubs, focused, or cascade nodes
@@ -454,7 +593,7 @@ export function ObsidianForceGraph({
           ctx.beginPath();
           ctx.arc(node.x, node.y, drawR + ringPad, 0, Math.PI * 2);
           ctx.strokeStyle = hexToRgba(
-            focusBlend > 0.4 ? "#f4f4f5" : baseHex,
+            focusBlend > 0.4 ? "#f4f4f5" : drawHex,
             Math.max(
               focusBlend * 0.68,
               node.kind === "hub" ? alpha * 0.28 : alpha * 0.22,
@@ -473,7 +612,7 @@ export function ObsidianForceGraph({
           ctx.lineTo(node.x, node.y + d);
           ctx.lineTo(node.x - d, node.y);
           ctx.closePath();
-          ctx.fillStyle = hexToRgba(baseHex, alpha);
+          ctx.fillStyle = hexToRgba(drawHex, alpha);
           ctx.fill();
           ctx.strokeStyle = "rgba(9, 9, 11, 0.9)";
           ctx.lineWidth = 1 / cam.zoom;
@@ -484,14 +623,14 @@ export function ObsidianForceGraph({
           ctx.arc(node.x, node.y, drawR, 0, Math.PI * 2);
           ctx.fillStyle = "#09090b";
           ctx.fill();
-          ctx.strokeStyle = hexToRgba(baseHex, alpha);
+          ctx.strokeStyle = hexToRgba(drawHex, alpha);
           ctx.lineWidth = 1.45 / cam.zoom;
           ctx.stroke();
         } else {
           // Crisp point-cloud circle (Hub / Rule / Causal)
           ctx.beginPath();
           ctx.arc(node.x, node.y, drawR, 0, Math.PI * 2);
-          ctx.fillStyle = hexToRgba(baseHex, alpha);
+          ctx.fillStyle = hexToRgba(drawHex, alpha);
           ctx.fill();
           ctx.strokeStyle = "rgba(9, 9, 11, 0.88)";
           ctx.lineWidth = 1 / cam.zoom;
@@ -1013,6 +1152,16 @@ export function ObsidianForceGraph({
           </aside>
         )}
       </div>
+
+      {/* Transient new-nodes arrival badge */}
+      {recentNewCount > 0 && (
+        <div className="pointer-events-none absolute top-3 left-1/2 z-20 -translate-x-1/2">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#facc15]/40 bg-[#0e0e12]/92 px-3 py-1 font-mono text-[11px] font-medium text-[#fde047] shadow-lg">
+            <span className="size-1.5 rounded-full bg-[#38bdf8] motion-safe:animate-ping" />
+            +{recentNewCount} new {recentNewCount === 1 ? "node" : "nodes"} added since last visit
+          </span>
+        </div>
+      )}
 
       {/* Bottom subtle interaction hint */}
       <div className="pointer-events-none absolute bottom-3 left-3 z-10 hidden sm:block">
