@@ -917,6 +917,13 @@ def _build_system_prompt(
                     sections.append(
                         f"## FRIDAY RECENT SELF-LEARNING\n- {overnight['summary']}"
                     )
+                reflexions = learner.recall_reflexions(last_user_message, limit=3)
+                if reflexions:
+                    ref_lines = [
+                        f"- Avoid: {rx.get('symptom', '')} -> Root cause: {rx.get('root_cause', '')} -> Rule: {rx.get('preventive_rule', '')}"
+                        for rx in reflexions
+                    ]
+                    sections.append("## REFLECTIVE LESSONS (AVOID PAST MISTAKES)\n" + "\n".join(ref_lines))
                 if reasoning_depth != "fast":
                     ident = learner.get_identity_core()
                     pers = learner.get_personality_state()
