@@ -1422,14 +1422,21 @@ def test_self_learning_all_five_metacognitive_loops(tmp_path: Path) -> None:
     from intel_engine import IntelEngine
 
     ie = IntelEngine(ws, auto_init=False)
-    ie.upsert_node(
+    ie.upsert_canonical_node(
         topic_key="ai_ml:deepseek-v4-update",
         category="ai_ml",
         title="DeepSeek V4.1 Fast Tooling",
         summary="Lower latency structured tool calling.",
-        personal_relevance="Speeds up AOI Friday responses.",
-        status="verified",
-        confidence=0.88,
+        key_facts=[{"date": "2026-11-28", "fact": "Structured tool calls faster"}],
+        source={
+            "title": "DeepSeek Release",
+            "url": "https://example.org/deepseek",
+            "domain": "example.org",
+            "published_at": "2026-11-28",
+            "crawled_at": "2026-11-28 10:00 WIB",
+            "trust_score": 0.9,
+        },
+        batch_id="batch-learn-1",
     )
     learner = SelfLearningEngine(ws, auto_init=False)
     dig = learner.digest_intel_nodes(intel_engine=ie)
