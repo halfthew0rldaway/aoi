@@ -36,6 +36,7 @@ PAUSED_WORKER_STATES = frozenset({
     "paused_thermal",
     "paused_memory",
     "paused_battery",
+    "paused_foreground_gpu",
     "offline",
     "revoked",
 })
@@ -92,7 +93,10 @@ class ComputeMeshStore:
                         last_heartbeat_ts REAL NOT NULL DEFAULT 0,
                         last_heartbeat_at TEXT NOT NULL DEFAULT '',
                         completed_jobs INTEGER NOT NULL DEFAULT 0,
-                        failed_jobs INTEGER NOT NULL DEFAULT 0
+                        failed_jobs INTEGER NOT NULL DEFAULT 0,
+                        active_job_id TEXT NOT NULL DEFAULT '',
+                        last_execution_provider TEXT NOT NULL DEFAULT '',
+                        last_job_ms INTEGER NOT NULL DEFAULT 0
                     );
                     CREATE TABLE IF NOT EXISTS mesh_leases (
                         lease_id TEXT PRIMARY KEY,
@@ -113,6 +117,7 @@ class ComputeMeshStore:
                         dedup_key TEXT,
                         status TEXT NOT NULL DEFAULT 'queued',
                         assigned_worker_id TEXT,
+                        lease_token TEXT NOT NULL DEFAULT '',
                         lease_until_ts REAL NOT NULL DEFAULT 0,
                         attempts INTEGER NOT NULL DEFAULT 0,
                         max_attempts INTEGER NOT NULL DEFAULT 3,
@@ -134,6 +139,17 @@ class ComputeMeshStore:
                     );
                     """
                 )
+                w_cols = {r[1] for r in conn.execute("PRAGMA table_info(mesh_workers)").fetchall()}
+                for col, ddl in (
+                    ("active_job_id", "TEXT NOT NULL DEFAULT ''"),
+                    ("last_execution_provider", "TEXT NOT NULL DEFAULT ''"),
+                    ("last_job_ms", "INTEGER NOT NULL DEFAULT 0"),
+                ):
+                    if col not in w_cols:
+                        conn.execute(f"ALTER TABLE mesh_workers ADD COLUMN {col} {ddl}")
+                j_cols = {r[1] for r in conn.execute("PRAGMA table_info(mesh_jobs)").fetchall()}
+                if "lease_token" not in j_cols:
+                    conn.execute("ALTER TABLE mesh_jobs ADD COLUMN lease_token TEXT NOT NULL DEFAULT ''")
                 conn.commit()
                 self._schema_ready = True
             finally:
@@ -500,18 +516,27 @@ class ComputeMeshStore:
                     conn.commit()
                     return None
 
+                lease_token = f"tok_{uuid.uuid4().hex[:12]}"
                 conn.execute(
                     """
                     UPDATE mesh_jobs
-                    SET status = 'leased', assigned_worker_id = ?, lease_until_ts = ?,
+                    SET status = 'leased', assigned_worker_id = ?, lease_token = ?, lease_until_ts = ?,
                         attempts = attempts + 1, updated_at = ?
                     WHERE job_id = ? AND status = 'queued'
                     """,
-                    (worker_id, now_ts + max(15, min(300, lease_seconds)), now_str, job["job_id"]),
+                    (worker_id, lease_token, now_ts + max(15, min(300, lease_seconds)), now_str, job["job_id"]),
+                )
+                conn.execute(
+                    "UPDATE mesh_workers SET active_job_id = ? WHERE worker_id = ?",
+                    (job["job_id"], worker_id),
                 )
                 conn.commit()
                 claimed = conn.execute("SELECT * FROM mesh_jobs WHERE job_id = ?", (job["job_id"],)).fetchone()
-                return dict(claimed) if claimed else None
+                if not claimed:
+                    return None
+                out = dict(claimed)
+                out["payload"] = json.loads(out.get("payload_json") or "{}")
+                return out
             finally:
                 conn.close()
 
@@ -521,6 +546,7 @@ class ComputeMeshStore:
         worker_id: str,
         *,
         ok: bool,
+        lease_token: str | None = None,
         result: dict[str, Any] | None = None,
         error: str | None = None,
     ) -> dict[str, Any]:
@@ -537,6 +563,19 @@ class ComputeMeshStore:
                     return {"ok": True, "already_completed": True, "job": dict(job)}
                 if job["assigned_worker_id"] not in (None, worker_id):
                     raise ValueError("Job is assigned to a different worker")
+                if lease_token and job["lease_token"] and lease_token != job["lease_token"]:
+                    raise ValueError("Stale lease_token: job was reassigned or expired")
+
+                res_dict = dict(result or {})
+                if ok and job["job_type"] == "embed_batch" and "vectors" in res_dict:
+                    vecs = res_dict["vectors"]
+                    if not isinstance(vecs, list) or any(
+                        not isinstance(v, list) or len(v) != 384 for v in vecs
+                    ):
+                        raise ValueError("Invalid embed_batch vectors: expected 384-dim lists")
+
+                exec_provider = str(res_dict.get("execution_provider") or "")[:64]
+                elapsed_ms = int(res_dict.get("elapsed_ms") or 0)
 
                 if ok:
                     conn.execute(
@@ -545,24 +584,31 @@ class ComputeMeshStore:
                         SET status = 'completed', result_json = ?, error = NULL, lease_until_ts = 0, updated_at = ?
                         WHERE job_id = ?
                         """,
-                        (json.dumps(result or {}, ensure_ascii=False)[:250_000], now_str, job_id),
+                        (json.dumps(res_dict, ensure_ascii=False)[:250_000], now_str, job_id),
                     )
                     conn.execute(
-                        "UPDATE mesh_workers SET completed_jobs = completed_jobs + 1 WHERE worker_id = ?",
-                        (worker_id,),
+                        """
+                        UPDATE mesh_workers
+                        SET completed_jobs = completed_jobs + 1,
+                            active_job_id = '',
+                            last_execution_provider = CASE WHEN ? != '' THEN ? ELSE last_execution_provider END,
+                            last_job_ms = CASE WHEN ? > 0 THEN ? ELSE last_job_ms END
+                        WHERE worker_id = ?
+                        """,
+                        (exec_provider, exec_provider, elapsed_ms, elapsed_ms, worker_id),
                     )
                 else:
                     next_status = "dead_letter" if int(job["attempts"]) >= int(job["max_attempts"]) else "queued"
                     conn.execute(
                         """
                         UPDATE mesh_jobs
-                        SET status = ?, assigned_worker_id = NULL, lease_until_ts = 0, error = ?, updated_at = ?
+                        SET status = ?, assigned_worker_id = NULL, lease_token = '', lease_until_ts = 0, error = ?, updated_at = ?
                         WHERE job_id = ?
                         """,
                         (next_status, (error or "worker_error")[:400], now_str, job_id),
                     )
                     conn.execute(
-                        "UPDATE mesh_workers SET failed_jobs = failed_jobs + 1 WHERE worker_id = ?",
+                        "UPDATE mesh_workers SET failed_jobs = failed_jobs + 1, active_job_id = '' WHERE worker_id = ?",
                         (worker_id,),
                     )
                 conn.commit()
@@ -597,7 +643,29 @@ class ComputeMeshStore:
             "last_heartbeat_at": d.get("last_heartbeat_at") or "",
             "completed_jobs": int(d.get("completed_jobs") or 0),
             "failed_jobs": int(d.get("failed_jobs") or 0),
+            "active_job_id": d.get("active_job_id") or "",
+            "last_execution_provider": d.get("last_execution_provider") or "",
+            "last_job_ms": int(d.get("last_job_ms") or 0),
         }
+
+    def enqueue_diagnostic_job(self) -> dict[str, Any]:
+        """Enqueue a small 3-text embedding diagnostic to verify real local acceleration."""
+        st = self.get_status()
+        if st["mode"] != "hybrid_active":
+            raise ValueError("No authorized online worker available for diagnostic")
+        return self.enqueue_job(
+            job_type="embed_batch",
+            priority=1,
+            payload={
+                "diagnostic": True,
+                "model": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+                "texts": [
+                    "AOI hybrid compute mesh diagnostic check",
+                    "Jadwal kuliah UNDIRA dan cuaca Bekasi",
+                    "DeepSeek V4.1 reasoning and DDR5 pricing",
+                ],
+            },
+        )
 
     def get_status(self) -> dict[str, Any]:
         self.ensure_schema()

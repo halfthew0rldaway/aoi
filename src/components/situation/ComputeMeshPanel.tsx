@@ -90,7 +90,23 @@ export function ComputeMeshPanel({ onAuthRequired }: ComputeMeshPanelProps) {
     }
   };
 
+  const handleDiagnostic = async () => {
+    setBusy(true);
+    setNotice(null);
+    try {
+      const res = await nexusApi.runMeshDiagnostic();
+      setNotice(`Diagnostic embed_batch queued (${res.job.job_id}). Refreshing...`);
+      await loadMesh();
+    } catch (err) {
+      if (err instanceof ApiAuthError) onAuthRequired();
+      else setNotice(err instanceof Error ? err.message : "Diagnostic failed");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const workers = mesh?.workers ?? [];
+  const isComputing = workers.some((w) => w.online && Boolean(w.active_job_id));
   const isHybrid = mesh?.mode === "hybrid_active";
   const queued = (mesh?.queue_counts?.queued ?? 0) + (mesh?.queue_counts?.leased ?? 0);
 
@@ -108,12 +124,18 @@ export function ComputeMeshPanel({ onAuthRequired }: ComputeMeshPanelProps) {
           <span
             className={cn(
               "rounded px-1.5 py-0.5 font-mono text-[10px]",
-              isHybrid
-                ? "bg-emerald-500/15 text-emerald-300"
-                : "bg-[var(--bg-base)] text-[var(--text-muted)]",
+              isComputing
+                ? "bg-amber-500/20 text-amber-300"
+                : isHybrid
+                  ? "bg-emerald-500/15 text-emerald-300"
+                  : "bg-[var(--bg-base)] text-[var(--text-muted)]",
             )}
           >
-            {isHybrid ? "HYBRID ACTIVE" : "CLOUD ONLY"}
+            {isComputing
+              ? "COMPUTING"
+              : isHybrid
+                ? "AUTHORIZED · IDLE"
+                : "CLOUD ONLY"}
           </span>
           {queued > 0 && (
             <span className="rounded bg-[var(--bg-base)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
@@ -146,6 +168,17 @@ export function ComputeMeshPanel({ onAuthRequired }: ComputeMeshPanelProps) {
             <option value="1h">1 hour</option>
             <option value="manual">Until Disabled</option>
           </select>
+
+          {isHybrid && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleDiagnostic()}
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)] disabled:opacity-50"
+            >
+              <span>Run Diagnostic</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -193,6 +226,10 @@ export function ComputeMeshPanel({ onAuthRequired }: ComputeMeshPanelProps) {
                   <p className="truncate font-mono text-[10px] text-[var(--text-muted)]">
                     {temp !== undefined && temp !== null ? `GPU ${temp}°C · ${util ?? 0}% · ` : ""}
                     Done: {w.completed_jobs}
+                    {w.last_execution_provider
+                      ? ` · ${w.last_execution_provider === "CUDAExecutionProvider" ? "CUDA GPU" : "CPU Fallback"}${w.last_job_ms ? ` (${w.last_job_ms}ms)` : ""}`
+                      : ""}
+                    {w.active_job_id ? ` · Running ${w.active_job_id}` : ""}
                     {w.pause_reason ? ` · ${w.pause_reason}` : ""}
                   </p>
                 </div>

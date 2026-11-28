@@ -1774,9 +1774,18 @@ def test_compute_mesh_leases_emergency_stop_and_eval_benchmark(tmp_path: Path) -
 
     done = client.post(
         f"/api/mesh/jobs/{claimed['job_id']}/complete",
-        json={"worker_id": "desktop-rtx2060", "ok": True, "result": {"unique_count": 2}},
+        json={"worker_id": "desktop-rtx2060", "lease_token": claimed["lease_token"], "ok": True, "result": {"unique_count": 2}},
     )
     assert done.status_code == 200 and done.json()["already_completed"] is False
+
+    # Stale lease_token must be rejected on new job
+    enq2 = client.post("/api/mesh/jobs", json={"job_type": "semantic_dedup", "payload": {"items": ["x"]}})
+    claimed2 = client.post("/api/mesh/jobs/claim", json={"worker_id": "desktop-rtx2060"}).json()["job"]
+    stale_res = client.post(
+        f"/api/mesh/jobs/{claimed2['job_id']}/complete",
+        json={"worker_id": "desktop-rtx2060", "lease_token": "tok_stale_invalid", "ok": True, "result": {}},
+    )
+    assert stale_res.status_code == 422
 
     # Gaming pause blocks claiming
     client.post(

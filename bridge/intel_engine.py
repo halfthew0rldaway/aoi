@@ -4,10 +4,12 @@ import asyncio
 import fcntl
 import hashlib
 import html as html_lib
+import ipaddress
 import json
 import os
 import re
 import shutil
+import socket
 import sqlite3
 import threading
 import time
@@ -58,6 +60,50 @@ _PROMPT_INJECTION_RE = re.compile(
     r"(?:ignore\s+(?:all\s+)?previous\s+instructions?|disregard\s+(?:all\s+)?prior\s+instructions?|<\|(?:system|im_start|im_end)\|?>|<[｜|]DSML[｜|][\s\S]*?>)",
     re.I,
 )
+
+
+def validate_external_url(raw_url: str) -> tuple[bool, str]:
+    """Block SSRF against loopback, private LAN, link-local, metadata, and Tailscale CGNAT ranges."""
+    u = (raw_url or "").strip()
+    if not u:
+        return False, "empty_url"
+    try:
+        parsed = urllib.parse.urlsplit(u)
+    except Exception:
+        return False, "invalid_url"
+    if parsed.scheme.lower() not in {"http", "https"}:
+        return False, f"blocked_scheme:{parsed.scheme}"
+    host = (parsed.hostname or "").strip().lower()
+    if not host or host in {"localhost", "metadata.google.internal"}:
+        return False, f"blocked_host:{host}"
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        infos = [(None, None, None, None, (str(ip_obj), 0))]
+    except ValueError:
+        try:
+            infos = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+        except OSError:
+            # DNS resolution failure will fail safely at HTTP client connect
+            return True, "ok"
+
+    cgnat = ipaddress.ip_network("100.64.0.0/10")
+    for info in infos:
+        addr = str(info[4][0]).split("%", 1)[0]
+        try:
+            ip = ipaddress.ip_address(addr)
+        except ValueError:
+            continue
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_multicast
+            or ip.is_reserved
+            or ip.is_unspecified
+            or (ip.version == 4 and ip in cgnat)
+        ):
+            return False, f"blocked_ip:{addr}"
+    return True, "ok"
 
 
 def _sanitize_external_text(raw: str, max_len: int = 800) -> str:
@@ -1049,8 +1095,12 @@ class IntelEngine:
         status: str | None = None,
         query: str | None = None,
         limit: int | None = None,
+        include_stale: bool = False,
     ) -> list[dict[str, Any]]:
         conn = self._connect()
+        now_wib = _now_wib_str()
+        stale_clause = "" if include_stale else " AND (ttl_expires_at IS NULL OR ttl_expires_at = '' OR ttl_expires_at >= ?)"
+        stale_cn_clause = "" if include_stale else " AND (cn.ttl_expires_at IS NULL OR cn.ttl_expires_at = '' OR cn.ttl_expires_at >= ?)"
         try:
             q_clean = (query or "").strip()
             limit_sql = " LIMIT ?" if limit is not None else ""
@@ -1060,6 +1110,8 @@ class IntelEngine:
                 if fts_q:
                     try:
                         fts_params: list[Any] = [fts_q]
+                        if not include_stale:
+                            fts_params.append(now_wib)
                         if limit is not None:
                             fts_params.append(limit)
                         rows = conn.execute(
@@ -1067,7 +1119,7 @@ class IntelEngine:
                             SELECT cn.* FROM canonical_nodes cn
                             JOIN canonical_nodes_fts fts ON cn.id = fts.rowid
                             WHERE canonical_nodes_fts MATCH ?
-                              AND cn.status != 'archived'
+                              AND cn.status != 'archived'{stale_cn_clause}
                             ORDER BY cn.confidence DESC, cn.updated_ts DESC{limit_sql}
                             """,
                             fts_params,
@@ -1079,6 +1131,9 @@ class IntelEngine:
 
             clauses = ["status != 'archived'"]
             params: list[Any] = []
+            if not include_stale:
+                clauses.append("(ttl_expires_at IS NULL OR ttl_expires_at = '' OR ttl_expires_at >= ?)")
+                params.append(now_wib)
             if category and category != "all":
                 clauses.append("category = ?")
                 params.append(category)
@@ -2253,11 +2308,23 @@ class IntelEngine:
             except Exception:
                 pass
 
-        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=req_headers) as client:
+        ok_url, url_reason = validate_external_url(url)
+        if not ok_url:
+            raise RuntimeError(f"Blocked unsafe feed URL ({url_reason})")
+
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=False, headers=req_headers) as client:
             resp = await client.get(url)
+            if resp.status_code in (301, 302, 303, 307, 308) and resp.headers.get("location"):
+                redir = urllib.parse.urljoin(url, resp.headers["location"])
+                ok_redir, redir_reason = validate_external_url(redir)
+                if not ok_redir:
+                    raise RuntimeError(f"Blocked unsafe redirect ({redir_reason})")
+                resp = await client.get(redir)
             if resp.status_code == 304:
                 return []
             resp.raise_for_status()
+            if len(resp.content) > 2_000_000:
+                raise RuntimeError("Feed response exceeded 2 MB safety limit")
             if feed_id:
                 new_etag = resp.headers.get("ETag")
                 new_lm = resp.headers.get("Last-Modified")
@@ -2916,6 +2983,26 @@ class IntelEngine:
 
                 learner = SelfLearningEngine(self.workspace_dir, auto_init=False)
                 learner.digest_intel_nodes(nodes=touched_nodes, intel_engine=self)
+                try:
+                    from compute_mesh import ComputeMeshStore
+
+                    mesh = ComputeMeshStore(self.workspace_dir, auto_init=False)
+                    if mesh.get_status().get("mode") == "hybrid_active" and touched_nodes:
+                        mesh.enqueue_job(
+                            job_type="embed_batch",
+                            priority=3,
+                            dedup_key=f"intel_embed:{batch_id}",
+                            payload={
+                                "batch_id": batch_id,
+                                "doc_keys": [f"intel_node:{n['id']}" for n in touched_nodes[:24]],
+                                "texts": [
+                                    f"{n.get('title', '')}: {n.get('summary', '')}"[:800]
+                                    for n in touched_nodes[:24]
+                                ],
+                            },
+                        )
+                except Exception:
+                    pass
                 sb = SecondBrainStore(self.workspace_dir, auto_init=False)
                 ve = VectorEngine(self.workspace_dir)
                 await asyncio.to_thread(

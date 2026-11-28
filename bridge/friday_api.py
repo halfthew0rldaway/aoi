@@ -1602,9 +1602,17 @@ def create_app(
                 job_id,
                 str(body.get("worker_id") or ""),
                 ok=bool(body.get("ok", True)),
+                lease_token=body.get("lease_token"),
                 result=body.get("result") if isinstance(body.get("result"), dict) else None,
                 error=body.get("error"),
             )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/mesh/diagnostic", dependencies=[Depends(require_auth)])
+    async def post_mesh_diagnostic() -> dict[str, Any]:
+        try:
+            return compute_mesh.enqueue_diagnostic_job()
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 

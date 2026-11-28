@@ -589,11 +589,20 @@ export const nexusApi = {
       last_heartbeat_at: string;
       completed_jobs: number;
       failed_jobs: number;
+      active_job_id?: string;
+      last_execution_provider?: string;
+      last_job_ms?: number;
     }>;
     queue_counts: Record<string, number>;
     checked_at: string;
   }> {
     return requestJson("/api/mesh/status");
+  },
+
+  runMeshDiagnostic(): Promise<{ ok: boolean; job: { job_id: string } }> {
+    return requestJson("/api/mesh/diagnostic", {
+      method: "POST",
+    });
   },
 
   authorizeMeshWorker(
