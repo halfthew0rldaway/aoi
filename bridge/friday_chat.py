@@ -681,6 +681,34 @@ async def get_chat_status(
     }
 
 
+def classify_reasoning_depth(user_message: str, has_attachments: bool = False) -> str:
+    """Route queries to fast / contextual / deep / investigative reasoning without slowing casual chat."""
+    raw = (user_message or "").strip()
+    lower = raw.lower()
+    normalized = re.sub(r"[^a-z0-9\s]", "", lower).strip()
+
+    if not has_attachments and (normalized in _CASUAL_GREETINGS or len(normalized) <= 3):
+        return "fast"
+    if any(
+        k in lower
+        for k in (
+            "research", "riset", "investigate", "verify", "verifikasi",
+            "cek sumber", "fact check", "deep dive", "cari tahu",
+        )
+    ):
+        return "investigative"
+    if has_attachments or len(raw) >= 140 or any(
+        k in lower
+        for k in (
+            "kenapa", "mengapa", "why", "dampak", "impact", "hubungan",
+            "compare", "banding", "analisis", "analyze", "tradeoff",
+            "cascade", "domino", "conflict", "kontradiksi",
+        )
+    ):
+        return "deep"
+    return "contextual"
+
+
 def _build_system_prompt(
     store: SnapshotStore,
     last_user_message: str,
@@ -720,11 +748,18 @@ def _build_system_prompt(
 
     recalled_rules: list[dict[str, Any]] = []
     recalled_edges: list[dict[str, Any]] = []
+    citations: list[dict[str, Any]] = []
     fts_candidates: list[dict[str, Any]] = []
     already_injected_keys: set[str] = set()
     recall_mode = "fts5_fallback"
+    reasoning_depth = classify_reasoning_depth(last_user_message)
+    if reasoning_depth in {"deep", "investigative"}:
+        sections.append(
+            f"REASONING DEPTH ({reasoning_depth.upper()}): Synthesize across retrieved evidence, causal paths, and temporal freshness. "
+            "Distinguish verified facts from inference, and explicitly state uncertainty if evidence is insufficient or contested."
+        )
 
-    if include_memory and last_user_message.strip():
+    if include_memory and last_user_message.strip() and reasoning_depth != "fast":
         graph_match = store.get_memory_graph(q=last_user_message)
         matched_ids = set(graph_match.get("matched_rule_ids") or [])
         all_rules = graph_match.get("rules") or []
@@ -761,6 +796,18 @@ def _build_system_prompt(
                     for c in canon_matches:
                         dkey = f"intel_node:{c['id']}"
                         already_injected_keys.add(dkey)
+                        srcs = c.get("sources") or []
+                        first_url = str(srcs[0].get("url") or "") if srcs and isinstance(srcs[0], dict) else ""
+                        citations.append(
+                            {
+                                "kind": "intel",
+                                "title": str(c.get("title") or ""),
+                                "status": str(c.get("status") or "candidate"),
+                                "confidence": c.get("confidence"),
+                                "freshness": str(c.get("last_updated") or ""),
+                                "url": first_url,
+                            }
+                        )
                         fts_candidates.append(
                             {
                                 "doc_key": dkey,
@@ -789,6 +836,15 @@ def _build_system_prompt(
                     for n in note_matches:
                         dkey = f"brain_note:{n.get('note_key')}"
                         already_injected_keys.add(dkey)
+                        citations.append(
+                            {
+                                "kind": "note",
+                                "title": str(n.get("title") or ""),
+                                "status": str(n.get("folder_label") or "note"),
+                                "freshness": str(n.get("updated_at") or ""),
+                                "url": "",
+                            }
+                        )
                         fts_candidates.append(
                             {
                                 "doc_key": dkey,
@@ -845,7 +901,7 @@ def _build_system_prompt(
                 hybrid_hits, recall_mode = vector_engine.hybrid_search(
                     last_user_message,
                     fts_candidates=fts_candidates,
-                    top_k=5,
+                    top_k=7 if reasoning_depth in {"deep", "investigative"} else 5,
                     use_reranker=True,
                 )
                 extra_semantic = [
@@ -933,6 +989,8 @@ def _build_system_prompt(
         "recalled_edges": recalled_edges,
         "recall_count": len(recalled_rules) + len(recalled_edges),
         "recall_mode": recall_mode,
+        "reasoning_depth": reasoning_depth,
+        "citations": citations[:6],
         "mood_name": persona["mood_name"],
         "protocol_mode": persona["protocol_mode"],
     }

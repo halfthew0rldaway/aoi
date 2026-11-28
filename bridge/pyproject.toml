@@ -21,6 +21,8 @@ py-modules = [
   "brain_notes",
   "campus_engine",
   "cli_runner",
+  "compute_mesh",
+  "eval_benchmark",
   "friday_api",
   "friday_chat",
   "friday_tools",

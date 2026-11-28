@@ -40,6 +40,55 @@ CATEGORIES: tuple[str, ...] = (
     "gold_markets",
 )
 
+CATEGORY_TTL_DAYS: dict[str, int] = {
+    "weather_commute": 1,
+    "crypto": 3,
+    "gold_markets": 5,
+    "gaming": 7,
+    "campus": 14,
+    "infra_security": 14,
+    "indonesia_tech": 14,
+    "indonesia_politics": 14,
+    "silicon": 21,
+    "ai_ml": 21,
+    "dev_tools": 30,
+}
+
+_PROMPT_INJECTION_RE = re.compile(
+    r"(?:ignore\s+(?:all\s+)?previous\s+instructions?|disregard\s+(?:all\s+)?prior\s+instructions?|<\|(?:system|im_start|im_end)\|?>|<[｜|]DSML[｜|][\s\S]*?>)",
+    re.I,
+)
+
+
+def _sanitize_external_text(raw: str, max_len: int = 800) -> str:
+    """Neutralize indirect prompt-injection markers in untrusted crawled content."""
+    txt = _PROMPT_INJECTION_RE.sub("[filtered]", raw or "")
+    txt = re.sub(r"<\s*script[^>]*>[\s\S]*?<\s*/\s*script\s*>", "", txt, flags=re.I)
+    txt = re.sub(r"\s+", " ", txt).strip()
+    return txt[:max_len]
+
+
+def _canonicalize_url(raw_url: str) -> str:
+    """Strip tracking parameters and normalize URL for cross-category deduplication."""
+    u = (raw_url or "").strip()
+    if not u:
+        return ""
+    try:
+        parsed = urllib.parse.urlsplit(u)
+        drop_prefixes = ("utm_", "mc_", "fbclid", "gclid", "yclid", "ref", "source")
+        qs = [
+            (k, v)
+            for k, v in urllib.parse.parse_qsl(parsed.query, keep_blank_values=False)
+            if not any(k.lower().startswith(p) for p in drop_prefixes)
+        ]
+        clean_query = urllib.parse.urlencode(sorted(qs))
+        clean_path = parsed.path.rstrip("/") or "/"
+        return urllib.parse.urlunsplit(
+            (parsed.scheme.lower(), parsed.netloc.lower(), clean_path, clean_query, "")
+        )
+    except Exception:
+        return u
+
 DEFAULT_FEEDS: list[dict[str, Any]] = [
     {
         "feed_id": "gnews_silicon",
@@ -769,7 +818,9 @@ class IntelEngine:
                         last_status TEXT NOT NULL DEFAULT 'ready',
                         last_error TEXT,
                         last_ok_at TEXT,
-                        items_total INTEGER NOT NULL DEFAULT 0
+                        items_total INTEGER NOT NULL DEFAULT 0,
+                        etag TEXT,
+                        last_modified TEXT
                     );
                     CREATE TABLE IF NOT EXISTS intel_batches (
                         batch_id TEXT PRIMARY KEY,
@@ -1079,18 +1130,34 @@ class IntelEngine:
         metrics: dict[str, Any] | None = None,
         related_entities: list[str] | None = None,
         batch_id: str = "manual",
-        ttl_days: int = 21,
+        ttl_days: int | None = None,
         base_confidence: float = 0.72,
     ) -> tuple[str, dict[str, Any]]:
-        """Merge-first canonical upsert: finds matching topic/entity before creating a new node."""
+        """Merge-first canonical upsert: finds matching topic/URL/entity across categories before creating a new node."""
+        clean_cat = category if category in CATEGORIES else "ai_ml"
+        effective_ttl = ttl_days if ttl_days is not None else CATEGORY_TTL_DAYS.get(clean_cat, 21)
         now_dt = _now_wib()
         now_str = now_dt.strftime("%Y-%m-%d %H:%M:%S WIB")
         now_ts = time.time()
-        ttl_str = (now_dt + timedelta(days=ttl_days)).strftime("%Y-%m-%d %H:%M:%S WIB")
-        clean_cat = category if category in CATEGORIES else "ai_ml"
-        norm_key = f"{clean_cat}:{_slugify(topic_key or title)}"
-        rel_note = _compute_personal_relevance(clean_cat, f"{title} {summary}")
-        incoming_tokens = _tokenize(f"{title} {summary}")
+        ttl_str = (now_dt + timedelta(days=effective_ttl)).strftime("%Y-%m-%d %H:%M:%S WIB")
+
+        safe_title = _sanitize_external_text(_strip_emojis(title), max_len=240)
+        safe_summary = _sanitize_external_text(_strip_emojis(summary), max_len=900)
+        safe_facts = [
+            {
+                **f,
+                "fact": _sanitize_external_text(str(f.get("fact") or ""), max_len=280),
+            }
+            for f in key_facts
+            if isinstance(f, dict) and str(f.get("fact") or "").strip()
+        ]
+        norm_key = f"{clean_cat}:{_slugify(topic_key or safe_title)}"
+        rel_note = _compute_personal_relevance(clean_cat, f"{safe_title} {safe_summary}")
+        incoming_tokens = _tokenize(f"{safe_title} {safe_summary}")
+        canon_url = _canonicalize_url(str(source.get("url") or ""))
+        content_hash = hashlib.sha256(
+            f"{safe_title.lower()}|{safe_summary.lower()}".encode("utf-8", errors="ignore")
+        ).hexdigest()[:20]
 
         with self._file_lock():
             conn = self._connect()
@@ -1101,22 +1168,33 @@ class IntelEngine:
                 ).fetchone()
 
                 if existing is None:
-                    # Semantic/Token Jaccard merge check against active nodes in same category
+                    # Cross-category URL, content-hash, and semantic Jaccard merge check
                     candidates = conn.execute(
-                        "SELECT * FROM canonical_nodes WHERE category = ? AND status != 'archived' ORDER BY updated_ts DESC LIMIT 40",
-                        (clean_cat,),
+                        "SELECT * FROM canonical_nodes WHERE status != 'archived' ORDER BY updated_ts DESC LIMIT 80"
                     ).fetchall()
                     best_score = 0.0
                     for cand in candidates:
+                        cand_sources = json.loads(cand["sources_json"] or "[]")
+                        if canon_url and any(
+                            _canonicalize_url(str(s.get("url") or "")) == canon_url
+                            for s in cand_sources
+                        ):
+                            existing = cand
+                            break
+                        cand_metrics = json.loads(cand["metrics_json"] or "{}")
+                        if content_hash and cand_metrics.get("content_hash") == content_hash:
+                            existing = cand
+                            break
+                        threshold = 0.42 if cand["category"] == clean_cat else 0.58
                         score = _jaccard(incoming_tokens, _tokenize(f"{cand['title']} {cand['summary']}"))
-                        if score > best_score and score >= 0.42:
+                        if score > best_score and score >= threshold:
                             best_score = score
                             existing = cand
 
                 if existing is not None:
                     old_facts: list[dict[str, Any]] = json.loads(existing["key_facts_json"] or "[]")
                     seen_fact_texts = {re.sub(r"\W+", "", str(f.get("fact", "")).lower()) for f in old_facts}
-                    for nf in key_facts:
+                    for nf in safe_facts:
                         ft_norm = re.sub(r"\W+", "", str(nf.get("fact", "")).lower())
                         if ft_norm and ft_norm not in seen_fact_texts:
                             old_facts.append(nf)
@@ -1124,22 +1202,28 @@ class IntelEngine:
                     old_facts = old_facts[-12:]
 
                     old_sources: list[dict[str, Any]] = json.loads(existing["sources_json"] or "[]")
-                    seen_urls = {str(s.get("url") or "") for s in old_sources}
+                    seen_canon_urls = {_canonicalize_url(str(s.get("url") or "")) for s in old_sources}
                     new_domains = {_url_domain(str(s.get("url") or "")) for s in old_sources}
-                    if source.get("url") and source["url"] not in seen_urls:
-                        old_sources.append(source)
-                        new_domains.add(_url_domain(str(source["url"])))
+                    if canon_url and canon_url not in seen_canon_urls:
+                        old_sources.append({**source, "url": canon_url})
+                        new_domains.add(_url_domain(canon_url))
                     old_sources = old_sources[-10:]
 
                     old_metrics: dict[str, Any] = json.loads(existing["metrics_json"] or "{}")
                     if metrics:
                         old_metrics.update({k: v for k, v in metrics.items() if v is not None})
-                    conflict = _detect_conflict_note(str(existing["summary"] or ""), summary, key_facts)
+                    old_metrics.setdefault("content_hash", content_hash)
+                    if clean_cat != existing["category"]:
+                        sec = list(old_metrics.get("secondary_categories") or [])
+                        if clean_cat not in sec:
+                            sec.append(clean_cat)
+                        old_metrics["secondary_categories"] = sec[:6]
+                    conflict = _detect_conflict_note(str(existing["summary"] or ""), safe_summary, safe_facts)
                     if conflict:
                         old_metrics["conflict_note"] = conflict
                         old_metrics["previous_summary"] = str(existing["summary"] or "")[:200]
                     if "suggested_edge" not in old_metrics:
-                        old_metrics["suggested_edge"] = _suggest_causal_edge(clean_cat, title, summary)
+                        old_metrics["suggested_edge"] = _suggest_causal_edge(clean_cat, safe_title, safe_summary)
 
                     old_rels: list[str] = list(
                         dict.fromkeys([*json.loads(existing["related_entities_json"] or "[]"), *(related_entities or [])])
@@ -1154,7 +1238,7 @@ class IntelEngine:
                     elif next_status == "candidate" and (corrob >= 2 or trust >= 0.90):
                         next_status = "verified"
 
-                    merged_summary = summary if len(summary) > len(existing["summary"]) else existing["summary"]
+                    merged_summary = safe_summary if len(safe_summary) > len(existing["summary"]) else existing["summary"]
                     conn.execute(
                         """
                         UPDATE canonical_nodes
@@ -1189,8 +1273,10 @@ class IntelEngine:
                 init_status = "verified" if trust >= 0.90 else "candidate"
                 init_conf = min(0.95, round(max(base_confidence, 0.52 + 0.35 * trust), 2))
                 init_metrics = dict(metrics or {})
+                init_metrics.setdefault("content_hash", content_hash)
                 if "suggested_edge" not in init_metrics:
-                    init_metrics["suggested_edge"] = _suggest_causal_edge(clean_cat, title, summary)
+                    init_metrics["suggested_edge"] = _suggest_causal_edge(clean_cat, safe_title, safe_summary)
+                clean_source = {**source, "url": canon_url or str(source.get("url") or "")}
                 cur = conn.execute(
                     """
                     INSERT INTO canonical_nodes (
@@ -1203,11 +1289,11 @@ class IntelEngine:
                     (
                         norm_key,
                         clean_cat,
-                        _strip_emojis(title),
-                        _strip_emojis(summary),
-                        json.dumps(key_facts[:12], ensure_ascii=False),
+                        safe_title,
+                        safe_summary,
+                        json.dumps(safe_facts[:12], ensure_ascii=False),
                         json.dumps(init_metrics, ensure_ascii=False),
-                        json.dumps([source], ensure_ascii=False),
+                        json.dumps([clean_source], ensure_ascii=False),
                         json.dumps((related_entities or [])[:10], ensure_ascii=False),
                         rel_note,
                         init_status,
@@ -2142,9 +2228,52 @@ class IntelEngine:
                 )
             return items
 
-        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=_BROWSER_HEADERS) as client:
+        feed_id = str(feed.get("feed_id") or "")
+        req_headers = dict(_BROWSER_HEADERS)
+        if feed_id:
+            try:
+                conn_h = self._connect()
+                try:
+                    cols = {r[1] for r in conn_h.execute("PRAGMA table_info(feed_breakers)").fetchall()}
+                    if "etag" not in cols:
+                        conn_h.execute("ALTER TABLE feed_breakers ADD COLUMN etag TEXT")
+                    if "last_modified" not in cols:
+                        conn_h.execute("ALTER TABLE feed_breakers ADD COLUMN last_modified TEXT")
+                    row_h = conn_h.execute(
+                        "SELECT etag, last_modified FROM feed_breakers WHERE feed_id = ?",
+                        (feed_id,),
+                    ).fetchone()
+                    if row_h:
+                        if row_h["etag"]:
+                            req_headers["If-None-Match"] = str(row_h["etag"])
+                        if row_h["last_modified"]:
+                            req_headers["If-Modified-Since"] = str(row_h["last_modified"])
+                finally:
+                    conn_h.close()
+            except Exception:
+                pass
+
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=req_headers) as client:
             resp = await client.get(url)
+            if resp.status_code == 304:
+                return []
             resp.raise_for_status()
+            if feed_id:
+                new_etag = resp.headers.get("ETag")
+                new_lm = resp.headers.get("Last-Modified")
+                if new_etag or new_lm:
+                    try:
+                        conn_u = self._connect()
+                        try:
+                            conn_u.execute(
+                                "UPDATE feed_breakers SET etag = COALESCE(?, etag), last_modified = COALESCE(?, last_modified) WHERE feed_id = ?",
+                                (new_etag, new_lm, feed_id),
+                            )
+                            conn_u.commit()
+                        finally:
+                            conn_u.close()
+                    except Exception:
+                        pass
 
             if kind == "rss":
                 root = ET.fromstring(resp.text)

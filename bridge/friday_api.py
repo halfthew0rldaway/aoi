@@ -34,6 +34,7 @@ from cli_runner import (
     run_verify_arbitrage,
     validate_node_action,
 )
+from compute_mesh import ComputeMeshStore
 from friday_chat import get_chat_status, stream_friday_chat
 from intel_engine import IntelEngine, check_resource_guard
 from learning_engine import SelfLearningEngine
@@ -338,6 +339,7 @@ def create_app(
     ops_engine = OpsEngine(workspace_dir=resolved_workspace, auto_init=False)
     learning_engine = SelfLearningEngine(workspace_dir=resolved_workspace, auto_init=False)
     vector_engine = VectorRecallEngine(workspace_dir=resolved_workspace, auto_init=False)
+    compute_mesh = ComputeMeshStore(workspace_dir=resolved_workspace, auto_init=False)
 
     app = FastAPI(title="AOI Bridge", version="0.1.0")
 
@@ -1524,6 +1526,87 @@ def create_app(
             use_reranker=True,
         )
         return {"ok": True, "query": q, "mode": mode, "count": len(results), "results": results}
+
+    @app.get("/api/mesh/status")
+    async def get_mesh_status() -> dict[str, Any]:
+        return compute_mesh.get_status()
+
+    @app.post("/api/mesh/register", dependencies=[Depends(require_auth)])
+    async def post_mesh_register(body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            worker = compute_mesh.register_worker(body)
+            return {"ok": True, "worker": worker}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/mesh/heartbeat", dependencies=[Depends(require_auth)])
+    async def post_mesh_heartbeat(body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            worker = compute_mesh.heartbeat_worker(
+                str(body.get("worker_id") or ""),
+                telemetry=body.get("telemetry") if isinstance(body.get("telemetry"), dict) else None,
+                status_override=body.get("status_override"),
+                pause_reason=str(body.get("pause_reason") or ""),
+            )
+            return {"ok": True, "worker": worker}
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/mesh/authorize", dependencies=[Depends(require_auth)])
+    async def post_mesh_authorize(body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return compute_mesh.authorize_worker(
+                str(body.get("worker_id") or ""),
+                scope=str(body.get("scope") or "session"),
+                profile=str(body.get("profile") or "eco"),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/mesh/renew", dependencies=[Depends(require_auth)])
+    async def post_mesh_renew(body: dict[str, Any]) -> dict[str, Any]:
+        return compute_mesh.renew_session_lease(str(body.get("worker_id") or ""))
+
+    @app.post("/api/mesh/revoke", dependencies=[Depends(require_auth)])
+    async def post_mesh_revoke(body: dict[str, Any]) -> dict[str, Any]:
+        return compute_mesh.revoke_worker(
+            str(body.get("worker_id") or ""),
+            reason=str(body.get("reason") or "manual_revoke"),
+        )
+
+    @app.post("/api/mesh/emergency-stop", dependencies=[Depends(require_auth)])
+    async def post_mesh_emergency_stop() -> dict[str, Any]:
+        return compute_mesh.emergency_stop(reason="user_emergency_stop")
+
+    @app.post("/api/mesh/jobs", dependencies=[Depends(require_auth)])
+    async def post_mesh_job(body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return compute_mesh.enqueue_job(
+                job_type=str(body.get("job_type") or ""),
+                payload=body.get("payload") if isinstance(body.get("payload"), dict) else {},
+                priority=int(body.get("priority") if body.get("priority") is not None else 3),
+                dedup_key=body.get("dedup_key"),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/mesh/jobs/claim", dependencies=[Depends(require_auth)])
+    async def post_mesh_claim(body: dict[str, Any]) -> dict[str, Any]:
+        job = compute_mesh.claim_next_job(str(body.get("worker_id") or ""))
+        return {"ok": True, "job": job}
+
+    @app.post("/api/mesh/jobs/{job_id}/complete", dependencies=[Depends(require_auth)])
+    async def post_mesh_complete(job_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return compute_mesh.complete_job(
+                job_id,
+                str(body.get("worker_id") or ""),
+                ok=bool(body.get("ok", True)),
+                result=body.get("result") if isinstance(body.get("result"), dict) else None,
+                error=body.get("error"),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @app.post("/api/voice/tts")
     async def post_voice_tts(body: VoiceTtsRequest) -> Response:

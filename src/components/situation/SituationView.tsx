@@ -3,6 +3,7 @@ import { ArrowUpRight, Layers, Radar, RefreshCw } from "lucide-react";
 
 import { CampusCommutePanel } from "@/components/situation/CampusCommutePanel";
 import { NodeInspectorDrawer } from "@/components/situation/NodeInspectorDrawer";
+import { ComputeMeshPanel } from "@/components/situation/ComputeMeshPanel";
 import { OpsStudioPanel } from "@/components/situation/OpsStudioPanel";
 import { PocketDockPanel } from "@/components/situation/PocketDockPanel";
 import { TelemetryChartsGrid } from "@/components/situation/TelemetryChartsGrid";
@@ -340,6 +341,8 @@ export function SituationView({
         onRefreshAll={onRefreshAll}
         onAskFriday={onAskFriday}
       />
+
+      <ComputeMeshPanel onAuthRequired={onAuthRequired} />
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12 xl:items-stretch">
         <div className="min-w-0 xl:col-span-8">

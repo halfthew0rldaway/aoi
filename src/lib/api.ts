@@ -568,6 +568,69 @@ export const nexusApi = {
     });
   },
 
+  fetchMeshStatus(): Promise<{
+    ok: boolean;
+    mode: "cloud_only" | "hybrid_active";
+    workers: Array<{
+      worker_id: string;
+      device_name: string;
+      platform: string;
+      cpu_model: string;
+      cpu_cores: number;
+      ram_total_mb: number;
+      gpu_name: string;
+      gpu_vram_total_mb: number;
+      capabilities: string[];
+      status: string;
+      profile: string;
+      pause_reason: string;
+      telemetry: Record<string, unknown>;
+      online: boolean;
+      last_heartbeat_at: string;
+      completed_jobs: number;
+      failed_jobs: number;
+    }>;
+    queue_counts: Record<string, number>;
+    checked_at: string;
+  }> {
+    return requestJson("/api/mesh/status");
+  },
+
+  authorizeMeshWorker(
+    workerId: string,
+    scope: "session" | "15m" | "30m" | "1h" | "manual",
+    profile: "eco" | "balanced" | "performance",
+  ): Promise<{ ok: boolean; lease_id: string; expires_in_sec: number }> {
+    return requestJson("/api/mesh/authorize", {
+      method: "POST",
+      body: JSON.stringify({ worker_id: workerId, scope, profile }),
+    });
+  },
+
+  renewMeshLease(workerId: string): Promise<{ ok: boolean; active: boolean }> {
+    return requestJson("/api/mesh/renew", {
+      method: "POST",
+      body: JSON.stringify({ worker_id: workerId }),
+    });
+  },
+
+  revokeMeshWorker(workerId: string): Promise<{ ok: boolean }> {
+    return requestJson("/api/mesh/revoke", {
+      method: "POST",
+      body: JSON.stringify({ worker_id: workerId, reason: "user_revoked" }),
+    });
+  },
+
+  emergencyStopMesh(): Promise<{
+    ok: boolean;
+    revoked_leases: number;
+    cancelled_jobs: number;
+  }> {
+    return requestJson("/api/mesh/emergency-stop", {
+      method: "POST",
+    });
+  },
+
   async transcribeAudioBlob(
     blob: Blob,
     lang = "auto",
