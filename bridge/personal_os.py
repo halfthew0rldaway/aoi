@@ -385,7 +385,7 @@ class PersonalOSEngine:
 
         if ops_engine is not None:
             try:
-                tasks = ops_engine.list_tasks()
+                tasks = ops_engine.list_pocketdock_tasks()
                 open_tasks = [t for t in tasks if str(t.get("status", "")).lower() not in {"done", "completed", "archived"}]
                 self.update_world_state(
                     "work",
@@ -906,7 +906,7 @@ class PersonalOSEngine:
         # 2. High-priority PocketDock tasks
         if ops_engine is not None:
             try:
-                tasks = ops_engine.list_tasks()
+                tasks = ops_engine.list_pocketdock_tasks()
                 urgent = [t for t in tasks if str(t.get("priority", "")).lower() in {"high", "urgent", "p1"} and str(t.get("status", "")).lower() not in {"done", "completed"}]
                 if len(urgent) >= 3:
                     res = self.emit_proactive_notification(
@@ -1151,12 +1151,16 @@ class PersonalOSEngine:
             summary = f"{'[DRY-RUN] ' if dry_run else ''}Executed {action_type} for {rule['name']}"
 
             if not dry_run:
-                if action_type == "create_task" and ops_engine is not None and hasattr(ops_engine, "add_task"):
-                    ops_engine.add_task(
-                        title=str(action_payload.get("title", f"Auto: {ev}")),
-                        priority=str(action_payload.get("priority", "normal")),
-                        notes=str(action_payload.get("notes", f"Triggered by {rule['name']}")),
-                    )
+                if action_type == "create_task" and ops_engine is not None and hasattr(ops_engine, "upsert_pocketdock_tasks"):
+                    ops_engine.upsert_pocketdock_tasks([
+                        {
+                            "id": f"auto-{uuid.uuid4().hex[:8]}",
+                            "title": str(action_payload.get("title", f"Auto: {ev}")),
+                            "status": "todo",
+                            "priority": str(action_payload.get("priority", "normal")),
+                            "source": f"rule:{rule['id']}",
+                        }
+                    ])
                 elif action_type == "emit_proactive_notice":
                     self.emit_proactive_notification(
                         topic=str(action_payload.get("topic", "automation")),
@@ -1343,8 +1347,16 @@ class PersonalOSEngine:
             classification = "note"
 
         routed_to = "inbox_only"
-        if classification == "task" and ops_engine is not None and hasattr(ops_engine, "add_task"):
-            ops_engine.add_task(title=raw[:140], priority="normal", notes=f"From Universal Inbox ({source_channel})")
+        if classification == "task" and ops_engine is not None and hasattr(ops_engine, "upsert_pocketdock_tasks"):
+            ops_engine.upsert_pocketdock_tasks([
+                {
+                    "id": f"inbox-{chash[:8]}",
+                    "title": raw[:140],
+                    "status": "todo",
+                    "priority": "normal",
+                    "source": f"inbox:{source_channel}",
+                }
+            ])
             routed_to = "pocketdock_tasks"
         elif classification == "research":
             dossier = self.create_research_dossier(topic=raw[:100], summary=f"Captured from {source_channel} inbox: {raw[:300]}")

@@ -1830,7 +1830,7 @@ def create_app(
     @app.post("/api/os/projects/{project_id}/handoff", dependencies=[Depends(require_auth)])
     async def post_os_project_handoff(project_id: str) -> dict[str, Any]:
         try:
-            handoff = personal_os.generate_project_handoff(project_id, active_tasks=ops_engine.list_tasks())
+            handoff = personal_os.generate_project_handoff(project_id, active_tasks=ops_engine.list_pocketdock_tasks())
             return {"ok": True, "handoff": handoff}
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
