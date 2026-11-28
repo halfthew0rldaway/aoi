@@ -1,0 +1,86 @@
+name: CI & VPS Deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci-frontend:
+    name: Frontend Typecheck, Test & Build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Production build
+        run: npm run build
+
+  ci-bridge:
+    name: Bridge Python Tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: bridge
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: bridge/pyproject.toml
+
+      - name: Install bridge dependencies
+        run: python -m pip install --upgrade pip && pip install -e ".[dev]"
+
+      - name: Run pytest
+        run: pytest
+
+  deploy:
+    name: Deploy to VPS
+    needs: [ci-frontend, ci-bridge]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy via SSH (skipped if VPS_SSH_KEY secret is not configured)
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST || '43.134.84.144' }}
+          VPS_USER: ${{ secrets.VPS_USER || 'ubuntu' }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+        run: |
+          if [ -z "$VPS_SSH_KEY" ]; then
+            echo "::notice::VPS_SSH_KEY secret is not set; skipping automatic VPS deploy."
+            exit 0
+          fi
+
+          mkdir -p ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/vps_deploy_key
+          chmod 600 ~/.ssh/vps_deploy_key
+          ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
+
+          ssh -i ~/.ssh/vps_deploy_key -o StrictHostKeyChecking=accept-new "${VPS_USER}@${VPS_HOST}" bash -s <<'EOF'
+            set -euo pipefail
+            sudo -u openclaw bash -lc 'cd /opt/aoi && git pull --ff-only && npm ci --no-audit --no-fund && NODE_OPTIONS=--max-old-space-size=1024 npm run build'
+            sudo systemctl restart aoi
+            sudo systemctl is-active --quiet aoi
+            echo "AOI deploy succeeded and service is active."
+          EOF

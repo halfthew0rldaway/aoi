@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildConstellationLayout } from "@/components/graph/graph-layout";
 import {
   buildObsidianGraph,
+  classifyDomain,
   DEFAULT_FORCE_PARAMS,
   stepForceSimulation,
 } from "@/components/graph/obsidian-graph";
@@ -548,6 +549,134 @@ describe("Canonical Intel Graph & Inspector integration", () => {
       expect(updateSpy).toHaveBeenCalledWith(99, "verified");
     });
     expect(onRefreshGraph).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("classifyDomain (neural graph categorization)", () => {
+  it("routes indonesia_politics, crypto, gold_markets, and indonesia_tech to dedicated hubs instead of Engineering & Dev", () => {
+    const politicsLayout = buildConstellationLayout({
+      rules: [],
+      edges: [],
+      skills: [],
+      dreams: [],
+      matched_rule_ids: [],
+      intel_nodes: [
+        {
+          id: 1,
+          topic_key: "indonesia_politics:dpr-ruu",
+          category: "indonesia_politics",
+          title: "DPR Revises Regional Election Bill",
+          summary: "Parliamentary coalition debates new pilkada threshold.",
+          key_facts: [],
+          metrics: {},
+          sources: [],
+          related_entities: ["DPR"],
+          personal_relevance: "Domestic policy update",
+          status: "verified",
+          confidence: 0.85,
+          corroboration_count: 2,
+          affinity_score: 0.3,
+          batch_id: "b1",
+          first_seen: "2026-11-28",
+          last_updated: "2026-11-28",
+          ttl_expires_at: "2026-12-18",
+          created_ts: 1,
+          updated_ts: 1,
+        },
+        {
+          id: 2,
+          topic_key: "crypto:btc-etf",
+          category: "crypto",
+          title: "Bitcoin Institutional Inflows",
+          summary: "Spot ETF inflows hit weekly high.",
+          key_facts: [],
+          metrics: {},
+          sources: [],
+          related_entities: ["BTC"],
+          personal_relevance: "Market tracking",
+          status: "verified",
+          confidence: 0.82,
+          corroboration_count: 1,
+          affinity_score: 0.2,
+          batch_id: "b2",
+          first_seen: "2026-11-28",
+          last_updated: "2026-11-28",
+          ttl_expires_at: "2026-12-18",
+          created_ts: 1,
+          updated_ts: 1,
+        },
+        {
+          id: 3,
+          topic_key: "indonesia_tech:komdigi",
+          category: "indonesia_tech",
+          title: "Komdigi AI Regulation Draft",
+          summary: "Domestic telecom and fintech compliance roadmap.",
+          key_facts: [],
+          metrics: {},
+          sources: [],
+          related_entities: ["Komdigi"],
+          personal_relevance: "Local tech policy",
+          status: "verified",
+          confidence: 0.8,
+          corroboration_count: 1,
+          affinity_score: 0.2,
+          batch_id: "b3",
+          first_seen: "2026-11-28",
+          last_updated: "2026-11-28",
+          ttl_expires_at: "2026-12-18",
+          created_ts: 1,
+          updated_ts: 1,
+        },
+      ],
+    });
+
+    const politicsNode = politicsLayout.nodes.find((n) => n.id === "intel:1");
+    const cryptoNode = politicsLayout.nodes.find((n) => n.id === "intel:2");
+    const indoTechNode = politicsLayout.nodes.find((n) => n.id === "intel:3");
+
+    expect(politicsNode).toBeDefined();
+    expect(cryptoNode).toBeDefined();
+    expect(indoTechNode).toBeDefined();
+
+    expect(classifyDomain(politicsNode!).id).toBe("hub:politics");
+    expect(classifyDomain(cryptoNode!).id).toBe("hub:markets");
+    expect(classifyDomain(indoTechNode!).id).toBe("hub:indo_tech");
+  });
+
+  it("prevents substring false positives (e.g. intelligence -> intel/Silicon) and falls back to General & Context instead of Engineering & Dev", () => {
+    const intelReportNode = {
+      id: "rule:77",
+      kind: "rule" as const,
+      label: "Diplomatic intelligence briefing on border talks",
+      sublabel: "briefing",
+      position: [0, 0, 0] as [number, number, number],
+      highlighted: false,
+      dim: false,
+      raw: {
+        id: 77,
+        timestamp: "2026-11-28T00:00:00Z",
+        category: "briefing",
+        lesson: "Diplomatic intelligence briefing on border talks",
+      },
+    };
+    expect(classifyDomain(intelReportNode).id).toBe("hub:general");
+
+    const unmatchedNode = {
+      id: "rule:88",
+      kind: "rule" as const,
+      label: "Buy groceries before weekend",
+      sublabel: "context",
+      position: [0, 0, 0] as [number, number, number],
+      highlighted: false,
+      dim: false,
+      raw: {
+        id: 88,
+        timestamp: "2026-11-28T00:00:00Z",
+        category: "context",
+        lesson: "Buy groceries before weekend",
+      },
+    };
+    expect(classifyDomain(unmatchedNode).id).toBe("hub:general");
   });
 });
 

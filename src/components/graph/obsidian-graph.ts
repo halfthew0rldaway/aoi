@@ -80,11 +80,12 @@ interface DomainDef {
   keywords: string[];
 }
 
-const DOMAIN_DEFS: readonly DomainDef[] = [
+export const DOMAIN_DEFS: readonly DomainDef[] = [
   {
     id: "hub:campus",
     label: "Campus & Kulon",
     keywords: [
+      "campus",
       "kulon",
       "undira",
       "kuliah",
@@ -93,14 +94,21 @@ const DOMAIN_DEFS: readonly DomainDef[] = [
       "handrie",
       "forum",
       "kuis",
-      "campus",
       "tugas",
+      "semester",
+      "sks",
+      "matkul",
+      "uas",
+      "uts",
+      "jadwal",
+      "akademik",
     ],
   },
   {
     id: "hub:health",
     label: "Health & Commute",
     keywords: [
+      "weather_commute",
       "tidur",
       "sleep",
       "makan",
@@ -115,46 +123,64 @@ const DOMAIN_DEFS: readonly DomainDef[] = [
       "riding",
       "motor",
       "lelah",
+      "cuaca",
+      "macet",
+      "bmkg",
+      "bekasi",
     ],
   },
   {
     id: "hub:gaming",
     label: "Gaming & Radar",
     keywords: [
+      "gaming",
       "dota",
       "turbo",
-      "gaming",
       "gameradar",
       "steam",
       "epic",
       "wishlist",
       "deadlock",
-      "patch",
+      "esports",
+      "valve",
+      "fps",
     ],
   },
   {
     id: "hub:engineering",
     label: "Engineering & Dev",
     keywords: [
+      "dev_tools",
+      "engineering",
       "github",
       "ghradar",
-      "code",
-      "engineering",
       "pocketdock",
       "windows",
       "glass",
       "desktop",
-      "youtube",
-      "research",
-      "verify",
       "router",
-      "llm",
+      "typescript",
+      "react",
+      "python",
+      "fastapi",
+      "vite",
+      "docker",
+      "git",
+      "compiler",
+      "refactor",
+      "debug",
+      "frontend",
+      "backend",
+      "cli",
+      "code",
+      "sdk",
     ],
   },
   {
     id: "hub:ops",
     label: "Ops & Protocol",
     keywords: [
+      "infra_security",
       "protocol",
       "ghost",
       "afterhours",
@@ -169,6 +195,15 @@ const DOMAIN_DEFS: readonly DomainDef[] = [
       "pulse",
       "situation",
       "stark",
+      "systemd",
+      "caddy",
+      "ufw",
+      "fail2ban",
+      "ssh",
+      "tunnel",
+      "cloudflared",
+      "firewall",
+      "cve",
     ],
   },
   {
@@ -178,13 +213,17 @@ const DOMAIN_DEFS: readonly DomainDef[] = [
       "council",
       "tier4",
       "knowledge",
-      "search",
       "dream",
       "memory",
       "hermes",
       "graph",
       "learn",
-      "sim",
+      "self-learning",
+      "preference",
+      "reflection",
+      "second_brain",
+      "obsidian",
+      "brain_notes",
     ],
   },
   {
@@ -209,6 +248,12 @@ const DOMAIN_DEFS: readonly DomainDef[] = [
       "tsmc",
       "am4",
       "am5",
+      "gpu",
+      "cpu",
+      "vram",
+      "cuda",
+      "rocm",
+      "semiconductor",
     ],
   },
   {
@@ -226,9 +271,175 @@ const DOMAIN_DEFS: readonly DomainDef[] = [
       "weights",
       "rag",
       "agent",
+      "llm",
+      "transformer",
+      "embedding",
+      "onnx",
+      "ocr",
+      "gemini",
+      "openai",
+      "anthropic",
+      "claude",
+      "gpt",
+      "vlm",
+      "lora",
     ],
   },
+  {
+    id: "hub:politics",
+    label: "Politics & Policy",
+    keywords: [
+      "indonesia_politics",
+      "politics",
+      "politik",
+      "geopolitics",
+      "dpr",
+      "pemilu",
+      "pilkada",
+      "kpk",
+      "kabinet",
+      "menteri",
+      "presiden",
+      "prabowo",
+      "kebijakan",
+      "regulasi",
+      "undang",
+      "ruu",
+      "mahkamah",
+      "parlemen",
+      "diplomacy",
+      "election",
+      "policy",
+      "government",
+      "pemerintah",
+      "ikn",
+      "apbn",
+      "pajak",
+    ],
+  },
+  {
+    id: "hub:markets",
+    label: "Crypto & Markets",
+    keywords: [
+      "crypto",
+      "gold_markets",
+      "bitcoin",
+      "btc",
+      "eth",
+      "ethereum",
+      "solana",
+      "defi",
+      "blockchain",
+      "altcoin",
+      "emas",
+      "antam",
+      "gold",
+      "xau",
+      "ihsg",
+      "saham",
+      "forex",
+      "rupiah",
+      "bi_rate",
+      "inflation",
+      "inflasi",
+      "fed",
+      "macro",
+      "ekonomi",
+      "economy",
+      "market",
+      "trading",
+    ],
+  },
+  {
+    id: "hub:indo_tech",
+    label: "Indonesia Tech",
+    keywords: [
+      "indonesia_tech",
+      "komdigi",
+      "kominfo",
+      "goto",
+      "tokopedia",
+      "telkom",
+      "telkomsel",
+      "indosat",
+      "xl",
+      "ojk",
+      "qris",
+      "fintech",
+      "startup",
+      "nusantara",
+    ],
+  },
+  {
+    id: "hub:general",
+    label: "General & Context",
+    keywords: [],
+  },
 ];
+
+const CATEGORY_TO_DOMAIN_ID: Record<string, string> = {
+  campus: "hub:campus",
+  undira: "hub:campus",
+  kuliah: "hub:campus",
+  kulon: "hub:campus",
+  weather_commute: "hub:health",
+  health: "hub:health",
+  commute: "hub:health",
+  gaming: "hub:gaming",
+  dev_tools: "hub:engineering",
+  engineering: "hub:engineering",
+  coding: "hub:engineering",
+  dev: "hub:engineering",
+  infra_security: "hub:ops",
+  infra: "hub:ops",
+  ops: "hub:ops",
+  security: "hub:ops",
+  cognition: "hub:cognition",
+  memory: "hub:cognition",
+  "self-learning": "hub:cognition",
+  preference: "hub:cognition",
+  dream: "hub:cognition",
+  goal: "hub:cognition",
+  deadline: "hub:cognition",
+  silicon: "hub:silicon",
+  hardware: "hub:silicon",
+  ai_ml: "hub:ai",
+  ai: "hub:ai",
+  research: "hub:ai",
+  indonesia_politics: "hub:politics",
+  politics: "hub:politics",
+  politik: "hub:politics",
+  geopolitics: "hub:politics",
+  policy: "hub:politics",
+  crypto: "hub:markets",
+  gold_markets: "hub:markets",
+  finance: "hub:markets",
+  markets: "hub:markets",
+  indonesia_tech: "hub:indo_tech",
+};
+
+const DOMAIN_BY_ID = new Map<string, DomainDef>(
+  DOMAIN_DEFS.map((domain) => [domain.id, domain]),
+);
+
+function getDomainById(id: string): DomainDef {
+  return DOMAIN_BY_ID.get(id) ?? DOMAIN_DEFS[DOMAIN_DEFS.length - 1];
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+const COMPILED_DOMAIN_MATCHERS: readonly {
+  domain: DomainDef;
+  matchers: RegExp[];
+}[] = DOMAIN_DEFS.map((domain) => ({
+  domain,
+  matchers: domain.keywords.map((kw) => {
+    const escaped = escapeRegExp(kw);
+    return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, "i");
+  }),
+}));
 
 const CROSS_LINK_TOKENS = [
   "kulon",
@@ -256,6 +467,9 @@ const CROSS_LINK_TOKENS = [
   "ssd",
   "deepseek",
   "fedora",
+  "politics",
+  "crypto",
+  "gold",
 ];
 
 function hashAngle(seed: string): number {
@@ -267,29 +481,78 @@ function hashAngle(seed: string): number {
   return ((hash >>> 0) / 4294967296) * Math.PI * 2;
 }
 
-function nodeSearchText(node: GraphNode3D): string {
-  const rawDesc =
-    node.raw &&
-    typeof node.raw === "object" &&
-    "description" in node.raw &&
-    typeof (node.raw as { description?: unknown }).description === "string"
-      ? (node.raw as { description: string }).description
-      : "";
-  return `${node.label} ${node.sublabel} ${rawDesc}`.toLowerCase();
+function extractRawMetadata(raw: unknown): {
+  category: string;
+  extraText: string;
+} {
+  if (!raw || typeof raw !== "object") {
+    return { category: "", extraText: "" };
+  }
+  const obj = raw as Record<string, unknown>;
+  const parts: string[] = [];
+
+  for (const key of [
+    "description",
+    "lesson",
+    "summary",
+    "excerpt",
+    "folder_label",
+    "category",
+  ]) {
+    const val = obj[key];
+    if (typeof val === "string" && val.trim().length > 0) {
+      parts.push(val);
+    }
+  }
+
+  if (Array.isArray(obj.tags)) {
+    for (const tag of obj.tags) {
+      if (typeof tag === "string" && tag.trim().length > 0) {
+        parts.push(tag);
+      }
+    }
+  }
+
+  let category =
+    typeof obj.category === "string" ? obj.category.trim().toLowerCase() : "";
+
+  if (obj.canonical && typeof obj.canonical === "object") {
+    const canon = obj.canonical as Record<string, unknown>;
+    if (!category && typeof canon.category === "string") {
+      category = canon.category.trim().toLowerCase();
+    }
+    if (typeof canon.personal_relevance === "string") {
+      parts.push(canon.personal_relevance);
+    }
+  }
+
+  return { category, extraText: parts.join(" ") };
 }
 
-function classifyDomain(node: GraphNode3D): DomainDef {
+function nodeSearchText(node: GraphNode3D): string {
+  const { extraText } = extractRawMetadata(node.raw);
+  return `${node.label} ${node.sublabel} ${extraText}`.toLowerCase();
+}
+
+export function classifyDomain(node: GraphNode3D): DomainDef {
   if (node.kind === "dream") {
-    return DOMAIN_DEFS[5]; // Cognition & Memory
+    return getDomainById("hub:cognition");
   }
+
+  const { category } = extractRawMetadata(node.raw);
+  if (category && CATEGORY_TO_DOMAIN_ID[category]) {
+    return getDomainById(CATEGORY_TO_DOMAIN_ID[category]);
+  }
+
   const text = nodeSearchText(node);
-  let best = DOMAIN_DEFS[3]; // Engineering & Dev default
+  let best = getDomainById("hub:general");
   let bestScore = 0;
 
-  for (const domain of DOMAIN_DEFS) {
+  for (const { domain, matchers } of COMPILED_DOMAIN_MATCHERS) {
+    if (domain.id === "hub:general") continue;
     let score = 0;
-    for (const kw of domain.keywords) {
-      if (text.includes(kw)) {
+    for (const matcher of matchers) {
+      if (matcher.test(text)) {
         score += 1;
       }
     }
