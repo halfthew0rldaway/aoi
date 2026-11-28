@@ -1455,78 +1455,6 @@ def test_self_learning_all_five_metacognitive_loops(tmp_path: Path) -> None:
     assert "friday_feeling" in brief_data
     assert brief_data["friday_feeling"]["mood_title"]
     assert "Rangkuman belajar semalam" in brief_data["spoken_summary"]
-
-
-def test_compute_mesh_leases_emergency_stop_and_eval_benchmark(tmp_path: Path) -> None:
-    from eval_benchmark import run_benchmark
-    from friday_api import create_app
-
-    bench = run_benchmark()
-    assert bench["ok"] is True and bench["passed"] == bench["total"]
-
-    ws = _seed_workspace(tmp_path)
-    app = create_app(workspace_dir=ws, live_mode=False)
-    client = TestClient(app)
-
-    # Default state is cloud_only with zero workers
-    st0 = client.get("/api/mesh/status")
-    assert st0.status_code == 200 and st0.json()["mode"] == "cloud_only"
-
-    # Register desktop worker -> starts in standby/disabled (cannot claim jobs)
-    reg = client.post(
-        "/api/mesh/register",
-        json={
-            "worker_id": "desktop-rtx2060",
-            "device_name": "DESKTOP-8M96RAT",
-            "platform": "windows",
-            "cpu_cores": 12,
-            "ram_total_mb": 16384,
-            "gpu_name": "NVIDIA GeForce RTX 2060",
-            "gpu_vram_total_mb": 6144,
-            "capabilities": ["embed_batch", "semantic_dedup"],
-        },
-    )
-    assert reg.status_code == 200
-    assert reg.json()["worker"]["profile"] == "disabled"
-
-    enq = client.post(
-        "/api/mesh/jobs",
-        json={"job_type": "semantic_dedup", "payload": {"items": ["a", "a", "b"]}, "dedup_key": "dedup-1"},
-    )
-    assert enq.status_code == 200 and enq.json()["deduped"] is False
-
-    # Unauthorized worker cannot claim job
-    assert client.post("/api/mesh/jobs/claim", json={"worker_id": "desktop-rtx2060"}).json()["job"] is None
-
-    # Authorize -> claim -> complete idempotently
-    auth = client.post(
-        "/api/mesh/authorize",
-        json={"worker_id": "desktop-rtx2060", "scope": "session", "profile": "eco"},
-    )
-    assert auth.status_code == 200 and auth.json()["profile"] == "eco"
-
-    claimed = client.post("/api/mesh/jobs/claim", json={"worker_id": "desktop-rtx2060"}).json()["job"]
-    assert claimed is not None and claimed["job_type"] == "semantic_dedup"
-
-    done = client.post(
-        f"/api/mesh/jobs/{claimed['job_id']}/complete",
-        json={"worker_id": "desktop-rtx2060", "ok": True, "result": {"unique_count": 2}},
-    )
-    assert done.status_code == 200 and done.json()["already_completed"] is False
-
-    # Gaming pause blocks claiming
-    client.post(
-        "/api/mesh/heartbeat",
-        json={"worker_id": "desktop-rtx2060", "status_override": "paused_gaming", "pause_reason": "dota2"},
-    )
-    client.post("/api/mesh/jobs", json={"job_type": "embed_batch", "payload": {"texts": ["hi"]}})
-    assert client.post("/api/mesh/jobs/claim", json={"worker_id": "desktop-rtx2060"}).json()["job"] is None
-
-    # Emergency stop revokes all leases and cancels queued jobs
-    estop = client.post("/api/mesh/emergency-stop")
-    assert estop.status_code == 200
-    assert estop.json()["revoked_leases"] >= 1
-    assert estop.json()["cancelled_jobs"] >= 1
     inst_res = client.post(f"/api/learning/skills/{draft['id']}/install")
     assert inst_res.status_code == 200
     assert (ws / "skills" / draft["slug"] / "SKILL.md").is_file()
@@ -1791,6 +1719,78 @@ def test_ocr_engine_line_grouping_api_and_fallback(tmp_path: Path) -> None:
     assert ex.status_code == 200
     assert ex.json()["ok"] is True
     assert ex.json()["text"] == "[TEST_OCR_TEXT]"
+
+
+def test_compute_mesh_leases_emergency_stop_and_eval_benchmark(tmp_path: Path) -> None:
+    from eval_benchmark import run_benchmark
+    from friday_api import create_app
+
+    bench = run_benchmark()
+    assert bench["ok"] is True and bench["passed"] == bench["total"]
+
+    ws = _seed_workspace(tmp_path)
+    app = create_app(workspace_dir=ws, live_mode=False)
+    client = TestClient(app)
+
+    # Default state is cloud_only with zero workers
+    st0 = client.get("/api/mesh/status")
+    assert st0.status_code == 200 and st0.json()["mode"] == "cloud_only"
+
+    # Register desktop worker -> starts in standby/disabled (cannot claim jobs)
+    reg = client.post(
+        "/api/mesh/register",
+        json={
+            "worker_id": "desktop-rtx2060",
+            "device_name": "DESKTOP-8M96RAT",
+            "platform": "windows",
+            "cpu_cores": 12,
+            "ram_total_mb": 16384,
+            "gpu_name": "NVIDIA GeForce RTX 2060",
+            "gpu_vram_total_mb": 6144,
+            "capabilities": ["embed_batch", "semantic_dedup"],
+        },
+    )
+    assert reg.status_code == 200
+    assert reg.json()["worker"]["profile"] == "disabled"
+
+    enq = client.post(
+        "/api/mesh/jobs",
+        json={"job_type": "semantic_dedup", "payload": {"items": ["a", "a", "b"]}, "dedup_key": "dedup-1"},
+    )
+    assert enq.status_code == 200 and enq.json()["deduped"] is False
+
+    # Unauthorized worker cannot claim job
+    assert client.post("/api/mesh/jobs/claim", json={"worker_id": "desktop-rtx2060"}).json()["job"] is None
+
+    # Authorize -> claim -> complete idempotently
+    auth = client.post(
+        "/api/mesh/authorize",
+        json={"worker_id": "desktop-rtx2060", "scope": "session", "profile": "eco"},
+    )
+    assert auth.status_code == 200 and auth.json()["profile"] == "eco"
+
+    claimed = client.post("/api/mesh/jobs/claim", json={"worker_id": "desktop-rtx2060"}).json()["job"]
+    assert claimed is not None and claimed["job_type"] == "semantic_dedup"
+
+    done = client.post(
+        f"/api/mesh/jobs/{claimed['job_id']}/complete",
+        json={"worker_id": "desktop-rtx2060", "ok": True, "result": {"unique_count": 2}},
+    )
+    assert done.status_code == 200 and done.json()["already_completed"] is False
+
+    # Gaming pause blocks claiming
+    client.post(
+        "/api/mesh/heartbeat",
+        json={"worker_id": "desktop-rtx2060", "status_override": "paused_gaming", "pause_reason": "dota2"},
+    )
+    client.post("/api/mesh/jobs", json={"job_type": "embed_batch", "payload": {"texts": ["hi"]}})
+    assert client.post("/api/mesh/jobs/claim", json={"worker_id": "desktop-rtx2060"}).json()["job"] is None
+
+    # Emergency stop revokes all leases and cancels queued jobs
+    estop = client.post("/api/mesh/emergency-stop")
+    assert estop.status_code == 200
+    assert estop.json()["revoked_leases"] >= 1
+    assert estop.json()["cancelled_jobs"] >= 1
 
 
 
