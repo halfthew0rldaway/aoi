@@ -5,6 +5,7 @@ import { CampusCommutePanel } from "@/components/situation/CampusCommutePanel";
 import { NodeInspectorDrawer } from "@/components/situation/NodeInspectorDrawer";
 import { ComputeMeshPanel } from "@/components/situation/ComputeMeshPanel";
 import { OpsStudioPanel } from "@/components/situation/OpsStudioPanel";
+import { PersonalOSPanel } from "@/components/situation/PersonalOSPanel";
 import { PocketDockPanel } from "@/components/situation/PocketDockPanel";
 import { TelemetryChartsGrid } from "@/components/situation/TelemetryChartsGrid";
 import { TelemetryStrip } from "@/components/situation/TelemetryStrip";
@@ -335,6 +336,8 @@ export function SituationView({
           )}
         </div>
       </section>
+
+      <PersonalOSPanel onAuthRequired={onAuthRequired} />
 
       <OpsStudioPanel
         onAuthRequired={onAuthRequired}

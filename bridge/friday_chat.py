@@ -729,6 +729,32 @@ def classify_reasoning_depth(user_message: str, has_attachments: bool = False) -
     return "contextual"
 
 
+def route_intelligence_request(
+    user_message: str,
+    *,
+    has_attachments: bool = False,
+    council_requested: bool = False,
+) -> dict[str, Any]:
+    """Unified intelligence router: selects depth, situation, and whether bounded Functional Council should run."""
+    depth = classify_reasoning_depth(user_message, has_attachments=has_attachments)
+    situation = classify_situation_context(user_message)
+    lower = (user_message or "").lower()
+    strategic_decision = any(
+        k in lower
+        for k in ("architecture", "arsitektur", "tradeoff", "keputusan", "decision", "roadmap", "council", "debate")
+    )
+    invoke_council = bool(council_requested or (depth == "deep" and strategic_decision))
+    roles = ["analyst", "skeptic", "planner", "synthesizer"] if invoke_council else []
+    token_budget = 1600 if invoke_council else (1100 if depth in {"deep", "investigative"} else 700)
+    return {
+        "depth": depth,
+        "situation": situation,
+        "invoke_council": invoke_council,
+        "council_roles": roles,
+        "token_budget": token_budget,
+    }
+
+
 def _build_system_prompt(
     store: SnapshotStore,
     last_user_message: str,
@@ -955,6 +981,18 @@ def _build_system_prompt(
                         f"- Identity: {ident['name']} ({ident['role']}) · Owner: {ident['owner']}\n"
                         f"- Adaptive Traits: {trait_str}"
                     )
+            except Exception:
+                pass
+
+        # Unified World State + Active Goals + Opt-in Ambient Context
+        if reasoning_depth != "fast":
+            try:
+                from personal_os import PersonalOSEngine
+
+                pos = PersonalOSEngine(store.workspace_dir, auto_init=False)
+                ws_block = pos.format_world_state_prompt_block()
+                if ws_block:
+                    sections.append(ws_block)
             except Exception:
                 pass
 

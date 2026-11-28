@@ -19,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
 from brain_notes import SecondBrainStore
+from personal_os import PersonalOSEngine
 from cli_runner import (
     ALLOWED_PROTOCOLS,
     DEFAULT_NODES,
@@ -340,6 +341,7 @@ def create_app(
     learning_engine = SelfLearningEngine(workspace_dir=resolved_workspace, auto_init=False)
     vector_engine = VectorRecallEngine(workspace_dir=resolved_workspace, auto_init=False)
     compute_mesh = ComputeMeshStore(workspace_dir=resolved_workspace, auto_init=False)
+    personal_os = PersonalOSEngine(workspace_dir=resolved_workspace, auto_init=False)
 
     app = FastAPI(title="AOI Bridge", version="0.1.0")
 
@@ -1759,6 +1761,271 @@ def create_app(
         if not result.get("ok"):
             return JSONResponse(status_code=422, content=result)
         return result
+
+    # ── Personal OS: World State, Projects, Goals, Proactive, Automations, Inbox, Dossiers ──
+
+    @app.get("/api/os/world-state")
+    async def get_os_world_state(
+        refresh: bool = Query(default=False),
+        domain: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        if refresh:
+            await asyncio.to_thread(
+                personal_os.refresh_world_state_from_sources,
+                store=store,
+                ops_engine=ops_engine,
+                compute_mesh=compute_mesh,
+                intel_engine=intel_engine,
+            )
+        return personal_os.get_world_state(domain=domain)
+
+    @app.post("/api/os/world-state", dependencies=[Depends(require_auth)])
+    async def post_os_world_state(body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            entry = personal_os.update_world_state(
+                domain=str(body.get("domain", "personal")),
+                key=str(body.get("key", "note")),
+                value=body.get("value"),
+                source=str(body.get("source", "api")),
+                ttl_minutes=int(body.get("ttl_minutes", 120)),
+                confidence=float(body.get("confidence", 1.0)),
+                state_kind=str(body.get("state_kind", "confirmed")),
+            )
+            return {"ok": True, "entry": entry}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/os/projects")
+    async def get_os_projects() -> dict[str, Any]:
+        return {"ok": True, "projects": personal_os.list_projects()}
+
+    @app.post("/api/os/projects", dependencies=[Depends(require_auth)])
+    async def post_os_project(body: dict[str, Any]) -> dict[str, Any]:
+        name = str(body.get("name", "")).strip()
+        if not name:
+            raise HTTPException(status_code=422, detail="Project name is required")
+        proj = personal_os.upsert_project(
+            project_id=body.get("project_id"),
+            name=name,
+            repo_path=str(body.get("repo_path", "")),
+            branch=str(body.get("branch", "")),
+            summary=str(body.get("summary", "")),
+            status=str(body.get("status", "active")),
+            next_actions=body.get("next_actions"),
+        )
+        return {"ok": True, "project": proj}
+
+    @app.post("/api/os/projects/{project_id}/decisions", dependencies=[Depends(require_auth)])
+    async def post_os_project_decision(project_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            proj = personal_os.record_project_decision(
+                project_id,
+                decision=str(body.get("decision", "")),
+                rationale=str(body.get("rationale", "")),
+            )
+            return {"ok": True, "project": proj}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/os/projects/{project_id}/handoff", dependencies=[Depends(require_auth)])
+    async def post_os_project_handoff(project_id: str) -> dict[str, Any]:
+        try:
+            handoff = personal_os.generate_project_handoff(project_id, active_tasks=ops_engine.list_tasks())
+            return {"ok": True, "handoff": handoff}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/os/goals")
+    async def get_os_goals(status: str | None = Query(default=None)) -> dict[str, Any]:
+        return {"ok": True, "goals": personal_os.list_goals(status=status)}
+
+    @app.post("/api/os/goals", dependencies=[Depends(require_auth)])
+    async def post_os_goal(body: dict[str, Any]) -> dict[str, Any]:
+        title = str(body.get("title", "")).strip()
+        if not title:
+            raise HTTPException(status_code=422, detail="Goal title is required")
+        goal = personal_os.upsert_goal(
+            goal_id=body.get("goal_id"),
+            title=title,
+            domain=str(body.get("domain", "personal")),
+            priority=int(body.get("priority", 3)),
+            status=str(body.get("status", "active")),
+            progress_pct=int(body.get("progress_pct", 0)),
+            linked_project_id=str(body.get("linked_project_id", "")),
+            linked_task_ids=body.get("linked_task_ids"),
+            research_topics=body.get("research_topics"),
+            due_at=str(body.get("due_at", "")),
+            source=str(body.get("source", "user")),
+            notes=str(body.get("notes", "")),
+        )
+        return {"ok": True, "goal": goal}
+
+    @app.get("/api/os/proactive")
+    async def get_os_proactive(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+        return {"ok": True, "notifications": personal_os.list_proactive_notifications(limit=limit)}
+
+    @app.post("/api/os/proactive/evaluate", dependencies=[Depends(require_auth)])
+    async def post_os_proactive_evaluate() -> dict[str, Any]:
+        return personal_os.evaluate_proactive_triggers(ops_engine=ops_engine, store=store)
+
+    @app.post("/api/os/proactive/{notification_id}/feedback", dependencies=[Depends(require_auth)])
+    async def post_os_proactive_feedback(notification_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return personal_os.submit_proactive_feedback(notification_id, str(body.get("feedback", "")))
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/os/automations")
+    async def get_os_automations() -> dict[str, Any]:
+        return {
+            "ok": True,
+            "rules": personal_os.list_automation_rules(),
+            "audit": personal_os.get_automation_audit(limit=30),
+        }
+
+    @app.post("/api/os/automations/rules", dependencies=[Depends(require_auth)])
+    async def post_os_automation_rule(body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            rule = personal_os.upsert_automation_rule(
+                rule_id=body.get("rule_id"),
+                name=str(body.get("name", "Untitled Rule")),
+                event_type=str(body.get("event_type", "manual")),
+                conditions=body.get("conditions"),
+                action_type=str(body.get("action_type", "")),
+                action_payload=body.get("action_payload"),
+                enabled=bool(body.get("enabled", True)),
+                cooldown_seconds=int(body.get("cooldown_seconds", 300)),
+                max_runs_per_hour=int(body.get("max_runs_per_hour", 6)),
+            )
+            return {"ok": True, "rule": rule}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/os/automations/events", dependencies=[Depends(require_auth)])
+    async def post_os_automation_event(body: dict[str, Any]) -> dict[str, Any]:
+        return personal_os.evaluate_automation_event(
+            event_type=str(body.get("event_type", "")),
+            payload=body.get("payload"),
+            idempotency_key=str(body.get("idempotency_key", "")),
+            dry_run=bool(body.get("dry_run", False)),
+            ops_engine=ops_engine,
+            store=store,
+        )
+
+    @app.get("/api/os/workflows")
+    async def get_os_workflows() -> dict[str, Any]:
+        return {"ok": True, "workflows": personal_os.list_workflow_candidates()}
+
+    @app.post("/api/os/workflows/patterns", dependencies=[Depends(require_auth)])
+    async def post_os_workflow_pattern(body: dict[str, Any]) -> dict[str, Any]:
+        wf = personal_os.record_task_pattern(
+            title=str(body.get("title", "")),
+            steps=list(body.get("steps") or []),
+            description=str(body.get("description", "")),
+        )
+        return {"ok": True, "workflow": wf}
+
+    @app.post("/api/os/workflows/{workflow_id}/review", dependencies=[Depends(require_auth)])
+    async def post_os_workflow_review(workflow_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            wf = personal_os.review_workflow_candidate(workflow_id, str(body.get("decision", "")))
+            return {"ok": True, "workflow": wf}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/os/inbox")
+    async def get_os_inbox(limit: int = Query(default=30, ge=1, le=100)) -> dict[str, Any]:
+        return {"ok": True, "items": personal_os.list_inbox_items(limit=limit)}
+
+    @app.post("/api/os/inbox", dependencies=[Depends(require_auth)])
+    async def post_os_inbox(body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return personal_os.ingest_inbox_item(
+                content=str(body.get("content", "")),
+                kind=str(body.get("kind", "auto")),
+                source_channel=str(body.get("source_channel", "web")),
+                ops_engine=ops_engine,
+                second_brain=second_brain,
+                learning_engine=learning_engine,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/os/dossiers")
+    async def get_os_dossiers(limit: int = Query(default=20, ge=1, le=50)) -> dict[str, Any]:
+        return {"ok": True, "dossiers": personal_os.list_research_dossiers(limit=limit)}
+
+    @app.post("/api/os/dossiers", dependencies=[Depends(require_auth)])
+    async def post_os_dossier(body: dict[str, Any]) -> dict[str, Any]:
+        topic = str(body.get("topic", "")).strip()
+        if not topic:
+            raise HTTPException(status_code=422, detail="Topic is required")
+        dossier = personal_os.create_research_dossier(
+            topic=topic,
+            goal_id=str(body.get("goal_id", "")),
+            summary=str(body.get("summary", "")),
+            intel_engine=intel_engine,
+            second_brain=second_brain,
+        )
+        return {"ok": True, "dossier": dossier}
+
+    @app.post("/api/os/study-pack", dependencies=[Depends(require_auth)])
+    async def post_os_study_pack(body: dict[str, Any]) -> dict[str, Any]:
+        return personal_os.generate_study_pack(
+            topic=str(body.get("topic", "")),
+            mode=str(body.get("mode", "quiz")),
+            second_brain=second_brain,
+        )
+
+    @app.post("/api/os/ambient", dependencies=[Depends(require_auth)])
+    async def post_os_ambient(body: dict[str, Any]) -> dict[str, Any]:
+        return personal_os.set_ambient_context(
+            session_id=str(body.get("session_id", "web-session")),
+            device_label=str(body.get("device_label", "web-client")),
+            opted_in=bool(body.get("opted_in", False)),
+            context=body.get("context"),
+            ttl_minutes=int(body.get("ttl_minutes", 60)),
+        )
+
+    @app.get("/api/os/timeline")
+    async def get_os_timeline(
+        limit: int = Query(default=40, ge=1, le=150),
+        domain: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        return {"ok": True, "events": personal_os.get_timeline(limit=limit, domain=domain)}
+
+    @app.get("/api/os/capabilities")
+    async def get_os_capabilities() -> dict[str, Any]:
+        return personal_os.get_capability_registry(
+            vector_engine=vector_engine,
+            compute_mesh=compute_mesh,
+            ops_engine=ops_engine,
+        )
+
+    @app.post("/api/os/preview-action", dependencies=[Depends(require_auth)])
+    async def post_os_preview_action(body: dict[str, Any]) -> dict[str, Any]:
+        return personal_os.preview_action(
+            action_type=str(body.get("action_type", "")),
+            target=str(body.get("target", "")),
+            params=body.get("params"),
+        )
+
+    @app.post("/api/os/route", dependencies=[Depends(require_auth)])
+    async def post_os_route(body: dict[str, Any]) -> dict[str, Any]:
+        from friday_chat import route_intelligence_request
+
+        return {
+            "ok": True,
+            "route": route_intelligence_request(
+                str(body.get("message", "")),
+                has_attachments=bool(body.get("has_attachments", False)),
+                council_requested=bool(body.get("council_requested", False)),
+            ),
+        }
 
     if resolved_dist is not None and (resolved_dist / "index.html").is_file():
         assets_dir = resolved_dist / "assets"

@@ -1,0 +1,1657 @@
+"""AOI / Friday Personal Operating System Engine.
+
+Provides unified, SQLite-backed (reusing ops_state.db) situational awareness,
+persistent project intelligence, goal/intent tracking, proactive intelligence,
+event-driven allowlisted automations, workflow discovery, universal inbox,
+research dossiers, study/teaching aids, personal timeline, opt-in ambient
+device context, capability discovery, and action dry-run previews.
+
+Designed for 2-vCPU / 4 GB VPS constraints (MemoryMax=960M): zero heavy ML
+dependencies, bounded queries, strict allowlists, and deterministic fallbacks.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import threading
+import uuid
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+WIB = timezone(timedelta(hours=7))
+
+VALID_STATE_KINDS = frozenset({"confirmed", "last_known", "inferred", "historical", "unknown"})
+VALID_DOMAINS = frozenset({"personal", "time", "device", "academic", "work", "dev", "external"})
+VALID_GOAL_STATUSES = frozenset({"candidate", "active", "paused", "completed", "dismissed"})
+VALID_FEEDBACK_KINDS = frozenset({"useful", "not_relevant", "mute_topic", "snooze"})
+
+ALLOWLISTED_AUTOMATION_ACTIONS = frozenset({
+    "create_task",
+    "emit_proactive_notice",
+    "create_research_dossier",
+    "set_protocol",
+    "record_timeline",
+})
+
+
+def _now_wib() -> datetime:
+    return datetime.now(WIB)
+
+
+def _now_iso() -> str:
+    return _now_wib().isoformat(timespec="seconds")
+
+
+def _parse_iso(ts: str | None) -> datetime | None:
+    if not ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=WIB)
+        return dt.astimezone(WIB)
+    except Exception:
+        return None
+
+
+def _compute_freshness(observed_at: str | None, ttl_minutes: int = 120) -> str:
+    dt = _parse_iso(observed_at)
+    if dt is None:
+        return "unknown"
+    age_min = (_now_wib() - dt).total_seconds() / 60.0
+    if age_min <= ttl_minutes:
+        return "fresh"
+    if age_min <= ttl_minutes * 4:
+        return "aging"
+    if age_min <= ttl_minutes * 24:
+        return "stale"
+    return "expired"
+
+
+def _json_dumps(obj: Any) -> str:
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+
+def _json_loads(raw: str | None, default: Any) -> Any:
+    if not raw:
+        return default
+    try:
+        return json.loads(raw)
+    except Exception:
+        return default
+
+
+def _hash_key(*parts: str) -> str:
+    h = hashlib.sha256("|".join(parts).encode("utf-8", errors="ignore")).hexdigest()
+    return h[:24]
+
+
+class PersonalOSEngine:
+    """Unified Personal OS layer backed by ops_state.db."""
+
+    def __init__(self, workspace_dir: Path, db_path: Path | None = None, auto_init: bool = True) -> None:
+        self.workspace_dir = Path(workspace_dir)
+        self.db_path = Path(db_path) if db_path else self.workspace_dir / "ops_state.db"
+        self._lock = threading.RLock()
+        self._schema_ready = False
+        if auto_init:
+            self.ensure_schema()
+
+    def _connect(self) -> sqlite3.Connection:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(self.db_path), timeout=15.0)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA busy_timeout=10000")
+        return conn
+
+    def ensure_schema(self) -> None:
+        if self._schema_ready:
+            return
+        with self._lock:
+            if self._schema_ready:
+                return
+            conn = self._connect()
+            try:
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS world_state_entries (
+                        domain TEXT NOT NULL,
+                        key TEXT NOT NULL,
+                        value_json TEXT NOT NULL,
+                        source TEXT NOT NULL,
+                        observed_at TEXT NOT NULL,
+                        ttl_minutes INTEGER NOT NULL DEFAULT 120,
+                        confidence REAL NOT NULL DEFAULT 1.0,
+                        state_kind TEXT NOT NULL DEFAULT 'confirmed',
+                        PRIMARY KEY (domain, key)
+                    );
+
+                    CREATE TABLE IF NOT EXISTS projects (
+                        id TEXT PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        repo_path TEXT NOT NULL DEFAULT '',
+                        branch TEXT NOT NULL DEFAULT '',
+                        summary TEXT NOT NULL DEFAULT '',
+                        status TEXT NOT NULL DEFAULT 'active',
+                        decisions_json TEXT NOT NULL DEFAULT '[]',
+                        next_actions_json TEXT NOT NULL DEFAULT '[]',
+                        last_handoff_json TEXT NOT NULL DEFAULT '{}',
+                        updated_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS goals (
+                        id TEXT PRIMARY KEY,
+                        title TEXT NOT NULL,
+                        domain TEXT NOT NULL DEFAULT 'personal',
+                        priority INTEGER NOT NULL DEFAULT 3,
+                        status TEXT NOT NULL DEFAULT 'active',
+                        progress_pct INTEGER NOT NULL DEFAULT 0,
+                        linked_project_id TEXT NOT NULL DEFAULT '',
+                        linked_task_ids_json TEXT NOT NULL DEFAULT '[]',
+                        research_topics_json TEXT NOT NULL DEFAULT '[]',
+                        due_at TEXT NOT NULL DEFAULT '',
+                        source TEXT NOT NULL DEFAULT 'user',
+                        notes TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS proactive_notifications (
+                        id TEXT PRIMARY KEY,
+                        dedup_key TEXT NOT NULL,
+                        topic TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        body TEXT NOT NULL,
+                        urgency TEXT NOT NULL DEFAULT 'normal',
+                        relevance_score REAL NOT NULL DEFAULT 0.7,
+                        status TEXT NOT NULL DEFAULT 'pending',
+                        feedback TEXT NOT NULL DEFAULT '',
+                        source TEXT NOT NULL DEFAULT 'proactive_engine',
+                        created_at TEXT NOT NULL,
+                        expires_at TEXT NOT NULL DEFAULT '',
+                        delivered_channels_json TEXT NOT NULL DEFAULT '[]'
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_proactive_dedup ON proactive_notifications(dedup_key, created_at);
+
+                    CREATE TABLE IF NOT EXISTS proactive_topic_prefs (
+                        topic TEXT PRIMARY KEY,
+                        muted INTEGER NOT NULL DEFAULT 0,
+                        score_offset REAL NOT NULL DEFAULT 0.0,
+                        cooldown_minutes INTEGER NOT NULL DEFAULT 180,
+                        updated_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS automation_rules (
+                        id TEXT PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        event_type TEXT NOT NULL,
+                        conditions_json TEXT NOT NULL DEFAULT '{}',
+                        action_type TEXT NOT NULL,
+                        action_payload_json TEXT NOT NULL DEFAULT '{}',
+                        enabled INTEGER NOT NULL DEFAULT 1,
+                        cooldown_seconds INTEGER NOT NULL DEFAULT 300,
+                        max_runs_per_hour INTEGER NOT NULL DEFAULT 6,
+                        last_triggered_at TEXT NOT NULL DEFAULT '',
+                        run_count INTEGER NOT NULL DEFAULT 0,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS automation_event_log (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        rule_id TEXT NOT NULL,
+                        event_type TEXT NOT NULL,
+                        idempotency_key TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        dry_run INTEGER NOT NULL DEFAULT 0,
+                        summary TEXT NOT NULL,
+                        ran_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_auto_log_idem ON automation_event_log(rule_id, idempotency_key);
+
+                    CREATE TABLE IF NOT EXISTS workflow_candidates (
+                        id TEXT PRIMARY KEY,
+                        pattern_key TEXT UNIQUE NOT NULL,
+                        title TEXT NOT NULL,
+                        description TEXT NOT NULL,
+                        steps_json TEXT NOT NULL DEFAULT '[]',
+                        occurrences INTEGER NOT NULL DEFAULT 1,
+                        status TEXT NOT NULL DEFAULT 'observed',
+                        approved_by TEXT NOT NULL DEFAULT '',
+                        updated_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS universal_inbox (
+                        id TEXT PRIMARY KEY,
+                        content_hash TEXT UNIQUE NOT NULL,
+                        kind TEXT NOT NULL,
+                        source_channel TEXT NOT NULL DEFAULT 'web',
+                        raw_content TEXT NOT NULL,
+                        classification TEXT NOT NULL,
+                        routed_to TEXT NOT NULL DEFAULT '',
+                        status TEXT NOT NULL DEFAULT 'processed',
+                        metadata_json TEXT NOT NULL DEFAULT '{}',
+                        created_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS research_dossiers (
+                        id TEXT PRIMARY KEY,
+                        topic TEXT NOT NULL,
+                        goal_id TEXT NOT NULL DEFAULT '',
+                        summary TEXT NOT NULL,
+                        findings_json TEXT NOT NULL DEFAULT '[]',
+                        open_questions_json TEXT NOT NULL DEFAULT '[]',
+                        sources_json TEXT NOT NULL DEFAULT '[]',
+                        next_actions_json TEXT NOT NULL DEFAULT '[]',
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS ambient_context_sessions (
+                        session_id TEXT PRIMARY KEY,
+                        device_label TEXT NOT NULL,
+                        opted_in INTEGER NOT NULL DEFAULT 0,
+                        context_json TEXT NOT NULL DEFAULT '{}',
+                        expires_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+
+                    CREATE TABLE IF NOT EXISTS personal_timeline (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        event_type TEXT NOT NULL,
+                        domain TEXT NOT NULL DEFAULT 'personal',
+                        title TEXT NOT NULL,
+                        details TEXT NOT NULL DEFAULT '',
+                        source TEXT NOT NULL DEFAULT 'system',
+                        created_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_timeline_created ON personal_timeline(created_at DESC);
+                    """
+                )
+                conn.commit()
+                self._schema_ready = True
+            finally:
+                conn.close()
+
+    # ── 1. World State Engine ───────────────────────────────────────────────
+
+    def update_world_state(
+        self,
+        domain: str,
+        key: str,
+        value: Any,
+        *,
+        source: str = "system",
+        ttl_minutes: int = 120,
+        confidence: float = 1.0,
+        state_kind: str = "confirmed",
+    ) -> dict[str, Any]:
+        self.ensure_schema()
+        dom = domain.strip().lower()
+        if dom not in VALID_DOMAINS:
+            raise ValueError(f"Unsupported domain '{domain}'. Allowed: {sorted(VALID_DOMAINS)}")
+        sk = state_kind.strip().lower()
+        if sk not in VALID_STATE_KINDS:
+            sk = "inferred"
+        now = _now_iso()
+        conf = max(0.0, min(1.0, float(confidence)))
+        ttl = max(1, int(ttl_minutes))
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO world_state_entries
+                        (domain, key, value_json, source, observed_at, ttl_minutes, confidence, state_kind)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(domain, key) DO UPDATE SET
+                        value_json = excluded.value_json,
+                        source = excluded.source,
+                        observed_at = excluded.observed_at,
+                        ttl_minutes = excluded.ttl_minutes,
+                        confidence = excluded.confidence,
+                        state_kind = excluded.state_kind
+                    """,
+                    (dom, key.strip(), _json_dumps(value), source, now, ttl, conf, sk),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return {
+            "domain": dom,
+            "key": key.strip(),
+            "value": value,
+            "source": source,
+            "observed_at": now,
+            "freshness": "fresh",
+            "confidence": conf,
+            "state_kind": sk,
+        }
+
+    def refresh_world_state_from_sources(
+        self,
+        *,
+        store: Any = None,
+        ops_engine: Any = None,
+        compute_mesh: Any = None,
+        intel_engine: Any = None,
+    ) -> None:
+        """Synthesize live domain snapshots into world_state_entries."""
+        now_dt = _now_wib()
+        hour = now_dt.hour
+        day_part = (
+            "morning" if 5 <= hour < 12
+            else "afternoon" if 12 <= hour < 17
+            else "evening" if 17 <= hour < 22
+            else "night"
+        )
+        self.update_world_state(
+            "time",
+            "clock",
+            {
+                "wib_iso": now_dt.isoformat(timespec="seconds"),
+                "day_of_week": now_dt.strftime("%A"),
+                "day_part": day_part,
+                "is_work_hours": now_dt.weekday() < 5 and 9 <= hour < 18,
+                "is_quiet_hours": hour >= 23 or hour < 6,
+            },
+            source="system_clock",
+            ttl_minutes=5,
+            confidence=1.0,
+            state_kind="confirmed",
+        )
+
+        if store is not None:
+            try:
+                proto = store.get_protocol() or {}
+                self.update_world_state(
+                    "personal",
+                    "protocol",
+                    {"mode": proto.get("mode", "normal"), "title": proto.get("title", "Normal")},
+                    source="snapshot_store",
+                    ttl_minutes=60,
+                    confidence=1.0,
+                    state_kind="confirmed",
+                )
+            except Exception:
+                pass
+
+        if ops_engine is not None:
+            try:
+                tasks = ops_engine.list_tasks()
+                open_tasks = [t for t in tasks if str(t.get("status", "")).lower() not in {"done", "completed", "archived"}]
+                self.update_world_state(
+                    "work",
+                    "open_tasks",
+                    {"count": len(open_tasks), "top": [t.get("title", "") for t in open_tasks[:5]]},
+                    source="ops_engine",
+                    ttl_minutes=30,
+                    confidence=1.0,
+                    state_kind="confirmed",
+                )
+            except Exception:
+                pass
+            try:
+                kulon = ops_engine.list_kulon_summary() if hasattr(ops_engine, "list_kulon_summary") else None
+                if kulon:
+                    self.update_world_state(
+                        "academic",
+                        "kulon",
+                        kulon,
+                        source="ops_engine",
+                        ttl_minutes=120,
+                        confidence=0.9,
+                        state_kind="last_known",
+                    )
+            except Exception:
+                pass
+
+        if compute_mesh is not None:
+            try:
+                workers = compute_mesh.list_workers() if hasattr(compute_mesh, "list_workers") else []
+                online = [w.get("node_id") for w in workers if w.get("status") == "online"]
+                self.update_world_state(
+                    "device",
+                    "compute_mesh",
+                    {"total_workers": len(workers), "online_workers": online},
+                    source="compute_mesh",
+                    ttl_minutes=10,
+                    confidence=0.95,
+                    state_kind="confirmed" if workers else "unknown",
+                )
+            except Exception:
+                pass
+
+        if intel_engine is not None:
+            try:
+                watch = intel_engine.list_watchlist() if hasattr(intel_engine, "list_watchlist") else []
+                self.update_world_state(
+                    "external",
+                    "watchlist",
+                    {"count": len(watch), "topics": [w.get("topic", "") for w in watch[:5]]},
+                    source="intel_engine",
+                    ttl_minutes=60,
+                    confidence=0.9,
+                    state_kind="confirmed",
+                )
+            except Exception:
+                pass
+
+        # Dev domain: lightweight git branch check if workspace is a git repo
+        if not os.getenv("PYTEST_CURRENT_TEST") and (self.workspace_dir / ".git").exists():
+            try:
+                proc = subprocess.run(
+                    ["git", "-C", str(self.workspace_dir), "rev-parse", "--abbrev-ref", "HEAD"],
+                    capture_output=True,
+                    text=True,
+                    timeout=2,
+                )
+                if proc.returncode == 0:
+                    self.update_world_state(
+                        "dev",
+                        "git_branch",
+                        {"branch": proc.stdout.strip()},
+                        source="git",
+                        ttl_minutes=30,
+                        confidence=1.0,
+                        state_kind="confirmed",
+                    )
+            except Exception:
+                pass
+
+    def get_world_state(self, domain: str | None = None) -> dict[str, Any]:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                if domain:
+                    rows = conn.execute(
+                        "SELECT * FROM world_state_entries WHERE domain = ? ORDER BY key",
+                        (domain.strip().lower(),),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM world_state_entries ORDER BY domain, key"
+                    ).fetchall()
+                ambient_rows = conn.execute(
+                    "SELECT * FROM ambient_context_sessions WHERE opted_in = 1"
+                ).fetchall()
+            finally:
+                conn.close()
+
+        domains: dict[str, dict[str, Any]] = {}
+        now = _now_wib()
+        for r in rows:
+            freshness = _compute_freshness(r["observed_at"], r["ttl_minutes"])
+            state_kind = r["state_kind"]
+            if freshness in {"stale", "expired"} and state_kind == "confirmed":
+                state_kind = "last_known"
+            domains.setdefault(r["domain"], {})[r["key"]] = {
+                "value": _json_loads(r["value_json"], None),
+                "source": r["source"],
+                "observed_at": r["observed_at"],
+                "freshness": freshness,
+                "confidence": r["confidence"],
+                "state_kind": state_kind,
+            }
+
+        active_ambient: list[dict[str, Any]] = []
+        for a in ambient_rows:
+            exp = _parse_iso(a["expires_at"])
+            if exp and exp > now:
+                active_ambient.append(
+                    {
+                        "session_id": a["session_id"],
+                        "device_label": a["device_label"],
+                        "context": _json_loads(a["context_json"], {}),
+                        "expires_at": a["expires_at"],
+                    }
+                )
+
+        return {
+            "ok": True,
+            "generated_at": _now_iso(),
+            "domains": domains,
+            "ambient_sessions": active_ambient,
+        }
+
+    def format_world_state_prompt_block(self) -> str:
+        ws = self.get_world_state()
+        lines: list[str] = ["[WORLD STATE SNAPSHOT]"]
+        for dom, entries in ws.get("domains", {}).items():
+            parts = []
+            for k, meta in list(entries.items())[:4]:
+                parts.append(f"{k}={_json_dumps(meta['value'])} ({meta['state_kind']}/{meta['freshness']})")
+            if parts:
+                lines.append(f"- {dom}: " + "; ".join(parts))
+        if ws.get("ambient_sessions"):
+            for amb in ws["ambient_sessions"][:2]:
+                lines.append(f"- ambient[{amb['device_label']}]: {_json_dumps(amb['context'])}")
+        goals = self.list_goals(status="active")
+        if goals:
+            lines.append("- active_goals: " + "; ".join(f"{g['title']} (p{g['priority']}, {g['progress_pct']}%)" for g in goals[:4]))
+        return "\n".join(lines) if len(lines) > 1 else ""
+
+    # ── 2. Persistent Project Intelligence ──────────────────────────────────
+
+    def upsert_project(
+        self,
+        *,
+        project_id: str | None = None,
+        name: str,
+        repo_path: str = "",
+        branch: str = "",
+        summary: str = "",
+        status: str = "active",
+        next_actions: list[str] | None = None,
+    ) -> dict[str, Any]:
+        self.ensure_schema()
+        pid = (project_id or re.sub(r"[^a-z0-9_-]+", "-", name.strip().lower()).strip("-") or f"proj-{uuid.uuid4().hex[:8]}")
+        now = _now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                existing = conn.execute("SELECT * FROM projects WHERE id = ?", (pid,)).fetchone()
+                decisions = _json_loads(existing["decisions_json"], []) if existing else []
+                handoff = _json_loads(existing["last_handoff_json"], {}) if existing else {}
+                actions = next_actions if next_actions is not None else (
+                    _json_loads(existing["next_actions_json"], []) if existing else []
+                )
+                conn.execute(
+                    """
+                    INSERT INTO projects
+                        (id, name, repo_path, branch, summary, status, decisions_json, next_actions_json, last_handoff_json, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        name = excluded.name,
+                        repo_path = CASE WHEN excluded.repo_path != '' THEN excluded.repo_path ELSE projects.repo_path END,
+                        branch = CASE WHEN excluded.branch != '' THEN excluded.branch ELSE projects.branch END,
+                        summary = CASE WHEN excluded.summary != '' THEN excluded.summary ELSE projects.summary END,
+                        status = excluded.status,
+                        next_actions_json = excluded.next_actions_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    (pid, name.strip(), repo_path, branch, summary, status, _json_dumps(decisions), _json_dumps(actions), _json_dumps(handoff), now),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        self.record_timeline_event("project_updated", "dev", f"Project updated: {name}", summary[:160], source="project_intel")
+        return self.get_project(pid) or {"id": pid, "name": name}
+
+    def record_project_decision(self, project_id: str, decision: str, rationale: str = "") -> dict[str, Any]:
+        self.ensure_schema()
+        now = _now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+                if not row:
+                    raise KeyError(f"Project '{project_id}' not found")
+                decisions = _json_loads(row["decisions_json"], [])
+                decisions.append({"decision": decision.strip(), "rationale": rationale.strip(), "recorded_at": now})
+                decisions = decisions[-30:]
+                conn.execute(
+                    "UPDATE projects SET decisions_json = ?, updated_at = ? WHERE id = ?",
+                    (_json_dumps(decisions), now, project_id),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        self.record_timeline_event("project_decision", "dev", f"[{project_id}] {decision[:80]}", rationale[:160], source="project_intel")
+        return self.get_project(project_id)  # type: ignore[return-value]
+
+    def generate_project_handoff(self, project_id: str, active_tasks: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        proj = self.get_project(project_id)
+        if not proj:
+            raise KeyError(f"Project '{project_id}' not found")
+        goals = [g for g in self.list_goals() if g.get("linked_project_id") == project_id]
+        handoff = {
+            "project_id": proj["id"],
+            "name": proj["name"],
+            "branch": proj["branch"] or "main",
+            "status": proj["status"],
+            "summary": proj["summary"],
+            "recent_decisions": proj["decisions"][-5:],
+            "next_actions": proj["next_actions"][:6],
+            "linked_goals": [{"id": g["id"], "title": g["title"], "progress_pct": g["progress_pct"]} for g in goals[:5]],
+            "open_tasks_count": len(active_tasks or []),
+            "generated_at": _now_iso(),
+        }
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "UPDATE projects SET last_handoff_json = ?, updated_at = ? WHERE id = ?",
+                    (_json_dumps(handoff), _now_iso(), project_id),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return handoff
+
+    def get_project(self, project_id: str) -> dict[str, Any] | None:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+            finally:
+                conn.close()
+        if not row:
+            return None
+        return {
+            "id": row["id"],
+            "name": row["name"],
+            "repo_path": row["repo_path"],
+            "branch": row["branch"],
+            "summary": row["summary"],
+            "status": row["status"],
+            "decisions": _json_loads(row["decisions_json"], []),
+            "next_actions": _json_loads(row["next_actions_json"], []),
+            "last_handoff": _json_loads(row["last_handoff_json"], {}),
+            "updated_at": row["updated_at"],
+        }
+
+    def list_projects(self) -> list[dict[str, Any]]:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute("SELECT * FROM projects ORDER BY updated_at DESC LIMIT 30").fetchall()
+            finally:
+                conn.close()
+        return [
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "repo_path": r["repo_path"],
+                "branch": r["branch"],
+                "summary": r["summary"],
+                "status": r["status"],
+                "decisions": _json_loads(r["decisions_json"], []),
+                "next_actions": _json_loads(r["next_actions_json"], []),
+                "last_handoff": _json_loads(r["last_handoff_json"], {}),
+                "updated_at": r["updated_at"],
+            }
+            for r in rows
+        ]
+
+    # ── 3. Goal & Intent Engine ─────────────────────────────────────────────
+
+    def upsert_goal(
+        self,
+        *,
+        goal_id: str | None = None,
+        title: str,
+        domain: str = "personal",
+        priority: int = 3,
+        status: str = "active",
+        progress_pct: int = 0,
+        linked_project_id: str = "",
+        linked_task_ids: list[str] | None = None,
+        research_topics: list[str] | None = None,
+        due_at: str = "",
+        source: str = "user",
+        notes: str = "",
+    ) -> dict[str, Any]:
+        self.ensure_schema()
+        gid = goal_id or f"goal-{uuid.uuid4().hex[:10]}"
+        st = status.strip().lower()
+        if st not in VALID_GOAL_STATUSES:
+            st = "active"
+        prio = max(1, min(5, int(priority)))
+        prog = max(0, min(100, int(progress_pct)))
+        now = _now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                existing = conn.execute("SELECT * FROM goals WHERE id = ?", (gid,)).fetchone()
+                created = existing["created_at"] if existing else now
+                t_ids = linked_task_ids if linked_task_ids is not None else (_json_loads(existing["linked_task_ids_json"], []) if existing else [])
+                r_topics = research_topics if research_topics is not None else (_json_loads(existing["research_topics_json"], []) if existing else [])
+                conn.execute(
+                    """
+                    INSERT INTO goals
+                        (id, title, domain, priority, status, progress_pct, linked_project_id,
+                         linked_task_ids_json, research_topics_json, due_at, source, notes, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        title = excluded.title,
+                        domain = excluded.domain,
+                        priority = excluded.priority,
+                        status = excluded.status,
+                        progress_pct = excluded.progress_pct,
+                        linked_project_id = excluded.linked_project_id,
+                        linked_task_ids_json = excluded.linked_task_ids_json,
+                        research_topics_json = excluded.research_topics_json,
+                        due_at = excluded.due_at,
+                        notes = excluded.notes,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        gid,
+                        title.strip(),
+                        domain.strip().lower() or "personal",
+                        prio,
+                        st,
+                        prog,
+                        linked_project_id,
+                        _json_dumps(t_ids),
+                        _json_dumps(r_topics),
+                        due_at,
+                        source,
+                        notes,
+                        created,
+                        now,
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        self.record_timeline_event("goal_updated", domain, f"Goal ({st}): {title}", f"Priority {prio}, {prog}%", source=source)
+        return next(g for g in self.list_goals() if g["id"] == gid)
+
+    def list_goals(self, status: str | None = None) -> list[dict[str, Any]]:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                if status:
+                    rows = conn.execute(
+                        "SELECT * FROM goals WHERE status = ? ORDER BY priority ASC, updated_at DESC",
+                        (status.strip().lower(),),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM goals ORDER BY priority ASC, updated_at DESC LIMIT 50"
+                    ).fetchall()
+            finally:
+                conn.close()
+        return [
+            {
+                "id": r["id"],
+                "title": r["title"],
+                "domain": r["domain"],
+                "priority": r["priority"],
+                "status": r["status"],
+                "progress_pct": r["progress_pct"],
+                "linked_project_id": r["linked_project_id"],
+                "linked_task_ids": _json_loads(r["linked_task_ids_json"], []),
+                "research_topics": _json_loads(r["research_topics_json"], []),
+                "due_at": r["due_at"],
+                "source": r["source"],
+                "notes": r["notes"],
+                "created_at": r["created_at"],
+                "updated_at": r["updated_at"],
+            }
+            for r in rows
+        ]
+
+    # ── 4. Proactive Intelligence Engine ────────────────────────────────────
+
+    def _get_topic_pref(self, conn: sqlite3.Connection, topic: str) -> dict[str, Any]:
+        row = conn.execute("SELECT * FROM proactive_topic_prefs WHERE topic = ?", (topic,)).fetchone()
+        if not row:
+            return {"topic": topic, "muted": False, "score_offset": 0.0, "cooldown_minutes": 180}
+        return {
+            "topic": row["topic"],
+            "muted": bool(row["muted"]),
+            "score_offset": float(row["score_offset"]),
+            "cooldown_minutes": int(row["cooldown_minutes"]),
+        }
+
+    def emit_proactive_notification(
+        self,
+        *,
+        topic: str,
+        title: str,
+        body: str,
+        urgency: str = "normal",
+        relevance_score: float = 0.75,
+        source: str = "proactive_engine",
+        dedup_hint: str = "",
+        respect_quiet_hours: bool = True,
+    ) -> dict[str, Any]:
+        self.ensure_schema()
+        top = topic.strip().lower() or "general"
+        urg = urgency.strip().lower()
+        if urg not in {"low", "normal", "high", "critical"}:
+            urg = "normal"
+
+        now_dt = _now_wib()
+        in_quiet = (now_dt.hour >= 23 or now_dt.hour < 6)
+        if respect_quiet_hours and in_quiet and urg != "critical":
+            return {"ok": True, "suppressed": True, "reason": "quiet_hours"}
+
+        dedup_key = _hash_key(top, dedup_hint or title.strip().lower())
+        with self._lock:
+            conn = self._connect()
+            try:
+                pref = self._get_topic_pref(conn, top)
+                if pref["muted"] and urg != "critical":
+                    return {"ok": True, "suppressed": True, "reason": "topic_muted"}
+
+                adjusted_score = max(0.0, min(1.0, float(relevance_score) + pref["score_offset"]))
+                if adjusted_score < 0.35 and urg not in {"high", "critical"}:
+                    return {"ok": True, "suppressed": True, "reason": "low_relevance_after_feedback"}
+
+                cutoff = (now_dt - timedelta(minutes=pref["cooldown_minutes"])).isoformat(timespec="seconds")
+                recent = conn.execute(
+                    "SELECT id FROM proactive_notifications WHERE dedup_key = ? AND created_at >= ? LIMIT 1",
+                    (dedup_key, cutoff),
+                ).fetchone()
+                if recent:
+                    return {"ok": True, "suppressed": True, "reason": "cooldown_dedup", "existing_id": recent["id"]}
+
+                nid = f"pro-{uuid.uuid4().hex[:10]}"
+                now_str = now_dt.isoformat(timespec="seconds")
+                conn.execute(
+                    """
+                    INSERT INTO proactive_notifications
+                        (id, dedup_key, topic, title, body, urgency, relevance_score, status, source, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+                    """,
+                    (nid, dedup_key, top, title.strip(), body.strip(), urg, adjusted_score, source, now_str),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+        self.record_timeline_event("proactive_notice", top, title, body[:160], source=source)
+        return {"ok": True, "suppressed": False, "id": nid, "topic": top, "urgency": urg, "relevance_score": adjusted_score}
+
+    def evaluate_proactive_triggers(
+        self,
+        *,
+        ops_engine: Any = None,
+        store: Any = None,
+    ) -> dict[str, Any]:
+        """Evaluate world state, goals, tasks, and protocol to generate relevant proactive notices."""
+        self.ensure_schema()
+        emitted: list[dict[str, Any]] = []
+        suppressed: list[dict[str, Any]] = []
+
+        # Respect barndoor / ghost protocol
+        if store is not None:
+            try:
+                proto = store.get_protocol() or {}
+                if proto.get("mode") in {"ghost", "barndoor"}:
+                    return {"ok": True, "emitted": [], "suppressed": [{"reason": f"protocol:{proto.get('mode')}"}]}
+            except Exception:
+                pass
+
+        # 1. Active high-priority goals due within 48h
+        now_dt = _now_wib()
+        for g in self.list_goals(status="active"):
+            due = _parse_iso(g.get("due_at"))
+            if due and timedelta(0) <= (due - now_dt) <= timedelta(hours=48) and g["progress_pct"] < 90:
+                res = self.emit_proactive_notification(
+                    topic="goals",
+                    title=f"Goal deadline approaching: {g['title']}",
+                    body=f"Priority {g['priority']} goal is at {g['progress_pct']}% and due {g['due_at']}.",
+                    urgency="high" if g["priority"] <= 2 else "normal",
+                    relevance_score=0.85,
+                    dedup_hint=f"goal_due:{g['id']}",
+                )
+                (suppressed if res.get("suppressed") else emitted).append(res)
+
+        # 2. High-priority PocketDock tasks
+        if ops_engine is not None:
+            try:
+                tasks = ops_engine.list_tasks()
+                urgent = [t for t in tasks if str(t.get("priority", "")).lower() in {"high", "urgent", "p1"} and str(t.get("status", "")).lower() not in {"done", "completed"}]
+                if len(urgent) >= 3:
+                    res = self.emit_proactive_notification(
+                        topic="tasks",
+                        title=f"{len(urgent)} high-priority tasks pending",
+                        body="Top pending: " + ", ".join(str(t.get("title", "")) for t in urgent[:3]),
+                        urgency="normal",
+                        relevance_score=0.75,
+                        dedup_hint=f"urgent_tasks:{len(urgent)}",
+                    )
+                    (suppressed if res.get("suppressed") else emitted).append(res)
+            except Exception:
+                pass
+
+        return {"ok": True, "emitted": emitted, "suppressed": suppressed}
+
+    def list_proactive_notifications(self, limit: int = 20) -> list[dict[str, Any]]:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM proactive_notifications ORDER BY created_at DESC LIMIT ?",
+                    (max(1, min(100, int(limit))),),
+                ).fetchall()
+            finally:
+                conn.close()
+        return [
+            {
+                "id": r["id"],
+                "topic": r["topic"],
+                "title": r["title"],
+                "body": r["body"],
+                "urgency": r["urgency"],
+                "relevance_score": r["relevance_score"],
+                "status": r["status"],
+                "feedback": r["feedback"],
+                "source": r["source"],
+                "created_at": r["created_at"],
+            }
+            for r in rows
+        ]
+
+    def submit_proactive_feedback(self, notification_id: str, feedback: str) -> dict[str, Any]:
+        self.ensure_schema()
+        fb = feedback.strip().lower()
+        if fb not in VALID_FEEDBACK_KINDS:
+            raise ValueError(f"Unsupported feedback '{feedback}'. Allowed: {sorted(VALID_FEEDBACK_KINDS)}")
+        now = _now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT * FROM proactive_notifications WHERE id = ?", (notification_id,)).fetchone()
+                if not row:
+                    raise KeyError(f"Notification '{notification_id}' not found")
+                topic = row["topic"]
+                pref = self._get_topic_pref(conn, topic)
+                muted = 1 if fb == "mute_topic" else (1 if pref["muted"] else 0)
+                offset = pref["score_offset"]
+                cooldown = pref["cooldown_minutes"]
+                if fb == "useful":
+                    offset = min(0.25, offset + 0.08)
+                elif fb == "not_relevant":
+                    offset = max(-0.5, offset - 0.15)
+                elif fb == "snooze":
+                    cooldown = min(1440, cooldown * 2)
+
+                conn.execute(
+                    "UPDATE proactive_notifications SET feedback = ?, status = 'acknowledged' WHERE id = ?",
+                    (fb, notification_id),
+                )
+                conn.execute(
+                    """
+                    INSERT INTO proactive_topic_prefs (topic, muted, score_offset, cooldown_minutes, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(topic) DO UPDATE SET
+                        muted = excluded.muted,
+                        score_offset = excluded.score_offset,
+                        cooldown_minutes = excluded.cooldown_minutes,
+                        updated_at = excluded.updated_at
+                    """,
+                    (topic, muted, offset, cooldown, now),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return {"ok": True, "notification_id": notification_id, "feedback": fb, "topic": topic, "muted": bool(muted), "score_offset": offset}
+
+    # ── 5. Event-Driven Automation Engine ───────────────────────────────────
+
+    def upsert_automation_rule(
+        self,
+        *,
+        rule_id: str | None = None,
+        name: str,
+        event_type: str,
+        conditions: dict[str, Any] | None = None,
+        action_type: str,
+        action_payload: dict[str, Any] | None = None,
+        enabled: bool = True,
+        cooldown_seconds: int = 300,
+        max_runs_per_hour: int = 6,
+    ) -> dict[str, Any]:
+        self.ensure_schema()
+        act = action_type.strip().lower()
+        if act not in ALLOWLISTED_AUTOMATION_ACTIONS:
+            raise ValueError(f"Action '{action_type}' is not allowlisted. Allowed: {sorted(ALLOWLISTED_AUTOMATION_ACTIONS)}")
+        rid = rule_id or f"rule-{uuid.uuid4().hex[:8]}"
+        now = _now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                existing = conn.execute("SELECT created_at, last_triggered_at, run_count FROM automation_rules WHERE id = ?", (rid,)).fetchone()
+                created = existing["created_at"] if existing else now
+                last_trig = existing["last_triggered_at"] if existing else ""
+                run_cnt = existing["run_count"] if existing else 0
+                conn.execute(
+                    """
+                    INSERT INTO automation_rules
+                        (id, name, event_type, conditions_json, action_type, action_payload_json,
+                         enabled, cooldown_seconds, max_runs_per_hour, last_triggered_at, run_count, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        name = excluded.name,
+                        event_type = excluded.event_type,
+                        conditions_json = excluded.conditions_json,
+                        action_type = excluded.action_type,
+                        action_payload_json = excluded.action_payload_json,
+                        enabled = excluded.enabled,
+                        cooldown_seconds = excluded.cooldown_seconds,
+                        max_runs_per_hour = excluded.max_runs_per_hour,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        rid,
+                        name.strip(),
+                        event_type.strip().lower(),
+                        _json_dumps(conditions or {}),
+                        act,
+                        _json_dumps(action_payload or {}),
+                        1 if enabled else 0,
+                        max(5, int(cooldown_seconds)),
+                        max(1, min(60, int(max_runs_per_hour))),
+                        last_trig,
+                        run_cnt,
+                        created,
+                        now,
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return next(r for r in self.list_automation_rules() if r["id"] == rid)
+
+    def list_automation_rules(self) -> list[dict[str, Any]]:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute("SELECT * FROM automation_rules ORDER BY updated_at DESC").fetchall()
+            finally:
+                conn.close()
+        return [
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "event_type": r["event_type"],
+                "conditions": _json_loads(r["conditions_json"], {}),
+                "action_type": r["action_type"],
+                "action_payload": _json_loads(r["action_payload_json"], {}),
+                "enabled": bool(r["enabled"]),
+                "cooldown_seconds": r["cooldown_seconds"],
+                "max_runs_per_hour": r["max_runs_per_hour"],
+                "last_triggered_at": r["last_triggered_at"],
+                "run_count": r["run_count"],
+                "updated_at": r["updated_at"],
+            }
+            for r in rows
+        ]
+
+    def evaluate_automation_event(
+        self,
+        *,
+        event_type: str,
+        payload: dict[str, Any] | None = None,
+        idempotency_key: str = "",
+        dry_run: bool = False,
+        ops_engine: Any = None,
+        store: Any = None,
+    ) -> dict[str, Any]:
+        self.ensure_schema()
+        ev = event_type.strip().lower()
+        ev_payload = payload or {}
+        idem = idempotency_key.strip() or _hash_key(ev, _json_dumps(ev_payload))
+        now_dt = _now_wib()
+        now_str = now_dt.isoformat(timespec="seconds")
+        results: list[dict[str, Any]] = []
+
+        for rule in self.list_automation_rules():
+            if not rule["enabled"] or rule["event_type"] != ev:
+                continue
+
+            # Condition matching: every key/value in rule.conditions must match ev_payload
+            conds = rule["conditions"]
+            matched = all(str(ev_payload.get(k, "")).lower() == str(v).lower() for k, v in conds.items())
+            if not matched:
+                continue
+
+            with self._lock:
+                conn = self._connect()
+                try:
+                    # Idempotency check (skip only for non-dry-run)
+                    if not dry_run:
+                        dup = conn.execute(
+                            "SELECT id FROM automation_event_log WHERE rule_id = ? AND idempotency_key = ? AND dry_run = 0 LIMIT 1",
+                            (rule["id"], idem),
+                        ).fetchone()
+                        if dup:
+                            results.append({"rule_id": rule["id"], "status": "skipped_idempotent"})
+                            continue
+
+                    # Cooldown check
+                    last_dt = _parse_iso(rule["last_triggered_at"])
+                    if not dry_run and last_dt and (now_dt - last_dt).total_seconds() < rule["cooldown_seconds"]:
+                        results.append({"rule_id": rule["id"], "status": "skipped_cooldown"})
+                        continue
+
+                    # Hourly loop guard
+                    hour_ago = (now_dt - timedelta(hours=1)).isoformat(timespec="seconds")
+                    cnt_row = conn.execute(
+                        "SELECT COUNT(*) AS c FROM automation_event_log WHERE rule_id = ? AND dry_run = 0 AND status = 'executed' AND ran_at >= ?",
+                        (rule["id"], hour_ago),
+                    ).fetchone()
+                    if not dry_run and cnt_row and cnt_row["c"] >= rule["max_runs_per_hour"]:
+                        results.append({"rule_id": rule["id"], "status": "skipped_rate_limit"})
+                        continue
+                finally:
+                    conn.close()
+
+            action_type = rule["action_type"]
+            action_payload = dict(rule["action_payload"])
+            summary = f"{'[DRY-RUN] ' if dry_run else ''}Executed {action_type} for {rule['name']}"
+
+            if not dry_run:
+                if action_type == "create_task" and ops_engine is not None and hasattr(ops_engine, "add_task"):
+                    ops_engine.add_task(
+                        title=str(action_payload.get("title", f"Auto: {ev}")),
+                        priority=str(action_payload.get("priority", "normal")),
+                        notes=str(action_payload.get("notes", f"Triggered by {rule['name']}")),
+                    )
+                elif action_type == "emit_proactive_notice":
+                    self.emit_proactive_notification(
+                        topic=str(action_payload.get("topic", "automation")),
+                        title=str(action_payload.get("title", rule["name"])),
+                        body=str(action_payload.get("body", f"Event {ev} matched {rule['name']}")),
+                        urgency=str(action_payload.get("urgency", "normal")),
+                        source=f"rule:{rule['id']}",
+                        dedup_hint=idem,
+                    )
+                elif action_type == "create_research_dossier":
+                    self.create_research_dossier(
+                        topic=str(action_payload.get("topic", ev_payload.get("topic", rule["name"]))),
+                        summary=str(action_payload.get("summary", f"Automated research dossier for {ev}")),
+                    )
+                elif action_type == "set_protocol" and store is not None and hasattr(store, "set_protocol"):
+                    store.set_protocol(str(action_payload.get("mode", "normal")))
+                elif action_type == "record_timeline":
+                    self.record_timeline_event(
+                        "automation_action",
+                        "personal",
+                        str(action_payload.get("title", rule["name"])),
+                        _json_dumps(ev_payload)[:160],
+                        source=f"rule:{rule['id']}",
+                    )
+
+            with self._lock:
+                conn = self._connect()
+                try:
+                    conn.execute(
+                        """
+                        INSERT INTO automation_event_log (rule_id, event_type, idempotency_key, status, dry_run, summary, ran_at)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (rule["id"], ev, idem, "dry_run" if dry_run else "executed", 1 if dry_run else 0, summary, now_str),
+                    )
+                    if not dry_run:
+                        conn.execute(
+                            "UPDATE automation_rules SET last_triggered_at = ?, run_count = run_count + 1 WHERE id = ?",
+                            (now_str, rule["id"]),
+                        )
+                    conn.commit()
+                finally:
+                    conn.close()
+
+            results.append({"rule_id": rule["id"], "name": rule["name"], "action_type": action_type, "status": "dry_run" if dry_run else "executed", "summary": summary})
+
+        return {"ok": True, "event_type": ev, "idempotency_key": idem, "results": results}
+
+    def get_automation_audit(self, limit: int = 30) -> list[dict[str, Any]]:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM automation_event_log ORDER BY id DESC LIMIT ?",
+                    (max(1, min(100, int(limit))),),
+                ).fetchall()
+            finally:
+                conn.close()
+        return [dict(r) for r in rows]
+
+    # ── 6. Workflow Discovery & Skill Development ───────────────────────────
+
+    def record_task_pattern(self, title: str, steps: list[str], description: str = "") -> dict[str, Any]:
+        self.ensure_schema()
+        clean_steps = [s.strip() for s in steps if s and s.strip()]
+        pattern_key = _hash_key(title.strip().lower(), "->".join(s.lower() for s in clean_steps))
+        now = _now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                existing = conn.execute("SELECT * FROM workflow_candidates WHERE pattern_key = ?", (pattern_key,)).fetchone()
+                if existing:
+                    occ = int(existing["occurrences"]) + 1
+                    status = existing["status"]
+                    if status == "observed" and occ >= 2:
+                        status = "candidate"
+                    conn.execute(
+                        "UPDATE workflow_candidates SET occurrences = ?, status = ?, updated_at = ? WHERE id = ?",
+                        (occ, status, now, existing["id"]),
+                    )
+                    wid = existing["id"]
+                else:
+                    wid = f"wf-{uuid.uuid4().hex[:8]}"
+                    conn.execute(
+                        """
+                        INSERT INTO workflow_candidates
+                            (id, pattern_key, title, description, steps_json, occurrences, status, updated_at)
+                        VALUES (?, ?, ?, ?, ?, 1, 'observed', ?)
+                        """,
+                        (wid, pattern_key, title.strip(), description.strip(), _json_dumps(clean_steps), now),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+        return next(w for w in self.list_workflow_candidates() if w["id"] == wid)
+
+    def review_workflow_candidate(self, workflow_id: str, decision: str, actor: str = "user") -> dict[str, Any]:
+        self.ensure_schema()
+        dec = decision.strip().lower()
+        if dec not in {"approve", "reject", "disable"}:
+            raise ValueError("Decision must be approve, reject, or disable")
+        new_status = "approved" if dec == "approve" else ("rejected" if dec == "reject" else "disabled")
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT id FROM workflow_candidates WHERE id = ?", (workflow_id,)).fetchone()
+                if not row:
+                    raise KeyError(f"Workflow '{workflow_id}' not found")
+                conn.execute(
+                    "UPDATE workflow_candidates SET status = ?, approved_by = ?, updated_at = ? WHERE id = ?",
+                    (new_status, actor, _now_iso(), workflow_id),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return next(w for w in self.list_workflow_candidates() if w["id"] == workflow_id)
+
+    def list_workflow_candidates(self) -> list[dict[str, Any]]:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute("SELECT * FROM workflow_candidates ORDER BY occurrences DESC, updated_at DESC").fetchall()
+            finally:
+                conn.close()
+        return [
+            {
+                "id": r["id"],
+                "title": r["title"],
+                "description": r["description"],
+                "steps": _json_loads(r["steps_json"], []),
+                "occurrences": r["occurrences"],
+                "status": r["status"],
+                "approved_by": r["approved_by"],
+                "updated_at": r["updated_at"],
+            }
+            for r in rows
+        ]
+
+    # ── 7. Universal Inbox ──────────────────────────────────────────────────
+
+    def ingest_inbox_item(
+        self,
+        *,
+        content: str,
+        kind: str = "auto",
+        source_channel: str = "web",
+        ops_engine: Any = None,
+        second_brain: Any = None,
+        learning_engine: Any = None,
+    ) -> dict[str, Any]:
+        self.ensure_schema()
+        raw = content.strip()
+        if not raw:
+            raise ValueError("Inbox content cannot be empty")
+        chash = _hash_key(raw.lower())
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                dup = conn.execute("SELECT * FROM universal_inbox WHERE content_hash = ?", (chash,)).fetchone()
+                if dup:
+                    return {
+                        "ok": True,
+                        "duplicate": True,
+                        "id": dup["id"],
+                        "classification": dup["classification"],
+                        "routed_to": dup["routed_to"],
+                    }
+            finally:
+                conn.close()
+
+        lower = raw.lower()
+        if kind != "auto":
+            classification = kind.strip().lower()
+        elif any(tok in lower for tok in ("todo:", "task:", "remind me", "jangan lupa", "deadline", "besok harus")):
+            classification = "task"
+        elif any(tok in lower for tok in ("correction:", "actually ", "bukan ", "ralat", "koreksi")):
+            classification = "memory_correction"
+        elif re.search(r"https?://", lower) or any(tok in lower for tok in ("research", "riset", "paper", "study", "pelajari")):
+            classification = "research"
+        else:
+            classification = "note"
+
+        routed_to = "inbox_only"
+        if classification == "task" and ops_engine is not None and hasattr(ops_engine, "add_task"):
+            ops_engine.add_task(title=raw[:140], priority="normal", notes=f"From Universal Inbox ({source_channel})")
+            routed_to = "pocketdock_tasks"
+        elif classification == "research":
+            dossier = self.create_research_dossier(topic=raw[:100], summary=f"Captured from {source_channel} inbox: {raw[:300]}")
+            routed_to = f"research_dossier:{dossier['id']}"
+        elif classification == "memory_correction" and learning_engine is not None and hasattr(learning_engine, "record_personal_fact"):
+            learning_engine.record_personal_fact(
+                category="correction",
+                key=f"inbox_{chash[:8]}",
+                value=raw[:300],
+                confidence=0.85,
+                source=f"inbox:{source_channel}",
+            )
+            routed_to = "personal_facts"
+        elif second_brain is not None and hasattr(second_brain, "add_note"):
+            second_brain.add_note(title=raw[:70], content=raw, tags=["inbox", source_channel])
+            routed_to = "second_brain"
+
+        iid = f"inb-{uuid.uuid4().hex[:10]}"
+        now = _now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO universal_inbox
+                        (id, content_hash, kind, source_channel, raw_content, classification, routed_to, status, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, 'processed', ?)
+                    """,
+                    (iid, chash, kind, source_channel, raw, classification, routed_to, now),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+        self.record_timeline_event("inbox_ingested", "personal", f"Inbox ({classification}): {raw[:70]}", f"Routed to {routed_to}", source=source_channel)
+        return {"ok": True, "duplicate": False, "id": iid, "classification": classification, "routed_to": routed_to}
+
+    def list_inbox_items(self, limit: int = 30) -> list[dict[str, Any]]:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM universal_inbox ORDER BY created_at DESC LIMIT ?",
+                    (max(1, min(100, int(limit))),),
+                ).fetchall()
+            finally:
+                conn.close()
+        return [dict(r) for r in rows]
+
+    # ── 8. Research Dossiers & Study/Teaching Aid ───────────────────────────
+
+    def create_research_dossier(
+        self,
+        *,
+        topic: str,
+        goal_id: str = "",
+        summary: str = "",
+        intel_engine: Any = None,
+        second_brain: Any = None,
+    ) -> dict[str, Any]:
+        self.ensure_schema()
+        findings: list[str] = []
+        sources: list[dict[str, Any]] = []
+        if intel_engine is not None and hasattr(intel_engine, "list_nodes"):
+            try:
+                nodes = intel_engine.list_nodes(limit=30)
+                q_words = [w for w in re.findall(r"[a-z0-9]{3,}", topic.lower())]
+                for n in nodes:
+                    text = f"{n.get('title', '')} {n.get('summary', '')}".lower()
+                    if any(w in text for w in q_words):
+                        findings.append(f"{n.get('title', '')}: {str(n.get('summary', ''))[:160]}")
+                        sources.append({"title": n.get("title", ""), "url": n.get("url", ""), "trust_score": n.get("trust_score", 0.5)})
+                    if len(findings) >= 5:
+                        break
+            except Exception:
+                pass
+
+        if second_brain is not None and hasattr(second_brain, "search_notes"):
+            try:
+                notes = second_brain.search_notes(topic, limit=3)
+                for n in notes:
+                    findings.append(f"[Note] {n.get('title', '')}: {str(n.get('content', ''))[:140]}")
+            except Exception:
+                pass
+
+        did = f"dos-{uuid.uuid4().hex[:8]}"
+        now = _now_iso()
+        final_summary = summary.strip() or (
+            f"Research dossier on '{topic.strip()}' with {len(findings)} grounded findings."
+            if findings
+            else f"Research dossier initialized for '{topic.strip()}'. Pending deeper source sweep."
+        )
+        open_q = [f"What are the primary constraints and actionable next steps for {topic.strip()}?"]
+        next_act = [f"Review {len(sources)} linked sources", f"Connect findings to goal {goal_id}" if goal_id else "Link to an active goal"]
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO research_dossiers
+                        (id, topic, goal_id, summary, findings_json, open_questions_json, sources_json, next_actions_json, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (did, topic.strip(), goal_id, final_summary, _json_dumps(findings), _json_dumps(open_q), _json_dumps(sources), _json_dumps(next_act), now, now),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return next(d for d in self.list_research_dossiers() if d["id"] == did)
+
+    def list_research_dossiers(self, limit: int = 20) -> list[dict[str, Any]]:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM research_dossiers ORDER BY updated_at DESC LIMIT ?",
+                    (max(1, min(50, int(limit))),),
+                ).fetchall()
+            finally:
+                conn.close()
+        return [
+            {
+                "id": r["id"],
+                "topic": r["topic"],
+                "goal_id": r["goal_id"],
+                "summary": r["summary"],
+                "findings": _json_loads(r["findings_json"], []),
+                "open_questions": _json_loads(r["open_questions_json"], []),
+                "sources": _json_loads(r["sources_json"], []),
+                "next_actions": _json_loads(r["next_actions_json"], []),
+                "created_at": r["created_at"],
+                "updated_at": r["updated_at"],
+            }
+            for r in rows
+        ]
+
+    def generate_study_pack(self, topic: str, mode: str = "quiz", second_brain: Any = None) -> dict[str, Any]:
+        notes: list[dict[str, Any]] = []
+        if second_brain is not None and hasattr(second_brain, "search_notes"):
+            try:
+                notes = second_brain.search_notes(topic, limit=5)
+            except Exception:
+                notes = []
+        concepts = [str(n.get("title", "")).strip() for n in notes if n.get("title")] or [topic.strip()]
+        cards = [
+            {
+                "prompt": f"Explain the core principle behind: {c}",
+                "hint": str(notes[idx].get("content", ""))[:140] if idx < len(notes) else f"Connect {c} to practical examples.",
+            }
+            for idx, c in enumerate(concepts[:5])
+        ]
+        return {
+            "ok": True,
+            "topic": topic.strip(),
+            "mode": mode,
+            "grounded_notes_count": len(notes),
+            "items": cards,
+            "generated_at": _now_iso(),
+        }
+
+    # ── 9. Opt-in Session-Scoped Ambient Device Context ─────────────────────
+
+    def set_ambient_context(
+        self,
+        *,
+        session_id: str,
+        device_label: str,
+        opted_in: bool,
+        context: dict[str, Any] | None = None,
+        ttl_minutes: int = 60,
+    ) -> dict[str, Any]:
+        self.ensure_schema()
+        sid = session_id.strip() or f"amb-{uuid.uuid4().hex[:8]}"
+        now_dt = _now_wib()
+        exp = (now_dt + timedelta(minutes=max(5, min(480, int(ttl_minutes))))).isoformat(timespec="seconds")
+        now_str = now_dt.isoformat(timespec="seconds")
+        with self._lock:
+            conn = self._connect()
+            try:
+                if not opted_in:
+                    conn.execute("DELETE FROM ambient_context_sessions WHERE session_id = ?", (sid,))
+                    conn.commit()
+                    return {"ok": True, "session_id": sid, "opted_in": False, "revoked": True}
+                # Strip any accidental secret-like keys
+                safe_ctx = {
+                    str(k): v
+                    for k, v in (context or {}).items()
+                    if not any(s in str(k).lower() for s in ("token", "password", "secret", "cookie", "key"))
+                }
+                conn.execute(
+                    """
+                    INSERT INTO ambient_context_sessions (session_id, device_label, opted_in, context_json, expires_at, updated_at)
+                    VALUES (?, ?, 1, ?, ?, ?)
+                    ON CONFLICT(session_id) DO UPDATE SET
+                        device_label = excluded.device_label,
+                        opted_in = 1,
+                        context_json = excluded.context_json,
+                        expires_at = excluded.expires_at,
+                        updated_at = excluded.updated_at
+                    """,
+                    (sid, device_label.strip() or "device", _json_dumps(safe_ctx), exp, now_str),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return {"ok": True, "session_id": sid, "opted_in": True, "expires_at": exp, "context": safe_ctx}
+
+    # ── 10. Personal Timeline ───────────────────────────────────────────────
+
+    def record_timeline_event(
+        self,
+        event_type: str,
+        domain: str,
+        title: str,
+        details: str = "",
+        source: str = "system",
+    ) -> None:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO personal_timeline (event_type, domain, title, details, source, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (event_type, domain, title[:200], details[:500], source, _now_iso()),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def get_timeline(self, limit: int = 40, domain: str | None = None) -> list[dict[str, Any]]:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                if domain:
+                    rows = conn.execute(
+                        "SELECT * FROM personal_timeline WHERE domain = ? ORDER BY id DESC LIMIT ?",
+                        (domain.strip().lower(), max(1, min(150, int(limit)))),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM personal_timeline ORDER BY id DESC LIMIT ?",
+                        (max(1, min(150, int(limit))),),
+                    ).fetchall()
+            finally:
+                conn.close()
+        return [dict(r) for r in rows]
+
+    # ── 11. Capability Discovery & Action Dry-Run Preview ───────────────────
+
+    def get_capability_registry(
+        self,
+        *,
+        vector_engine: Any = None,
+        compute_mesh: Any = None,
+        ops_engine: Any = None,
+    ) -> dict[str, Any]:
+        caps: list[dict[str, Any]] = [
+            {"id": "world_state", "label": "World State Engine", "available": True, "category": "awareness"},
+            {"id": "proactive_engine", "label": "Proactive Intelligence", "available": True, "category": "proactivity"},
+            {"id": "automation_engine", "label": "Allowlisted Event Automations", "available": True, "category": "automation"},
+            {"id": "universal_inbox", "label": "Universal Inbox", "available": True, "category": "capture"},
+            {"id": "research_dossiers", "label": "Research Dossiers & Study Pack", "available": True, "category": "knowledge"},
+        ]
+        if vector_engine is not None:
+            caps.append({
+                "id": "hybrid_retrieval",
+                "label": "Hybrid Vector + Rerank + FTS5",
+                "available": True,
+                "category": "memory",
+                "details": {"qdrant": bool(getattr(vector_engine, "_qdrant_ok", False))},
+            })
+        if compute_mesh is not None and hasattr(compute_mesh, "list_workers"):
+            workers = compute_mesh.list_workers()
+            caps.append({
+                "id": "compute_mesh",
+                "label": "Hybrid Compute Mesh",
+                "available": any(w.get("status") == "online" for w in workers),
+                "category": "compute",
+                "details": {"workers": len(workers)},
+            })
+        if ops_engine is not None:
+            caps.append({
+                "id": "telegram_bridge",
+                "label": "Telegram Two-Way Sync",
+                "available": True,
+                "category": "comms",
+            })
+        return {"ok": True, "checked_at": _now_iso(), "capabilities": caps}
+
+    def preview_action(self, action_type: str, target: str = "", params: dict[str, Any] | None = None) -> dict[str, Any]:
+        act = action_type.strip().lower()
+        p = params or {}
+        high_risk = act in {"control_fedora", "control_desktop_pc", "set_protocol", "correct_personal_fact", "delete_project"}
+        return {
+            "ok": True,
+            "action_type": act,
+            "target": target,
+            "params": p,
+            "reversible": act not in {"delete_project"},
+            "requires_confirmation": high_risk,
+            "impact_summary": f"Dry-run preview: '{act}' targeting '{target or 'workspace'}' with keys {sorted(p.keys())}.",
+            "warnings": ["Mutates live device/state; confirm before executing."] if high_risk else [],
+        }

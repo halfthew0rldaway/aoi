@@ -1122,4 +1122,67 @@ export const nexusApi = {
       method: "POST",
     });
   },
+
+  // ── Personal OS (World State, Goals, Projects, Proactive, Rules, Inbox) ─
+  fetchWorldState(refresh = false): Promise<import("@/types/nexus").WorldStateResponse> {
+    return requestJson(`/api/os/world-state${refresh ? "?refresh=true" : ""}`);
+  },
+
+  fetchGoals(): Promise<{ ok: boolean; goals: import("@/types/nexus").PersonalGoalItem[] }> {
+    return requestJson("/api/os/goals");
+  },
+
+  saveGoal(payload: {
+    title: string;
+    domain?: string;
+    priority?: number;
+    progress_pct?: number;
+  }): Promise<{ ok: boolean; goal: import("@/types/nexus").PersonalGoalItem }> {
+    return requestJson("/api/os/goals", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  fetchProjects(): Promise<{ ok: boolean; projects: import("@/types/nexus").PersonalProjectItem[] }> {
+    return requestJson("/api/os/projects");
+  },
+
+  fetchProactive(): Promise<{ ok: boolean; notifications: import("@/types/nexus").ProactiveNotificationItem[] }> {
+    return requestJson("/api/os/proactive");
+  },
+
+  evaluateProactive(): Promise<{ ok: boolean; emitted: unknown[]; suppressed: unknown[] }> {
+    return requestJson("/api/os/proactive/evaluate", { method: "POST" });
+  },
+
+  sendProactiveFeedback(id: string, feedback: "useful" | "not_relevant" | "mute_topic" | "snooze"): Promise<{ ok: boolean }> {
+    return requestJson(`/api/os/proactive/${encodeURIComponent(id)}/feedback`, {
+      method: "POST",
+      body: JSON.stringify({ feedback }),
+    });
+  },
+
+  fetchOsAutomations(): Promise<{ ok: boolean; rules: import("@/types/nexus").AutomationRuleItem[]; audit: unknown[] }> {
+    return requestJson("/api/os/automations");
+  },
+
+  ingestInbox(content: string): Promise<{ ok: boolean; classification: string; routed_to: string; duplicate: boolean }> {
+    return requestJson("/api/os/inbox", {
+      method: "POST",
+      body: JSON.stringify({ content, source_channel: "web" }),
+    });
+  },
+
+  setAmbientContext(payload: {
+    session_id: string;
+    device_label: string;
+    opted_in: boolean;
+    context?: Record<string, unknown>;
+  }): Promise<{ ok: boolean; opted_in: boolean }> {
+    return requestJson("/api/os/ambient", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
 };

@@ -1015,3 +1015,70 @@ export type LearningStatusResponse = {
   daily_growth?: DailyLearningGrowth;
   checked_at: string;
 };
+
+export type WorldStateEntry = {
+  value: unknown;
+  source: string;
+  observed_at: string;
+  freshness: "fresh" | "aging" | "stale" | "expired" | "unknown";
+  confidence: number;
+  state_kind: "confirmed" | "last_known" | "inferred" | "historical" | "unknown";
+};
+
+export type WorldStateResponse = {
+  ok: boolean;
+  generated_at: string;
+  domains: Record<string, Record<string, WorldStateEntry>>;
+  ambient_sessions: Array<{
+    session_id: string;
+    device_label: string;
+    context: Record<string, unknown>;
+    expires_at: string;
+  }>;
+};
+
+export type PersonalGoalItem = {
+  id: string;
+  title: string;
+  domain: string;
+  priority: number;
+  status: string;
+  progress_pct: number;
+  linked_project_id: string;
+  due_at: string;
+  updated_at: string;
+};
+
+export type PersonalProjectItem = {
+  id: string;
+  name: string;
+  branch: string;
+  summary: string;
+  status: string;
+  decisions: Array<{ decision: string; rationale: string; recorded_at: string }>;
+  next_actions: string[];
+  updated_at: string;
+};
+
+export type ProactiveNotificationItem = {
+  id: string;
+  topic: string;
+  title: string;
+  body: string;
+  urgency: string;
+  relevance_score: number;
+  status: string;
+  feedback: string;
+  created_at: string;
+};
+
+export type AutomationRuleItem = {
+  id: string;
+  name: string;
+  event_type: string;
+  action_type: string;
+  enabled: boolean;
+  run_count: number;
+  last_triggered_at: string;
+};
+
