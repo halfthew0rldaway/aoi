@@ -885,4 +885,20 @@ export const nexusApi = {
   rejectSkillDraft(draftId: number): Promise<{ ok: boolean }> {
     return requestJson(`/api/learning/skills/${draftId}/reject`, { method: "POST" });
   },
+
+  addPersonalFact(payload: {
+    fact: string;
+    category?: string;
+  }): Promise<{ ok: boolean }> {
+    return requestJson("/api/learning/facts", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deletePersonalFact(factId: number): Promise<{ ok: boolean }> {
+    return requestJson(`/api/learning/facts/${factId}`, {
+      method: "DELETE",
+    });
+  },
 };

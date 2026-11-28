@@ -1416,6 +1416,61 @@ def test_self_learning_all_five_metacognitive_loops(tmp_path: Path) -> None:
 
     assert {"indonesia_politics", "crypto", "gold_markets"}.issubset(set(CATEGORIES))
 
+    # 7. Continuous Personal Memory, Live Web-to-Memory Persistence & Interest Steering
+    from brain_notes import SecondBrainStore
+    from friday_chat import _build_system_prompt
+    from learning_engine import SelfLearningEngine
+    from snapshot_store import SnapshotStore
+
+    learner = SelfLearningEngine(ws)
+    extracted = learner.extract_personal_facts_from_turn(
+        user_message="Aku lagi nunda forum PKI P9 tiga hari dan target mau beli RTX 5060 bulan depan.",
+        source="chat:test",
+    )
+    assert len(extracted) >= 1
+    # Trigger recurring interest count >= 2
+    learner.extract_personal_facts_from_turn(
+        user_message="Cek lagi forum PKI P9 dong",
+        source="chat:test",
+    )
+    assert learner.get_top_interest_to_crawl(cooldown_hours=12) is not None
+
+    # Personal memory must appear in Friday's system prompt automatically
+    prompt_str, _ = _build_system_prompt(
+        store=SnapshotStore(ws, live_mode=False),
+        last_user_message="status forum PKI P9 gimana?",
+        include_memory=True,
+        include_pulse=False,
+        include_graph=False,
+        include_tasks=False,
+        voice_mode=False,
+    )
+    assert "LEARNED ABOUT BLEU" in prompt_str
+    assert "PKI P9" in prompt_str
+
+    # Live web answer persistence -> Second Brain + web_learnings + daily_growth
+    sb = SecondBrainStore(ws)
+    saved_web = learner.persist_live_web_learning(
+        query="Harga emas Antam hari ini per gram",
+        answer="Harga emas Antam hari ini tercatat sekitar Rp 1.920.000 per gram berdasarkan update pasar logam mulia terbaru.",
+        tool_outputs=[{"ok": True, "results": [{"title": "Logam Mulia", "url": "https://logammulia.com"}]}],
+        second_brain=sb,
+    )
+    assert saved_web is not None
+    assert any("Antam" in n["title"] for n in sb.list_notes(query="Antam"))
+
+    # Manual add & archive personal fact via REST API
+    f_add = client.post(
+        "/api/learning/facts",
+        json={"fact": "Bleu prefers dark matte UI with zero emojis", "category": "preference"},
+    )
+    assert f_add.status_code == 200
+    fid = f_add.json()["fact"]["id"]
+    st2 = client.get("/api/learning/status").json()
+    assert st2["daily_growth"]["total_personal_facts"] >= 2
+    assert st2["daily_growth"]["total_web_learnings"] >= 1
+    assert client.delete(f"/api/learning/facts/{fid}").status_code == 200
+
 
 
 

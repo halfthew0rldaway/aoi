@@ -696,6 +696,7 @@ def _build_system_prompt(
         "You are FRIDAY, Bleu's personal tactical AI assistant running inside AOI.",
         f"CURRENT TIME & DAY: {_now_wib_context()}",
         "Speak naturally, warmly, and sharply — like a real human collaborator who knows Bleu well. Give direct, actionable answers backed by context; never dump raw database tables unless asked. Zero emojis.",
+        "CONTINUOUS LEARNING: AOI automatically remembers personal facts, deadlines, goals, projects, and preferences Bleu shares in chat, and automatically saves grounded live web research into Second Brain for future recall. Use the LEARNED ABOUT BLEU section naturally without announcing it robotically.",
         "When Bleu asks for an interactive UI, diagram, widget, table, or previewable page, output a clean self-contained ```html fenced block (dark matte #09090b aesthetic, inline CSS/JS) so AOI renders it directly in the Live Preview Canvas.",
         "When referencing URLs, always format them as clean clickable Markdown links [Label](https://...). Whenever returning YouTube, TikTok, Spotify, Deezer, Vimeo, or video/audio links from `search_media` or any source, ALWAYS output clean [Title](https://...) links alongside their creator, duration, and upload date so AOI embeds playable inline players directly in chat.",
         "LIVE TOOLS: You have AOI tools attached (`web_search`, `fetch_webpage`, `search_media`, `analyze_media`, `search_second_brain`, `check_commute_weather`, `query_intel_nodes`, `trigger_intel_crawl`, `manage_watchlist`, `rollback_learning_batch`, `check_all_devices_health`, `control_fedora`, `control_desktop_pc`, `set_tactical_protocol`, `run_friday_doctor`, `run_sentinel_scan`, `research_grounded`, `get_gaming_deals`, `get_github_trending`, `get_campus_schedule`, `run_domino_sim`, `run_adversarial_council`, `manage_friday_memory`, `manage_pocketdock_tasks`). For media lookups, ALWAYS set `recency`/`sort_by` when timing is asked, verify upload dates (`published_at`) against CURRENT TIME & DAY so old uploads aren't confused for recent ones, and call `analyze_media` when Bleu asks what a video/track is about.",
@@ -760,6 +761,22 @@ def _build_system_prompt(
                         for n in note_matches
                     ]
                     sections.append("## SECOND BRAIN & KULIAH NOTES\n" + "\n".join(note_lines))
+            except Exception:
+                pass
+
+        # Persistent Personal Memory (what AOI has learned about Bleu across sessions)
+        if (store.workspace_dir / "memory" / "aoi_learning.db").is_file():
+            try:
+                from learning_engine import SelfLearningEngine
+
+                learner = SelfLearningEngine(store.workspace_dir, auto_init=False)
+                personal_facts = learner.recall_personal_facts(last_user_message, limit=6)
+                if personal_facts:
+                    fact_lines = [
+                        f"- [{f['category']}] {f['fact']} (learned {f['updated_at'][:10]})"
+                        for f in personal_facts
+                    ]
+                    sections.append("## LEARNED ABOUT BLEU (PERSISTENT PERSONAL MEMORY)\n" + "\n".join(fact_lines))
             except Exception:
                 pass
 
@@ -1109,6 +1126,42 @@ async def _analyze_attachments(attachments: list[dict[str, Any]], user_prompt: s
     return "## USER ATTACHMENTS\n\n" + "\n\n".join(sections) if sections else ""
 
 
+def _record_turn_learning(
+    store: SnapshotStore,
+    user_message: str,
+    assistant_reply: str,
+    web_tool_outputs: list[dict[str, Any]],
+    session_id: str | None,
+) -> None:
+    """Persist personal facts & live web research from a completed turn (live mode only)."""
+    if not getattr(store, "live_mode", False):
+        return
+    clean_u = (user_message or "").strip()
+    if len(clean_u) < 6:
+        return
+    try:
+        from learning_engine import SelfLearningEngine
+
+        learner = SelfLearningEngine(store.workspace_dir, auto_init=False)
+        learner.extract_personal_facts_from_turn(
+            user_message=clean_u,
+            assistant_reply=assistant_reply,
+            source=f"chat:{(session_id or 'aoi-web')[:24]}",
+        )
+        if web_tool_outputs and len((assistant_reply or "").strip()) >= 40:
+            from brain_notes import SecondBrainStore
+
+            sb = SecondBrainStore(store.workspace_dir, auto_init=False)
+            learner.persist_live_web_learning(
+                query=clean_u,
+                answer=assistant_reply,
+                tool_outputs=web_tool_outputs,
+                second_brain=sb,
+            )
+    except Exception:
+        pass
+
+
 async def stream_friday_chat(
     store: SnapshotStore,
     messages: list[dict[str, str]],
@@ -1229,6 +1282,7 @@ async def stream_friday_chat(
                     working_messages = list(chat_messages)
                     used_tools = bool(selected_tools)
                     mutated_state = False
+                    captured_web_outputs: list[dict[str, Any]] = []
 
                     for round_idx in range(4):
                         round_tools = selected_tools if (used_tools and round_idx < 3) else None
@@ -1424,6 +1478,14 @@ async def stream_friday_chat(
                                 )
                             )
                             for tc, result_json in zip(ordered_tools, tool_results):
+                                tname = str((tc.get("function") or {}).get("name") or "")
+                                if tname in {"web_search", "fetch_webpage", "research_grounded"}:
+                                    try:
+                                        parsed_res = json.loads(result_json)
+                                        if isinstance(parsed_res, dict) and parsed_res.get("ok"):
+                                            captured_web_outputs.append(parsed_res)
+                                    except json.JSONDecodeError:
+                                        pass
                                 working_messages.append(
                                     {
                                         "role": "tool",
@@ -1458,6 +1520,13 @@ async def stream_friday_chat(
                             last_error = f"Empty completion ({model_id})"
                             break
 
+                        _record_turn_learning(
+                            store=store,
+                            user_message=last_user_msg,
+                            assistant_reply=full_text,
+                            web_tool_outputs=captured_web_outputs,
+                            session_id=session_id,
+                        )
                         yield (
                             "done",
                             {
@@ -1518,6 +1587,13 @@ async def stream_friday_chat(
                 yield ("delta", {"text": "".join(tokens[idx : idx + chunk_size])})
                 await asyncio.sleep(0.008)
 
+            _record_turn_learning(
+                store=store,
+                user_message=last_user_msg,
+                assistant_reply=reply_text,
+                web_tool_outputs=[],
+                session_id=session_id,
+            )
             yield (
                 "done",
                 {

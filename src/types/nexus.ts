@@ -917,6 +917,43 @@ export type LiveMarketsResponse = {
   checked_at: string;
 };
 
+export type PersonalFactItem = {
+  id: number;
+  category: string;
+  fact: string;
+  evidence: string;
+  confidence: number;
+  times_recalled: number;
+  status: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type InterestSignalItem = {
+  topic: string;
+  count: number;
+  last_seen: string;
+  last_crawled_at?: string | null;
+};
+
+export type WebLearningItem = {
+  id: number;
+  query: string;
+  summary: string;
+  sources: Array<{ title: string; url: string }>;
+  note_key: string;
+  created_at: string;
+};
+
+export type DailyLearningGrowth = {
+  date: string;
+  facts_today: number;
+  web_today: number;
+  gaps_researched_today: number;
+  total_personal_facts: number;
+  total_web_learnings: number;
+};
+
 export type LearningStatusResponse = {
   ok: boolean;
   installed_learning_skills: string[];
@@ -936,5 +973,9 @@ export type LearningStatusResponse = {
   gaps: KnowledgeGapItem[];
   skill_drafts: SkillDraftItem[];
   dream_runs: DreamRunItem[];
+  personal_facts?: PersonalFactItem[];
+  interest_signals?: InterestSignalItem[];
+  web_learnings?: WebLearningItem[];
+  daily_growth?: DailyLearningGrowth;
   checked_at: string;
 };

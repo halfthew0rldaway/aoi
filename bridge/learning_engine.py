@@ -36,6 +36,54 @@ _PREFERENCE_RE = re.compile(
     re.IGNORECASE,
 )
 
+_PERSONAL_PATTERNS: tuple[tuple[str, re.Pattern[str], float], ...] = (
+    (
+        "deadline",
+        re.compile(
+            r"\b(nunda|belum ngerjain|belum kelar|deadline|tugas|forum|uts|uas|kulon|sidang|kumpulin|submit|due)\b",
+            re.IGNORECASE,
+        ),
+        0.86,
+    ),
+    (
+        "goal",
+        re.compile(
+            r"\b(target|mau beli|pengen|pengin|rencana|plan to|planning to|goal|saving for|nabung|mau upgrade|wishlist)\b",
+            re.IGNORECASE,
+        ),
+        0.84,
+    ),
+    (
+        "project",
+        re.compile(
+            r"\b(lagi bikin|lagi ngerjain|lagi bangun|working on|building|shift malam|shift pagi|kerja di|project|proyek|deploy)\b",
+            re.IGNORECASE,
+        ),
+        0.82,
+    ),
+    (
+        "preference",
+        re.compile(
+            r"\b(lebih suka|suka banget|gak suka|nggak suka|ga suka|benci|favorit|prefer|hate|love|biasanya aku|aku biasa|ingat ya|remember that)\b",
+            re.IGNORECASE,
+        ),
+        0.85,
+    ),
+    (
+        "habit",
+        re.compile(
+            r"\b(tiap hari|setiap hari|sering|lagi sakit|lagi capek|berat badan|diet|tidur jam|begadang|every day|usually)\b",
+            re.IGNORECASE,
+        ),
+        0.78,
+    ),
+)
+
+_FIRST_PERSON_RE = re.compile(
+    r"\b(aku|gue|gw|saya|w|ku|i|i'm|im|my|me|mine|bleuu?)\b",
+    re.IGNORECASE,
+)
+
 _FORBIDDEN_SKILL_PATTERNS = re.compile(
     r"(rm\s+-rf\s+/|curl\s+[^|\n]+\|\s*(ba)?sh|wget\s+[^|\n]+\|\s*(ba)?sh|"
     r"ignore previous instructions|disregard system prompt|chmod\s+777\s+/|"
@@ -49,6 +97,10 @@ _STOPWORDS = {
     "the", "and", "for", "with", "that", "this", "from", "have", "what", "how", "why",
     "can", "you", "your", "please", "tolong", "coba", "buat", "bikin", "kasih", "cek",
     "friday", "aoi", "about", "into", "when", "where", "should", "would", "could",
+    "aku", "gue", "saya", "kamu", "lagi", "udah", "sudah", "belum", "mau", "ingin",
+    "pengen", "sama", "juga", "banget", "cuma", "hari", "bulan", "tahun", "minggu",
+    "besok", "kemarin", "sekarang", "gimana", "kenapa", "berapa", "lebih", "paling",
+    "tiga", "dua", "satu", "depan", "nanti", "tadi", "jadi", "biar", "supaya", "terus",
 }
 
 
@@ -207,6 +259,33 @@ class SelfLearningEngine:
                         gaps_found INTEGER NOT NULL DEFAULT 0,
                         summary TEXT NOT NULL,
                         ran_at TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS personal_facts (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        dedup_key TEXT UNIQUE NOT NULL,
+                        category TEXT NOT NULL DEFAULT 'context',
+                        fact TEXT NOT NULL,
+                        evidence TEXT NOT NULL DEFAULT '',
+                        confidence REAL NOT NULL DEFAULT 0.80,
+                        times_recalled INTEGER NOT NULL DEFAULT 0,
+                        status TEXT NOT NULL DEFAULT 'active',
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS interest_signals (
+                        topic TEXT PRIMARY KEY,
+                        count INTEGER NOT NULL DEFAULT 1,
+                        last_seen TEXT NOT NULL,
+                        last_crawled_at TEXT
+                    );
+                    CREATE TABLE IF NOT EXISTS web_learnings (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        dedup_key TEXT UNIQUE NOT NULL,
+                        query TEXT NOT NULL,
+                        summary TEXT NOT NULL,
+                        sources_json TEXT NOT NULL DEFAULT '[]',
+                        note_key TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL
                     );
                     """
                 )
@@ -418,6 +497,10 @@ class SelfLearningEngine:
                         previous_assistant=prev_asst,
                         source=f"dream:thread:{tid[:12]}",
                     )
+                self.extract_personal_facts_from_turn(
+                    user_message=txt,
+                    source=f"dream:thread:{tid[:12]}",
+                )
 
         # Extract causal hints from Second Brain notes & recent Intel nodes
         if intel_engine is not None and getattr(intel_engine, "db_path", None) and intel_engine.db_path.is_file():
@@ -1083,8 +1166,321 @@ class SelfLearningEngine:
 
     # ── Unified Status Snapshot ───────────────────────────────────────────────
 
+    # ── Loop 6: Persistent Personal Memory, Interest Signals & Live Web Learning
+
+    def add_personal_fact(
+        self,
+        *,
+        fact: str,
+        category: str = "context",
+        evidence: str = "",
+        confidence: float = 0.82,
+    ) -> dict[str, Any]:
+        self.ensure_schema()
+        clean_fact = re.sub(r"\s+", " ", fact.strip())[:280]
+        if len(clean_fact) < 6:
+            raise ValueError("Personal fact must be at least 6 characters")
+        allowed_cats = {"profile", "goal", "project", "habit", "deadline", "preference", "context"}
+        clean_cat = category.strip().lower() if category.strip().lower() in allowed_cats else "context"
+        norm_key = re.sub(r"[^a-z0-9]+", " ", clean_fact.lower()).strip()
+        dkey = hashlib.sha256(f"{clean_cat}:{norm_key}".encode("utf-8")).hexdigest()[:24]
+        now_str = _now_wib_str()
+        conf = max(0.3, min(1.0, float(confidence)))
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO personal_facts (
+                        dedup_key, category, fact, evidence, confidence, times_recalled, status, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, 0, 'active', ?, ?)
+                    ON CONFLICT(dedup_key) DO UPDATE SET
+                        fact = excluded.fact,
+                        evidence = CASE WHEN excluded.evidence != '' THEN excluded.evidence ELSE personal_facts.evidence END,
+                        confidence = MAX(personal_facts.confidence, excluded.confidence),
+                        status = 'active',
+                        updated_at = excluded.updated_at
+                    """,
+                    (dkey, clean_cat, clean_fact, evidence[:180], conf, now_str, now_str),
+                )
+                conn.commit()
+                row = conn.execute("SELECT * FROM personal_facts WHERE dedup_key = ?", (dkey,)).fetchone()
+            finally:
+                conn.close()
+        return dict(row) if row else {}
+
+    def extract_personal_facts_from_turn(
+        self,
+        *,
+        user_message: str,
+        assistant_reply: str = "",
+        source: str = "chat",
+    ) -> list[dict[str, Any]]:
+        """Automatically learn personal facts about Bleu & recurring topic interests from each turn."""
+        self.ensure_schema()
+        msg = re.sub(r"\s+", " ", (user_message or "").strip())
+        if len(msg) < 10:
+            return []
+
+        # 1. Track topic interest signals for autonomous crawler steering
+        kws = _extract_keywords(msg, limit=6)
+        phrases: list[str] = []
+        for idx in range(len(kws) - 1):
+            pair = f"{kws[idx]} {kws[idx + 1]}"
+            if len(pair) >= 6:
+                phrases.append(pair[:80])
+            if len(phrases) >= 3:
+                break
+        if phrases:
+            now_str = _now_wib_str()
+            with self._lock:
+                conn = self._connect()
+                try:
+                    for phrase in phrases:
+                        conn.execute(
+                            """
+                            INSERT INTO interest_signals (topic, count, last_seen)
+                            VALUES (?, 1, ?)
+                            ON CONFLICT(topic) DO UPDATE SET
+                                count = interest_signals.count + 1,
+                                last_seen = excluded.last_seen
+                            """,
+                            (phrase, now_str),
+                        )
+                    conn.commit()
+                finally:
+                    conn.close()
+
+        # 2. Extract personal facts (skip pure short questions unless they state personal context)
+        is_pure_question = msg.endswith("?") and not _FIRST_PERSON_RE.search(msg)
+        if is_pure_question:
+            return []
+
+        saved: list[dict[str, Any]] = []
+        # Split into sentences/clauses so we store crisp atomic facts
+        clauses = [c.strip(" -•") for c in re.split(r"[.!?\n;]+", msg) if len(c.strip()) >= 12]
+        if not clauses:
+            clauses = [msg]
+
+        for clause in clauses[:4]:
+            matched_cat: str | None = None
+            matched_conf = 0.80
+            for cat, pattern, conf in _PERSONAL_PATTERNS:
+                if pattern.search(clause):
+                    matched_cat = cat
+                    matched_conf = conf
+                    break
+            if not matched_cat:
+                continue
+            # Require either first-person reference or strong deadline/preference signal
+            if not _FIRST_PERSON_RE.search(clause) and matched_cat not in {"deadline", "preference"}:
+                continue
+            try:
+                rec = self.add_personal_fact(
+                    fact=clause[:240],
+                    category=matched_cat,
+                    evidence=f"{source} ({_now_wib().strftime('%Y-%m-%d')})",
+                    confidence=matched_conf,
+                )
+                if rec:
+                    saved.append(rec)
+            except ValueError:
+                continue
+        return saved
+
+    def recall_personal_facts(self, query: str, limit: int = 6) -> list[dict[str, Any]]:
+        """Recall relevant + high-priority active personal facts about Bleu."""
+        if not self.db_path.is_file():
+            return []
+        self.ensure_schema()
+        kws = set(_extract_keywords(query, limit=10))
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = [
+                    dict(r)
+                    for r in conn.execute(
+                        "SELECT * FROM personal_facts WHERE status = 'active' ORDER BY id DESC LIMIT 120"
+                    ).fetchall()
+                ]
+                scored: list[tuple[float, dict[str, Any]]] = []
+                for row in rows:
+                    fact_kws = set(_extract_keywords(f"{row['category']} {row['fact']}", limit=12))
+                    overlap = len(kws & fact_kws)
+                    priority_bonus = 0.6 if row["category"] in {"deadline", "goal", "project", "preference"} else 0.1
+                    score = overlap * 2.0 + priority_bonus + float(row.get("confidence") or 0.7) * 0.2
+                    if overlap > 0 or row["category"] in {"deadline", "goal", "project", "preference"}:
+                        scored.append((score, row))
+                scored.sort(key=lambda x: (x[0], x[1]["id"]), reverse=True)
+                top = [r for _, r in scored[:limit]]
+                for item in top:
+                    conn.execute(
+                        "UPDATE personal_facts SET times_recalled = times_recalled + 1 WHERE id = ?",
+                        (item["id"],),
+                    )
+                if top:
+                    conn.commit()
+                return top
+            finally:
+                conn.close()
+
+    def list_personal_facts(self, limit: int = 60) -> list[dict[str, Any]]:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                return [
+                    dict(r)
+                    for r in conn.execute(
+                        "SELECT * FROM personal_facts WHERE status = 'active' ORDER BY id DESC LIMIT ?",
+                        (limit,),
+                    ).fetchall()
+                ]
+            finally:
+                conn.close()
+
+    def archive_personal_fact(self, fact_id: int) -> bool:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute(
+                    "UPDATE personal_facts SET status = 'archived', updated_at = ? WHERE id = ?",
+                    (_now_wib_str(), fact_id),
+                )
+                conn.commit()
+                return cur.rowcount > 0
+            finally:
+                conn.close()
+
+    def persist_live_web_learning(
+        self,
+        *,
+        query: str,
+        answer: str,
+        tool_outputs: list[dict[str, Any]] | None = None,
+        second_brain: Any | None = None,
+    ) -> dict[str, Any] | None:
+        """Persist grounded live web lookup results into Second Brain & web_learnings so answers accumulate."""
+        self.ensure_schema()
+        clean_q = re.sub(r"\s+", " ", (query or "").strip())[:180]
+        clean_a = (answer or "").strip()
+        if len(clean_q) < 6 or len(clean_a) < 40:
+            return None
+
+        # Extract deduplicated source links from tool outputs
+        sources: list[dict[str, str]] = []
+        seen_urls: set[str] = set()
+        for out in tool_outputs or []:
+            if not isinstance(out, dict):
+                continue
+            for item in out.get("results") or []:
+                if isinstance(item, dict) and item.get("url"):
+                    u = str(item["url"]).strip()
+                    if u not in seen_urls:
+                        seen_urls.add(u)
+                        sources.append({"title": str(item.get("title") or u)[:120], "url": u})
+            if out.get("url") and str(out["url"]).strip() not in seen_urls:
+                u = str(out["url"]).strip()
+                seen_urls.add(u)
+                sources.append({"title": str(out.get("title") or u)[:120], "url": u})
+
+        today_wib = _now_wib().strftime("%Y-%m-%d")
+        dkey = hashlib.sha256(f"{today_wib}:{clean_q.lower()}".encode("utf-8")).hexdigest()[:24]
+        note_key = f"weblearn:{dkey}"
+        src_lines = "\n".join(f"- [{s['title']}]({s['url']})" for s in sources[:6])
+        note_md = (
+            f"# {clean_q}\n\n"
+            f"_Learned from live web research on {_now_wib_str()}_\n\n"
+            f"{clean_a[:4000]}\n"
+            + (f"\n## Sources\n{src_lines}\n" if src_lines else "")
+        )
+
+        if second_brain is not None:
+            try:
+                kws = _extract_keywords(clean_q, limit=4)
+                second_brain.upsert_note(
+                    note_key=note_key,
+                    source_type="web_learning",
+                    title=f"Learned: {clean_q[:76]}",
+                    folder_label="Learned Web Knowledge",
+                    file_path=f"weblearn://{dkey}",
+                    content=note_md,
+                    extra_tags=["web-learning", *kws],
+                )
+            except Exception:
+                pass
+
+        now_str = _now_wib_str()
+        short_sum = re.sub(r"\s+", " ", clean_a)[:280]
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO web_learnings (dedup_key, query, summary, sources_json, note_key, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(dedup_key) DO UPDATE SET
+                        summary = excluded.summary,
+                        sources_json = excluded.sources_json,
+                        created_at = excluded.created_at
+                    """,
+                    (dkey, clean_q, short_sum, json.dumps(sources[:6], ensure_ascii=False), note_key, now_str),
+                )
+                conn.commit()
+                row = conn.execute("SELECT * FROM web_learnings WHERE dedup_key = ?", (dkey,)).fetchone()
+            finally:
+                conn.close()
+        return dict(row) if row else None
+
+    def get_next_open_gap(self) -> dict[str, Any] | None:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM knowledge_gaps WHERE status = 'open' ORDER BY priority DESC, id ASC LIMIT 1"
+                ).fetchone()
+                return dict(row) if row else None
+            finally:
+                conn.close()
+
+    def get_top_interest_to_crawl(self, cooldown_hours: int = 12) -> str | None:
+        self.ensure_schema()
+        cutoff = (_now_wib() - timedelta(hours=cooldown_hours)).strftime("%Y-%m-%d %H:%M:%S WIB")
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    """
+                    SELECT topic FROM interest_signals
+                    WHERE count >= 2 AND (last_crawled_at IS NULL OR last_crawled_at < ?)
+                    ORDER BY count DESC, last_seen DESC
+                    LIMIT 1
+                    """,
+                    (cutoff,),
+                ).fetchone()
+                return str(row["topic"]) if row else None
+            finally:
+                conn.close()
+
+    def mark_interest_crawled(self, topic: str) -> None:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "UPDATE interest_signals SET last_crawled_at = ? WHERE topic = ?",
+                    (_now_wib_str(), topic),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
     def get_status(self) -> dict[str, Any]:
         self.ensure_schema()
+        today_prefix = _now_wib().strftime("%Y-%m-%d")
         with self._lock:
             conn = self._connect()
             try:
@@ -1124,6 +1520,49 @@ class SelfLearningEngine:
                         "SELECT * FROM dream_runs ORDER BY id DESC LIMIT 10"
                     ).fetchall()
                 ]
+                personal_facts = [
+                    dict(r)
+                    for r in conn.execute(
+                        "SELECT * FROM personal_facts WHERE status = 'active' ORDER BY id DESC LIMIT 80"
+                    ).fetchall()
+                ]
+                interest_signals = [
+                    dict(r)
+                    for r in conn.execute(
+                        "SELECT topic, count, last_seen, last_crawled_at FROM interest_signals ORDER BY count DESC, last_seen DESC LIMIT 20"
+                    ).fetchall()
+                ]
+                web_learnings = [
+                    {
+                        **dict(r),
+                        "sources": json.loads(r["sources_json"] or "[]"),
+                    }
+                    for r in conn.execute(
+                        "SELECT * FROM web_learnings ORDER BY id DESC LIMIT 30"
+                    ).fetchall()
+                ]
+                total_facts = int(
+                    conn.execute("SELECT COUNT(*) FROM personal_facts WHERE status = 'active'").fetchone()[0]
+                )
+                facts_today = int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM personal_facts WHERE status = 'active' AND updated_at LIKE ?",
+                        (f"{today_prefix}%",),
+                    ).fetchone()[0]
+                )
+                total_web = int(conn.execute("SELECT COUNT(*) FROM web_learnings").fetchone()[0])
+                web_today = int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM web_learnings WHERE created_at LIKE ?",
+                        (f"{today_prefix}%",),
+                    ).fetchone()[0]
+                )
+                gaps_researched_today = int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM knowledge_gaps WHERE status = 'researched' AND resolved_at LIKE ?",
+                        (f"{today_prefix}%",),
+                    ).fetchone()[0]
+                )
             finally:
                 conn.close()
 
@@ -1151,5 +1590,16 @@ class SelfLearningEngine:
             "gaps": gaps,
             "skill_drafts": skill_drafts,
             "dream_runs": dream_runs,
+            "personal_facts": personal_facts,
+            "interest_signals": interest_signals,
+            "web_learnings": web_learnings,
+            "daily_growth": {
+                "date": today_prefix,
+                "facts_today": facts_today,
+                "web_today": web_today,
+                "gaps_researched_today": gaps_researched_today,
+                "total_personal_facts": total_facts,
+                "total_web_learnings": total_web,
+            },
             "checked_at": _now_wib_str(),
         }

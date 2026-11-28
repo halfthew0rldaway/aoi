@@ -42,6 +42,8 @@ export function SelfLearningPanel({
   const [reflexRule, setReflexRule] = React.useState("");
   const [reflexSymptom, setReflexSymptom] = React.useState("");
   const [skillTopic, setSkillTopic] = React.useState("");
+  const [factText, setFactText] = React.useState("");
+  const [factCategory, setFactCategory] = React.useState("context");
 
   const loadStatus = React.useCallback(async () => {
     try {
@@ -83,6 +85,10 @@ export function SelfLearningPanel({
   const pendingSkills = (status?.skill_drafts ?? []).filter(
     (s) => s.status === "pending",
   );
+  const personalFacts = status?.personal_facts ?? [];
+  const interestSignals = status?.interest_signals ?? [];
+  const webLearnings = status?.web_learnings ?? [];
+  const dailyGrowth = status?.daily_growth;
 
   return (
     <div className="space-y-4">
@@ -160,6 +166,164 @@ export function SelfLearningPanel({
           {notice}
         </div>
       )}
+
+      {/* Daily Growth + Personal Memory (Learned About You) + Live Web Knowledge */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <div className="space-y-2.5 rounded-lg border border-[var(--accent-signal)]/30 bg-[var(--bg-base)]/50 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
+              <Sparkles className="size-3.5 text-[var(--accent-soft)]" />
+              <span>Learned About You ({personalFacts.length})</span>
+            </span>
+            <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+              <Badge variant="accent">
+                +{dailyGrowth?.facts_today ?? 0} today
+              </Badge>
+              <Badge variant="neutral">
+                +{dailyGrowth?.web_today ?? 0} web saved today
+              </Badge>
+              <Badge variant="neutral">
+                +{dailyGrowth?.gaps_researched_today ?? 0} gaps studied
+              </Badge>
+            </div>
+          </div>
+
+          <form
+            className="flex flex-wrap gap-1.5"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (factText.trim().length < 6) return;
+              void runAction("add-fact", async () => {
+                await nexusApi.addPersonalFact({
+                  fact: factText.trim(),
+                  category: factCategory,
+                });
+                setFactText("");
+                return "Saved personal memory fact — AOI will remember this across all chats.";
+              });
+            }}
+          >
+            <select
+              value={factCategory}
+              onChange={(e) => setFactCategory(e.target.value)}
+              aria-label="Personal fact category"
+              className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-xs text-[var(--text-primary)] focus:outline-none"
+            >
+              <option value="deadline">Deadline</option>
+              <option value="goal">Goal</option>
+              <option value="project">Project</option>
+              <option value="preference">Preference</option>
+              <option value="habit">Habit</option>
+              <option value="context">Context</option>
+            </select>
+            <input
+              type="text"
+              value={factText}
+              onChange={(e) => setFactText(e.target.value)}
+              placeholder="Teach AOI something about you (auto-extracted from chat too)..."
+              className="h-7 min-w-[160px] flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
+            />
+            <button
+              type="submit"
+              disabled={busy !== null || factText.trim().length < 6}
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--accent-signal)]/40 bg-[var(--accent-muted)] px-2.5 text-xs font-medium text-[var(--accent-soft)] disabled:opacity-45"
+            >
+              <Plus className="size-3" />
+              <span>Remember</span>
+            </button>
+          </form>
+
+          {personalFacts.length === 0 ? (
+            <p className="py-2 text-xs text-[var(--text-muted)]">
+              AOI automatically captures deadlines, goals, projects, habits, and preferences from your chats and recalls them on every turn.
+            </p>
+          ) : (
+            <ul className="max-h-48 space-y-1.5 overflow-y-auto pr-1">
+              {personalFacts.map((f) => (
+                <li
+                  key={f.id}
+                  className="flex items-start justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] p-2 text-xs"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant="neutral">{f.category}</Badge>
+                      <span className="font-mono-tabular text-[10px] text-[var(--text-muted)]">
+                        recalled {f.times_recalled}x · {f.updated_at.slice(0, 10)}
+                      </span>
+                    </div>
+                    <p className="text-[var(--text-primary)]">{f.fact}</p>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`Forget fact ${f.id}`}
+                    onClick={() =>
+                      void runAction(`del-fact-${f.id}`, async () => {
+                        await nexusApi.deletePersonalFact(f.id);
+                        return "Archived personal fact.";
+                      })
+                    }
+                    className="shrink-0 rounded p-1 text-[var(--text-muted)] hover:bg-[var(--status-danger-bg)] hover:text-[#fca5a5]"
+                  >
+                    <Trash2 className="size-3" />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        <div className="space-y-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/50 p-3">
+          <div className="flex items-center justify-between gap-2">
+            <span className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
+              <Compass className="size-3.5 text-[var(--accent-soft)]" />
+              <span>Saved Live Web Knowledge ({webLearnings.length}) &amp; Crawler Focus</span>
+            </span>
+            <span className="text-[10px] text-[var(--text-muted)]">
+              Auto-indexed into Second Brain
+            </span>
+          </div>
+
+          {interestSignals.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[10px] text-[var(--text-muted)]">
+                Auto-steering topics:
+              </span>
+              {interestSignals.slice(0, 8).map((sig) => (
+                <Badge key={sig.topic} variant="neutral">
+                  {sig.topic} ({sig.count}x)
+                </Badge>
+              ))}
+            </div>
+          )}
+
+          {webLearnings.length === 0 ? (
+            <p className="py-2 text-xs text-[var(--text-muted)]">
+              Whenever AOI searches the live web to answer a question, the distilled answer and sources are permanently saved here and into Second Brain FTS5.
+            </p>
+          ) : (
+            <ul className="max-h-48 space-y-1.5 overflow-y-auto pr-1">
+              {webLearnings.slice(0, 12).map((w) => (
+                <li
+                  key={w.id}
+                  className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] p-2 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="truncate font-medium text-[var(--text-primary)]">
+                      {w.query}
+                    </span>
+                    <span className="shrink-0 font-mono-tabular text-[10px] text-[var(--text-muted)]">
+                      {w.created_at.slice(0, 10)}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 line-clamp-2 text-[11px] text-[var(--text-secondary)]">
+                    {w.summary}
+                  </p>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </div>
 
       {/* Grid: 2 Columns for the 5 Self-Learning Loops */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">

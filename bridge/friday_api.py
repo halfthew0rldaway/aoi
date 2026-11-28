@@ -246,6 +246,12 @@ class SkillCrystallizeRequest(BaseModel):
     topic: str | None = Field(default=None, max_length=120)
 
 
+class PersonalFactCreateRequest(BaseModel):
+    fact: str = Field(min_length=6, max_length=280)
+    category: str = Field(default="context", max_length=24)
+    evidence: str = Field(default="manual", max_length=120)
+
+
 def _sse_event(event: str, payload: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(payload)}\n\n"
 
@@ -1336,6 +1342,25 @@ def create_app(
         if not learning_engine.reject_skill_draft(draft_id):
             raise HTTPException(status_code=404, detail="Skill draft not found")
         return {"ok": True, "rejected": True}
+
+    @app.post("/api/learning/facts", dependencies=[Depends(require_auth)])
+    async def post_learning_fact(body: PersonalFactCreateRequest) -> dict[str, Any]:
+        try:
+            fact = learning_engine.add_personal_fact(
+                fact=body.fact,
+                category=body.category,
+                evidence=body.evidence or "manual",
+                confidence=0.92,
+            )
+            return {"ok": True, "fact": fact}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.delete("/api/learning/facts/{fact_id}", dependencies=[Depends(require_auth)])
+    async def delete_learning_fact(fact_id: int) -> dict[str, Any]:
+        if not learning_engine.archive_personal_fact(fact_id):
+            raise HTTPException(status_code=404, detail="Personal fact not found")
+        return {"ok": True, "archived": True}
 
     @app.post("/api/voice/tts")
     async def post_voice_tts(body: VoiceTtsRequest) -> Response:

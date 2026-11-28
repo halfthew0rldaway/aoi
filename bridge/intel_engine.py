@@ -2764,6 +2764,26 @@ class IntelEngine:
                                     self.generate_morning_brief(force=True, notify=True)
                             if (now_wib.hour % 4) == 0 and now_wib.minute < 35:
                                 await self.sniper_refresh_hardware_targets()
+                            # Self-directed learning: fill 1 open knowledge gap + crawl 1 recurring user interest
+                            try:
+                                from brain_notes import SecondBrainStore
+                                from learning_engine import SelfLearningEngine
+
+                                learner = SelfLearningEngine(self.workspace_dir, auto_init=False)
+                                sb = SecondBrainStore(self.workspace_dir, auto_init=False)
+                                next_gap = learner.get_next_open_gap()
+                                if next_gap is not None:
+                                    await learner.research_gap(
+                                        int(next_gap["id"]),
+                                        intel_engine=self,
+                                        second_brain=sb,
+                                    )
+                                top_interest = learner.get_top_interest_to_crawl(cooldown_hours=12)
+                                if top_interest:
+                                    await self.crawl_custom_topic(top_interest)
+                                    learner.mark_interest_crawled(top_interest)
+                            except Exception:
+                                pass
                             self.live_progress["last_summary"] = (
                                 f"Scanned {out.get('scanned', 0)} · New {out.get('created', 0)} · Merged {out.get('merged', 0)}"
                             )
