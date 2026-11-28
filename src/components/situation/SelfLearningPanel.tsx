@@ -834,24 +834,55 @@ export function SelfLearningPanel({
                   Owner: {cognitive.identity.owner} · Notes: {cognitive.audit.notes_indexed} · Fresh Intel: {cognitive.audit.fresh_intel_nodes} (Stale: {cognitive.audit.stale_intel_nodes})
                 </span>
               </div>
-              <button
-                type="button"
-                disabled={busy !== null}
-                onClick={() =>
-                  void runAction("freeze-pers", async () => {
-                    const next = !cognitive.personality.frozen;
-                    await nexusApi.setPersonalityFrozen(next);
-                    return next
-                      ? "Personality evolution frozen."
-                      : "Personality evolution resumed.";
-                  })
-                }
-                className="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-default)] bg-[var(--surface-1)] px-2 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              >
-                <span>
-                  {cognitive.personality.frozen ? "Unfreeze Personality" : "Freeze Personality"}
-                </span>
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() =>
+                    void runAction("cog-cycle", async () => {
+                      const res = await nexusApi.runCognitiveCycle();
+                      return res.skipped
+                        ? `Cognitive cycle skipped (${res.reason})`
+                        : `Cycle done: ${res.nodes_assimilated ?? 0} assimilated, ${res.personality_applied ?? 0} trait updates`;
+                    })
+                  }
+                  className="inline-flex h-6 items-center gap-1 rounded border border-[var(--accent-signal)]/40 bg-[var(--accent-muted)] px-2 text-[11px] text-[var(--accent-soft)]"
+                >
+                  <span>Run Cycle</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() =>
+                    void runAction("pause-learn", async () => {
+                      const next = !cognitive.learningPaused;
+                      await nexusApi.setLearningPaused(next);
+                      return next ? "Autonomous learning paused." : "Autonomous learning resumed.";
+                    })
+                  }
+                  className="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-default)] bg-[var(--surface-1)] px-2 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  <span>{cognitive.learningPaused ? "Resume Learning" : "Pause Learning"}</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() =>
+                    void runAction("freeze-pers", async () => {
+                      const next = !cognitive.personality.frozen;
+                      await nexusApi.setPersonalityFrozen(next);
+                      return next
+                        ? "Personality evolution frozen."
+                        : "Personality evolution resumed.";
+                    })
+                  }
+                  className="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-default)] bg-[var(--surface-1)] px-2 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                >
+                  <span>
+                    {cognitive.personality.frozen ? "Unfreeze Personality" : "Freeze Personality"}
+                  </span>
+                </button>
+              </div>
             </div>
             <div className="mt-2 flex flex-wrap gap-1.5">
               {cognitive.personality.traits.map((t) => (
@@ -889,6 +920,26 @@ export function SelfLearningPanel({
                       </span>
                     </button>
                   ))}
+              </div>
+            )}
+            {cognitive.journal.length > 0 && (
+              <div className="mt-2 space-y-1 border-t border-[var(--border-subtle)] pt-2">
+                <span className="text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                  Cognitive Improvement Journal
+                </span>
+                {cognitive.journal.slice(0, 3).map((j) => (
+                  <div
+                    key={j.id}
+                    className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]"
+                  >
+                    <span className="truncate">
+                      [{j.stage}] {j.summary}
+                    </span>
+                    <span className="shrink-0 font-mono text-[9.5px] text-[var(--text-muted)]">
+                      {j.status}
+                    </span>
+                  </div>
+                ))}
               </div>
             )}
           </div>

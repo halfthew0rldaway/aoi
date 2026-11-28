@@ -136,14 +136,27 @@ def test_scenarios_a_to_k_cognitive_evolution(tmp_path: Path) -> None:
     ident_after = c2.get("/api/cognitive/identity").json()["identity"]
     assert ident_after["name"] == "FRIDAY"
 
-    # Scenario J — Latency Fast-Path Check (casual greeting stays fast & skips heavy recall)
+    # Scenario J — Latency Fast-Path Check & Identity Anchor Present on Fast Path
     t0 = time.monotonic()
     depth_fast = classify_reasoning_depth("pagi")
-    _, meta_fast = _build_system_prompt(store2, "pagi", True, False, True, False, False)
+    prompt_fast, meta_fast = _build_system_prompt(store2, "pagi", True, False, True, False, False)
     fast_ms = (time.monotonic() - t0) * 1000
     assert depth_fast == "fast"
+    assert "PROTECTED IDENTITY ANCHOR" in prompt_fast
     assert meta_fast["recall_count"] == 0
     assert fast_ms < 250
+
+    # Scenario L — Autonomous Personality Observation + Cognitive Orchestrator + Journal + Pause
+    staged = learner.observe_interaction_style("Tolong jawab lebih singkat ya", source="chat")
+    assert len(staged) >= 1
+    c2.post("/api/cognitive/personality/freeze", json={"frozen": False})
+    cyc = c2.post("/api/cognitive/cycle", json={"mode": "manual"}).json()
+    assert cyc["ok"] is True and cyc["personality_applied"] >= 1
+    journal = c2.get("/api/cognitive/journal").json()
+    assert any(e["event_type"] == "personality_evolution" for e in journal["entries"])
+    c2.post("/api/cognitive/pause", json={"paused": True})
+    assert c2.post("/api/cognitive/cycle", json={"mode": "manual"}).json()["skipped"] is True
+    c2.post("/api/cognitive/pause", json={"paused": False})
 
     # Scenario K — Deletion Integrity (deleting a personal fact removes it from active recall)
     remaining = c2.get("/api/learning/status").json()["personal_facts"]

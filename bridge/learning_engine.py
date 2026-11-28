@@ -324,6 +324,38 @@ class SelfLearningEngine:
                         status TEXT NOT NULL DEFAULT 'applied',
                         created_at TEXT NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS personality_candidates (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        dedup_key TEXT UNIQUE NOT NULL,
+                        trait TEXT NOT NULL,
+                        proposed_delta REAL NOT NULL,
+                        reason TEXT NOT NULL,
+                        evidence TEXT NOT NULL DEFAULT '',
+                        evidence_count INTEGER NOT NULL DEFAULT 1,
+                        explicit_signal INTEGER NOT NULL DEFAULT 0,
+                        status TEXT NOT NULL DEFAULT 'candidate',
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS cognitive_journal (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        event_type TEXT NOT NULL,
+                        stage TEXT NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'applied',
+                        summary TEXT NOT NULL,
+                        evidence_ref TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS cognitive_soak_log (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        mode TEXT NOT NULL,
+                        duration_ms INTEGER NOT NULL DEFAULT 0,
+                        nodes_assimilated INTEGER NOT NULL DEFAULT 0,
+                        gaps_researched INTEGER NOT NULL DEFAULT 0,
+                        personality_applied INTEGER NOT NULL DEFAULT 0,
+                        skipped_reason TEXT NOT NULL DEFAULT '',
+                        ran_at TEXT NOT NULL
+                    );
                     """
                 )
                 pf_cols = {r[1] for r in conn.execute("PRAGMA table_info(personal_facts)").fetchall()}
@@ -1270,7 +1302,8 @@ class SelfLearningEngine:
         if len(msg) < 10:
             return []
 
-        # 1. Track topic interest signals for autonomous crawler steering
+        # 1. Track topic interest signals for autonomous crawler steering & observe communication style
+        self.observe_interaction_style(msg, source=source)
         kws = _extract_keywords(msg, limit=6)
         phrases: list[str] = []
         for idx in range(len(kws) - 1):
@@ -2092,6 +2125,276 @@ class SelfLearningEngine:
             "active_reflexions": len(st.get("reflexions") or []),
             "open_gaps": sum(1 for g in (st.get("gaps") or []) if g.get("status") == "open"),
             "checked_at": _now_wib_str(),
+        }
+
+    # ── Autonomous Personality Observation, Cognitive Orchestrator & Journal ─
+
+    _STYLE_SIGNALS: tuple[tuple[str, float, re.Pattern[str], bool, str], ...] = (
+        ("conciseness", 0.05, re.compile(r"\b(lebih singkat|shorter|too long|panjang banget|to the point|ringkas aja)\b", re.I), True, "User requested shorter/concise replies"),
+        ("conciseness", -0.05, re.compile(r"\b(lebih detail|more detail|jelasin panjang|lengkapin)\b", re.I), True, "User requested deeper/longer explanations"),
+        ("formality", -0.05, re.compile(r"\b(lebih santai|jangan formal|terlalu kaku|be casual)\b", re.I), True, "User requested casual tone"),
+        ("formality", 0.05, re.compile(r"\b(lebih formal|pakai bahasa resmi|more formal)\b", re.I), True, "User requested formal tone"),
+        ("technical_depth", 0.05, re.compile(r"\b(detail teknis|technical depth|arsitektur|architecture|root cause)\b", re.I), False, "Recurring technical depth preference"),
+        ("bilingual_mix", 0.05, re.compile(r"\b(pakai bahasa indonesia|indo aja|campur indo)\b", re.I), True, "User indicated Indonesian/bilingual preference"),
+    )
+
+    def observe_interaction_style(self, user_message: str, *, source: str = "chat") -> list[dict[str, Any]]:
+        """Stage evidence-backed personality adaptation candidates without drifting from single turns."""
+        self.ensure_schema()
+        txt = (user_message or "").strip()
+        if len(txt) < 6:
+            return []
+        staged: list[dict[str, Any]] = []
+        now_str = _now_wib_str()
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                for trait, delta, pattern, is_explicit, reason in self._STYLE_SIGNALS:
+                    if not pattern.search(txt):
+                        continue
+                    direction = "up" if delta > 0 else "down"
+                    dkey = f"{trait}:{direction}"
+                    conn.execute(
+                        """
+                        INSERT INTO personality_candidates (
+                            dedup_key, trait, proposed_delta, reason, evidence, evidence_count, explicit_signal, status, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, 1, ?, 'candidate', ?, ?)
+                        ON CONFLICT(dedup_key) DO UPDATE SET
+                            evidence_count = personality_candidates.evidence_count + 1,
+                            explicit_signal = MAX(personality_candidates.explicit_signal, excluded.explicit_signal),
+                            evidence = excluded.evidence,
+                            status = CASE WHEN personality_candidates.status = 'applied' THEN 'candidate' ELSE personality_candidates.status END,
+                            updated_at = excluded.updated_at
+                        """,
+                        (dkey, trait, delta, reason, f"{source}: {txt[:120]}", 1 if is_explicit else 0, now_str, now_str),
+                    )
+                    row = conn.execute("SELECT * FROM personality_candidates WHERE dedup_key = ?", (dkey,)).fetchone()
+                    if row:
+                        staged.append(dict(row))
+                conn.commit()
+            finally:
+                conn.close()
+        return staged
+
+    def is_learning_paused(self) -> bool:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT last_reason FROM personality_traits WHERE trait = '_learning_paused'"
+                ).fetchone()
+                return bool(row and row["last_reason"] == "1")
+            finally:
+                conn.close()
+
+    def set_learning_paused(self, paused: bool) -> bool:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO personality_traits (trait, value, evidence_count, confidence, last_reason, updated_at)
+                    VALUES ('_learning_paused', 0.0, 0, 1.0, ?, ?)
+                    """,
+                    ("1" if paused else "0", _now_wib_str()),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return paused
+
+    def log_journal_event(
+        self,
+        *,
+        event_type: str,
+        stage: str,
+        summary: str,
+        status: str = "applied",
+        evidence_ref: str = "",
+    ) -> None:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "INSERT INTO cognitive_journal (event_type, stage, status, summary, evidence_ref, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (event_type[:48], stage[:48], status[:24], summary[:320], evidence_ref[:160], _now_wib_str()),
+                )
+                conn.execute(
+                    "DELETE FROM cognitive_journal WHERE id NOT IN (SELECT id FROM cognitive_journal ORDER BY id DESC LIMIT 200)"
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def list_cognitive_journal(self, limit: int = 30) -> list[dict[str, Any]]:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                return [
+                    dict(r)
+                    for r in conn.execute(
+                        "SELECT * FROM cognitive_journal ORDER BY id DESC LIMIT ?",
+                        (max(1, min(100, limit)),),
+                    ).fetchall()
+                ]
+            finally:
+                conn.close()
+
+    def get_soak_metrics(self) -> dict[str, Any]:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = [
+                    dict(r)
+                    for r in conn.execute("SELECT * FROM cognitive_soak_log ORDER BY id DESC LIMIT 50").fetchall()
+                ]
+                total_cycles = conn.execute("SELECT COUNT(*) AS c FROM cognitive_soak_log").fetchone()["c"]
+            finally:
+                conn.close()
+        return {"ok": True, "total_cycles": int(total_cycles), "recent_cycles": rows}
+
+    def run_cognitive_cycle(
+        self,
+        *,
+        ops_engine: Any | None = None,
+        second_brain: Any | None = None,
+        intel_engine: Any | None = None,
+        vector_engine: Any | None = None,
+        mode: str = "auto",
+    ) -> dict[str, Any]:
+        """Unified, resource-aware Cognitive Orchestrator (Acquire->Digest->Assimilate->Consolidate->Index->Evaluate)."""
+        self.ensure_schema()
+        t0 = time.monotonic()
+        if self.is_learning_paused():
+            return {"ok": True, "skipped": True, "reason": "learning_paused"}
+
+        # Daily cycle budget guard (max 24 cycles/day)
+        today_prefix = _now_wib().strftime("%Y-%m-%d")
+        with self._lock:
+            conn = self._connect()
+            try:
+                today_cycles = conn.execute(
+                    "SELECT COUNT(*) AS c FROM cognitive_soak_log WHERE ran_at LIKE ? AND skipped_reason = ''",
+                    (f"{today_prefix}%",),
+                ).fetchone()["c"]
+            finally:
+                conn.close()
+        if today_cycles >= 24 and mode != "manual":
+            return {"ok": True, "skipped": True, "reason": "daily_cycle_budget_reached"}
+
+        nodes_assimilated = 0
+        personality_applied = 0
+        gaps_researched = 0
+
+        # 1. Digest & assimilate intel
+        if intel_engine is not None and getattr(intel_engine, "db_path", None) and intel_engine.db_path.is_file():
+            dig = self.digest_intel_nodes(intel_engine=intel_engine)
+            nodes_assimilated = int(dig.get("digested") or 0)
+            if dig.get("auto_promoted", 0) > 0:
+                self.log_journal_event(
+                    event_type="intel_assimilation",
+                    stage="assimilate",
+                    summary=f"Digested {nodes_assimilated} intel node(s), auto-promoted {dig['auto_promoted']} high-confidence insight(s).",
+                    evidence_ref=f"batch:{today_prefix}",
+                )
+
+        # 2. Dream consolidation & gap discovery
+        dream = self.run_dream_consolidation(
+            ops_engine=ops_engine,
+            second_brain=second_brain,
+            intel_engine=intel_engine,
+        )
+        if dream.get("rules_proposed", 0) > 0 or dream.get("edges_proposed", 0) > 0:
+            self.log_journal_event(
+                event_type="dream_consolidation",
+                stage="consolidate",
+                summary=str(dream.get("summary") or ""),
+                evidence_ref=f"dream:{today_prefix}",
+            )
+
+        # 3. Evaluate personality candidates (explicit signals or repeated >= 2 evidence, bounded ±0.08 & 7d ±0.20 cap)
+        pers_state = self.get_personality_state()
+        if not pers_state["frozen"]:
+            with self._lock:
+                conn = self._connect()
+                try:
+                    cands = [
+                        dict(r)
+                        for r in conn.execute(
+                            "SELECT * FROM personality_candidates WHERE status = 'candidate' AND (explicit_signal = 1 OR evidence_count >= 2) ORDER BY updated_at DESC LIMIT 3"
+                        ).fetchall()
+                    ]
+                finally:
+                    conn.close()
+            for c in cands:
+                res_adj = self.adjust_personality_trait(
+                    trait=str(c["trait"]),
+                    delta=float(c["proposed_delta"]),
+                    reason=str(c["reason"]),
+                    evidence=str(c["evidence"]),
+                )
+                if res_adj.get("ok"):
+                    personality_applied += 1
+                    with self._lock:
+                        conn = self._connect()
+                        try:
+                            conn.execute(
+                                "UPDATE personality_candidates SET status = 'applied', updated_at = ? WHERE id = ?",
+                                (_now_wib_str(), c["id"]),
+                            )
+                            conn.commit()
+                        finally:
+                            conn.close()
+                    self.log_journal_event(
+                        event_type="personality_evolution",
+                        stage="adapt",
+                        summary=f"Adjusted {c['trait']} by {c['proposed_delta']:+.2f} ({c['reason']}).",
+                        evidence_ref=f"cand:{c['id']}",
+                    )
+
+        # 4. Sync vector index safely & release reranker if memory is tight
+        if vector_engine is not None:
+            try:
+                vector_engine.sync_all(
+                    learning_engine=self,
+                    second_brain=second_brain,
+                    intel_engine=intel_engine,
+                    force=False,
+                )
+                if hasattr(vector_engine, "release_models") and vector_engine._is_memory_tight():
+                    vector_engine.release_models(reranker_only=True)
+            except Exception:
+                pass
+
+        duration_ms = int((time.monotonic() - t0) * 1000)
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO cognitive_soak_log (mode, duration_ms, nodes_assimilated, gaps_researched, personality_applied, skipped_reason, ran_at)
+                    VALUES (?, ?, ?, ?, ?, '', ?)
+                    """,
+                    (mode, duration_ms, nodes_assimilated, gaps_researched, personality_applied, _now_wib_str()),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+        return {
+            "ok": True,
+            "skipped": False,
+            "mode": mode,
+            "duration_ms": duration_ms,
+            "nodes_assimilated": nodes_assimilated,
+            "personality_applied": personality_applied,
+            "dream": dream,
         }
 
     def get_status(self) -> dict[str, Any]:

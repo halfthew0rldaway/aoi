@@ -13,6 +13,7 @@ Architecture designed for 2-vCPU / 1.4 GB free RAM VPS reliability:
 
 from __future__ import annotations
 
+import gc
 import hashlib
 import os
 import re
@@ -304,7 +305,38 @@ class VectorRecallEngine:
             self._record_qdrant_failure(str(exc))
             return False
 
-    # ── Lazy ONNX Embedder & Reranker ─────────────────────────────────────────
+    # ── Lazy ONNX Embedder & Reranker with Cgroup Memory Guard ────────────────
+
+    def _is_memory_tight(self) -> bool:
+        try:
+            meminfo = Path("/proc/meminfo")
+            if meminfo.is_file():
+                for line in meminfo.read_text(encoding="utf-8").splitlines():
+                    if line.startswith("MemAvailable:"):
+                        avail_mb = int(line.split()[1]) / 1024.0
+                        if avail_mb < 420.0:
+                            return True
+                        break
+            cg_cur = Path("/sys/fs/cgroup/memory.current")
+            cg_max = Path("/sys/fs/cgroup/memory.max")
+            if cg_cur.is_file() and cg_max.is_file():
+                cur = int(cg_cur.read_text().strip())
+                raw_max = cg_max.read_text().strip()
+                if raw_max.isdigit():
+                    lim = int(raw_max)
+                    if lim > 0 and (cur / lim) >= 0.78:
+                        return True
+        except Exception:
+            pass
+        return False
+
+    def release_models(self, *, reranker_only: bool = False) -> None:
+        """Unload idle ONNX models to keep VPS memory well below cgroup MemoryMax."""
+        with self._model_lock:
+            self._reranker = None
+            if not reranker_only:
+                self._embedder = None
+        gc.collect()
 
     def _get_embedder(self) -> Any:
         if self._embedder is not None:
@@ -333,7 +365,7 @@ class VectorRecallEngine:
     def _get_reranker(self) -> Any:
         if self._reranker is not None:
             return self._reranker
-        if self._reranker_error is not None:
+        if self._reranker_error is not None or self._is_memory_tight():
             return None
         with self._model_lock:
             if self._reranker is not None:

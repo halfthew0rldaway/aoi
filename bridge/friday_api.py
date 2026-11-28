@@ -1520,6 +1520,35 @@ def create_app(
             intel_engine=intel_engine,
         )
 
+    @app.post("/api/cognitive/cycle", dependencies=[Depends(require_auth)])
+    async def post_cognitive_cycle(body: dict[str, Any] | None = None) -> dict[str, Any]:
+        mode = str((body or {}).get("mode") or "manual")
+        return await asyncio.to_thread(
+            learning_engine.run_cognitive_cycle,
+            ops_engine=ops_engine,
+            second_brain=second_brain,
+            intel_engine=intel_engine,
+            vector_engine=vector_engine if resolved_live else None,
+            mode=mode,
+        )
+
+    @app.post("/api/cognitive/pause", dependencies=[Depends(require_auth)])
+    async def post_cognitive_pause(body: dict[str, Any]) -> dict[str, Any]:
+        paused = learning_engine.set_learning_paused(bool(body.get("paused", True)))
+        return {"ok": True, "paused": paused}
+
+    @app.get("/api/cognitive/journal")
+    async def get_cognitive_journal(limit: int = Query(default=25, ge=1, le=100)) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "paused": learning_engine.is_learning_paused(),
+            "entries": learning_engine.list_cognitive_journal(limit=limit),
+        }
+
+    @app.get("/api/cognitive/soak")
+    async def get_cognitive_soak() -> dict[str, Any]:
+        return learning_engine.get_soak_metrics()
+
     # ── Hybrid Semantic Vector Memory (Qdrant + ONNX Embeddings + Reranker) ──
 
     @app.get("/api/vector/status")

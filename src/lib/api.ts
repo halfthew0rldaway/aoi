@@ -626,12 +626,15 @@ export const nexusApi = {
       active_reflexions: number;
       open_gaps: number;
     };
+    learningPaused: boolean;
+    journal: Array<{ id: number; event_type: string; stage: string; status: string; summary: string; created_at: string }>;
   }> {
     return Promise.all([
       requestJson<{ ok: boolean; identity: any }>("/api/cognitive/identity"),
       requestJson<{ ok: boolean; frozen: boolean; traits: any[]; history: any[] }>("/api/cognitive/personality"),
       requestJson<any>("/api/cognitive/audit"),
-    ]).then(([idRes, persRes, auditRes]) => ({
+      requestJson<{ ok: boolean; paused: boolean; entries: any[] }>("/api/cognitive/journal?limit=12"),
+    ]).then(([idRes, persRes, auditRes, journalRes]) => ({
       identity: idRes.identity,
       personality: {
         frozen: persRes.frozen,
@@ -639,7 +642,23 @@ export const nexusApi = {
         history: persRes.history,
       },
       audit: auditRes,
+      learningPaused: Boolean(journalRes.paused),
+      journal: journalRes.entries ?? [],
     }));
+  },
+
+  runCognitiveCycle(): Promise<{ ok: boolean; skipped?: boolean; reason?: string; nodes_assimilated?: number; personality_applied?: number }> {
+    return requestJson("/api/cognitive/cycle", {
+      method: "POST",
+      body: JSON.stringify({ mode: "manual" }),
+    });
+  },
+
+  setLearningPaused(paused: boolean): Promise<{ ok: boolean; paused: boolean }> {
+    return requestJson("/api/cognitive/pause", {
+      method: "POST",
+      body: JSON.stringify({ paused }),
+    });
   },
 
   setPersonalityFrozen(frozen: boolean): Promise<{ ok: boolean; frozen: boolean }> {

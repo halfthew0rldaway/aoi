@@ -779,6 +779,25 @@ def _build_system_prompt(
             "Distinguish verified facts from inference, and explicitly state uncertainty if evidence is insufficient or contested."
         )
 
+    if include_memory and last_user_message.strip() and reasoning_depth == "fast":
+        try:
+            if (store.workspace_dir / "memory" / "aoi_learning.db").is_file():
+                from learning_engine import SelfLearningEngine
+
+                learner_fast = SelfLearningEngine(store.workspace_dir, auto_init=False)
+                ident = learner_fast.get_identity_core()
+                pers = learner_fast.get_personality_state()
+                trait_str = ", ".join(
+                    f"{t['trait']}={t['value']}" for t in (pers.get("traits") or [])[:4]
+                )
+                sections.append(
+                    f"## PROTECTED IDENTITY ANCHOR (v{ident['version']})\n"
+                    f"- Identity: {ident['name']} ({ident['role']}) · Owner: {ident['owner']}\n"
+                    f"- Adaptive Traits: {trait_str}"
+                )
+        except Exception:
+            pass
+
     if include_memory and last_user_message.strip() and reasoning_depth != "fast":
         graph_match = store.get_memory_graph(q=last_user_message)
         matched_ids = set(graph_match.get("matched_rule_ids") or [])
