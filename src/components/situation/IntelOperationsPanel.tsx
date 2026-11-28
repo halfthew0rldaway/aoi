@@ -442,6 +442,7 @@ export function IntelOperationsPanel({
                         allowDecimals={false}
                       />
                       <Tooltip
+                        cursor={{ fill: "rgba(255,255,255,0.06)" }}
                         contentStyle={{
                           backgroundColor: "#0e0e12",
                           border: "1px solid rgba(255,255,255,0.12)",

@@ -319,7 +319,7 @@ export function TelemetryChartsGrid({
           </div>
         )}
 
-        <div className="flex flex-1 flex-col justify-between p-3.5">
+        <div className="flex flex-1 flex-col gap-2 p-3.5">
           {telemetryError && history.length === 0 ? (
             <EmptyState
               compact
@@ -332,7 +332,7 @@ export function TelemetryChartsGrid({
             <div
               role="img"
               aria-label="Live host resource and latency chart"
-              className="h-[168px] w-full min-w-0"
+              className="min-h-[180px] w-full min-w-0 flex-1"
             >
               <ResponsiveContainer width="100%" height="100%">
                 <AreaChart
@@ -371,6 +371,10 @@ export function TelemetryChartsGrid({
                     domain={telemetryMode === "compute" ? [0, 100] : [0, "auto"]}
                   />
                   <Tooltip
+                    cursor={{
+                      stroke: "rgba(255,255,255,0.18)",
+                      strokeDasharray: "3 3",
+                    }}
                     contentStyle={{
                       backgroundColor: "#0e0e12",
                       border: "1px solid rgba(255,255,255,0.12)",
@@ -509,7 +513,7 @@ export function TelemetryChartsGrid({
           </div>
         </header>
 
-        <div className="flex flex-1 flex-col justify-between p-3.5">
+        <div className="flex flex-1 flex-col gap-2 p-3.5">
           <div
             role="img"
             aria-label={
@@ -517,7 +521,7 @@ export function TelemetryChartsGrid({
                 ? "Hermes neural store distribution chart"
                 : "LLM router and Tailnet node latency chart"
             }
-            className="h-[196px] w-full min-w-0"
+            className="min-h-[212px] w-full min-w-0 flex-1"
           >
             <ResponsiveContainer width="100%" height="100%">
               {knowledgeMode === "brain" ? (
@@ -543,6 +547,7 @@ export function TelemetryChartsGrid({
                     allowDecimals={false}
                   />
                   <Tooltip
+                    cursor={{ fill: "rgba(255,255,255,0.06)" }}
                     formatter={(value, _name, item) => [
                       item?.payload?.detail || String(value),
                       "Count",
@@ -588,6 +593,7 @@ export function TelemetryChartsGrid({
                     unit="ms"
                   />
                   <Tooltip
+                    cursor={{ fill: "rgba(255,255,255,0.06)" }}
                     formatter={(value, _name, item) => [
                       `${value} ms (${item?.payload?.status})`,
                       "Latency",
@@ -662,9 +668,9 @@ export function TelemetryChartsGrid({
           </button>
         </header>
 
-        <div className="flex flex-1 flex-col justify-between p-3.5">
+        <div className="flex flex-1 flex-col justify-between gap-2 p-3.5">
           {doctor && doctor.checks.length > 0 ? (
-            <ul className="space-y-1.5">
+            <ul className="max-h-[224px] space-y-1.5 overflow-y-auto pr-1">
               {doctor.checks.map((item) => (
                 <li
                   key={item.name}

@@ -491,6 +491,10 @@ export function CampusCommutePanel({
                           tickLine={false}
                         />
                         <Tooltip
+                          cursor={{
+                            stroke: "rgba(255,255,255,0.18)",
+                            strokeDasharray: "3 3",
+                          }}
                           formatter={(val) => [`${val} kg`, "Projected"]}
                           contentStyle={{
                             backgroundColor: "#0e0e12",
@@ -903,6 +907,7 @@ export function CampusCommutePanel({
                             unit="%"
                           />
                           <Tooltip
+                            cursor={{ fill: "rgba(255,255,255,0.06)" }}
                             formatter={(val, _name, item) => [
                               `${val}% off`,
                               item?.payload?.fullTitle || "Deal",
@@ -1035,6 +1040,7 @@ export function CampusCommutePanel({
                             tickLine={false}
                           />
                           <Tooltip
+                            cursor={{ fill: "rgba(255,255,255,0.06)" }}
                             formatter={(val, _name, item) => [
                               `+${val} stars today`,
                               item?.payload?.fullRepo || "Repo",

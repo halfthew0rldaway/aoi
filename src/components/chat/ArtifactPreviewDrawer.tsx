@@ -180,7 +180,7 @@ export function ArtifactPreviewDrawer({
             sandbox="allow-scripts allow-forms allow-popups allow-same-origin"
             referrerPolicy="no-referrer"
             src={artifact.content}
-            className="min-h-[360px] w-full flex-1 bg-white"
+            className="min-h-[360px] w-full flex-1 bg-[#09090b]"
           />
         </div>
       );

@@ -663,7 +663,7 @@ export function App() {
                 initial={reducedMotion ? false : { opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.18, ease: "easeOut" }}
-                className="flex min-h-0 flex-1 flex-col"
+                className="flex min-h-0 flex-1 flex-col bg-[var(--bg-base)]"
               >
                 {renderSurface()}
               </motion.div>
