@@ -32,7 +32,7 @@ _POINT_NAMESPACE = uuid.UUID("7f3c9d10-8e42-4b61-9a14-2c8a0f3b1e90")
 
 DEFAULT_QDRANT_URL = "http://127.0.0.1:6333"
 DEFAULT_COLLECTION = "aoi_memory"
-DEFAULT_EMBED_MODEL = "intfloat/multilingual-e5-small"
+DEFAULT_EMBED_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 DEFAULT_RERANK_MODEL = "ms-marco-MultiBERT-L-12"
 DEFAULT_VECTOR_SIZE = 384
 
