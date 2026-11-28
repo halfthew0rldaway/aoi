@@ -21,15 +21,16 @@ DEFAULT_FASTEST_DEEPSEEK_MODEL = "deepseek-v4.1-flash:fast"
 
 DEFAULT_MODEL_CHAIN: list[str] = [
     "deepseek-v4.1-flash:fast",
-    "qwen3.8-flash",
-    "deepseek-v4-pro",
-    "claude-sonnet-5-5",
+    "deepseek-v4.1-flash-1017",
+    "deepseek-v4-flash",
+    "deepseek-flash",
 ]
 
 _SMART_PRO_MODELS: list[str] = [
-    "deepseek-v4-pro",
-    "claude-sonnet-5-5",
-    "qwen4-max",
+    "deepseek-v4.1-flash-1017",
+    "deepseek-v4.1-flash:fast",
+    "deepseek-v4-flash",
+    "deepseek-flash",
 ]
 
 _PERSONA_CACHE: dict[tuple[str, bool], tuple[float, dict[str, Any]]] = {}
@@ -1128,45 +1129,83 @@ def _build_local_brain_reply(
     )
 
 
-async def _inspect_inline_with_gemini(mime_type: str, b64_data: str, filename: str, user_prompt: str) -> str:
-    """Analyze pasted image or scanned PDF via Gemini Vision when GEMINI_API_KEY is available."""
-    _load_bridge_dotenv()
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if not api_key or os.getenv("PYTEST_CURRENT_TEST"):
+async def _inspect_inline_with_router(
+    mime_type: str,
+    b64_data: str,
+    filename: str,
+    user_prompt: str,
+    override_url: str | None = None,
+    override_key: str | None = None,
+    override_model: str | None = None,
+) -> str:
+    """Analyze pasted image via the configured primary OpenAI-compatible router (Ariaseta). Never touches GEMINI_API_KEY."""
+    if os.getenv("PYTEST_CURRENT_TEST"):
         return ""
-    model = os.getenv("GEMINI_VISION_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+    provider = resolve_provider_config(override_url, override_key, override_model)
+    if not provider.get("configured"):
+        return ""
+    base_url = str(provider["base_url"]).rstrip("/")
+    api_key = str(provider["api_key"])
+    models = list(provider.get("models") or ["deepseek-v4.1-flash:fast", "deepseek-v4.1-flash-1017", "deepseek-v4-flash", "deepseek-flash"])
     prompt_text = (
-        f"Inspect this attached file '{filename}' carefully so an assistant can answer the user's request.\n"
+        f"Inspect this attached image '{filename}' carefully so Friday can answer Bleu's request.\n"
         f"User question context: {user_prompt or 'Describe and transcribe all key content, code, error text, numbers, formulas, or slide text concisely.'}\n"
-        "Output dense plain factual observations, verbatim visible error/code/numbers if present."
+        "Output dense plain factual observations and verbatim visible error/code/numbers if present."
     )
-    payload = {
-        "contents": [
-            {
-                "parts": [
-                    {"text": prompt_text},
-                    {"inlineData": {"mimeType": mime_type, "data": b64_data}},
-                ]
-            }
-        ],
-        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1024},
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+        "User-Agent": "aoi/1.0",
     }
     try:
-        async with httpx.AsyncClient(timeout=18.0) as client:
-            resp = await client.post(url, json=payload)
-        if resp.status_code != 200:
-            return ""
-        data = resp.json()
-        parts = (((data.get("candidates") or [{}])[0].get("content") or {}).get("parts")) or []
-        texts = [str(p.get("text") or "").strip() for p in parts if isinstance(p, dict) and p.get("text")]
-        return "\n".join(texts).strip()[:4500]
-    except (httpx.RequestError, ValueError):
+        async with httpx.AsyncClient(timeout=22.0) as client:
+            for model_id in models[:4]:
+                payload = {
+                    "model": model_id,
+                    "temperature": 0.2,
+                    "max_tokens": 1024,
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": prompt_text},
+                                {
+                                    "type": "image_url",
+                                    "image_url": {"url": f"data:{mime_type};base64,{b64_data}"},
+                                },
+                            ],
+                        }
+                    ],
+                }
+                try:
+                    resp = await client.post(
+                        f"{base_url}/chat/completions",
+                        headers=headers,
+                        json=payload,
+                    )
+                    if resp.status_code != 200:
+                        continue
+                    choices = resp.json().get("choices") or []
+                    if not choices:
+                        continue
+                    text = str((choices[0].get("message") or {}).get("content") or "").strip()
+                    if text:
+                        return text[:4500]
+                except (httpx.RequestError, ValueError):
+                    continue
+    except Exception:
         return ""
+    return ""
 
 
-async def _analyze_attachments(attachments: list[dict[str, Any]], user_prompt: str) -> str:
-    """Decode text/code/PDF/image attachments cleanly into structured context for Friday Chat."""
+async def _analyze_attachments(
+    attachments: list[dict[str, Any]],
+    user_prompt: str,
+    override_url: str | None = None,
+    override_key: str | None = None,
+    override_model: str | None = None,
+) -> str:
+    """Decode text/code/PDF/image attachments cleanly using primary Ariaseta LLM router (never consumes GEMINI_API_KEY)."""
     if not attachments:
         return ""
     sections: list[str] = []
@@ -1189,11 +1228,21 @@ async def _analyze_attachments(attachments: list[dict[str, Any]], user_prompt: s
         is_image = mime.startswith("image/")
 
         if is_image:
-            vision_notes = await _inspect_inline_with_gemini(mime or "image/png", b64_raw, name, user_prompt)
+            vision_notes = await _inspect_inline_with_router(
+                mime or "image/png",
+                b64_raw,
+                name,
+                user_prompt,
+                override_url=override_url,
+                override_key=override_key,
+                override_model=override_model,
+            )
             if vision_notes:
-                sections.append(f"### Image Vision Analysis: {name}\n{vision_notes}")
+                sections.append(f"### Image Vision Analysis (Primary Router): {name}\n{vision_notes}")
             else:
-                sections.append(f"### Image Attached: {name} ({mime}) — visual inspection unavailable without Gemini Vision key.")
+                sections.append(
+                    f"### Image Attached: {name} ({mime}) — primary router model did not return visual text; ask Bleu to describe or paste the error text if needed."
+                )
             continue
 
         try:
@@ -1205,10 +1254,6 @@ async def _analyze_attachments(attachments: list[dict[str, Any]], user_prompt: s
             from brain_notes import extract_pdf_text
 
             pdf_text = extract_pdf_text(raw_bytes)
-            if len(pdf_text) < 120:
-                gem_pdf = await _inspect_inline_with_gemini("application/pdf", b64_raw, name, user_prompt)
-                if gem_pdf:
-                    pdf_text = f"{pdf_text}\n\n[Gemini PDF Vision]\n{gem_pdf}".strip()
             sections.append(
                 f"### PDF Document: {name}\n{pdf_text[:9500] or '[No selectable text extracted from PDF]'}"
             )
@@ -1303,7 +1348,13 @@ async def stream_friday_chat(
             last_user_msg = str(msg["content"])
             break
 
-    attachment_context = await _analyze_attachments(attachments or [], last_user_msg)
+    attachment_context = await _analyze_attachments(
+        attachments or [],
+        last_user_msg,
+        override_url=override_url,
+        override_key=override_key,
+        override_model=override_model,
+    )
     effective_user_query = last_user_msg or ("Analyze the attached files/screenshots." if attachment_context else "")
 
     system_prompt, recall_meta = _build_system_prompt(

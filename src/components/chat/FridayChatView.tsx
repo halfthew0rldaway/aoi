@@ -1552,19 +1552,17 @@ export function FridayChatView({
               }}
               className="hidden h-8 max-w-[168px] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-xs text-[var(--text-secondary)] focus:border-[var(--accent-signal)] focus:outline-none sm:block"
             >
-              <option value="">Auto (Fast + Smart)</option>
-              <option value="deepseek-v4.1-flash:fast">DeepSeek Flash Fast</option>
-              <option value="deepseek-v4-pro">DeepSeek V4 Pro</option>
-              <option value="claude-sonnet-5-5">Claude Sonnet 5.5</option>
-              <option value="qwen4-max">Qwen 4 Max</option>
-              <option value="gemini/gemini-3.5-flash">Gemini 3.5 Flash</option>
+              <option value="">Auto (Ariaseta Fast)</option>
+              <option value="deepseek-v4.1-flash:fast">DeepSeek V4.1 Flash Fast</option>
+              <option value="deepseek-v4.1-flash-1017">DeepSeek V4.1 Flash 1017</option>
+              <option value="deepseek-v4-flash">DeepSeek V4 Flash</option>
+              <option value="deepseek-flash">DeepSeek Flash</option>
               {providerOverride.model &&
                 ![
                   "deepseek-v4.1-flash:fast",
-                  "deepseek-v4-pro",
-                  "claude-sonnet-5-5",
-                  "qwen4-max",
-                  "gemini/gemini-3.5-flash",
+                  "deepseek-v4.1-flash-1017",
+                  "deepseek-v4-flash",
+                  "deepseek-flash",
                 ].includes(providerOverride.model) && (
                   <option value={providerOverride.model}>
                     {providerOverride.model}

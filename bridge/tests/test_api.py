@@ -1044,7 +1044,7 @@ def test_voice_endpoints_tts_and_stt(tmp_path: Path) -> None:
         voice_mode=False,
         explicit_override=False,
     )
-    assert pro_chain[0] == "deepseek-v4-pro"
+    assert pro_chain[0] == "deepseek-v4.1-flash-1017"
     fast_voice = _prioritize_models(
         ["deepseek-v4.1-flash:fast"],
         "https://router.ariaseta.com/v1",

@@ -748,15 +748,9 @@ async def analyze_media(url: str, question: str = "Explain what this video or tr
         }
 
     fallbacks_used: list[str] = []
-    gemini_key = _read_gemini_key()
     yt_id = _extract_youtube_id(clean_url)
 
     async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
-        gemini_task = (
-            _analyze_youtube_with_gemini(f"https://www.youtube.com/watch?v={yt_id}", question, gemini_key)
-            if (yt_id and gemini_key)
-            else asyncio.sleep(0, result=None)
-        )
         ytdlp_task = _run_ytdlp_json(clean_url, flat=False, timeout=10.0)
         og_task = _scrape_og_metadata(client, clean_url)
 
@@ -774,8 +768,8 @@ async def analyze_media(url: str, question: str = "Explain what this video or tr
             else asyncio.sleep(0, result=None)
         )
 
-        gemini_analysis, ytdlp_rows, og_meta, oembed_meta = await asyncio.gather(
-            gemini_task, ytdlp_task, og_task, oembed_task
+        ytdlp_rows, og_meta, oembed_meta = await asyncio.gather(
+            ytdlp_task, og_task, oembed_task
         )
 
         info = ytdlp_rows[0] if ytdlp_rows else {}
@@ -783,8 +777,6 @@ async def analyze_media(url: str, question: str = "Explain what this video or tr
         if yt_id and info:
             transcript = await _fetch_youtube_transcript_text(client, info)
 
-    if gemini_analysis:
-        fallbacks_used.append("gemini_multimodal")
     if info:
         fallbacks_used.append("ytdlp_metadata")
     if transcript:
@@ -829,7 +821,7 @@ async def analyze_media(url: str, question: str = "Explain what this video or tr
     ]
 
     return {
-        "ok": bool(gemini_analysis or title or description or transcript),
+        "ok": bool(title or description or transcript),
         "platform": platform,
         "source_domain": domain,
         "url": clean_url,
@@ -848,6 +840,6 @@ async def analyze_media(url: str, question: str = "Explain what this video or tr
         "description": description,
         "chapters": chapters,
         "transcript_excerpt": transcript[:3000] if transcript else "",
-        "analysis": gemini_analysis or transcript[:1500] or description or title or "Metadata unavailable for this source.",
+        "analysis": transcript[:2200] or description or title or "Metadata unavailable for this source.",
         "fallbacks_used": fallbacks_used or ["embed_only"],
     }
