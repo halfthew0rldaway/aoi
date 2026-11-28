@@ -244,7 +244,7 @@ export function CommandPalette({
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={handleInputKeyDown}
-            placeholder="Jump to surface, node, rule, or run a simulation..."
+            placeholder="Jump to surface, node, rule, or quick action..."
             aria-label="Command palette search"
             className="w-full bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
           />
@@ -257,7 +257,7 @@ export function CommandPalette({
           {items.length === 0 ? (
             <div className="flex items-center gap-2 px-3 py-6 text-[13px] text-[var(--text-secondary)]">
               <Activity className="size-4 text-[var(--text-muted)]" strokeWidth={1.5} />
-              <span>No matching commands. Type a scenario to run friday-sim.</span>
+              <span>No matching commands found.</span>
             </div>
           ) : (
             items.map((item, index) => {

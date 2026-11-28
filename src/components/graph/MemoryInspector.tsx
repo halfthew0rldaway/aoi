@@ -329,36 +329,57 @@ export function MemoryInspector({
             )}
 
             <div className="flex flex-wrap gap-1.5 pt-1">
-              <button
-                type="button"
-                onClick={async () => {
-                  await nexusApi.updateIntelNodeStatus(canon.id, "verified");
-                  await onRefreshGraph();
-                }}
-                className="min-w-[74px] flex-1 rounded-lg border border-[var(--status-success)]/40 bg-[var(--status-success)]/10 px-2 py-1.5 text-xs font-medium text-[#86efac]"
-              >
-                Verify
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  await nexusApi.updateIntelNodeStatus(canon.id, "contested");
-                  await onRefreshGraph();
-                }}
-                className="min-w-[74px] flex-1 rounded-lg border border-[var(--status-warning)]/40 bg-[var(--status-warning)]/10 px-2 py-1.5 text-xs font-medium text-[#fcd34d]"
-              >
-                Contest
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  await nexusApi.updateIntelNodeStatus(canon.id, "archived");
-                  await onRefreshGraph();
-                }}
-                className="min-w-[74px] flex-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface-2)] px-2 py-1.5 text-xs font-medium text-[var(--text-muted)] hover:text-[#fca5a5]"
-              >
-                Archive
-              </button>
+              {(
+                [
+                  {
+                    status: "verified" as const,
+                    label: "Verify",
+                    cls: "border-[var(--status-success)]/40 bg-[var(--status-success)]/10 text-[#86efac]",
+                  },
+                  {
+                    status: "contested" as const,
+                    label: "Contest",
+                    cls: "border-[var(--status-warning)]/40 bg-[var(--status-warning)]/10 text-[#fcd34d]",
+                  },
+                  {
+                    status: "archived" as const,
+                    label: "Archive",
+                    cls: "border-[var(--border-default)] bg-[var(--surface-2)] text-[var(--text-muted)] hover:text-[#fca5a5]",
+                  },
+                ]
+              ).map((act) => (
+                <button
+                  key={act.status}
+                  type="button"
+                  onClick={async () => {
+                    setErrorMessage(null);
+                    setFeedback(null);
+                    try {
+                      await nexusApi.updateIntelNodeStatus(canon.id, act.status);
+                      await onRefreshGraph();
+                      if (mountedRef.current) {
+                        setFeedback(`Marked as ${act.status}.`);
+                      }
+                    } catch (err) {
+                      if (err instanceof ApiAuthError) {
+                        onAuthRequired();
+                      } else if (mountedRef.current) {
+                        setErrorMessage(
+                          err instanceof Error
+                            ? err.message
+                            : `Failed to mark node ${act.status}.`,
+                        );
+                      }
+                    }
+                  }}
+                  className={cn(
+                    "min-w-[74px] flex-1 rounded-lg border px-2 py-1.5 text-xs font-medium",
+                    act.cls,
+                  )}
+                >
+                  {act.label}
+                </button>
+              ))}
             </div>
           </section>
         );

@@ -2966,7 +2966,6 @@ class IntelEngine:
         cli_map = {r["cli_name"]: r for r in cli_runs}
         cli_catalog: list[dict[str, Any]] = []
         expected_clis = [
-            "friday-intel",
             "friday-doctor",
             "friday-sentinel",
             "friday-verify",

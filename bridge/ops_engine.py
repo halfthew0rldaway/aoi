@@ -275,12 +275,66 @@ class OpsEngine:
                         key TEXT PRIMARY KEY,
                         value TEXT NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS pocketdock_tasks (
+                        id TEXT PRIMARY KEY,
+                        payload_json TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
                     """
                 )
                 conn.commit()
                 self._schema_ready = True
             finally:
                 conn.close()
+
+    # ── 0. Persistent Local PocketDock Fallback Queue (Live VPS Mode) ─────────
+
+    def list_pocketdock_tasks(self) -> list[dict[str, Any]]:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT payload_json FROM pocketdock_tasks ORDER BY rowid ASC"
+                ).fetchall()
+            finally:
+                conn.close()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            try:
+                item = json.loads(r["payload_json"])
+                if isinstance(item, dict):
+                    out.append(item)
+            except json.JSONDecodeError:
+                continue
+        return out
+
+    def upsert_pocketdock_tasks(self, normalized_tasks: list[dict[str, Any]]) -> tuple[int, list[dict[str, Any]]]:
+        self.ensure_schema()
+        now_s = _now_wib_str()
+        with self._lock:
+            conn = self._connect()
+            try:
+                for task in normalized_tasks:
+                    tid = str(task.get("id") or f"task-{uuid.uuid4().hex[:10]}")
+                    task_copy = {**task, "id": tid}
+                    if bool(task_copy.get("deleted")):
+                        conn.execute("DELETE FROM pocketdock_tasks WHERE id = ?", (tid,))
+                    else:
+                        conn.execute(
+                            """
+                            INSERT INTO pocketdock_tasks (id, payload_json, updated_at)
+                            VALUES (?, ?, ?)
+                            ON CONFLICT(id) DO UPDATE SET
+                                payload_json = excluded.payload_json,
+                                updated_at = excluded.updated_at
+                            """,
+                            (tid, json.dumps(task_copy, ensure_ascii=False), now_s),
+                        )
+                conn.commit()
+            finally:
+                conn.close()
+        return len(normalized_tasks), self.list_pocketdock_tasks()
 
     # ── 1. Chat Thread Cloud Sync ─────────────────────────────────────────────
 
@@ -1316,7 +1370,7 @@ class OpsEngine:
             {
                 "id": "commute_refresh",
                 "label": "Pekayon–Cikarang–UNDIRA Commute Radar",
-                "schedule": "Every 15m cached (Open-Meteo)",
+                "schedule": "On-demand · 15m cache (Open-Meteo)",
                 "enabled": True,
                 "last_run": last_by_job.get("commute_refresh"),
             },
@@ -1328,9 +1382,16 @@ class OpsEngine:
                 "last_run": last_by_job.get("telegram_inbound"),
             },
             {
+                "id": "dream_consolidation",
+                "label": "Nightly Dream Consolidation & Gap Scan",
+                "schedule": "Daily 02:30 WIB (aoi-dream.timer)",
+                "enabled": True,
+                "last_run": last_by_job.get("dream_consolidation"),
+            },
+            {
                 "id": "sqlite_backup",
                 "label": "Online SQLite Snapshot Backup",
-                "schedule": "Daily 03:30 WIB (keeps 7 snapshots)",
+                "schedule": "Daily 03:30 WIB (aoi-backup.timer · keeps 7)",
                 "enabled": True,
                 "last_run": last_by_job.get("sqlite_backup"),
             },
@@ -1484,8 +1545,11 @@ class OpsEngine:
             lines.append("")
             lines.append(f"<b>Weather:</b> {html_lib.escape(str(morning_brief.get('weather_summary') or ''))}")
             lines.append(f"<b>Campus:</b> {html_lib.escape(str(morning_brief.get('campus_summary') or ''))}")
-            if morning_brief.get("bom_summary"):
-                lines.append(f"<b>PC Build BOM:</b> {html_lib.escape(str(morning_brief.get('bom_summary')))}")
+            if morning_brief.get("bom_signals"):
+                sigs = morning_brief.get("bom_signals")
+                sig_txt = ", ".join(str(s) for s in sigs) if isinstance(sigs, list) else str(sigs)
+                if sig_txt:
+                    lines.append(f"<b>PC Build BOM Signals:</b> {html_lib.escape(sig_txt)}")
         if commute and commute.get("advisory"):
             lines.append(
                 f"<b>Commute ({html_lib.escape(str(commute.get('overall_risk', 'clear')).upper())}):</b> "
@@ -1499,9 +1563,23 @@ class OpsEngine:
                     f"<b>Next Class:</b> {html_lib.escape(str(nxt.get('course')))} "
                     f"({html_lib.escape(str(nxt.get('day')))} {html_lib.escape(str(nxt.get('time_window')))})"
                 )
-        if bom_summary and bom_summary.get("total_best_idr"):
-            lines.append(
-                f"<b>BOM Total:</b> Rp {int(bom_summary['total_best_idr']):,} / "
-                f"Target Rp {int(bom_summary.get('target_budget_idr') or 0):,}"
-            )
+        if bom_summary:
+            total_best = int(bom_summary.get("total_best_idr") or 0)
+            total_target = int(bom_summary.get("target_budget_idr") or 0)
+            items = bom_summary.get("items") or []
+            if total_best > 0:
+                lines.append(
+                    f"<b>BOM Total:</b> Rp {total_best:,} / Target Rp {total_target:,}"
+                )
+            elif total_target > 0:
+                lines.append(
+                    f"<b>PC Build BOM:</b> {len(items)} tracked part(s) · Target Rp {total_target:,}"
+                )
+            for item in items[:6]:
+                slot = html_lib.escape(str(item.get("slot") or item.get("target_model") or "Part"))
+                price = int(item.get("last_price_idr") or item.get("lowest_price_idr") or 0)
+                target = int(item.get("target_price_idr") or 0)
+                verdict = html_lib.escape(str(item.get("verdict") or "Tracking"))
+                price_str = f"Rp {price:,}" if price > 0 else "No live price yet"
+                lines.append(f"• {slot}: {price_str} (Target Rp {target:,}) — {verdict}")
         return "\n".join(lines)

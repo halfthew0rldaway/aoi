@@ -79,7 +79,6 @@ const CATEGORY_LABELS: Record<string, string> = {
 };
 
 const RUNNABLE_CLIS = new Set([
-  "friday-intel",
   "friday-doctor",
   "friday-sentinel",
   "friday-verify",
@@ -162,19 +161,21 @@ export function IntelOperationsPanel({
   }, [batches, batchPage]);
 
   const categoryChartData = React.useMemo(() => {
+    const shortNames: Record<string, string> = {
+      silicon: "Silicon",
+      ai_ml: "AI/ML",
+      infra_security: "Infra",
+      dev_tools: "DevTools",
+      campus: "Campus",
+      gaming: "Gaming",
+      weather_commute: "Weather",
+      indonesia_tech: "ID Tech",
+      indonesia_politics: "Politik",
+      crypto: "Crypto",
+      gold_markets: "Gold",
+    };
     return (intel?.category_stats ?? []).map((item) => ({
-      name:
-        item.category === "silicon"
-          ? "Silicon"
-          : item.category === "ai_ml"
-            ? "AI/ML"
-            : item.category === "campus"
-              ? "Campus"
-              : item.category === "gaming"
-                ? "Gaming"
-                : item.category === "weather_commute"
-                  ? "Weather"
-                  : "Infra",
+      name: shortNames[item.category] ?? item.category,
       Verified: item.verified,
       Candidate: item.candidate,
       Contested: item.contested,

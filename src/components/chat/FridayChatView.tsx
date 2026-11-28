@@ -373,7 +373,6 @@ interface ChatComposerProps {
   onStopGeneration: () => void;
   onRegenerate: () => void;
   onOpenEngineDrawer: () => void;
-  onOpenVoice: () => void;
   onToggleDictation: (appendText: (transcript: string) => void) => void;
 }
 
@@ -396,7 +395,6 @@ const ChatComposer = React.memo(function ChatComposer({
   onStopGeneration,
   onRegenerate,
   onOpenEngineDrawer,
-  onOpenVoice,
   onToggleDictation,
 }: ChatComposerProps) {
   const [draft, setDraft] = React.useState("");
@@ -712,16 +710,6 @@ const ChatComposer = React.memo(function ChatComposer({
             ) : (
               <Mic className="size-4" strokeWidth={1.5} />
             )}
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenVoice}
-            aria-label="Open voice mode"
-            title="Talk to Friday"
-            className="inline-flex size-10 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
-          >
-            <AudioLines className="size-4" strokeWidth={1.5} />
           </button>
 
           {isStreaming ? (
@@ -1342,6 +1330,11 @@ export function FridayChatView({
 
   const handleResetAllThreads = () => {
     handleStopGeneration();
+    if (!isJsdomEnv) {
+      for (const th of threads) {
+        void nexusApi.deleteChatThread(th.id).catch(() => {});
+      }
+    }
     clearChatThreadsStorage();
     const fresh = createNewThread();
     setThreads([fresh]);
@@ -1375,7 +1368,6 @@ export function FridayChatView({
     () => setEngineDrawerOpen(true),
     [],
   );
-  const handleOpenVoice = React.useCallback(() => setVoiceOpen(true), []);
   const handleComposerSend = React.useCallback(
     (text: string, attachments?: DraftAttachment[]) => {
       void handleSendMessage(text, { attachments });
@@ -1566,6 +1558,18 @@ export function FridayChatView({
               <option value="claude-sonnet-5-5">Claude Sonnet 5.5</option>
               <option value="qwen4-max">Qwen 4 Max</option>
               <option value="gemini/gemini-3.5-flash">Gemini 3.5 Flash</option>
+              {providerOverride.model &&
+                ![
+                  "deepseek-v4.1-flash:fast",
+                  "deepseek-v4-pro",
+                  "claude-sonnet-5-5",
+                  "qwen4-max",
+                  "gemini/gemini-3.5-flash",
+                ].includes(providerOverride.model) && (
+                  <option value={providerOverride.model}>
+                    {providerOverride.model}
+                  </option>
+                )}
             </select>
 
             <button
@@ -1713,7 +1717,6 @@ export function FridayChatView({
           onStopGeneration={handleStopGeneration}
           onRegenerate={handleRegenerate}
           onOpenEngineDrawer={handleOpenEngineDrawer}
-          onOpenVoice={handleOpenVoice}
           onToggleDictation={handleToggleDictation}
         />
       </div>

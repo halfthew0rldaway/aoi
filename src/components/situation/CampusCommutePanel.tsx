@@ -164,15 +164,56 @@ export function CampusCommutePanel({
     [pulse?.profile],
   );
 
-  // Interactive Weight & Deficit Trajectory State
-  const [targetWeightKg, setTargetWeightKg] = React.useState<number>(69);
-  const [dailyDeficitKcal, setDailyDeficitKcal] = React.useState<number>(500);
+  // Interactive Weight & Deficit Trajectory State (persisted to localStorage)
+  const [targetWeightKg, setTargetWeightKg] = React.useState<number>(() => {
+    try {
+      const saved = window.localStorage.getItem("aoi.health.targetWeightKg");
+      const parsed = saved ? Number(saved) : NaN;
+      if (Number.isFinite(parsed) && parsed >= 40 && parsed <= 180) return parsed;
+    } catch {
+      // ignore storage unavailability
+    }
+    return 69;
+  });
+  const [dailyDeficitKcal, setDailyDeficitKcal] = React.useState<number>(() => {
+    try {
+      const saved = window.localStorage.getItem("aoi.health.dailyDeficitKcal");
+      const parsed = saved ? Number(saved) : NaN;
+      if (Number.isFinite(parsed) && parsed >= 100 && parsed <= 1500) return parsed;
+    } catch {
+      // ignore storage unavailability
+    }
+    return 500;
+  });
 
   React.useEffect(() => {
-    if (healthBaseline?.healthyCeilingKg) {
-      setTargetWeightKg(Math.round(healthBaseline.healthyCeilingKg));
+    try {
+      const hasSaved = window.localStorage.getItem("aoi.health.targetWeightKg");
+      if (!hasSaved && healthBaseline?.healthyCeilingKg) {
+        setTargetWeightKg(Math.round(healthBaseline.healthyCeilingKg));
+      }
+    } catch {
+      if (healthBaseline?.healthyCeilingKg) {
+        setTargetWeightKg(Math.round(healthBaseline.healthyCeilingKg));
+      }
     }
   }, [healthBaseline?.healthyCeilingKg]);
+
+  React.useEffect(() => {
+    try {
+      window.localStorage.setItem("aoi.health.targetWeightKg", String(targetWeightKg));
+    } catch {
+      // ignore
+    }
+  }, [targetWeightKg]);
+
+  React.useEffect(() => {
+    try {
+      window.localStorage.setItem("aoi.health.dailyDeficitKcal", String(dailyDeficitKcal));
+    } catch {
+      // ignore
+    }
+  }, [dailyDeficitKcal]);
 
   const weightPlan = React.useMemo(() => {
     if (

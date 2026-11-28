@@ -3,7 +3,6 @@ import { motion } from "motion/react";
 import {
   Activity,
   BellRing,
-  CalendarClock,
   Check,
   Clock,
   Cpu,
@@ -148,7 +147,6 @@ export function IntelFeedView({
     rollbackBatch,
     maintainDb,
     toggleScheduler,
-    toggleSystemdTimer,
     refreshDigest,
     refreshBom,
     updateBomTargetBudget,
@@ -174,7 +172,6 @@ export function IntelFeedView({
   const alerts = intelStatus?.alerts ?? [];
   const bomTargets = intelStatus?.hardware_targets ?? [];
   const digest = intelStatus?.digest;
-  const systemdTimer = intelStatus?.systemd_timer;
 
   const isLearning =
     intelCrawling ||
@@ -287,13 +284,13 @@ export function IntelFeedView({
               />
               {isLearning
                 ? `Learning Now (${progress?.percent ?? 0}%)`
-                : progress?.auto_scheduler || systemdTimer?.enabled
+                : progress?.auto_scheduler
                   ? "Auto-Learning Active (30m)"
                   : "Standby · Ready"}
             </Badge>
           </div>
           <p className="text-[13px] text-[var(--text-secondary)]">
-            Grounded silicon, AI, UNDIRA campus, gaming, and commute intelligence merged cleanly by topic with citations and rollback.
+            Grounded Indonesia politics, crypto, gold XAU/IDR, silicon, AI, UNDIRA campus, and commute briefings with citations and rollback.
           </p>
         </div>
 
@@ -313,25 +310,6 @@ export function IntelFeedView({
             <Activity className="size-3.5" strokeWidth={1.5} />
             <span>
               {progress?.auto_scheduler ? "Auto 30m: On" : "Auto 30m: Off"}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              void toggleSystemdTimer(!(systemdTimer?.enabled ?? false))
-            }
-            title="Enable persistent 24/7 systemd user timer every 30 minutes"
-            className={cn(
-              "inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors",
-              systemdTimer?.enabled
-                ? "border-[var(--status-success)]/60 bg-[var(--status-success-bg)] text-[#86efac]"
-                : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]",
-            )}
-          >
-            <CalendarClock className="size-3.5" strokeWidth={1.5} />
-            <span>
-              {systemdTimer?.enabled ? "24/7 Timer: On" : "24/7 Timer: Off"}
             </span>
           </button>
 
@@ -521,7 +499,7 @@ export function IntelFeedView({
           <span>
             {progress?.last_summary
               ? `Last cycle (${progress.finished_at ?? "completed"}): ${progress.last_summary}`
-              : progress?.auto_scheduler || systemdTimer?.enabled
+              : progress?.auto_scheduler
                 ? "Auto-learning scheduler is active — first cycle runs automatically when host resources are nominal."
                 : "Click 'Learn / Crawl Now' or enable Auto 30m to start autonomous learning."}
           </span>

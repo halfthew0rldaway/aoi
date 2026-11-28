@@ -92,11 +92,14 @@ export function SelfLearningPanel({
           <Badge variant="accent">
             Skills: {status?.installed_learning_skills.length ?? 0}/5 active
           </Badge>
-          <Badge variant="success">
-            Calibration: {status?.calibration.accuracy_pct ?? 100}%
+          <Badge variant={status?.calibration.scored ? "success" : "neutral"}>
+            Calibration:{" "}
+            {status?.calibration.scored
+              ? `${status.calibration.accuracy_pct}%`
+              : "N/A (0 scored)"}
             {status?.calibration.mean_brier !== null &&
             status?.calibration.mean_brier !== undefined
-              ? ` (Brier ${status.calibration.mean_brier})`
+              ? ` · Brier ${status.calibration.mean_brier}`
               : ""}
           </Badge>
           <Badge variant="neutral">

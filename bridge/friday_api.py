@@ -712,7 +712,6 @@ def create_app(
         import time as _t
 
         allow_args: dict[str, list[str]] = {
-            "friday-intel": ["crawl", "--json"],
             "friday-doctor": ["--json"],
             "friday-sentinel": ["--json"],
             "friday-verify": ["--model", "deepseek-v4.1-flash:fast", "--json"],
@@ -926,10 +925,15 @@ def create_app(
                     "tasks": tasks if isinstance(tasks, list) else [],
                 }
         except (httpx.RequestError, httpx.HTTPStatusError, ValueError):
+            fallback_tasks = (
+                ops_engine.list_pocketdock_tasks()
+                if resolved_live
+                else store.list_ephemeral_tasks()
+            )
             return {
                 "ok": True,
                 "reachable": False,
-                "tasks": store.list_ephemeral_tasks(),
+                "tasks": fallback_tasks,
             }
 
     @app.post("/api/pocketdock/push", dependencies=[Depends(require_auth)])
@@ -962,7 +966,10 @@ def create_app(
                 }
         except (httpx.RequestError, httpx.HTTPStatusError, ValueError):
             try:
-                applied, tasks = store.upsert_ephemeral_tasks(normalized_tasks)
+                if resolved_live:
+                    applied, tasks = ops_engine.upsert_pocketdock_tasks(normalized_tasks)
+                else:
+                    applied, tasks = store.upsert_ephemeral_tasks(normalized_tasks)
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
             return {
@@ -1103,12 +1110,16 @@ def create_app(
                 )
             elif kind == "bom":
                 targets = intel_engine.refresh_hardware_targets()
-                total_best = sum(int(t.get("best_price_idr") or 0) for t in targets)
+                total_best = sum(
+                    int(t.get("last_price_idr") or t.get("lowest_price_idr") or 0)
+                    for t in targets
+                )
                 total_target = sum(int(t.get("target_price_idr") or 0) for t in targets)
                 text = ops_engine.format_telegram_brief(
                     bom_summary={
                         "total_best_idr": total_best,
                         "target_budget_idr": total_target,
+                        "items": targets,
                     }
                 )
             elif kind == "kulon":
@@ -1130,7 +1141,12 @@ def create_app(
     @app.get("/api/ops/automations")
     async def get_ops_automations() -> dict[str, Any]:
         snap = intel_engine.get_status_snapshot()
-        intel_auto = bool(snap.get("auto_scheduler") or snap.get("auto_scheduler_enabled"))
+        prog = snap.get("progress") if isinstance(snap.get("progress"), dict) else {}
+        intel_auto = bool(
+            prog.get("auto_scheduler")
+            or snap.get("auto_scheduler")
+            or snap.get("auto_scheduler_enabled")
+        )
         return ops_engine.get_automations_overview(intel_auto_enabled=intel_auto)
 
     @app.post("/api/ops/automations/{job_id}/run", dependencies=[Depends(require_auth)])

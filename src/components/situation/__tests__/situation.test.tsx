@@ -765,13 +765,13 @@ const SAMPLE_INTEL_STATUS: IntelStatusResponse = {
   ],
   clis: [
     {
-      name: "friday-intel",
+      name: "friday-doctor",
       installed: true,
       last_run_at: "2026-11-27 09:00:18 WIB",
       duration_ms: 420,
       exit_code: 0,
       status: "ok",
-      summary: "Guarded self-learning crawler and canonical DB maintainer",
+      summary: "System health diagnostics and self-healing verifier",
     },
   ],
   episodes: [],
@@ -810,7 +810,7 @@ describe("IntelOperationsPanel", () => {
         onToggleWatchlist={onToggleWatchlist}
         onRunCli={onRunCli}
         runningCli={null}
-        cliOutput={{ cli: "friday-intel", output: '{"ok":true}', ok: true }}
+        cliOutput={{ cli: "friday-doctor", output: '{"ok":true}', ok: true }}
       />,
     );
 
@@ -845,10 +845,10 @@ describe("IntelOperationsPanel", () => {
     fireEvent.click(
       screen.getByRole("tab", { name: /CLIs & Feed Breakers/i }),
     );
-    expect(screen.getByText("friday-intel")).toBeInTheDocument();
+    expect(screen.getByText("friday-doctor")).toBeInTheDocument();
     expect(screen.getByText(/Tom's Hardware Silicon/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /^Run$/i }));
-    expect(onRunCli).toHaveBeenCalledWith("friday-intel");
+    expect(onRunCli).toHaveBeenCalledWith("friday-doctor");
 
     // Switch to Watchlists & Guardrails tab
     fireEvent.click(

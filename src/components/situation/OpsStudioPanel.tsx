@@ -6,7 +6,6 @@ import {
   Clipboard,
   CloudRain,
   Copy,
-  DatabaseBackup,
   ExternalLink,
   FileText,
   GraduationCap,
@@ -431,23 +430,6 @@ export function OpsStudioPanel({
     } catch (err) {
       if (err instanceof ApiAuthError) onAuthRequired();
       else setBannerError(err instanceof Error ? err.message : "Automation failed");
-    } finally {
-      setRunningJobId(null);
-    }
-  };
-
-  const handleManualBackup = async () => {
-    setRunningJobId("sqlite_backup");
-    setBackupNotice(null);
-    try {
-      const res = await nexusApi.runSqliteBackup();
-      setBackupNotice(
-        `Backed up ${res.databases.length} DB(s) → ${res.snapshot_dir}`,
-      );
-      await loadAutomations();
-    } catch (err) {
-      if (err instanceof ApiAuthError) onAuthRequired();
-      else setBannerError(err instanceof Error ? err.message : "Backup failed");
     } finally {
       setRunningJobId(null);
     }
@@ -1156,27 +1138,16 @@ export function OpsStudioPanel({
         {/* ── TAB 6: AUTOMATIONS STUDIO & LIVE SERVICE LOGS ────────────── */}
         {activeTab === "automations" && (
           <div className="space-y-4">
-            {/* Service Health Strip + Instant SQLite Backup */}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {(automations?.services ?? []).map((svc) => (
-                  <Badge
-                    key={svc.id}
-                    variant={svc.state === "active" ? "success" : "neutral"}
-                  >
-                    {svc.label}: {svc.state}
-                  </Badge>
-                ))}
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleManualBackup()}
-                disabled={runningJobId !== null}
-                className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:opacity-45"
-              >
-                <DatabaseBackup className="size-3.5 text-[var(--accent-soft)]" />
-                <span>Backup SQLite Now</span>
-              </button>
+            {/* Service Health Strip */}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(automations?.services ?? []).map((svc) => (
+                <Badge
+                  key={svc.id}
+                  variant={svc.state === "active" ? "success" : "neutral"}
+                >
+                  {svc.label}: {svc.state}
+                </Badge>
+              ))}
             </div>
 
             {backupNotice && (

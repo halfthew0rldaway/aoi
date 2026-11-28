@@ -56,11 +56,6 @@ const PROVIDER_PRESETS = [
     baseUrl: "https://openrouter.ai/api/v1",
     model: "google/gemini-2.5-flash",
   },
-  {
-    label: "Ollama Local",
-    baseUrl: "http://127.0.0.1:11434/v1",
-    model: "llama3.2",
-  },
 ] as const;
 
 export function EngineSettingsDrawer({
@@ -235,25 +230,7 @@ export function EngineSettingsDrawer({
                 <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-[13px]">
                   <div className="min-w-0">
                     <p className="font-medium text-[var(--text-primary)]">
-                      3. Local Ollama
-                    </p>
-                    <p className="truncate font-mono text-xs text-[var(--text-muted)]">
-                      127.0.0.1:11434
-                    </p>
-                  </div>
-                  <Badge
-                    variant={
-                      status?.engines.ollama.available ? "success" : "neutral"
-                    }
-                  >
-                    {status?.engines.ollama.available ? "Detected" : "Offline"}
-                  </Badge>
-                </div>
-
-                <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 text-[13px]">
-                  <div className="min-w-0">
-                    <p className="font-medium text-[var(--text-primary)]">
-                      4. Local Friday Brain
+                      3. Local Friday Brain
                     </p>
                     <p className="truncate text-xs text-[var(--text-muted)]">
                       SOUL + FTS5 ({status?.engines.local_brain.rules_count ?? 0} rules,{" "}

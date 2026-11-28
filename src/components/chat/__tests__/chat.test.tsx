@@ -204,7 +204,7 @@ describe("FridayChatView (Main Room, Live Preview, Voice & Fallbacks)", () => {
     });
     expect(engineDialog).toBeInTheDocument();
     expect(
-      within(engineDialog).getByText(/4\. Local Friday Brain/i),
+      within(engineDialog).getByText(/3\. Local Friday Brain/i),
     ).toBeInTheDocument();
   });
 
@@ -302,7 +302,7 @@ describe("FridayChatView (Main Room, Live Preview, Voice & Fallbacks)", () => {
       });
 
       // Open Voice Mode overlay and check AUTO -> ID -> EN cycle & neural voice preset
-      fireEvent.click(screen.getByRole("button", { name: /Open voice mode/i }));
+      fireEvent.click(screen.getByRole("button", { name: /Start Friday live voice mode/i }));
       const voiceDialog = screen.getByRole("dialog", { name: /Friday Voice Session/i });
       const langBtn = within(voiceDialog).getByRole("button", {
         name: /Switch speech language/i,
