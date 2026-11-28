@@ -819,3 +819,103 @@ export type SqliteBackupResponse = {
   pruned_old_snapshots: number;
   created_at: string;
 };
+
+export type LearnedCandidateItem = {
+  id: number;
+  kind: "rule" | "causal_edge";
+  category: string;
+  lesson_or_cause: string;
+  relation: string;
+  effect: string;
+  confidence: number;
+  source_loop: string;
+  source_ref: string;
+  status: "candidate" | "approved" | "rejected" | "rolled_back";
+  created_at: string;
+  decided_at?: string | null;
+};
+
+export type ReflexionLessonItem = {
+  id: number;
+  trigger_keywords: string;
+  symptom: string;
+  root_cause: string;
+  preventive_rule: string;
+  source: string;
+  times_recalled: number;
+  created_at: string;
+};
+
+export type PredictionItem = {
+  id: number;
+  claim: string;
+  domain: string;
+  probability: number;
+  due_date: string;
+  causal_cause: string;
+  causal_effect: string;
+  status: "open" | "correct" | "incorrect" | "void";
+  outcome_note: string;
+  brier_score: number | null;
+  created_at: string;
+  resolved_at?: string | null;
+};
+
+export type KnowledgeGapItem = {
+  id: number;
+  topic: string;
+  reason: string;
+  source_ref: string;
+  priority: number;
+  status: "open" | "researched" | "dismissed";
+  research_summary: string;
+  created_at: string;
+  resolved_at?: string | null;
+};
+
+export type SkillDraftItem = {
+  id: number;
+  slug: string;
+  name: string;
+  description: string;
+  markdown_content: string;
+  vetter_passed: boolean;
+  vetter_notes: string[];
+  evidence_count: number;
+  status: "pending" | "installed" | "rejected";
+  installed_path: string;
+  created_at: string;
+};
+
+export type DreamRunItem = {
+  id: number;
+  threads_scanned: number;
+  notes_scanned: number;
+  rules_proposed: number;
+  edges_proposed: number;
+  gaps_found: number;
+  summary: string;
+  ran_at: string;
+};
+
+export type LearningStatusResponse = {
+  ok: boolean;
+  installed_learning_skills: string[];
+  calibration: {
+    total: number;
+    open: number;
+    scored: number;
+    correct: number;
+    accuracy_pct: number;
+    mean_brier: number | null;
+  };
+  pending_approvals: number;
+  open_gaps_count: number;
+  candidates: LearnedCandidateItem[];
+  reflexions: ReflexionLessonItem[];
+  predictions: PredictionItem[];
+  gaps: KnowledgeGapItem[];
+  skill_drafts: SkillDraftItem[];
+  dream_runs: DreamRunItem[];
+  checked_at: string;
+};

@@ -1309,6 +1309,104 @@ def test_ops_engine_cloud_sync_drops_kulon_commute_telegram_logs_and_backup(
     assert len(backup_res.json()["databases"]) >= 2
 
 
+def test_self_learning_all_five_metacognitive_loops(tmp_path: Path) -> None:
+    from friday_api import create_app
+
+    ws = _seed_workspace(tmp_path)
+    (ws / "kulon_drafts").mkdir(parents=True, exist_ok=True)
+    (ws / "kulon_drafts" / "forum_999.json").write_text(
+        json.dumps(
+            {
+                "course": "Keamanan Sistem Informasi",
+                "forum_title": "Zero Trust Architecture",
+                "prompt": "Jelaskan prinsip Zero Trust Architecture pada jaringan kampus.",
+                "message": "Draft awal.",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    app = create_app(workspace_dir=ws, live_mode=False)
+    client = TestClient(app)
+
+    # Seed a synced chat thread containing a preference, a correction, and a zero-recall question
+    client.put(
+        "/api/chat/threads/t-learn-1",
+        json={
+            "id": "t-learn-1",
+            "title": "Learning Seed",
+            "updatedAt": 1732750000000,
+            "messages": [
+                {"id": "u1", "role": "user", "content": "Mulai sekarang selalu pakai dark background di semua chart dashboard.", "createdAt": 1},
+                {"id": "a1", "role": "assistant", "content": "Noted.", "recallCount": 0, "createdAt": 2},
+                {"id": "u2", "role": "user", "content": "Salah, jangan pakai basic_auth di Caddy 2.6, harusnya basicauth.", "createdAt": 3},
+                {"id": "u3", "role": "user", "content": "Bagaimana cara kerja QUIC fallback di cloudflared tunnel?", "createdAt": 4},
+                {"id": "a3", "role": "assistant", "content": "Tentang cloudflared.", "recallCount": 0, "createdAt": 5},
+            ],
+        },
+    )
+
+    # 1. Dream Consolidation -> stages preference rule + auto-captures reflexion + finds gaps + writes DREAMS.md
+    dream_res = client.post("/api/learning/dream")
+    assert dream_res.status_code == 200
+    dbody = dream_res.json()
+    assert dbody["rules_proposed"] >= 1
+    assert dbody["gaps_found"] >= 1
+    assert (ws / "brain" / "DREAMS.md").is_file() or (ws / "DREAMS.md").is_file()
+
+    st = client.get("/api/learning/status").json()
+    assert len(st["candidates"]) >= 1
+    assert len(st["reflexions"]) >= 1
+    assert len(st["gaps"]) >= 1
+
+    # Approve candidate -> promotes into hermes_memory.db, then rollback cleanly
+    cand_id = st["candidates"][0]["id"]
+    app_res = client.post(f"/api/learning/candidates/{cand_id}/decide", json={"decision": "approve"})
+    assert app_res.status_code == 200 and app_res.json()["promoted_to_hermes"] is True
+    rb_res = client.post(f"/api/learning/candidates/{cand_id}/decide", json={"decision": "rollback"})
+    assert rb_res.status_code == 200 and rb_res.json()["status"] == "rolled_back"
+
+    # 2. Manual Reflexion + recall verification
+    ref_add = client.post(
+        "/api/learning/reflexions",
+        json={
+            "symptom": "Used wrong Caddy directive",
+            "root_cause": "Caddy 2.6 uses basicauth",
+            "preventive_rule": "Always check caddy version before writing Caddyfile basicauth",
+        },
+    )
+    assert ref_add.status_code == 200
+    ref_id = ref_add.json()["lesson"]["id"]
+    assert client.delete(f"/api/learning/reflexions/{ref_id}").status_code == 200
+
+    # 3. Prediction Calibration + Brier score
+    pred_res = client.post(
+        "/api/learning/predictions",
+        json={"claim": "RTX 5060 drops below 8.5M IDR", "domain": "bom", "probability": 0.8},
+    )
+    assert pred_res.status_code == 200
+    pid = pred_res.json()["prediction"]["id"]
+    res_pred = client.post(f"/api/learning/predictions/{pid}/resolve", json={"outcome": "correct"})
+    assert res_pred.status_code == 200
+    assert res_pred.json()["brier_score"] == 0.04
+
+    # 4. Knowledge Gap Research -> indexes into Second Brain
+    gap_id = st["gaps"][0]["id"]
+    res_gap = client.post(f"/api/learning/gaps/{gap_id}/research")
+    assert res_gap.status_code == 200
+    assert len(client.get("/api/brain/notes").json()["notes"]) >= 1
+
+    # 5. Skill Crystallizer -> vetted SKILL.md draft -> install to workspace/skills/<slug>/SKILL.md
+    cryst_res = client.post("/api/learning/skills/crystallize", json={"topic": "caddy-tls-deploy"})
+    assert cryst_res.status_code == 200
+    draft = cryst_res.json()["draft"]
+    assert draft["vetter_passed"] is True
+    inst_res = client.post(f"/api/learning/skills/{draft['id']}/install")
+    assert inst_res.status_code == 200
+    assert (ws / "skills" / draft["slug"] / "SKILL.md").is_file()
+
+
+
 
 
 

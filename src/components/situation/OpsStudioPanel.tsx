@@ -24,6 +24,7 @@ import {
 
 import { Badge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/ui/empty-state";
+import { SelfLearningPanel } from "@/components/situation/SelfLearningPanel";
 import { ApiAuthError, nexusApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type {
@@ -42,7 +43,7 @@ export interface OpsStudioPanelProps {
   onAskFriday?: (prompt: string) => void;
 }
 
-type OpsTab = "commute" | "kulon" | "drops" | "telegram" | "automations";
+type OpsTab = "commute" | "kulon" | "drops" | "telegram" | "learning" | "automations";
 
 const DROPS_CACHE_KEY = "aoi_quick_drops_cache_v1";
 const IS_JSDOM =
@@ -464,6 +465,7 @@ export function OpsStudioPanel({
     { id: "kulon", label: "Kulon Studio", icon: <GraduationCap className="size-3.5" /> },
     { id: "drops", label: "Quick Drop", icon: <Clipboard className="size-3.5" /> },
     { id: "telegram", label: "Telegram Sync", icon: <Send className="size-3.5" /> },
+    { id: "learning", label: "Self-Learning", icon: <Brain className="size-3.5" /> },
     { id: "automations", label: "Automations & Logs", icon: <Terminal className="size-3.5" /> },
   ];
 
@@ -1143,7 +1145,15 @@ export function OpsStudioPanel({
           </div>
         )}
 
-        {/* ── TAB 5: AUTOMATIONS STUDIO & LIVE SERVICE LOGS ────────────── */}
+        {/* ── TAB 5: SELF-LEARNING LAB (5 METACOGNITIVE LOOPS) ─────────── */}
+        {activeTab === "learning" && (
+          <SelfLearningPanel
+            onAuthRequired={onAuthRequired}
+            onRefreshAll={onRefreshAll}
+          />
+        )}
+
+        {/* ── TAB 6: AUTOMATIONS STUDIO & LIVE SERVICE LOGS ────────────── */}
         {activeTab === "automations" && (
           <div className="space-y-4">
             {/* Service Health Strip + Instant SQLite Backup */}

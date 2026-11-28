@@ -1149,6 +1149,35 @@ async def stream_friday_chat(
         voice_mode=voice_mode,
     )
 
+    # Closed-loop Mistake Reflexion: auto-capture user corrections & inject matching guardrails
+    if effective_user_query:
+        try:
+            from learning_engine import SelfLearningEngine
+
+            learner = SelfLearningEngine(store.workspace_dir, auto_init=False)
+            prev_assistant = ""
+            for m in reversed(messages[:-1]):
+                if m.get("role") == "assistant" and str(m.get("content") or "").strip():
+                    prev_assistant = str(m["content"])
+                    break
+            learner.capture_reflexion_from_correction(
+                user_message=last_user_msg,
+                previous_assistant=prev_assistant,
+                source=f"chat:{(session_id or 'aoi-web')[:24]}",
+            )
+            recalled_guardrails = learner.recall_reflexions(effective_user_query, limit=3)
+            if recalled_guardrails:
+                guard_lines = [
+                    f"- {g['preventive_rule']} (avoid: {g['symptom']})"
+                    for g in recalled_guardrails
+                ]
+                system_prompt += (
+                    "\n\n[REFLEXION GUARDRAILS — OBEY SILENTLY]\n"
+                    + "\n".join(guard_lines)
+                )
+        except Exception:
+            pass
+
     chat_messages = [{"role": "system", "content": system_prompt}]
     for msg in messages[-16:]:
         role = msg.get("role")

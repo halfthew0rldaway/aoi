@@ -36,6 +36,7 @@ from cli_runner import (
 )
 from friday_chat import get_chat_status, stream_friday_chat
 from intel_engine import IntelEngine, check_resource_guard
+from learning_engine import SelfLearningEngine
 from live_telemetry import LiveTelemetryService, _now_wib_iso, _run_cli_path, probe_tailscale_nodes
 from ops_engine import OpsEngine
 from snapshot_store import SnapshotStore
@@ -216,6 +217,35 @@ class TelegramSendRequest(BaseModel):
     kind: str = Field(default="custom")  # custom | morning_brief | bom | kulon
 
 
+class LearningCandidateDecisionRequest(BaseModel):
+    decision: str = Field(min_length=1, max_length=20)
+
+
+class ReflexionCreateRequest(BaseModel):
+    symptom: str = Field(default="", max_length=260)
+    root_cause: str = Field(default="", max_length=260)
+    preventive_rule: str = Field(min_length=3, max_length=280)
+    trigger_keywords: list[str] | None = None
+
+
+class PredictionCreateRequest(BaseModel):
+    claim: str = Field(min_length=5, max_length=280)
+    domain: str = Field(default="general", max_length=32)
+    probability: float = Field(default=0.7, ge=0.05, le=0.95)
+    due_date: str = Field(default="", max_length=32)
+    causal_cause: str = Field(default="", max_length=80)
+    causal_effect: str = Field(default="", max_length=80)
+
+
+class PredictionResolveRequest(BaseModel):
+    outcome: str = Field(min_length=1, max_length=20)
+    note: str = Field(default="", max_length=240)
+
+
+class SkillCrystallizeRequest(BaseModel):
+    topic: str | None = Field(default=None, max_length=120)
+
+
 def _sse_event(event: str, payload: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(payload)}\n\n"
 
@@ -285,6 +315,7 @@ def create_app(
     intel_engine = IntelEngine(workspace_dir=resolved_workspace, auto_init=False)
     second_brain = SecondBrainStore(workspace_dir=resolved_workspace, auto_init=False)
     ops_engine = OpsEngine(workspace_dir=resolved_workspace, auto_init=False)
+    learning_engine = SelfLearningEngine(workspace_dir=resolved_workspace, auto_init=False)
 
     app = FastAPI(title="AOI Bridge", version="0.1.0")
 
@@ -1128,6 +1159,13 @@ def create_app(
             elif job_id == "sqlite_backup":
                 res = ops_engine.run_sqlite_backup(keep=7)
                 summary = f"Backed up {len(res.get('databases', []))} SQLite DB(s)"
+            elif job_id == "dream_consolidation":
+                res = learning_engine.run_dream_consolidation(
+                    ops_engine=ops_engine,
+                    second_brain=second_brain,
+                    intel_engine=intel_engine,
+                )
+                summary = str(res.get("summary") or "Dream consolidation completed")
             else:
                 raise HTTPException(status_code=404, detail=f"Unknown automation job: {job_id}")
 
@@ -1161,6 +1199,123 @@ def create_app(
             0,
         )
         return res
+
+    # ── Closed-Loop Self-Learning Lab (5 Metacognitive Loops) ─────────────────
+
+    @app.get("/api/learning/status")
+    async def get_learning_status() -> dict[str, Any]:
+        return learning_engine.get_status()
+
+    @app.post("/api/learning/dream", dependencies=[Depends(require_auth)])
+    async def post_learning_dream() -> dict[str, Any]:
+        res = learning_engine.run_dream_consolidation(
+            ops_engine=ops_engine,
+            second_brain=second_brain,
+            intel_engine=intel_engine,
+        )
+        ops_engine.record_automation_run("dream_consolidation", "ok", res["summary"], 0)
+        return res
+
+    @app.post("/api/learning/candidates/{candidate_id}/decide", dependencies=[Depends(require_auth)])
+    async def post_learning_candidate_decide(
+        candidate_id: int, body: LearningCandidateDecisionRequest
+    ) -> dict[str, Any]:
+        try:
+            return learning_engine.decide_candidate(candidate_id, body.decision)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/learning/reflexions", dependencies=[Depends(require_auth)])
+    async def post_learning_reflexion(body: ReflexionCreateRequest) -> dict[str, Any]:
+        try:
+            lesson = learning_engine.add_reflexion(
+                symptom=body.symptom,
+                root_cause=body.root_cause,
+                preventive_rule=body.preventive_rule,
+                trigger_keywords=body.trigger_keywords,
+                source="manual",
+            )
+            return {"ok": True, "lesson": lesson}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.delete("/api/learning/reflexions/{lesson_id}", dependencies=[Depends(require_auth)])
+    async def delete_learning_reflexion(lesson_id: int) -> dict[str, Any]:
+        removed = learning_engine.delete_reflexion(lesson_id)
+        if not removed:
+            raise HTTPException(status_code=404, detail="Reflexion not found")
+        return {"ok": True, "removed": True}
+
+    @app.post("/api/learning/predictions", dependencies=[Depends(require_auth)])
+    async def post_learning_prediction(body: PredictionCreateRequest) -> dict[str, Any]:
+        try:
+            pred = learning_engine.add_prediction(
+                claim=body.claim,
+                domain=body.domain,
+                probability=body.probability,
+                due_date=body.due_date,
+                causal_cause=body.causal_cause,
+                causal_effect=body.causal_effect,
+            )
+            return {"ok": True, "prediction": pred}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/learning/predictions/{prediction_id}/resolve", dependencies=[Depends(require_auth)])
+    async def post_learning_prediction_resolve(
+        prediction_id: int, body: PredictionResolveRequest
+    ) -> dict[str, Any]:
+        try:
+            return learning_engine.resolve_prediction(prediction_id, body.outcome, body.note)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/learning/gaps/scan", dependencies=[Depends(require_auth)])
+    async def post_learning_gaps_scan() -> dict[str, Any]:
+        return learning_engine.scan_knowledge_gaps(
+            ops_engine=ops_engine,
+            second_brain=second_brain,
+            intel_engine=intel_engine,
+        )
+
+    @app.post("/api/learning/gaps/{gap_id}/research", dependencies=[Depends(require_auth)])
+    async def post_learning_gap_research(gap_id: int) -> dict[str, Any]:
+        try:
+            return await learning_engine.research_gap(
+                gap_id,
+                intel_engine=intel_engine,
+                second_brain=second_brain,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/learning/gaps/{gap_id}/dismiss", dependencies=[Depends(require_auth)])
+    async def post_learning_gap_dismiss(gap_id: int) -> dict[str, Any]:
+        if not learning_engine.dismiss_gap(gap_id):
+            raise HTTPException(status_code=404, detail="Gap not found")
+        return {"ok": True, "dismissed": True}
+
+    @app.post("/api/learning/skills/crystallize", dependencies=[Depends(require_auth)])
+    async def post_learning_skill_crystallize(
+        body: SkillCrystallizeRequest | None = None,
+    ) -> dict[str, Any]:
+        return learning_engine.crystallize_skill_draft(
+            topic=body.topic if body else None,
+            ops_engine=ops_engine,
+        )
+
+    @app.post("/api/learning/skills/{draft_id}/install", dependencies=[Depends(require_auth)])
+    async def post_learning_skill_install(draft_id: int) -> dict[str, Any]:
+        try:
+            return learning_engine.install_skill_draft(draft_id)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/learning/skills/{draft_id}/reject", dependencies=[Depends(require_auth)])
+    async def post_learning_skill_reject(draft_id: int) -> dict[str, Any]:
+        if not learning_engine.reject_skill_draft(draft_id):
+            raise HTTPException(status_code=404, detail="Skill draft not found")
+        return {"ok": True, "rejected": True}
 
     @app.post("/api/voice/tts")
     async def post_voice_tts(body: VoiceTtsRequest) -> Response:

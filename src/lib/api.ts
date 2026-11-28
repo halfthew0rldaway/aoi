@@ -15,6 +15,7 @@ import type {
   IntelStatusResponse,
   IntelWatchlist,
   KulonStudioResponse,
+  LearningStatusResponse,
   LiveTelemetryResponse,
   MemoryGraphData,
   NodeActionResult,
@@ -785,5 +786,96 @@ export const nexusApi = {
 
   runSqliteBackup(): Promise<SqliteBackupResponse> {
     return requestJson<SqliteBackupResponse>("/api/ops/backup", { method: "POST" });
+  },
+
+  // ── Closed-Loop Self-Learning Lab ───────────────────────────────────────
+  fetchLearningStatus(): Promise<LearningStatusResponse> {
+    return requestJson<LearningStatusResponse>("/api/learning/status");
+  },
+
+  runDreamConsolidation(): Promise<{ ok: boolean; summary: string }> {
+    return requestJson<{ ok: boolean; summary: string }>("/api/learning/dream", {
+      method: "POST",
+    });
+  },
+
+  decideLearningCandidate(
+    candidateId: number,
+    decision: "approve" | "reject" | "rollback",
+  ): Promise<{ ok: boolean; status: string; promoted_to_hermes: boolean }> {
+    return requestJson(`/api/learning/candidates/${candidateId}/decide`, {
+      method: "POST",
+      body: JSON.stringify({ decision }),
+    });
+  },
+
+  addReflexionLesson(payload: {
+    symptom?: string;
+    root_cause?: string;
+    preventive_rule: string;
+    trigger_keywords?: string[];
+  }): Promise<{ ok: boolean }> {
+    return requestJson("/api/learning/reflexions", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteReflexionLesson(lessonId: number): Promise<{ ok: boolean }> {
+    return requestJson(`/api/learning/reflexions/${lessonId}`, {
+      method: "DELETE",
+    });
+  },
+
+  addPrediction(payload: {
+    claim: string;
+    domain?: string;
+    probability?: number;
+    due_date?: string;
+    causal_cause?: string;
+    causal_effect?: string;
+  }): Promise<{ ok: boolean }> {
+    return requestJson("/api/learning/predictions", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  resolvePrediction(
+    predictionId: number,
+    outcome: "correct" | "incorrect" | "void",
+    note = "",
+  ): Promise<{ ok: boolean; brier_score: number | null }> {
+    return requestJson(`/api/learning/predictions/${predictionId}/resolve`, {
+      method: "POST",
+      body: JSON.stringify({ outcome, note }),
+    });
+  },
+
+  scanKnowledgeGaps(): Promise<{ ok: boolean; new_gaps: number }> {
+    return requestJson("/api/learning/gaps/scan", { method: "POST" });
+  },
+
+  researchKnowledgeGap(gapId: number): Promise<{ ok: boolean; summary: string }> {
+    return requestJson(`/api/learning/gaps/${gapId}/research`, { method: "POST" });
+  },
+
+  dismissKnowledgeGap(gapId: number): Promise<{ ok: boolean }> {
+    return requestJson(`/api/learning/gaps/${gapId}/dismiss`, { method: "POST" });
+  },
+
+  crystallizeSkill(topic?: string): Promise<{ ok: boolean }> {
+    return requestJson("/api/learning/skills/crystallize", {
+      method: "POST",
+      body: JSON.stringify(topic ? { topic } : {}),
+    });
+  },
+
+  installSkillDraft(draftId: number): Promise<{ ok: boolean; slug: string; installed_path: string }> {
+    return requestJson(`/api/learning/skills/${draftId}/install`, { method: "POST" });
+  },
+
+  rejectSkillDraft(draftId: number): Promise<{ ok: boolean }> {
+    return requestJson(`/api/learning/skills/${draftId}/reject`, { method: "POST" });
   },
 };
