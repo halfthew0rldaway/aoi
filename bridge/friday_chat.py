@@ -1227,7 +1227,25 @@ async def _analyze_attachments(
         is_pdf = mime == "application/pdf" or name.lower().endswith(".pdf")
         is_image = mime.startswith("image/")
 
+        try:
+            raw_bytes = base64.b64decode(b64_raw, validate=False)
+        except Exception:
+            raw_bytes = b""
+
         if is_image:
+            ocr_text = ""
+            ocr_meta = ""
+            if raw_bytes:
+                try:
+                    from ocr_engine import ocr_image_bytes
+
+                    ocr_res = await asyncio.to_thread(ocr_image_bytes, raw_bytes)
+                    if ocr_res.get("ok") and ocr_res.get("text"):
+                        ocr_text = str(ocr_res["text"]).strip()
+                        ocr_meta = f" ({ocr_res.get('engine', 'rapidocr')}, conf {ocr_res.get('avg_confidence', 0)})"
+                except Exception:
+                    pass
+
             vision_notes = await _inspect_inline_with_router(
                 mime or "image/png",
                 b64_raw,
@@ -1237,25 +1255,28 @@ async def _analyze_attachments(
                 override_key=override_key,
                 override_model=override_model,
             )
+            parts: list[str] = []
+            if ocr_text:
+                parts.append(f"**Verbatim Local OCR{ocr_meta}:**\n```\n{ocr_text[:6000]}\n```")
             if vision_notes:
-                sections.append(f"### Image Vision Analysis (Primary Router): {name}\n{vision_notes}")
+                parts.append(f"**Visual Analysis (Ariaseta Router):**\n{vision_notes}")
+            if parts:
+                sections.append(f"### Image Attachment: {name}\n" + "\n\n".join(parts))
             else:
                 sections.append(
-                    f"### Image Attached: {name} ({mime}) — primary router model did not return visual text; ask Bleu to describe or paste the error text if needed."
+                    f"### Image Attached: {name} ({mime}) — no readable text detected via local OCR or router vision."
                 )
             continue
 
-        try:
-            raw_bytes = base64.b64decode(b64_raw, validate=False)
-        except Exception:
-            raw_bytes = b""
-
         if is_pdf:
-            from brain_notes import extract_pdf_text
+            from ocr_engine import extract_pdf_with_ocr
 
-            pdf_text = extract_pdf_text(raw_bytes)
+            pdf_res = await asyncio.to_thread(extract_pdf_with_ocr, raw_bytes)
+            pdf_text = str(pdf_res.get("text") or "").strip()
+            ocr_pages = int(pdf_res.get("pages_ocr") or 0)
+            tag = f" (PyMuPDF + {ocr_pages} OCR page(s))" if ocr_pages > 0 else ""
             sections.append(
-                f"### PDF Document: {name}\n{pdf_text[:9500] or '[No selectable text extracted from PDF]'}"
+                f"### PDF Document: {name}{tag}\n{pdf_text[:9500] or '[No selectable or OCR text extracted from PDF]'}"
             )
             continue
 

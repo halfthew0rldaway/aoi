@@ -48,7 +48,7 @@ def _now_wib_str() -> str:
     return datetime.now(WIB).strftime("%Y-%m-%d %H:%M:%S WIB")
 
 
-def extract_pdf_text(raw_bytes: bytes) -> str:
+def _extract_pdf_text_basic(raw_bytes: bytes) -> str:
     """Extract readable text from PDF bytes using system pdftotext safely."""
     if not raw_bytes:
         return ""
@@ -64,6 +64,22 @@ def extract_pdf_text(raw_bytes: bytes) -> str:
     except (OSError, subprocess.SubprocessError):
         pass
     return ""
+
+
+def extract_pdf_text(raw_bytes: bytes) -> str:
+    """Extract PDF text with automatic PyMuPDF + RapidOCR fallback on scanned pages."""
+    if not raw_bytes:
+        return ""
+    try:
+        from ocr_engine import extract_pdf_with_ocr
+
+        res = extract_pdf_with_ocr(raw_bytes)
+        txt = str(res.get("text") or "").strip()
+        if txt:
+            return txt
+    except Exception:
+        pass
+    return _extract_pdf_text_basic(raw_bytes)
 
 
 def _extract_title_and_tags(

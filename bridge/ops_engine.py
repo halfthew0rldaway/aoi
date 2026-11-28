@@ -531,6 +531,20 @@ class OpsEngine:
             saved_path = str(dest)
             if mime_type and mime_type.startswith("image/") and len(raw_b64) <= 180_000:
                 preview_url = f"data:{mime_type};base64,{raw_b64}"
+            if mime_type and mime_type.startswith("image/"):
+                try:
+                    from ocr_engine import ocr_image_bytes
+
+                    ocr_res = ocr_image_bytes(raw_bytes)
+                    ocr_txt = str(ocr_res.get("text") or "").strip()
+                    if ocr_txt:
+                        clean_content = (
+                            f"{clean_content}\n\n[OCR Text]\n{ocr_txt}".strip()
+                            if clean_content
+                            else f"Image OCR ({safe_fn}):\n{ocr_txt}"
+                        )
+                except Exception:
+                    pass
             if not clean_content:
                 clean_content = f"Uploaded file: {safe_fn} ({len(raw_bytes)} bytes)"
 
@@ -1190,11 +1204,23 @@ class OpsEngine:
                         body = extract_pdf_text(path.read_bytes()) or f"PDF forwarded via Telegram: {path.name}"
                     else:
                         mtime_s = datetime.fromtimestamp(stat.st_mtime, tz=WIB).strftime("%Y-%m-%d %H:%M WIB")
+                        ocr_block = ""
+                        try:
+                            from ocr_engine import ocr_image_bytes
+
+                            ocr_res = ocr_image_bytes(path.read_bytes())
+                            if ocr_res.get("ok") and ocr_res.get("text"):
+                                ocr_block = f"\n\n## Extracted OCR Text ({ocr_res.get('engine', 'rapidocr')})\n{ocr_res['text']}"
+                        except Exception:
+                            pass
                         body = (
                             f"Photo forwarded via Telegram (`{path.name}`, {round(stat.st_size / 1024, 1)} KB, "
-                            f"received {mtime_s}). Stored at `{path}`."
+                            f"received {mtime_s}). Stored at `{path}`.{ocr_block}"
                         )
                     if body:
+                        extra = ["telegram", ext.lstrip(".")]
+                        if ext in {".jpg", ".jpeg", ".png", ".webp"}:
+                            extra.append("ocr")
                         second_brain.upsert_note(
                             note_key=f"telegram:media:{path.name}",
                             source_type="telegram",
@@ -1202,7 +1228,7 @@ class OpsEngine:
                             folder_label="Telegram Inbound",
                             file_path=str(path),
                             content=body,
-                            extra_tags=["telegram", ext.lstrip(".")],
+                            extra_tags=extra,
                         )
                         _mark_seen(key, "openclaw_media")
                         ingested.append({"source": "openclaw_media", "title": path.name})

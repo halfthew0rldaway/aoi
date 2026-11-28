@@ -253,6 +253,12 @@ class PersonalFactCreateRequest(BaseModel):
     evidence: str = Field(default="manual", max_length=120)
 
 
+class OcrExtractRequest(BaseModel):
+    data_base64: str = Field(min_length=8)
+    mime_type: str = Field(default="image/png", max_length=80)
+    filename: str = Field(default="upload.png", max_length=160)
+
+
 def _sse_event(event: str, payload: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(payload)}\n\n"
 
@@ -1389,6 +1395,30 @@ def create_app(
     @app.get("/api/vector/status")
     async def get_vector_status() -> dict[str, Any]:
         return await asyncio.to_thread(vector_engine.get_status)
+
+    # ── Local ONNX OCR Engine (RapidOCR PP-OCRv4 + PyMuPDF) ──────────────────
+
+    @app.get("/api/ocr/status")
+    async def get_ocr_engine_status() -> dict[str, Any]:
+        from ocr_engine import get_ocr_status
+
+        return get_ocr_status()
+
+    @app.post("/api/ocr/extract", dependencies=[Depends(require_auth)])
+    async def post_ocr_extract(body: OcrExtractRequest) -> dict[str, Any]:
+        import base64 as _b64
+
+        from ocr_engine import extract_pdf_with_ocr, ocr_image_bytes
+
+        raw_b64 = body.data_base64.split(",", 1)[1] if "," in body.data_base64 else body.data_base64
+        try:
+            raw_bytes = _b64.b64decode(raw_b64, validate=False)
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"Invalid base64 payload: {exc}") from exc
+        is_pdf = body.mime_type.lower() == "application/pdf" or body.filename.lower().endswith(".pdf")
+        if is_pdf:
+            return await asyncio.to_thread(extract_pdf_with_ocr, raw_bytes)
+        return await asyncio.to_thread(ocr_image_bytes, raw_bytes)
 
     @app.post("/api/vector/sync", dependencies=[Depends(require_auth)])
     async def post_vector_sync(force: bool = Query(default=False)) -> dict[str, Any]:

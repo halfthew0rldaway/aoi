@@ -1631,6 +1631,42 @@ def test_campus_engine_date_exact_sunday_and_stale_meet_guard(tmp_path: Path) ->
     assert len(res.json()["week"]) == 7
 
 
+def test_ocr_engine_line_grouping_api_and_fallback(tmp_path: Path) -> None:
+    import base64 as _b64
+    from friday_api import create_app
+    from ocr_engine import _group_boxes_into_lines
+
+    # 1. Reading-order box grouping (top-to-bottom, left-to-right, low-conf filtered)
+    raw_boxes = [
+        ([[120, 10], [220, 10], [220, 26], [120, 26]], "World", 0.96),
+        ([[10, 12], [100, 12], [100, 26], [10, 26]], "Hello", 0.98),
+        ([[10, 60], [180, 60], [180, 76], [10, 76]], "Second Line", 0.92),
+        ([[10, 90], [60, 90], [60, 104], [10, 104]], "noise", 0.20),
+    ]
+    text, avg_conf, blocks = _group_boxes_into_lines(raw_boxes)
+    assert text == "Hello World\nSecond Line"
+    assert blocks == 3
+    assert avg_conf > 0.9
+
+    # 2. REST API /api/ocr/status and /api/ocr/extract
+    ws = _seed_workspace(tmp_path)
+    app = create_app(workspace_dir=ws, live_mode=False)
+    client = TestClient(app)
+
+    st = client.get("/api/ocr/status")
+    assert st.status_code == 200
+    assert st.json()["ok"] is True
+
+    tiny_png = _b64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32).decode("ascii")
+    ex = client.post(
+        "/api/ocr/extract",
+        json={"data_base64": tiny_png, "mime_type": "image/png", "filename": "test.png"},
+    )
+    assert ex.status_code == 200
+    assert ex.json()["ok"] is True
+    assert ex.json()["text"] == "[TEST_OCR_TEXT]"
+
+
 
 
 
