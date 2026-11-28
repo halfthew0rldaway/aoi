@@ -213,6 +213,11 @@ export function VoiceSessionOverlay({
             type="button"
             onClick={onToggleHandsFree}
             aria-pressed={handsFree}
+            title={
+              handsFree
+                ? "Hands-Free On: automatically re-opens your microphone after Friday finishes speaking"
+                : "Hands-Free Off: tap the orb or mic button manually when you want to speak"
+            }
             className={cn(
               "hidden h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors duration-150 sm:inline-flex",
               handsFree

@@ -296,45 +296,88 @@ async def synthesize_speech(
     return audio_bytes, media_type
 
 
-async def _transcribe_with_gemini(wav_bytes: bytes, api_key: str) -> str | None:
+def _clean_stt_transcript(raw: str) -> str:
+    """Normalize STT output: strip accidental quotes/labels and collapse whitespace."""
+    txt = (raw or "").strip()
+    if len(txt) >= 2 and (
+        (txt[0] == '"' and txt[-1] == '"')
+        or (txt[0] == "'" and txt[-1] == "'")
+    ):
+        txt = txt[1:-1].strip()
+    txt = re.sub(r"^(?:transcript|transcription)\s*:\s*", "", txt, flags=re.I).strip()
+    txt = re.sub(r"\s+", " ", txt).strip()
+    return txt
+
+
+async def _transcribe_with_gemini(
+    wav_bytes: bytes, api_key: str, *, lang: str = "auto"
+) -> str | None:
     global _GEMINI_STT_COOLDOWN_UNTIL
 
     if time.monotonic() < _GEMINI_STT_COOLDOWN_UNTIL:
         return None
 
-    stt_model = _read_bridge_env_value("GEMINI_STT_MODEL") or "gemini-3.5-flash-lite"
+    primary_model = _read_bridge_env_value("GEMINI_STT_MODEL") or "gemini-3.5-flash-lite"
+    models_to_try = [primary_model]
+    if "gemini-2.5-flash" not in models_to_try:
+        models_to_try.append("gemini-2.5-flash")
+
+    lang_hint = (
+        "The speaker is speaking Indonesian (possibly mixed with English tech terms)."
+        if lang.startswith("id")
+        else (
+            "The speaker is speaking English."
+            if lang.startswith("en")
+            else "The speaker may speak Indonesian, English, or natural Indonesian-English code-switching."
+        )
+    )
+    prompt = (
+        f"Transcribe this spoken audio accurately and cleanly. {lang_hint} "
+        "Add natural punctuation and capitalization. "
+        "Recognize common domain terms accurately when spoken: Friday, AOI, OpenClaw, "
+        "Tailscale, PocketDock, UNDIRA, Kulon, DeepSeek, Gemini, GitHub, VPS, GPU, DDR5, "
+        "Dota, Bekasi, Cikarang, Pekayon. "
+        "If the audio contains only silence or unintelligible noise, output an empty string. "
+        "Output ONLY the clean spoken transcript with no quotes, labels, or commentary."
+    )
+
     b64_wav = base64.b64encode(wav_bytes).decode("ascii")
     payload = {
         "contents": [
             {
                 "parts": [
-                    {
-                        "text": "Transcribe this spoken audio verbatim in its natural Indonesian or English words. Output ONLY the exact spoken transcript without quotes or explanation."
-                    },
+                    {"text": prompt},
                     {"inlineData": {"mimeType": "audio/wav", "data": b64_wav}},
                 ]
             }
-        ]
+        ],
+        "generationConfig": {
+            "temperature": 0.0,
+        },
     }
     try:
-        async with httpx.AsyncClient(timeout=18.0) as client:
-            resp = await client.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/{stt_model}:generateContent?key={api_key}",
-                json=payload,
-            )
-            if resp.status_code in (401, 403, 429):
-                _GEMINI_STT_COOLDOWN_UNTIL = time.monotonic() + 90.0
-                return None
-            if resp.status_code != 200:
-                return None
-            cands = resp.json().get("candidates") or []
-            if not cands:
-                return None
-            parts = (cands[0].get("content") or {}).get("parts") or []
-            text = "".join(str(p.get("text") or "") for p in parts).strip()
-            return text or None
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            for model_name in models_to_try:
+                resp = await client.post(
+                    f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}",
+                    json=payload,
+                )
+                if resp.status_code in (401, 403, 429):
+                    _GEMINI_STT_COOLDOWN_UNTIL = time.monotonic() + 90.0
+                    return None
+                if resp.status_code != 200:
+                    continue
+                cands = resp.json().get("candidates") or []
+                if not cands:
+                    continue
+                parts = (cands[0].get("content") or {}).get("parts") or []
+                raw_text = "".join(str(p.get("text") or "") for p in parts)
+                cleaned = _clean_stt_transcript(raw_text)
+                if cleaned:
+                    return cleaned
     except Exception:
         return None
+    return None
 
 
 async def transcribe_audio(
@@ -342,7 +385,7 @@ async def transcribe_audio(
     *,
     lang: str = "id-ID",
 ) -> dict[str, Any]:
-    """Convert browser mic audio (webm/ogg/wav) via ffmpeg and transcribe with Gemini + Google fallback."""
+    """Convert browser mic audio (webm/ogg/wav) via ffmpeg speech-clarity filter and transcribe with Gemini + Google fallback."""
     if not audio_bytes or len(audio_bytes) < 64:
         return {"ok": False, "text": "", "error": "Recorded audio is empty."}
 
@@ -353,13 +396,37 @@ async def transcribe_audio(
             return {"ok": False, "text": "", "error": "ffmpeg is required to decode non-WAV audio."}
 
         def _convert() -> bytes:
+            enhanced_cmd = [
+                ffmpeg_bin,
+                "-y",
+                "-i",
+                "pipe:0",
+                "-af",
+                "highpass=f=85,lowpass=f=7600,afftdn=nf=-25,loudnorm=I=-16:TP=-1.5:LRA=11",
+                "-ar",
+                "16000",
+                "-ac",
+                "1",
+                "-f",
+                "wav",
+                "pipe:1",
+            ]
             proc = subprocess.run(
+                enhanced_cmd,
+                input=audio_bytes,
+                capture_output=True,
+                timeout=14.0,
+            )
+            if proc.returncode == 0 and proc.stdout:
+                return proc.stdout
+            # Safe fallback if ffmpeg build lacks afftdn/loudnorm filters
+            plain = subprocess.run(
                 [ffmpeg_bin, "-y", "-i", "pipe:0", "-ar", "16000", "-ac", "1", "-f", "wav", "pipe:1"],
                 input=audio_bytes,
                 capture_output=True,
                 timeout=12.0,
             )
-            return proc.stdout if proc.returncode == 0 else b""
+            return plain.stdout if plain.returncode == 0 else b""
 
         wav_bytes = await asyncio.to_thread(_convert)
         if not wav_bytes:
@@ -370,7 +437,7 @@ async def transcribe_audio(
 
     gemini_key = _read_bridge_env_value("GEMINI_API_KEY")
     if gemini_key:
-        gem_text = await _transcribe_with_gemini(wav_bytes, gemini_key)
+        gem_text = await _transcribe_with_gemini(wav_bytes, gemini_key, lang=lang)
         if gem_text:
             return {"ok": True, "text": gem_text, "lang": lang, "engine": "gemini"}
 

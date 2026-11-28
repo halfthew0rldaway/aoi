@@ -60,6 +60,7 @@ function writeStorageStr(key: string, value: string): void {
 
 interface SpeechRecognitionAlternativeLike {
   transcript: string;
+  confidence?: number;
 }
 
 interface SpeechRecognitionResultLike {
@@ -84,6 +85,7 @@ interface SpeechRecognitionLike {
   lang: string;
   continuous: boolean;
   interimResults: boolean;
+  maxAlternatives?: number;
   onstart: (() => void) | null;
   onend: (() => void) | null;
   onerror: ((event: SpeechRecognitionErrorEventLike) => void) | null;
@@ -375,33 +377,51 @@ export function useFridayVoice(
         audioCtxRef.current = ctx;
         const source = ctx.createMediaStreamSource(stream);
         const analyser = ctx.createAnalyser();
-        analyser.fftSize = 256;
+        analyser.fftSize = 512;
+        analyser.smoothingTimeConstant = 0.35;
         source.connect(analyser);
         const data = new Uint8Array(analyser.frequencyBinCount);
+
+        // Focus VAD on human speech band (300 Hz - 3400 Hz) to ignore fan/AC rumble
+        const hzPerBin = (ctx.sampleRate || 48000) / analyser.fftSize;
+        const minBin = Math.max(1, Math.floor(300 / hzPerBin));
+        const maxBin = Math.min(data.length - 1, Math.ceil(3400 / hzPerBin));
+        const bandCount = Math.max(1, maxBin - minBin + 1);
 
         const startedAt = Date.now();
         let heardSpeech = false;
         let lastSoundAt = startedAt;
+        let noiseFloor = 0.02;
+        let noiseSamples = 0;
 
         const sample = () => {
           analyser.getByteFrequencyData(data);
           let sum = 0;
-          for (let i = 0; i < data.length; i += 1) {
+          for (let i = minBin; i <= maxBin; i += 1) {
             sum += data[i];
           }
-          const level = Math.min(1, (sum / data.length / 255) * 2.4);
+          const level = Math.min(1, (sum / bandCount / 255) * 2.8);
           setAudioLevel(level);
 
           if (onSilenceAutoStop) {
             const now = Date.now();
-            if (level > 0.05) {
+            const elapsed = now - startedAt;
+            if (elapsed < 350) {
+              noiseSamples += 1;
+              noiseFloor = noiseFloor + (level - noiseFloor) / noiseSamples;
+            }
+            const speechThreshold = Math.max(0.045, Math.min(0.18, noiseFloor * 1.9));
+            if (level > speechThreshold) {
               heardSpeech = true;
               lastSoundAt = now;
             } else if (
               heardSpeech &&
-              now - startedAt > 1100 &&
-              now - lastSoundAt > 1700
+              elapsed > 950 &&
+              now - lastSoundAt > 1450
             ) {
+              onSilenceAutoStop();
+              return;
+            } else if (!heardSpeech && elapsed > 6500) {
               onSilenceAutoStop();
               return;
             }
@@ -426,7 +446,19 @@ export function useFridayVoice(
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            channelCount: 1,
+          },
+        });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
       streamRef.current = stream;
       attachMicMeter(stream);
     } catch {
@@ -507,7 +539,19 @@ export function useFridayVoice(
       return;
     }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            channelCount: 1,
+          },
+        });
+      } catch {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      }
       streamRef.current = stream;
       const mimeType = [
         "audio/webm;codecs=opus",
@@ -546,10 +590,7 @@ export function useFridayVoice(
 
         setIsTranscribing(true);
         try {
-          const res = await nexusApi.transcribeAudioBlob(
-            blob,
-            lang === "auto" ? "id-ID" : lang,
-          );
+          const res = await nexusApi.transcribeAudioBlob(blob, lang);
           if (res.ok && res.text) {
             emitTranscript(res.text);
           } else {
@@ -606,8 +647,10 @@ export function useFridayVoice(
         rec.lang = lang === "auto" ? "id-ID" : lang;
         rec.continuous = false;
         rec.interimResults = true;
+        rec.maxAlternatives = 3;
 
         let committed = "";
+        let latestInterim = "";
         let fellBackToRecorder = false;
 
         rec.onstart = () => {
@@ -620,7 +663,17 @@ export function useFridayVoice(
           let finalText = "";
           for (let i = event.resultIndex; i < event.results.length; i += 1) {
             const res = event.results[i];
-            const text = res[0]?.transcript ?? "";
+            let bestAlt = res[0];
+            for (let a = 1; a < res.length; a += 1) {
+              const cand = res[a];
+              if (
+                typeof cand?.confidence === "number" &&
+                cand.confidence > (bestAlt?.confidence ?? 0)
+              ) {
+                bestAlt = cand;
+              }
+            }
+            const text = bestAlt?.transcript ?? "";
             if (res.isFinal) {
               finalText += text;
             } else {
@@ -630,13 +683,16 @@ export function useFridayVoice(
           if (finalText.trim()) {
             committed = `${committed} ${finalText}`.trim();
           }
+          latestInterim = interim.trim();
           setInterimTranscript((committed + " " + interim).trim());
         };
 
         rec.onerror = (event) => {
           const code = event.error;
           if (
-            (code === "network" || code === "service-not-allowed") &&
+            (code === "network" ||
+              code === "service-not-allowed" ||
+              (code === "no-speech" && !committed.trim())) &&
             canRecordMedia()
           ) {
             fellBackToRecorder = true;
@@ -671,7 +727,7 @@ export function useFridayVoice(
           if (fellBackToRecorder) return;
           stopMicMeter();
           setIsListening(false);
-          const finalPayload = committed.trim();
+          const finalPayload = (committed || latestInterim).trim();
           setInterimTranscript("");
           recognitionRef.current = null;
           if (finalPayload) {
