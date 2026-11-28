@@ -432,6 +432,36 @@ const ChatComposer = React.memo(function ChatComposer({
     }
   }, []);
 
+  const prevStreamingRef = React.useRef(isStreaming);
+
+  // Keep composer focused on desktop mount and after replies finish (unless user is typing elsewhere)
+  React.useEffect(() => {
+    const isDesktop =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(pointer: fine)").matches;
+    if (isDesktop) {
+      textareaRef.current?.focus({ preventScroll: true });
+    }
+  }, [textareaRef]);
+
+  React.useEffect(() => {
+    const wasStreaming = prevStreamingRef.current;
+    prevStreamingRef.current = isStreaming;
+    if (wasStreaming && !isStreaming) {
+      const active = document.activeElement;
+      const inOtherField =
+        active instanceof HTMLInputElement ||
+        active instanceof HTMLSelectElement ||
+        (active instanceof HTMLTextAreaElement && active !== textareaRef.current);
+      if (!inOtherField) {
+        window.requestAnimationFrame(() => {
+          textareaRef.current?.focus({ preventScroll: true });
+        });
+      }
+    }
+  }, [isStreaming, textareaRef]);
+
   const submitDraft = React.useCallback(() => {
     const trimmed = draft.trim();
     if ((!trimmed && attachments.length === 0) || isStreaming) return;
@@ -442,6 +472,9 @@ const ChatComposer = React.memo(function ChatComposer({
       textareaRef.current.style.height = "auto";
     }
     onSendMessage(trimmed, outgoingAtts);
+    window.requestAnimationFrame(() => {
+      textareaRef.current?.focus({ preventScroll: true });
+    });
   }, [attachments, draft, isStreaming, onSendMessage, textareaRef]);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -652,10 +685,13 @@ const ChatComposer = React.memo(function ChatComposer({
             }}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
-            placeholder="Ask Friday, Ctrl+V a screenshot, drop PDF/code, or tap Voice..."
+            placeholder={
+              isStreaming
+                ? "Friday is replying — keep typing your next message..."
+                : "Ask Friday, Ctrl+V a screenshot, drop PDF/code, or tap Voice..."
+            }
             aria-label="Message Friday"
-            disabled={isStreaming}
-            className="max-h-36 min-h-[38px] min-w-0 flex-1 resize-none bg-transparent px-2 py-2 text-[14px] leading-snug text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-60"
+            className="max-h-36 min-h-[38px] min-w-0 flex-1 resize-none bg-transparent px-2 py-2 text-[14px] leading-snug text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
           />
 
           <button
