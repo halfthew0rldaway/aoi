@@ -16,9 +16,11 @@ import {
 } from "lucide-react";
 
 import type { PreviewArtifact } from "@/components/chat/chat-storage";
+import { MediaEmbedFrame } from "@/components/media/MediaEmbedFrame";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
+import { parseMediaEmbedUrl } from "@/lib/media-embed";
 import { cn } from "@/lib/utils";
 
 export interface ArtifactPreviewDrawerProps {
@@ -155,6 +157,7 @@ export function ArtifactPreviewDrawer({
     }
 
     if (artifact.kind === "url") {
+      const mediaItem = parseMediaEmbedUrl(artifact.content, artifact.title);
       return (
         <div className="flex h-full flex-col bg-[var(--bg-base)]">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-2)]/60 px-3.5 py-2 text-xs text-[var(--text-secondary)]">
@@ -168,20 +171,34 @@ export function ArtifactPreviewDrawer({
               <span>Open in new tab</span>
             </button>
           </div>
-          <div className="flex items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-1)] px-3.5 py-2 text-xs text-[var(--text-muted)]">
-            <AlertTriangle className="size-3.5 shrink-0 text-[#facc15]" strokeWidth={1.5} />
-            <span>
-              Some external sites block embedded previews via X-Frame-Options. If blank, use Open in new tab.
-            </span>
-          </div>
-          <iframe
-            key={frameKey}
-            title={artifact.title}
-            sandbox="allow-scripts allow-forms allow-popups allow-same-origin"
-            referrerPolicy="strict-origin-when-cross-origin"
-            src={artifact.content}
-            className="min-h-[360px] w-full flex-1 bg-[#09090b]"
-          />
+          {mediaItem ? (
+            <div className="flex flex-1 flex-col justify-center overflow-auto p-4">
+              <div className="mx-auto w-full max-w-3xl">
+                <MediaEmbedFrame
+                  key={`${mediaItem.id}-${frameKey}`}
+                  item={mediaItem}
+                  variant="drawer"
+                />
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="flex items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-1)] px-3.5 py-2 text-xs text-[var(--text-muted)]">
+                <AlertTriangle className="size-3.5 shrink-0 text-[#facc15]" strokeWidth={1.5} />
+                <span>
+                  Some external sites block embedded previews via X-Frame-Options. If blank, use Open in new tab.
+                </span>
+              </div>
+              <iframe
+                key={frameKey}
+                title={artifact.title}
+                sandbox="allow-scripts allow-forms allow-popups allow-same-origin"
+                referrerPolicy="strict-origin-when-cross-origin"
+                src={artifact.content}
+                className="min-h-[360px] w-full flex-1 bg-[#09090b]"
+              />
+            </>
+          )}
         </div>
       );
     }

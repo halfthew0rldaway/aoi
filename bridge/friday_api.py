@@ -2174,7 +2174,10 @@ def create_app(
                     return FileResponse(candidate)
             return FileResponse(
                 resolved_dist / "index.html",
-                headers={"Cache-Control": "no-store"},
+                headers={
+                    "Cache-Control": "no-store",
+                    "Referrer-Policy": "strict-origin-when-cross-origin",
+                },
             )
 
     @app.on_event("startup")

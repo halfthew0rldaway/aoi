@@ -9,6 +9,7 @@ import {
   X,
 } from "lucide-react";
 
+import { MediaEmbedFrame } from "@/components/media/MediaEmbedFrame";
 import { useMediaPlayer } from "@/contexts/MediaPlayerContext";
 import { cn } from "@/lib/utils";
 
@@ -38,8 +39,6 @@ export function DockedMediaPlayer() {
   const prevItem = queue[(activeIdx - 1 + queue.length) % queue.length];
   const nextItem = queue[(activeIdx + 1) % queue.length];
 
-  const isAudioCompact =
-    current.aspect === "spotify_compact" || current.aspect === "audio";
   const isPortrait = current.aspect === "portrait";
 
   return (
@@ -127,33 +126,12 @@ export function DockedMediaPlayer() {
 
       {/* Embedded Player Frame (keeps playing in DOM even when minimized -> hidden visually) */}
       <div className={cn("p-2", minimized && "hidden")}>
-        {current.platform === "video_file" ? (
-          <video
-            controls
-            autoPlay
-            playsInline
-            src={current.embedUrl}
-            className="aspect-video w-full rounded-lg bg-black"
-          />
-        ) : current.platform === "audio_file" ? (
-          <audio controls autoPlay src={current.embedUrl} className="w-full" />
-        ) : (
-          <iframe
-            key={current.id}
-            src={current.embedUrl}
-            title={current.title}
-            allow="autoplay; encrypted-media; picture-in-picture; fullscreen; clipboard-write"
-            allowFullScreen
-            className={cn(
-              "w-full rounded-lg border-0 bg-black",
-              isAudioCompact
-                ? "h-[152px]"
-                : isPortrait
-                  ? "h-[360px]"
-                  : "aspect-video",
-            )}
-          />
-        )}
+        <MediaEmbedFrame
+          key={current.id}
+          item={current}
+          variant="docked"
+          autoPlayDirect
+        />
       </div>
 
       {/* Queue Strip when 2+ items pinned */}

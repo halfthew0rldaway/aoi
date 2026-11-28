@@ -92,7 +92,7 @@ Then update your local `ACCESS_CREDENTIALS.local.md`.
 
 - **Loopback Isolation:** AOI (`127.0.0.1:18895`) and Caddy auth gateway (`127.0.0.1:18896`) never bind to public interfaces; OpenClaw (`18789`) is strictly Tailscale/loopback only.
 - **Full Auth Coverage:** Caddy Basic Auth gates `/*` (both static SPA HTML and all `GET`/`POST`/`DELETE` `/api/*` endpoints) and strips `Authorization` upstream (`header_up -Authorization`).
-- **Headers & Limits:** `HSTS` (1y), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`, `X-Robots-Tag: noindex, nofollow, noarchive`, `Permissions-Policy`, 15 MB request body cap, and raw-IP HTTP probes aborted.
+- **Headers & Limits:** `HSTS` (1y), `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-Robots-Tag: noindex, nofollow, noarchive`, `Permissions-Policy`, 15 MB request body cap, and raw-IP HTTP probes aborted.
 - **UFW Firewall:** Default deny incoming; allows `tailscale0`, rate-limits `22/tcp`, allows `80/tcp` & `443/tcp`.
 - **SSH Hardening (`/etc/ssh/sshd_config.d/00-aoi-hardening.conf`):** `PermitRootLogin no`, `PasswordAuthentication no`, `PubkeyAuthentication yes`, `MaxAuthTries 3`.
 - **Fail2ban:** Active jails `sshd` and `caddy-aoi` (6× HTTP `401` in 10m → 24h ban; `ignoreip` protects `127.0.0.1/8` and `100.64.0.0/10`).
