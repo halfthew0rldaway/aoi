@@ -31,6 +31,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { getSavedVoiceConfig } from "@/components/chat/useFridayVoice";
 import { nexusApi } from "@/lib/api";
 import { PROTOCOL_META } from "@/lib/humanize";
 import { cn } from "@/lib/utils";
@@ -144,8 +145,11 @@ export function TopBar({
     if (!morningBrief?.spoken_summary || speakingBrief) return;
     setSpeakingBrief(true);
     try {
+      const cfg = getSavedVoiceConfig();
       const blob = await nexusApi.synthesizeSpeechBlob(morningBrief.spoken_summary, {
-        lang: "id-ID",
+        lang: cfg.lang === "auto" ? "id-ID" : cfg.lang,
+        voice_id: cfg.voiceId,
+        rate: cfg.rate,
       });
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);

@@ -1004,7 +1004,22 @@ def test_voice_endpoints_tts_and_stt(tmp_path: Path) -> None:
     v_explicit_id, _ = resolve_voice_and_lang("Hari ini cuacanya cerah banget", lang="id-ID")
     assert v_explicit_id == "id-ID-GadisNeural"
     v_gem_fb, _ = resolve_voice_and_lang("Besok kuliah pagi", lang="auto", voice_id="gemini:Fenrir")
-    assert v_gem_fb == "en-US-AndrewMultilingualNeural"
+    assert v_gem_fb == "id-ID-ArdiNeural"
+    v_gem_aoede, _ = resolve_voice_and_lang("Besok kuliah pagi", lang="auto", voice_id="gemini:Aoede")
+    assert v_gem_aoede == "en-US-EmmaMultilingualNeural"
+
+    prefs_get = client.get("/api/ops/preferences")
+    assert prefs_get.status_code == 200
+    assert prefs_get.json()["ok"] is True
+    assert "sync" in prefs_get.json()
+
+    prefs_put = client.put(
+        "/api/ops/preferences",
+        json={"voice_preset": "gemini:Aoede", "voice_lang": "id-ID", "voice_rate": 1.12, "ai_model": "deepseek-v4.1-flash:fast"},
+    )
+    assert prefs_put.status_code == 200
+    assert prefs_put.json()["preferences"]["voice_preset"] == "gemini:Aoede"
+    assert prefs_put.json()["preferences"]["ai_model"] == "deepseek-v4.1-flash:fast"
     v_en, _ = resolve_voice_and_lang("All systems are operating normally", lang="en-US")
     assert v_en == "en-US-EmmaMultilingualNeural"
 

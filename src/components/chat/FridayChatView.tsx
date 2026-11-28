@@ -1568,6 +1568,14 @@ export function FridayChatView({
           ? "Ollama"
           : "Local Brain";
 
+  const activeModelTitle =
+    providerOverride.model.trim() ||
+    chatStatus?.engines.remote_llm?.models?.[0] ||
+    chatStatus?.engines.ollama?.models?.[0] ||
+    (chatStatus?.active_engine === "openclaw_gateway"
+      ? "openclaw-friday"
+      : "deepseek-v4.1-flash:fast");
+
   const lastUserMsg =
     [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
   const lastAssistantMsg =
@@ -1698,6 +1706,21 @@ export function FridayChatView({
               <span className="truncate text-xs text-[var(--text-secondary)]">
                 · {mood.title}
               </span>
+              <span
+                title={`Active AI: ${activeModelTitle} (${engineLabel}) · Active Voice: ${voice.activeVoiceLabel} [${voice.ttsBackend.toUpperCase()}]${voice.openclawSynced ? " · Synced with OpenClaw" : ""}`}
+                className="inline-flex max-w-[260px] items-center gap-1.5 truncate rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
+              >
+                <span className="font-mono text-[10px] text-[var(--accent-soft)]">
+                  ACTIVE
+                </span>
+                <span className="truncate font-mono text-[var(--text-primary)]">
+                  {activeModelTitle}
+                </span>
+                <span className="text-[var(--text-muted)]">·</span>
+                <span className="truncate text-[var(--text-secondary)]">
+                  {voice.activeVoiceLabel}
+                </span>
+              </span>
             </div>
           </div>
 
@@ -1722,6 +1745,7 @@ export function FridayChatView({
                   model: e.target.value,
                 };
                 void handleSaveProvider(next);
+                void nexusApi.savePreferences({ ai_model: next.model }).catch(() => {});
               }}
               className="hidden h-8 max-w-[168px] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-xs text-[var(--text-secondary)] focus:border-[var(--accent-signal)] focus:outline-none sm:block"
             >

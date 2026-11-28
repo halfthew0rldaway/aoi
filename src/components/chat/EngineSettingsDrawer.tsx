@@ -372,10 +372,18 @@ export function EngineSettingsDrawer({
                       Voice &amp; Speech Output
                     </h3>
                   </div>
-                  <span className="text-[11px] font-mono text-[var(--text-muted)]">
-                    {voice.ttsBackend.toUpperCase()}
+                  <span
+                    title={`Active Voice: ${voice.activeVoiceLabel}`}
+                    className="truncate rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-1.5 py-0.5 text-[11px] font-mono text-[var(--accent-soft)]"
+                  >
+                    Active: {voice.activeVoiceLabel} ({voice.ttsBackend.toUpperCase()})
                   </span>
                 </div>
+                {voice.voiceFallbackNotice && (
+                  <p className="text-[11px] text-[var(--status-warning)]">
+                    {voice.voiceFallbackNotice}
+                  </p>
+                )}
 
                 <div>
                   <label

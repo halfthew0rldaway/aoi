@@ -30,9 +30,9 @@ VOICE_CATALOG: list[dict[str, str]] = [
 
 _GEMINI_FALLBACK_EDGE_MAP: dict[str, str] = {
     "Kore": "en-US-AvaMultilingualNeural",
-    "Aoede": "en-US-AvaMultilingualNeural",
+    "Aoede": "en-US-EmmaMultilingualNeural",
     "Puck": "en-US-AndrewMultilingualNeural",
-    "Fenrir": "en-US-AndrewMultilingualNeural",
+    "Fenrir": "id-ID-ArdiNeural",
 }
 
 _ID_HINT_RE = re.compile(
@@ -210,6 +210,7 @@ async def synthesize_speech_with_meta(
 
     gemini_key = _read_bridge_env_value("GEMINI_API_KEY")
     wants_gemini = req_voice.startswith("gemini:") or (not req_voice and bool(gemini_key))
+    fallback_from = ""
     if wants_gemini and gemini_key and not os.getenv("PYTEST_CURRENT_TEST"):
         gemini_voice = (
             req_voice.split(":", 1)[1] if req_voice.startswith("gemini:") else "Kore"
@@ -224,6 +225,7 @@ async def synthesize_speech_with_meta(
             if len(_TTS_CACHE) > _TTS_CACHE_MAX:
                 _TTS_CACHE.popitem(last=False)
             return result
+        fallback_from = f"gemini:{gemini_voice}"
 
     chosen_edge, resolved_lang = resolve_voice_and_lang(spoken, lang=lang, voice_id=req_voice or None)
     pct_delta = int(round((clamped_rate - 1.0) * 100))
@@ -240,6 +242,8 @@ async def synthesize_speech_with_meta(
                     buf.extend(chunk["data"])
             if len(buf) > 128:
                 meta = {"engine": "edge", "voice_id": chosen_edge}
+                if fallback_from:
+                    meta["fallback_from"] = fallback_from
                 result = (bytes(buf), "audio/mpeg", meta)
                 _TTS_CACHE[cache_key] = result
                 if len(_TTS_CACHE) > _TTS_CACHE_MAX:
@@ -263,7 +267,10 @@ async def synthesize_speech_with_meta(
 
         wav_bytes = await asyncio.to_thread(_run_espeak)
         if wav_bytes:
-            return wav_bytes, "audio/wav", {"engine": "espeak", "voice_id": f"espeak:{espeak_voice}"}
+            meta = {"engine": "espeak", "voice_id": f"espeak:{espeak_voice}"}
+            if fallback_from:
+                meta["fallback_from"] = fallback_from
+            return wav_bytes, "audio/wav", meta
 
     return b"", "audio/wav", {"engine": "none", "voice_id": "none"}
 

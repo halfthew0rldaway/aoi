@@ -1641,3 +1641,77 @@ class OpsEngine:
                 price_str = f"Rp {price:,}" if price > 0 else "No live price yet"
                 lines.append(f"• {slot}: {price_str} (Target Rp {target:,}) — {verdict}")
         return "\n".join(lines)
+
+    # ── AOI <-> Friday / OpenClaw Shared Preferences & Active State Sync ──────
+
+    _DEFAULT_PREFS: dict[str, Any] = {
+        "voice_preset": "gemini:Kore",
+        "voice_lang": "auto",
+        "voice_rate": 1.06,
+        "auto_speak": True,
+        "ai_model": "",
+        "updated_at": "",
+    }
+
+    def get_aoi_preferences(self) -> dict[str, Any]:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT value FROM ops_kv WHERE key = 'aoi_preferences'"
+                ).fetchone()
+            finally:
+                conn.close()
+        prefs = dict(self._DEFAULT_PREFS)
+        if row and row["value"]:
+            try:
+                parsed = json.loads(row["value"])
+                if isinstance(parsed, dict):
+                    for k in prefs:
+                        if k in parsed and parsed[k] is not None:
+                            prefs[k] = parsed[k]
+            except json.JSONDecodeError:
+                pass
+        return prefs
+
+    def update_aoi_preferences(self, patch: dict[str, Any]) -> dict[str, Any]:
+        self.ensure_schema()
+        current = self.get_aoi_preferences()
+        if "voice_preset" in patch and isinstance(patch["voice_preset"], str) and patch["voice_preset"].strip():
+            current["voice_preset"] = patch["voice_preset"].strip()[:80]
+        if "voice_lang" in patch and patch["voice_lang"] in {"auto", "en-US", "id-ID"}:
+            current["voice_lang"] = patch["voice_lang"]
+        if "voice_rate" in patch and patch["voice_rate"] is not None:
+            try:
+                rate = float(patch["voice_rate"])
+                current["voice_rate"] = round(max(0.75, min(1.5, rate)), 2)
+            except (TypeError, ValueError):
+                pass
+        if "auto_speak" in patch and isinstance(patch["auto_speak"], bool):
+            current["auto_speak"] = patch["auto_speak"]
+        if "ai_model" in patch and isinstance(patch["ai_model"], str):
+            current["ai_model"] = patch["ai_model"].strip()[:120]
+        current["updated_at"] = _now_wib_str()
+
+        payload_str = json.dumps(current, ensure_ascii=False)
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "INSERT OR REPLACE INTO ops_kv (key, value) VALUES ('aoi_preferences', ?)",
+                    (payload_str,),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+        # Mirror active AOI state into OpenClaw/Friday workspace so CLI agents stay in sync
+        if not os.getenv("PYTEST_CURRENT_TEST") and self.workspace_dir.is_dir():
+            try:
+                state_path = self.workspace_dir / "aoi_active_state.json"
+                state_path.write_text(payload_str, encoding="utf-8")
+            except OSError:
+                pass
+
+        return current

@@ -408,4 +408,46 @@ describe("FridayChatView (Main Room, Live Preview, Voice & Fallbacks)", () => {
     const docked = await screen.findByLabelText(/Persistent media player/i);
     expect(docked).toBeInTheDocument();
   });
+
+  it("updates active voice badge and sends selected voice_id instead of sticking to default", async () => {
+    vi.spyOn(nexusApi, "fetchChatStatus").mockResolvedValue(SAMPLE_STATUS);
+    vi.spyOn(nexusApi, "fetchPreferences").mockRejectedValue(new Error("offline"));
+    vi.spyOn(nexusApi, "savePreferences").mockRejectedValue(new Error("offline"));
+    const ttsSpy = vi
+      .spyOn(nexusApi, "synthesizeSpeechBlob")
+      .mockResolvedValue(new Blob(["fake-wav"], { type: "audio/wav" }));
+    vi.spyOn(nexusApi, "streamChat").mockImplementation(async (_payload, onEvent) => {
+      onEvent({
+        type: "done",
+        data: {
+          full_text: "Suara baru sudah aktif.",
+          engine: "local_brain",
+          model: "friday-local-brain",
+          fallback: false,
+          latency_ms: 4,
+        },
+      });
+    });
+
+    render(<FridayChatView pulse={SAMPLE_PULSE} onAuthRequired={vi.fn()} />);
+
+    // Open Live Voice overlay and change voice model from default Kore to Aoede
+    fireEvent.click(screen.getByRole("button", { name: /Start Friday live voice mode/i }));
+    const voiceSelect = await screen.findByLabelText(/Select neural voice/i);
+    fireEvent.change(voiceSelect, { target: { value: "gemini:Aoede" } });
+
+    expect(
+      screen.getByText(/Active: Gemini Aoede \(Expressive Natural\)/i),
+    ).toBeInTheDocument();
+
+    // Send a fallback voice message and verify TTS uses gemini:Aoede
+    const voiceInput = screen.getByLabelText(/Voice mode fallback message input/i);
+    fireEvent.change(voiceInput, { target: { value: "Test suara Aoede" } });
+    fireEvent.submit(voiceInput.closest("form")!);
+
+    await waitFor(() => {
+      expect(ttsSpy).toHaveBeenCalled();
+    });
+    expect(ttsSpy.mock.calls[0]?.[1]?.voice_id).toBe("gemini:Aoede");
+  });
 });

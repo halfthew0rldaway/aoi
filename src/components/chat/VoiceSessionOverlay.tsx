@@ -153,11 +153,21 @@ export function VoiceSessionOverlay({
             <AudioLines className="size-4" strokeWidth={1.5} />
           </div>
           <div className="min-w-0">
-            <h2 className="truncate text-sm font-medium text-[var(--text-primary)]">
-              Friday Live Voice
-            </h2>
+            <div className="flex items-center gap-2">
+              <h2 className="truncate text-sm font-medium text-[var(--text-primary)]">
+                Friday Live Voice
+              </h2>
+              <Badge
+                variant="accent"
+                title={`Active voice: ${voice.activeVoiceLabel} (${voice.ttsBackend.toUpperCase()})`}
+                className="hidden border-[var(--accent-signal)]/40 bg-[var(--accent-muted)] font-mono text-[10px] text-[var(--accent-soft)] sm:inline-flex"
+              >
+                Active: {voice.activeVoiceLabel} · {voice.ttsBackend.toUpperCase()}
+              </Badge>
+            </div>
             <p className="truncate text-xs text-[var(--text-secondary)]">
-              {moodTitle} · {engineLabel} · {voice.activeVoiceLabel}
+              {moodTitle} · {engineLabel}
+              {voice.voiceFallbackNotice ? ` · ${voice.voiceFallbackNotice}` : ""}
             </p>
           </div>
         </div>

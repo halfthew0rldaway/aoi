@@ -508,10 +508,64 @@ export const nexusApi = {
     });
     await ensureOk(response);
     const blob = await response.blob();
-    const enriched = blob as Blob & { voiceEngine?: string; voiceId?: string };
+    const enriched = blob as Blob & {
+      voiceEngine?: string;
+      voiceId?: string;
+      voiceFallbackFrom?: string;
+    };
     enriched.voiceEngine = response.headers.get("X-Friday-Voice-Engine") ?? undefined;
     enriched.voiceId = response.headers.get("X-Friday-Voice-Id") ?? undefined;
+    enriched.voiceFallbackFrom = response.headers.get("X-Friday-Voice-Fallback") ?? undefined;
     return blob;
+  },
+
+  async fetchPreferences(): Promise<{
+    ok: boolean;
+    preferences: {
+      voice_preset: string;
+      voice_lang: string;
+      voice_rate: number;
+      auto_speak: boolean;
+      ai_model: string;
+      updated_at?: string;
+    };
+    sync?: {
+      openclaw_reachable: boolean;
+      openclaw_url: string;
+      active_engine: string;
+      active_model: string;
+    };
+  }> {
+    return requestJson("/api/ops/preferences");
+  },
+
+  async savePreferences(patch: {
+    voice_preset?: string;
+    voice_lang?: string;
+    voice_rate?: number;
+    auto_speak?: boolean;
+    ai_model?: string;
+  }): Promise<{
+    ok: boolean;
+    preferences: {
+      voice_preset: string;
+      voice_lang: string;
+      voice_rate: number;
+      auto_speak: boolean;
+      ai_model: string;
+      updated_at?: string;
+    };
+    sync?: {
+      openclaw_reachable: boolean;
+      openclaw_url: string;
+      active_engine: string;
+      active_model: string;
+    };
+  }> {
+    return requestJson("/api/ops/preferences", {
+      method: "PUT",
+      body: JSON.stringify(patch),
+    });
   },
 
   async transcribeAudioBlob(

@@ -23,6 +23,23 @@ const STORAGE_VOICE_LANG_KEY = "nexus_friday_lang_v1";
 const STORAGE_VOICE_RATE_KEY = "nexus_friday_rate_v1";
 const STORAGE_VOICE_AUTOSPEAK_KEY = "nexus_friday_autospeak_v1";
 
+export function getSavedVoiceConfig(): {
+  voiceId: string;
+  lang: VoiceLanguage;
+  rate: number;
+} {
+  const rawPreset = readStorageStr(STORAGE_VOICE_PRESET_KEY, "gemini:Kore");
+  const voiceId = VOICE_PRESETS.some((p) => p.id === rawPreset)
+    ? rawPreset
+    : "gemini:Kore";
+  const rawLang = readStorageStr(STORAGE_VOICE_LANG_KEY, "auto");
+  const lang: VoiceLanguage =
+    rawLang === "en-US" || rawLang === "id-ID" ? rawLang : "auto";
+  const n = Number(readStorageStr(STORAGE_VOICE_RATE_KEY, "1.06"));
+  const rate = Number.isFinite(n) && n >= 0.75 && n <= 1.5 ? n : 1.06;
+  return { voiceId, lang, rate };
+}
+
 function readStorageStr(key: string, fallback: string): string {
   if (typeof window === "undefined" || !window.localStorage) return fallback;
   try {
@@ -125,6 +142,8 @@ export interface FridayVoiceControls {
   isSpeaking: boolean;
   ttsBackend: "gemini" | "edge" | "espeak" | "browser";
   activeVoiceLabel: string;
+  voiceFallbackNotice: string | null;
+  openclawSynced: boolean;
   interimTranscript: string;
   audioLevel: number;
   lang: VoiceLanguage;
@@ -168,15 +187,21 @@ export function useFridayVoice(
   );
   const ttsSupported = typeof window !== "undefined";
 
+  const initialVoicePreset = React.useMemo(() => getSavedVoiceConfig().voiceId, []);
   const [isListening, setIsListening] = React.useState(false);
   const [isTranscribing, setIsTranscribing] = React.useState(false);
   const [isSpeaking, setIsSpeaking] = React.useState(false);
   const [ttsBackend, setTtsBackend] = React.useState<
     "gemini" | "edge" | "espeak" | "browser"
-  >("gemini");
-  const [activeVoiceLabel, setActiveVoiceLabel] = React.useState(
-    "Gemini Kore (Warm & Sharp)",
+  >(() => (initialVoicePreset.startsWith("gemini:") ? "gemini" : "edge"));
+  const [activeVoiceLabel, setActiveVoiceLabel] = React.useState(() => {
+    const preset = VOICE_PRESETS.find((v) => v.id === initialVoicePreset);
+    return preset?.label ?? initialVoicePreset;
+  });
+  const [voiceFallbackNotice, setVoiceFallbackNotice] = React.useState<string | null>(
+    null,
   );
+  const [openclawSynced, setOpenclawSynced] = React.useState(false);
   const [interimTranscript, setInterimTranscript] = React.useState("");
   const [audioLevel, setAudioLevel] = React.useState(0);
 
@@ -184,10 +209,9 @@ export function useFridayVoice(
     const saved = readStorageStr(STORAGE_VOICE_LANG_KEY, "auto");
     return saved === "en-US" || saved === "id-ID" ? saved : "auto";
   });
-  const [voicePreset, setVoicePresetState] = React.useState<string>(() => {
-    const saved = readStorageStr(STORAGE_VOICE_PRESET_KEY, "gemini:Kore");
-    return VOICE_PRESETS.some((p) => p.id === saved) ? saved : "gemini:Kore";
-  });
+  const [voicePreset, setVoicePresetState] = React.useState<string>(
+    () => initialVoicePreset,
+  );
   const [autoSpeak, setAutoSpeakState] = React.useState<boolean>(() => {
     return readStorageStr(STORAGE_VOICE_AUTOSPEAK_KEY, "true") !== "false";
   });
@@ -200,30 +224,68 @@ export function useFridayVoice(
   const [selectedVoiceUri, setSelectedVoiceUri] = React.useState("");
   const [voiceError, setVoiceError] = React.useState<string | null>(null);
 
-  const setLang = React.useCallback((next: VoiceLanguage) => {
-    setLangState(next);
-    writeStorageStr(STORAGE_VOICE_LANG_KEY, next);
-  }, []);
+  const syncPrefsRemote = React.useCallback(
+    (patch: {
+      voice_preset?: string;
+      voice_lang?: string;
+      voice_rate?: number;
+      auto_speak?: boolean;
+    }) => {
+      void nexusApi
+        .savePreferences(patch)
+        .then((res) => {
+          if (res?.ok) {
+            setOpenclawSynced(Boolean(res.sync?.openclaw_reachable));
+          }
+        })
+        .catch(() => {
+          // offline / unauthenticated fallback stays in localStorage
+        });
+    },
+    [],
+  );
 
-  const setVoicePreset = React.useCallback((next: string) => {
-    setVoicePresetState(next);
-    writeStorageStr(STORAGE_VOICE_PRESET_KEY, next);
-    const preset = VOICE_PRESETS.find((v) => v.id === next);
-    if (preset) {
-      setActiveVoiceLabel(preset.label);
-    }
-  }, []);
+  const setLang = React.useCallback(
+    (next: VoiceLanguage) => {
+      setLangState(next);
+      writeStorageStr(STORAGE_VOICE_LANG_KEY, next);
+      syncPrefsRemote({ voice_lang: next });
+    },
+    [syncPrefsRemote],
+  );
 
-  const setAutoSpeak = React.useCallback((next: boolean) => {
-    setAutoSpeakState(next);
-    writeStorageStr(STORAGE_VOICE_AUTOSPEAK_KEY, String(next));
-  }, []);
+  const setVoicePreset = React.useCallback(
+    (next: string) => {
+      lockedTurnVoiceRef.current = null;
+      setVoicePresetState(next);
+      writeStorageStr(STORAGE_VOICE_PRESET_KEY, next);
+      const preset = VOICE_PRESETS.find((v) => v.id === next);
+      setActiveVoiceLabel(preset?.label ?? next);
+      setTtsBackend(next.startsWith("gemini:") ? "gemini" : "edge");
+      setVoiceFallbackNotice(null);
+      syncPrefsRemote({ voice_preset: next });
+    },
+    [syncPrefsRemote],
+  );
 
-  const setSpeechRate = React.useCallback((next: number) => {
-    const clamped = Math.max(0.75, Math.min(1.5, Number(next) || 1.06));
-    setSpeechRateState(clamped);
-    writeStorageStr(STORAGE_VOICE_RATE_KEY, String(clamped));
-  }, []);
+  const setAutoSpeak = React.useCallback(
+    (next: boolean) => {
+      setAutoSpeakState(next);
+      writeStorageStr(STORAGE_VOICE_AUTOSPEAK_KEY, String(next));
+      syncPrefsRemote({ auto_speak: next });
+    },
+    [syncPrefsRemote],
+  );
+
+  const setSpeechRate = React.useCallback(
+    (next: number) => {
+      const clamped = Math.max(0.75, Math.min(1.5, Number(next) || 1.06));
+      setSpeechRateState(clamped);
+      writeStorageStr(STORAGE_VOICE_RATE_KEY, String(clamped));
+      syncPrefsRemote({ voice_rate: clamped });
+    },
+    [syncPrefsRemote],
+  );
 
   const recognitionRef = React.useRef<SpeechRecognitionLike | null>(null);
   const recorderRef = React.useRef<MediaRecorder | null>(null);
@@ -719,7 +781,11 @@ export function useFridayVoice(
           return;
         }
 
-        const enriched = blob as Blob & { voiceEngine?: string; voiceId?: string };
+        const enriched = blob as Blob & {
+          voiceEngine?: string;
+          voiceId?: string;
+          voiceFallbackFrom?: string;
+        };
         if (enriched.voiceEngine === "gemini" || enriched.voiceEngine === "edge" || enriched.voiceEngine === "espeak") {
           setTtsBackend(enriched.voiceEngine);
         }
@@ -727,6 +793,16 @@ export function useFridayVoice(
           lockedTurnVoiceRef.current = enriched.voiceId;
           const preset = VOICE_PRESETS.find((v) => v.id === enriched.voiceId);
           setActiveVoiceLabel(preset?.label ?? enriched.voiceId);
+        }
+        if (enriched.voiceFallbackFrom) {
+          const fromPreset = VOICE_PRESETS.find(
+            (v) => v.id === enriched.voiceFallbackFrom,
+          );
+          setVoiceFallbackNotice(
+            `Rate-limited fallback from ${fromPreset?.label ?? enriched.voiceFallbackFrom}`,
+          );
+        } else {
+          setVoiceFallbackNotice(null);
         }
 
         const url = URL.createObjectURL(blob);
@@ -869,6 +945,56 @@ export function useFridayVoice(
     };
   }, [browserTtsAvailable, cleanupAudioElement, stopMicMeter]);
 
+  React.useEffect(() => {
+    let active = true;
+    void nexusApi
+      .fetchPreferences()
+      .then((res) => {
+        if (!active || !res?.ok || !res.preferences) return;
+        setOpenclawSynced(Boolean(res.sync?.openclaw_reachable));
+        const p = res.preferences;
+        if (p.voice_preset && VOICE_PRESETS.some((v) => v.id === p.voice_preset)) {
+          setVoicePresetState(p.voice_preset);
+          writeStorageStr(STORAGE_VOICE_PRESET_KEY, p.voice_preset);
+          const preset = VOICE_PRESETS.find((v) => v.id === p.voice_preset);
+          if (preset) setActiveVoiceLabel(preset.label);
+          setTtsBackend(p.voice_preset.startsWith("gemini:") ? "gemini" : "edge");
+        }
+        if (p.voice_lang === "auto" || p.voice_lang === "en-US" || p.voice_lang === "id-ID") {
+          setLangState(p.voice_lang);
+          writeStorageStr(STORAGE_VOICE_LANG_KEY, p.voice_lang);
+        }
+        if (typeof p.voice_rate === "number" && p.voice_rate >= 0.75 && p.voice_rate <= 1.5) {
+          setSpeechRateState(p.voice_rate);
+          writeStorageStr(STORAGE_VOICE_RATE_KEY, String(p.voice_rate));
+        }
+        if (typeof p.auto_speak === "boolean") {
+          setAutoSpeakState(p.auto_speak);
+          writeStorageStr(STORAGE_VOICE_AUTOSPEAK_KEY, String(p.auto_speak));
+        }
+      })
+      .catch(() => {
+        // ignore if offline/snapshot
+      });
+
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === STORAGE_VOICE_PRESET_KEY && e.newValue) {
+        if (VOICE_PRESETS.some((v) => v.id === e.newValue)) {
+          lockedTurnVoiceRef.current = null;
+          setVoicePresetState(e.newValue);
+          const preset = VOICE_PRESETS.find((v) => v.id === e.newValue);
+          if (preset) setActiveVoiceLabel(preset.label);
+          setTtsBackend(e.newValue.startsWith("gemini:") ? "gemini" : "edge");
+        }
+      }
+    };
+    window.addEventListener("storage", onStorage);
+    return () => {
+      active = false;
+      window.removeEventListener("storage", onStorage);
+    };
+  }, []);
+
   return {
     sttSupported,
     ttsSupported,
@@ -877,6 +1003,8 @@ export function useFridayVoice(
     isSpeaking,
     ttsBackend,
     activeVoiceLabel,
+    voiceFallbackNotice,
+    openclawSynced,
     interimTranscript,
     audioLevel,
     lang,

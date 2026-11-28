@@ -191,6 +191,14 @@ class ChatThreadsSyncRequest(BaseModel):
     threads: list[ChatThreadUpsertRequest] = Field(default_factory=list)
 
 
+class AoiPreferencesUpdateRequest(BaseModel):
+    voice_preset: str | None = Field(default=None, max_length=80)
+    voice_lang: str | None = Field(default=None, max_length=16)
+    voice_rate: float | None = Field(default=None, ge=0.75, le=1.5)
+    auto_speak: bool | None = None
+    ai_model: str | None = Field(default=None, max_length=120)
+
+
 class QuickDropCreateRequest(BaseModel):
     content: str = Field(default="", max_length=40_000)
     title: str = Field(default="", max_length=120)
@@ -998,6 +1006,44 @@ def create_app(
     async def get_voice_catalog() -> dict[str, Any]:
         return {"ok": True, "voices": VOICE_CATALOG}
 
+    @app.get("/api/ops/preferences")
+    async def get_ops_preferences() -> dict[str, Any]:
+        prefs = ops_engine.get_aoi_preferences()
+        status = await get_chat_status(
+            store=store,
+            override_model=prefs.get("ai_model") or None,
+        )
+        oc = (status.get("engines") or {}).get("openclaw_gateway") or {}
+        return {
+            "ok": True,
+            "preferences": prefs,
+            "sync": {
+                "openclaw_reachable": bool(oc.get("available")),
+                "openclaw_url": str(oc.get("url") or ""),
+                "active_engine": str(status.get("active_engine") or "snapshot"),
+                "active_model": str(status.get("active_model") or "friday-local-brain"),
+            },
+        }
+
+    @app.put("/api/ops/preferences", dependencies=[Depends(require_auth)])
+    async def put_ops_preferences(body: AoiPreferencesUpdateRequest) -> dict[str, Any]:
+        prefs = ops_engine.update_aoi_preferences(body.model_dump(exclude_none=True))
+        status = await get_chat_status(
+            store=store,
+            override_model=prefs.get("ai_model") or None,
+        )
+        oc = (status.get("engines") or {}).get("openclaw_gateway") or {}
+        return {
+            "ok": True,
+            "preferences": prefs,
+            "sync": {
+                "openclaw_reachable": bool(oc.get("available")),
+                "openclaw_url": str(oc.get("url") or ""),
+                "active_engine": str(status.get("active_engine") or "snapshot"),
+                "active_model": str(status.get("active_model") or "friday-local-brain"),
+            },
+        }
+
     # ── Chat Thread Cloud Sync (SQLite on VPS, with localStorage fallback) ────
 
     @app.get("/api/chat/threads")
@@ -1489,14 +1535,17 @@ def create_app(
         )
         if not audio_bytes:
             raise HTTPException(status_code=503, detail="Speech synthesis engine unavailable")
+        resp_headers = {
+            "Cache-Control": "no-store",
+            "X-Friday-Voice-Engine": meta.get("engine", "unknown"),
+            "X-Friday-Voice-Id": meta.get("voice_id", "unknown"),
+        }
+        if meta.get("fallback_from"):
+            resp_headers["X-Friday-Voice-Fallback"] = meta["fallback_from"]
         return Response(
             content=audio_bytes,
             media_type=media_type,
-            headers={
-                "Cache-Control": "no-store",
-                "X-Friday-Voice-Engine": meta.get("engine", "unknown"),
-                "X-Friday-Voice-Id": meta.get("voice_id", "unknown"),
-            },
+            headers=resp_headers,
         )
 
     @app.post("/api/voice/stt")
