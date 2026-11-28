@@ -83,6 +83,7 @@ export function ObsidianForceGraph({
     causal: true,
     skill: true,
     dream: true,
+    note: true,
   });
   const [forces, setForces] = React.useState<ForceParams>(DEFAULT_FORCE_PARAMS);
   const [hoveredLabel, setHoveredLabel] = React.useState<string | null>(null);
@@ -91,6 +92,7 @@ export function ObsidianForceGraph({
   const prevPositionsRef = React.useRef<Map<string, { x: number; y: number }>>(
     new Map(),
   );
+  const spawnTimesRef = React.useRef<Map<string, number>>(new Map());
   const simNodesRef = React.useRef<ObsidianSimNode[]>([]);
   const simEdgesRef = React.useRef<ObsidianSimEdge[]>([]);
   const alphaRef = React.useRef(1);
@@ -156,6 +158,7 @@ export function ObsidianForceGraph({
       causal: 0,
       skill: 0,
       dream: 0,
+      note: 0,
     };
     for (const n of built.nodes) {
       counts[n.kind] += 1;
@@ -166,7 +169,11 @@ export function ObsidianForceGraph({
   // Seed simulation nodes, preserving coordinates for surviving nodes and pre-settling smoothly
   React.useEffect(() => {
     const prev = prevPositionsRef.current;
+    const nowPerf = typeof performance !== "undefined" ? performance.now() : Date.now();
     const nextNodes = built.nodes.map((node) => {
+      if (!spawnTimesRef.current.has(node.id)) {
+        spawnTimesRef.current.set(node.id, nowPerf);
+      }
       const existing = prev.get(node.id);
       return existing ? { ...node, x: existing.x, y: existing.y } : { ...node };
     });
@@ -417,7 +424,25 @@ export function ObsidianForceGraph({
         const baseHex = isCascade
           ? "#3b82f6"
           : OBSIDIAN_GROUP_COLOR[node.kind];
-        const drawR = node.radius * (1 + focusBlend * 0.22);
+
+        // Smooth organic spawn scale + expanding halo when a new node enters the constellation
+        const spawnTs = spawnTimesRef.current.get(node.id) ?? 0;
+        const spawnElapsed = Math.max(0, timeMs - spawnTs);
+        const spawnProgress =
+          reducedMotion || spawnElapsed >= 950
+            ? 1
+            : Math.min(1, spawnElapsed / 950);
+        const easeOut = 1 - Math.pow(1 - spawnProgress, 3);
+        const drawR =
+          node.radius * (1 + focusBlend * 0.22) * (0.3 + 0.7 * easeOut);
+
+        if (!reducedMotion && spawnProgress < 1) {
+          ctx.beginPath();
+          ctx.arc(node.x, node.y, drawR + spawnProgress * 18, 0, Math.PI * 2);
+          ctx.strokeStyle = hexToRgba("#3b82f6", (1 - spawnProgress) * 0.72);
+          ctx.lineWidth = 1.5 / cam.zoom;
+          ctx.stroke();
+        }
 
         // Crisp outer hairline ring on hubs, focused, or cascade nodes
         if (

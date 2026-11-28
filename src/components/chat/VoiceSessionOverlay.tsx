@@ -13,7 +13,11 @@ import {
   X,
 } from "lucide-react";
 
-import type { FridayVoiceControls } from "@/components/chat/useFridayVoice";
+import type {
+  FridayVoiceControls,
+  VoiceLanguage,
+} from "@/components/chat/useFridayVoice";
+import { VOICE_PRESETS } from "@/components/chat/useFridayVoice";
 import { Badge } from "@/components/ui/badge";
 import {
   OrbComposing,
@@ -82,8 +86,9 @@ export function VoiceSessionOverlay({
         ? "speaking"
         : "idle";
 
-  const statusCopy =
-    phase === "listening"
+  const statusCopy = voice.isTranscribing
+    ? "Transcribing speech..."
+    : phase === "listening"
       ? "Listening to you..."
       : phase === "thinking"
         ? "Friday is thinking..."
@@ -92,6 +97,15 @@ export function VoiceSessionOverlay({
           : voice.sttSupported
             ? "Tap the orb or microphone to talk"
             : "Voice input unavailable — type below to hear Friday";
+
+  const cycleLang = () => {
+    const order: VoiceLanguage[] = ["auto", "id-ID", "en-US"];
+    const next = order[(order.indexOf(voice.lang) + 1) % order.length];
+    voice.setLang(next);
+  };
+
+  const langBadge =
+    voice.lang === "auto" ? "AUTO" : voice.lang === "id-ID" ? "ID" : "EN";
 
   const handleOrbClick = () => {
     if (phase === "thinking") {
@@ -143,22 +157,46 @@ export function VoiceSessionOverlay({
               Friday Live Voice
             </h2>
             <p className="truncate text-xs text-[var(--text-secondary)]">
-              {moodTitle} · {engineLabel}
+              {moodTitle} · {engineLabel} · {voice.activeVoiceLabel}
             </p>
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
+          <select
+            aria-label="Select neural voice"
+            value={voice.voicePreset}
+            onChange={(e) => voice.setVoicePreset(e.target.value)}
+            className="h-9 max-w-[180px] rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-xs text-[var(--text-secondary)] focus:border-[var(--accent-signal)] focus:outline-none"
+          >
+            {VOICE_PRESETS.map((v) => (
+              <option key={v.id || "auto"} value={v.id}>
+                {v.label}
+              </option>
+            ))}
+          </select>
+
           <button
             type="button"
-            onClick={() =>
-              voice.setLang(voice.lang === "en-US" ? "id-ID" : "en-US")
-            }
+            onClick={cycleLang}
             aria-label="Switch speech language"
             className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
           >
             <Globe className="size-3.5" strokeWidth={1.5} />
-            <span className="font-mono">{voice.lang === "en-US" ? "EN" : "ID"}</span>
+            <span className="font-mono">{langBadge}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              const speeds = [1.0, 1.06, 1.18];
+              const idx = speeds.findIndex((s) => Math.abs(s - voice.speechRate) < 0.03);
+              voice.setSpeechRate(speeds[(idx + 1) % speeds.length]);
+            }}
+            aria-label="Cycle speech rate"
+            className="hidden h-9 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-xs font-mono text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)] sm:inline-flex"
+          >
+            {voice.speechRate.toFixed(2).replace(/0$/, "")}x
           </button>
 
           <button

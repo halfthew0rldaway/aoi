@@ -1,5 +1,6 @@
 import * as React from "react";
-import { GitBranchPlus, RefreshCw, Search, X } from "lucide-react";
+import { motion } from "motion/react";
+import { BookOpen, FolderPlus, GitBranchPlus, RefreshCw, Search, Upload, X } from "lucide-react";
 
 import {
   buildConstellationLayout,
@@ -7,24 +8,17 @@ import {
 } from "@/components/graph/graph-layout";
 import { MemoryInspector } from "@/components/graph/MemoryInspector";
 import { NeuralConstellation } from "@/components/graph/NeuralConstellation";
-import { SimBar, type SimTelemetry } from "@/components/graph/SimBar";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
 import { ApiAuthError, nexusApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import type {
-  CascadeChain,
-  CascadeStep,
-  KnowledgeFilter,
-  MemoryGraphData,
-} from "@/types/nexus";
+import type { BrainFolderItem, KnowledgeFilter, MemoryGraphData } from "@/types/nexus";
 
 export interface NeuralLabViewProps {
   graphData: MemoryGraphData | null;
   knowledgeFilter?: KnowledgeFilter;
-  initialSimQuery?: string | null;
-  onSimQueryConsumed?: () => void;
   onRefreshGraph?: () => void | Promise<void>;
   onAuthRequired?: () => void;
+  onAskFriday?: (prompt: string) => void;
 }
 
 const EMPTY_GRAPH_DATA: MemoryGraphData = {
@@ -41,15 +35,15 @@ const FILTER_OPTIONS: readonly { id: KnowledgeFilter; label: string }[] = [
   { id: "edges", label: "Causal" },
   { id: "skills", label: "Skills" },
   { id: "dreams", label: "Dreams" },
+  { id: "notes", label: "Notes" },
 ];
 
 export function NeuralLabView({
   graphData,
   knowledgeFilter = "all",
-  initialSimQuery,
-  onSimQueryConsumed,
   onRefreshGraph,
   onAuthRequired,
+  onAskFriday,
 }: NeuralLabViewProps) {
   const reducedMotion = usePrefersReducedMotion();
   const baseGraph = graphData ?? EMPTY_GRAPH_DATA;
@@ -66,9 +60,13 @@ export function NeuralLabView({
   const [selectedSyntheticNode, setSelectedSyntheticNode] =
     React.useState<GraphNode3D | null>(null);
   const [inspectorOpen, setInspectorOpen] = React.useState(false);
-
-  const [cascadeSteps, setCascadeSteps] = React.useState<CascadeStep[]>([]);
-  const [revealedSteps, setRevealedSteps] = React.useState(0);
+  const [notesPanelOpen, setNotesPanelOpen] = React.useState(false);
+  const [folders, setFolders] = React.useState<BrainFolderItem[]>([]);
+  const [folderInput, setFolderInput] = React.useState("");
+  const [folderLabelInput, setFolderLabelInput] = React.useState("");
+  const [noteBusy, setNoteBusy] = React.useState(false);
+  const [noteStatusMsg, setNoteStatusMsg] = React.useState<string | null>(null);
+  const noteUploadRef = React.useRef<HTMLInputElement>(null);
 
   const searchTokenRef = React.useRef(0);
   const onAuthRequiredRef = React.useRef(onAuthRequired);
@@ -114,66 +112,16 @@ export function NeuralLabView({
     };
   }, [searchQuery]);
 
-  // Progressive step animation across matched causal edges during friday-sim cascade.
-  React.useEffect(() => {
-    if (cascadeSteps.length === 0) {
-      setRevealedSteps(0);
-      return;
-    }
-    if (reducedMotion || cascadeSteps.length === 1) {
-      setRevealedSteps(cascadeSteps.length);
-      return;
-    }
-
-    setRevealedSteps(1);
-    const interval = window.setInterval(() => {
-      setRevealedSteps((prev) => {
-        if (prev >= cascadeSteps.length) {
-          window.clearInterval(interval);
-          return prev;
-        }
-        return prev + 1;
-      });
-    }, 240);
-
-    return () => {
-      window.clearInterval(interval);
-    };
-  }, [cascadeSteps, reducedMotion]);
-
   const effectiveGraph = remoteGraph ?? baseGraph;
-
-  const { activeLabels, activeEdgeKeys } = React.useMemo(() => {
-    const labels = new Set<string>();
-    const edgeKeys = new Set<string>();
-    const count = Math.min(revealedSteps, cascadeSteps.length);
-    for (let i = 0; i < count; i += 1) {
-      const step = cascadeSteps[i];
-      if (!step) continue;
-      labels.add(step.from);
-      labels.add(step.to);
-      edgeKeys.add(`${step.from}->${step.to}`);
-    }
-    return { activeLabels: labels, activeEdgeKeys: edgeKeys };
-  }, [cascadeSteps, revealedSteps]);
 
   const layout = React.useMemo(
     () =>
       buildConstellationLayout(effectiveGraph, {
         filter: activeFilter,
         matchedRuleIds: remoteGraph ? remoteGraph.matched_rule_ids : undefined,
-        activeLabels: activeLabels.size > 0 ? activeLabels : undefined,
-        activeEdgeKeys: activeEdgeKeys.size > 0 ? activeEdgeKeys : undefined,
         searchQuery,
       }),
-    [
-      effectiveGraph,
-      activeFilter,
-      remoteGraph,
-      activeLabels,
-      activeEdgeKeys,
-      searchQuery,
-    ],
+    [effectiveGraph, activeFilter, remoteGraph, searchQuery],
   );
 
   const selectedNode = React.useMemo(() => {
@@ -192,24 +140,6 @@ export function NeuralLabView({
     setInspectorOpen(true);
   }, []);
 
-  const handleCascadeUpdate = React.useCallback(
-    (chains: CascadeChain[], _telemetry: SimTelemetry | null) => {
-      const flatSteps = chains.flatMap((chain) => chain.chain);
-      setCascadeSteps(flatSteps);
-      if (flatSteps.length > 0) {
-        setActiveFilter((prev) =>
-          prev === "all" || prev === "edges" ? prev : "all",
-        );
-      }
-    },
-    [],
-  );
-
-  const handleClearCascade = React.useCallback(() => {
-    setCascadeSteps([]);
-    setRevealedSteps(0);
-  }, []);
-
   const handleRefresh = React.useCallback(async () => {
     if (searchQuery.trim()) {
       try {
@@ -223,6 +153,90 @@ export function NeuralLabView({
     }
     await onRefreshGraph?.();
   }, [searchQuery, onRefreshGraph, onAuthRequired]);
+
+  const loadBrainFolders = React.useCallback(async () => {
+    try {
+      const res = await nexusApi.fetchBrainNotes();
+      setFolders(res.folders ?? []);
+    } catch {
+      // ignore if offline
+    }
+  }, []);
+
+  React.useEffect(() => {
+    if (notesPanelOpen) {
+      void loadBrainFolders();
+    }
+  }, [notesPanelOpen, loadBrainFolders]);
+
+  const handleUploadNotes = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setNoteBusy(true);
+    setNoteStatusMsg(null);
+    try {
+      let okCount = 0;
+      for (const f of Array.from(files).slice(0, 8)) {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+          reader.onerror = () => reject(new Error("Read error"));
+          reader.readAsDataURL(f);
+        });
+        await nexusApi.uploadBrainNote({
+          filename: f.name,
+          data_base64: dataUrl,
+          folder_label: "Kuliah & Notes",
+        });
+        okCount += 1;
+      }
+      setNoteStatusMsg(`Indexed ${okCount} file(s) into FTS5 + Neural Graph.`);
+      await handleRefresh();
+    } catch (err) {
+      if (err instanceof ApiAuthError) onAuthRequired?.();
+      else setNoteStatusMsg(err instanceof Error ? err.message : "Upload failed");
+    } finally {
+      setNoteBusy(false);
+    }
+  };
+
+  const handleAddFolderSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!folderInput.trim()) return;
+    setNoteBusy(true);
+    setNoteStatusMsg(null);
+    try {
+      const res = await nexusApi.addBrainFolder(
+        folderInput.trim(),
+        folderLabelInput.trim() || undefined,
+      );
+      setFolders(res.folders ?? []);
+      setFolderInput("");
+      setFolderLabelInput("");
+      setNoteStatusMsg(`Synced folder (${res.notes?.length ?? 0} total notes).`);
+      await handleRefresh();
+    } catch (err) {
+      if (err instanceof ApiAuthError) onAuthRequired?.();
+      else setNoteStatusMsg(err instanceof Error ? err.message : "Folder link failed");
+    } finally {
+      setNoteBusy(false);
+    }
+  };
+
+  const handleSyncFolders = async () => {
+    setNoteBusy(true);
+    setNoteStatusMsg(null);
+    try {
+      const res = await nexusApi.syncBrainNotes();
+      setFolders(res.folders ?? []);
+      setNoteStatusMsg(`Scanned ${res.scanned} files · indexed ${res.indexed} notes.`);
+      await handleRefresh();
+    } catch (err) {
+      if (err instanceof ApiAuthError) onAuthRequired?.();
+      else setNoteStatusMsg(err instanceof Error ? err.message : "Sync failed");
+    } finally {
+      setNoteBusy(false);
+    }
+  };
 
   const matchedCount = React.useMemo(() => {
     if (!searchQuery.trim()) {
@@ -240,11 +254,14 @@ export function NeuralLabView({
           </h1>
           <span className="shrink-0 font-mono-tabular text-xs text-[var(--text-secondary)]">
             {baseGraph.rules.length} rules · {baseGraph.edges.length} edges
+            {(effectiveGraph.notes?.length ?? 0) > 0
+              ? ` · ${effectiveGraph.notes?.length} notes`
+              : ""}
           </span>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative flex items-center">
+        <div className="flex min-w-0 w-full flex-wrap items-center gap-2 sm:w-auto">
+          <div className="relative flex min-w-0 w-full items-center sm:w-56 md:w-64">
             <Search
               className="pointer-events-none absolute left-2.5 size-4 text-[var(--text-secondary)]"
               strokeWidth={1.5}
@@ -255,7 +272,7 @@ export function NeuralLabView({
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search FTS5 rules, nodes, skills..."
               aria-label="Search memory graph"
-              className="h-9 w-56 rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] pl-9 pr-8 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-signal)] focus:outline-none sm:w-64"
+              className="h-9 min-w-0 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] pl-9 pr-8 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-signal)] focus:outline-none"
             />
             {searchQuery.length > 0 && (
               <button
@@ -278,24 +295,53 @@ export function NeuralLabView({
           <div
             role="group"
             aria-label="Knowledge layer filter"
-            className="flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-0.5"
+            className="flex flex-wrap items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-0.5"
           >
-            {FILTER_OPTIONS.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setActiveFilter(opt.id)}
-                className={cn(
-                  "rounded-md px-2.5 py-1 text-xs font-medium transition-colors duration-150",
-                  activeFilter === opt.id
-                    ? "bg-[var(--surface-2)] text-[var(--text-primary)]"
-                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-                )}
-              >
-                {opt.label}
-              </button>
-            ))}
+            {FILTER_OPTIONS.map((opt) => {
+              const selected = activeFilter === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setActiveFilter(opt.id)}
+                  className={cn(
+                    "relative rounded-md px-2.5 py-1 text-xs font-medium transition-colors duration-150",
+                    selected
+                      ? "text-[var(--text-primary)]"
+                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                  )}
+                >
+                  {selected && (
+                    <motion.span
+                      layoutId="graph-filter-pill"
+                      transition={
+                        reducedMotion
+                          ? { duration: 0 }
+                          : { type: "spring", visualDuration: 0.22, bounce: 0 }
+                      }
+                      className="absolute inset-0 rounded-md bg-[var(--surface-2)]"
+                    />
+                  )}
+                  <span className="relative z-10">{opt.label}</span>
+                </button>
+              );
+            })}
           </div>
+
+          <button
+            type="button"
+            onClick={() => setNotesPanelOpen((p) => !p)}
+            aria-pressed={notesPanelOpen}
+            className={cn(
+              "inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-[13px] transition-colors duration-150",
+              notesPanelOpen
+                ? "border-[var(--accent-signal)] bg-[var(--accent-muted)] text-[var(--text-primary)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]",
+            )}
+          >
+            <BookOpen className="size-4 text-[#a78bfa]" strokeWidth={1.5} />
+            <span>Notes / PDF</span>
+          </button>
 
           <button
             type="button"
@@ -321,6 +367,81 @@ export function NeuralLabView({
         </div>
       </header>
 
+      {notesPanelOpen && (
+        <section
+          aria-label="Second Brain & Kuliah Notes Indexer"
+          className="border-b border-[var(--border-subtle)] bg-[var(--surface-1)]/95 px-4 py-3 text-xs"
+        >
+          <div className="mx-auto flex w-full max-w-[1440px] flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                ref={noteUploadRef}
+                type="file"
+                multiple
+                accept=".md,.markdown,.txt,.pdf,.csv,.json"
+                className="hidden"
+                onChange={(e) => {
+                  void handleUploadNotes(e.target.files);
+                  e.target.value = "";
+                }}
+              />
+              <button
+                type="button"
+                onClick={() => noteUploadRef.current?.click()}
+                disabled={noteBusy}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] px-3 font-medium text-[var(--text-primary)] hover:border-[var(--accent-signal)] disabled:opacity-50"
+              >
+                <Upload className="size-3.5" strokeWidth={1.5} />
+                <span>Upload .md / .pdf / .txt</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => void handleSyncFolders()}
+                disabled={noteBusy}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50"
+              >
+                <RefreshCw className={cn("size-3.5", noteBusy && "animate-spin")} />
+                <span>Sync Folders ({folders.length})</span>
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => void handleAddFolderSubmit(e)}
+              className="flex min-w-0 flex-1 flex-wrap items-center gap-2 sm:max-w-xl"
+            >
+              <input
+                type="text"
+                value={folderInput}
+                onChange={(e) => setFolderInput(e.target.value)}
+                placeholder="Link local Obsidian / Kuliah path (e.g. /home/bleu/Documents/Kuliah)"
+                className="h-8 min-w-[200px] flex-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-base)] px-2.5 font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-signal)] focus:outline-none"
+              />
+              <input
+                type="text"
+                value={folderLabelInput}
+                onChange={(e) => setFolderLabelInput(e.target.value)}
+                placeholder="Label"
+                className="h-8 w-28 rounded-md border border-[var(--border-default)] bg-[var(--bg-base)] px-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-signal)] focus:outline-none"
+              />
+              <button
+                type="submit"
+                disabled={noteBusy || !folderInput.trim()}
+                className="inline-flex h-8 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 font-medium text-[var(--text-primary)] disabled:opacity-45"
+              >
+                <FolderPlus className="size-3.5" />
+                <span>Link Folder</span>
+              </button>
+            </form>
+          </div>
+          {noteStatusMsg && (
+            <p className="mt-2 font-mono text-[11px] text-[#a78bfa]">
+              {noteStatusMsg}
+            </p>
+          )}
+        </section>
+      )}
+
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
         <div className="min-w-0 flex-1">
           <NeuralConstellation
@@ -341,16 +462,9 @@ export function NeuralLabView({
           }}
           onRefreshGraph={handleRefresh}
           onAuthRequired={() => onAuthRequired?.()}
+          onAskFriday={onAskFriday}
         />
       </div>
-
-      <SimBar
-        initialQuery={initialSimQuery}
-        onInitialQueryConsumed={onSimQueryConsumed}
-        onCascadeUpdate={handleCascadeUpdate}
-        onClearCascade={handleClearCascade}
-        onAuthRequired={() => onAuthRequired?.()}
-      />
     </div>
   );
 }

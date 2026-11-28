@@ -1,5 +1,6 @@
 import { stripEmojis } from "@/lib/humanize";
 import type {
+  BrainNoteItem,
   CausalEdge,
   DreamEntry,
   KnowledgeFilter,
@@ -8,7 +9,7 @@ import type {
   SkillSummary,
 } from "@/types/nexus";
 
-export type GraphNodeKind = "rule" | "causal" | "skill" | "dream" | "hub";
+export type GraphNodeKind = "rule" | "causal" | "skill" | "dream" | "hub" | "note";
 
 export type HubNodeRaw = {
   label: string;
@@ -123,6 +124,7 @@ function kindAllowed(kind: GraphNodeKind, filter: KnowledgeFilter): boolean {
   if (filter === "edges") return kind === "causal";
   if (filter === "skills") return kind === "skill";
   if (filter === "dreams") return kind === "dream";
+  if (filter === "notes") return kind === "note";
   return true;
 }
 
@@ -240,6 +242,41 @@ export function buildConstellationLayout(
     });
   });
 
+  // 1b. Canonical Intel Nodes (rich auto-learned topic nodes projected when present)
+  const intelNodes = data.intel_nodes ?? [];
+  intelNodes.forEach((inode, index) => {
+    const id = `intel:${inode.id}`;
+    const position = shellPosition(
+      index,
+      Math.max(1, intelNodes.length),
+      3.1,
+      4.5,
+      id,
+      [-0.7, 0.7],
+    );
+    const haystack = `${inode.title} ${inode.summary} ${inode.personal_relevance} ${inode.category}`.toLowerCase();
+    const matchesSearch = hasSearch && haystack.includes(query);
+    const matchesCascade = Boolean(activeLabels && activeLabels.has(inode.title));
+    const highlighted = matchesSearch || matchesCascade;
+
+    allNodes.push({
+      id,
+      kind: "rule",
+      label: stripEmojis(inode.title),
+      sublabel: `${inode.category} · ${inode.status} · ${Math.round(inode.confidence * 100)}%`,
+      position,
+      highlighted,
+      dim: hasAnyHighlight ? !highlighted : false,
+      raw: {
+        id: -inode.id,
+        timestamp: inode.last_updated,
+        category: inode.category,
+        lesson: inode.summary,
+        canonical: inode,
+      },
+    });
+  });
+
   // 2. Rules (mid-shell)
   data.rules.forEach((rule, index) => {
     const id = `rule:${rule.id}`;
@@ -330,6 +367,37 @@ export function buildConstellationLayout(
       highlighted,
       dim: hasAnyHighlight ? !highlighted : false,
       raw: dream,
+    });
+  });
+
+  // 5. Second Brain & Kuliah Notes (markdown/pdf ring)
+  (data.notes ?? []).forEach((note: BrainNoteItem, index: number) => {
+    const id = `note:${note.id}`;
+    const total = Math.max(1, (data.notes ?? []).length);
+    const position = shellPosition(
+      index,
+      total,
+      6.4,
+      7.6,
+      id,
+      [-0.65, 0.65],
+    );
+    const noteHay = `${note.title} ${note.folder_label} ${note.tags.join(" ")} ${note.excerpt}`.toLowerCase();
+    const matchesSearch = hasSearch && noteHay.includes(query);
+    const matchesCascade = Boolean(
+      activeLabels && (activeLabels.has(note.title) || activeLabels.has(id)),
+    );
+    const highlighted = matchesSearch || matchesCascade;
+
+    allNodes.push({
+      id,
+      kind: "note",
+      label: stripEmojis(note.title),
+      sublabel: `${note.folder_label} · ${note.word_count}w`,
+      position,
+      highlighted,
+      dim: hasAnyHighlight ? !highlighted : false,
+      raw: note,
     });
   });
 

@@ -1,6 +1,11 @@
-export type ActiveSurface = "chat" | "situation" | "graph" | "sim" | "council";
+export type ActiveSurface =
+  | "chat"
+  | "situation"
+  | "intel"
+  | "graph"
+  | "council";
 
-export type KnowledgeFilter = "all" | "rules" | "edges" | "skills" | "dreams";
+export type KnowledgeFilter = "all" | "rules" | "edges" | "skills" | "dreams" | "notes";
 
 export type ProtocolMode =
   | "normal"
@@ -114,12 +119,266 @@ export type DreamEntry = {
   summary: string;
 };
 
+export type IntelCategory =
+  | "silicon"
+  | "ai_ml"
+  | "infra_security"
+  | "dev_tools"
+  | "campus"
+  | "gaming"
+  | "weather_commute"
+  | "indonesia_tech";
+
+export type IntelKeyFact = {
+  date: string;
+  fact: string;
+};
+
+export type IntelSourceRef = {
+  title: string;
+  url: string;
+  domain: string;
+  published_at: string;
+  crawled_at: string;
+  trust_score?: number;
+};
+
+export type CanonicalIntelNode = {
+  id: number;
+  topic_key: string;
+  category: IntelCategory | string;
+  title: string;
+  summary: string;
+  key_facts: IntelKeyFact[];
+  metrics: Record<string, unknown>;
+  sources: IntelSourceRef[];
+  related_entities: string[];
+  personal_relevance: string;
+  status: "candidate" | "verified" | "contested" | "archived";
+  confidence: number;
+  corroboration_count: number;
+  affinity_score: number;
+  batch_id: string;
+  first_seen: string;
+  last_updated: string;
+  ttl_expires_at: string | null;
+  created_ts: number;
+  updated_ts: number;
+};
+
+export type IntelResourceGuard = {
+  level: "nominal" | "caution" | "critical";
+  allow_crawl: boolean;
+  allow_llm_heavy: boolean;
+  reasons: string[];
+  disk_free_gb: number;
+  disk_pct: number;
+  mem_available_mb: number;
+  swap_pct: number;
+  checked_at: string;
+};
+
+export type IntelLiveProgress = {
+  state: "idle" | "preflight" | "crawling" | "synthesizing" | "consolidating" | "paused_resource" | "error";
+  stage: string;
+  active_cli: string | null;
+  active_feed: string | null;
+  percent: number;
+  scanned: number;
+  merged: number;
+  created: number;
+  rejected: number;
+  started_at: string | null;
+  finished_at: string | null;
+  next_run_at?: string | null;
+  last_summary?: string | null;
+  last_error: string | null;
+  auto_scheduler: boolean;
+};
+
+export type IntelFeedBreaker = {
+  feed_id: string;
+  category: string;
+  label: string;
+  url: string;
+  trust_score: number;
+  consecutive_failures: number;
+  cooldown_until: number;
+  last_status: string;
+  last_error: string | null;
+  last_ok_at: string | null;
+  items_total: number;
+};
+
+export type IntelBatchRecord = {
+  batch_id: string;
+  started_at: string;
+  finished_at: string | null;
+  categories_json: string;
+  scanned_count: number;
+  merged_count: number;
+  created_count: number;
+  rejected_count: number;
+  status: string;
+  snapshot_path: string | null;
+  note: string | null;
+};
+
+export type IntelWatchlist = {
+  id: string;
+  label: string;
+  kind: string;
+  pattern: string;
+  threshold: number | null;
+  enabled: number;
+  last_triggered: string | null;
+  trigger_count: number;
+  last_hit_summary: string | null;
+};
+
+export type IntelCliEntry = {
+  name: string;
+  installed: boolean;
+  last_run_at: string | null;
+  duration_ms: number | null;
+  exit_code: number | null;
+  status: string;
+  summary: string;
+};
+
+export type IntelAlertRecord = {
+  id: number;
+  created_at: string;
+  watchlist_id: string;
+  severity: "info" | "warning" | "critical" | string;
+  title: string;
+  message: string;
+  channel: string;
+  dispatched: number;
+  acknowledged?: number;
+};
+
+export type IntelHardwareTarget = {
+  id: string;
+  slot: string;
+  baseline: string;
+  target: string;
+  pattern: string;
+  max_price_hint: string;
+  verdict: string;
+  matched_node_id: number | null;
+  matched_title: string | null;
+  matched_url: string | null;
+  matched_count: number;
+  updated_at: string | null;
+  target_price_idr?: number | null;
+  last_price_idr?: number | null;
+  lowest_price_idr?: number | null;
+  seller_source?: string | null;
+  price_history_json?: string;
+};
+
+export type IntelMorningBrief = {
+  brief_date: string;
+  generated_at: string;
+  weather_summary: string;
+  campus_summary: string;
+  guard_level: string;
+  bom_signals: string[];
+  highlights: Array<{
+    id: number;
+    category: string;
+    title: string;
+    summary: string;
+  }>;
+  spoken_summary: string;
+};
+
+export type IntelDailyDigest = {
+  digest_date: string;
+  generated_at: string;
+  total_updated_today: number;
+  verified_count: number;
+  contested_count: number;
+  guard_level: string;
+  guard_reasons: string[];
+  highlights_by_category: Record<
+    string,
+    Array<{
+      id: number;
+      title: string;
+      status: string;
+      confidence: number;
+      personal_relevance: string;
+      url?: string | null;
+    }>
+  >;
+};
+
+export type IntelSystemdTimerStatus = {
+  installed: boolean;
+  enabled: boolean;
+  active_state: string;
+  timer_path: string;
+  service_path: string;
+};
+
+export type IntelStatusResponse = {
+  ok: boolean;
+  guard: IntelResourceGuard;
+  progress: IntelLiveProgress;
+  db_size_kb: number;
+  category_stats: Array<{
+    category: string;
+    verified: number;
+    candidate: number;
+    contested: number;
+    total: number;
+  }>;
+  nodes: CanonicalIntelNode[];
+  feeds: IntelFeedBreaker[];
+  batches: IntelBatchRecord[];
+  watchlists: IntelWatchlist[];
+  episodes: Array<Record<string, unknown>>;
+  affinity: Array<{ category: string; score: number; opens: number; verifies: number; dismisses: number }>;
+  clis: IntelCliEntry[];
+  alerts?: IntelAlertRecord[];
+  unacked_alerts_count?: number;
+  hardware_targets?: IntelHardwareTarget[];
+  digest?: IntelDailyDigest;
+  morning_brief?: IntelMorningBrief;
+  systemd_timer?: IntelSystemdTimerStatus;
+};
+
+export type BrainNoteItem = {
+  id: number;
+  note_key: string;
+  source_type: string;
+  title: string;
+  folder_label: string;
+  file_path: string;
+  tags: string[];
+  excerpt: string;
+  content: string;
+  word_count: number;
+  updated_at: string;
+};
+
+export type BrainFolderItem = {
+  path: string;
+  label: string;
+  enabled: number;
+  last_synced: string | null;
+};
+
 export type MemoryGraphData = {
   rules: MemoryRule[];
   edges: CausalEdge[];
   skills: SkillSummary[];
   dreams: DreamEntry[];
   matched_rule_ids: number[];
+  intel_nodes?: CanonicalIntelNode[];
+  notes?: BrainNoteItem[];
 };
 
 export type CascadeStep = {
@@ -242,10 +501,19 @@ export type ChatStatusResponse = {
   };
 };
 
+export type ChatAttachmentMeta = {
+  id: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  previewUrl?: string;
+};
+
 export type ChatMessageRecord = {
   id: string;
   role: "user" | "assistant";
   content: string;
+  attachments?: ChatAttachmentMeta[];
   createdAt: number;
   engine?: ChatEngineId;
   model?: string;
@@ -296,6 +564,83 @@ export type ChatStreamEvent =
         engine: ChatEngineId;
         model: string;
         fallback: boolean;
+        mutated?: boolean;
         latency_ms: number;
       };
     };
+
+export type HostMetrics = {
+  cpu_count: number;
+  load_1m: number;
+  load_5m: number;
+  load_15m: number;
+  cpu_load_pct: number;
+  mem_used_mb: number;
+  mem_total_mb: number;
+  mem_available_mb: number;
+  mem_pct: number;
+  swap_used_mb: number;
+  swap_total_mb: number;
+  swap_pct: number;
+  disk_used_gb: number;
+  disk_total_gb: number;
+  disk_free_gb: number;
+  disk_pct: number;
+  uptime_seconds: number;
+};
+
+export type RouterHealthProbe = {
+  reachable: boolean;
+  base_url: string;
+  primary_model: string;
+  latency_ms: number | null;
+  model_count: number;
+  deepseek_models?: string[];
+  error: string | null;
+};
+
+export type TelemetryHistoryPoint = {
+  time: string;
+  cpu_load_pct: number;
+  mem_pct: number;
+  swap_pct: number;
+  disk_pct: number;
+  router_ms: number;
+  gateway_ms: number;
+  nodes_online: number;
+};
+
+export type LiveTelemetryResponse = {
+  ok: boolean;
+  timestamp: string;
+  host: HostMetrics;
+  router: RouterHealthProbe;
+  nodes: NodeInfo[];
+  nodes_summary: {
+    online: number;
+    total: number;
+  };
+  history: TelemetryHistoryPoint[];
+};
+
+export type DoctorCheckItem = {
+  name: string;
+  status: string;
+  severity: "ok" | "warning" | "critical";
+};
+
+export type DoctorReport = {
+  timestamp: string;
+  checks: DoctorCheckItem[];
+  healed_actions: string[];
+  error?: string;
+};
+
+export type RadarSyncResponse = {
+  gaming: Record<string, unknown> | null;
+  github: Record<string, unknown> | null;
+  campus: Record<string, unknown> | null;
+  doctor: DoctorReport | null;
+  errors: Record<string, string>;
+  synced_at: string | null;
+};

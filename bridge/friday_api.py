@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import base64
 import copy
 import hmac
 import json
@@ -12,10 +14,11 @@ import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
+from brain_notes import SecondBrainStore
 from cli_runner import (
     ALLOWED_PROTOCOLS,
     DEFAULT_NODES,
@@ -32,7 +35,10 @@ from cli_runner import (
     validate_node_action,
 )
 from friday_chat import get_chat_status, stream_friday_chat
+from intel_engine import IntelEngine, check_resource_guard
+from live_telemetry import LiveTelemetryService, _now_wib_iso, _run_cli_path, probe_tailscale_nodes
 from snapshot_store import SnapshotStore
+from voice_engine import VOICE_CATALOG, synthesize_speech_with_meta, transcribe_audio
 
 
 class ProtocolRequest(BaseModel):
@@ -78,9 +84,61 @@ class PocketDockPushRequest(BaseModel):
     tasks: list[dict[str, Any]]
 
 
+class IntelCrawlRequest(BaseModel):
+    categories: list[str] | None = None
+    force: bool = False
+    sync: bool = False
+
+
+class IntelNodeStatusRequest(BaseModel):
+    status: str = Field(min_length=1)
+
+
+class IntelRollbackRequest(BaseModel):
+    batch_id: str | None = None
+
+
+class IntelSchedulerRequest(BaseModel):
+    enabled: bool
+
+
+class IntelWatchlistCreateRequest(BaseModel):
+    label: str = Field(min_length=1, max_length=140)
+    kind: str = Field(default="topic")
+    pattern: str = Field(min_length=1, max_length=200)
+    threshold: float | None = None
+
+
+class IntelToggleRequest(BaseModel):
+    enabled: bool
+
+
+class IntelCustomTopicRequest(BaseModel):
+    topic: str = Field(min_length=2, max_length=160)
+    category: str | None = None
+
+
+class IntelSystemdTimerRequest(BaseModel):
+    enabled: bool
+
+
+class VoiceTtsRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=3000)
+    lang: str = "auto"
+    voice_id: str | None = None
+    rate: float = Field(default=1.04, ge=0.75, le=1.5)
+
+
+class ChatAttachmentItem(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    mime_type: str = Field(default="text/plain", max_length=120)
+    data_base64: str | None = Field(default=None, max_length=8_500_000)
+    text_content: str | None = Field(default=None, max_length=120_000)
+
+
 class ChatMessageItem(BaseModel):
     role: str
-    content: str = Field(min_length=1, max_length=24000)
+    content: str = Field(default="", max_length=64000)
 
     @field_validator("role")
     @classmethod
@@ -91,7 +149,7 @@ class ChatMessageItem(BaseModel):
 
 
 class ChatStreamRequest(BaseModel):
-    messages: list[ChatMessageItem] = Field(min_length=1, max_length=40)
+    messages: list[ChatMessageItem] = Field(min_length=1, max_length=120)
     include_memory: bool = True
     include_pulse: bool = True
     include_graph: bool = True
@@ -99,6 +157,24 @@ class ChatStreamRequest(BaseModel):
     voice_mode: bool = False
     session_id: str | None = Field(default=None, max_length=80)
     model: str | None = Field(default=None, max_length=120)
+    attachments: list[ChatAttachmentItem] = Field(default_factory=list, max_length=6)
+
+
+class BomTargetBudgetRequest(BaseModel):
+    target_price_idr: int = Field(ge=0, le=500_000_000)
+
+
+class BrainFolderRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=400)
+    label: str | None = Field(default=None, max_length=80)
+
+
+class BrainUploadRequest(BaseModel):
+    filename: str = Field(min_length=1, max_length=160)
+    content: str | None = Field(default=None, max_length=250_000)
+    data_base64: str | None = Field(default=None, max_length=8_500_000)
+    folder_label: str = Field(default="Uploads & Kuliah", max_length=60)
+    tags: list[str] = Field(default_factory=list, max_length=12)
 
 
 def _sse_event(event: str, payload: dict[str, Any]) -> str:
@@ -166,8 +242,11 @@ def create_app(
         resolved_dist = None
 
     store = SnapshotStore(workspace_dir=resolved_workspace, live_mode=resolved_live)
+    telemetry_service = LiveTelemetryService(workspace_dir=resolved_workspace)
+    intel_engine = IntelEngine(workspace_dir=resolved_workspace, auto_init=False)
+    second_brain = SecondBrainStore(workspace_dir=resolved_workspace, auto_init=False)
 
-    app = FastAPI(title="FRIDAY // NEXUS Bridge", version="0.1.0")
+    app = FastAPI(title="AOI Bridge", version="0.1.0")
 
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(
@@ -220,6 +299,9 @@ def create_app(
         x_friday_model: str | None = Header(default=None),
     ) -> StreamingResponse:
         serialized = [{"role": m.role, "content": m.content} for m in body.messages]
+        attachments_payload = [a.model_dump() for a in body.attachments]
+        if not any(m["content"].strip() for m in serialized) and not attachments_payload:
+            raise HTTPException(status_code=422, detail="Message content or attachment is required")
 
         async def _event_gen() -> AsyncIterator[str]:
             async for event_name, payload in stream_friday_chat(
@@ -234,6 +316,7 @@ def create_app(
                 override_url=x_friday_provider_url,
                 override_key=x_friday_provider_key,
                 override_model=body.model or x_friday_model,
+                attachments=attachments_payload,
             ):
                 yield _sse_event(event_name, payload)
 
@@ -263,11 +346,27 @@ def create_app(
             "mood": store.get_mood(),
             "protocol": store.get_protocol(),
             "profile": store.get_profile(),
-            "campus": store.get_campus(),
-            "gaming": store.get_gaming(),
-            "github": store.get_github(),
+            "campus": store.get_campus() or telemetry_service.radar_cache.get("campus"),
+            "gaming": store.get_gaming() or telemetry_service.radar_cache.get("gaming"),
+            "github": store.get_github() or telemetry_service.radar_cache.get("github"),
             "journey": store.get_journey(),
         }
+
+    @app.get("/api/telemetry/live")
+    async def get_live_telemetry(force: bool = Query(default=False)) -> dict[str, Any]:
+        return await telemetry_service.get_live_snapshot(DEFAULT_NODES, force=force)
+
+    @app.get("/api/radar/status")
+    async def get_radar_status() -> dict[str, Any]:
+        return telemetry_service.radar_cache
+
+    @app.post("/api/radar/sync", dependencies=[Depends(require_auth)])
+    async def post_radar_sync() -> dict[str, Any]:
+        return await telemetry_service.sync_radar(force=True)
+
+    @app.post("/api/doctor/heal", dependencies=[Depends(require_auth)])
+    async def post_doctor_heal() -> dict[str, Any]:
+        return await telemetry_service.heal_doctor()
 
     @app.post("/api/protocol", dependencies=[Depends(require_auth)])
     async def post_protocol(body: ProtocolRequest) -> dict[str, Any]:
@@ -303,12 +402,12 @@ def create_app(
 
     @app.get("/api/nodes")
     async def get_nodes() -> dict[str, Any]:
-        nodes = copy.deepcopy(DEFAULT_NODES)
+        nodes = await probe_tailscale_nodes(DEFAULT_NODES)
         sentinel: dict[str, Any] = {
             "ssh_failed_count": 0,
             "listening_ports": [18789, 18880, 18890],
             "alerts": [],
-            "source": "snapshot",
+            "source": "tailscale" if any(n.get("last_seen") for n in nodes) else "snapshot",
         }
         if resolved_live:
             live_sentinel = await run_sentinel()
@@ -350,7 +449,211 @@ def create_app(
 
     @app.get("/api/memory/graph")
     async def get_memory_graph(q: str = Query(default="")) -> dict[str, Any]:
-        return store.get_memory_graph(q=q)
+        payload = store.get_memory_graph(q=q)
+        payload["intel_nodes"] = intel_engine.list_nodes(query=q, limit=40) if intel_engine.db_path.is_file() else []
+        payload["notes"] = second_brain.list_notes(query=q, limit=60) if second_brain.db_path.is_file() else []
+        return payload
+
+    @app.get("/api/intel/status")
+    async def get_intel_status() -> dict[str, Any]:
+        return intel_engine.get_status_snapshot()
+
+    @app.get("/api/intel/progress")
+    async def get_intel_progress() -> dict[str, Any]:
+        return {
+            **intel_engine.live_progress,
+            "guard": check_resource_guard(),
+            "checked_at": _now_wib_iso(),
+        }
+
+    @app.post("/api/intel/crawl", dependencies=[Depends(require_auth)])
+    async def post_intel_crawl(body: IntelCrawlRequest | None = None) -> dict[str, Any]:
+        req = body or IntelCrawlRequest()
+        if req.sync:
+            return await intel_engine.run_autonomous_cycle(categories=req.categories, force=req.force)
+        if intel_engine.live_progress["state"] in {"preflight", "crawling", "synthesizing", "consolidating"}:
+            return {"ok": True, "started": False, "progress": dict(intel_engine.live_progress)}
+        asyncio.create_task(intel_engine.run_autonomous_cycle(categories=req.categories, force=req.force))
+        return {"ok": True, "started": True, "progress": dict(intel_engine.live_progress)}
+
+    @app.post("/api/intel/nodes/{node_id}/status", dependencies=[Depends(require_auth)])
+    async def post_intel_node_status(node_id: int, body: IntelNodeStatusRequest) -> dict[str, Any]:
+        try:
+            updated = intel_engine.set_node_status(node_id, body.status)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Canonical node not found")
+        return {"ok": True, "node": updated}
+
+    @app.post("/api/intel/rollback", dependencies=[Depends(require_auth)])
+    async def post_intel_rollback(body: IntelRollbackRequest | None = None) -> dict[str, Any]:
+        req = body or IntelRollbackRequest()
+        return intel_engine.rollback_batch(req.batch_id)
+
+    @app.post("/api/intel/maintain", dependencies=[Depends(require_auth)])
+    async def post_intel_maintain() -> dict[str, Any]:
+        return intel_engine.maintain_database()
+
+    @app.post("/api/intel/scheduler", dependencies=[Depends(require_auth)])
+    async def post_intel_scheduler(body: IntelSchedulerRequest) -> dict[str, Any]:
+        enabled = intel_engine.toggle_auto_scheduler(body.enabled)
+        return {"ok": True, "auto_scheduler": enabled}
+
+    @app.post("/api/intel/crawl-topic", dependencies=[Depends(require_auth)])
+    async def post_intel_crawl_topic(body: IntelCustomTopicRequest) -> dict[str, Any]:
+        return await intel_engine.crawl_custom_topic(body.topic, body.category)
+
+    @app.get("/api/intel/digest")
+    async def get_intel_digest() -> dict[str, Any]:
+        return {"ok": True, "digest": intel_engine.get_daily_digest(force=False)}
+
+    @app.post("/api/intel/digest", dependencies=[Depends(require_auth)])
+    async def post_intel_digest_refresh() -> dict[str, Any]:
+        return {"ok": True, "digest": intel_engine.get_daily_digest(force=True)}
+
+    @app.get("/api/intel/bom")
+    async def get_intel_bom() -> dict[str, Any]:
+        return {"ok": True, "targets": intel_engine.refresh_hardware_targets()}
+
+    @app.post("/api/intel/bom/refresh", dependencies=[Depends(require_auth)])
+    async def post_intel_bom_refresh() -> dict[str, Any]:
+        return {"ok": True, "targets": await intel_engine.sniper_refresh_hardware_targets()}
+
+    @app.post("/api/intel/bom/{bom_id}/target", dependencies=[Depends(require_auth)])
+    async def post_intel_bom_target(bom_id: str, body: BomTargetBudgetRequest) -> dict[str, Any]:
+        updated = intel_engine.update_hardware_target_budget(bom_id, body.target_price_idr)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Hardware target not found")
+        return {"ok": True, "target": updated}
+
+    @app.get("/api/intel/morning-brief")
+    async def get_intel_morning_brief() -> dict[str, Any]:
+        campus = store.get_campus() or telemetry_service.radar_cache.get("campus")
+        return {"ok": True, "brief": intel_engine.generate_morning_brief(campus_data=campus, force=False)}
+
+    @app.post("/api/intel/morning-brief", dependencies=[Depends(require_auth)])
+    async def post_intel_morning_brief() -> dict[str, Any]:
+        campus = store.get_campus() or telemetry_service.radar_cache.get("campus")
+        return {"ok": True, "brief": intel_engine.generate_morning_brief(campus_data=campus, force=True, notify=True)}
+
+    @app.post("/api/intel/alerts/ack-all", dependencies=[Depends(require_auth)])
+    async def post_intel_alerts_ack_all() -> dict[str, Any]:
+        return {"ok": True, "acknowledged": intel_engine.ack_alert(None)}
+
+    @app.post("/api/intel/alerts/{alert_id}/ack", dependencies=[Depends(require_auth)])
+    async def post_intel_alert_ack(alert_id: int) -> dict[str, Any]:
+        return {"ok": True, "acknowledged": intel_engine.ack_alert(alert_id)}
+
+    @app.get("/api/brain/notes")
+    async def get_brain_notes(q: str = Query(default="")) -> dict[str, Any]:
+        if q.strip():
+            return {"ok": True, "notes": second_brain.list_notes(query=q, limit=80), "folders": second_brain.list_folders()}
+        return second_brain.get_status()
+
+    @app.post("/api/brain/sync", dependencies=[Depends(require_auth)])
+    async def post_brain_sync() -> dict[str, Any]:
+        res = second_brain.sync_folders()
+        return {"ok": True, **res, **second_brain.get_status()}
+
+    @app.post("/api/brain/folders", dependencies=[Depends(require_auth)])
+    async def post_brain_folder(body: BrainFolderRequest) -> dict[str, Any]:
+        try:
+            res = second_brain.add_folder(body.path, label=body.label)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {**res, **second_brain.get_status()}
+
+    @app.post("/api/brain/notes/upload", dependencies=[Depends(require_auth)])
+    async def post_brain_note_upload(body: BrainUploadRequest) -> dict[str, Any]:
+        raw_bytes = b""
+        if body.data_base64:
+            b64 = body.data_base64.split(",", 1)[1] if body.data_base64.startswith("data:") else body.data_base64
+            try:
+                raw_bytes = base64.b64decode(b64, validate=False)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid base64 payload: {exc}") from exc
+        elif body.content is not None:
+            raw_bytes = body.content.encode("utf-8")
+        else:
+            raise HTTPException(status_code=422, detail="Either content or data_base64 is required")
+        try:
+            note = second_brain.ingest_uploaded_file(
+                body.filename,
+                raw_bytes,
+                folder_label=body.folder_label,
+                extra_tags=body.tags,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "note": note}
+
+    @app.delete("/api/brain/notes/{note_id}", dependencies=[Depends(require_auth)])
+    async def delete_brain_note(note_id: int) -> dict[str, Any]:
+        return {"ok": second_brain.delete_note(note_id)}
+
+    @app.post("/api/intel/nodes/{node_id}/link-edge", dependencies=[Depends(require_auth)])
+    async def post_intel_node_link_edge(node_id: int) -> dict[str, Any]:
+        nodes = intel_engine.list_nodes(limit=100)
+        match = next((n for n in nodes if int(n["id"]) == node_id), None)
+        if not match:
+            raise HTTPException(status_code=404, detail="Canonical node not found")
+        sug = (match.get("metrics") or {}).get("suggested_edge") or {
+            "cause": match["topic_key"].split(":")[-1][:40],
+            "relation": "informs",
+            "effect": f"friday_{match['category']}_context",
+            "confidence": 0.8,
+        }
+        edge = store.link_overlay(
+            cause=str(sug.get("cause") or match["topic_key"]),
+            relation=str(sug.get("relation") or "informs"),
+            effect=str(sug.get("effect") or "friday_context"),
+            confidence=float(sug.get("confidence") or 0.8),
+        )
+        return {"ok": True, "edge": edge}
+
+    @app.get("/api/intel/scheduler/systemd")
+    async def get_intel_systemd_status() -> dict[str, Any]:
+        return {"ok": True, **intel_engine.get_systemd_timer_status()}
+
+    @app.post("/api/intel/scheduler/systemd", dependencies=[Depends(require_auth)])
+    async def post_intel_systemd_toggle(body: IntelSystemdTimerRequest) -> dict[str, Any]:
+        return {"ok": True, **intel_engine.set_systemd_timer(body.enabled)}
+
+    @app.post("/api/intel/watchlists", dependencies=[Depends(require_auth)])
+    async def post_intel_watchlist(body: IntelWatchlistCreateRequest) -> dict[str, Any]:
+        wl = intel_engine.add_watchlist(body.label, body.kind, body.pattern, body.threshold)
+        return {"ok": True, "watchlist": wl}
+
+    @app.post("/api/intel/watchlists/{wl_id}/toggle", dependencies=[Depends(require_auth)])
+    async def post_intel_watchlist_toggle(wl_id: str, body: IntelToggleRequest) -> dict[str, Any]:
+        wl = intel_engine.toggle_watchlist(wl_id, body.enabled)
+        if wl is None:
+            raise HTTPException(status_code=404, detail="Watchlist not found")
+        return {"ok": True, "watchlist": wl}
+
+    @app.post("/api/intel/cli/{cli_name}/run", dependencies=[Depends(require_auth)])
+    async def post_intel_run_cli(cli_name: str) -> dict[str, Any]:
+        import time as _t
+
+        allow_args: dict[str, list[str]] = {
+            "friday-intel": ["crawl", "--json"],
+            "friday-doctor": ["--json"],
+            "friday-sentinel": ["--json"],
+            "friday-verify": ["--model", "deepseek-v4.1-flash:fast", "--json"],
+            "gameradar": ["deals", "--json"],
+            "ghradar": ["trending", "--json"],
+            "kulon": ["json"],
+        }
+        args = allow_args.get(cli_name)
+        if args is None:
+            raise HTTPException(status_code=400, detail=f"CLI '{cli_name}' is not allowlisted for direct HUD execution")
+        t0 = _t.monotonic()
+        rc, out, err = await _run_cli_path(resolved_workspace, cli_name, args, timeout=18.0)
+        elapsed = int((_t.monotonic() - t0) * 1000)
+        summary = (out or err or f"exit {rc}")[:200]
+        intel_engine.record_cli_run(cli_name, elapsed, rc, summary)
+        return {"ok": rc == 0, "cli_name": cli_name, "duration_ms": elapsed, "exit_code": rc, "output": out[:2000], "error": err[:400]}
 
     @app.post("/api/memory/forget", dependencies=[Depends(require_auth)])
     async def post_memory_forget(body: ForgetRequest) -> dict[str, Any]:
@@ -594,6 +897,40 @@ def create_app(
                 "tasks": tasks,
             }
 
+    @app.get("/api/voice/voices")
+    async def get_voice_catalog() -> dict[str, Any]:
+        return {"ok": True, "voices": VOICE_CATALOG}
+
+    @app.post("/api/voice/tts")
+    async def post_voice_tts(body: VoiceTtsRequest) -> Response:
+        audio_bytes, media_type, meta = await synthesize_speech_with_meta(
+            body.text,
+            lang=body.lang,
+            voice_id=body.voice_id,
+            rate=body.rate,
+        )
+        if not audio_bytes:
+            raise HTTPException(status_code=503, detail="Speech synthesis engine unavailable")
+        return Response(
+            content=audio_bytes,
+            media_type=media_type,
+            headers={
+                "Cache-Control": "no-store",
+                "X-Friday-Voice-Engine": meta.get("engine", "unknown"),
+                "X-Friday-Voice-Id": meta.get("voice_id", "unknown"),
+            },
+        )
+
+    @app.post("/api/voice/stt")
+    async def post_voice_stt(request: Request, lang: str = Query(default="id-ID")) -> dict[str, Any]:
+        raw_audio = await request.body()
+        if len(raw_audio) > 12 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Audio clip too large (max 12MB)")
+        result = await transcribe_audio(raw_audio, lang=lang)
+        if not result.get("ok"):
+            return JSONResponse(status_code=422, content=result)
+        return result
+
     if resolved_dist is not None and (resolved_dist / "index.html").is_file():
         assets_dir = resolved_dist / "assets"
         if assets_dir.is_dir():
@@ -611,6 +948,15 @@ def create_app(
                 resolved_dist / "index.html",
                 headers={"Cache-Control": "no-store"},
             )
+
+    @app.on_event("startup")
+    async def _startup_autonomous_learning() -> None:
+        if not os.getenv("PYTEST_CURRENT_TEST") and _env_bool("FRIDAY_INTEL_AUTO", True):
+            intel_engine.toggle_auto_scheduler(True)
+
+    @app.on_event("shutdown")
+    async def _shutdown_autonomous_learning() -> None:
+        intel_engine.toggle_auto_scheduler(False)
 
     return app
 

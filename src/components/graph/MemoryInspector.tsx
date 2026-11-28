@@ -1,5 +1,5 @@
 import * as React from "react";
-import { GitCommitHorizontal, Trash2, X } from "lucide-react";
+import { GitCommitHorizontal, MessageSquare, Trash2, X } from "lucide-react";
 
 import {
   extractDreamMeta,
@@ -14,6 +14,8 @@ import { ApiAuthError, nexusApi } from "@/lib/api";
 import { formatShortTimestamp, humanizeSlug, stripEmojis } from "@/lib/humanize";
 import { cn } from "@/lib/utils";
 import type {
+  BrainNoteItem,
+  CanonicalIntelNode,
   CausalEdge,
   MemoryRule,
   SkillSummary,
@@ -26,6 +28,7 @@ export interface MemoryInspectorProps {
   onClose: () => void;
   onRefreshGraph: () => void | Promise<void>;
   onAuthRequired: () => void;
+  onAskFriday?: (prompt: string) => void;
 }
 
 export function MemoryInspector({
@@ -35,6 +38,7 @@ export function MemoryInspector({
   onClose,
   onRefreshGraph,
   onAuthRequired,
+  onAskFriday,
 }: MemoryInspectorProps) {
   const [cause, setCause] = React.useState("");
   const [relation, setRelation] = React.useState("triggers");
@@ -225,7 +229,141 @@ export function MemoryInspector({
     }
 
     if (node.kind === "rule") {
-      const rule = node.raw as MemoryRule;
+      const rule = node.raw as MemoryRule & { canonical?: CanonicalIntelNode };
+      const canon = rule.canonical;
+
+      if (canon) {
+        return (
+          <section
+            aria-label="Canonical intel node details"
+            className="space-y-3 border-b border-[var(--border-subtle)] pb-4"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Badge
+                  variant={
+                    canon.status === "verified"
+                      ? "success"
+                      : canon.status === "contested"
+                        ? "warning"
+                        : "info"
+                  }
+                >
+                  {canon.status}
+                </Badge>
+                <Badge variant="neutral">{humanizeSlug(canon.category)}</Badge>
+              </div>
+              <span className="font-mono-tabular text-xs text-[var(--text-secondary)]">
+                conf {Math.round(canon.confidence * 100)}% · {canon.corroboration_count}× src
+              </span>
+            </div>
+
+            <h3 className="break-words text-sm font-medium leading-snug text-[var(--text-primary)]">
+              {stripEmojis(canon.title)}
+            </h3>
+
+            <p className="break-words text-[13px] leading-relaxed text-[var(--text-secondary)]">
+              {stripEmojis(canon.summary)}
+            </p>
+
+            {canon.personal_relevance && (
+              <div className="break-words rounded-lg border border-[var(--accent-signal)]/30 bg-[var(--accent-signal)]/10 p-2.5 text-xs text-[var(--accent-soft)]">
+                Personal Relevance: {canon.personal_relevance}
+              </div>
+            )}
+
+            <div className="space-y-0.5 break-words font-mono-tabular text-[11px] text-[var(--text-muted)]">
+              <div>First seen: {canon.first_seen}</div>
+              <div>Last updated: {canon.last_updated}</div>
+              {canon.ttl_expires_at && <div>TTL: {canon.ttl_expires_at}</div>}
+              <div className="break-all">Topic key: {canon.topic_key}</div>
+            </div>
+
+            {canon.key_facts.length > 0 && (
+              <div className="space-y-1.5">
+                <h4 className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                  Key Facts Timeline
+                </h4>
+                <ul className="space-y-1.5">
+                  {canon.key_facts.map((kf, i) => (
+                    <li
+                      key={i}
+                      className="break-words rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2 text-xs leading-relaxed text-[var(--text-secondary)]"
+                    >
+                      <span className="mr-1.5 font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                        [{kf.date || "—"}]
+                      </span>
+                      <span>{kf.fact}</span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {canon.sources.length > 0 && (
+              <div className="space-y-1.5">
+                <h4 className="text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                  Sources &amp; Crawl Metadata
+                </h4>
+                <ul className="space-y-1.5">
+                  {canon.sources.map((src, i) => (
+                    <li
+                      key={`${src.url}-${i}`}
+                      className="min-w-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2 text-xs"
+                    >
+                      <a
+                        href={src.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="block break-words font-medium text-[var(--accent-soft)] hover:underline"
+                      >
+                        {src.domain} — {src.title}
+                      </a>
+                      <span className="block break-words font-mono-tabular text-[10px] text-[var(--text-muted)]">
+                        published {src.published_at} · crawled {src.crawled_at}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="flex flex-wrap gap-1.5 pt-1">
+              <button
+                type="button"
+                onClick={async () => {
+                  await nexusApi.updateIntelNodeStatus(canon.id, "verified");
+                  await onRefreshGraph();
+                }}
+                className="min-w-[74px] flex-1 rounded-lg border border-[var(--status-success)]/40 bg-[var(--status-success)]/10 px-2 py-1.5 text-xs font-medium text-[#86efac]"
+              >
+                Verify
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await nexusApi.updateIntelNodeStatus(canon.id, "contested");
+                  await onRefreshGraph();
+                }}
+                className="min-w-[74px] flex-1 rounded-lg border border-[var(--status-warning)]/40 bg-[var(--status-warning)]/10 px-2 py-1.5 text-xs font-medium text-[#fcd34d]"
+              >
+                Contest
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await nexusApi.updateIntelNodeStatus(canon.id, "archived");
+                  await onRefreshGraph();
+                }}
+                className="min-w-[74px] flex-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface-2)] px-2 py-1.5 text-xs font-medium text-[var(--text-muted)] hover:text-[#fca5a5]"
+              >
+                Archive
+              </button>
+            </div>
+          </section>
+        );
+      }
+
       return (
         <section
           aria-label="Rule details"
@@ -378,6 +516,80 @@ export function MemoryInspector({
       );
     }
 
+    if (node.kind === "note") {
+      const note = node.raw as BrainNoteItem;
+      return (
+        <section
+          aria-label="Second Brain note details"
+          className="space-y-3 border-b border-[var(--border-subtle)] pb-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge variant="accent">{note.folder_label}</Badge>
+              <Badge variant="neutral">{note.source_type}</Badge>
+            </div>
+            <span className="font-mono-tabular text-xs text-[var(--text-secondary)]">
+              {note.word_count} words · {note.updated_at}
+            </span>
+          </div>
+
+          <h3 className="break-words text-sm font-medium text-[var(--text-primary)]">
+            {stripEmojis(note.title)}
+          </h3>
+
+          {note.tags.length > 0 && (
+            <div className="flex flex-wrap gap-1">
+              {note.tags.map((tag) => (
+                <span
+                  key={tag}
+                  className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--accent-soft)]"
+                >
+                  #{tag}
+                </span>
+              ))}
+            </div>
+          )}
+
+          <p className="max-h-64 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3 text-xs leading-relaxed text-[var(--text-secondary)]">
+            {note.content || note.excerpt}
+          </p>
+
+          <div className="flex flex-wrap gap-2">
+            {onAskFriday && (
+              <button
+                type="button"
+                onClick={() =>
+                  onAskFriday(
+                    `Gunakan catatan kuliah/second-brain berikut untuk membantu saya belajar atau merangkum poin utamanya:\nJudul: ${note.title}\nFolder: ${note.folder_label}\nIsi:\n${note.content.slice(0, 3000)}`,
+                  )
+                }
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] px-3 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-signal)]"
+              >
+                <MessageSquare className="size-3.5" strokeWidth={1.5} />
+                <span>Ask Friday</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={async () => {
+                try {
+                  await nexusApi.deleteBrainNote(note.id);
+                  onClose();
+                  await onRefreshGraph();
+                } catch (err) {
+                  if (err instanceof ApiAuthError) onAuthRequired();
+                }
+              }}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 text-xs text-[#fca5a5] hover:border-[var(--status-danger)]"
+            >
+              <Trash2 className="size-3.5" strokeWidth={1.5} />
+              <span>Remove Note</span>
+            </button>
+          </div>
+        </section>
+      );
+    }
+
     const dream = node.raw as DreamEntryCompat;
     const { date, summary } = extractDreamMeta(dream);
     return (
@@ -406,7 +618,7 @@ export function MemoryInspector({
     <aside
       aria-label="Memory inspector"
       className={cn(
-        "absolute inset-y-0 right-0 z-30 flex w-full max-w-full flex-col border-l border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-primary)] md:static md:w-[360px] md:shrink-0",
+        "absolute inset-y-0 right-0 z-30 flex w-full max-w-full min-w-0 flex-col overflow-hidden border-l border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-primary)] sm:w-[min(380px,100%)] lg:static lg:w-[clamp(300px,30vw,390px)] lg:shrink-0",
       )}
     >
       <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4">
@@ -429,7 +641,7 @@ export function MemoryInspector({
       </div>
 
       <ScrollArea className="min-h-0 flex-1">
-        <div className="space-y-4 p-4">
+        <div className="min-w-0 max-w-full space-y-4 p-4">
           {renderNodeBody()}
 
           <section
@@ -465,8 +677,8 @@ export function MemoryInspector({
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5">
-                <div>
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div className="min-w-0">
                   <label
                     htmlFor="link-relation"
                     className="mb-1 block text-xs text-[var(--text-secondary)]"
@@ -483,7 +695,7 @@ export function MemoryInspector({
                   />
                 </div>
 
-                <div>
+                <div className="min-w-0">
                   <label
                     htmlFor="link-confidence"
                     className="mb-1 block text-xs text-[var(--text-secondary)]"

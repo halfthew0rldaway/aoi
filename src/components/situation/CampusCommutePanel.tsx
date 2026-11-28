@@ -4,15 +4,31 @@ import {
   Activity,
   BookOpen,
   CalendarClock,
+  Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
+  Copy,
+  ExternalLink,
   GitBranch,
   GraduationCap,
   MapPin,
+  RefreshCw,
   Tag,
 } from "lucide-react";
+import {
+  Area,
+  AreaChart,
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
 
 import {
   asRecord,
@@ -35,8 +51,11 @@ import type { JourneyEntry, PulseData } from "@/types/nexus";
 
 export interface CampusCommutePanelProps {
   pulse: PulseData | null;
+  radarSyncing?: boolean;
+  campusError?: string | null;
   onRefresh?: () => void;
   onSyncCampus?: () => void;
+  onSyncRadar?: () => void;
 }
 
 type RadarTab = "journey" | "deals" | "github";
@@ -46,6 +65,11 @@ const JOURNEY_PAGE_SIZE = 5;
 function formatGenericItem(item: unknown): {
   primary: string;
   secondary?: string;
+  url?: string;
+  badge?: string;
+  discountPct?: number;
+  starsToday?: number;
+  quickTry?: string;
 } {
   if (typeof item === "string" || typeof item === "number") {
     return { primary: stripEmojis(String(item)) };
@@ -64,9 +88,13 @@ function formatGenericItem(item: unknown): {
     "time",
     "room",
     "due",
+    "original_idr",
+    "final_idr",
     "price_idr",
     "price",
     "discount",
+    "end_date",
+    "stars_gained",
     "stars",
     "summary",
     "description",
@@ -77,10 +105,29 @@ function formatGenericItem(item: unknown): {
       secondaryParts.push(stripEmojis(String(val)));
     }
   }
+  const badge =
+    typeof rec.platform === "string"
+      ? rec.platform
+      : typeof rec.language === "string"
+        ? rec.language
+        : typeof rec.discount_pct === "number" && rec.discount_pct > 0
+          ? `-${rec.discount_pct}%`
+          : undefined;
+
   return {
     primary,
     secondary:
       secondaryParts.length > 0 ? secondaryParts.join(" · ") : undefined,
+    url: typeof rec.url === "string" ? rec.url : undefined,
+    badge,
+    discountPct:
+      typeof rec.discount_pct === "number" ? rec.discount_pct : undefined,
+    starsToday:
+      typeof rec.stars_today_num === "number" ? rec.stars_today_num : undefined,
+    quickTry:
+      typeof rec.quick_try === "string" && rec.quick_try.trim()
+        ? rec.quick_try.trim()
+        : undefined,
   };
 }
 
@@ -94,8 +141,11 @@ function formatJourneyTitle(raw: string): string {
 
 export function CampusCommutePanel({
   pulse,
+  radarSyncing = false,
+  campusError,
   onRefresh,
   onSyncCampus,
+  onSyncRadar,
 }: CampusCommutePanelProps) {
   const reducedMotion = usePrefersReducedMotion();
   const [radarTab, setRadarTab] = React.useState<RadarTab>("journey");
@@ -103,14 +153,67 @@ export function CampusCommutePanel({
   const [expandedJourneyKey, setExpandedJourneyKey] = React.useState<
     string | null
   >(null);
+  const [copiedKey, setCopiedKey] = React.useState<string | null>(null);
 
   const profileUser = asRecord(pulse?.profile?.user);
   const metrics = asRecord(profileUser?.metrics);
+  const ageNum = typeof profileUser?.age === "number" ? profileUser.age : 22;
   const healthBaseline = extractHealthBaseline(metrics);
   const profileSummary = React.useMemo(
     () => extractProfileSummary(pulse?.profile ?? null),
     [pulse?.profile],
   );
+
+  // Interactive Weight & Deficit Trajectory State
+  const [targetWeightKg, setTargetWeightKg] = React.useState<number>(69);
+  const [dailyDeficitKcal, setDailyDeficitKcal] = React.useState<number>(500);
+
+  React.useEffect(() => {
+    if (healthBaseline?.healthyCeilingKg) {
+      setTargetWeightKg(Math.round(healthBaseline.healthyCeilingKg));
+    }
+  }, [healthBaseline?.healthyCeilingKg]);
+
+  const weightPlan = React.useMemo(() => {
+    if (
+      !healthBaseline ||
+      healthBaseline.weightKg === null ||
+      healthBaseline.heightCm === null
+    ) {
+      return null;
+    }
+    const startKg = healthBaseline.weightKg;
+    const heightCm = healthBaseline.heightCm;
+    const bmr = Math.round(10 * startKg + 6.25 * heightCm - 5 * ageNum + 5);
+    const tdee = Math.round(bmr * 1.35);
+    const targetCalories = Math.max(1350, tdee - dailyDeficitKcal);
+    const loseKg = Math.max(0, startKg - targetWeightKg);
+    const weeks =
+      loseKg > 0
+        ? Math.max(1, Math.ceil((loseKg * 7700) / (dailyDeficitKcal * 7)))
+        : 0;
+
+    const points: Array<{ week: string; kg: number }> = [];
+    const steps = 6;
+    for (let i = 0; i <= steps; i++) {
+      const ratio = i / steps;
+      const wNum = Math.round(weeks * ratio);
+      const projectedKg = Number((startKg - loseKg * ratio).toFixed(1));
+      points.push({
+        week: i === 0 ? "Now" : `W${wNum}`,
+        kg: projectedKg,
+      });
+    }
+
+    return {
+      bmr,
+      tdee,
+      targetCalories,
+      weeks,
+      loseKg: Number(loseKg.toFixed(1)),
+      points,
+    };
+  }, [ageNum, dailyDeficitKcal, healthBaseline, targetWeightKg]);
 
   const campusSchedule = extractArray(pulse?.campus ?? null, [
     "schedule",
@@ -132,6 +235,34 @@ export function CampusCommutePanel({
     "items",
     "trending",
   ]);
+
+  const dealsChartData = React.useMemo(() => {
+    return gamingDeals
+      .map((item) => formatGenericItem(item))
+      .filter((d) => typeof d.discountPct === "number" && d.discountPct > 0)
+      .slice(0, 6)
+      .map((d) => ({
+        name: d.primary.length > 14 ? `${d.primary.slice(0, 13)}…` : d.primary,
+        discount: d.discountPct ?? 0,
+        fullTitle: d.primary,
+        fill: (d.discountPct ?? 0) >= 100 ? "#22c55e" : "#3b82f6",
+      }));
+  }, [gamingDeals]);
+
+  const githubChartData = React.useMemo(() => {
+    return githubRepos
+      .map((item) => formatGenericItem(item))
+      .filter((r) => typeof r.starsToday === "number" && r.starsToday > 0)
+      .slice(0, 6)
+      .map((r) => {
+        const shortRepo = r.primary.split("/").pop() || r.primary;
+        return {
+          name: shortRepo.length > 14 ? `${shortRepo.slice(0, 13)}…` : shortRepo,
+          starsToday: r.starsToday ?? 0,
+          fullRepo: r.primary,
+        };
+      });
+  }, [githubRepos]);
 
   // Deduplicate repeated titles while preserving newest entry first
   const journeyEntries: JourneyEntry[] = React.useMemo(() => {
@@ -161,6 +292,18 @@ export function CampusCommutePanel({
     setJourneyPage(0);
   }, [journeyEntries.length]);
 
+  const handleCopyCommand = async (key: string, command: string) => {
+    try {
+      await navigator.clipboard.writeText(command);
+      setCopiedKey(key);
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 1800);
+    } catch {
+      // Ignore clipboard failures in restricted environments
+    }
+  };
+
   const cardMotion = (delay: number) =>
     reducedMotion
       ? {}
@@ -175,10 +318,10 @@ export function CampusCommutePanel({
       aria-label="Campus, Commute, and Radar"
       className="grid grid-cols-1 gap-4 lg:grid-cols-2 lg:items-stretch"
     >
-      {/* Card 1: UNDIRA & Commute + Baseline Health */}
+      {/* Card 1: UNDIRA & Commute + Interactive Health Planner */}
       <motion.article
         {...cardMotion(0.08)}
-        className="@container/card surface-card flex min-w-0 flex-col overflow-hidden transition-colors duration-200 hover:border-[var(--border-default)] lg:h-[468px]"
+        className="@container/card surface-card flex min-w-0 flex-col overflow-hidden transition-colors duration-200 hover:border-[var(--border-default)] lg:h-[540px]"
       >
         <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4">
           <div className="flex min-w-0 items-center gap-2">
@@ -187,7 +330,7 @@ export function CampusCommutePanel({
               strokeWidth={1.5}
             />
             <h2 className="truncate text-sm font-medium text-[var(--text-primary)]">
-              UNDIRA &amp; Commute
+              UNDIRA, Commute &amp; Health
             </h2>
           </div>
           <Badge variant={pulse?.campus ? "success" : "neutral"}>
@@ -197,24 +340,24 @@ export function CampusCommutePanel({
 
         <ScrollArea className="min-h-0 flex-1">
           <div className="divide-y divide-[var(--border-subtle)]">
-            {/* Commute & Workplace */}
+            {/* Commute & Workplace (non-clipped wrapping text) */}
             <div className="space-y-3 p-4">
-              <dl className="grid grid-cols-1 gap-2.5 @[320px]/card:grid-cols-2">
+              <dl className="grid grid-cols-1 gap-2.5 @[340px]/card:grid-cols-2">
                 <div className="min-w-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/60 p-3">
                   <dt className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
                     <MapPin className="size-3.5 shrink-0" strokeWidth={1.5} />
-                    <span className="truncate">Schedule Window</span>
+                    <span>Schedule Window</span>
                   </dt>
-                  <dd className="mt-1 truncate text-[13px] font-medium text-[var(--text-primary)]">
+                  <dd className="mt-1 break-words text-[13px] font-medium leading-snug text-[var(--text-primary)]">
                     {profileSummary.scheduleWindow}
                   </dd>
                 </div>
                 <div className="min-w-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/60 p-3">
                   <dt className="flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
                     <Clock className="size-3.5 shrink-0" strokeWidth={1.5} />
-                    <span className="truncate">Workplace</span>
+                    <span>Workplace</span>
                   </dt>
-                  <dd className="mt-1 truncate text-[13px] font-medium text-[var(--text-primary)]">
+                  <dd className="mt-1 break-words text-[13px] font-medium leading-snug text-[var(--text-primary)]">
                     {profileSummary.workplaceLabel}
                     {profileSummary.workHoursLabel
                       ? ` · ${profileSummary.workHoursLabel}`
@@ -223,13 +366,13 @@ export function CampusCommutePanel({
                 </div>
               </dl>
 
-              {/* Baseline Health Stat Block */}
-              {healthBaseline ? (
-                <div className="space-y-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/60 p-3">
+              {/* Interactive Weight & Calorie Deficit Planner */}
+              {healthBaseline && weightPlan ? (
+                <div className="space-y-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/60 p-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
                       <Activity className="size-3.5" strokeWidth={1.5} />
-                      <span>Baseline Health</span>
+                      <span>Weight Trajectory Planner</span>
                     </span>
                     {healthBaseline.targetLabel && (
                       <Badge variant="accent">
@@ -238,44 +381,145 @@ export function CampusCommutePanel({
                     )}
                   </div>
 
-                  <div className="grid grid-cols-3 gap-2">
-                    {healthBaseline.heightCm !== null && (
-                      <div className="min-w-0">
-                        <span className="block text-xs text-[var(--text-muted)]">
-                          Height
-                        </span>
-                        <span className="font-mono-tabular text-[13px] font-medium text-[var(--text-primary)]">
-                          {healthBaseline.heightCm} cm
-                        </span>
-                      </div>
-                    )}
-                    {healthBaseline.weightKg !== null && (
-                      <div className="min-w-0">
-                        <span className="block text-xs text-[var(--text-muted)]">
-                          Weight
-                        </span>
-                        <span className="font-mono-tabular text-[13px] font-medium text-[var(--text-primary)]">
-                          {healthBaseline.weightKg} kg
-                        </span>
-                      </div>
-                    )}
-                    {healthBaseline.bmi !== null && (
-                      <div className="min-w-0">
-                        <span className="block text-xs text-[var(--text-muted)]">
-                          BMI
-                        </span>
-                        <span className="font-mono-tabular text-[13px] font-medium text-[var(--text-primary)]">
-                          {healthBaseline.bmi}
-                        </span>
-                      </div>
-                    )}
+                  <div className="grid grid-cols-2 gap-2 text-center sm:grid-cols-4">
+                    <div className="rounded border border-[var(--border-subtle)] bg-[var(--surface-1)]/60 px-2 py-1.5">
+                      <span className="block text-[10px] text-[var(--text-muted)]">
+                        Current
+                      </span>
+                      <span className="font-mono-tabular text-xs font-medium text-[var(--text-primary)]">
+                        {healthBaseline.weightKg} kg
+                      </span>
+                    </div>
+                    <div className="rounded border border-[var(--border-subtle)] bg-[var(--surface-1)]/60 px-2 py-1.5">
+                      <span className="block text-[10px] text-[var(--text-muted)]">
+                        BMI
+                      </span>
+                      <span className="font-mono-tabular text-xs font-medium text-[var(--text-primary)]">
+                        {healthBaseline.bmi}
+                      </span>
+                    </div>
+                    <div className="rounded border border-[var(--border-subtle)] bg-[var(--surface-1)]/60 px-2 py-1.5">
+                      <span className="block text-[10px] text-[var(--text-muted)]">
+                        Daily Cap
+                      </span>
+                      <span className="font-mono-tabular text-xs font-medium text-[var(--accent-soft)]">
+                        {weightPlan.targetCalories} kcal
+                      </span>
+                    </div>
+                    <div className="rounded border border-[var(--border-subtle)] bg-[var(--surface-1)]/60 px-2 py-1.5">
+                      <span className="block text-[10px] text-[var(--text-muted)]">
+                        ETA
+                      </span>
+                      <span className="font-mono-tabular text-xs font-medium text-[var(--status-success)]">
+                        {weightPlan.weeks}w
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Interactive Deficit & Target Controls */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-1">
+                      <span className="text-[var(--text-muted)]">Target:</span>
+                      {[65, 69, 75, 82].map((kg) => (
+                        <button
+                          key={kg}
+                          type="button"
+                          onClick={() => setTargetWeightKg(kg)}
+                          className={cn(
+                            "rounded border px-1.5 py-0.5 font-mono-tabular transition-colors",
+                            targetWeightKg === kg
+                              ? "border-[var(--accent-signal)] bg-[var(--accent-signal)]/20 text-[var(--text-primary)]"
+                              : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                          )}
+                        >
+                          {kg}kg
+                        </button>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <span className="text-[var(--text-muted)]">Deficit:</span>
+                      {[300, 500, 750].map((kcal) => (
+                        <button
+                          key={kcal}
+                          type="button"
+                          onClick={() => setDailyDeficitKcal(kcal)}
+                          className={cn(
+                            "rounded border px-1.5 py-0.5 font-mono-tabular transition-colors",
+                            dailyDeficitKcal === kcal
+                              ? "border-[var(--accent-signal)] bg-[var(--accent-signal)]/20 text-[var(--text-primary)]"
+                              : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                          )}
+                        >
+                          -{kcal}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Real Weight Trajectory Curve */}
+                  <div
+                    role="img"
+                    aria-label={`Projected weight curve to ${targetWeightKg}kg`}
+                    className="h-[100px] w-full min-w-0"
+                  >
+                    <ResponsiveContainer width="100%" height="100%">
+                      <AreaChart
+                        data={weightPlan.points}
+                        margin={{ top: 4, right: 8, left: -24, bottom: 0 }}
+                      >
+                        <defs>
+                          <linearGradient id="weightGrad" x1="0" y1="0" x2="0" y2="1">
+                            <stop offset="5%" stopColor="#22c55e" stopOpacity={0.3} />
+                            <stop offset="95%" stopColor="#22c55e" stopOpacity={0} />
+                          </linearGradient>
+                        </defs>
+                        <CartesianGrid
+                          stroke="rgba(255,255,255,0.05)"
+                          strokeDasharray="3 3"
+                          vertical={false}
+                        />
+                        <XAxis
+                          dataKey="week"
+                          tick={{ fill: "#71717a", fontSize: 10 }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <YAxis
+                          domain={["dataMin - 2", "dataMax + 2"]}
+                          tick={{ fill: "#71717a", fontSize: 10 }}
+                          axisLine={false}
+                          tickLine={false}
+                        />
+                        <Tooltip
+                          formatter={(val) => [`${val} kg`, "Projected"]}
+                          contentStyle={{
+                            backgroundColor: "#0e0e12",
+                            border: "1px solid rgba(255,255,255,0.12)",
+                            borderRadius: "8px",
+                            fontSize: "11px",
+                            color: "#f4f4f5",
+                          }}
+                        />
+                        <Area
+                          type="monotone"
+                          dataKey="kg"
+                          stroke="#22c55e"
+                          strokeWidth={2}
+                          fill="url(#weightGrad)"
+                          isAnimationActive={!reducedMotion}
+                        />
+                      </AreaChart>
+                    </ResponsiveContainer>
                   </div>
 
                   {healthBaseline.progressPct !== null &&
                     healthBaseline.healthyCeilingKg !== null && (
                       <div className="space-y-1">
                         <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
-                          <span>Healthy BMI target</span>
+                          <span>
+                            Healthy BMI target (BMR {weightPlan.bmr} · TDEE{" "}
+                            {weightPlan.tdee} kcal)
+                          </span>
                           <span className="font-mono-tabular">
                             ≤ {healthBaseline.healthyCeilingKg} kg
                           </span>
@@ -332,11 +576,24 @@ export function CampusCommutePanel({
                 <h3 className="text-[13px] font-medium text-[var(--text-secondary)]">
                   Campus Schedule &amp; Tasks
                 </h3>
-                {pulse?.campus && (
+                {pulse?.campus ? (
                   <span className="font-mono-tabular text-xs text-[var(--text-muted)]">
                     {campusSchedule.length + campusTasks.length} items
                   </span>
-                )}
+                ) : onSyncRadar ? (
+                  <button
+                    type="button"
+                    onClick={onSyncRadar}
+                    disabled={radarSyncing}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-[var(--accent-soft)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                  >
+                    <RefreshCw
+                      className={radarSyncing ? "size-3 animate-spin" : "size-3"}
+                      strokeWidth={1.5}
+                    />
+                    <span>Sync Kulon</span>
+                  </button>
+                ) : null}
               </div>
 
               {!pulse?.campus ? (
@@ -344,13 +601,24 @@ export function CampusCommutePanel({
                   compact
                   icon={<CalendarClock className="size-4" strokeWidth={1.5} />}
                   title="Campus schedule not synced"
-                  description="Live UNDIRA classes and assignment deadlines appear when the VPS bridge syncs."
+                  description={
+                    campusError ||
+                    "Live UNDIRA classes and assignment deadlines appear when the VPS bridge syncs."
+                  }
                   action={
-                    onSyncCampus || onRefresh
+                    onSyncCampus || onSyncRadar || onRefresh
                       ? {
-                          label: onSyncCampus ? "Inspect Fedora Sync" : "Refresh",
+                          label: onSyncCampus
+                            ? "Inspect Fedora Sync"
+                            : onSyncRadar
+                              ? "Sync Kulon"
+                              : "Refresh",
                           onClick: () =>
-                            onSyncCampus ? onSyncCampus() : onRefresh?.(),
+                            onSyncCampus
+                              ? onSyncCampus()
+                              : onSyncRadar
+                                ? onSyncRadar()
+                                : onRefresh?.(),
                         }
                       : undefined
                   }
@@ -416,10 +684,10 @@ export function CampusCommutePanel({
         </ScrollArea>
       </motion.article>
 
-      {/* Card 2: Radar & Learning Journey */}
+      {/* Card 2: Radar & Learning Journey with Live Charts */}
       <motion.article
         {...cardMotion(0.14)}
-        className="@container/card surface-card flex min-w-0 flex-col overflow-hidden transition-colors duration-200 hover:border-[var(--border-default)] lg:h-[468px]"
+        className="@container/card surface-card flex min-w-0 flex-col overflow-hidden transition-colors duration-200 hover:border-[var(--border-default)] lg:h-[540px]"
       >
         <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4">
           <div className="flex min-w-0 items-center gap-2">
@@ -431,12 +699,29 @@ export function CampusCommutePanel({
               Radar &amp; Journey
             </h2>
           </div>
-          <span className="shrink-0 font-mono-tabular text-xs text-[var(--text-muted)]">
-            {journeyEntries.length} milestones
-          </span>
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="font-mono-tabular text-xs text-[var(--text-muted)]">
+              {journeyEntries.length} milestones
+            </span>
+            {onSyncRadar && (
+              <button
+                type="button"
+                onClick={onSyncRadar}
+                disabled={radarSyncing}
+                aria-label="Sync live radar feeds"
+                className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:text-[var(--text-primary)] disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={radarSyncing ? "size-3 animate-spin" : "size-3"}
+                  strokeWidth={1.5}
+                />
+                <span>{radarSyncing ? "Syncing" : "Sync"}</span>
+              </button>
+            )}
+          </div>
         </header>
 
-        {/* Dedicated sub-bar for animated tabs so header never crowds or wraps */}
+        {/* Dedicated sub-bar for animated tabs */}
         <div className="shrink-0 border-b border-[var(--border-subtle)] px-4 py-2">
           <div
             role="tablist"
@@ -501,163 +786,361 @@ export function CampusCommutePanel({
                 animate={{ opacity: 1, y: 0 }}
                 transition={{ duration: 0.16, ease: "easeOut" }}
               >
-                  {journeyEntries.length === 0 ? (
-                    <EmptyState
-                      icon={<BookOpen className="size-4" strokeWidth={1.5} />}
-                      title="No learning milestones yet"
-                      description="Skills created, learned rules, and protocol changes are recorded here."
-                    />
-                  ) : (
-                    <ul className="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/40">
-                      {pageEntries.map((entry, idx) => {
-                        const entryKey = `${entry.timestamp}-${entry.title}-${safePage}-${idx}`;
-                        const isExpanded = expandedJourneyKey === entryKey;
-                        const badgeMeta = humanizeJourneyType(entry.type);
-                        const cleanDetails = stripEmojis(entry.details || "");
-                        const formattedTime = formatShortTimestamp(
-                          entry.timestamp,
-                        );
+                {journeyEntries.length === 0 ? (
+                  <EmptyState
+                    icon={<BookOpen className="size-4" strokeWidth={1.5} />}
+                    title="No learning milestones yet"
+                    description="Skills created, learned rules, and protocol changes are recorded here."
+                  />
+                ) : (
+                  <ul className="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/40">
+                    {pageEntries.map((entry, idx) => {
+                      const entryKey = `${entry.timestamp}-${entry.title}-${safePage}-${idx}`;
+                      const isExpanded = expandedJourneyKey === entryKey;
+                      const badgeMeta = humanizeJourneyType(entry.type);
+                      const cleanDetails = stripEmojis(entry.details || "");
+                      const formattedTime = formatShortTimestamp(
+                        entry.timestamp,
+                      );
 
-                        return (
-                          <li key={entryKey}>
-                            <button
-                              type="button"
-                              aria-expanded={isExpanded}
-                              onClick={() =>
-                                setExpandedJourneyKey((prev) =>
-                                  prev === entryKey ? null : entryKey,
-                                )
-                              }
-                              className="flex w-full flex-col gap-1.5 px-3.5 py-3 text-left transition-colors duration-150 hover:bg-[var(--surface-2)]/60"
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="min-w-0 truncate text-[13px] font-medium text-[var(--text-primary)]">
-                                  {formatJourneyTitle(entry.title)}
-                                </span>
-                                <div className="flex shrink-0 items-center gap-1.5">
-                                  <Badge variant={badgeMeta.tone}>
-                                    {badgeMeta.label}
-                                  </Badge>
-                                  <ChevronDown
-                                    className={cn(
-                                      "size-3.5 text-[var(--text-muted)] transition-transform duration-200",
-                                      isExpanded && "rotate-180",
-                                    )}
-                                    strokeWidth={1.5}
-                                  />
-                                </div>
-                              </div>
-
-                              {cleanDetails && (
-                                <p
-                                  className={cn(
-                                    "text-xs leading-relaxed text-[var(--text-secondary)]",
-                                    !isExpanded && "line-clamp-1",
-                                  )}
-                                >
-                                  {cleanDetails}
-                                </p>
-                              )}
-
-                              {formattedTime && (
-                                <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
-                                  {formattedTime}
-                                </span>
-                              )}
-                            </button>
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  )}
-                </motion.div>
-              )}
-
-              {radarTab === "deals" && (
-                <motion.div
-                  key="tab-deals"
-                  initial={reducedMotion ? false : { opacity: 0, y: 4 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.16, ease: "easeOut" }}
-                >
-                  {gamingDeals.length > 0 ? (
-                    <ul className="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/40">
-                      {gamingDeals.map((deal, idx) => {
-                        const row = formatGenericItem(deal);
-                        return (
-                          <li
-                            key={`${row.primary}-${idx}`}
-                            className="px-3.5 py-3"
+                      return (
+                        <li key={entryKey}>
+                          <button
+                            type="button"
+                            aria-expanded={isExpanded}
+                            onClick={() =>
+                              setExpandedJourneyKey((prev) =>
+                                prev === entryKey ? null : entryKey,
+                              )
+                            }
+                            className="flex w-full flex-col gap-1.5 px-3.5 py-3 text-left transition-colors duration-150 hover:bg-[var(--surface-2)]/60"
                           >
-                            <div className="text-[13px] font-medium text-[var(--text-primary)]">
-                              {row.primary}
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="min-w-0 truncate text-[13px] font-medium text-[var(--text-primary)]">
+                                {formatJourneyTitle(entry.title)}
+                              </span>
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                <Badge variant={badgeMeta.tone}>
+                                  {badgeMeta.label}
+                                </Badge>
+                                <ChevronDown
+                                  className={cn(
+                                    "size-3.5 text-[var(--text-muted)] transition-transform duration-200",
+                                    isExpanded && "rotate-180",
+                                  )}
+                                  strokeWidth={1.5}
+                                />
+                              </div>
+                            </div>
+
+                            {cleanDetails && (
+                              <p
+                                className={cn(
+                                  "text-xs leading-relaxed text-[var(--text-secondary)]",
+                                  !isExpanded && "line-clamp-1",
+                                )}
+                              >
+                                {cleanDetails}
+                              </p>
+                            )}
+
+                            {formattedTime && (
+                              <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                                {formattedTime}
+                              </span>
+                            )}
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </motion.div>
+            )}
+
+            {radarTab === "deals" && (
+              <motion.div
+                key="tab-deals"
+                initial={reducedMotion ? false : { opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.16, ease: "easeOut" }}
+                className="space-y-3"
+              >
+                {dealsChartData.length > 0 && (
+                  <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/50 p-3">
+                    <div className="mb-1 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                      <span>Discount Depth (%)</span>
+                      <span className="font-mono-tabular">
+                        {dealsChartData.length} top drops
+                      </span>
+                    </div>
+                    <div
+                      role="img"
+                      aria-label="Steam and Epic discount chart"
+                      className="h-[115px] w-full min-w-0"
+                    >
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart
+                          data={dealsChartData}
+                          margin={{ top: 4, right: 6, left: -24, bottom: 0 }}
+                        >
+                          <CartesianGrid
+                            stroke="rgba(255,255,255,0.05)"
+                            strokeDasharray="3 3"
+                            vertical={false}
+                          />
+                          <XAxis
+                            dataKey="name"
+                            tick={{ fill: "#a1a1aa", fontSize: 10 }}
+                            axisLine={false}
+                            tickLine={false}
+                          />
+                          <YAxis
+                            domain={[0, 100]}
+                            tick={{ fill: "#71717a", fontSize: 10 }}
+                            axisLine={false}
+                            tickLine={false}
+                            unit="%"
+                          />
+                          <Tooltip
+                            formatter={(val, _name, item) => [
+                              `${val}% off`,
+                              item?.payload?.fullTitle || "Deal",
+                            ]}
+                            contentStyle={{
+                              backgroundColor: "#0e0e12",
+                              border: "1px solid rgba(255,255,255,0.12)",
+                              borderRadius: "8px",
+                              fontSize: "11px",
+                              color: "#f4f4f5",
+                            }}
+                          />
+                          <Bar
+                            dataKey="discount"
+                            radius={[4, 4, 0, 0]}
+                            isAnimationActive={!reducedMotion}
+                          >
+                            {dealsChartData.map((d) => (
+                              <Cell key={d.fullTitle} fill={d.fill} />
+                            ))}
+                          </Bar>
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+                )}
+
+                {gamingDeals.length > 0 ? (
+                  <ul className="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/40">
+                    {gamingDeals.map((deal, idx) => {
+                      const row = formatGenericItem(deal);
+                      return (
+                        <li
+                          key={`${row.primary}-${idx}`}
+                          className="flex items-start justify-between gap-2 px-3.5 py-3"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              {row.url ? (
+                                <a
+                                  href={row.url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex min-w-0 items-center gap-1 text-[13px] font-medium text-[var(--accent-soft)] hover:underline"
+                                >
+                                  <span className="truncate">{row.primary}</span>
+                                  <ExternalLink className="size-3 shrink-0" strokeWidth={1.5} />
+                                </a>
+                              ) : (
+                                <span className="text-[13px] font-medium text-[var(--text-primary)]">
+                                  {row.primary}
+                                </span>
+                              )}
                             </div>
                             {row.secondary && (
                               <div className="mt-0.5 font-mono-tabular text-xs text-[var(--text-secondary)]">
                                 {row.secondary}
                               </div>
                             )}
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  ) : (
-                    <EmptyState
-                      icon={<Tag className="size-4" strokeWidth={1.5} />}
-                      title="No gaming deals cached"
-                      description="Steam and Dota 2 IDR price drops populate when the live VPS radar syncs."
-                      action={
-                        onRefresh
-                          ? { label: "Refresh Radar", onClick: onRefresh }
-                          : undefined
-                      }
-                    />
-                  )}
-                </motion.div>
-              )}
+                          </div>
+                          {row.badge && (
+                            <Badge
+                              variant={
+                                row.discountPct === 100 ? "success" : "accent"
+                              }
+                            >
+                              {row.badge}
+                            </Badge>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : (
+                  <EmptyState
+                    icon={<Tag className="size-4" strokeWidth={1.5} />}
+                    title="No gaming deals cached"
+                    description="Steam and Dota 2 IDR price drops populate when the live VPS radar syncs."
+                    action={
+                      onSyncRadar || onRefresh
+                        ? {
+                            label: "Refresh Radar",
+                            onClick: onSyncRadar || onRefresh!,
+                          }
+                        : undefined
+                    }
+                  />
+                )}
+              </motion.div>
+            )}
 
-              {radarTab === "github" && (
-                <motion.div
-                  key="tab-github"
-                  initial={reducedMotion ? false : { opacity: 0, y: 4 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.16, ease: "easeOut" }}
-                >
-                  {githubRepos.length > 0 ? (
-                    <ul className="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/40">
-                      {githubRepos.map((repo, idx) => {
-                        const row = formatGenericItem(repo);
-                        return (
-                          <li
-                            key={`${row.primary}-${idx}`}
-                            className="px-3.5 py-3"
-                          >
-                            <div className="font-mono text-[13px] font-medium text-[var(--text-primary)]">
-                              {row.primary}
-                            </div>
-                            {row.secondary && (
-                              <div className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                                {row.secondary}
-                              </div>
+            {radarTab === "github" && (
+              <motion.div
+                key="tab-github"
+                initial={reducedMotion ? false : { opacity: 0, y: 4 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.16, ease: "easeOut" }}
+                className="space-y-3"
+              >
+                {githubChartData.length > 0 && (
+                  <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/50 p-3">
+                    <div className="mb-1 flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                      <span>Daily Star Velocity</span>
+                      <span className="font-mono-tabular">GitHub Trending</span>
+                    </div>
+                    <div
+                      role="img"
+                      aria-label="GitHub trending stars gained today chart"
+                      className="h-[115px] w-full min-w-0"
+                    >
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart
+                          data={githubChartData}
+                          margin={{ top: 4, right: 6, left: -18, bottom: 0 }}
+                        >
+                          <CartesianGrid
+                            stroke="rgba(255,255,255,0.05)"
+                            strokeDasharray="3 3"
+                            vertical={false}
+                          />
+                          <XAxis
+                            dataKey="name"
+                            tick={{ fill: "#a1a1aa", fontSize: 10 }}
+                            axisLine={false}
+                            tickLine={false}
+                          />
+                          <YAxis
+                            tick={{ fill: "#71717a", fontSize: 10 }}
+                            axisLine={false}
+                            tickLine={false}
+                          />
+                          <Tooltip
+                            formatter={(val, _name, item) => [
+                              `+${val} stars today`,
+                              item?.payload?.fullRepo || "Repo",
+                            ]}
+                            contentStyle={{
+                              backgroundColor: "#0e0e12",
+                              border: "1px solid rgba(255,255,255,0.12)",
+                              borderRadius: "8px",
+                              fontSize: "11px",
+                              color: "#f4f4f5",
+                            }}
+                          />
+                          <Bar
+                            dataKey="starsToday"
+                            fill="#3b82f6"
+                            radius={[4, 4, 0, 0]}
+                            isAnimationActive={!reducedMotion}
+                          />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  </div>
+                )}
+
+                {githubRepos.length > 0 ? (
+                  <ul className="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/40">
+                    {githubRepos.map((repo, idx) => {
+                      const row = formatGenericItem(repo);
+                      const cmdKey = `${row.primary}-${idx}`;
+                      return (
+                        <li
+                          key={cmdKey}
+                          className="space-y-1.5 px-3.5 py-3"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            {row.url ? (
+                              <a
+                                href={row.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex min-w-0 items-center gap-1 font-mono text-[13px] font-medium text-[var(--accent-soft)] hover:underline"
+                              >
+                                <span className="truncate">{row.primary}</span>
+                                <ExternalLink className="size-3 shrink-0" strokeWidth={1.5} />
+                              </a>
+                            ) : (
+                              <span className="font-mono text-[13px] font-medium text-[var(--text-primary)]">
+                                {row.primary}
+                              </span>
                             )}
-                          </li>
-                        );
-                      })}
-                    </ul>
-                  ) : (
-                    <EmptyState
-                      icon={<GitBranch className="size-4" strokeWidth={1.5} />}
-                      title="No GitHub trending repos cached"
-                      description="Viral engineering repositories sync automatically when the VPS bridge is online."
-                      action={
-                        onRefresh
-                          ? { label: "Refresh Radar", onClick: onRefresh }
-                          : undefined
-                      }
-                    />
-                  )}
-                </motion.div>
-              )}
+                            {row.badge && (
+                              <Badge variant="neutral">{row.badge}</Badge>
+                            )}
+                          </div>
+                          {row.secondary && (
+                            <div className="text-xs leading-relaxed text-[var(--text-secondary)]">
+                              {row.secondary}
+                            </div>
+                          )}
+                          {row.quickTry && (
+                            <div className="flex items-center justify-between gap-2 rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 py-1.5">
+                              <code className="truncate font-mono text-[11px] text-[var(--text-secondary)]">
+                                {row.quickTry}
+                              </code>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleCopyCommand(cmdKey, row.quickTry!)
+                                }
+                                className="inline-flex shrink-0 items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                              >
+                                {copiedKey === cmdKey ? (
+                                  <>
+                                    <Check className="size-3 text-[var(--status-success)]" />
+                                    <span>Copied</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="size-3" />
+                                    <span>Copy</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          )}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : (
+                  <EmptyState
+                    icon={<GitBranch className="size-4" strokeWidth={1.5} />}
+                    title="No GitHub trending repos cached"
+                    description="Viral engineering repositories sync automatically when the VPS bridge is online."
+                    action={
+                      onSyncRadar || onRefresh
+                        ? {
+                            label: "Refresh Radar",
+                            onClick: onSyncRadar || onRefresh!,
+                          }
+                        : undefined
+                    }
+                  />
+                )}
+              </motion.div>
+            )}
           </div>
         </ScrollArea>
 

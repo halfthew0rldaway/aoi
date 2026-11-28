@@ -164,4 +164,27 @@ describe("parseSseStream", () => {
       },
     ]);
   });
+
+  it("formats array/object FastAPI 422 validation errors clearly without [object Object]", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          detail: [
+            {
+              loc: ["body", "messages"],
+              msg: "List should have at most 120 items after validation",
+            },
+          ],
+        }),
+        { status: 422, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+
+    await expect(
+      nexusApi.streamChat(
+        { messages: [{ role: "user", content: "hi" }] },
+        () => {},
+      ),
+    ).rejects.toThrow("messages: List should have at most 120 items after validation");
+  });
 });

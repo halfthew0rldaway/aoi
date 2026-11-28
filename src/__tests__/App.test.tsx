@@ -167,8 +167,8 @@ function mockInitialApis() {
       remote_llm: {
         available: false,
         source: "none",
-        base_url: "https://clariohub.id/v1",
-        models: ["gemini-3.5-flash"],
+        base_url: "https://router.ariaseta.com/v1",
+        models: ["deepseek-v4.1-flash:fast"],
       },
       ollama: { available: false, models: [] },
       local_brain: {
@@ -197,25 +197,8 @@ afterEach(() => {
 });
 
 describe("App", () => {
-  it("renders SituationView by default from mocked APIs, switches to NeuralLabView and CouncilView, and opens CommandPalette on Ctrl+K", async () => {
+  it("renders FridayChatView by default, switches to SituationView, IntelFeedView, NeuralLabView, and CouncilView, and opens CommandPalette on Ctrl+K", async () => {
     mockInitialApis();
-    const streamSimSpy = vi
-      .spyOn(nexusApi, "streamSim")
-      .mockImplementation(async (scenario, onEvent) => {
-        onEvent({
-          type: "telemetry",
-          data: { scenario, matched_count: 1, model: "local-bfs-preview" },
-        });
-        onEvent({
-          type: "response",
-          data: {
-            scenario,
-            model: "local-bfs-preview",
-            friday_response: "Cascade trace ready for disk full.",
-            preview: true,
-          },
-        });
-      });
 
     render(<App />);
 
@@ -228,6 +211,8 @@ describe("App", () => {
     const rail = screen.getByRole("complementary", {
       name: "Primary navigation",
     });
+    expect(within(rail).queryByRole("button", { name: /What-If Sim/i })).toBeNull();
+
     fireEvent.click(within(rail).getByRole("button", { name: /Situation/i }));
     expect(
       await screen.findByRole("heading", { name: "Situation HUD" }),
@@ -235,6 +220,14 @@ describe("App", () => {
     expect(screen.getAllByText("Focused Sentinel").length).toBeGreaterThan(0);
     expect(
       screen.getByText("Verify friday-doctor cron output"),
+    ).toBeInTheDocument();
+
+    // Switch to Intel Feed via LeftRail
+    fireEvent.click(within(rail).getByRole("button", { name: /Intel Feed/i }));
+    expect(
+      await screen.findByRole("heading", {
+        name: /Intel Feed & Autonomous Learning/i,
+      }),
     ).toBeInTheDocument();
 
     // Switch to Neural Graph via LeftRail
@@ -246,6 +239,7 @@ describe("App", () => {
     expect(
       screen.getByTestId("constellation-svg-fallback"),
     ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Run Sim/i })).toBeNull();
 
     // Switch to Council via LeftRail
     fireEvent.click(within(rail).getByRole("button", { name: /Council/i }));
@@ -253,63 +247,20 @@ describe("App", () => {
       await screen.findByRole("heading", { name: "Council War Room" }),
     ).toBeInTheDocument();
 
-    // Open CommandPalette with Ctrl+K and run a simulation scenario -> switches to sim surface
+    // Open CommandPalette with Ctrl+K and switch back to Situation
     fireEvent.keyDown(window, { key: "k", ctrlKey: true });
     const paletteDialog = screen.getByRole("dialog", {
       name: "Command palette",
     });
     expect(paletteDialog).toBeInTheDocument();
-
     const searchInput = within(paletteDialog).getByRole("textbox");
-    fireEvent.change(searchInput, { target: { value: "vps disk hits 100%" } });
+    fireEvent.change(searchInput, { target: { value: "Situation" } });
     fireEvent.click(
-      within(paletteDialog).getByRole("button", {
-        name: /Run Sim: "vps disk hits 100%"/i,
-      }),
+      within(paletteDialog).getByRole("button", { name: /Situation/i }),
     );
-
-    await waitFor(() => {
-      expect(
-        screen.getByRole("heading", { name: "Neural Memory Constellation" }),
-      ).toBeInTheDocument();
-      expect(streamSimSpy).toHaveBeenCalledWith(
-        "vps disk hits 100%",
-        expect.any(Function),
-      );
-      expect(
-        screen.getByText(/Cascade trace ready for disk full\./i),
-      ).toBeInTheDocument();
-    });
-
-    // Navigating away from "sim" and back to "sim" does not re-run the old query
-    fireEvent.click(within(rail).getByRole("button", { name: /Situation/i }));
     expect(
       await screen.findByRole("heading", { name: "Situation HUD" }),
     ).toBeInTheDocument();
-
-    fireEvent.click(within(rail).getByRole("button", { name: /What-If Sim/i }));
-    expect(
-      await screen.findByRole("heading", { name: "Neural Memory Constellation" }),
-    ).toBeInTheDocument();
-    expect(streamSimSpy).toHaveBeenCalledTimes(1);
-
-    // Re-triggering the same scenario from CommandPalette runs it again
-    fireEvent.keyDown(window, { key: "k", ctrlKey: true });
-    const paletteAgain = screen.getByRole("dialog", {
-      name: "Command palette",
-    });
-    fireEvent.change(within(paletteAgain).getByRole("textbox"), {
-      target: { value: "vps disk hits 100%" },
-    });
-    fireEvent.click(
-      within(paletteAgain).getByRole("button", {
-        name: /Run Sim: "vps disk hits 100%"/i,
-      }),
-    );
-
-    await waitFor(() => {
-      expect(streamSimSpy).toHaveBeenCalledTimes(2);
-    });
   });
 
   it("recovers from HTTP 401 ApiAuthError by opening TokenPromptModal, saving token via setAuthToken, and retrying", async () => {
@@ -383,7 +334,7 @@ describe("App", () => {
 
     render(<App />);
 
-    expect(screen.getByTestId("nexus-loading-skeleton")).toBeInTheDocument();
+    expect(screen.getByTestId("aoi-loading-skeleton")).toBeInTheDocument();
 
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent(/Bridge unreachable/i);

@@ -1,14 +1,24 @@
 import * as React from "react";
-import { RefreshCw } from "lucide-react";
+import { ArrowUpRight, Layers, Radar, RefreshCw } from "lucide-react";
 
 import { CampusCommutePanel } from "@/components/situation/CampusCommutePanel";
 import { NodeInspectorDrawer } from "@/components/situation/NodeInspectorDrawer";
 import { PocketDockPanel } from "@/components/situation/PocketDockPanel";
+import { TelemetryChartsGrid } from "@/components/situation/TelemetryChartsGrid";
 import { TelemetryStrip } from "@/components/situation/TelemetryStrip";
+import { Badge } from "@/components/ui/badge";
+import {
+  useIntelOperations,
+  type IntelOperationsController,
+} from "@/hooks/useIntelOperations";
+import { ApiAuthError, nexusApi } from "@/lib/api";
 import type {
+  LiveTelemetryResponse,
+  MemoryGraphData,
   NodeInfo,
   PocketDockTask,
   PulseData,
+  RadarSyncResponse,
   SentinelReport,
 } from "@/types/nexus";
 
@@ -17,77 +27,319 @@ export interface SituationViewProps {
   nodes: NodeInfo[];
   sentinel: SentinelReport | null;
   tasks: PocketDockTask[];
+  graphData?: MemoryGraphData | null;
+  intelOps?: IntelOperationsController;
   selectedNodeName: string | null;
   onSelectNode: (name: string) => void;
   onCloseNode: () => void;
   onRefreshAll: () => void;
   onAuthRequired: () => void;
+  onOpenIntel?: () => void;
 }
+
+const IS_JSDOM =
+  typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
 
 export function SituationView({
   pulse,
   nodes,
   sentinel,
   tasks,
+  graphData = null,
+  intelOps,
   selectedNodeName,
   onSelectNode,
   onCloseNode,
   onRefreshAll,
   onAuthRequired,
+  onOpenIntel,
 }: SituationViewProps) {
   const [localTasks, setLocalTasks] = React.useState<PocketDockTask[]>(tasks);
+  const [liveTelemetry, setLiveTelemetry] =
+    React.useState<LiveTelemetryResponse | null>(null);
+  const [telemetryError, setTelemetryError] = React.useState<string | null>(
+    null,
+  );
+  const [pollingEnabled, setPollingEnabled] = React.useState<boolean>(
+    !IS_JSDOM,
+  );
+  const [radarData, setRadarData] = React.useState<RadarSyncResponse | null>(
+    null,
+  );
+  const [radarSyncing, setRadarSyncing] = React.useState(false);
+  const [healingDoctor, setHealingDoctor] = React.useState(false);
+  const autoSyncedRef = React.useRef(false);
+
+  const fallbackIntelOps = useIntelOperations({
+    enabled: !intelOps,
+    onRefreshAll,
+    onAuthRequired,
+  });
+  const effectiveIntel = intelOps ?? fallbackIntelOps;
+  const { loadIntelStatus } = effectiveIntel;
 
   React.useEffect(() => {
     setLocalTasks(tasks);
   }, [tasks]);
 
+  const sampleTelemetry = React.useCallback(async (force = false) => {
+    try {
+      const snap = await nexusApi.fetchLiveTelemetry(force);
+      setLiveTelemetry(snap);
+      setTelemetryError(null);
+    } catch (error) {
+      setTelemetryError(
+        error instanceof Error ? error.message : "Failed to sample telemetry",
+      );
+    }
+  }, []);
+
+  const handleSyncRadar = React.useCallback(async () => {
+    setRadarSyncing(true);
+    try {
+      const synced = await nexusApi.syncRadar();
+      setRadarData(synced);
+      void loadIntelStatus();
+    } catch (error) {
+      if (error instanceof ApiAuthError) {
+        onAuthRequired();
+      }
+    } finally {
+      setRadarSyncing(false);
+    }
+  }, [loadIntelStatus, onAuthRequired]);
+
+  const handleHealDoctor = React.useCallback(async () => {
+    setHealingDoctor(true);
+    try {
+      const report = await nexusApi.healDoctor();
+      setRadarData((prev) => ({
+        gaming: prev?.gaming ?? null,
+        github: prev?.github ?? null,
+        campus: prev?.campus ?? null,
+        doctor: report,
+        errors: prev?.errors ?? {},
+        synced_at: prev?.synced_at ?? report.timestamp,
+      }));
+      onRefreshAll();
+    } catch (error) {
+      if (error instanceof ApiAuthError) {
+        onAuthRequired();
+      }
+    } finally {
+      setHealingDoctor(false);
+    }
+  }, [onAuthRequired, onRefreshAll]);
+
+  // Initial telemetry + radar status
+  React.useEffect(() => {
+    if (IS_JSDOM) {
+      return;
+    }
+    let cancelled = false;
+    void sampleTelemetry(false);
+
+    void (async () => {
+      try {
+        const cached = await nexusApi.fetchRadarStatus();
+        if (cancelled) return;
+        setRadarData(cached);
+        if (!cached.synced_at && !autoSyncedRef.current) {
+          autoSyncedRef.current = true;
+          setRadarSyncing(true);
+          try {
+            const synced = await nexusApi.syncRadar();
+            if (!cancelled) {
+              setRadarData(synced);
+            }
+          } catch {
+            // Keep clean empty states on offline / auth failure
+          } finally {
+            if (!cancelled) {
+              setRadarSyncing(false);
+            }
+          }
+        }
+      } catch {
+        // Offline / snapshot standalone safety
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [sampleTelemetry]);
+
+  // 8-second real-time host telemetry polling interval when active
+  React.useEffect(() => {
+    if (!pollingEnabled || IS_JSDOM) {
+      return;
+    }
+    const id = window.setInterval(() => {
+      void sampleTelemetry(false);
+    }, 8000);
+    return () => window.clearInterval(id);
+  }, [pollingEnabled, sampleTelemetry]);
+
+  const effectiveNodes = React.useMemo(
+    () => (liveTelemetry?.nodes?.length ? liveTelemetry.nodes : nodes),
+    [liveTelemetry?.nodes, nodes],
+  );
+
+  const effectivePulse: PulseData | null = React.useMemo(() => {
+    if (!pulse) return null;
+    return {
+      ...pulse,
+      campus: radarData?.campus ?? pulse.campus,
+      gaming: radarData?.gaming ?? pulse.gaming,
+      github: radarData?.github ?? pulse.github,
+    };
+  }, [pulse, radarData]);
+
   const selectedNode = React.useMemo(
     () =>
       selectedNodeName
-        ? (nodes.find((node) => node.name === selectedNodeName) ?? null)
+        ? (effectiveNodes.find((node) => node.name === selectedNodeName) ??
+          null)
         : null,
-    [nodes, selectedNodeName],
+    [effectiveNodes, selectedNodeName],
   );
 
   const hasFedoraNode = React.useMemo(
-    () => nodes.some((node) => node.name === "fedora"),
-    [nodes],
+    () => effectiveNodes.some((node) => node.name === "fedora"),
+    [effectiveNodes],
   );
 
   return (
-    <div className="mx-auto flex w-full max-w-[1600px] flex-col gap-5 p-4 sm:p-6">
+    <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-5 p-4 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0 space-y-0.5">
           <h1 className="heading-page text-[var(--text-primary)]">
             Situation HUD
           </h1>
           <p className="text-[13px] text-[var(--text-secondary)]">
-            Live telemetry, tailnet health, and active daily priorities.
+            Live host telemetry, Tailnet mesh latency, autonomous intel
+            crawlers, and daily priorities.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={onRefreshAll}
-          className="inline-flex h-9 items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 text-[13px] font-medium text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
-        >
-          <RefreshCw className="size-4" strokeWidth={1.5} />
-          <span>Refresh</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void handleSyncRadar()}
+            disabled={radarSyncing}
+            className="inline-flex h-9 items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 text-[13px] font-medium text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)] disabled:opacity-50"
+          >
+            <Radar
+              className={radarSyncing ? "size-4 animate-spin" : "size-4"}
+              strokeWidth={1.5}
+            />
+            <span>{radarSyncing ? "Syncing Radar..." : "Sync Radar"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              void sampleTelemetry(true);
+              void loadIntelStatus();
+              onRefreshAll();
+            }}
+            className="inline-flex h-9 items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 text-[13px] font-medium text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
+          >
+            <RefreshCw className="size-4" strokeWidth={1.5} />
+            <span>Refresh</span>
+          </button>
+        </div>
       </div>
 
       <TelemetryStrip
-        pulse={pulse}
-        nodes={nodes}
+        pulse={effectivePulse}
+        nodes={effectiveNodes}
         sentinel={sentinel}
+        liveTelemetry={liveTelemetry}
+        radarSyncing={radarSyncing}
         onSelectNode={onSelectNode}
+        onSyncRadar={() => void handleSyncRadar()}
       />
+
+      <TelemetryChartsGrid
+        liveTelemetry={liveTelemetry}
+        telemetryError={telemetryError}
+        pollingEnabled={pollingEnabled}
+        onTogglePolling={() => setPollingEnabled((prev) => !prev)}
+        onSampleNow={() => void sampleTelemetry(true)}
+        graphData={graphData}
+        nodes={effectiveNodes}
+        pulse={effectivePulse}
+        doctor={radarData?.doctor ?? null}
+        radarSyncing={radarSyncing}
+        healingDoctor={healingDoctor}
+        onSyncRadar={() => void handleSyncRadar()}
+        onHealDoctor={() => void handleHealDoctor()}
+      />
+
+      {/* Compact Autonomous Intel Strip (full feed & ops live on Intel Feed surface) */}
+      <section
+        aria-label="Autonomous Intel Summary"
+        className="surface-card flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+      >
+        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+          <Layers className="size-4 shrink-0 text-[var(--accent-soft)]" strokeWidth={1.5} />
+          <span className="text-[13px] font-medium text-[var(--text-primary)]">
+            Autonomous Intel Engine
+          </span>
+          <Badge variant={effectiveIntel.intelCrawling ? "accent" : "neutral"}>
+            {effectiveIntel.intelCrawling
+              ? `Learning · ${effectiveIntel.intelStatus?.progress.percent ?? 0}%`
+              : `${effectiveIntel.intelStatus?.nodes.length ?? 0} nodes`}
+          </Badge>
+          <span className="truncate font-mono-tabular text-xs text-[var(--text-muted)]">
+            {effectiveIntel.intelStatus?.progress.stage || "Guarded background research & briefings ready"}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void effectiveIntel.triggerCrawl()}
+            disabled={
+              effectiveIntel.intelCrawling ||
+              effectiveIntel.intelStatus?.guard.allow_crawl === false
+            }
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:text-[var(--text-primary)] disabled:opacity-45"
+          >
+            <RefreshCw
+              className={
+                effectiveIntel.intelCrawling ? "size-3 animate-spin" : "size-3"
+              }
+              strokeWidth={1.5}
+            />
+            <span>
+              {effectiveIntel.intelCrawling ? "Learning..." : "Crawl Now"}
+            </span>
+          </button>
+
+          {onOpenIntel && (
+            <button
+              type="button"
+              onClick={onOpenIntel}
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--accent-signal)]/40 bg-[var(--accent-signal)]/10 px-3 text-xs font-medium text-[var(--accent-soft)] transition-colors hover:bg-[var(--accent-signal)]/20"
+            >
+              <span>Open Intel Feed</span>
+              <ArrowUpRight className="size-3.5" strokeWidth={1.5} />
+            </button>
+          )}
+        </div>
+      </section>
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12 xl:items-stretch">
         <div className="min-w-0 xl:col-span-8">
           <CampusCommutePanel
-            pulse={pulse}
+            pulse={effectivePulse}
+            radarSyncing={radarSyncing}
+            campusError={radarData?.errors?.campus ?? null}
             onRefresh={onRefreshAll}
+            onSyncRadar={() => void handleSyncRadar()}
             onSyncCampus={
               hasFedoraNode ? () => onSelectNode("fedora") : undefined
             }

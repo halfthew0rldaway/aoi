@@ -375,7 +375,9 @@ function ConstellationScene3D({
               ? "#3b82f6"
               : node.dim
                 ? "#52525b"
-                : "#f4f4f5";
+                : node.kind === "note"
+                  ? "#a78bfa"
+                  : "#f4f4f5";
 
           const showLabel =
             isSelected ||

@@ -1,0 +1,21 @@
+[Unit]
+Description=AOI FastAPI Tailscale Bridge & Command Center
+After=network-online.target tailscaled.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=openclaw
+Group=openclaw
+WorkingDirectory=/opt/aoi/bridge
+EnvironmentFile=/opt/aoi/bridge/.env
+ExecStart=/opt/aoi/bridge/.venv/bin/python /opt/aoi/bridge/friday_api.py
+Restart=always
+RestartSec=3
+MemoryMax=768M
+CPUQuota=150%
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

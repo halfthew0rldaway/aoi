@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+from datetime import datetime, timedelta, timezone
 import json
 import os
 import re
@@ -14,12 +16,62 @@ import httpx
 
 from snapshot_store import SnapshotStore
 
+DEFAULT_ROUTER_URL = "https://router.ariaseta.com/v1"
+DEFAULT_FASTEST_DEEPSEEK_MODEL = "deepseek-v4.1-flash:fast"
+
 DEFAULT_MODEL_CHAIN: list[str] = [
-    "gemini-3.5-flash",
+    "deepseek-v4.1-flash:fast",
     "qwen3.8-flash",
-    "claude-sonnet-4.6",
-    "gpt-4o-mini",
+    "deepseek-v4-pro",
+    "claude-sonnet-5-5",
 ]
+
+_SMART_PRO_MODELS: list[str] = [
+    "deepseek-v4-pro",
+    "claude-sonnet-5-5",
+    "qwen4-max",
+]
+
+_PERSONA_CACHE: dict[tuple[str, bool], tuple[float, dict[str, Any]]] = {}
+_PERSONA_CACHE_TTL = 10.0
+_LLM_CLIENT_POOLS: dict[int, httpx.AsyncClient] = {}
+
+_ID_DAYS = ("Senin", "Selasa", "Rabu", "Kamis", "Jumat", "Sabtu", "Minggu")
+_ID_MONTHS = (
+    "",
+    "Januari",
+    "Februari",
+    "Maret",
+    "April",
+    "Mei",
+    "Juni",
+    "Juli",
+    "Agustus",
+    "September",
+    "Oktober",
+    "November",
+    "Desember",
+)
+
+def _load_bridge_dotenv() -> None:
+    """Load bridge/.env into os.environ without overriding explicit env or pytest."""
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return
+    env_path = Path(__file__).resolve().parent / ".env"
+    if not env_path.is_file():
+        return
+    try:
+        for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, val = line.partition("=")
+            key = key.strip()
+            val = val.strip().strip('"').strip("'")
+            if key:
+                os.environ.setdefault(key, val)
+    except OSError:
+        pass
 
 _OLLAMA_CACHE: dict[str, Any] = {"ts": 0.0, "ok": False, "models": []}
 _OPENCLAW_CACHE: dict[str, Any] = {
@@ -56,12 +108,19 @@ _CASUAL_GREETINGS = frozenset(
 )
 
 
-def _strip_emojis(text: str) -> str:
-    return re.sub(
+def _strip_dsml_markup(text: str) -> str:
+    """Strip any leaked DeepSeek <｜DSML｜...> internal tool XML tags."""
+    cleaned = re.sub(r"<[｜|]DSML[｜|].*", "", text, flags=re.DOTALL)
+    return cleaned.strip()
+
+
+def _strip_emojis(text: str, strip_whitespace: bool = True) -> str:
+    cleaned = re.sub(
         r"[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F\u200D]",
         "",
         text,
-    ).strip()
+    )
+    return cleaned.strip() if strip_whitespace else cleaned
 
 
 def _safe_read_text(path: Path, max_chars: int) -> str:
@@ -88,10 +147,10 @@ def _is_valid_http_url(raw: str | None) -> bool:
 
 def _sanitize_session_id(raw: str | None) -> str:
     if not raw:
-        return "friday-nexus-web"
+        return "aoi-web"
     cleaned = re.sub(r"[^A-Za-z0-9_-]+", "-", raw.strip()).strip("-")
     if not cleaned:
-        return "friday-nexus-web"
+        return "aoi-web"
     return cleaned[:64]
 
 
@@ -260,21 +319,156 @@ async def run_openclaw_agent_turn(
     }
 
 
+def _get_pooled_llm_client() -> httpx.AsyncClient | None:
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return None
+    try:
+        loop_id = id(asyncio.get_running_loop())
+    except RuntimeError:
+        return None
+    existing = _LLM_CLIENT_POOLS.get(loop_id)
+    if existing is not None and not existing.is_closed:
+        return existing
+    client = httpx.AsyncClient(
+        timeout=httpx.Timeout(45.0, connect=8.0),
+        limits=httpx.Limits(max_connections=20, max_keepalive_connections=10),
+    )
+    _LLM_CLIENT_POOLS[loop_id] = client
+    return client
+
+
+def _now_wib_context() -> str:
+    wib = timezone(timedelta(hours=7))
+    now = datetime.now(wib)
+    tmr = now + timedelta(days=1)
+    d_today = _ID_DAYS[now.weekday()]
+    d_tmr = _ID_DAYS[tmr.weekday()]
+    return (
+        f"Hari ini: {d_today}, {now.day} {_ID_MONTHS[now.month]} {now.year} {now.strftime('%H:%M')} WIB | "
+        f"Besok: {d_tmr}, {tmr.day} {_ID_MONTHS[tmr.month]} {tmr.year}"
+    )
+
+
+def _select_tools_for_message(
+    all_schemas: list[dict[str, Any]],
+    user_message: str,
+    voice_mode: bool,
+) -> list[dict[str, Any]]:
+    """Select only relevant tools for the query to slash prompt tokens and cut latency."""
+    raw = user_message.strip().lower()
+    normalized = re.sub(r"[^a-z0-9\s]", "", raw).strip()
+    if not normalized or normalized in _CASUAL_GREETINGS:
+        return []
+    if re.fullmatch(r"(ok|oke|sip|thanks|makasih|thank you|mantap|noted|siap|yes|no|ya|enggak)", normalized):
+        return []
+
+    wanted: set[str] = set()
+    if any(w in raw for w in ("kuliah", "kelas", "kampus", "kulon", "jadwal", "besok", "hari ini", "forum", "tugas", "meeting", "dosen")):
+        wanted.update({"get_campus_schedule", "manage_pocketdock_tasks", "manage_friday_memory", "search_second_brain"})
+    if any(w in raw for w in ("catatan", "note", "notes", "obsidian", "pdf", "materi", "rangkuman", "modul", "slide", "second brain")):
+        wanted.add("search_second_brain")
+    if any(w in raw for w in ("cuaca", "weather", "hujan", "suhu", "komuter", "commute", "pekayon", "cikarang", "jogja", "macet")):
+        wanted.update({"check_commute_weather", "web_search"})
+    if any(w in raw for w in ("berita", "news", "cari", "search", "web", "link", "url", "http", "terbaru", "harga", "rilis", "research", "riset", "internet")):
+        wanted.update({"web_search", "fetch_webpage", "research_grounded", "query_intel_nodes", "analyze_media"})
+    if any(
+        w in raw
+        for w in (
+            "youtube",
+            "yt",
+            "youtu.be",
+            "tiktok",
+            "spotify",
+            "video",
+            "lagu",
+            "musik",
+            "music",
+            "podcast",
+            "audio",
+            "reels",
+            "vimeo",
+            "twitch",
+            "nonton",
+            "dengerin",
+            "embed",
+            "tentang apa",
+            "isi video",
+            "rangkum video",
+            "bahas video",
+            "watch",
+        )
+    ):
+        wanted.update({"search_media", "analyze_media", "web_search"})
+    if any(w in raw for w in ("intel", "crawl", "watchlist", "pantau", "rollback", "batch", "learning", "belajar", "node")):
+        wanted.update({"query_intel_nodes", "trigger_intel_crawl", "manage_watchlist", "rollback_learning_batch"})
+    if any(w in raw for w in ("game", "steam", "dota", "epic", "diskon", "deal")):
+        wanted.add("get_gaming_deals")
+    if any(w in raw for w in ("github", "repo", "trending", "open source")):
+        wanted.add("get_github_trending")
+    if any(w in raw for w in ("vps", "server", "ram", "cpu", "disk", "fedora", "desktop", "pc", "glass", "tailscale", "health", "doctor", "sentinel", "protocol", "workshop", "lockdown")):
+        wanted.update({"check_all_devices_health", "control_fedora", "control_desktop_pc", "set_tactical_protocol", "run_friday_doctor", "run_sentinel_scan"})
+    if any(w in raw for w in ("sim", "domino", "kausal", "causal", "council", "debate", "debat")):
+        wanted.update({"run_domino_sim", "run_adversarial_council"})
+    if any(w in raw for w in ("ingat", "remember", "lupa", "forget", "memory", "memori", "task", "todo", "pocketdock", "remind")):
+        wanted.update({"manage_friday_memory", "manage_pocketdock_tasks"})
+
+    if not wanted:
+        if voice_mode:
+            wanted = {"web_search", "get_campus_schedule", "check_commute_weather", "query_intel_nodes", "manage_pocketdock_tasks"}
+        else:
+            wanted = {"web_search", "fetch_webpage", "query_intel_nodes", "manage_friday_memory", "manage_pocketdock_tasks"}
+
+    return [s for s in all_schemas if (s.get("function") or {}).get("name") in wanted]
+
+
+def _prioritize_models(
+    models: list[str],
+    base_url: str,
+    user_message: str,
+    voice_mode: bool,
+    explicit_override: bool,
+) -> list[str]:
+    """Use ultra-fast flash by default; auto-escalate complex reasoning prompts to pro models on Ariaseta router."""
+    if explicit_override or voice_mode or "router.ariaseta.com" not in base_url:
+        return list(models)
+    lower = user_message.lower()
+    is_complex = len(user_message) > 260 or bool(
+        re.search(
+            r"\b(arsitektur|architecture|debug|refactor|analisis\s+mendalam|deep\s+dive|strategi|strategy|compare|bandingkan|design|audit|security|sql|algorithm|build\s+an?\s+interactive|html)\b",
+            lower,
+        )
+    )
+    if not is_complex:
+        return list(models)
+    ordered = list(_SMART_PRO_MODELS)
+    for m in models:
+        if m not in ordered:
+            ordered.append(m)
+    return ordered
+
+
 def load_friday_persona(store: SnapshotStore) -> dict[str, Any]:
-    """Load Friday's authentic brain files (SOUL, IDENTITY, USER, MEMORY) from workspace."""
+    """Load Friday's authentic brain files (SOUL, IDENTITY, USER, MEMORY) with short-lived caching."""
     root = store.workspace_dir
+    cache_key = (str(root), bool(store.live_mode))
+    now = time.monotonic()
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        cached = _PERSONA_CACHE.get(cache_key)
+        if cached is not None and (now - cached[0]) < _PERSONA_CACHE_TTL:
+            return cached[1]
+
     files = {
-        "soul": _safe_read_text(root / "brain" / "SOUL.md", 3200),
-        "identity": _safe_read_text(root / "brain" / "IDENTITY.md", 900),
-        "user": _safe_read_text(root / "brain" / "USER.md", 2200),
-        "memory": _safe_read_text(root / "brain" / "MEMORY.md", 2600),
+        "soul": _safe_read_text(root / "brain" / "SOUL.md", 3200) or _safe_read_text(root / "SOUL.md", 3200),
+        "identity": _safe_read_text(root / "brain" / "IDENTITY.md", 900) or _safe_read_text(root / "IDENTITY.md", 900),
+        "user": _safe_read_text(root / "brain" / "USER.md", 2200) or _safe_read_text(root / "USER.md", 2200),
+        "memory": _safe_read_text(root / "brain" / "MEMORY.md", 2600) or _safe_read_text(root / "MEMORY.md", 2600),
     }
     loaded_names = [name for name, content in files.items() if content]
     mood = store.get_mood() or {}
     protocol = store.get_protocol() or {}
     graph = store.get_memory_graph()
 
-    return {
+    payload = {
         "files": files,
         "loaded_files": loaded_names,
         "mood_name": _strip_emojis(str(mood.get("mood_name") or "Standby")),
@@ -285,6 +479,9 @@ def load_friday_persona(store: SnapshotStore) -> dict[str, Any]:
         "edges_count": len(graph.get("edges") or []),
         "skills_count": len(graph.get("skills") or []),
     }
+    if not os.getenv("PYTEST_CURRENT_TEST"):
+        _PERSONA_CACHE[cache_key] = (now, payload)
+    return payload
 
 
 def _discover_openclaw_provider() -> tuple[str, str, list[str]] | None:
@@ -307,6 +504,8 @@ def _discover_openclaw_provider() -> tuple[str, str, list[str]] | None:
                 continue
             base_url = str(pdata.get("baseUrl") or "").strip()
             api_key = str(pdata.get("apiKey") or "").strip()
+            if "clariohub" in base_url.lower():
+                continue
             if _is_valid_http_url(base_url) and api_key:
                 raw_models = pdata.get("models") or []
                 models: list[str] = []
@@ -325,6 +524,7 @@ def resolve_provider_config(
     override_model: str | None = None,
 ) -> dict[str, Any]:
     """Resolve Tier 1 OpenAI-compatible provider without leaking credentials."""
+    _load_bridge_dotenv()
     clean_url = override_url.strip().rstrip("/") if override_url else ""
     clean_key = override_key.strip() if override_key else ""
     clean_model = override_model.strip() if override_model else ""
@@ -345,16 +545,17 @@ def resolve_provider_config(
 
     env_url = (
         os.getenv("FRIDAY_LLM_BASE_URL")
+        or os.getenv("ARIASETA_BASE_URL")
         or os.getenv("OPENAI_BASE_URL")
-        or "https://clariohub.id/v1"
+        or DEFAULT_ROUTER_URL
     ).strip().rstrip("/")
     env_key = (
         os.getenv("FRIDAY_LLM_API_KEY")
-        or os.getenv("CLARIO_API_KEY")
+        or os.getenv("ARIASETA_API_KEY")
         or os.getenv("OPENAI_API_KEY")
         or ""
     ).strip()
-    env_model = (os.getenv("FRIDAY_LLM_MODEL") or "").strip()
+    env_model = (os.getenv("FRIDAY_LLM_MODEL") or DEFAULT_FASTEST_DEEPSEEK_MODEL).strip()
 
     if _is_valid_http_url(env_url) and env_key:
         preferred = clean_model or env_model
@@ -492,14 +693,16 @@ def _build_system_prompt(
     files = persona["files"]
 
     sections: list[str] = [
-        "You are FRIDAY, Bleu's personal tactical AI assistant running inside FRIDAY // NEXUS.",
-        "Speak naturally, warmly, and sharply — like a real human collaborator who knows Bleu well. Never dump raw database tables unless Bleu specifically asks for them. Zero emojis.",
-        "When Bleu asks for an interactive UI, diagram, widget, table, or previewable page, output a clean self-contained ```html fenced block (dark matte #09090b aesthetic, inline CSS/JS) so FRIDAY // NEXUS renders it directly in the Live Preview Canvas.",
-        "When referencing URLs, always format them as clean clickable Markdown links [Label](https://...).",
+        "You are FRIDAY, Bleu's personal tactical AI assistant running inside AOI.",
+        f"CURRENT TIME & DAY: {_now_wib_context()}",
+        "Speak naturally, warmly, and sharply — like a real human collaborator who knows Bleu well. Give direct, actionable answers backed by context; never dump raw database tables unless asked. Zero emojis.",
+        "When Bleu asks for an interactive UI, diagram, widget, table, or previewable page, output a clean self-contained ```html fenced block (dark matte #09090b aesthetic, inline CSS/JS) so AOI renders it directly in the Live Preview Canvas.",
+        "When referencing URLs, always format them as clean clickable Markdown links [Label](https://...). Whenever returning YouTube, TikTok, Spotify, Deezer, Vimeo, or video/audio links from `search_media` or any source, ALWAYS output clean [Title](https://...) links alongside their creator, duration, and upload date so AOI embeds playable inline players directly in chat.",
+        "LIVE TOOLS: You have AOI tools attached (`web_search`, `fetch_webpage`, `search_media`, `analyze_media`, `search_second_brain`, `check_commute_weather`, `query_intel_nodes`, `trigger_intel_crawl`, `manage_watchlist`, `rollback_learning_batch`, `check_all_devices_health`, `control_fedora`, `control_desktop_pc`, `set_tactical_protocol`, `run_friday_doctor`, `run_sentinel_scan`, `research_grounded`, `get_gaming_deals`, `get_github_trending`, `get_campus_schedule`, `run_domino_sim`, `run_adversarial_council`, `manage_friday_memory`, `manage_pocketdock_tasks`). For media lookups, ALWAYS set `recency`/`sort_by` when timing is asked, verify upload dates (`published_at`) against CURRENT TIME & DAY so old uploads aren't confused for recent ones, and call `analyze_media` when Bleu asks what a video/track is about.",
     ]
     if voice_mode:
         sections.append(
-            "VOICE MODE ACTIVE: Keep replies natural, conversational, and spoken-word friendly (2-4 concise sentences unless Bleu explicitly asks for code or a detailed breakdown)."
+            "VOICE MODE ACTIVE: You are talking aloud in a live conversation. Keep responses crisp (2-4 short spoken sentences), use natural conversational cadence and punctuation for smooth voice pacing, and avoid markdown tables, raw URLs, or dense bullet lists unless explicitly asked."
         )
 
     if files["identity"]:
@@ -526,6 +729,39 @@ def _build_system_prompt(
                 for r in recalled_rules
             ]
             sections.append("## RECALLED FTS5 RULES\n" + "\n".join(lines))
+
+        # Balanced Top-K Canonical Intel recall (semantic/FTS matched without prompt bloat)
+        normalized_q = re.sub(r"[^a-z0-9\s]", "", last_user_message.lower()).strip()
+        if normalized_q not in _CASUAL_GREETINGS and len(normalized_q) > 3 and (store.workspace_dir / "memory" / "intel_brain.db").is_file():
+            try:
+                from intel_engine import IntelEngine
+
+                ie = IntelEngine(store.workspace_dir, auto_init=False)
+                canon_matches = ie.list_nodes(query=last_user_message, limit=4)
+                if canon_matches:
+                    canon_lines = [
+                        f"- [{c['category']}|{c['status']}|conf:{c['confidence']}] {c['title']}: {c['summary']} (Updated {c['last_updated']}; Impact: {c['personal_relevance']})"
+                        for c in canon_matches
+                    ]
+                    sections.append("## CANONICAL INTEL NODES\n" + "\n".join(canon_lines))
+            except Exception:
+                pass
+
+        # Top-K Second Brain & Kuliah notes FTS5 recall
+        if normalized_q not in _CASUAL_GREETINGS and len(normalized_q) > 2 and (store.workspace_dir / "memory" / "second_brain.db").is_file():
+            try:
+                from brain_notes import SecondBrainStore
+
+                sb = SecondBrainStore(store.workspace_dir, auto_init=False)
+                note_matches = sb.list_notes(query=last_user_message, limit=4)
+                if note_matches:
+                    note_lines = [
+                        f"- [{n['folder_label']}|{n['source_type']}] {n['title']}: {n['excerpt']} (Tags: {', '.join(n['tags'])})"
+                        for n in note_matches
+                    ]
+                    sections.append("## SECOND BRAIN & KULIAH NOTES\n" + "\n".join(note_lines))
+            except Exception:
+                pass
 
     if include_graph and last_user_message.strip():
         normalized = re.sub(r"[^a-z0-9\s]", "", last_user_message.lower()).strip()
@@ -558,6 +794,15 @@ def _build_system_prompt(
             + f"Protocol: {persona['protocol_mode']}\n"
             + f"Profile present: {bool(profile)}"
         )
+
+    low_msg = last_user_message.lower()
+    if any(k in low_msg for k in ("kuliah", "kelas", "kampus", "besok", "hari ini", "jadwal", "tugas", "forum", "kulon", "meeting", "dosen")):
+        campus = store.get_campus()
+        if campus:
+            sections.append(
+                "## CACHED CAMPUS SCHEDULE & TASKS (KULON)\n"
+                + json.dumps(campus, ensure_ascii=False)[:3200]
+            )
 
     if include_tasks:
         tasks = store.list_ephemeral_tasks()
@@ -652,7 +897,7 @@ def _build_local_brain_reply(
             "  <div class=\"card\">\n"
             "    <div class=\"row\">\n"
             "      <div>\n"
-            "        <div class=\"label\">FRIDAY // NEXUS LIVE ARTIFACT</div>\n"
+            "        <div class=\"label\">AOI LIVE ARTIFACT</div>\n"
             f"        <div style=\"font-weight:600;margin-top:2px\">{persona['mood_name']}</div>\n"
             "      </div>\n"
             f"      <span class=\"pill mono\">{persona['protocol_mode'].upper()}</span>\n"
@@ -771,6 +1016,99 @@ def _build_local_brain_reply(
     )
 
 
+async def _inspect_inline_with_gemini(mime_type: str, b64_data: str, filename: str, user_prompt: str) -> str:
+    """Analyze pasted image or scanned PDF via Gemini Vision when GEMINI_API_KEY is available."""
+    _load_bridge_dotenv()
+    api_key = os.getenv("GEMINI_API_KEY", "").strip()
+    if not api_key or os.getenv("PYTEST_CURRENT_TEST"):
+        return ""
+    model = os.getenv("GEMINI_VISION_MODEL", "gemini-2.5-flash").strip() or "gemini-2.5-flash"
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
+    prompt_text = (
+        f"Inspect this attached file '{filename}' carefully so an assistant can answer the user's request.\n"
+        f"User question context: {user_prompt or 'Describe and transcribe all key content, code, error text, numbers, formulas, or slide text concisely.'}\n"
+        "Output dense plain factual observations, verbatim visible error/code/numbers if present."
+    )
+    payload = {
+        "contents": [
+            {
+                "parts": [
+                    {"text": prompt_text},
+                    {"inlineData": {"mimeType": mime_type, "data": b64_data}},
+                ]
+            }
+        ],
+        "generationConfig": {"temperature": 0.2, "maxOutputTokens": 1024},
+    }
+    try:
+        async with httpx.AsyncClient(timeout=18.0) as client:
+            resp = await client.post(url, json=payload)
+        if resp.status_code != 200:
+            return ""
+        data = resp.json()
+        parts = (((data.get("candidates") or [{}])[0].get("content") or {}).get("parts")) or []
+        texts = [str(p.get("text") or "").strip() for p in parts if isinstance(p, dict) and p.get("text")]
+        return "\n".join(texts).strip()[:4500]
+    except (httpx.RequestError, ValueError):
+        return ""
+
+
+async def _analyze_attachments(attachments: list[dict[str, Any]], user_prompt: str) -> str:
+    """Decode text/code/PDF/image attachments cleanly into structured context for Friday Chat."""
+    if not attachments:
+        return ""
+    sections: list[str] = []
+    for att in attachments[:5]:
+        name = str(att.get("name") or "attachment")[:120]
+        mime = str(att.get("mime_type") or "").lower().strip()
+        text_content = str(att.get("text_content") or "").strip()
+        b64_raw = str(att.get("data_base64") or "").strip()
+        if "," in b64_raw and b64_raw.startswith("data:"):
+            b64_raw = b64_raw.split(",", 1)[1]
+
+        if text_content:
+            sections.append(f"### File: {name} ({mime or 'text'})\n```\n{text_content[:9000]}\n```")
+            continue
+
+        if not b64_raw:
+            continue
+
+        is_pdf = mime == "application/pdf" or name.lower().endswith(".pdf")
+        is_image = mime.startswith("image/")
+
+        if is_image:
+            vision_notes = await _inspect_inline_with_gemini(mime or "image/png", b64_raw, name, user_prompt)
+            if vision_notes:
+                sections.append(f"### Image Vision Analysis: {name}\n{vision_notes}")
+            else:
+                sections.append(f"### Image Attached: {name} ({mime}) — visual inspection unavailable without Gemini Vision key.")
+            continue
+
+        try:
+            raw_bytes = base64.b64decode(b64_raw, validate=False)
+        except Exception:
+            raw_bytes = b""
+
+        if is_pdf:
+            from brain_notes import extract_pdf_text
+
+            pdf_text = extract_pdf_text(raw_bytes)
+            if len(pdf_text) < 120:
+                gem_pdf = await _inspect_inline_with_gemini("application/pdf", b64_raw, name, user_prompt)
+                if gem_pdf:
+                    pdf_text = f"{pdf_text}\n\n[Gemini PDF Vision]\n{gem_pdf}".strip()
+            sections.append(
+                f"### PDF Document: {name}\n{pdf_text[:9500] or '[No selectable text extracted from PDF]'}"
+            )
+            continue
+
+        if raw_bytes:
+            decoded = raw_bytes.decode("utf-8", errors="replace").strip()
+            sections.append(f"### File: {name} ({mime or 'text'})\n```\n{decoded[:9000]}\n```")
+
+    return "## USER ATTACHMENTS\n\n" + "\n\n".join(sections) if sections else ""
+
+
 async def stream_friday_chat(
     store: SnapshotStore,
     messages: list[dict[str, str]],
@@ -783,6 +1121,7 @@ async def stream_friday_chat(
     override_url: str | None = None,
     override_key: str | None = None,
     override_model: str | None = None,
+    attachments: list[dict[str, Any]] | None = None,
 ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
     """Yields (event_name, payload) SSE tuples with 4-tier failover:
     1. Explicit/env OpenAI-compatible router (true token streaming)
@@ -793,13 +1132,16 @@ async def stream_friday_chat(
     t0 = time.monotonic()
     last_user_msg = ""
     for msg in reversed(messages):
-        if msg.get("role") == "user" and msg.get("content"):
+        if msg.get("role") == "user" and str(msg.get("content") or "").strip():
             last_user_msg = str(msg["content"])
             break
 
+    attachment_context = await _analyze_attachments(attachments or [], last_user_msg)
+    effective_user_query = last_user_msg or ("Analyze the attached files/screenshots." if attachment_context else "")
+
     system_prompt, recall_meta = _build_system_prompt(
         store=store,
-        last_user_message=last_user_msg,
+        last_user_message=effective_user_query,
         include_memory=include_memory,
         include_pulse=include_pulse,
         include_graph=include_graph,
@@ -814,69 +1156,279 @@ async def stream_friday_chat(
         if role in {"user", "assistant"} and content:
             chat_messages.append({"role": role, "content": content})
 
+    if attachment_context:
+        if chat_messages and chat_messages[-1]["role"] == "user":
+            chat_messages[-1]["content"] = f"{chat_messages[-1]['content']}\n\n{attachment_context}"
+        else:
+            chat_messages.append({"role": "user", "content": f"Analyze these attachments:\n\n{attachment_context}"})
+        last_user_msg = chat_messages[-1]["content"]
+
     provider = resolve_provider_config(override_url, override_key, override_model)
     last_error: str | None = None
 
-    # Tier 1: Direct OpenAI-compatible router (when user or env configured a key)
+    # Tier 1: Direct OpenAI-compatible router with TRUE SSE streaming + smart intent tool routing
     if provider["configured"]:
+        from friday_tools import FRIDAY_TOOL_SCHEMAS, MUTATING_TOOLS, execute_friday_tool
+
         url = f"{provider['base_url']}/chat/completions"
         headers = {
             "Authorization": f"Bearer {provider['api_key']}",
             "Content-Type": "application/json",
+            "User-Agent": "aoi/1.0",
         }
-        for model_id in provider["models"][:3]:
-            try:
-                async with httpx.AsyncClient(timeout=httpx.Timeout(35.0, connect=8.0)) as client:
-                    async with client.stream(
-                        "POST",
-                        url,
-                        headers=headers,
-                        json={
+        selected_tools = _select_tools_for_message(FRIDAY_TOOL_SCHEMAS, last_user_msg, voice_mode)
+        model_candidates = _prioritize_models(
+            provider["models"],
+            provider["base_url"],
+            last_user_msg,
+            voice_mode,
+            explicit_override=bool(override_model and override_model.strip()),
+        )
+
+        pooled_client = _get_pooled_llm_client()
+        temp_client = (
+            None
+            if pooled_client is not None
+            else httpx.AsyncClient(timeout=httpx.Timeout(45.0, connect=8.0))
+        )
+        client = pooled_client or temp_client
+        assert client is not None
+
+        try:
+            for model_id in model_candidates[:4]:
+                try:
+                    working_messages = list(chat_messages)
+                    used_tools = bool(selected_tools)
+                    mutated_state = False
+
+                    for round_idx in range(4):
+                        round_tools = selected_tools if (used_tools and round_idx < 3) else None
+                        req_payload: dict[str, Any] = {
                             "model": model_id,
-                            "messages": chat_messages,
+                            "messages": working_messages,
                             "stream": True,
-                            "temperature": 0.6,
-                        },
-                    ) as resp:
-                        if resp.status_code != 200:
-                            last_error = f"HTTP {resp.status_code} ({model_id})"
+                            "temperature": 0.45 if round_tools else 0.55,
+                        }
+                        if round_tools:
+                            req_payload["tools"] = round_tools
+                            req_payload["tool_choice"] = "auto"
+
+                        sent_meta = False
+                        pending_buf = ""
+                        full_parts: list[str] = []
+                        tool_acc: dict[int, dict[str, Any]] = {}
+                        retry_without_tools = False
+                        round_failed = False
+
+                        async with client.stream(
+                            "POST",
+                            url,
+                            headers=headers,
+                            json=req_payload,
+                        ) as resp:
+                            if resp.status_code in (400, 422) and round_tools and round_idx == 0:
+                                used_tools = False
+                                retry_without_tools = True
+                            elif resp.status_code != 200:
+                                last_error = f"HTTP {resp.status_code} ({model_id})"
+                                round_failed = True
+                            else:
+                                async for raw_line in resp.aiter_lines():
+                                    line = raw_line.strip()
+                                    if not line or not line.startswith("data:"):
+                                        continue
+                                    data_str = line[5:].strip()
+                                    if data_str == "[DONE]":
+                                        break
+                                    try:
+                                        chunk = json.loads(data_str)
+                                    except json.JSONDecodeError:
+                                        continue
+                                    choices = chunk.get("choices") or []
+                                    if not choices:
+                                        continue
+                                    delta_obj = choices[0].get("delta") or {}
+
+                                    # Accumulate streaming tool call fragments
+                                    tc_deltas = delta_obj.get("tool_calls") or []
+                                    if tc_deltas:
+                                        for tc in tc_deltas:
+                                            idx = int(tc.get("index", 0))
+                                            entry = tool_acc.setdefault(
+                                                idx,
+                                                {
+                                                    "id": f"call_{idx}",
+                                                    "type": "function",
+                                                    "function": {"name": "", "arguments": ""},
+                                                },
+                                            )
+                                            if tc.get("id"):
+                                                entry["id"] = tc["id"]
+                                            fn = tc.get("function") or {}
+                                            if fn.get("name"):
+                                                entry["function"]["name"] += str(fn["name"])
+                                            if fn.get("arguments"):
+                                                entry["function"]["arguments"] += str(fn["arguments"])
+                                        continue
+
+                                    raw_token = delta_obj.get("content")
+                                    if not isinstance(raw_token, str) or not raw_token:
+                                        continue
+                                    token = _strip_emojis(raw_token, strip_whitespace=False)
+                                    if not token or "<｜DSML｜" in token or "<|DSML|" in token:
+                                        continue
+
+                                    if not sent_meta:
+                                        pending_buf += token
+                                        # Hold up to ~24 chars on tool-enabled turns to avoid flickering "I'll check..." preambles before tool_calls
+                                        if round_tools and not tool_acc and len(pending_buf) < 24:
+                                            continue
+                                        sent_meta = True
+                                        yield (
+                                            "meta",
+                                            {
+                                                "engine": "remote_llm",
+                                                "model": model_id,
+                                                "fallback": False,
+                                                "recall_count": recall_meta["recall_count"],
+                                                "recalled_rules": recall_meta["recalled_rules"],
+                                                "recalled_edges": recall_meta["recalled_edges"],
+                                                "latency_ms": int((time.monotonic() - t0) * 1000),
+                                            },
+                                        )
+                                        emit_chunk = pending_buf
+                                        pending_buf = ""
+                                        emit_chunk = _strip_dsml_markup(emit_chunk) if "<｜" in emit_chunk else emit_chunk
+                                        if emit_chunk:
+                                            full_parts.append(emit_chunk)
+                                            yield ("delta", {"text": emit_chunk})
+                                    else:
+                                        clean_tok = _strip_dsml_markup(token) if "<｜" in token else token
+                                        if clean_tok:
+                                            full_parts.append(clean_tok)
+                                            yield ("delta", {"text": clean_tok})
+
+                        if retry_without_tools:
+                            # Re-run round 0 immediately without tools
+                            req_payload.pop("tools", None)
+                            req_payload.pop("tool_choice", None)
+                            async with client.stream("POST", url, headers=headers, json=req_payload) as resp2:
+                                if resp2.status_code != 200:
+                                    last_error = f"HTTP {resp2.status_code} ({model_id})"
+                                    break
+                                async for raw_line in resp2.aiter_lines():
+                                    line = raw_line.strip()
+                                    if not line.startswith("data:"):
+                                        continue
+                                    data_str = line[5:].strip()
+                                    if data_str == "[DONE]":
+                                        break
+                                    try:
+                                        chunk = json.loads(data_str)
+                                    except json.JSONDecodeError:
+                                        continue
+                                    choices = chunk.get("choices") or []
+                                    if not choices:
+                                        continue
+                                    raw_token = (choices[0].get("delta") or {}).get("content")
+                                    if isinstance(raw_token, str) and raw_token:
+                                        tok = _strip_emojis(raw_token, strip_whitespace=False)
+                                        if tok:
+                                            if not sent_meta:
+                                                sent_meta = True
+                                                yield (
+                                                    "meta",
+                                                    {
+                                                        "engine": "remote_llm",
+                                                        "model": model_id,
+                                                        "fallback": False,
+                                                        "recall_count": recall_meta["recall_count"],
+                                                        "recalled_rules": recall_meta["recalled_rules"],
+                                                        "recalled_edges": recall_meta["recalled_edges"],
+                                                        "latency_ms": int((time.monotonic() - t0) * 1000),
+                                                    },
+                                                )
+                                            full_parts.append(tok)
+                                            yield ("delta", {"text": tok})
+                            full_text = _strip_dsml_markup("".join(full_parts))
+                            if full_text:
+                                yield (
+                                    "done",
+                                    {
+                                        "full_text": full_text,
+                                        "engine": "remote_llm",
+                                        "model": model_id,
+                                        "fallback": False,
+                                        "mutated": mutated_state,
+                                        "latency_ms": int((time.monotonic() - t0) * 1000),
+                                    },
+                                )
+                                return
+                            break
+
+                        if round_failed:
+                            break
+
+                        if tool_acc:
+                            ordered_tools = [tool_acc[k] for k in sorted(tool_acc)]
+                            tool_names = [
+                                str((tc.get("function") or {}).get("name") or "")
+                                for tc in ordered_tools
+                            ]
+                            if any(tname in MUTATING_TOOLS for tname in tool_names):
+                                mutated_state = True
+                            working_messages.append(
+                                {
+                                    "role": "assistant",
+                                    "content": "",
+                                    "tool_calls": ordered_tools,
+                                }
+                            )
+                            tool_results = await asyncio.gather(
+                                *(
+                                    execute_friday_tool(
+                                        str((tc.get("function") or {}).get("name") or ""),
+                                        (tc.get("function") or {}).get("arguments"),
+                                        store,
+                                    )
+                                    for tc in ordered_tools
+                                )
+                            )
+                            for tc, result_json in zip(ordered_tools, tool_results):
+                                working_messages.append(
+                                    {
+                                        "role": "tool",
+                                        "tool_call_id": str(tc.get("id") or ""),
+                                        "content": result_json,
+                                    }
+                                )
                             continue
 
-                        yield (
-                            "meta",
-                            {
-                                "engine": "remote_llm",
-                                "model": model_id,
-                                "fallback": False,
-                                "recall_count": recall_meta["recall_count"],
-                                "recalled_rules": recall_meta["recalled_rules"],
-                                "recalled_edges": recall_meta["recalled_edges"],
-                                "latency_ms": int((time.monotonic() - t0) * 1000),
-                            },
-                        )
+                        if pending_buf:
+                            clean_tail = _strip_dsml_markup(pending_buf)
+                            if clean_tail:
+                                if not sent_meta:
+                                    sent_meta = True
+                                    yield (
+                                        "meta",
+                                        {
+                                            "engine": "remote_llm",
+                                            "model": model_id,
+                                            "fallback": False,
+                                            "recall_count": recall_meta["recall_count"],
+                                            "recalled_rules": recall_meta["recalled_rules"],
+                                            "recalled_edges": recall_meta["recalled_edges"],
+                                            "latency_ms": int((time.monotonic() - t0) * 1000),
+                                        },
+                                    )
+                                full_parts.append(clean_tail)
+                                yield ("delta", {"text": clean_tail})
 
-                        full_parts: list[str] = []
-                        async for raw_line in resp.aiter_lines():
-                            line = raw_line.strip()
-                            if not line or not line.startswith("data:"):
-                                continue
-                            data_str = line[5:].strip()
-                            if data_str == "[DONE]":
-                                break
-                            try:
-                                chunk = json.loads(data_str)
-                            except json.JSONDecodeError:
-                                continue
-                            choices = chunk.get("choices") or []
-                            if not choices:
-                                continue
-                            delta_obj = choices[0].get("delta") or {}
-                            token = delta_obj.get("content")
-                            if isinstance(token, str) and token:
-                                full_parts.append(token)
-                                yield ("delta", {"text": token})
+                        full_text = _strip_dsml_markup("".join(full_parts))
+                        if not full_text.strip():
+                            last_error = f"Empty completion ({model_id})"
+                            break
 
-                        full_text = "".join(full_parts)
                         yield (
                             "done",
                             {
@@ -884,13 +1436,17 @@ async def stream_friday_chat(
                                 "engine": "remote_llm",
                                 "model": model_id,
                                 "fallback": False,
+                                "mutated": mutated_state,
                                 "latency_ms": int((time.monotonic() - t0) * 1000),
                             },
                         )
                         return
-            except (httpx.RequestError, ValueError) as exc:
-                last_error = f"{type(exc).__name__} ({model_id})"
-                continue
+                except (httpx.RequestError, ValueError) as exc:
+                    last_error = f"{type(exc).__name__} ({model_id})"
+                    continue
+        finally:
+            if temp_client is not None:
+                await temp_client.aclose()
 
     # Tier 2: Live paired OpenClaw Friday Gateway (real VPS LLMs + Friday SOUL + tools!)
     gw_ok, _, oc_bin = await probe_openclaw_gateway()
@@ -904,7 +1460,7 @@ async def stream_friday_chat(
         ok, payload_or_err = await run_openclaw_agent_turn(
             oc_bin=oc_bin,
             message=turn_message,
-            session_id=session_id or "friday-nexus-web",
+            session_id=session_id or "aoi-web",
             model=override_model,
         )
         if ok and isinstance(payload_or_err, dict):

@@ -5,11 +5,15 @@ import { AlertTriangle, RefreshCw, RotateCcw } from "lucide-react";
 import { FridayChatView } from "@/components/chat/FridayChatView";
 import { CouncilView } from "@/components/council/CouncilView";
 import { NeuralLabView } from "@/components/graph/NeuralLabView";
+import { IntelFeedView } from "@/components/intel/IntelFeedView";
 import { CommandPalette } from "@/components/shell/CommandPalette";
+import { DockedMediaPlayer } from "@/components/shell/DockedMediaPlayer";
 import { LeftRail } from "@/components/shell/LeftRail";
 import { TokenPromptModal } from "@/components/shell/TokenPromptModal";
 import { TopBar } from "@/components/shell/TopBar";
 import { SituationView } from "@/components/situation/SituationView";
+import { MediaPlayerProvider } from "@/contexts/MediaPlayerContext";
+import { useIntelOperations } from "@/hooks/useIntelOperations";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
@@ -98,10 +102,10 @@ export class SurfaceErrorBoundary extends React.Component<
 function NexusLoadingSkeleton() {
   return (
     <div
-      data-testid="nexus-loading-skeleton"
+      data-testid="aoi-loading-skeleton"
       aria-busy="true"
-      aria-label="Loading Friday Nexus telemetry"
-      className="mx-auto flex w-full max-w-7xl flex-col gap-4 p-4 sm:p-5"
+      aria-label="Loading AOI telemetry"
+      className="mx-auto flex w-full max-w-[1440px] flex-col gap-4 p-4 sm:p-6"
     >
       <div className="flex items-center justify-between">
         <Skeleton className="h-6 w-40" />
@@ -162,11 +166,14 @@ export function App() {
   );
   const [knowledgeFilter, setKnowledgeFilter] =
     React.useState<KnowledgeFilter>("all");
-  const [simQuery, setSimQuery] = React.useState<string | null>(null);
 
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState<boolean>(() =>
     readInitialSidebarCollapsed(),
   );
+  const [chatSeed, setChatSeed] = React.useState<{
+    id: string;
+    text: string;
+  } | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = React.useState(false);
   const [tokenModalOpen, setTokenModalOpen] = React.useState(false);
@@ -249,7 +256,7 @@ export function App() {
       const msg =
         nonAuthError.reason instanceof Error
           ? nonAuthError.reason.message
-          : "Unable to reach Friday Nexus bridge.";
+          : "Unable to reach AOI bridge.";
       setLoadError(msg);
     } else if (rejected.length === 0) {
       setLoadError(null);
@@ -326,10 +333,7 @@ export function App() {
   }, [handleToggleSidebar]);
 
   const handleSelectSurface = React.useCallback((surface: ActiveSurface) => {
-    if (surface !== "sim") {
-      setSimQuery(null);
-    }
-    if (surface !== "graph" && surface !== "sim") {
+    if (surface !== "graph") {
       setKnowledgeFilter("all");
     }
     setSelectedNodeName(null);
@@ -338,7 +342,6 @@ export function App() {
   }, []);
 
   const handleSelectNode = React.useCallback((name: string) => {
-    setSimQuery(null);
     setKnowledgeFilter("all");
     setSelectedNodeName(name);
     setActiveSurface("situation");
@@ -348,7 +351,7 @@ export function App() {
   const handleSelectKnowledge = React.useCallback((filter: KnowledgeFilter) => {
     setSelectedNodeName(null);
     setKnowledgeFilter(filter);
-    setActiveSurface((prev) => (prev === "sim" ? "sim" : "graph"));
+    setActiveSurface("graph");
     setMobileNavOpen(false);
   }, []);
 
@@ -386,16 +389,6 @@ export function App() {
     },
     [promptForAuth],
   );
-
-  const handleRunSim = React.useCallback((scenario: string) => {
-    setSimQuery(scenario);
-    setActiveSurface("sim");
-    setMobileNavOpen(false);
-  }, []);
-
-  const handleSimQueryConsumed = React.useCallback(() => {
-    setSimQuery(null);
-  }, []);
 
   const handleRunDoctorHeal = React.useCallback(async () => {
     setActionError(null);
@@ -443,6 +436,55 @@ export function App() {
     pendingRetryRef.current = null;
   }, []);
 
+  const intelOps = useIntelOperations({
+    onRefreshAll: () => void loadAll(),
+    onAuthRequired: handleAuthRequired,
+  });
+
+  // Fire native OS notification (only when user granted permission) for new unacked alerts
+  const seenAlertIdRef = React.useRef<number | null>(null);
+  React.useEffect(() => {
+    const alertsList = intelOps.intelStatus?.alerts ?? [];
+    if (alertsList.length === 0) return;
+    const latest = alertsList[0];
+    if (seenAlertIdRef.current === null) {
+      seenAlertIdRef.current = latest.id;
+      return;
+    }
+    if (latest.id > seenAlertIdRef.current && !latest.acknowledged) {
+      seenAlertIdRef.current = latest.id;
+      if (
+        typeof window !== "undefined" &&
+        "Notification" in window &&
+        Notification.permission === "granted"
+      ) {
+        try {
+          new Notification(latest.title, { body: latest.message });
+        } catch {
+          // ignore browser notification failures
+        }
+      }
+    }
+  }, [intelOps.intelStatus?.alerts]);
+
+  const intelSummary = React.useMemo(
+    () => ({
+      learning: intelOps.intelCrawling,
+      percent: intelOps.intelStatus?.progress.percent ?? 0,
+      autoScheduler: intelOps.intelStatus?.progress.auto_scheduler ?? false,
+      nodeCount:
+        intelOps.intelStatus?.nodes.length ??
+        graphData?.intel_nodes?.length ??
+        0,
+      guardLevel: intelOps.intelStatus?.guard.level,
+    }),
+    [
+      graphData?.intel_nodes?.length,
+      intelOps.intelCrawling,
+      intelOps.intelStatus,
+    ],
+  );
+
   const counts = React.useMemo(
     () => ({
       rules: graphData?.rules.length ?? 0,
@@ -466,8 +508,9 @@ export function App() {
           pulse={pulse}
           onAuthRequired={handleAuthRequired}
           onOpenCouncil={() => handleSelectSurface("council")}
-          onRunSim={handleRunSim}
-          onTasksPushed={() => void refreshPocketDockTasks()}
+          onTasksPushed={() => void loadAll()}
+          initialDraft={chatSeed}
+          onInitialDraftConsumed={() => setChatSeed(null)}
         />
       );
     }
@@ -479,24 +522,42 @@ export function App() {
           nodes={nodes}
           sentinel={sentinel}
           tasks={tasks}
+          graphData={graphData}
+          intelOps={intelOps}
           selectedNodeName={selectedNodeName}
           onSelectNode={handleSelectNode}
           onCloseNode={() => setSelectedNodeName(null)}
           onRefreshAll={() => void loadAll()}
           onAuthRequired={handleAuthRequired}
+          onOpenIntel={() => handleSelectSurface("intel")}
         />
       );
     }
 
-    if (activeSurface === "graph" || activeSurface === "sim") {
+    if (activeSurface === "intel") {
+      return (
+        <IntelFeedView
+          intelOps={intelOps}
+          onOpenGraph={() => handleSelectSurface("graph")}
+          onAskFriday={(prompt) => {
+            setChatSeed({ id: `ask-${Date.now()}`, text: prompt });
+            handleSelectSurface("chat");
+          }}
+        />
+      );
+    }
+
+    if (activeSurface === "graph") {
       return (
         <NeuralLabView
           graphData={graphData}
           knowledgeFilter={knowledgeFilter}
-          initialSimQuery={activeSurface === "sim" ? simQuery : null}
-          onSimQueryConsumed={handleSimQueryConsumed}
           onRefreshGraph={refreshMemoryGraph}
           onAuthRequired={handleAuthRequired}
+          onAskFriday={(prompt) => {
+            setChatSeed({ id: `note-${Date.now()}`, text: prompt });
+            handleSelectSurface("chat");
+          }}
         />
       );
     }
@@ -510,8 +571,9 @@ export function App() {
   };
 
   return (
-    <TooltipProvider delayDuration={200}>
-      <div className="flex h-[100dvh] w-full overflow-hidden bg-[var(--bg-base)] text-[var(--text-primary)]">
+    <MediaPlayerProvider>
+      <TooltipProvider delayDuration={200}>
+        <div className="flex h-[100dvh] w-full overflow-hidden bg-[var(--bg-base)] text-[var(--text-primary)]">
         <LeftRail
           activeSurface={activeSurface}
           activeNodeName={selectedNodeName}
@@ -520,6 +582,10 @@ export function App() {
           counts={counts}
           protocol={activeProtocol}
           collapsed={sidebarCollapsed}
+          intelBadge={{
+            learning: intelSummary.learning,
+            count: intelSummary.nodeCount,
+          }}
           onSelectProtocol={(mode) => void handleSelectProtocol(mode)}
           onSelectSurface={handleSelectSurface}
           onSelectNode={handleSelectNode}
@@ -535,6 +601,12 @@ export function App() {
             protocol={activeProtocol}
             activeSurface={activeSurface}
             knowledgeFilter={knowledgeFilter}
+            intelSummary={intelSummary}
+            alerts={intelOps.intelStatus?.alerts}
+            unackedAlertsCount={intelOps.intelStatus?.unacked_alerts_count ?? 0}
+            morningBrief={intelOps.intelStatus?.morning_brief}
+            onAckAlerts={() => void intelOps.ackAllAlerts()}
+            onRefreshMorningBrief={() => void intelOps.refreshMorningBrief()}
             sidebarCollapsed={sidebarCollapsed}
             onToggleSidebar={handleToggleSidebar}
             onSelectSurface={handleSelectSurface}
@@ -545,7 +617,7 @@ export function App() {
 
           <main className="safe-area-inset flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overflow-x-hidden bg-[var(--bg-base)]">
             {(loadError || actionError) && (
-              <div className="mx-auto w-full max-w-[1600px] px-4 pt-4 sm:px-6">
+              <div className="w-full px-4 pt-4 sm:px-6">
                 <div
                   role="alert"
                   className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--status-danger)]/40 bg-[var(--surface-1)] px-4 py-2.5 text-[13px] text-[var(--text-primary)]"
@@ -606,7 +678,6 @@ export function App() {
           rules={graphData?.rules ?? []}
           onSelectSurface={handleSelectSurface}
           onSelectNode={handleSelectNode}
-          onRunSim={handleRunSim}
           onRunDoctorHeal={() => void handleRunDoctorHeal()}
         />
 
@@ -615,8 +686,10 @@ export function App() {
           onSubmit={handleTokenSubmit}
           onClose={handleTokenClose}
         />
+        <DockedMediaPlayer />
       </div>
     </TooltipProvider>
+    </MediaPlayerProvider>
   );
 }
 

@@ -121,7 +121,7 @@ export function deriveThreadTitle(firstUserMessage: string): string {
 
 export function exportThreadAsMarkdown(thread: ChatThread): string {
   const lines: string[] = [
-    `# FRIDAY // NEXUS — ${thread.title}`,
+    `# AOI — ${thread.title}`,
     "",
     `_Exported ${new Date().toISOString()}_`,
     "",
@@ -173,12 +173,16 @@ export function extractArtifactsFromMarkdown(markdown: string): PreviewArtifact[
 
 export function stripMarkdownForSpeech(raw: string): string {
   return raw
-    .replace(/```[\s\S]*?```/g, " Code block displayed on screen. ")
+    .replace(/```[\s\S]*?```/g, " Code snippet displayed on screen. ")
     .replace(/`([^`]+)`/g, "$1")
     .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, "$1")
-    .replace(/https?:\/\/\S+/g, "link")
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/^\s*[-*•]\s+/gm, "")
     .replace(/^#{1,6}\s+/gm, "")
-    .replace(/[*_~>|]/g, " ")
+    .replace(/\s*[—–]\s*/g, ", ")
+    .replace(/\|/g, ", ")
+    .replace(/[*_~>]+/g, " ")
+    .replace(/\n+/g, ". ")
     .replace(/\s{2,}/g, " ")
     .trim();
 }

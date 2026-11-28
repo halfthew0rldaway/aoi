@@ -3,7 +3,6 @@ import {
   Activity,
   Brain,
   Compass,
-  Play,
   Search,
   Server,
   Stethoscope,
@@ -20,13 +19,12 @@ export interface CommandPaletteProps {
   rules: MemoryRule[];
   onSelectSurface: (s: ActiveSurface) => void;
   onSelectNode: (name: string) => void;
-  onRunSim: (scenario: string) => void;
   onRunDoctorHeal: () => void;
 }
 
 interface PaletteItem {
   id: string;
-  group: "Surfaces" | "Actions" | "Tailnet Nodes" | "Memory Rules" | "Simulation";
+  group: "Surfaces" | "Actions" | "Tailnet Nodes" | "Memory Rules";
   label: string;
   meta?: string;
   icon: React.ComponentType<{ className?: string }>;
@@ -36,8 +34,8 @@ interface PaletteItem {
 const SURFACES: readonly { id: ActiveSurface; label: string; meta: string }[] = [
   { id: "chat", label: "Friday Main Room", meta: "Direct Chat, Voice & Live Preview" },
   { id: "situation", label: "Situation", meta: "Telemetry & Tailnet HUD" },
+  { id: "intel", label: "Intel Feed & News", meta: "Autonomous Learning, News & Sources" },
   { id: "graph", label: "Neural Graph", meta: "Obsidian & 3D Memory Constellation" },
-  { id: "sim", label: "What-If Sim", meta: "Domino Cascade Simulator" },
   { id: "council", label: "Council", meta: "Multi-Brain War Room" },
 ];
 
@@ -48,7 +46,6 @@ export function CommandPalette({
   rules,
   onSelectSurface,
   onSelectNode,
-  onRunSim,
   onRunDoctorHeal,
 }: CommandPaletteProps) {
   const [shortcutOpen, setShortcutOpen] = React.useState(false);
@@ -186,31 +183,15 @@ export function CommandPalette({
       });
     }
 
-    if (trimmedQuery.length > 0) {
-      result.push({
-        id: "sim-arbitrary",
-        group: "Simulation",
-        label: `Run Sim: "${trimmedQuery}"`,
-        meta: "friday-sim cascade",
-        icon: Play,
-        onSelect: () => {
-          onRunSim(trimmedQuery);
-          closePalette();
-        },
-      });
-    }
-
     return result;
   }, [
     closePalette,
     nodes,
     normalizedQuery,
     onRunDoctorHeal,
-    onRunSim,
     onSelectNode,
     onSelectSurface,
     rules,
-    trimmedQuery,
   ]);
 
   React.useEffect(() => {

@@ -8,8 +8,15 @@ import {
   ShieldCheck,
   Sliders,
   Trash2,
+  Volume2,
   X,
 } from "lucide-react";
+
+import type {
+  FridayVoiceControls,
+  VoiceLanguage,
+} from "@/components/chat/useFridayVoice";
+import { VOICE_PRESETS } from "@/components/chat/useFridayVoice";
 
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -25,6 +32,7 @@ export interface EngineSettingsDrawerProps {
   providerOverride: ChatProviderOverride;
   sttSupported: boolean;
   ttsSupported: boolean;
+  voice?: FridayVoiceControls;
   onSaveProvider: (next: ChatProviderOverride) => Promise<void>;
   onExportActiveThread: () => void;
   onResetAllThreads: () => void;
@@ -34,9 +42,9 @@ export interface EngineSettingsDrawerProps {
 
 const PROVIDER_PRESETS = [
   {
-    label: "ClarioHub",
-    baseUrl: "https://clariohub.id/v1",
-    model: "gemini-3.5-flash",
+    label: "Ariaseta Router",
+    baseUrl: "https://router.ariaseta.com/v1",
+    model: "deepseek-v4.1-flash:fast",
   },
   {
     label: "OpenAI",
@@ -61,6 +69,7 @@ export function EngineSettingsDrawer({
   providerOverride,
   sttSupported,
   ttsSupported,
+  voice,
   onSaveProvider,
   onExportActiveThread,
   onResetAllThreads,
@@ -189,7 +198,7 @@ export function EngineSettingsDrawer({
                       1. Direct LLM Router
                     </p>
                     <p className="truncate font-mono text-xs text-[var(--text-muted)]">
-                      {status?.engines.remote_llm.base_url || "https://clariohub.id/v1"}
+                      {status?.engines.remote_llm.base_url || "https://router.ariaseta.com/v1"}
                     </p>
                   </div>
                   <Badge
@@ -308,7 +317,7 @@ export function EngineSettingsDrawer({
                     type="url"
                     value={baseUrl}
                     onChange={(e) => setBaseUrl(e.target.value)}
-                    placeholder="https://clariohub.id/v1"
+                    placeholder="https://router.ariaseta.com/v1"
                     className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-3 font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-signal)] focus:outline-none"
                   />
                 </div>
@@ -343,7 +352,7 @@ export function EngineSettingsDrawer({
                     type="text"
                     value={model}
                     onChange={(e) => setModel(e.target.value)}
-                    placeholder="gemini-3.5-flash"
+                    placeholder="deepseek-v4.1-flash:fast"
                     className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-3 font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-signal)] focus:outline-none"
                   />
                 </div>
@@ -375,6 +384,84 @@ export function EngineSettingsDrawer({
                 )}
               </form>
             </section>
+
+            {/* Voice & Speech Output */}
+            {voice && (
+              <section className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Volume2 className="size-4 text-[var(--text-secondary)]" strokeWidth={1.5} />
+                    <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
+                      Voice &amp; Speech Output
+                    </h3>
+                  </div>
+                  <span className="text-[11px] font-mono text-[var(--text-muted)]">
+                    {voice.ttsBackend.toUpperCase()}
+                  </span>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="friday-default-voice"
+                    className="mb-1 block text-xs text-[var(--text-secondary)]"
+                  >
+                    Locked Voice (Chat Speak &amp; Live Voice)
+                  </label>
+                  <select
+                    id="friday-default-voice"
+                    value={voice.voicePreset}
+                    onChange={(e) => voice.setVoicePreset(e.target.value)}
+                    className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-2.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent-signal)] focus:outline-none"
+                  >
+                    {VOICE_PRESETS.map((v) => (
+                      <option key={v.id} value={v.id}>
+                        {v.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label
+                      htmlFor="friday-voice-lang"
+                      className="mb-1 block text-xs text-[var(--text-secondary)]"
+                    >
+                      Language Hint
+                    </label>
+                    <select
+                      id="friday-voice-lang"
+                      value={voice.lang}
+                      onChange={(e) => voice.setLang(e.target.value as VoiceLanguage)}
+                      className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-2.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent-signal)] focus:outline-none"
+                    >
+                      <option value="auto">Auto (ID/EN)</option>
+                      <option value="id-ID">Indonesian</option>
+                      <option value="en-US">English</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label
+                      htmlFor="friday-voice-speed"
+                      className="mb-1 block text-xs text-[var(--text-secondary)]"
+                    >
+                      Speech Speed
+                    </label>
+                    <select
+                      id="friday-voice-speed"
+                      value={String(voice.speechRate)}
+                      onChange={(e) => voice.setSpeechRate(Number(e.target.value))}
+                      className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-2.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent-signal)] focus:outline-none"
+                    >
+                      <option value="0.96">0.96x Relaxed</option>
+                      <option value="1">1.00x Normal</option>
+                      <option value="1.06">1.06x Sharp</option>
+                      <option value="1.18">1.18x Fast</option>
+                    </select>
+                  </div>
+                </div>
+              </section>
+            )}
 
             {/* Local Recovery Tools */}
             <section className="space-y-2.5 border-t border-[var(--border-subtle)] pt-4">

@@ -7,13 +7,13 @@ import {
   Cpu,
   EyeOff,
   Gamepad2,
-  GitBranch,
   Laptop,
   LayoutDashboard,
   Lock,
   Monitor,
   Moon,
   Network,
+  Newspaper,
   Scale,
   Server,
   Shield,
@@ -47,6 +47,7 @@ export interface LeftRailProps {
   counts: { rules: number; edges: number; skills: number; dreams: number };
   protocol?: ProtocolState;
   collapsed?: boolean;
+  intelBadge?: { learning: boolean; count: number };
   onSelectProtocol?: (mode: ProtocolMode) => void;
   onSelectSurface: (s: ActiveSurface) => void;
   onSelectNode: (name: string) => void;
@@ -86,8 +87,8 @@ const SURFACE_ITEMS: readonly {
 }[] = [
   { id: "chat", label: "Friday", icon: Sparkles },
   { id: "situation", label: "Situation", icon: LayoutDashboard },
+  { id: "intel", label: "Intel Feed", icon: Newspaper },
   { id: "graph", label: "Neural Graph", icon: Network },
-  { id: "sim", label: "What-If Sim", icon: GitBranch },
   { id: "council", label: "Council", icon: Scale },
 ];
 
@@ -202,6 +203,7 @@ function SidebarContent({
   counts,
   protocol = DEFAULT_PROTOCOL,
   collapsed = false,
+  intelBadge,
   onSelectProtocol,
   onSelectSurface,
   onSelectNode,
@@ -218,7 +220,7 @@ function SidebarContent({
   const isNodeSelected = Boolean(activeNodeName);
   const isKnowledgeActive =
     !isNodeSelected &&
-    (activeSurface === "graph" || activeSurface === "sim") &&
+    activeSurface === "graph" &&
     knowledgeFilter !== "all";
   const onlineCount = nodes.filter((n) => n.online).length;
 
@@ -246,6 +248,19 @@ function SidebarContent({
                   label={item.label}
                   icon={item.icon}
                   isMobile={isMobile}
+                  trailing={
+                    item.id === "intel" && intelBadge ? (
+                      <span className="inline-flex shrink-0 items-center gap-1.5 font-mono-tabular text-[11px] text-[var(--text-secondary)]">
+                        {intelBadge.learning && (
+                          <span
+                            aria-hidden="true"
+                            className="size-1.5 animate-ping rounded-full bg-[var(--accent-signal)]"
+                          />
+                        )}
+                        <span>{intelBadge.count}</span>
+                      </span>
+                    ) : undefined
+                  }
                   onClick={() => {
                     onSelectSurface(item.id);
                     closeIfMobile?.();
@@ -447,6 +462,7 @@ export function LeftRail({
   counts,
   protocol = DEFAULT_PROTOCOL,
   collapsed = false,
+  intelBadge,
   onSelectProtocol,
   onSelectSurface,
   onSelectNode,
@@ -473,7 +489,7 @@ export function LeftRail({
           <button
             type="button"
             onClick={() => onSelectSurface("chat")}
-            aria-label="FRIDAY // NEXUS home"
+            aria-label="AOI home"
             className="flex min-w-0 items-center gap-2.5 rounded-lg text-left transition-colors duration-150 hover:text-white"
           >
             <span className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-white/[0.12] bg-[var(--surface-2)] text-[var(--text-primary)]">
@@ -481,7 +497,7 @@ export function LeftRail({
             </span>
             {!collapsed && (
               <span className="truncate font-mono text-xs font-semibold tracking-wider text-[var(--text-primary)]">
-                FRIDAY // NEXUS
+                AOI
               </span>
             )}
           </button>
@@ -495,6 +511,7 @@ export function LeftRail({
           counts={counts}
           protocol={protocol}
           collapsed={collapsed}
+          intelBadge={intelBadge}
           onSelectProtocol={onSelectProtocol}
           onSelectSurface={onSelectSurface}
           onSelectNode={onSelectNode}
@@ -504,7 +521,7 @@ export function LeftRail({
 
       {/* Mobile Off-Canvas Sheet */}
       <Sheet open={mobileOpen} onOpenChange={(open) => !open && onCloseMobile()}>
-        <SheetContent side="left" title="FRIDAY // NEXUS">
+        <SheetContent side="left" title="AOI">
           <SidebarContent
             activeSurface={activeSurface}
             activeNodeName={activeNodeName}
@@ -513,6 +530,7 @@ export function LeftRail({
             counts={counts}
             protocol={protocol}
             collapsed={false}
+            intelBadge={intelBadge}
             onSelectProtocol={onSelectProtocol}
             onSelectSurface={onSelectSurface}
             onSelectNode={onSelectNode}

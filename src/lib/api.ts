@@ -1,10 +1,17 @@
 import type {
+  CanonicalIntelNode,
   CausalEdge,
   ChatProviderOverride,
   ChatStatusResponse,
   ChatStreamEvent,
   CouncilStreamEvent,
+  DoctorReport,
   HealthStatus,
+  IntelLiveProgress,
+  IntelResourceGuard,
+  IntelStatusResponse,
+  IntelWatchlist,
+  LiveTelemetryResponse,
   MemoryGraphData,
   NodeActionResult,
   NodesResponse,
@@ -12,6 +19,7 @@ import type {
   ProtocolMode,
   ProtocolState,
   PulseData,
+  RadarSyncResponse,
   SimStreamEvent,
 } from "@/types/nexus";
 
@@ -51,7 +59,7 @@ function buildHeaders(method: string, hasBody: boolean): Headers {
   if (hasBody) {
     headers.set("Content-Type", "application/json");
   }
-  if (method.toUpperCase() === "POST") {
+  if (method.toUpperCase() === "POST" || method.toUpperCase() === "DELETE") {
     const token = getAuthToken();
     if (token) {
       headers.set("Authorization", `Bearer ${token}`);
@@ -67,9 +75,25 @@ async function ensureOk(response: Response): Promise<Response> {
   if (!response.ok) {
     let detail = `${response.status} ${response.statusText}`.trim();
     try {
-      const payload = (await response.json()) as { detail?: string };
-      if (payload?.detail) {
+      const payload = (await response.json()) as {
+        detail?: string | Array<{ msg?: string; loc?: unknown[] }> | Record<string, unknown>;
+      };
+      if (typeof payload?.detail === "string" && payload.detail.trim()) {
         detail = payload.detail;
+      } else if (Array.isArray(payload?.detail) && payload.detail.length > 0) {
+        detail = payload.detail
+          .map((item) => {
+            if (typeof item === "string") return item;
+            if (item && typeof item === "object") {
+              const loc = Array.isArray(item.loc) ? item.loc.slice(1).join(".") : "";
+              const msg = typeof item.msg === "string" ? item.msg : JSON.stringify(item);
+              return loc ? `${loc}: ${msg}` : msg;
+            }
+            return String(item);
+          })
+          .join("; ");
+      } else if (payload?.detail && typeof payload.detail === "object") {
+        detail = JSON.stringify(payload.detail);
       }
     } catch {
       // Fall back to HTTP status text when error body is not JSON.
@@ -210,8 +234,16 @@ export type PocketDockTaskPayload = Partial<PocketDockTask> & {
   title: string;
 };
 
+export type ChatAttachmentPayload = {
+  name: string;
+  mime_type: string;
+  data_base64?: string;
+  text_content?: string;
+};
+
 export type ChatStreamRequestPayload = {
   messages: Array<{ role: "user" | "assistant"; content: string }>;
+  attachments?: ChatAttachmentPayload[];
   include_memory?: boolean;
   include_pulse?: boolean;
   include_graph?: boolean;
@@ -279,6 +311,204 @@ export const nexusApi = {
 
   fetchPulse(): Promise<PulseData> {
     return requestJson<PulseData>("/api/pulse");
+  },
+
+  fetchLiveTelemetry(force = false): Promise<LiveTelemetryResponse> {
+    const suffix = force ? "?force=true" : "";
+    return requestJson<LiveTelemetryResponse>(`/api/telemetry/live${suffix}`);
+  },
+
+  fetchRadarStatus(): Promise<RadarSyncResponse> {
+    return requestJson<RadarSyncResponse>("/api/radar/status");
+  },
+
+  syncRadar(): Promise<RadarSyncResponse> {
+    return requestJson<RadarSyncResponse>("/api/radar/sync", {
+      method: "POST",
+    });
+  },
+
+  healDoctor(): Promise<DoctorReport> {
+    return requestJson<DoctorReport>("/api/doctor/heal", {
+      method: "POST",
+    });
+  },
+
+  fetchIntelStatus(): Promise<IntelStatusResponse> {
+    return requestJson<IntelStatusResponse>("/api/intel/status");
+  },
+
+  fetchIntelProgress(): Promise<IntelLiveProgress & { guard: IntelResourceGuard; checked_at: string }> {
+    return requestJson<IntelLiveProgress & { guard: IntelResourceGuard; checked_at: string }>("/api/intel/progress");
+  },
+
+  triggerIntelCrawl(payload?: { categories?: string[]; force?: boolean; sync?: boolean }): Promise<Record<string, unknown>> {
+    return requestJson<Record<string, unknown>>("/api/intel/crawl", {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    });
+  },
+
+  updateIntelNodeStatus(nodeId: number, status: "candidate" | "verified" | "contested" | "archived"): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>(`/api/intel/nodes/${nodeId}/status`, {
+      method: "POST",
+      body: JSON.stringify({ status }),
+    });
+  },
+
+  rollbackIntelBatch(batchId?: string): Promise<{ ok: boolean; batch_id?: string; removed: number }> {
+    return requestJson<{ ok: boolean; batch_id?: string; removed: number }>("/api/intel/rollback", {
+      method: "POST",
+      body: JSON.stringify(batchId ? { batch_id: batchId } : {}),
+    });
+  },
+
+  maintainIntelDb(): Promise<Record<string, unknown>> {
+    return requestJson<Record<string, unknown>>("/api/intel/maintain", {
+      method: "POST",
+    });
+  },
+
+  toggleIntelScheduler(enabled: boolean): Promise<{ ok: boolean; auto_scheduler: boolean }> {
+    return requestJson<{ ok: boolean; auto_scheduler: boolean }>("/api/intel/scheduler", {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    });
+  },
+
+  createWatchlist(payload: { label: string; kind: string; pattern: string; threshold?: number }): Promise<{ ok: boolean; watchlist: IntelWatchlist }> {
+    return requestJson<{ ok: boolean; watchlist: IntelWatchlist }>("/api/intel/watchlists", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  toggleWatchlist(wlId: string, enabled: boolean): Promise<{ ok: boolean; watchlist: IntelWatchlist }> {
+    return requestJson<{ ok: boolean; watchlist: IntelWatchlist }>(`/api/intel/watchlists/${encodeURIComponent(wlId)}/toggle`, {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    });
+  },
+
+  runIntelCli(cliName: string): Promise<{ ok: boolean; cli_name: string; duration_ms: number; exit_code: number; output: string; error: string }> {
+    return requestJson<{ ok: boolean; cli_name: string; duration_ms: number; exit_code: number; output: string; error: string }>(
+      `/api/intel/cli/${encodeURIComponent(cliName)}/run`,
+      { method: "POST" },
+    );
+  },
+
+  crawlCustomTopic(topic: string, category?: string): Promise<{ ok: boolean; batch_id?: string; scanned?: number; created?: number; merged?: number; nodes?: CanonicalIntelNode[] }> {
+    return requestJson(`/api/intel/crawl-topic`, {
+      method: "POST",
+      body: JSON.stringify(category ? { topic, category } : { topic }),
+    });
+  },
+
+  refreshDigest(): Promise<{ ok: boolean; digest: Record<string, unknown> }> {
+    return requestJson(`/api/intel/digest`, { method: "POST" });
+  },
+
+  refreshBom(): Promise<{ ok: boolean; targets: Array<Record<string, unknown>> }> {
+    return requestJson(`/api/intel/bom/refresh`, { method: "POST" });
+  },
+
+  updateBomTargetBudget(bomId: string, targetPriceIdr: number): Promise<{ ok: boolean; target: Record<string, unknown> }> {
+    return requestJson(`/api/intel/bom/${encodeURIComponent(bomId)}/target`, {
+      method: "POST",
+      body: JSON.stringify({ target_price_idr: targetPriceIdr }),
+    });
+  },
+
+  generateMorningBrief(): Promise<{ ok: boolean; brief: Record<string, unknown> }> {
+    return requestJson(`/api/intel/morning-brief`, { method: "POST" });
+  },
+
+  ackAlert(alertId: number): Promise<{ ok: boolean; acknowledged: number }> {
+    return requestJson(`/api/intel/alerts/${alertId}/ack`, { method: "POST" });
+  },
+
+  ackAllAlerts(): Promise<{ ok: boolean; acknowledged: number }> {
+    return requestJson(`/api/intel/alerts/ack-all`, { method: "POST" });
+  },
+
+  fetchBrainNotes(q?: string): Promise<{ ok: boolean; notes: import("@/types/nexus").BrainNoteItem[]; folders: import("@/types/nexus").BrainFolderItem[] }> {
+    const suffix = q?.trim() ? `?q=${encodeURIComponent(q.trim())}` : "";
+    return requestJson(`/api/brain/notes${suffix}`);
+  },
+
+  syncBrainNotes(): Promise<{ ok: boolean; scanned: number; indexed: number; notes: import("@/types/nexus").BrainNoteItem[]; folders: import("@/types/nexus").BrainFolderItem[] }> {
+    return requestJson(`/api/brain/sync`, { method: "POST" });
+  },
+
+  addBrainFolder(path: string, label?: string): Promise<{ ok: boolean; notes: import("@/types/nexus").BrainNoteItem[]; folders: import("@/types/nexus").BrainFolderItem[] }> {
+    return requestJson(`/api/brain/folders`, {
+      method: "POST",
+      body: JSON.stringify({ path, label }),
+    });
+  },
+
+  uploadBrainNote(payload: { filename: string; content?: string; data_base64?: string; folder_label?: string; tags?: string[] }): Promise<{ ok: boolean; note: import("@/types/nexus").BrainNoteItem }> {
+    return requestJson(`/api/brain/notes/upload`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteBrainNote(noteId: number): Promise<{ ok: boolean }> {
+    return requestJson(`/api/brain/notes/${noteId}`, { method: "DELETE" });
+  },
+
+  linkIntelNodeEdge(nodeId: number): Promise<{ ok: boolean; edge: CausalEdge }> {
+    return requestJson<{ ok: boolean; edge: CausalEdge }>(`/api/intel/nodes/${nodeId}/link-edge`, {
+      method: "POST",
+    });
+  },
+
+  toggleSystemdTimer(enabled: boolean): Promise<{ ok: boolean; installed: boolean; enabled: boolean; active_state: string }> {
+    return requestJson(`/api/intel/scheduler/systemd`, {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    });
+  },
+
+  async synthesizeSpeechBlob(
+    text: string,
+    opts?: { lang?: string; voice_id?: string; rate?: number; signal?: AbortSignal },
+  ): Promise<Blob> {
+    const response = await fetch("/api/voice/tts", {
+      method: "POST",
+      headers: buildHeaders("POST", true),
+      signal: opts?.signal,
+      body: JSON.stringify({
+        text,
+        lang: opts?.lang ?? "auto",
+        voice_id: opts?.voice_id || undefined,
+        rate: opts?.rate ?? 1.04,
+      }),
+    });
+    await ensureOk(response);
+    const blob = await response.blob();
+    const enriched = blob as Blob & { voiceEngine?: string; voiceId?: string };
+    enriched.voiceEngine = response.headers.get("X-Friday-Voice-Engine") ?? undefined;
+    enriched.voiceId = response.headers.get("X-Friday-Voice-Id") ?? undefined;
+    return blob;
+  },
+
+  async transcribeAudioBlob(
+    blob: Blob,
+    lang = "auto",
+  ): Promise<{ ok: boolean; text: string; lang?: string; error?: string }> {
+    const headers = buildHeaders("POST", false);
+    if (blob.type) {
+      headers.set("Content-Type", blob.type);
+    }
+    const response = await fetch(`/api/voice/stt?lang=${encodeURIComponent(lang)}`, {
+      method: "POST",
+      headers,
+      body: blob,
+    });
+    await ensureOk(response);
+    return response.json() as Promise<{ ok: boolean; text: string; lang?: string; error?: string }>;
   },
 
   setProtocol(mode: ProtocolMode, hours?: number): Promise<ProtocolResponse> {

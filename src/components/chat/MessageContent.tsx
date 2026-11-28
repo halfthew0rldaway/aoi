@@ -1,16 +1,22 @@
 import * as React from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Check, Copy, ExternalLink, Eye } from "lucide-react";
+import { Check, ChevronDown, ChevronUp, Copy, ExternalLink, Eye, Pin, Play } from "lucide-react";
 
 import {
   normalizePreviewKind,
   type PreviewArtifact,
 } from "@/components/chat/chat-storage";
+import { useMediaPlayer } from "@/contexts/MediaPlayerContext";
 import { stripEmojis } from "@/lib/humanize";
+import {
+  extractMediaEmbeds,
+  type MediaEmbedItem,
+} from "@/lib/media-embed";
 
 export interface MessageContentProps {
   content: string;
+  isStreaming?: boolean;
   onOpenArtifact?: (artifact: PreviewArtifact) => void;
 }
 
@@ -89,11 +95,153 @@ function CodeBlock({
   );
 }
 
+function MediaEmbedCard({ item }: { item: MediaEmbedItem }) {
+  const [collapsed, setCollapsed] = React.useState(false);
+  const [failed, setFailed] = React.useState(false);
+  const player = useMediaPlayer();
+  const isPinned = Boolean(player?.queue.some((q) => q.id === item.id));
+
+  return (
+    <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)]/80">
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-2)]/60 px-3 py-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <Play className="size-3.5 shrink-0 text-[var(--accent-soft)]" strokeWidth={1.5} />
+          <span className="shrink-0 rounded bg-[var(--bg-base)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
+            {item.label}
+          </span>
+          <span className="truncate text-xs font-medium text-[var(--text-primary)]">
+            {item.title}
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {player && (
+            <button
+              type="button"
+              onClick={() => player.pinMedia(item)}
+              aria-label={`Pin ${item.title} to persistent player`}
+              className={
+                isPinned
+                  ? "inline-flex h-7 items-center gap-1 rounded-md border border-[var(--accent-signal)]/60 bg-[var(--accent-muted)] px-2 text-[11px] font-medium text-[var(--accent-soft)]"
+                  : "inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
+              }
+            >
+              <Pin className="size-3" strokeWidth={1.5} />
+              <span className="hidden sm:inline">{isPinned ? "Pinned" : "Pin"}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => setCollapsed((p) => !p)}
+            aria-label={collapsed ? `Show ${item.title}` : `Minimize ${item.title}`}
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
+          >
+            {collapsed ? (
+              <ChevronDown className="size-3.5" strokeWidth={1.5} />
+            ) : (
+              <ChevronUp className="size-3.5" strokeWidth={1.5} />
+            )}
+            <span className="hidden sm:inline">{collapsed ? "Show" : "Hide"}</span>
+          </button>
+          <a
+            href={item.originalUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
+          >
+            <ExternalLink className="size-3" strokeWidth={1.5} />
+            <span>Open</span>
+          </a>
+        </div>
+      </div>
+
+      {!collapsed && (
+        <div className="p-2.5">
+          {failed ? (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3 text-xs text-[var(--text-secondary)]">
+              <span>Embedded player was blocked by browser/source policy.</span>
+              <a
+                href={item.originalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-medium text-[var(--accent-soft)] underline"
+              >
+                Watch directly on {item.label}
+              </a>
+            </div>
+          ) : item.platform === "video_file" ? (
+            <video
+              controls
+              playsInline
+              preload="metadata"
+              src={item.embedUrl}
+              onError={() => setFailed(true)}
+              className="aspect-video w-full rounded-lg bg-black"
+            />
+          ) : item.platform === "audio_file" ? (
+            <audio
+              controls
+              preload="metadata"
+              src={item.embedUrl}
+              onError={() => setFailed(true)}
+              className="w-full"
+            />
+          ) : item.aspect === "portrait" ? (
+            <div className="mx-auto w-full max-w-[340px]">
+              <iframe
+                src={item.embedUrl}
+                title={item.title}
+                loading="lazy"
+                allow="autoplay; encrypted-media; picture-in-picture; fullscreen; clipboard-write"
+                allowFullScreen
+                onError={() => setFailed(true)}
+                className="h-[520px] w-full rounded-lg border-0 bg-black"
+              />
+            </div>
+          ) : item.aspect === "spotify_compact" ? (
+            <iframe
+              src={item.embedUrl}
+              title={item.title}
+              loading="lazy"
+              allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
+              onError={() => setFailed(true)}
+              className="h-[152px] w-full rounded-lg border-0 bg-transparent"
+            />
+          ) : item.aspect === "spotify_tall" ? (
+            <iframe
+              src={item.embedUrl}
+              title={item.title}
+              loading="lazy"
+              allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
+              onError={() => setFailed(true)}
+              className="h-[352px] w-full rounded-lg border-0 bg-transparent"
+            />
+          ) : (
+            <iframe
+              src={item.embedUrl}
+              title={item.title}
+              loading="lazy"
+              allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
+              allowFullScreen
+              onError={() => setFailed(true)}
+              className="aspect-video w-full rounded-lg border-0 bg-black"
+            />
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export const MessageContent = React.memo(function MessageContent({
   content,
+  isStreaming = false,
   onOpenArtifact,
 }: MessageContentProps) {
   const cleanContent = React.useMemo(() => stripEmojis(content), [content]);
+  const mediaEmbeds = React.useMemo(
+    () => (isStreaming ? [] : extractMediaEmbeds(cleanContent)),
+    [cleanContent, isStreaming],
+  );
 
   return (
     <div className="min-w-0 space-y-2.5 text-[14px] leading-relaxed text-[var(--text-primary)]">
@@ -224,6 +372,24 @@ export const MessageContent = React.memo(function MessageContent({
       >
         {cleanContent}
       </ReactMarkdown>
+
+      {isStreaming && (
+        <span
+          aria-hidden="true"
+          className="ml-1 inline-block h-3.5 w-1.5 animate-pulse rounded-xs bg-[var(--accent-signal)] align-middle"
+        />
+      )}
+
+      {mediaEmbeds.length > 0 && (
+        <div
+          aria-label="Embedded media players"
+          className="grid grid-cols-1 gap-3 pt-2 lg:grid-cols-2"
+        >
+          {mediaEmbeds.map((item) => (
+            <MediaEmbedCard key={item.id} item={item} />
+          ))}
+        </div>
+      )}
     </div>
   );
 });

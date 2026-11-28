@@ -9,6 +9,7 @@ import {
   Moon,
   Network,
   Radar,
+  RefreshCw,
   Shield,
   Wrench,
 } from "lucide-react";
@@ -30,8 +31,8 @@ import {
   parseMoodDisplay,
   stripEmojis,
 } from "@/lib/humanize";
-import { cn } from "@/lib/utils";
 import type {
+  LiveTelemetryResponse,
   NodeInfo,
   ProtocolMode,
   PulseData,
@@ -42,7 +43,10 @@ export interface TelemetryStripProps {
   pulse: PulseData | null;
   nodes: NodeInfo[];
   sentinel: SentinelReport | null;
+  liveTelemetry?: LiveTelemetryResponse | null;
+  radarSyncing?: boolean;
   onSelectNode?: (name: string) => void;
+  onSyncRadar?: () => void;
 }
 
 const PROTOCOL_ICONS: Record<
@@ -116,7 +120,10 @@ export function TelemetryStrip({
   pulse,
   nodes,
   sentinel,
+  liveTelemetry,
+  radarSyncing = false,
   onSelectNode,
+  onSyncRadar,
 }: TelemetryStripProps) {
   const reducedMotion = usePrefersReducedMotion();
 
@@ -159,6 +166,16 @@ export function TelemetryStrip({
   const commuteSummary = stripEmojis(
     extractCommuteWindow(pulse?.profile ?? null),
   );
+
+  const host = liveTelemetry?.host;
+  const router = liveTelemetry?.router;
+
+  const memPct = host ? Math.round(host.mem_pct) : null;
+  const suppressionCount = [
+    pulse?.protocol?.suppress_routine,
+    pulse?.protocol?.suppress_gaming,
+    pulse?.protocol?.suppress_non_urgent_campus,
+  ].filter(Boolean).length;
 
   const cardMotion = (index: number) =>
     reducedMotion
@@ -278,7 +295,12 @@ export function TelemetryStrip({
                   onClick={() => onSelectNode(nodes[0].name)}
                   className="inline-flex items-center gap-1 text-[13px] font-medium text-[var(--accent-soft)] transition-colors duration-150 hover:text-[var(--text-primary)]"
                 >
-                  <span className="truncate">Inspect {nodes[0].name}</span>
+                  <span className="truncate">
+                    Inspect {nodes[0].name}
+                    {nodes[0].latency_ms !== null
+                      ? ` · ${nodes[0].latency_ms}ms`
+                      : ""}
+                  </span>
                   <ArrowUpRight className="size-3.5 shrink-0" strokeWidth={1.5} />
                 </button>
               ) : (
@@ -306,7 +328,7 @@ export function TelemetryStrip({
         </div>
       </motion.article>
 
-      {/* Card 3: Campus & Repo Radar */}
+      {/* Card 3: Campus, Repo & Router Radar */}
       <motion.article
         {...cardMotion(2)}
         className="@container/kpi surface-card flex min-w-0 flex-col justify-between gap-3 p-4 transition-[border-color,transform] duration-200 hover:-translate-y-0.5 hover:border-[var(--border-default)]"
@@ -318,9 +340,24 @@ export function TelemetryStrip({
               Campus &amp; Repo Radar
             </h2>
           </div>
-          <Badge variant={hasAnyRadarCache ? "success" : "neutral"}>
-            {hasAnyRadarCache ? "Synced" : "Standby"}
-          </Badge>
+          {onSyncRadar ? (
+            <button
+              type="button"
+              onClick={onSyncRadar}
+              disabled={radarSyncing}
+              className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)] disabled:opacity-50"
+            >
+              <RefreshCw
+                className={radarSyncing ? "size-3 animate-spin" : "size-3"}
+                strokeWidth={1.5}
+              />
+              <span>{hasAnyRadarCache ? "Synced" : "Sync"}</span>
+            </button>
+          ) : (
+            <Badge variant={hasAnyRadarCache ? "success" : "neutral"}>
+              {hasAnyRadarCache ? "Synced" : "Standby"}
+            </Badge>
+          )}
         </div>
 
         <div className="flex items-center justify-between gap-3">
@@ -339,14 +376,18 @@ export function TelemetryStrip({
               <TooltipTrigger asChild>
                 <p className="truncate text-[13px] text-[var(--text-secondary)]">
                   {hasAnyRadarCache
-                    ? `${activeCaches} of 3 feeds active`
-                    : "Awaiting VPS sync"}
+                    ? `${activeCaches} of 3 feeds · ${
+                        router?.latency_ms ? `${router.latency_ms}ms API` : "live"
+                      }`
+                    : router?.reachable && router.latency_ms
+                      ? `Router ${router.latency_ms}ms · ${router.model_count} models`
+                      : "Awaiting VPS sync"}
                 </p>
               </TooltipTrigger>
               <TooltipContent side="bottom" align="start" className="max-w-xs">
                 {hasAnyRadarCache
                   ? `Campus: ${campusCount ?? 0} · Deals: ${gamingCount ?? 0} · Repos: ${repoCount ?? 0}`
-                  : "Live campus, gaming, and GitHub caches populate when connected to the VPS bridge."}
+                  : "Click Sync to pull live Steam/Epic deals, GitHub trending, UNDIRA Kulon, and Friday Doctor diagnostics."}
               </TooltipContent>
             </Tooltip>
           </div>
@@ -362,7 +403,7 @@ export function TelemetryStrip({
         </div>
       </motion.article>
 
-      {/* Card 4: Protocol & Commute */}
+      {/* Card 4: Protocol & Host Compute */}
       <motion.article
         {...cardMotion(3)}
         className="@container/kpi surface-card flex min-w-0 flex-col justify-between gap-3 p-4 transition-[border-color,transform] duration-200 hover:-translate-y-0.5 hover:border-[var(--border-default)]"
@@ -371,11 +412,23 @@ export function TelemetryStrip({
           <div className="flex min-w-0 items-center gap-2 text-[var(--text-secondary)]">
             <ProtocolIcon className="size-4 shrink-0" strokeWidth={1.5} />
             <h2 className="truncate text-[13px] font-medium">
-              Protocol &amp; Commute
+              Protocol &amp; Host
             </h2>
           </div>
-          <Badge variant={protocolMode === "ghost" ? "neutral" : "accent"}>
-            {protocolMode === "ghost" ? "Quiet" : "Active"}
+          <Badge
+            variant={
+              memPct !== null && memPct >= 85
+                ? "warning"
+                : protocolMode === "ghost"
+                  ? "neutral"
+                  : "accent"
+            }
+          >
+            {memPct !== null
+              ? `RAM ${memPct}%`
+              : protocolMode === "ghost"
+                ? "Quiet"
+                : "Active"}
           </Badge>
         </div>
 
@@ -394,49 +447,39 @@ export function TelemetryStrip({
             <Tooltip>
               <TooltipTrigger asChild>
                 <p className="truncate text-[13px] text-[var(--text-secondary)]">
-                  {commuteSummary}
+                  {host
+                    ? `Load ${host.load_1m} · Disk ${Math.round(host.disk_pct)}% (${host.disk_free_gb} GB free)`
+                    : commuteSummary}
                 </p>
               </TooltipTrigger>
               <TooltipContent side="bottom" align="start" className="max-w-xs">
-                {commuteSummary}
+                {host
+                  ? `Commute: ${commuteSummary} · Swap ${Math.round(host.swap_pct)}%`
+                  : commuteSummary}
               </TooltipContent>
             </Tooltip>
           </div>
 
-          {/* 5-segment protocol posture indicator */}
-          <div
-            role="img"
-            aria-label={`Protocol mode ${protocolMeta.label}`}
-            className="hidden shrink-0 items-end gap-1 @[210px]/kpi:flex"
-          >
-            {(
-              ["normal", "workshop", "afterhours", "barndoor", "ghost"] as const
-            ).map((mode, idx) => {
-              const isActive = mode === protocolMode;
-              return (
-                <motion.span
-                  key={mode}
-                  initial={reducedMotion ? false : { scaleY: 0.4, opacity: 0.3 }}
-                  animate={{ scaleY: 1, opacity: 1 }}
-                  transition={{
-                    duration: 0.28,
-                    delay: idx * 0.04,
-                    ease: "easeOut",
-                  }}
-                  style={{
-                    height: `${14 + idx * 4}px`,
-                    transformOrigin: "bottom",
-                  }}
-                  className={cn(
-                    "w-1.5 rounded-full transition-colors duration-150",
-                    isActive
-                      ? "bg-[var(--accent-signal)]"
-                      : "bg-white/[0.1]",
-                  )}
-                />
-              );
-            })}
-          </div>
+          <RadialGauge
+            value={memPct !== null ? memPct : 3 - suppressionCount}
+            max={memPct !== null ? 100 : 3}
+            color={
+              memPct !== null
+                ? memPct >= 85
+                  ? "#eab308"
+                  : "#3b82f6"
+                : "#3b82f6"
+            }
+            label={
+              memPct !== null
+                ? `Host memory usage ${memPct}%`
+                : `Protocol ${protocolMeta.label}`
+            }
+            centerText={
+              memPct !== null ? `${memPct}%` : `${3 - suppressionCount}/3`
+            }
+            animate={!reducedMotion}
+          />
         </div>
       </motion.article>
     </section>

@@ -15,10 +15,10 @@ import {
   stepForceSimulation,
 } from "@/components/graph/obsidian-graph";
 import { NeuralConstellation } from "@/components/graph/NeuralConstellation";
+import { MemoryInspector } from "@/components/graph/MemoryInspector";
 import { NeuralLabView } from "@/components/graph/NeuralLabView";
-import { SimBar } from "@/components/graph/SimBar";
 import { ApiAuthError, nexusApi } from "@/lib/api";
-import type { MemoryGraphData, SimStreamEvent } from "@/types/nexus";
+import type { MemoryGraphData } from "@/types/nexus";
 
 const SAMPLE_GRAPH_DATA: MemoryGraphData = {
   rules: [
@@ -420,256 +420,6 @@ describe("NeuralLabView & MemoryInspector", () => {
   });
 });
 
-describe("SimBar & Domino Simulation", () => {
-  it("streams telemetry -> cascade -> response and renders domino chain and Friday response", async () => {
-    const streamSpy = vi
-      .spyOn(nexusApi, "streamSim")
-      .mockImplementation(
-        async (
-          scenario: string,
-          onEvent: (event: SimStreamEvent) => void,
-        ) => {
-          onEvent({
-            type: "telemetry",
-            data: {
-              scenario,
-              matched_count: 2,
-              model: "local-bfs-preview",
-            },
-          });
-          onEvent({
-            type: "cascade",
-            data: {
-              chains: [
-                {
-                  trigger: "vps_disk_full",
-                  chain: [
-                    {
-                      order: "1",
-                      from: "vps_disk_full",
-                      relation: "breaks",
-                      to: "pocketdock_sync",
-                      confidence: "0.92",
-                      evidence_count: 4,
-                    },
-                    {
-                      order: "2",
-                      from: "pocketdock_sync",
-                      relation: "delays",
-                      to: "morning_briefing",
-                      confidence: "0.81",
-                      evidence_count: 2,
-                    },
-                  ],
-                },
-              ],
-            },
-          });
-          onEvent({
-            type: "response",
-            data: {
-              scenario,
-              model: "local-bfs-preview",
-              friday_response:
-                "[LOCAL PREVIEW] Domino trace: vps_disk_full breaks pocketdock_sync and delays morning_briefing.",
-              preview: true,
-            },
-          });
-        },
-      );
-
-    const onCascadeUpdate = vi.fn();
-
-    render(
-      <SimBar
-        onCascadeUpdate={onCascadeUpdate}
-        onAuthRequired={vi.fn()}
-      />,
-    );
-
-    const promptInput = screen.getByLabelText(/What-if simulation scenario/i);
-    fireEvent.change(promptInput, {
-      target: { value: "vps disk hits 100%" },
-    });
-    fireEvent.submit(promptInput.closest("form")!);
-
-    await waitFor(() => {
-      expect(streamSpy).toHaveBeenCalledWith(
-        "vps disk hits 100%",
-        expect.any(Function),
-      );
-    });
-
-    expect(screen.getByText(/2 links matched/i)).toBeInTheDocument();
-    expect(screen.getByText(/--\[breaks\]-->/i)).toBeInTheDocument();
-    expect(screen.getByText(/--\[delays\]-->/i)).toBeInTheDocument();
-    expect(
-      screen.getByText(
-        /Domino trace: vps_disk_full breaks pocketdock_sync and delays morning_briefing/i,
-      ),
-    ).toBeInTheDocument();
-    expect(screen.getByText(/^LOCAL PREVIEW$/i)).toBeInTheDocument();
-    expect(onCascadeUpdate).toHaveBeenCalled();
-
-    // Collapsible Domino Analysis panel toggles cleanly
-    const toggleBtn = screen.getByRole("button", { name: /Domino Analysis/i });
-    expect(toggleBtn).toHaveAttribute("aria-expanded", "true");
-    fireEvent.click(toggleBtn);
-    expect(toggleBtn).toHaveAttribute("aria-expanded", "false");
-    expect(
-      screen.queryByText(
-        /Domino trace: vps_disk_full breaks pocketdock_sync and delays morning_briefing/i,
-      ),
-    ).not.toBeInTheDocument();
-  });
-
-  it("calls onAuthRequired when streamSim throws ApiAuthError", async () => {
-    vi.spyOn(nexusApi, "streamSim").mockRejectedValueOnce(new ApiAuthError());
-    const onAuthRequired = vi.fn();
-
-    render(
-      <SimBar
-        onCascadeUpdate={vi.fn()}
-        onAuthRequired={onAuthRequired}
-      />,
-    );
-
-    const promptInput = screen.getByLabelText(/What-if simulation scenario/i);
-    fireEvent.change(promptInput, { target: { value: "vps offline" } });
-    fireEvent.submit(promptInput.closest("form")!);
-
-    await waitFor(() => {
-      expect(onAuthRequired).toHaveBeenCalledTimes(1);
-    });
-  });
-
-  it("integrates SimBar cascade inside NeuralLabView and highlights active constellation edges", async () => {
-    vi.spyOn(nexusApi, "streamSim").mockImplementation(
-      async (scenario, onEvent) => {
-        onEvent({
-          type: "telemetry",
-          data: { scenario, matched_count: 1, model: "friday-sim-live" },
-        });
-        onEvent({
-          type: "cascade",
-          data: {
-            chains: [
-              {
-                trigger: "vps_disk_full",
-                chain: [
-                  {
-                    order: "1",
-                    from: "vps_disk_full",
-                    relation: "breaks",
-                    to: "pocketdock_sync",
-                    confidence: "0.92",
-                    evidence_count: 4,
-                  },
-                ],
-              },
-            ],
-          },
-        });
-        onEvent({
-          type: "response",
-          data: {
-            scenario,
-            model: "friday-sim-live",
-            friday_response: "Run friday-doctor --heal to clear VPS logs.",
-            preview: false,
-          },
-        });
-      },
-    );
-
-    render(
-      <NeuralLabView
-        graphData={SAMPLE_GRAPH_DATA}
-        knowledgeFilter="all"
-        initialSimQuery="vps disk full"
-        onRefreshGraph={vi.fn()}
-        onAuthRequired={vi.fn()}
-      />,
-    );
-
-    await waitFor(() => {
-      expect(
-        screen.getByText(/Run friday-doctor --heal to clear VPS logs\./i),
-      ).toBeInTheDocument();
-    });
-
-    const svg = screen.getByTestId("constellation-svg-fallback");
-    await waitFor(() => {
-      expect(svg.querySelectorAll('line[data-active="true"]').length).toBe(1);
-    });
-  });
-
-  it("resets lastInitialQueryRef when initialQuery becomes null so the same scenario can re-run, and guards in-flight duplicate submissions", async () => {
-    let resolveFirst!: () => void;
-    const streamSpy = vi
-      .spyOn(nexusApi, "streamSim")
-      .mockImplementationOnce(
-        () =>
-          new Promise<void>((resolve) => {
-            resolveFirst = resolve;
-          }),
-      )
-      .mockResolvedValueOnce();
-
-    const onInitialQueryConsumed = vi.fn();
-
-    const { rerender } = render(
-      <SimBar
-        initialQuery="vps disk full"
-        onInitialQueryConsumed={onInitialQueryConsumed}
-        onCascadeUpdate={vi.fn()}
-        onAuthRequired={vi.fn()}
-      />,
-    );
-
-    await waitFor(() => {
-      expect(streamSpy).toHaveBeenCalledTimes(1);
-      expect(onInitialQueryConsumed).toHaveBeenCalledTimes(1);
-    });
-
-    // Duplicate submit while first stream is still in-flight should be ignored
-    const form = screen
-      .getByLabelText(/What-if simulation scenario/i)
-      .closest("form")!;
-    fireEvent.submit(form);
-    expect(streamSpy).toHaveBeenCalledTimes(1);
-
-    resolveFirst();
-    await waitFor(() => {
-      expect(screen.getByRole("button", { name: /Run Sim/i })).not.toBeDisabled();
-    });
-
-    // Clearing initialQuery to null then passing the same scenario again re-runs it
-    rerender(
-      <SimBar
-        initialQuery={null}
-        onInitialQueryConsumed={onInitialQueryConsumed}
-        onCascadeUpdate={vi.fn()}
-        onAuthRequired={vi.fn()}
-      />,
-    );
-
-    rerender(
-      <SimBar
-        initialQuery="vps disk full"
-        onInitialQueryConsumed={onInitialQueryConsumed}
-        onCascadeUpdate={vi.fn()}
-        onAuthRequired={vi.fn()}
-      />,
-    );
-
-    await waitFor(() => {
-      expect(streamSpy).toHaveBeenCalledTimes(2);
-      expect(onInitialQueryConsumed).toHaveBeenCalledTimes(2);
-    });
-  });
-});
-
 describe("Obsidian force graph topology & physics", () => {
   it("builds FRIDAY CORE and domain hubs with degree-scaled radii and settles finite coordinates", () => {
     const base = buildConstellationLayout(SAMPLE_GRAPH_DATA);
@@ -682,6 +432,7 @@ describe("Obsidian force graph topology & physics", () => {
         causal: true,
         skill: true,
         dream: true,
+        note: true,
       },
     });
 
@@ -713,3 +464,90 @@ describe("Obsidian force graph topology & physics", () => {
     }
   });
 });
+
+describe("Canonical Intel Graph & Inspector integration", () => {
+  it("projects intel_nodes into buildConstellationLayout and renders full Canonical citations in MemoryInspector", async () => {
+    const updateSpy = vi
+      .spyOn(nexusApi, "updateIntelNodeStatus")
+      .mockResolvedValue({ ok: true });
+    const onRefreshGraph = vi.fn().mockResolvedValue(undefined);
+
+    const enrichedGraph: MemoryGraphData = {
+      ...SAMPLE_GRAPH_DATA,
+      intel_nodes: [
+        {
+          id: 99,
+          topic_key: "ai_ml:deepseek-v4-reasoning",
+          category: "ai_ml",
+          title: "DeepSeek V4 Open-Weight Tool Calling",
+          summary: "Improved multi-step JSON tool reliability with balanced token cost.",
+          key_facts: [
+            { date: "2026-11-27", fact: "Structured tool call pass rate hit 94%" },
+          ],
+          metrics: {},
+          sources: [
+            {
+              title: "HuggingFace Daily Papers",
+              url: "https://huggingface.co/papers/2611.0001",
+              domain: "huggingface.co",
+              published_at: "2026-11-27",
+              crawled_at: "2026-11-27 10:00:00 WIB",
+              trust_score: 0.92,
+            },
+          ],
+          related_entities: ["DeepSeek", "Agent"],
+          personal_relevance: "Applicable to AOI engine & AI workflow",
+          status: "verified",
+          confidence: 0.91,
+          corroboration_count: 2,
+          affinity_score: 0.4,
+          batch_id: "batch-ai-1",
+          first_seen: "2026-11-27 09:00:00 WIB",
+          last_updated: "2026-11-27 10:00:00 WIB",
+          ttl_expires_at: "2026-12-18 10:00:00 WIB",
+          created_ts: 1732670000,
+          updated_ts: 1732673600,
+        },
+      ],
+    };
+
+    const layout = buildConstellationLayout(enrichedGraph);
+    const intelLayoutNode = layout.nodes.find((n) => n.id === "intel:99");
+    expect(intelLayoutNode).toBeDefined();
+    expect(
+      Boolean(
+        intelLayoutNode?.raw &&
+          typeof intelLayoutNode.raw === "object" &&
+          "canonical" in intelLayoutNode.raw,
+      ),
+    ).toBe(true);
+
+    render(
+      <MemoryInspector
+        open
+        node={intelLayoutNode ?? null}
+        allEdges={[]}
+        onClose={vi.fn()}
+        onRefreshGraph={onRefreshGraph}
+        onAuthRequired={vi.fn()}
+      />,
+    );
+
+    expect(
+      screen.getByText(/DeepSeek V4 Open-Weight Tool Calling/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Structured tool call pass rate hit 94%/i),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/huggingface\.co — HuggingFace Daily Papers/i),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Verify$/i }));
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith(99, "verified");
+    });
+    expect(onRefreshGraph).toHaveBeenCalledTimes(1);
+  });
+});
+

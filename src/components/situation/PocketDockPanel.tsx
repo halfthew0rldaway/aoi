@@ -4,6 +4,7 @@ import { Check, CheckSquare, Inbox, Plus } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/ui/empty-state";
+import { PaginationControls } from "@/components/ui/pagination-controls";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
 import { ApiAuthError, nexusApi } from "@/lib/api";
@@ -17,6 +18,8 @@ export interface PocketDockPanelProps {
   onRefresh?: () => void;
   onAuthRequired: () => void;
 }
+
+type TaskFilter = "all" | "todo" | "done";
 
 function parseTags(serializedTags: string): string[] {
   try {
@@ -35,13 +38,21 @@ export function PocketDockPanel({
 }: PocketDockPanelProps) {
   const reducedMotion = usePrefersReducedMotion();
   const [draftTitle, setDraftTitle] = React.useState("");
+  const [draftPriority, setDraftPriority] = React.useState<number>(2);
+  const [filterMode, setFilterMode] = React.useState<TaskFilter>("all");
+  const [taskPage, setTaskPage] = React.useState(1);
   const [busyId, setBusyId] = React.useState<string | null>(null);
   const [submittingNew, setSubmittingNew] = React.useState(false);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
   const inputRef = React.useRef<HTMLInputElement>(null);
 
   const sortedTasks = React.useMemo(() => {
-    return [...tasks].sort((a, b) => {
+    const filtered = tasks.filter((t) => {
+      if (filterMode === "todo") return t.statusName === "TODO";
+      if (filterMode === "done") return t.statusName === "DONE";
+      return true;
+    });
+    return filtered.sort((a, b) => {
       if (a.statusName !== b.statusName) {
         return a.statusName === "TODO" ? -1 : 1;
       }
@@ -50,7 +61,17 @@ export function PocketDockPanel({
       }
       return b.updatedAt - a.updatedAt;
     });
-  }, [tasks]);
+  }, [filterMode, tasks]);
+
+  const TASK_PAGE_SIZE = 6;
+  const pagedTasks = React.useMemo(() => {
+    const start = (taskPage - 1) * TASK_PAGE_SIZE;
+    return sortedTasks.slice(start, start + TASK_PAGE_SIZE);
+  }, [sortedTasks, taskPage]);
+
+  React.useEffect(() => {
+    setTaskPage(1);
+  }, [filterMode]);
 
   const handleToggle = async (task: PocketDockTask) => {
     setBusyId(task.id);
@@ -97,7 +118,7 @@ export function PocketDockPanel({
       title: trimmed,
       notes: null,
       statusName: "TODO",
-      priorityWeight: 2,
+      priorityWeight: draftPriority,
       dueAt: null,
       serializedTags: '["nexus"]',
       sourcePocketItemId: null,
@@ -125,6 +146,9 @@ export function PocketDockPanel({
   };
 
   const todoCount = tasks.filter((t) => t.statusName === "TODO").length;
+  const doneCount = tasks.length - todoCount;
+  const completionPct =
+    tasks.length > 0 ? Math.round((doneCount / tasks.length) * 100) : 0;
 
   return (
     <motion.section
@@ -132,7 +156,7 @@ export function PocketDockPanel({
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.24, delay: 0.18, ease: "easeOut" }}
       aria-label="PocketDock Tasks"
-      className="@container surface-card flex min-w-0 flex-col overflow-hidden transition-colors duration-200 hover:border-[var(--border-default)] lg:h-[468px]"
+      className="@container surface-card flex min-w-0 flex-col overflow-hidden transition-colors duration-200 hover:border-[var(--border-default)] lg:h-[540px]"
     >
       <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4">
         <div className="flex min-w-0 items-center gap-2">
@@ -151,28 +175,81 @@ export function PocketDockPanel({
 
       <form
         onSubmit={handleQuickAdd}
-        className="flex shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] px-4 py-3"
+        className="space-y-2 border-b border-[var(--border-subtle)] px-4 py-3"
       >
-        <input
-          ref={inputRef}
-          type="text"
-          value={draftTitle}
-          onChange={(event) => setDraftTitle(event.target.value)}
-          placeholder="Quick add PocketDock task..."
-          aria-label="Quick add PocketDock task"
-          disabled={submittingNew}
-          className="h-9 min-w-0 flex-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-3 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-signal)] focus:outline-none disabled:opacity-50"
-        />
-        <button
-          type="submit"
-          disabled={submittingNew || draftTitle.trim().length === 0}
-          aria-label="Add task"
-          className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-2)] px-3 text-[13px] font-medium text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--surface-3)] disabled:cursor-not-allowed disabled:opacity-40"
-        >
-          <Plus className="size-4" strokeWidth={1.5} />
-          <span>Add</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <input
+            ref={inputRef}
+            type="text"
+            value={draftTitle}
+            onChange={(event) => setDraftTitle(event.target.value)}
+            placeholder="Quick add PocketDock task..."
+            aria-label="Quick add PocketDock task"
+            disabled={submittingNew}
+            className="h-9 min-w-0 flex-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-3 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-signal)] focus:outline-none disabled:opacity-50"
+          />
+          <button
+            type="submit"
+            disabled={submittingNew || draftTitle.trim().length === 0}
+            aria-label="Add task"
+            className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-2)] px-3 text-[13px] font-medium text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--surface-3)] disabled:cursor-not-allowed disabled:opacity-40"
+          >
+            <Plus className="size-4" strokeWidth={1.5} />
+            <span>Add</span>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex items-center gap-1">
+            <span className="text-[var(--text-muted)]">Priority:</span>
+            {[1, 2, 3].map((pw) => (
+              <button
+                key={pw}
+                type="button"
+                onClick={() => setDraftPriority(pw)}
+                className={cn(
+                  "rounded border px-1.5 py-0.5 font-mono-tabular transition-colors",
+                  draftPriority === pw
+                    ? "border-[var(--accent-signal)] bg-[var(--accent-signal)]/20 text-[var(--text-primary)]"
+                    : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                )}
+              >
+                P{pw}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1">
+            {(["all", "todo", "done"] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => setFilterMode(mode)}
+                className={cn(
+                  "rounded px-1.5 py-0.5 capitalize transition-colors",
+                  filterMode === mode
+                    ? "bg-[var(--surface-2)] font-medium text-[var(--text-primary)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]",
+                )}
+              >
+                {mode}
+              </button>
+            ))}
+          </div>
+        </div>
       </form>
+
+      {tasks.length > 0 && (
+        <div className="flex shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-base)]/40 px-4 py-1.5 text-[11px] text-[var(--text-muted)]">
+          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/[0.08]">
+            <div
+              className="h-full rounded-full bg-[var(--status-success)] transition-all duration-300"
+              style={{ width: `${completionPct}%` }}
+            />
+          </div>
+          <span className="font-mono-tabular">{completionPct}% done</span>
+        </div>
+      )}
 
       {errorMessage && (
         <div
@@ -195,17 +272,33 @@ export function PocketDockPanel({
           <div className="p-4">
             <EmptyState
               icon={<Inbox className="size-4" strokeWidth={1.5} />}
-              title="No PocketDock tasks synced yet"
-              description="Add your first priority above or refresh when PocketDock is reachable."
-              action={{
-                label: "Add first task",
-                onClick: () => inputRef.current?.focus(),
-              }}
+              title={
+                tasks.length === 0
+                  ? "No PocketDock tasks synced yet"
+                  : `No ${filterMode} tasks`
+              }
+              description={
+                tasks.length === 0
+                  ? "Add your first priority above or refresh when PocketDock is reachable."
+                  : "Switch filter above to view your remaining priorities."
+              }
+              action={
+                tasks.length === 0
+                  ? {
+                      label: "Add first task",
+                      onClick: () => inputRef.current?.focus(),
+                    }
+                  : {
+                      label: "Show all",
+                      onClick: () => setFilterMode("all"),
+                    }
+              }
             />
           </div>
         ) : (
-          <ul className="divide-y divide-[var(--border-subtle)]">
-            {sortedTasks.map((task) => {
+          <div className="flex flex-col">
+            <ul className="divide-y divide-[var(--border-subtle)]">
+              {pagedTasks.map((task) => {
               const isDone = task.statusName === "DONE";
               const nextStatus = isDone ? "TODO" : "DONE";
               const tags = parseTags(task.serializedTags);
@@ -268,7 +361,16 @@ export function PocketDockPanel({
                 </li>
               );
             })}
-          </ul>
+            </ul>
+            <PaginationControls
+              page={taskPage}
+              pageSize={TASK_PAGE_SIZE}
+              totalItems={sortedTasks.length}
+              onPageChange={setTaskPage}
+              itemLabel="tasks"
+              className="px-4 py-2.5"
+            />
+          </div>
         )}
       </ScrollArea>
     </motion.section>

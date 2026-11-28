@@ -122,6 +122,9 @@ describe("LeftRail", () => {
     fireEvent.click(screen.getByRole("button", { name: "Council" }));
     expect(onSelectSurface).toHaveBeenCalledWith("council");
 
+    fireEvent.click(screen.getByRole("button", { name: /Intel Feed/i }));
+    expect(onSelectSurface).toHaveBeenCalledWith("intel");
+
     fireEvent.click(screen.getByRole("button", { name: /DESKTOP-8M96RAT/i }));
     expect(onSelectNode).toHaveBeenCalledWith("DESKTOP-8M96RAT");
 
@@ -240,6 +243,36 @@ describe("TopBar", () => {
 
     expect(screen.getByText("Live VPS")).toBeInTheDocument();
     expect(screen.queryByText("Snapshot")).toBeNull();
+
+    // Global learning pill shows active percentage and navigates to Intel Feed
+    rerender(
+      <TooltipProvider>
+        <TopBar
+          health={liveHealth}
+          mood={BASE_MOOD}
+          protocol={{ mode: "workshop", title: "Workshop" }}
+          activeSurface="situation"
+          intelSummary={{
+            learning: true,
+            percent: 42,
+            autoScheduler: true,
+            nodeCount: 10,
+            guardLevel: "nominal",
+          }}
+          onSelectSurface={onSelectSurface}
+          onSelectProtocol={onSelectProtocol}
+          onOpenCommandPalette={onOpenCommandPalette}
+          onOpenMobileNav={onOpenMobileNav}
+        />
+      </TooltipProvider>,
+    );
+
+    const learningBtn = screen.getByRole("button", {
+      name: /Open Intel Feed & Learning Status/i,
+    });
+    expect(learningBtn).toHaveTextContent("Learning · 42%");
+    await user.click(learningBtn);
+    expect(onSelectSurface).toHaveBeenCalledWith("intel");
   });
 });
 
@@ -248,11 +281,10 @@ describe("CommandPalette", () => {
     cleanup();
   });
 
-  it("opens on Ctrl+K, filters matching nodes/rules, and calls onRunSim for arbitrary scenario queries", () => {
+  it("opens on Ctrl+K, filters matching nodes/rules, and calls onSelectNode for nodes", () => {
     const onClose = vi.fn();
     const onSelectSurface = vi.fn();
     const onSelectNode = vi.fn();
-    const onRunSim = vi.fn();
     const onRunDoctorHeal = vi.fn();
 
     render(
@@ -263,7 +295,6 @@ describe("CommandPalette", () => {
         rules={SAMPLE_RULES}
         onSelectSurface={onSelectSurface}
         onSelectNode={onSelectNode}
-        onRunSim={onRunSim}
         onRunDoctorHeal={onRunDoctorHeal}
       />,
     );
@@ -278,27 +309,15 @@ describe("CommandPalette", () => {
     expect(screen.getByText("fedora")).toBeInTheDocument();
     expect(screen.queryByText("DESKTOP-8M96RAT")).toBeNull();
 
-    fireEvent.change(input, { target: { value: "UNDIRA kulon" } });
-    expect(
-      screen.getByText(/Check UNDIRA kulon sync before morning commute/i),
-    ).toBeInTheDocument();
-
-    const simQuery = "vps bridge goes offline during workshop";
-    fireEvent.change(input, { target: { value: simQuery } });
-    const runSimBtn = screen.getByRole("button", {
-      name: new RegExp(`Run Sim: "${simQuery}"`, "i"),
-    });
-    fireEvent.click(runSimBtn);
-
-    expect(onRunSim).toHaveBeenCalledWith(simQuery);
+    fireEvent.click(screen.getByRole("button", { name: /fedora/i }));
+    expect(onSelectNode).toHaveBeenCalledWith("fedora");
     expect(onClose).toHaveBeenCalled();
   });
 
-  it("closes on Escape and invokes onRunDoctorHeal and onSelectNode", () => {
+  it("closes on Escape and invokes onRunDoctorHeal", () => {
     const onClose = vi.fn();
     const onSelectSurface = vi.fn();
     const onSelectNode = vi.fn();
-    const onRunSim = vi.fn();
     const onRunDoctorHeal = vi.fn();
 
     render(
@@ -309,7 +328,6 @@ describe("CommandPalette", () => {
         rules={SAMPLE_RULES}
         onSelectSurface={onSelectSurface}
         onSelectNode={onSelectNode}
-        onRunSim={onRunSim}
         onRunDoctorHeal={onRunDoctorHeal}
       />,
     );

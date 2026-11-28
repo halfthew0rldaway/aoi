@@ -8,9 +8,12 @@ import {
   CheckSquare,
   Copy,
   Eye,
-  GitBranch,
+  FileText,
   History,
   MessageSquarePlus,
+  Mic,
+  MicOff,
+  Paperclip,
   RefreshCw,
   Scale,
   Send,
@@ -42,12 +45,13 @@ import { useFridayVoice } from "@/components/chat/useFridayVoice";
 import { VoiceSessionOverlay } from "@/components/chat/VoiceSessionOverlay";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { OrbComposing, OrbWorking } from "@/components/ui/thinking-orb";
+import { OrbComposing } from "@/components/ui/thinking-orb";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
-import { ApiAuthError, nexusApi } from "@/lib/api";
+import { ApiAuthError, nexusApi, type ChatAttachmentPayload } from "@/lib/api";
 import { parseMoodDisplay, stripEmojis } from "@/lib/humanize";
 import { cn } from "@/lib/utils";
 import type {
+  ChatAttachmentMeta,
   ChatMessageRecord,
   ChatProviderOverride,
   ChatStatusResponse,
@@ -59,8 +63,9 @@ export interface FridayChatViewProps {
   pulse: PulseData | null;
   onAuthRequired: () => void;
   onOpenCouncil?: () => void;
-  onRunSim?: (scenario: string) => void;
   onTasksPushed?: () => void;
+  initialDraft?: { id: string; text: string } | null;
+  onInitialDraftConsumed?: () => void;
 }
 
 const STARTER_PROMPTS = [
@@ -92,12 +97,631 @@ function makeMessageId(): string {
     : `msg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+interface ChatMessageRowProps {
+  msg: ChatMessageRecord;
+  isLast: boolean;
+  isCopied: boolean;
+  isPushed: boolean;
+  reducedMotion: boolean;
+  ttsSupported: boolean;
+  isSpeaking: boolean;
+  onCopy: (msg: ChatMessageRecord) => void;
+  onSpeak: (content: string) => void;
+  onStopSpeaking: () => void;
+  onRegenerate: () => void;
+  onPushToPocketDock: (msg: ChatMessageRecord) => void;
+  onOpenArtifact: (artifact: PreviewArtifact) => void;
+  onOpenCouncil?: () => void;
+}
+
+const ChatMessageRow = React.memo(function ChatMessageRow({
+  msg,
+  isLast,
+  isCopied,
+  isPushed,
+  reducedMotion,
+  ttsSupported,
+  isSpeaking,
+  onCopy,
+  onSpeak,
+  onStopSpeaking,
+  onRegenerate,
+  onPushToPocketDock,
+  onOpenArtifact,
+  onOpenCouncil,
+}: ChatMessageRowProps) {
+  const isUser = msg.role === "user";
+  const isStreamingMsg = msg.status === "streaming";
+
+  return (
+    <motion.article
+      initial={reducedMotion ? false : { opacity: 0, y: 6 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.16, ease: "easeOut" }}
+      className={cn(
+        "flex flex-col gap-2",
+        isUser ? "items-end" : "items-start",
+      )}
+    >
+      {isUser ? (
+        <div className="flex max-w-[85%] flex-col items-end gap-2">
+          {msg.attachments && msg.attachments.length > 0 && (
+            <div className="flex flex-wrap justify-end gap-1.5">
+              {msg.attachments.map((att) =>
+                att.previewUrl ? (
+                  <img
+                    key={att.id}
+                    src={att.previewUrl}
+                    alt={att.name}
+                    className="max-h-40 rounded-lg border border-[var(--border-default)] object-cover"
+                  />
+                ) : (
+                  <span
+                    key={att.id}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-1)] px-2.5 py-1 font-mono text-[11px] text-[var(--text-secondary)]"
+                  >
+                    <FileText className="size-3.5 text-[var(--accent-soft)]" />
+                    <span className="max-w-[180px] truncate">{att.name}</span>
+                  </span>
+                ),
+              )}
+            </div>
+          )}
+          {msg.content && (
+            <div className="rounded-2xl border border-[var(--border-default)] bg-[var(--surface-2)] px-4 py-2.5 text-[14px] leading-relaxed text-[var(--text-primary)]">
+              {msg.content}
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="w-full space-y-2.5">
+          {/* Friday message metadata bar */}
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
+            <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+              {isStreamingMsg ? (
+                <span
+                  aria-hidden="true"
+                  className="inline-block size-2 rounded-full bg-[var(--accent-signal)] motion-safe:animate-pulse"
+                />
+              ) : (
+                <Sparkles
+                  className="size-3.5 text-[var(--accent-soft)]"
+                  strokeWidth={1.5}
+                />
+              )}
+              <span>Friday</span>
+            </span>
+
+            {msg.model && (
+              <span className="font-mono-tabular text-[11px]">
+                {msg.model}
+              </span>
+            )}
+
+            {msg.fallback && <Badge variant="warning">Fallback</Badge>}
+
+            {typeof msg.recallCount === "number" && msg.recallCount > 0 && (
+              <Badge variant="info">
+                <Brain className="size-3" strokeWidth={1.5} />
+                <span>{msg.recallCount} recalled</span>
+              </Badge>
+            )}
+
+            {msg.status === "interrupted" && (
+              <Badge variant="warning">Interrupted</Badge>
+            )}
+
+            {msg.status === "error" && <Badge variant="danger">Error</Badge>}
+          </div>
+
+          {/* Rich Markdown + Live Artifacts + Clickable Links */}
+          <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-1)]/80 px-4 py-3.5">
+            {msg.content ? (
+              <MessageContent
+                content={msg.content}
+                isStreaming={isStreamingMsg}
+                onOpenArtifact={onOpenArtifact}
+              />
+            ) : (
+              <div
+                aria-live="polite"
+                className="inline-flex items-center gap-2 font-mono text-xs text-[var(--text-secondary)]"
+              >
+                <span className="inline-flex items-center gap-1" aria-hidden="true">
+                  <span className="size-1.5 rounded-full bg-[var(--accent-signal)] motion-safe:animate-pulse" />
+                  <span className="size-1.5 rounded-full bg-[var(--accent-signal)] [animation-delay:150ms] motion-safe:animate-pulse" />
+                  <span className="size-1.5 rounded-full bg-[var(--accent-signal)] [animation-delay:300ms] motion-safe:animate-pulse" />
+                </span>
+                <span>Thinking...</span>
+              </div>
+            )}
+          </div>
+
+          {/* Message Actions */}
+          {!isStreamingMsg && msg.content && (
+            <div className="flex flex-wrap items-center gap-1.5 pl-1">
+              <button
+                type="button"
+                onClick={() => onCopy(msg)}
+                className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
+              >
+                {isCopied ? (
+                  <Check className="size-3 text-[#4ade80]" strokeWidth={1.5} />
+                ) : (
+                  <Copy className="size-3" strokeWidth={1.5} />
+                )}
+                <span>{isCopied ? "Copied" : "Copy"}</span>
+              </button>
+
+              {ttsSupported && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    isSpeaking ? onStopSpeaking() : onSpeak(msg.content)
+                  }
+                  className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
+                >
+                  <Volume2 className="size-3" strokeWidth={1.5} />
+                  <span>{isSpeaking ? "Stop" : "Speak"}</span>
+                </button>
+              )}
+
+              {isLast && (
+                <button
+                  type="button"
+                  onClick={onRegenerate}
+                  className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
+                >
+                  <RefreshCw className="size-3" strokeWidth={1.5} />
+                  <span>Regenerate</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => onPushToPocketDock(msg)}
+                className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
+              >
+                <CheckSquare className="size-3" strokeWidth={1.5} />
+                <span>{isPushed ? "Saved to PocketDock" : "Save Task"}</span>
+              </button>
+
+              {onOpenCouncil && isLast && (
+                <button
+                  type="button"
+                  onClick={onOpenCouncil}
+                  className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
+                >
+                  <Scale className="size-3" strokeWidth={1.5} />
+                  <span>Debate in Council</span>
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </motion.article>
+  );
+});
+
+export interface DraftAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  previewUrl?: string;
+  dataBase64?: string;
+  textContent?: string;
+}
+
+const MAX_ATTACHMENT_BYTES = 6 * 1024 * 1024;
+const TEXT_MIME_PREFIXES = ["text/", "application/json", "application/javascript", "application/xml"];
+const TEXT_EXT_RE = /\.(md|markdown|txt|csv|json|py|ts|tsx|js|jsx|sql|yaml|yml|log|sh|toml)$/i;
+
+async function fileToDraftAttachment(file: File): Promise<DraftAttachment | null> {
+  if (file.size <= 0 || file.size > MAX_ATTACHMENT_BYTES) {
+    return null;
+  }
+  const mime = file.type || "application/octet-stream";
+  const isText =
+    TEXT_MIME_PREFIXES.some((p) => mime.startsWith(p)) || TEXT_EXT_RE.test(file.name);
+
+  if (isText && !mime.startsWith("image/") && mime !== "application/pdf") {
+    const textContent = await file.text();
+    return {
+      id: makeMessageId(),
+      name: file.name || "pasted-note.txt",
+      mimeType: mime === "application/octet-stream" ? "text/plain" : mime,
+      sizeBytes: file.size,
+      textContent: textContent.slice(0, 80000),
+    };
+  }
+
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === "string" ? reader.result : "");
+    reader.onerror = () => reject(new Error("Failed to read file"));
+    reader.readAsDataURL(file);
+  });
+
+  return {
+    id: makeMessageId(),
+    name: file.name || (mime.startsWith("image/") ? "screenshot.png" : "document.pdf"),
+    mimeType: mime,
+    sizeBytes: file.size,
+    previewUrl: mime.startsWith("image/") ? dataUrl : undefined,
+    dataBase64: dataUrl,
+  };
+}
+
+interface ChatComposerProps {
+  textareaRef: React.RefObject<HTMLTextAreaElement | null>;
+  initialDraft: { id: string; text: string } | null;
+  onInitialDraftConsumed?: () => void;
+  isStreaming: boolean;
+  streamError: string | null;
+  isListening: boolean;
+  includeMemory: boolean;
+  includePulse: boolean;
+  includeGraph: boolean;
+  includeTasks: boolean;
+  onToggleMemory: () => void;
+  onTogglePulse: () => void;
+  onToggleGraph: () => void;
+  onToggleTasks: () => void;
+  onSendMessage: (text: string, attachments?: DraftAttachment[]) => void;
+  onStopGeneration: () => void;
+  onRegenerate: () => void;
+  onOpenEngineDrawer: () => void;
+  onOpenVoice: () => void;
+  onToggleDictation: (appendText: (transcript: string) => void) => void;
+}
+
+const ChatComposer = React.memo(function ChatComposer({
+  textareaRef,
+  initialDraft,
+  onInitialDraftConsumed,
+  isStreaming,
+  streamError,
+  isListening,
+  includeMemory,
+  includePulse,
+  includeGraph,
+  includeTasks,
+  onToggleMemory,
+  onTogglePulse,
+  onToggleGraph,
+  onToggleTasks,
+  onSendMessage,
+  onStopGeneration,
+  onRegenerate,
+  onOpenEngineDrawer,
+  onOpenVoice,
+  onToggleDictation,
+}: ChatComposerProps) {
+  const [draft, setDraft] = React.useState("");
+  const [attachments, setAttachments] = React.useState<DraftAttachment[]>([]);
+  const [draggingOver, setDraggingOver] = React.useState(false);
+  const consumedDraftIdRef = React.useRef<string | null>(null);
+  const fileInputRef = React.useRef<HTMLInputElement>(null);
+
+  const syncHeight = React.useCallback((el: HTMLTextAreaElement | null) => {
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 144)}px`;
+  }, []);
+
+  React.useEffect(() => {
+    if (!initialDraft || consumedDraftIdRef.current === initialDraft.id) {
+      return;
+    }
+    consumedDraftIdRef.current = initialDraft.id;
+    setDraft(initialDraft.text);
+    onInitialDraftConsumed?.();
+    const el = textareaRef.current;
+    el?.focus();
+    window.requestAnimationFrame(() => syncHeight(el));
+  }, [initialDraft, onInitialDraftConsumed, syncHeight, textareaRef]);
+
+  const appendFiles = React.useCallback(async (fileList: FileList | File[]) => {
+    const incoming = Array.from(fileList).slice(0, 5);
+    const parsed = await Promise.all(incoming.map((f) => fileToDraftAttachment(f)));
+    const valid = parsed.filter((x): x is DraftAttachment => x !== null);
+    if (valid.length > 0) {
+      setAttachments((prev) => [...prev, ...valid].slice(0, 5));
+    }
+  }, []);
+
+  const submitDraft = React.useCallback(() => {
+    const trimmed = draft.trim();
+    if ((!trimmed && attachments.length === 0) || isStreaming) return;
+    const outgoingAtts = attachments;
+    setDraft("");
+    setAttachments([]);
+    if (textareaRef.current) {
+      textareaRef.current.style.height = "auto";
+    }
+    onSendMessage(trimmed, outgoingAtts);
+  }, [attachments, draft, isStreaming, onSendMessage, textareaRef]);
+
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+      event.preventDefault();
+      submitDraft();
+    }
+  };
+
+  const handlePaste = (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const items = event.clipboardData?.items;
+    if (!items) return;
+    const files: File[] = [];
+    for (let i = 0; i < items.length; i += 1) {
+      const it = items[i];
+      if (it.kind === "file") {
+        const f = it.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length > 0) {
+      event.preventDefault();
+      void appendFiles(files);
+    }
+  };
+
+  const handleDictateClick = () => {
+    onToggleDictation((transcript) => {
+      setDraft((prev) =>
+        prev.trim() ? `${prev.trim()} ${transcript}` : transcript,
+      );
+      const el = textareaRef.current;
+      el?.focus();
+      window.requestAnimationFrame(() => syncHeight(el));
+    });
+  };
+
+  return (
+    <div className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--surface-1)]/80 px-4 py-3 sm:px-6">
+      <div className="mx-auto flex w-full max-w-5xl flex-col gap-2.5">
+        {streamError && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--status-danger)]/40 bg-[var(--status-danger-bg)] px-3 py-2 text-xs text-[#fca5a5]"
+          >
+            <span className="flex items-center gap-2">
+              <AlertTriangle className="size-3.5 shrink-0" strokeWidth={1.5} />
+              <span>{streamError}</span>
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onRegenerate}
+                className="font-medium underline underline-offset-2 hover:text-white"
+              >
+                Retry
+              </button>
+              <button
+                type="button"
+                onClick={onOpenEngineDrawer}
+                className="font-medium underline underline-offset-2 hover:text-white"
+              >
+                Engine Settings
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Context Injection Pills */}
+        <div
+          role="group"
+          aria-label="Friday context sources"
+          className="flex flex-wrap items-center gap-1.5"
+        >
+          {(
+            [
+              {
+                id: "memory",
+                label: "Memory FTS5",
+                active: includeMemory,
+                toggle: onToggleMemory,
+              },
+              {
+                id: "pulse",
+                label: "Live Pulse",
+                active: includePulse,
+                toggle: onTogglePulse,
+              },
+              {
+                id: "graph",
+                label: "Causal Graph",
+                active: includeGraph,
+                toggle: onToggleGraph,
+              },
+              {
+                id: "tasks",
+                label: "PocketDock",
+                active: includeTasks,
+                toggle: onToggleTasks,
+              },
+            ] as const
+          ).map((pill) => (
+            <button
+              key={pill.id}
+              type="button"
+              aria-pressed={pill.active}
+              onClick={pill.toggle}
+              className={cn(
+                "rounded-md border px-2 py-0.5 text-xs font-medium transition-colors duration-150",
+                pill.active
+                  ? "border-[var(--accent-signal)]/45 bg-[var(--accent-muted)] text-[var(--text-primary)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-muted)] hover:text-[var(--text-secondary)]",
+              )}
+            >
+              {pill.label}
+            </button>
+          ))}
+        </div>
+
+        {attachments.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            {attachments.map((att) => (
+              <div
+                key={att.id}
+                className="flex items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-2 py-1 text-xs text-[var(--text-primary)]"
+              >
+                {att.previewUrl ? (
+                  <img
+                    src={att.previewUrl}
+                    alt={att.name}
+                    className="size-6 rounded object-cover"
+                  />
+                ) : (
+                  <FileText className="size-3.5 text-[var(--accent-soft)]" />
+                )}
+                <span className="max-w-[150px] truncate">{att.name}</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setAttachments((prev) => prev.filter((p) => p.id !== att.id))
+                  }
+                  aria-label={`Remove ${att.name}`}
+                  className="text-[var(--text-muted)] hover:text-[#fca5a5]"
+                >
+                  <X className="size-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            submitDraft();
+          }}
+          onDragOver={(e) => {
+            e.preventDefault();
+            setDraggingOver(true);
+          }}
+          onDragLeave={() => setDraggingOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDraggingOver(false);
+            if (e.dataTransfer?.files?.length) {
+              void appendFiles(e.dataTransfer.files);
+            }
+          }}
+          className={cn(
+            "flex items-end gap-2 rounded-xl border bg-[var(--bg-base)] p-2 transition-colors focus-within:border-[var(--accent-signal)]",
+            draggingOver
+              ? "border-[var(--accent-signal)] bg-[var(--accent-muted)]/30"
+              : "border-[var(--border-default)]",
+          )}
+        >
+          <input
+            ref={fileInputRef}
+            type="file"
+            multiple
+            accept="image/*,.pdf,.md,.txt,.csv,.json,.py,.ts,.tsx,.js,.sql,.yaml,.yml,.log"
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files?.length) {
+                void appendFiles(e.target.files);
+              }
+              e.target.value = "";
+            }}
+          />
+
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={isStreaming}
+            aria-label="Attach screenshot or file"
+            title="Attach image, PDF, or Markdown/code file (or Ctrl+V paste / drop)"
+            className="inline-flex size-10 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)] disabled:opacity-45"
+          >
+            <Paperclip className="size-4" strokeWidth={1.5} />
+          </button>
+
+          <textarea
+            ref={textareaRef}
+            rows={1}
+            value={draft}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              syncHeight(e.currentTarget);
+            }}
+            onKeyDown={handleKeyDown}
+            onPaste={handlePaste}
+            placeholder="Ask Friday, Ctrl+V a screenshot, drop PDF/code, or tap Voice..."
+            aria-label="Message Friday"
+            disabled={isStreaming}
+            className="max-h-36 min-h-[38px] min-w-0 flex-1 resize-none bg-transparent px-2 py-2 text-[14px] leading-snug text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-60"
+          />
+
+          <button
+            type="button"
+            onClick={handleDictateClick}
+            disabled={isStreaming}
+            aria-label={isListening ? "Stop voice dictation" : "Dictate with microphone"}
+            title={isListening ? "Stop dictation" : "Dictate into message"}
+            className={cn(
+              "inline-flex size-10 shrink-0 items-center justify-center rounded-lg border transition-colors duration-150 disabled:opacity-45",
+              isListening
+                ? "border-[var(--status-danger)]/60 bg-[var(--status-danger-bg)] text-[#fca5a5]"
+                : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]",
+            )}
+          >
+            {isListening ? (
+              <MicOff className="size-4 animate-pulse" strokeWidth={1.5} />
+            ) : (
+              <Mic className="size-4" strokeWidth={1.5} />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenVoice}
+            aria-label="Open voice mode"
+            title="Talk to Friday"
+            className="inline-flex size-10 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
+          >
+            <AudioLines className="size-4" strokeWidth={1.5} />
+          </button>
+
+          {isStreaming ? (
+            <button
+              type="button"
+              onClick={onStopGeneration}
+              aria-label="Stop generating"
+              className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--status-danger)]/50 bg-[var(--status-danger-bg)] px-3.5 text-[13px] font-medium text-[#fca5a5] transition-colors duration-150 hover:border-[var(--status-danger)]"
+            >
+              <Square className="size-3.5" strokeWidth={1.5} />
+              <span>Stop</span>
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={draft.trim().length === 0 && attachments.length === 0}
+              aria-label="Send message to Friday"
+              className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--text-primary)] px-3.5 text-[13px] font-medium text-[var(--bg-base)] transition-colors duration-150 hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              <Send className="size-3.5" strokeWidth={1.5} />
+              <span className="hidden sm:inline">Send</span>
+            </button>
+          )}
+        </form>
+      </div>
+    </div>
+  );
+});
+
 export function FridayChatView({
   pulse,
   onAuthRequired,
   onOpenCouncil,
-  onRunSim,
   onTasksPushed,
+  initialDraft = null,
+  onInitialDraftConsumed,
 }: FridayChatViewProps) {
   const reducedMotion = usePrefersReducedMotion();
 
@@ -114,7 +738,6 @@ export function FridayChatView({
     null,
   );
 
-  const [draft, setDraft] = React.useState("");
   const [isStreaming, setIsStreaming] = React.useState(false);
   const [streamError, setStreamError] = React.useState<string | null>(null);
   const [isOnline, setIsOnline] = React.useState<boolean>(() =>
@@ -162,10 +785,11 @@ export function FridayChatView({
     };
   }, []);
 
-  // Persist threads safely
+  // Persist threads safely after streaming completes (never serialize on every token delta)
   React.useEffect(() => {
+    if (isStreaming) return;
     saveChatThreads(threads);
-  }, [threads]);
+  }, [threads, isStreaming]);
 
   // Fetch Friday chat engine status
   const refreshChatStatus = React.useCallback(
@@ -202,12 +826,12 @@ export function FridayChatView({
     return null;
   }, [messages]);
 
-  // Smooth auto-scroll on new message content (guarded for minimal/test DOM environments)
+  // Instant scroll during active streaming; smooth scroll when new complete message mounts
   React.useEffect(() => {
     const el = bottomRef.current;
     if (el && typeof el.scrollIntoView === "function") {
       el.scrollIntoView({
-        behavior: reducedMotion ? "auto" : "smooth",
+        behavior: reducedMotion || isStreaming ? "auto" : "smooth",
         block: "end",
       });
     }
@@ -244,10 +868,15 @@ export function FridayChatView({
   const handleSendMessage = React.useCallback(
     async (
       rawText: string,
-      opts?: { fromVoice?: boolean; replaceLastAssistant?: boolean },
+      opts?: {
+        fromVoice?: boolean;
+        replaceLastAssistant?: boolean;
+        attachments?: DraftAttachment[];
+      },
     ) => {
       const trimmed = rawText.trim();
-      if (!trimmed || isStreaming || !activeThread) return;
+      const outgoingAtts = opts?.attachments ?? [];
+      if ((!trimmed && outgoingAtts.length === 0) || isStreaming || !activeThread) return;
 
       const threadId = activeThread.id;
       setStreamError(null);
@@ -263,12 +892,40 @@ export function FridayChatView({
           )
         : activeThread.messages;
 
+      const attMetas: ChatAttachmentMeta[] | undefined =
+        outgoingAtts.length > 0
+          ? outgoingAtts.map((a) => ({
+              id: a.id,
+              name: a.name,
+              mimeType: a.mimeType,
+              sizeBytes: a.sizeBytes,
+              previewUrl:
+                a.previewUrl && a.previewUrl.length <= 120000
+                  ? a.previewUrl
+                  : undefined,
+            }))
+          : undefined;
+
+      const apiAttachments: ChatAttachmentPayload[] | undefined =
+        outgoingAtts.length > 0
+          ? outgoingAtts.map((a) => ({
+              name: a.name,
+              mime_type: a.mimeType,
+              data_base64: a.dataBase64,
+              text_content: a.textContent,
+            }))
+          : undefined;
+
+      const displayPrompt =
+        trimmed || `Inspect attached ${outgoingAtts.map((a) => a.name).join(", ")}`;
+
       const userMsg: ChatMessageRecord | null = opts?.replaceLastAssistant
         ? null
         : {
             id: makeMessageId(),
             role: "user",
-            content: trimmed,
+            content: displayPrompt,
+            attachments: attMetas,
             createdAt: Date.now(),
             status: "done",
           };
@@ -284,7 +941,7 @@ export function FridayChatView({
 
       const nextTitle =
         activeThread.messages.length === 0
-          ? deriveThreadTitle(trimmed)
+          ? deriveThreadTitle(displayPrompt)
           : undefined;
 
       updateThreadMessages(
@@ -296,30 +953,73 @@ export function FridayChatView({
         nextTitle,
       );
 
-      if (!opts?.fromVoice && !opts?.replaceLastAssistant) {
-        setDraft("");
-      }
-
       const apiMessages = (userMsg ? [...baseHistory, userMsg] : baseHistory)
         .filter((m) => m.content.trim().length > 0)
-        .map((m) => ({ role: m.role, content: m.content }));
+        .slice(-24)
+        .map((m) => ({
+          role: m.role,
+          content: m.content.slice(0, 24000),
+        }));
 
       const controller = new AbortController();
       abortRef.current = controller;
       setIsStreaming(true);
 
+      const shouldAutoSpeak = (voiceOpen || Boolean(opts?.fromVoice)) && voice.autoSpeak;
+      if (shouldAutoSpeak) {
+        voice.stopSpeaking();
+      }
+
       let accumulated = "";
+      let rafId: number | null = null;
+      const cancelPendingFlush = () => {
+        if (rafId !== null && typeof window !== "undefined") {
+          window.cancelAnimationFrame(rafId);
+          rafId = null;
+        }
+      };
+      const scheduleDeltaFlush = () => {
+        if (
+          typeof window === "undefined" ||
+          typeof window.requestAnimationFrame !== "function"
+        ) {
+          const snapshot = accumulated;
+          updateThreadMessages(threadId, (prev) =>
+            prev.map((m) =>
+              m.id === assistantId ? { ...m, content: snapshot } : m,
+            ),
+          );
+          return;
+        }
+        if (rafId !== null) return;
+        rafId = window.requestAnimationFrame(() => {
+          rafId = null;
+          const snapshot = accumulated;
+          updateThreadMessages(threadId, (prev) =>
+            prev.map((m) =>
+              m.id === assistantId ? { ...m, content: snapshot } : m,
+            ),
+          );
+        });
+      };
+
+      const finishVoiceCallback = () => {
+        if (voiceOpen && handsFree && voice.sttSupported) {
+          void voice.startListening();
+        }
+      };
 
       try {
         await nexusApi.streamChat(
           {
             messages: apiMessages,
+            attachments: apiAttachments,
             include_memory: includeMemory,
             include_pulse: includePulse,
             include_graph: includeGraph,
             include_tasks: includeTasks,
             voice_mode: voiceOpen || Boolean(opts?.fromVoice),
-            session_id: `friday-nexus-${threadId.slice(0, 24)}`,
+            session_id: `aoi-${threadId.slice(0, 24)}`,
             model: providerOverride.model.trim() || undefined,
           },
           (event) => {
@@ -341,13 +1041,9 @@ export function FridayChatView({
               );
             } else if (event.type === "delta") {
               accumulated += event.data.text;
-              const snapshot = accumulated;
-              updateThreadMessages(threadId, (prev) =>
-                prev.map((m) =>
-                  m.id === assistantId ? { ...m, content: snapshot } : m,
-                ),
-              );
+              scheduleDeltaFlush();
             } else if (event.type === "done") {
+              cancelPendingFlush();
               const finalContent = event.data.full_text || accumulated;
               accumulated = finalContent;
               updateThreadMessages(threadId, (prev) =>
@@ -366,6 +1062,10 @@ export function FridayChatView({
                 ),
               );
 
+              if (event.data.mutated) {
+                onTasksPushed?.();
+              }
+
               // Auto-open live preview if response includes an interactive HTML/SVG artifact
               const artifacts = extractArtifactsFromMarkdown(finalContent);
               const htmlOrSvg = artifacts.find(
@@ -375,13 +1075,9 @@ export function FridayChatView({
                 setActiveArtifact(htmlOrSvg);
               }
 
-              // Speak aloud in Voice Mode when autoSpeak is enabled
-              if ((voiceOpen || opts?.fromVoice) && voice.autoSpeak) {
-                voice.speak(finalContent, () => {
-                  if (voiceOpen && handsFree && voice.sttSupported) {
-                    void voice.startListening();
-                  }
-                });
+              // Single consistent voice synthesis per reply to keep voice identity & tone steady
+              if (shouldAutoSpeak) {
+                voice.speak(finalContent, finishVoiceCallback);
               }
             }
           },
@@ -391,6 +1087,7 @@ export function FridayChatView({
           },
         );
       } catch (error) {
+        cancelPendingFlush();
         const isAbort =
           error instanceof DOMException && error.name === "AbortError";
         if (isAbort) {
@@ -433,6 +1130,7 @@ export function FridayChatView({
           );
         }
       } finally {
+        cancelPendingFlush();
         abortRef.current = null;
         setIsStreaming(false);
       }
@@ -457,11 +1155,11 @@ export function FridayChatView({
     sendMessageRef.current = handleSendMessage;
   }, [handleSendMessage]);
 
-  const handleRegenerate = () => {
+  const handleRegenerate = React.useCallback(() => {
     const lastUser = [...messages].reverse().find((m) => m.role === "user");
     if (!lastUser) return;
     void handleSendMessage(lastUser.content, { replaceLastAssistant: true });
-  };
+  }, [handleSendMessage, messages]);
 
   const handleCreateThread = () => {
     handleStopGeneration();
@@ -488,42 +1186,55 @@ export function FridayChatView({
     });
   };
 
-  const handlePushMessageToPocketDock = async (msg: ChatMessageRecord) => {
-    const firstLine = stripEmojis(msg.content)
-      .split("\n")
-      .map((l) => l.replace(/^[-*#\d.\s]+/, "").trim())
-      .find((l) => l.length > 4);
-    const title = (firstLine || "Follow up with Friday").slice(0, 110);
-    const now = Date.now();
+  const handleCopyMessage = React.useCallback(async (msg: ChatMessageRecord) => {
     try {
-      await nexusApi.pushPocketDockTasks([
-        {
-          id: makeMessageId(),
-          title,
-          notes: stripEmojis(msg.content).slice(0, 280),
-          statusName: "TODO",
-          priorityWeight: 2,
-          dueAt: null,
-          serializedTags: '["friday"]',
-          sourcePocketItemId: null,
-          createdAt: now,
-          updatedAt: now,
-          completedAt: null,
-        },
-      ]);
-      setPushedMsgId(msg.id);
-      onTasksPushed?.();
-      window.setTimeout(() => setPushedMsgId(null), 1800);
-    } catch (err) {
-      if (err instanceof ApiAuthError) {
-        onAuthRequired();
-      } else {
-        setStreamError(
-          err instanceof Error ? err.message : "Failed to push to PocketDock",
-        );
-      }
+      await navigator.clipboard.writeText(msg.content);
+      setCopiedMsgId(msg.id);
+      window.setTimeout(() => setCopiedMsgId(null), 1600);
+    } catch {
+      // ignore clipboard errors
     }
-  };
+  }, []);
+
+  const handlePushMessageToPocketDock = React.useCallback(
+    async (msg: ChatMessageRecord) => {
+      const firstLine = stripEmojis(msg.content)
+        .split("\n")
+        .map((l) => l.replace(/^[-*#\d.\s]+/, "").trim())
+        .find((l) => l.length > 4);
+      const title = (firstLine || "Follow up with Friday").slice(0, 110);
+      const now = Date.now();
+      try {
+        await nexusApi.pushPocketDockTasks([
+          {
+            id: makeMessageId(),
+            title,
+            notes: stripEmojis(msg.content).slice(0, 280),
+            statusName: "TODO",
+            priorityWeight: 2,
+            dueAt: null,
+            serializedTags: '["friday"]',
+            sourcePocketItemId: null,
+            createdAt: now,
+            updatedAt: now,
+            completedAt: null,
+          },
+        ]);
+        setPushedMsgId(msg.id);
+        onTasksPushed?.();
+        window.setTimeout(() => setPushedMsgId(null), 1800);
+      } catch (err) {
+        if (err instanceof ApiAuthError) {
+          onAuthRequired();
+        } else {
+          setStreamError(
+            err instanceof Error ? err.message : "Failed to push to PocketDock",
+          );
+        }
+      }
+    },
+    [onAuthRequired, onTasksPushed],
+  );
 
   const handleExportActiveThread = () => {
     if (!activeThread) return;
@@ -554,12 +1265,43 @@ export function FridayChatView({
     await refreshChatStatus(next);
   };
 
-  const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key === "Enter" && !event.shiftKey) {
-      event.preventDefault();
-      void handleSendMessage(draft);
-    }
-  };
+  const handleToggleMemory = React.useCallback(
+    () => setIncludeMemory((p) => !p),
+    [],
+  );
+  const handleTogglePulse = React.useCallback(
+    () => setIncludePulse((p) => !p),
+    [],
+  );
+  const handleToggleGraph = React.useCallback(
+    () => setIncludeGraph((p) => !p),
+    [],
+  );
+  const handleToggleTasks = React.useCallback(
+    () => setIncludeTasks((p) => !p),
+    [],
+  );
+  const handleOpenEngineDrawer = React.useCallback(
+    () => setEngineDrawerOpen(true),
+    [],
+  );
+  const handleOpenVoice = React.useCallback(() => setVoiceOpen(true), []);
+  const handleComposerSend = React.useCallback(
+    (text: string, attachments?: DraftAttachment[]) => {
+      void handleSendMessage(text, { attachments });
+    },
+    [handleSendMessage],
+  );
+  const handleToggleDictation = React.useCallback(
+    (appendText: (transcript: string) => void) => {
+      if (voice.isListening) {
+        voice.stopListening();
+      } else {
+        void voice.startListening(appendText);
+      }
+    },
+    [voice],
+  );
 
   const mood = parseMoodDisplay(pulse?.mood ?? null);
   const engineLabel =
@@ -699,6 +1441,26 @@ export function FridayChatView({
               </button>
             )}
 
+            <select
+              aria-label="Select AI model"
+              value={providerOverride.model}
+              onChange={(e) => {
+                const next: ChatProviderOverride = {
+                  ...providerOverride,
+                  model: e.target.value,
+                };
+                void handleSaveProvider(next);
+              }}
+              className="hidden h-8 max-w-[168px] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-xs text-[var(--text-secondary)] focus:border-[var(--accent-signal)] focus:outline-none sm:block"
+            >
+              <option value="">Auto (Fast + Smart)</option>
+              <option value="deepseek-v4.1-flash:fast">DeepSeek Flash Fast</option>
+              <option value="deepseek-v4-pro">DeepSeek V4 Pro</option>
+              <option value="claude-sonnet-5-5">Claude Sonnet 5.5</option>
+              <option value="qwen4-max">Qwen 4 Max</option>
+              <option value="gemini/gemini-3.5-flash">Gemini 3.5 Flash</option>
+            </select>
+
             <button
               type="button"
               onClick={() => setEngineDrawerOpen(true)}
@@ -746,9 +1508,9 @@ export function FridayChatView({
           </div>
         )}
 
-        {/* Messages Viewport */}
+        {/* Messages Viewport — comfortable balanced width */}
         <ScrollArea className="min-h-0 flex-1">
-          <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 py-6 sm:px-6">
+          <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-6 sm:px-6">
             {messages.length === 0 ? (
               <motion.div
                 initial={reducedMotion ? false : { opacity: 0, y: 10 }}
@@ -775,7 +1537,7 @@ export function FridayChatView({
                   type a command below.
                 </p>
 
-                <div className="mt-6 grid w-full grid-cols-1 gap-3 text-left sm:grid-cols-2">
+                <div className="mt-6 grid w-full grid-cols-1 gap-3 text-left sm:grid-cols-2 lg:grid-cols-4">
                   {STARTER_PROMPTS.map((item) => (
                     <button
                       key={item.title}
@@ -800,330 +1562,53 @@ export function FridayChatView({
                 </div>
               </motion.div>
             ) : (
-              messages.map((msg, idx) => {
-                const isUser = msg.role === "user";
-                const isLast = idx === messages.length - 1;
-                return (
-                  <motion.article
-                    key={msg.id}
-                    initial={reducedMotion ? false : { opacity: 0, y: 6 }}
-                    animate={{ opacity: 1, y: 0 }}
-                    transition={{ duration: 0.18, ease: "easeOut" }}
-                    className={cn(
-                      "flex flex-col gap-2",
-                      isUser ? "items-end" : "items-start",
-                    )}
-                  >
-                    {isUser ? (
-                      <div className="max-w-[85%] rounded-2xl border border-[var(--border-default)] bg-[var(--surface-2)] px-4 py-2.5 text-[14px] leading-relaxed text-[var(--text-primary)]">
-                        {msg.content}
-                      </div>
-                    ) : (
-                      <div className="w-full space-y-2.5">
-                        {/* Friday message metadata bar */}
-                        <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
-                          <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
-                            {msg.status === "streaming" ? (
-                              <OrbWorking
-                                size={18}
-                                surface="dark"
-                                showCaption={false}
-                                speed={1.5}
-                                caption="Thinking"
-                              />
-                            ) : (
-                              <Sparkles
-                                className="size-3.5 text-[var(--accent-soft)]"
-                                strokeWidth={1.5}
-                              />
-                            )}
-                            <span>Friday</span>
-                          </span>
-
-                          {msg.model && (
-                            <span className="font-mono-tabular text-[11px]">
-                              {msg.model}
-                            </span>
-                          )}
-
-                          {msg.fallback && (
-                            <Badge variant="warning">Fallback</Badge>
-                          )}
-
-                          {typeof msg.recallCount === "number" &&
-                            msg.recallCount > 0 && (
-                              <Badge variant="info">
-                                <Brain className="size-3" strokeWidth={1.5} />
-                                <span>{msg.recallCount} recalled</span>
-                              </Badge>
-                            )}
-
-                          {msg.status === "interrupted" && (
-                            <Badge variant="warning">Interrupted</Badge>
-                          )}
-
-                          {msg.status === "error" && (
-                            <Badge variant="danger">Error</Badge>
-                          )}
-                        </div>
-
-                        {/* Rich Markdown + Live Artifacts + Clickable Links */}
-                        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-1)]/80 px-4 py-3.5">
-                          {msg.content ? (
-                            <MessageContent
-                              content={msg.content}
-                              onOpenArtifact={(art) => setActiveArtifact(art)}
-                            />
-                          ) : (
-                            <span className="font-mono text-xs text-[var(--text-secondary)]">
-                              Synthesizing response...
-                            </span>
-                          )}
-                        </div>
-
-                        {/* Message Actions */}
-                        {msg.status !== "streaming" && msg.content && (
-                          <div className="flex flex-wrap items-center gap-1.5 pl-1">
-                            <button
-                              type="button"
-                              onClick={async () => {
-                                try {
-                                  await navigator.clipboard.writeText(msg.content);
-                                  setCopiedMsgId(msg.id);
-                                  window.setTimeout(
-                                    () => setCopiedMsgId(null),
-                                    1600,
-                                  );
-                                } catch {
-                                  // ignore
-                                }
-                              }}
-                              className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
-                            >
-                              {copiedMsgId === msg.id ? (
-                                <Check
-                                  className="size-3 text-[#4ade80]"
-                                  strokeWidth={1.5}
-                                />
-                              ) : (
-                                <Copy className="size-3" strokeWidth={1.5} />
-                              )}
-                              <span>
-                                {copiedMsgId === msg.id ? "Copied" : "Copy"}
-                              </span>
-                            </button>
-
-                            {voice.ttsSupported && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  voice.isSpeaking
-                                    ? voice.stopSpeaking()
-                                    : voice.speak(msg.content)
-                                }
-                                className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
-                              >
-                                <Volume2 className="size-3" strokeWidth={1.5} />
-                                <span>
-                                  {voice.isSpeaking ? "Stop" : "Speak"}
-                                </span>
-                              </button>
-                            )}
-
-                            {isLast && (
-                              <button
-                                type="button"
-                                onClick={handleRegenerate}
-                                className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
-                              >
-                                <RefreshCw className="size-3" strokeWidth={1.5} />
-                                <span>Regenerate</span>
-                              </button>
-                            )}
-
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void handlePushMessageToPocketDock(msg)
-                              }
-                              className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
-                            >
-                              <CheckSquare className="size-3" strokeWidth={1.5} />
-                              <span>
-                                {pushedMsgId === msg.id
-                                  ? "Saved to PocketDock"
-                                  : "Save Task"}
-                              </span>
-                            </button>
-
-                            {onRunSim && lastUserMsg && isLast && (
-                              <button
-                                type="button"
-                                onClick={() => onRunSim(lastUserMsg)}
-                                className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
-                              >
-                                <GitBranch className="size-3" strokeWidth={1.5} />
-                                <span>Trace Domino</span>
-                              </button>
-                            )}
-
-                            {onOpenCouncil && isLast && (
-                              <button
-                                type="button"
-                                onClick={onOpenCouncil}
-                                className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
-                              >
-                                <Scale className="size-3" strokeWidth={1.5} />
-                                <span>Debate in Council</span>
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    )}
-                  </motion.article>
-                );
-              })
+              messages.map((msg, idx) => (
+                <ChatMessageRow
+                  key={msg.id}
+                  msg={msg}
+                  isLast={idx === messages.length - 1}
+                  isCopied={copiedMsgId === msg.id}
+                  isPushed={pushedMsgId === msg.id}
+                  reducedMotion={reducedMotion}
+                  ttsSupported={voice.ttsSupported}
+                  isSpeaking={voice.isSpeaking}
+                  onCopy={handleCopyMessage}
+                  onSpeak={voice.speak}
+                  onStopSpeaking={voice.stopSpeaking}
+                  onRegenerate={handleRegenerate}
+                  onPushToPocketDock={handlePushMessageToPocketDock}
+                  onOpenArtifact={setActiveArtifact}
+                  onOpenCouncil={onOpenCouncil}
+                />
+              ))
             )}
             <div ref={bottomRef} />
           </div>
         </ScrollArea>
 
-        {/* Composer */}
-        <div className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--surface-1)]/80 px-4 py-3 sm:px-6">
-          <div className="mx-auto flex w-full max-w-3xl flex-col gap-2.5">
-            {streamError && (
-              <div
-                role="alert"
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--status-danger)]/40 bg-[var(--status-danger-bg)] px-3 py-2 text-xs text-[#fca5a5]"
-              >
-                <span className="flex items-center gap-2">
-                  <AlertTriangle className="size-3.5 shrink-0" strokeWidth={1.5} />
-                  <span>{streamError}</span>
-                </span>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleRegenerate}
-                    className="font-medium underline underline-offset-2 hover:text-white"
-                  >
-                    Retry
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEngineDrawerOpen(true)}
-                    className="font-medium underline underline-offset-2 hover:text-white"
-                  >
-                    Engine Settings
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* Context Injection Pills */}
-            <div
-              role="group"
-              aria-label="Friday context sources"
-              className="flex flex-wrap items-center gap-1.5"
-            >
-              {(
-                [
-                  {
-                    id: "memory",
-                    label: "Memory FTS5",
-                    active: includeMemory,
-                    toggle: () => setIncludeMemory((p) => !p),
-                  },
-                  {
-                    id: "pulse",
-                    label: "Live Pulse",
-                    active: includePulse,
-                    toggle: () => setIncludePulse((p) => !p),
-                  },
-                  {
-                    id: "graph",
-                    label: "Causal Graph",
-                    active: includeGraph,
-                    toggle: () => setIncludeGraph((p) => !p),
-                  },
-                  {
-                    id: "tasks",
-                    label: "PocketDock",
-                    active: includeTasks,
-                    toggle: () => setIncludeTasks((p) => !p),
-                  },
-                ] as const
-              ).map((pill) => (
-                <button
-                  key={pill.id}
-                  type="button"
-                  aria-pressed={pill.active}
-                  onClick={pill.toggle}
-                  className={cn(
-                    "rounded-md border px-2 py-0.5 text-xs font-medium transition-colors duration-150",
-                    pill.active
-                      ? "border-[var(--accent-signal)]/45 bg-[var(--accent-muted)] text-[var(--text-primary)]"
-                      : "border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-muted)] hover:text-[var(--text-secondary)]",
-                  )}
-                >
-                  {pill.label}
-                </button>
-              ))}
-            </div>
-
-            <form
-              onSubmit={(e) => {
-                e.preventDefault();
-                void handleSendMessage(draft);
-              }}
-              className="flex items-end gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-base)] p-2 focus-within:border-[var(--accent-signal)]"
-            >
-              <textarea
-                ref={textareaRef}
-                rows={1}
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={handleKeyDown}
-                placeholder="Ask Friday anything, request an HTML preview, or tap Voice..."
-                aria-label="Message Friday"
-                disabled={isStreaming}
-                className="max-h-36 min-h-[38px] min-w-0 flex-1 resize-none bg-transparent px-2 py-2 text-[14px] leading-snug text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:opacity-60"
-              />
-
-              <button
-                type="button"
-                onClick={() => setVoiceOpen(true)}
-                aria-label="Open voice mode"
-                title="Talk to Friday"
-                className="inline-flex size-10 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
-              >
-                <AudioLines className="size-4" strokeWidth={1.5} />
-              </button>
-
-              {isStreaming ? (
-                <button
-                  type="button"
-                  onClick={handleStopGeneration}
-                  aria-label="Stop generating"
-                  className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--status-danger)]/50 bg-[var(--status-danger-bg)] px-3.5 text-[13px] font-medium text-[#fca5a5] transition-colors duration-150 hover:border-[var(--status-danger)]"
-                >
-                  <Square className="size-3.5" strokeWidth={1.5} />
-                  <span>Stop</span>
-                </button>
-              ) : (
-                <button
-                  type="submit"
-                  disabled={draft.trim().length === 0}
-                  aria-label="Send message to Friday"
-                  className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--text-primary)] px-3.5 text-[13px] font-medium text-[var(--bg-base)] transition-colors duration-150 hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  <Send className="size-3.5" strokeWidth={1.5} />
-                  <span className="hidden sm:inline">Send</span>
-                </button>
-              )}
-            </form>
-          </div>
-        </div>
+        {/* Composer — isolated draft state prevents typing lag across chat history */}
+        <ChatComposer
+          textareaRef={textareaRef}
+          initialDraft={initialDraft}
+          onInitialDraftConsumed={onInitialDraftConsumed}
+          isStreaming={isStreaming}
+          streamError={streamError}
+          isListening={voice.isListening}
+          includeMemory={includeMemory}
+          includePulse={includePulse}
+          includeGraph={includeGraph}
+          includeTasks={includeTasks}
+          onToggleMemory={handleToggleMemory}
+          onTogglePulse={handleTogglePulse}
+          onToggleGraph={handleToggleGraph}
+          onToggleTasks={handleToggleTasks}
+          onSendMessage={handleComposerSend}
+          onStopGeneration={handleStopGeneration}
+          onRegenerate={handleRegenerate}
+          onOpenEngineDrawer={handleOpenEngineDrawer}
+          onOpenVoice={handleOpenVoice}
+          onToggleDictation={handleToggleDictation}
+        />
       </div>
 
       {/* Live Split-Screen Artifact Preview Canvas */}
@@ -1155,6 +1640,7 @@ export function FridayChatView({
         providerOverride={providerOverride}
         sttSupported={voice.sttSupported}
         ttsSupported={voice.ttsSupported}
+        voice={voice}
         onSaveProvider={handleSaveProvider}
         onExportActiveThread={handleExportActiveThread}
         onResetAllThreads={handleResetAllThreads}

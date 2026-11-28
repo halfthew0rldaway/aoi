@@ -1,5 +1,6 @@
 import * as React from "react";
 import {
+  Bell,
   Check,
   ChevronDown,
   Code2,
@@ -8,9 +9,12 @@ import {
   Gamepad2,
   Lock,
   PanelLeft,
+  RefreshCw,
   Search,
   Server,
   Shield,
+  Sun,
+  Volume2,
 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
@@ -27,16 +31,27 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
+import { nexusApi } from "@/lib/api";
 import { PROTOCOL_META } from "@/lib/humanize";
 import { cn } from "@/lib/utils";
 import type {
   ActiveSurface,
   HealthStatus,
+  IntelAlertRecord,
+  IntelMorningBrief,
   KnowledgeFilter,
   MoodState,
   ProtocolMode,
   ProtocolState,
 } from "@/types/nexus";
+
+export interface TopBarIntelSummary {
+  learning: boolean;
+  percent: number;
+  autoScheduler: boolean;
+  nodeCount: number;
+  guardLevel?: string;
+}
 
 export interface TopBarProps {
   health: HealthStatus | null;
@@ -44,6 +59,12 @@ export interface TopBarProps {
   protocol: ProtocolState;
   activeSurface: ActiveSurface;
   knowledgeFilter?: KnowledgeFilter;
+  intelSummary?: TopBarIntelSummary;
+  alerts?: IntelAlertRecord[];
+  unackedAlertsCount?: number;
+  morningBrief?: IntelMorningBrief;
+  onAckAlerts?: () => void;
+  onRefreshMorningBrief?: () => void;
   sidebarCollapsed?: boolean;
   onToggleSidebar?: () => void;
   onSelectSurface: (s: ActiveSurface) => void;
@@ -71,8 +92,8 @@ const PROTOCOL_ICONS: Record<ProtocolMode, React.ComponentType<{ className?: str
 const SURFACE_TITLES: Record<ActiveSurface, string> = {
   chat: "Friday Main Room",
   situation: "Situation HUD",
+  intel: "Intel Feed & Autonomous Learning",
   graph: "Neural Graph",
-  sim: "What-If Simulator",
   council: "Council War Room",
 };
 
@@ -82,6 +103,7 @@ const FILTER_LABELS: Record<KnowledgeFilter, string> = {
   edges: "Causal Matrix",
   skills: "Skills",
   dreams: "Dreams",
+  notes: "Notes & Kuliah",
 };
 
 export function TopBar({
@@ -89,21 +111,67 @@ export function TopBar({
   protocol,
   activeSurface,
   knowledgeFilter = "all",
+  intelSummary,
+  alerts = [],
+  unackedAlertsCount = 0,
+  morningBrief,
+  onAckAlerts,
+  onRefreshMorningBrief,
   onToggleSidebar,
+  onSelectSurface,
   onSelectProtocol,
   onOpenCommandPalette,
   onOpenMobileNav,
 }: TopBarProps) {
+  const [notifPerm, setNotifPerm] = React.useState<string>(() =>
+    typeof window !== "undefined" && "Notification" in window
+      ? Notification.permission
+      : "unsupported",
+  );
+  const [speakingBrief, setSpeakingBrief] = React.useState(false);
+
+  const handleRequestDesktopNotif = async () => {
+    if (typeof window === "undefined" || !("Notification" in window)) return;
+    try {
+      const res = await Notification.requestPermission();
+      setNotifPerm(res);
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSpeakBrief = async () => {
+    if (!morningBrief?.spoken_summary || speakingBrief) return;
+    setSpeakingBrief(true);
+    try {
+      const blob = await nexusApi.synthesizeSpeechBlob(morningBrief.spoken_summary, {
+        lang: "id-ID",
+      });
+      const url = URL.createObjectURL(blob);
+      const audio = new Audio(url);
+      audio.onended = () => {
+        URL.revokeObjectURL(url);
+        setSpeakingBrief(false);
+      };
+      audio.onerror = () => {
+        URL.revokeObjectURL(url);
+        setSpeakingBrief(false);
+      };
+      await audio.play();
+    } catch {
+      setSpeakingBrief(false);
+    }
+  };
   const isLive = health?.mode === "live";
   const currentMeta = PROTOCOL_META[protocol.mode] ?? PROTOCOL_META.normal;
   const ActiveProtocolIcon = PROTOCOL_ICONS[protocol.mode] ?? Shield;
   const surfaceTitle = SURFACE_TITLES[activeSurface];
   const showFilterCrumb =
-    (activeSurface === "graph" || activeSurface === "sim") &&
+    activeSurface === "graph" &&
     knowledgeFilter !== "all";
 
   return (
-    <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-white/[0.08] bg-[var(--bg-base)] px-3 sm:px-5">
+    <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-[var(--bg-base)] px-2.5 sm:gap-3 sm:px-5">
       {/* Left: Sidebar Trigger + Breadcrumb / Page Title */}
       <div className="flex min-w-0 items-center gap-2.5">
         {/* Mobile sheet trigger (44px touch target) */}
@@ -156,8 +224,52 @@ export function TopBar({
         </nav>
       </div>
 
-      {/* Right: Protocol Selector, Snapshot/Live Badge (Tooltip), Command Palette */}
-      <div className="flex shrink-0 items-center gap-2">
+      {/* Right: Live Learning Status Pill, Protocol Selector, Snapshot/Live Badge, Command Palette */}
+      <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+        {intelSummary && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                type="button"
+                onClick={() => onSelectSurface("intel")}
+                aria-label="Open Intel Feed & Learning Status"
+                className={cn(
+                  "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors duration-150",
+                  intelSummary.learning
+                    ? "border-[var(--accent-signal)]/60 bg-[var(--accent-signal)]/15 text-[var(--accent-soft)]"
+                    : intelSummary.guardLevel === "critical"
+                      ? "border-[var(--status-danger)]/45 bg-[var(--status-danger-bg)] text-[#f87171]"
+                      : "border-white/[0.1] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:border-white/[0.2] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]",
+                )}
+              >
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "size-1.5 rounded-full",
+                    intelSummary.learning
+                      ? "animate-ping bg-[var(--accent-signal)]"
+                      : intelSummary.autoScheduler
+                        ? "bg-[var(--accent-signal)]"
+                        : "bg-[var(--status-success)]",
+                  )}
+                />
+                <span className="font-mono-tabular">
+                  {intelSummary.learning
+                    ? `Learning · ${intelSummary.percent}%`
+                    : intelSummary.autoScheduler
+                      ? `Auto · ${intelSummary.nodeCount}`
+                      : `Intel · ${intelSummary.nodeCount}`}
+                </span>
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">
+              {intelSummary.learning
+                ? `Friday is actively crawling & learning (${intelSummary.percent}%). Click to view Intel Feed.`
+                : `${intelSummary.nodeCount} learned Intel nodes · ${intelSummary.autoScheduler ? "Auto 30m enabled" : "Manual / Standby"}. Click to view Intel Feed.`}
+            </TooltipContent>
+          </Tooltip>
+        )}
+
         {/* Protocol Mode Dropdown (hidden on narrow mobile, available in mobile Sheet) */}
         <div className="hidden md:block">
           <DropdownMenu>
@@ -251,6 +363,129 @@ export function TopBar({
             </TooltipContent>
           </Tooltip>
         </div>
+
+        {/* Morning Brief & Live Alerts Bell */}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <button
+              type="button"
+              aria-label="Notifications & Morning Brief"
+              className="relative inline-flex h-8 min-w-8 items-center justify-center rounded-lg border border-white/[0.1] bg-[var(--surface-1)] px-2 text-[var(--text-secondary)] transition-colors duration-150 hover:border-white/[0.2] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
+            >
+              <Bell className="size-3.5" strokeWidth={1.5} />
+              {unackedAlertsCount > 0 && (
+                <span className="ml-1 inline-flex min-w-[16px] items-center justify-center rounded-full bg-[var(--accent-signal)] px-1 font-mono-tabular text-[10px] font-semibold text-white">
+                  {unackedAlertsCount}
+                </span>
+              )}
+            </button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-80 p-2">
+            <div className="flex items-center justify-between px-1 py-1">
+              <span className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
+                <Sun className="size-3.5 text-[var(--accent-soft)]" />
+                <span>Morning Brief &amp; Alerts</span>
+              </span>
+              <div className="flex items-center gap-1">
+                {onRefreshMorningBrief && (
+                  <button
+                    type="button"
+                    onClick={onRefreshMorningBrief}
+                    className="inline-flex h-6 items-center gap-1 rounded border border-white/[0.1] px-1.5 text-[10px] text-[var(--text-secondary)] hover:text-white"
+                  >
+                    <RefreshCw className="size-2.5" />
+                    <span>Sync</span>
+                  </button>
+                )}
+                {morningBrief?.spoken_summary && (
+                  <button
+                    type="button"
+                    onClick={() => void handleSpeakBrief()}
+                    disabled={speakingBrief}
+                    className="inline-flex h-6 items-center gap-1 rounded border border-[var(--accent-signal)]/40 bg-[var(--accent-muted)] px-1.5 text-[10px] text-[var(--accent-soft)] disabled:opacity-50"
+                  >
+                    <Volume2 className="size-2.5" />
+                    <span>{speakingBrief ? "Playing" : "Speak"}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {morningBrief && (
+              <div className="my-1.5 space-y-1 rounded-lg border border-white/[0.08] bg-[var(--bg-base)] p-2.5 text-[11px]">
+                <div className="font-mono text-[10px] text-[var(--text-muted)]">
+                  {morningBrief.brief_date} · Guard: {morningBrief.guard_level}
+                </div>
+                <p className="leading-snug text-[var(--text-primary)]">
+                  {morningBrief.weather_summary}
+                </p>
+                <p className="leading-snug text-[var(--text-secondary)]">
+                  {morningBrief.campus_summary}
+                </p>
+              </div>
+            )}
+
+            <DropdownMenuSeparator />
+
+            <div className="flex items-center justify-between px-1 py-1">
+              <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                Recent Alerts ({alerts.length})
+              </span>
+              <div className="flex items-center gap-2">
+                {notifPerm === "default" && (
+                  <button
+                    type="button"
+                    onClick={() => void handleRequestDesktopNotif()}
+                    className="text-[10px] text-[var(--accent-soft)] hover:underline"
+                  >
+                    Enable OS Push
+                  </button>
+                )}
+                {onAckAlerts && unackedAlertsCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={onAckAlerts}
+                    className="text-[10px] text-[var(--text-secondary)] hover:text-white"
+                  >
+                    Mark Read
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {alerts.length === 0 ? (
+              <div className="px-2 py-3 text-center text-[11px] text-[var(--text-muted)]">
+                No watchlist or brief alerts triggered yet.
+              </div>
+            ) : (
+              <div className="max-h-52 space-y-1 overflow-y-auto">
+                {alerts.slice(0, 6).map((al) => (
+                  <div
+                    key={al.id}
+                    className={cn(
+                      "rounded-md border px-2.5 py-1.5 text-[11px]",
+                      al.acknowledged
+                        ? "border-white/[0.05] bg-[var(--bg-base)]/40 opacity-70"
+                        : "border-[var(--accent-signal)]/30 bg-[var(--bg-base)]",
+                    )}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-medium text-[var(--text-primary)]">
+                        {al.title}
+                      </span>
+                      <span className="shrink-0 font-mono text-[9.5px] text-[var(--text-muted)]">
+                        {al.created_at.slice(11, 16)}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 line-clamp-2 text-[var(--text-secondary)]">
+                      {al.message}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </DropdownMenuContent>
+        </DropdownMenu>
 
         {/* Command Palette Trigger */}
         <button

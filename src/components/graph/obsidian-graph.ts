@@ -62,6 +62,7 @@ export const OBSIDIAN_GROUP_META: readonly {
   { kind: "causal", label: "Causal Matrix", color: "#d4d4d8", glyph: "ring-dot" },
   { kind: "skill", label: "Skills", color: "#a1a1aa", glyph: "diamond" },
   { kind: "dream", label: "Dreams", color: "#8e8e93", glyph: "hollow" },
+  { kind: "note", label: "Notes / Kuliah", color: "#a78bfa", glyph: "dot" },
 ];
 
 export const OBSIDIAN_GROUP_COLOR: Record<ObsidianNodeKind, string> = {
@@ -70,6 +71,7 @@ export const OBSIDIAN_GROUP_COLOR: Record<ObsidianNodeKind, string> = {
   causal: "#d4d4d8",
   skill: "#a1a1aa",
   dream: "#8e8e93",
+  note: "#a78bfa",
 };
 
 interface DomainDef {
@@ -158,7 +160,7 @@ const DOMAIN_DEFS: readonly DomainDef[] = [
       "afterhours",
       "sentinel",
       "beszel",
-      "clario",
+      "ariaseta",
       "guard",
       "vetter",
       "security",
@@ -185,6 +187,47 @@ const DOMAIN_DEFS: readonly DomainDef[] = [
       "sim",
     ],
   },
+  {
+    id: "hub:silicon",
+    label: "Silicon & Hardware",
+    keywords: [
+      "silicon",
+      "nvidia",
+      "amd",
+      "radeon",
+      "intel",
+      "ryzen",
+      "rdna",
+      "ddr5",
+      "ddr4",
+      "dram",
+      "hbm",
+      "nand",
+      "ssd",
+      "nvme",
+      "rtx",
+      "tsmc",
+      "am4",
+      "am5",
+    ],
+  },
+  {
+    id: "hub:ai",
+    label: "AI & Research",
+    keywords: [
+      "ai_ml",
+      "deepseek",
+      "arxiv",
+      "huggingface",
+      "paper",
+      "qwen",
+      "llama",
+      "benchmark",
+      "weights",
+      "rag",
+      "agent",
+    ],
+  },
 ];
 
 const CROSS_LINK_TOKENS = [
@@ -206,6 +249,13 @@ const CROSS_LINK_TOKENS = [
   "sleep",
   "tidur",
   "hujan",
+  "nvidia",
+  "amd",
+  "intel",
+  "ddr5",
+  "ssd",
+  "deepseek",
+  "fedora",
 ];
 
 function hashAngle(seed: string): number {
