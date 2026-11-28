@@ -1430,6 +1430,29 @@ def create_app(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    @app.put("/api/learning/facts/{fact_id}", dependencies=[Depends(require_auth)])
+    async def put_learning_fact(fact_id: int, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            updated = learning_engine.correct_personal_fact(
+                fact_id,
+                str(body.get("fact") or ""),
+                category=body.get("category"),
+                reason=str(body.get("reason") or "user_correction"),
+            )
+            if resolved_live:
+                await asyncio.to_thread(vector_engine.delete_document, f"personal_fact:{fact_id}")
+                await asyncio.to_thread(
+                    vector_engine.upsert_document,
+                    doc_key=f"personal_fact:{updated['id']}",
+                    kind="personal_fact",
+                    title=f"Personal ({updated.get('category', 'context')})",
+                    text=str(updated.get("fact") or ""),
+                    meta={"id": updated["id"], "category": updated.get("category", "context")},
+                )
+            return {"ok": True, "fact": updated}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     @app.delete("/api/learning/facts/{fact_id}", dependencies=[Depends(require_auth)])
     async def delete_learning_fact(fact_id: int) -> dict[str, Any]:
         if not learning_engine.archive_personal_fact(fact_id):
@@ -1437,6 +1460,65 @@ def create_app(
         if resolved_live:
             await asyncio.to_thread(vector_engine.delete_document, f"personal_fact:{fact_id}")
         return {"ok": True, "archived": True}
+
+    # ── Persistent Identity Core, Personality Evolution & Cognitive Audit ─────
+
+    @app.get("/api/cognitive/identity")
+    async def get_cognitive_identity() -> dict[str, Any]:
+        return {"ok": True, "identity": learning_engine.get_identity_core()}
+
+    @app.put("/api/cognitive/identity", dependencies=[Depends(require_auth)])
+    async def put_cognitive_identity(body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            updated = learning_engine.update_identity_core(
+                patch=body,
+                explicit_user_approved=True,
+                reason=str(body.get("reason") or "user_ui_update"),
+            )
+            return {"ok": True, "identity": updated}
+        except (ValueError, PermissionError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/cognitive/identity/restore/{version}", dependencies=[Depends(require_auth)])
+    async def post_restore_identity(version: int) -> dict[str, Any]:
+        try:
+            return {"ok": True, "identity": learning_engine.restore_identity_revision(version)}
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/cognitive/personality")
+    async def get_cognitive_personality() -> dict[str, Any]:
+        return {"ok": True, **learning_engine.get_personality_state()}
+
+    @app.post("/api/cognitive/personality/freeze", dependencies=[Depends(require_auth)])
+    async def post_freeze_personality(body: dict[str, Any]) -> dict[str, Any]:
+        return {"ok": True, **learning_engine.set_personality_frozen(bool(body.get("frozen", True)))}
+
+    @app.post("/api/cognitive/personality/adjust", dependencies=[Depends(require_auth)])
+    async def post_adjust_personality(body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return learning_engine.adjust_personality_trait(
+                trait=str(body.get("trait") or ""),
+                delta=float(body.get("delta") or 0.0),
+                reason=str(body.get("reason") or "user_feedback"),
+                evidence=str(body.get("evidence") or ""),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/cognitive/personality/revert/{history_id}", dependencies=[Depends(require_auth)])
+    async def post_revert_personality(history_id: int) -> dict[str, Any]:
+        try:
+            return {"ok": True, **learning_engine.revert_personality_change(history_id)}
+        except ValueError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/cognitive/audit")
+    async def get_cognitive_audit() -> dict[str, Any]:
+        return learning_engine.audit_knowledge_coverage(
+            second_brain=second_brain,
+            intel_engine=intel_engine,
+        )
 
     # ── Hybrid Semantic Vector Memory (Qdrant + ONNX Embeddings + Reranker) ──
 

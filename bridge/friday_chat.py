@@ -685,6 +685,22 @@ async def get_chat_status(
     }
 
 
+def classify_situation_context(user_message: str) -> str:
+    """Layer 3 situational behavior mode (temporary, never overwrites Layer 2 personality)."""
+    low = (user_message or "").lower()
+    if any(k in low for k in ("error", "fail", "crash", "down", "broken", "urgent", "gawat", "mati")):
+        return "urgent_ops"
+    if any(k in low for k in ("kuliah", "undira", "kulon", "tugas", "ujian", "uas", "uts", "dosen")):
+        return "academic"
+    if any(k in low for k in ("code", "bug", "typescript", "python", "api", "refactor", "git", "deploy")):
+        return "programming"
+    if any(k in low for k in ("dota", "valorant", "steam", "game", "fps", "rtx")):
+        return "gaming"
+    if any(k in low for k in ("jadwal", "besok", "agenda", "plan", "rencana", "commute")):
+        return "daily_planning"
+    return "casual"
+
+
 def classify_reasoning_depth(user_message: str, has_attachments: bool = False) -> str:
     """Route queries to fast / contextual / deep / investigative reasoning without slowing casual chat."""
     raw = (user_message or "").strip()
@@ -900,6 +916,18 @@ def _build_system_prompt(
                 if overnight.get("intel_digested") or overnight.get("rules_learned") or overnight.get("gaps_researched"):
                     sections.append(
                         f"## FRIDAY RECENT SELF-LEARNING\n- {overnight['summary']}"
+                    )
+                if reasoning_depth != "fast":
+                    ident = learner.get_identity_core()
+                    pers = learner.get_personality_state()
+                    trait_str = ", ".join(
+                        f"{t['trait']}={t['value']}" for t in (pers.get("traits") or [])[:6]
+                    )
+                    sit_mode = classify_situation_context(last_user_message)
+                    sections.append(
+                        f"## PROTECTED IDENTITY CORE (v{ident['version']}) & SITUATIONAL MODE ({sit_mode})\n"
+                        f"- Identity: {ident['name']} ({ident['role']}) · Owner: {ident['owner']}\n"
+                        f"- Adaptive Traits: {trait_str}"
                     )
             except Exception:
                 pass

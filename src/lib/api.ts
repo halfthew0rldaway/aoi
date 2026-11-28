@@ -605,6 +605,63 @@ export const nexusApi = {
     });
   },
 
+  fetchCognitiveState(): Promise<{
+    identity: {
+      name: string;
+      role: string;
+      owner: string;
+      version: number;
+      updated_at: string;
+    };
+    personality: {
+      frozen: boolean;
+      traits: Array<{ trait: string; value: number; evidence_count: number; last_reason: string }>;
+      history: Array<{ id: number; trait: string; old_value: number; new_value: number; reason: string; status: string; created_at: string }>;
+    };
+    audit: {
+      notes_indexed: number;
+      fresh_intel_nodes: number;
+      stale_intel_nodes: number;
+      active_personal_facts: number;
+      active_reflexions: number;
+      open_gaps: number;
+    };
+  }> {
+    return Promise.all([
+      requestJson<{ ok: boolean; identity: any }>("/api/cognitive/identity"),
+      requestJson<{ ok: boolean; frozen: boolean; traits: any[]; history: any[] }>("/api/cognitive/personality"),
+      requestJson<any>("/api/cognitive/audit"),
+    ]).then(([idRes, persRes, auditRes]) => ({
+      identity: idRes.identity,
+      personality: {
+        frozen: persRes.frozen,
+        traits: persRes.traits,
+        history: persRes.history,
+      },
+      audit: auditRes,
+    }));
+  },
+
+  setPersonalityFrozen(frozen: boolean): Promise<{ ok: boolean; frozen: boolean }> {
+    return requestJson("/api/cognitive/personality/freeze", {
+      method: "POST",
+      body: JSON.stringify({ frozen }),
+    });
+  },
+
+  revertPersonalityChange(historyId: number): Promise<{ ok: boolean }> {
+    return requestJson(`/api/cognitive/personality/revert/${historyId}`, {
+      method: "POST",
+    });
+  },
+
+  correctPersonalFact(factId: number, fact: string, category?: string): Promise<{ ok: boolean }> {
+    return requestJson(`/api/learning/facts/${factId}`, {
+      method: "PUT",
+      body: JSON.stringify({ fact, category }),
+    });
+  },
+
   authorizeMeshWorker(
     workerId: string,
     scope: "session" | "15m" | "30m" | "1h" | "manual",

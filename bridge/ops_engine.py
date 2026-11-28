@@ -1179,6 +1179,15 @@ class OpsEngine:
                             content=bd_text,
                             extra_tags=["telegram", "brain-dump"],
                         )
+                        try:
+                            from learning_engine import SelfLearningEngine
+
+                            SelfLearningEngine(self.workspace_dir, auto_init=False).extract_personal_facts_from_turn(
+                                user_message=bd_text,
+                                source="telegram",
+                            )
+                        except Exception:
+                            pass
                         _mark_seen(key, "openclaw_mirror")
                         ingested.append({"source": "brain-dump.md", "title": "Telegram Brain Dump"})
                     else:

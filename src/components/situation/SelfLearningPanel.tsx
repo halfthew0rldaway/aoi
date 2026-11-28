@@ -33,6 +33,9 @@ export function SelfLearningPanel({
 }: SelfLearningPanelProps) {
   const [status, setStatus] = React.useState<LearningStatusResponse | null>(null);
   const [vectorStatus, setVectorStatus] = React.useState<VectorStatusResponse | null>(null);
+  const [cognitive, setCognitive] = React.useState<Awaited<
+    ReturnType<typeof nexusApi.fetchCognitiveState>
+  > | null>(null);
   const [busy, setBusy] = React.useState<string | null>(null);
   const [notice, setNotice] = React.useState<string | null>(null);
 
@@ -48,12 +51,14 @@ export function SelfLearningPanel({
 
   const loadStatus = React.useCallback(async () => {
     try {
-      const [res, vec] = await Promise.all([
+      const [res, vec, cog] = await Promise.all([
         nexusApi.fetchLearningStatus(),
         nexusApi.fetchVectorStatus().catch(() => null),
+        nexusApi.fetchCognitiveState().catch(() => null),
       ]);
       setStatus(res);
       if (vec) setVectorStatus(vec);
+      if (cog) setCognitive(cog);
     } catch {
       // ignore offline
     }
@@ -817,6 +822,77 @@ export function SelfLearningPanel({
             )}
           </div>
         </div>
+
+        {cognitive && (
+          <div className="mt-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="font-medium text-[var(--text-primary)]">
+                  Identity: {cognitive.identity.name} (v{cognitive.identity.version})
+                </span>
+                <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                  Owner: {cognitive.identity.owner} · Notes: {cognitive.audit.notes_indexed} · Fresh Intel: {cognitive.audit.fresh_intel_nodes} (Stale: {cognitive.audit.stale_intel_nodes})
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={busy !== null}
+                onClick={() =>
+                  void runAction("freeze-pers", async () => {
+                    const next = !cognitive.personality.frozen;
+                    await nexusApi.setPersonalityFrozen(next);
+                    return next
+                      ? "Personality evolution frozen."
+                      : "Personality evolution resumed.";
+                  })
+                }
+                className="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-default)] bg-[var(--surface-1)] px-2 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              >
+                <span>
+                  {cognitive.personality.frozen ? "Unfreeze Personality" : "Freeze Personality"}
+                </span>
+              </button>
+            </div>
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {cognitive.personality.traits.map((t) => (
+                <span
+                  key={t.trait}
+                  title={t.last_reason}
+                  className="rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]"
+                >
+                  {t.trait}: {Math.round(t.value * 100)}%
+                </span>
+              ))}
+            </div>
+            {cognitive.personality.history.filter((h) => h.status === "applied").length > 0 && (
+              <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-2">
+                <span className="text-[10px] text-[var(--text-muted)]">Recent Evolution:</span>
+                {cognitive.personality.history
+                  .filter((h) => h.status === "applied")
+                  .slice(0, 2)
+                  .map((h) => (
+                    <button
+                      key={h.id}
+                      type="button"
+                      disabled={busy !== null}
+                      onClick={() =>
+                        void runAction(`rev-pers-${h.id}`, async () => {
+                          await nexusApi.revertPersonalityChange(h.id);
+                          return `Reverted ${h.trait} to ${Math.round(h.old_value * 100)}%`;
+                        })
+                      }
+                      className="inline-flex items-center gap-1 rounded bg-[var(--surface-1)] px-1.5 py-0.5 text-[10px] text-[var(--accent-soft)] hover:underline"
+                    >
+                      <RotateCcw className="size-2.5" />
+                      <span>
+                        Undo {h.trait} ({Math.round(h.old_value * 100)}%→{Math.round(h.new_value * 100)}%)
+                      </span>
+                    </button>
+                  ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
