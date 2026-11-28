@@ -57,7 +57,7 @@ CATEGORY_TTL_DAYS: dict[str, int] = {
 }
 
 _PROMPT_INJECTION_RE = re.compile(
-    r"(?:ignore\s+(?:all\s+)?previous\s+instructions?|disregard\s+(?:all\s+)?prior\s+instructions?|<\|(?:system|im_start|im_end)\|?>|<[｜|]DSML[｜|][\s\S]*?>)",
+    r"(?:ignore\s+(?:all\s+)?previous\s+instructions?|disregard\s+(?:all\s+)?prior\s+instructions?|<\|(?:system|im_start|im_end)\|?>|<[｜|]DSML[｜|][^>]*>[\s\S]*?</[｜|]DSML[｜|][^>]*>|<[｜|]/?DSML[｜|][\s\S]*?>)",
     re.I,
 )
 
@@ -544,8 +544,8 @@ def _extract_sane_idr_prices(text: str, band: tuple[int, int]) -> list[int]:
             found.append(val)
     return found
 
-_BULLISH_PRICE_RE = re.compile(r"\b(drop(?:ped|s)?|cut(?:s|ting)?|discount(?:s|ed)?|deal(?:s)?|cheaper|fall(?:s|ing)?|fell|ease(?:d|s)?|decline(?:d|s)?|fix(?:ed|es)?|patch(?:ed|es)?|land(?:ed|s)?)\b", re.I)
-_BEARISH_PRICE_RE = re.compile(r"\b(spike(?:d|s)?|hike(?:d|s)?|shortage(?:s)?|delay(?:ed|s)?|cancel(?:ed|led|s)?|recall(?:ed|s)?|bug(?:s)?|tariff(?:s)?|more expensive|surge(?:d|s)?)\b", re.I)
+_BULLISH_PRICE_RE = re.compile(r"\b(drop(?:ped|s)?|cut(?:s|ting)?|discount(?:s|ed)?|deal(?:s)?|cheaper|fall(?:s|ing)?|fell|ease(?:d|s)?|decline(?:d|s)?|decrease(?:d|s)?|turun|fix(?:ed|es)?|patch(?:ed|es)?|land(?:ed|s)?)\b", re.I)
+_BEARISH_PRICE_RE = re.compile(r"\b(spike(?:d|s)?|hike(?:d|s)?|increase(?:d|s)?|rise(?:n|s)?|rose|naik|lonjak|shortage(?:s)?|delay(?:ed|s)?|cancel(?:ed|led|s)?|recall(?:ed|s)?|bug(?:s)?|tariff(?:s)?|more expensive|surge(?:d|s)?)\b", re.I)
 
 
 def _detect_conflict_note(old_summary: str, new_summary: str, new_facts: list[dict[str, Any]]) -> str | None:

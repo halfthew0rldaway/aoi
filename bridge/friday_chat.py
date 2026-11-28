@@ -105,6 +105,10 @@ _CASUAL_GREETINGS = frozenset(
         "good night",
         "morning",
         "evening",
+        "pagi",
+        "siang",
+        "sore",
+        "malam",
     }
 )
 
