@@ -284,7 +284,7 @@ class SecondBrainStore:
                             file_path,
                             json.dumps(tags, ensure_ascii=False),
                             excerpt,
-                            trimmed[:80000],
+                            trimmed[:500_000],
                             words,
                             c_hash,
                             now_str,
@@ -307,7 +307,7 @@ class SecondBrainStore:
                             file_path,
                             json.dumps(tags, ensure_ascii=False),
                             excerpt,
-                            trimmed[:80000],
+                            trimmed[:500_000],
                             words,
                             c_hash,
                             now_str,
@@ -317,7 +317,7 @@ class SecondBrainStore:
 
                 conn.execute(
                     "INSERT INTO notes_fts (rowid, title, tags, folder_label, content) VALUES (?, ?, ?, ?, ?)",
-                    (nid, resolved_title, " ".join(tags), folder_label, trimmed[:80000]),
+                    (nid, resolved_title, " ".join(tags), folder_label, trimmed[:500_000]),
                 )
                 conn.commit()
                 row = conn.execute("SELECT * FROM notes WHERE id = ?", (nid,)).fetchone()
@@ -384,8 +384,6 @@ class SecondBrainStore:
                     dirnames[:] = []
                     continue
                 for fname in sorted(filenames):
-                    if files_collected >= 150:
-                        break
                     fpath = Path(dirpath) / fname
                     ext = fpath.suffix.lower()
                     if ext not in _TEXT_EXTS and ext != ".pdf":
@@ -394,7 +392,7 @@ class SecondBrainStore:
                         size = fpath.stat().st_size
                     except OSError:
                         continue
-                    if size == 0 or (ext != ".pdf" and size > 450_000) or (ext == ".pdf" and size > 6_000_000):
+                    if size == 0 or (ext != ".pdf" and size > 2_000_000) or (ext == ".pdf" and size > 25_000_000):
                         continue
                     scanned += 1
                     files_collected += 1
@@ -430,41 +428,49 @@ class SecondBrainStore:
 
         return {"scanned": scanned, "indexed": indexed}
 
-    def list_notes(self, query: str = "", limit: int = 80) -> list[dict[str, Any]]:
+    def list_notes(self, query: str = "", limit: int | None = None) -> list[dict[str, Any]]:
         if not self.db_path.is_file():
             return []
         self.ensure_schema()
         tokens = re.findall(r"[A-Za-z0-9_]+", query)
+        limit_sql = " LIMIT ?" if limit is not None else ""
+        safe_limit = max(1, int(limit)) if limit is not None else None
         with self._lock:
             conn = self._connect()
             try:
                 if tokens:
                     fts_q = " OR ".join(f'"{tok}"' for tok in tokens[:8])
                     try:
+                        fts_params: list[Any] = [fts_q]
+                        if safe_limit is not None:
+                            fts_params.append(safe_limit)
                         rows = conn.execute(
-                            """
+                            f"""
                             SELECT n.* FROM notes n
                             JOIN notes_fts f ON f.rowid = n.id
                             WHERE notes_fts MATCH ?
-                            ORDER BY bm25(notes_fts) ASC, n.id DESC
-                            LIMIT ?
+                            ORDER BY bm25(notes_fts) ASC, n.id DESC{limit_sql}
                             """,
-                            (fts_q, max(1, min(limit, 120))),
+                            fts_params,
                         ).fetchall()
                         if rows:
                             return [self._row_to_dict(r) for r in rows]
                     except sqlite3.OperationalError:
                         pass
                     like_pat = f"%{tokens[0]}%"
+                    like_params: list[Any] = [like_pat, like_pat, like_pat]
+                    if safe_limit is not None:
+                        like_params.append(safe_limit)
                     rows = conn.execute(
-                        "SELECT * FROM notes WHERE title LIKE ? OR content LIKE ? OR tags_json LIKE ? ORDER BY id DESC LIMIT ?",
-                        (like_pat, like_pat, like_pat, max(1, min(limit, 120))),
+                        f"SELECT * FROM notes WHERE title LIKE ? OR content LIKE ? OR tags_json LIKE ? ORDER BY id DESC{limit_sql}",
+                        like_params,
                     ).fetchall()
                     return [self._row_to_dict(r) for r in rows]
 
+                all_params: list[Any] = [safe_limit] if safe_limit is not None else []
                 rows = conn.execute(
-                    "SELECT * FROM notes ORDER BY id DESC LIMIT ?",
-                    (max(1, min(limit, 120)),),
+                    f"SELECT * FROM notes ORDER BY id DESC{limit_sql}",
+                    all_params,
                 ).fetchall()
                 return [self._row_to_dict(r) for r in rows]
             finally:
@@ -485,7 +491,7 @@ class SecondBrainStore:
     def get_status(self) -> dict[str, Any]:
         self.ensure_schema()
         folders = self.list_folders()
-        notes = self.list_notes(limit=100)
+        notes = self.list_notes(limit=None)
         return {
             "ok": True,
             "total_notes": len(notes),

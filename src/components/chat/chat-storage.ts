@@ -5,7 +5,6 @@ import type {
 
 const THREADS_KEY = "nexus_friday_threads_v1";
 const PROVIDER_KEY = "nexus_friday_provider_v1";
-const MAX_THREADS = 25;
 
 export type PreviewArtifactKind = "html" | "svg" | "json" | "csv" | "markdown" | "url";
 
@@ -43,8 +42,7 @@ export function saveChatThreads(threads: ChatThread[]): boolean {
     return false;
   }
   try {
-    const trimmed = threads.slice(0, MAX_THREADS);
-    window.localStorage.setItem(THREADS_KEY, JSON.stringify(trimmed));
+    window.localStorage.setItem(THREADS_KEY, JSON.stringify(threads));
     return true;
   } catch {
     // Handle storage quota gracefully by keeping only the latest 5 threads

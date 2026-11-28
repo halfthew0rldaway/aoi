@@ -490,8 +490,8 @@ def create_app(
     @app.get("/api/memory/graph")
     async def get_memory_graph(q: str = Query(default="")) -> dict[str, Any]:
         payload = store.get_memory_graph(q=q)
-        payload["intel_nodes"] = intel_engine.list_nodes(query=q, limit=40) if intel_engine.db_path.is_file() else []
-        payload["notes"] = second_brain.list_notes(query=q, limit=60) if second_brain.db_path.is_file() else []
+        payload["intel_nodes"] = intel_engine.list_nodes(query=q, limit=None) if intel_engine.db_path.is_file() else []
+        payload["notes"] = second_brain.list_notes(query=q, limit=None) if second_brain.db_path.is_file() else []
         return payload
 
     @app.get("/api/intel/status")
@@ -588,7 +588,7 @@ def create_app(
     @app.get("/api/brain/notes")
     async def get_brain_notes(q: str = Query(default="")) -> dict[str, Any]:
         if q.strip():
-            return {"ok": True, "notes": second_brain.list_notes(query=q, limit=80), "folders": second_brain.list_folders()}
+            return {"ok": True, "notes": second_brain.list_notes(query=q, limit=None), "folders": second_brain.list_folders()}
         return second_brain.get_status()
 
     @app.post("/api/brain/sync", dependencies=[Depends(require_auth)])
@@ -944,7 +944,7 @@ def create_app(
     # ── Chat Thread Cloud Sync (SQLite on VPS, with localStorage fallback) ────
 
     @app.get("/api/chat/threads")
-    async def get_chat_threads(limit: int = Query(default=40, ge=1, le=80)) -> dict[str, Any]:
+    async def get_chat_threads(limit: int | None = Query(default=None, ge=1)) -> dict[str, Any]:
         return {"ok": True, "threads": ops_engine.list_chat_threads(limit=limit)}
 
     @app.put("/api/chat/threads/{thread_id}", dependencies=[Depends(require_auth)])
@@ -975,7 +975,7 @@ def create_app(
     # ── Cross-Device Quick Drop & Clipboard ───────────────────────────────────
 
     @app.get("/api/ops/drops")
-    async def get_ops_drops(limit: int = Query(default=30, ge=1, le=80)) -> dict[str, Any]:
+    async def get_ops_drops(limit: int | None = Query(default=None, ge=1)) -> dict[str, Any]:
         return {"ok": True, "drops": ops_engine.list_drops(limit=limit)}
 
     @app.post("/api/ops/drops", dependencies=[Depends(require_auth)])

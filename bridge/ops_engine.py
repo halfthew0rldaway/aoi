@@ -284,15 +284,20 @@ class OpsEngine:
 
     # ── 1. Chat Thread Cloud Sync ─────────────────────────────────────────────
 
-    def list_chat_threads(self, limit: int = 40) -> list[dict[str, Any]]:
+    def list_chat_threads(self, limit: int | None = None) -> list[dict[str, Any]]:
         self.ensure_schema()
         with self._lock:
             conn = self._connect()
             try:
-                rows = conn.execute(
-                    "SELECT id, title, updated_at, messages_json, synced_at FROM chat_threads ORDER BY updated_at DESC LIMIT ?",
-                    (max(1, min(limit, 80)),),
-                ).fetchall()
+                if limit is not None:
+                    rows = conn.execute(
+                        "SELECT id, title, updated_at, messages_json, synced_at FROM chat_threads ORDER BY updated_at DESC LIMIT ?",
+                        (max(1, int(limit)),),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT id, title, updated_at, messages_json, synced_at FROM chat_threads ORDER BY updated_at DESC"
+                    ).fetchall()
             finally:
                 conn.close()
         out: list[dict[str, Any]] = []
@@ -324,7 +329,7 @@ class OpsEngine:
         messages = thread.get("messages") if isinstance(thread.get("messages"), list) else []
         # Strip massive inline base64 previews over 120KB to keep SQLite nimble
         sanitized_msgs: list[dict[str, Any]] = []
-        for msg in messages[-120:]:
+        for msg in messages:
             if not isinstance(msg, dict):
                 continue
             item = dict(msg)
@@ -379,13 +384,13 @@ class OpsEngine:
 
     def sync_chat_threads(self, client_threads: list[dict[str, Any]]) -> list[dict[str, Any]]:
         self.ensure_schema()
-        for t in client_threads[:40]:
+        for t in client_threads:
             if isinstance(t, dict) and t.get("id"):
                 try:
                     self.upsert_chat_thread(t)
                 except ValueError:
                     continue
-        return self.list_chat_threads(limit=40)
+        return self.list_chat_threads(limit=None)
 
     def delete_chat_thread(self, thread_id: str) -> bool:
         self.ensure_schema()
@@ -400,15 +405,20 @@ class OpsEngine:
 
     # ── 2. Cross-Device Quick Drop & Clipboard ────────────────────────────────
 
-    def list_drops(self, limit: int = 30) -> list[dict[str, Any]]:
+    def list_drops(self, limit: int | None = None) -> list[dict[str, Any]]:
         self.ensure_schema()
         with self._lock:
             conn = self._connect()
             try:
-                rows = conn.execute(
-                    "SELECT * FROM quick_drops ORDER BY created_at DESC LIMIT ?",
-                    (max(1, min(limit, 80)),),
-                ).fetchall()
+                if limit is not None:
+                    rows = conn.execute(
+                        "SELECT * FROM quick_drops ORDER BY created_at DESC LIMIT ?",
+                        (max(1, int(limit)),),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        "SELECT * FROM quick_drops ORDER BY created_at DESC"
+                    ).fetchall()
             finally:
                 conn.close()
         return [

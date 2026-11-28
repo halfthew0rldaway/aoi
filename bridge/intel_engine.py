@@ -868,26 +868,29 @@ class IntelEngine:
         category: str | None = None,
         status: str | None = None,
         query: str | None = None,
-        limit: int = 50,
+        limit: int | None = None,
     ) -> list[dict[str, Any]]:
         conn = self._connect()
         try:
             q_clean = (query or "").strip()
+            limit_sql = " LIMIT ?" if limit is not None else ""
             if q_clean:
                 tokens = re.findall(r"[A-Za-z0-9_]+", q_clean)
                 fts_q = " ".join(f'"{t}"*' for t in tokens)
                 if fts_q:
                     try:
+                        fts_params: list[Any] = [fts_q]
+                        if limit is not None:
+                            fts_params.append(limit)
                         rows = conn.execute(
-                            """
+                            f"""
                             SELECT cn.* FROM canonical_nodes cn
                             JOIN canonical_nodes_fts fts ON cn.id = fts.rowid
                             WHERE canonical_nodes_fts MATCH ?
                               AND cn.status != 'archived'
-                            ORDER BY cn.confidence DESC, cn.updated_ts DESC
-                            LIMIT ?
+                            ORDER BY cn.confidence DESC, cn.updated_ts DESC{limit_sql}
                             """,
-                            (fts_q, limit),
+                            fts_params,
                         ).fetchall()
                         if rows:
                             return [self._row_to_node(r) for r in rows]
@@ -906,8 +909,9 @@ class IntelEngine:
                 like = f"%{q_clean.lower()}%"
                 clauses.append("(LOWER(title) LIKE ? OR LOWER(summary) LIKE ? OR LOWER(topic_key) LIKE ?)")
                 params.extend([like, like, like])
-            params.append(limit)
-            sql = f"SELECT * FROM canonical_nodes WHERE {' AND '.join(clauses)} ORDER BY updated_ts DESC, confidence DESC LIMIT ?"
+            if limit is not None:
+                params.append(limit)
+            sql = f"SELECT * FROM canonical_nodes WHERE {' AND '.join(clauses)} ORDER BY updated_ts DESC, confidence DESC{limit_sql}"
             rows = conn.execute(sql, params).fetchall()
             return [self._row_to_node(r) for r in rows]
         finally:
@@ -2566,7 +2570,7 @@ class IntelEngine:
     def get_status_snapshot(self) -> dict[str, Any]:
         conn = self._connect()
         try:
-            nodes = self.list_nodes(limit=60)
+            nodes = self.list_nodes(limit=None)
             feeds = [dict(r) for r in conn.execute("SELECT * FROM feed_breakers ORDER BY category, feed_id").fetchall()]
             batches = [dict(r) for r in conn.execute("SELECT * FROM intel_batches ORDER BY rowid DESC LIMIT 8").fetchall()]
             watchlists = [dict(r) for r in conn.execute("SELECT * FROM watchlists ORDER BY id").fetchall()]
