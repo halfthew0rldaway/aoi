@@ -13,11 +13,15 @@ Architecture designed for 2-vCPU / 1.4 GB free RAM VPS reliability:
 
 from __future__ import annotations
 
+import ctypes
 import gc
 import hashlib
+import json
 import os
 import re
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -40,6 +44,82 @@ DEFAULT_VECTOR_SIZE = 384
 _CHUNK_MAX_CHARS = 900
 _CHUNK_OVERLAP = 150
 _MAX_CHUNKS_PER_DOC = 12
+
+
+def _malloc_trim() -> None:
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:
+        pass
+
+
+class _SubprocessInferenceClient:
+    """Bounded single-flight client for isolated vector_worker.py ONNX inference."""
+
+    def __init__(self, cache_dir: Path) -> None:
+        self.cache_dir = cache_dir
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen[str] | None = None
+        self._worker_path = Path(__file__).resolve().parent / "vector_worker.py"
+
+    def _ensure_proc(self) -> subprocess.Popen[str] | None:
+        if self._proc is not None and self._proc.poll() is None:
+            return self._proc
+        if not self._worker_path.is_file():
+            return None
+        env = dict(os.environ)
+        env["AOI_VECTOR_CACHE_DIR"] = str(self.cache_dir)
+        env.setdefault("AOI_WORKER_IDLE_SEC", "60")
+        self._proc = subprocess.Popen(
+            [sys.executable, str(self._worker_path)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            bufsize=1,
+            env=env,
+        )
+        return self._proc
+
+    def call(self, payload: dict[str, Any], timeout: float = 45.0) -> dict[str, Any] | None:
+        with self._lock:
+            for attempt in range(2):
+                proc = self._ensure_proc()
+                if proc is None or proc.stdin is None or proc.stdout is None:
+                    return None
+                try:
+                    proc.stdin.write(json.dumps(payload) + "\n")
+                    proc.stdin.flush()
+                    line = proc.stdout.readline()
+                    if not line:
+                        self.terminate()
+                        continue
+                    data = json.loads(line)
+                    if isinstance(data, dict) and data.get("ok"):
+                        return data
+                    return None
+                except Exception:
+                    self.terminate()
+                    if attempt == 1:
+                        return None
+            return None
+
+    def is_alive(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
+    def terminate(self) -> None:
+        proc = self._proc
+        self._proc = None
+        if proc is not None:
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    proc.wait(timeout=2)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
 
 
 def _now_wib_str() -> str:
@@ -175,6 +255,13 @@ class VectorRecallEngine:
         self._lock = threading.Lock()
         self._model_lock = threading.Lock()
         self._schema_ready = False
+        self._use_subprocess = (
+            os.getenv("AOI_VECTOR_SUBPROCESS", "1").strip().lower() not in {"0", "false", "no"}
+            and not os.getenv("PYTEST_CURRENT_TEST")
+            and embed_fn is None
+            and rerank_fn is None
+        )
+        self._worker_client = _SubprocessInferenceClient(self.cache_dir)
 
         # Circuit breaker for Qdrant HTTP
         self._consecutive_failures = 0
@@ -194,6 +281,7 @@ class VectorRecallEngine:
             self.ensure_sync_schema()
 
     def close(self) -> None:
+        self.release_models()
         try:
             self._client.close()
         except Exception:
@@ -331,12 +419,15 @@ class VectorRecallEngine:
         return False
 
     def release_models(self, *, reranker_only: bool = False) -> None:
-        """Unload idle ONNX models to keep VPS memory well below cgroup MemoryMax."""
+        """Unload idle ONNX models / terminate isolated worker so OS reclaims native heap."""
+        if not reranker_only:
+            self._worker_client.terminate()
         with self._model_lock:
             self._reranker = None
             if not reranker_only:
                 self._embedder = None
         gc.collect()
+        _malloc_trim()
 
     def _get_embedder(self) -> Any:
         if self._embedder is not None:
@@ -402,6 +493,20 @@ class VectorRecallEngine:
                     return [cached]
                 self._cache_misses += 1
 
+        if self._use_subprocess:
+            res = self._worker_client.call(
+                {"op": "embed", "texts": texts, "is_query": is_query, "embed_model": self.embed_model_name}
+            )
+            if res and isinstance(res.get("vectors"), list):
+                vectors = res["vectors"]
+                if is_query and len(texts) == 1 and vectors:
+                    qkey = texts[0].strip().lower()
+                    with self._lock:
+                        self._query_cache[qkey] = vectors[0]
+                        if len(self._query_cache) > 256:
+                            self._query_cache.popitem(last=False)
+                return vectors
+
         embedder = self._get_embedder()
         if embedder is None:
             return None
@@ -445,6 +550,38 @@ class VectorRecallEngine:
                 return ranked[:top_k], True
             except Exception:
                 return candidates[:top_k], False
+
+        if self._use_subprocess:
+            passages = [
+                {
+                    "id": idx,
+                    "text": f"{c.get('title') or ''}. {c.get('text') or ''}".strip()[:700],
+                }
+                for idx, c in enumerate(candidates[:15])
+            ]
+            res = self._worker_client.call(
+                {
+                    "op": "rerank",
+                    "query": query[:300],
+                    "passages": passages,
+                    "rerank_model": self.rerank_model_name,
+                },
+                timeout=max(5.0, budget_sec + 4.0),
+            )
+            if res and isinstance(res.get("results"), list):
+                reranked = []
+                seen_idx: set[int] = set()
+                for r in res["results"]:
+                    idx = int(r["id"])
+                    if 0 <= idx < len(candidates) and idx not in seen_idx:
+                        seen_idx.add(idx)
+                        reranked.append(
+                            {
+                                **candidates[idx],
+                                "rerank_score": round(float(r.get("score") or 0.0), 4),
+                            }
+                        )
+                return reranked[:top_k], True
 
         ranker = self._get_reranker()
         if ranker is None:

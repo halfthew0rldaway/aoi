@@ -178,7 +178,7 @@ export function ArtifactPreviewDrawer({
             key={frameKey}
             title={artifact.title}
             sandbox="allow-scripts allow-forms allow-popups allow-same-origin"
-            referrerPolicy="no-referrer"
+            referrerPolicy="strict-origin-when-cross-origin"
             src={artifact.content}
             className="min-h-[360px] w-full flex-1 bg-[#09090b]"
           />

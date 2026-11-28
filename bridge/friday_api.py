@@ -2027,6 +2027,138 @@ def create_app(
             ),
         }
 
+    @app.post("/api/os/backup/create", dependencies=[Depends(require_auth)])
+    async def post_os_backup_create(body: dict[str, Any]) -> dict[str, Any]:
+        from cognitive_backup import create_cognitive_backup
+
+        passphrase = str(body.get("passphrase", ""))
+        try:
+            return await asyncio.to_thread(create_cognitive_backup, resolved_workspace, passphrase)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/os/backup/verify", dependencies=[Depends(require_auth)])
+    async def post_os_backup_verify(body: dict[str, Any]) -> dict[str, Any]:
+        from cognitive_backup import verify_cognitive_backup
+
+        try:
+            return await asyncio.to_thread(
+                verify_cognitive_backup,
+                Path(str(body.get("path", ""))),
+                str(body.get("passphrase", "")),
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/os/backup/restore", dependencies=[Depends(require_auth)])
+    async def post_os_backup_restore(body: dict[str, Any]) -> dict[str, Any]:
+        from cognitive_backup import restore_cognitive_backup
+
+        target = Path(str(body.get("target_workspace") or resolved_workspace))
+        try:
+            return await asyncio.to_thread(
+                restore_cognitive_backup,
+                Path(str(body.get("path", ""))),
+                str(body.get("passphrase", "")),
+                target,
+                dry_run=bool(body.get("dry_run", True)),
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/os/proactive/deliver-telegram", dependencies=[Depends(require_auth)])
+    async def post_os_proactive_deliver_telegram(limit: int = Query(default=3, ge=1, le=10)) -> dict[str, Any]:
+        return await personal_os.deliver_proactive_to_telegram(ops_engine, limit=limit)
+
+    @app.post("/api/os/projects/{project_id}/sync-repo", dependencies=[Depends(require_auth)])
+    async def post_os_project_sync_repo(project_id: str) -> dict[str, Any]:
+        try:
+            return await asyncio.to_thread(personal_os.sync_repo_project_context, project_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/os/goals/research", dependencies=[Depends(require_auth)])
+    async def post_os_goals_research() -> dict[str, Any]:
+        return await asyncio.to_thread(
+            personal_os.run_autonomous_goal_research,
+            intel_engine=intel_engine,
+            second_brain=second_brain,
+        )
+
+    @app.get("/api/os/tasks/sessions")
+    async def get_os_task_sessions(limit: int = Query(default=20, ge=1, le=50)) -> dict[str, Any]:
+        return {"ok": True, "sessions": personal_os.list_task_sessions(limit=limit)}
+
+    @app.post("/api/os/tasks/sessions", dependencies=[Depends(require_auth)])
+    async def post_os_task_session(body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            sess = personal_os.create_task_session(
+                title=str(body.get("title", "Resumable Task")),
+                steps=list(body.get("steps") or []),
+                max_retries=int(body.get("max_retries", 2)),
+                timeout_seconds=int(body.get("timeout_seconds", 30)),
+            )
+            return {"ok": True, "session": sess}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/os/tasks/sessions/{session_id}/resume", dependencies=[Depends(require_auth)])
+    async def post_os_task_session_resume(
+        session_id: str,
+        max_steps: int | None = Query(default=None, ge=1, le=20),
+    ) -> dict[str, Any]:
+        try:
+            sess = personal_os.resume_task_session(
+                session_id,
+                ops_engine=ops_engine,
+                store=store,
+                max_steps=max_steps,
+            )
+            return {"ok": True, "session": sess}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.post("/api/os/tasks/sessions/{session_id}/cancel", dependencies=[Depends(require_auth)])
+    async def post_os_task_session_cancel(session_id: str) -> dict[str, Any]:
+        try:
+            return {"ok": True, "session": personal_os.cancel_task_session(session_id)}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.get("/api/os/search")
+    async def get_os_unified_search(
+        q: str = Query(..., min_length=1, max_length=240),
+        limit: int = Query(default=12, ge=1, le=30),
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(
+            personal_os.unified_search,
+            q,
+            learning_engine=learning_engine,
+            second_brain=second_brain,
+            intel_engine=intel_engine,
+            vector_engine=vector_engine,
+            limit=limit,
+        )
+
+    @app.get("/api/os/health")
+    async def get_os_health() -> dict[str, Any]:
+        return await asyncio.to_thread(
+            personal_os.get_integration_health,
+            vector_engine=vector_engine,
+            ops_engine=ops_engine,
+            compute_mesh=compute_mesh,
+        )
+
+    @app.get("/api/os/briefing")
+    async def get_os_briefing() -> dict[str, Any]:
+        return await asyncio.to_thread(
+            personal_os.generate_daily_briefing,
+            ops_engine=ops_engine,
+            learning_engine=learning_engine,
+            intel_engine=intel_engine,
+            store=store,
+        )
+
     if resolved_dist is not None and (resolved_dist / "index.html").is_file():
         assets_dir = resolved_dist / "assets"
         if assets_dir.is_dir():
@@ -2061,10 +2193,30 @@ def create_app(
                         store=store,
                         force=False,
                     )
+                    vector_engine.release_models()
                 except Exception:
                     pass
 
+            async def _autonomous_personal_os_loop() -> None:
+                await asyncio.sleep(45)
+                while True:
+                    try:
+                        await asyncio.to_thread(
+                            personal_os.refresh_world_state_from_sources,
+                            store=store,
+                            ops_engine=ops_engine,
+                            compute_mesh=compute_mesh,
+                            intel_engine=intel_engine,
+                        )
+                        personal_os.evaluate_proactive_triggers(ops_engine=ops_engine, store=store)
+                        await personal_os.deliver_proactive_to_telegram(ops_engine, limit=2)
+                        await asyncio.to_thread(learning_engine.run_cognitive_cycle)
+                    except Exception:
+                        pass
+                    await asyncio.sleep(900)
+
             asyncio.create_task(_warm_vectors())
+            asyncio.create_task(_autonomous_personal_os_loop())
 
     @app.on_event("shutdown")
     async def _shutdown_autonomous_learning() -> None:

@@ -273,6 +273,21 @@ class PersonalOSEngine:
                         created_at TEXT NOT NULL
                     );
                     CREATE INDEX IF NOT EXISTS idx_timeline_created ON personal_timeline(created_at DESC);
+
+                    CREATE TABLE IF NOT EXISTS task_sessions (
+                        id TEXT PRIMARY KEY,
+                        title TEXT NOT NULL,
+                        steps_json TEXT NOT NULL,
+                        current_step INTEGER NOT NULL DEFAULT 0,
+                        status TEXT NOT NULL DEFAULT 'pending',
+                        checkpoint_json TEXT NOT NULL DEFAULT '{}',
+                        retries INTEGER NOT NULL DEFAULT 0,
+                        max_retries INTEGER NOT NULL DEFAULT 2,
+                        timeout_seconds INTEGER NOT NULL DEFAULT 30,
+                        last_error TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
                     """
                 )
                 conn.commit()
@@ -1666,4 +1681,451 @@ class PersonalOSEngine:
             "requires_confirmation": high_risk,
             "impact_summary": f"Dry-run preview: '{act}' targeting '{target or 'workspace'}' with keys {sorted(p.keys())}.",
             "warnings": ["Mutates live device/state; confirm before executing."] if high_risk else [],
+        }
+
+    # ── 12. Real Proactive Telegram Delivery & Repo/Goal Integrations ───────
+
+    async def deliver_proactive_to_telegram(self, ops_engine: Any, *, limit: int = 3) -> dict[str, Any]:
+        """Deliver undelivered proactive notifications to Telegram, respecting quiet hours and dedup."""
+        self.ensure_schema()
+        now_dt = _now_wib()
+        if now_dt.hour >= 23 or now_dt.hour < 6:
+            return {"ok": True, "delivered": 0, "skipped_reason": "quiet_hours"}
+        if ops_engine is None or not hasattr(ops_engine, "send_telegram_message"):
+            return {"ok": False, "delivered": 0, "error": "ops_engine_unavailable"}
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM proactive_notifications WHERE status = 'pending' ORDER BY created_at DESC LIMIT 20"
+                ).fetchall()
+            finally:
+                conn.close()
+
+        delivered_ids: list[str] = []
+        errors: list[str] = []
+        for r in rows:
+            if len(delivered_ids) >= limit:
+                break
+            channels = _json_loads(r["delivered_channels_json"], [])
+            if "telegram" in channels:
+                continue
+            msg = f"[FRIDAY · {r['topic'].upper()}] {r['title']}\n{r['body']}"
+            try:
+                res = await ops_engine.send_telegram_message(msg)
+                if isinstance(res, dict) and res.get("ok"):
+                    channels.append("telegram")
+                    with self._lock:
+                        conn = self._connect()
+                        try:
+                            conn.execute(
+                                "UPDATE proactive_notifications SET delivered_channels_json = ?, status = 'delivered' WHERE id = ?",
+                                (_json_dumps(channels), r["id"]),
+                            )
+                            conn.commit()
+                        finally:
+                            conn.close()
+                    delivered_ids.append(r["id"])
+                else:
+                    errors.append(str((res or {}).get("error", "telegram_send_failed")))
+            except Exception as exc:
+                errors.append(str(exc)[:120])
+
+        return {"ok": True, "delivered": len(delivered_ids), "ids": delivered_ids, "errors": errors}
+
+    def sync_repo_project_context(self, project_id: str) -> dict[str, Any]:
+        """Inspect actual git repository metadata (branch, commits, dirty files) for a tracked project."""
+        proj = self.get_project(project_id)
+        if not proj:
+            raise KeyError(f"Project '{project_id}' not found")
+        repo = Path(proj["repo_path"]) if proj.get("repo_path") else self.workspace_dir
+        if not (repo / ".git").exists():
+            return {"ok": False, "project_id": project_id, "error": f"No .git repository at {repo}"}
+        try:
+            branch = subprocess.run(["git", "-C", str(repo), "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True, timeout=2).stdout.strip()
+            log = subprocess.run(["git", "-C", str(repo), "log", "-n", "5", "--oneline"], capture_output=True, text=True, timeout=2).stdout.strip().splitlines()
+            status = subprocess.run(["git", "-C", str(repo), "status", "--short"], capture_output=True, text=True, timeout=2).stdout.strip().splitlines()
+            summary = f"Branch {branch}; {len(status)} modified; latest: {log[0] if log else 'n/a'}"
+            updated = self.upsert_project(project_id=project_id, name=proj["name"], repo_path=str(repo), branch=branch, summary=summary)
+            self.update_world_state("dev", f"project:{project_id}", {"branch": branch, "dirty_files": len(status), "recent_commits": log[:3]}, source="git_repo", ttl_minutes=30)
+            return {"ok": True, "project": updated, "recent_commits": log, "dirty_files": status[:15]}
+        except Exception as exc:
+            return {"ok": False, "project_id": project_id, "error": str(exc)[:160]}
+
+    def run_autonomous_goal_research(self, *, intel_engine: Any = None, second_brain: Any = None) -> dict[str, Any]:
+        """Generate or refresh a grounded research dossier for the highest-priority active goal."""
+        goals = self.list_goals(status="active")
+        for g in goals:
+            topics = g.get("research_topics") or []
+            if topics:
+                dossier = self.create_research_dossier(topic=str(topics[0]), goal_id=g["id"], intel_engine=intel_engine, second_brain=second_brain)
+                return {"ok": True, "goal_id": g["id"], "dossier_id": dossier["id"], "topic": dossier["topic"]}
+        return {"ok": True, "skipped": True, "reason": "no_active_goal_with_research_topics"}
+
+    # ── 13. Resumable Task Execution Sessions ───────────────────────────────
+
+    def create_task_session(
+        self,
+        *,
+        title: str,
+        steps: list[dict[str, Any]],
+        max_retries: int = 2,
+        timeout_seconds: int = 30,
+    ) -> dict[str, Any]:
+        self.ensure_schema()
+        normalized: list[dict[str, Any]] = []
+        for idx, s in enumerate(steps):
+            act = str(s.get("action_type", "")).strip().lower()
+            if act not in ALLOWLISTED_AUTOMATION_ACTIONS:
+                raise ValueError(f"Step {idx} action '{act}' is not allowlisted")
+            normalized.append({
+                "index": idx,
+                "name": str(s.get("name", f"Step {idx + 1}")),
+                "action_type": act,
+                "params": dict(s.get("params") or {}),
+                "idempotency_key": str(s.get("idempotency_key") or f"step-{idx}-{_hash_key(title, act, str(idx))}"),
+                "status": "pending",
+                "result": None,
+            })
+        sid = f"tsess-{uuid.uuid4().hex[:10]}"
+        now = _now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO task_sessions
+                        (id, title, steps_json, current_step, status, checkpoint_json, retries, max_retries, timeout_seconds, created_at, updated_at)
+                    VALUES (?, ?, ?, 0, 'pending', '{}', 0, ?, ?, ?, ?)
+                    """,
+                    (sid, title.strip(), _json_dumps(normalized), max(0, int(max_retries)), max(5, int(timeout_seconds)), now, now),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return self.get_task_session(sid)  # type: ignore[return-value]
+
+    def get_task_session(self, session_id: str) -> dict[str, Any] | None:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                r = conn.execute("SELECT * FROM task_sessions WHERE id = ?", (session_id,)).fetchone()
+            finally:
+                conn.close()
+        if not r:
+            return None
+        return {
+            "id": r["id"],
+            "title": r["title"],
+            "steps": _json_loads(r["steps_json"], []),
+            "current_step": r["current_step"],
+            "status": r["status"],
+            "checkpoint": _json_loads(r["checkpoint_json"], {}),
+            "retries": r["retries"],
+            "max_retries": r["max_retries"],
+            "timeout_seconds": r["timeout_seconds"],
+            "last_error": r["last_error"],
+            "created_at": r["created_at"],
+            "updated_at": r["updated_at"],
+        }
+
+    def list_task_sessions(self, limit: int = 20) -> list[dict[str, Any]]:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute("SELECT id FROM task_sessions ORDER BY updated_at DESC LIMIT ?", (max(1, min(50, int(limit))),)).fetchall()
+            finally:
+                conn.close()
+        return [s for r in rows if (s := self.get_task_session(r["id"])) is not None]
+
+    def resume_task_session(
+        self,
+        session_id: str,
+        *,
+        ops_engine: Any = None,
+        store: Any = None,
+        max_steps: int | None = None,
+    ) -> dict[str, Any]:
+        """Execute remaining pending steps from checkpoint without repeating completed steps."""
+        sess = self.get_task_session(session_id)
+        if not sess:
+            raise KeyError(f"Task session '{session_id}' not found")
+        if sess["status"] in {"cancelled", "completed"}:
+            return sess
+
+        steps = list(sess["steps"])
+        executed_now = 0
+        for idx, step in enumerate(steps):
+            if step["status"] == "completed":
+                continue
+            if max_steps is not None and executed_now >= max_steps:
+                break
+
+            act = step["action_type"]
+            p = step.get("params") or {}
+            try:
+                if act == "create_task" and ops_engine is not None and hasattr(ops_engine, "upsert_pocketdock_tasks"):
+                    ops_engine.upsert_pocketdock_tasks([{
+                        "id": f"sess-{step['idempotency_key'][:10]}",
+                        "title": str(p.get("title", step["name"])),
+                        "status": "todo",
+                        "priority": str(p.get("priority", "normal")),
+                        "source": f"task_session:{session_id}",
+                    }])
+                elif act == "emit_proactive_notice":
+                    self.emit_proactive_notification(
+                        topic=str(p.get("topic", "tasks")),
+                        title=str(p.get("title", step["name"])),
+                        body=str(p.get("body", f"Completed step {step['name']}")),
+                        dedup_hint=step["idempotency_key"],
+                        respect_quiet_hours=False,
+                    )
+                elif act == "create_research_dossier":
+                    self.create_research_dossier(topic=str(p.get("topic", step["name"])), summary=str(p.get("summary", "")))
+                elif act == "set_protocol" and store is not None and hasattr(store, "set_protocol"):
+                    store.set_protocol(str(p.get("mode", "normal")))
+                elif act == "record_timeline":
+                    self.record_timeline_event("task_step", "work", str(p.get("title", step["name"])), session_id, source="task_session")
+
+                step["status"] = "completed"
+                step["result"] = {"ok": True, "at": _now_iso()}
+                executed_now += 1
+            except Exception as exc:
+                retries = sess["retries"] + 1
+                new_status = "failed" if retries > sess["max_retries"] else "paused"
+                with self._lock:
+                    conn = self._connect()
+                    try:
+                        conn.execute(
+                            "UPDATE task_sessions SET steps_json = ?, current_step = ?, status = ?, retries = ?, last_error = ?, updated_at = ? WHERE id = ?",
+                            (_json_dumps(steps), idx, new_status, retries, str(exc)[:200], _now_iso(), session_id),
+                        )
+                        conn.commit()
+                    finally:
+                        conn.close()
+                return self.get_task_session(session_id)  # type: ignore[return-value]
+
+        all_done = all(s["status"] == "completed" for s in steps)
+        next_idx = next((i for i, s in enumerate(steps) if s["status"] != "completed"), len(steps))
+        final_status = "completed" if all_done else "paused"
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "UPDATE task_sessions SET steps_json = ?, current_step = ?, status = ?, checkpoint_json = ?, updated_at = ? WHERE id = ?",
+                    (_json_dumps(steps), next_idx, final_status, _json_dumps({"last_completed_idx": next_idx - 1}), _now_iso(), session_id),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return self.get_task_session(session_id)  # type: ignore[return-value]
+
+    def cancel_task_session(self, session_id: str) -> dict[str, Any]:
+        sess = self.get_task_session(session_id)
+        if not sess:
+            raise KeyError(f"Task session '{session_id}' not found")
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("UPDATE task_sessions SET status = 'cancelled', updated_at = ? WHERE id = ?", (_now_iso(), session_id))
+                conn.commit()
+            finally:
+                conn.close()
+        return self.get_task_session(session_id)  # type: ignore[return-value]
+
+    # ── 14. Unified Intelligence Search ─────────────────────────────────────
+
+    def unified_search(
+        self,
+        query: str,
+        *,
+        learning_engine: Any = None,
+        second_brain: Any = None,
+        intel_engine: Any = None,
+        vector_engine: Any = None,
+        limit: int = 12,
+    ) -> dict[str, Any]:
+        """Search across personal facts, notes, projects, dossiers, reflexions, intel, timeline, and vector/rerank."""
+        q = query.strip()
+        if not q:
+            return {"ok": True, "query": q, "hits": []}
+        terms = [w for w in re.findall(r"[a-z0-9]{2,}", q.lower())]
+        hits: list[dict[str, Any]] = []
+        seen_keys: set[str] = set()
+
+        def _score_text(text: str) -> float:
+            low = text.lower()
+            if not terms:
+                return 0.0
+            matched = sum(1 for t in terms if t in low)
+            return round(matched / len(terms), 3) if matched else 0.0
+
+        def _add_hit(key: str, source_type: str, title: str, snippet: str, trust: str, ts: str, score: float) -> None:
+            if key in seen_keys or score <= 0:
+                return
+            seen_keys.add(key)
+            hits.append({
+                "key": key,
+                "source_type": source_type,
+                "title": title[:140],
+                "snippet": snippet[:260],
+                "trust_level": trust,
+                "observed_at": ts,
+                "score": score,
+            })
+
+        # 1. Projects & Decisions
+        for p in self.list_projects():
+            blob = f"{p['name']} {p['summary']} " + " ".join(d.get("decision", "") for d in p.get("decisions", []))
+            _add_hit(f"project:{p['id']}", "project", p["name"], blob, "user_authored", p["updated_at"], _score_text(blob) + 0.1)
+
+        # 2. Research Dossiers
+        for d in self.list_research_dossiers(limit=30):
+            blob = f"{d['topic']} {d['summary']} " + " ".join(d.get("findings", []))
+            _add_hit(f"dossier:{d['id']}", "research_dossier", d["topic"], d["summary"], "grounded_synthesis", d["updated_at"], _score_text(blob) + 0.08)
+
+        # 3. Timeline
+        for ev in self.get_timeline(limit=50):
+            blob = f"{ev['title']} {ev['details']}"
+            _add_hit(f"timeline:{ev['id']}", "timeline", ev["title"], ev["details"], "system_observed", ev["created_at"], _score_text(blob))
+
+        # 4. Learning Engine (Personal Facts + Reflexions)
+        if learning_engine is not None and hasattr(learning_engine, "list_personal_facts"):
+            try:
+                for f in learning_engine.list_personal_facts(limit=100):
+                    blob = f"{f.get('category', '')} {f.get('fact', f.get('value', ''))}"
+                    _add_hit(f"fact:{f.get('id')}", "personal_memory", str(f.get("category", "fact")), blob, "user_personal", str(f.get("updated_at", "")), _score_text(blob) + 0.15)
+            except Exception:
+                pass
+        if learning_engine is not None and hasattr(learning_engine, "recall_reflexions"):
+            try:
+                for r in learning_engine.recall_reflexions(q, limit=5):
+                    blob = f"{r.get('lesson', '')} {r.get('preventive_rule', '')}"
+                    _add_hit(f"reflexion:{r.get('id')}", "reflective_lesson", str(r.get("topic", "lesson")), blob, "verified_lesson", str(r.get("created_at", "")), 0.75)
+            except Exception:
+                pass
+
+        # 5. Second Brain Notes (FTS5)
+        if second_brain is not None and hasattr(second_brain, "list_notes"):
+            try:
+                for n in second_brain.list_notes(query=q, limit=6):
+                    _add_hit(f"note:{n.get('note_key')}", "note", str(n.get("title", "")), str(n.get("excerpt", "")), "user_notes", str(n.get("updated_at", "")), 0.8)
+            except Exception:
+                pass
+
+        # 6. External Intel (untrusted external provenance)
+        if intel_engine is not None and hasattr(intel_engine, "list_nodes"):
+            try:
+                for n in intel_engine.list_nodes(limit=60):
+                    blob = f"{n.get('title', '')} {n.get('summary', '')}"
+                    sc = _score_text(blob)
+                    if sc > 0:
+                        _add_hit(f"intel:{n.get('id')}", "external_intel", str(n.get("title", "")), str(n.get("summary", "")), f"external_trust_{n.get('trust_score', 0.5)}", str(n.get("updated_at", "")), sc)
+            except Exception:
+                pass
+
+        # 7. Hybrid Vector Recall (if available)
+        if vector_engine is not None and hasattr(vector_engine, "hybrid_search"):
+            try:
+                vhits, mode = vector_engine.hybrid_search(q, top_k=6, use_reranker=True)
+                for vh in vhits:
+                    _add_hit(str(vh.get("doc_key")), f"vector:{vh.get('kind', 'memory')}", str(vh.get("title", "")), str(vh.get("text", "")), mode, "", float(vh.get("rerank_score") or vh.get("score") or 0.7))
+            except Exception:
+                pass
+
+        hits.sort(key=lambda x: x["score"], reverse=True)
+        return {"ok": True, "query": q, "count": len(hits[:limit]), "hits": hits[:limit]}
+
+    # ── 15. Integration Health & Configurable Daily Briefing ────────────────
+
+    def get_integration_health(
+        self,
+        *,
+        vector_engine: Any = None,
+        ops_engine: Any = None,
+        compute_mesh: Any = None,
+    ) -> dict[str, Any]:
+        checks: list[dict[str, Any]] = []
+        ws = self.get_world_state()
+        stale_domains = [
+            f"{d}.{k}"
+            for d, entries in ws.get("domains", {}).items()
+            for k, meta in entries.items()
+            if meta.get("freshness") in {"stale", "expired"}
+        ]
+        checks.append({
+            "id": "world_state",
+            "status": "degraded" if stale_domains else "healthy",
+            "details": f"{len(stale_domains)} stale keys" if stale_domains else "all fresh",
+            "recovery": "Run POST /api/os/world-state?refresh=true" if stale_domains else "",
+        })
+        if vector_engine is not None and hasattr(vector_engine, "get_status"):
+            vs = vector_engine.get_status()
+            checks.append({
+                "id": "qdrant_vector",
+                "status": "healthy" if vs.get("qdrant_reachable") else "degraded",
+                "details": f"points={vs.get('points_count', 0)}, circuit_open={vs.get('circuit_open')}",
+                "recovery": "Check qdrant.service or fall back to SQLite FTS5" if not vs.get("qdrant_reachable") else "",
+            })
+        if ops_engine is not None and hasattr(ops_engine, "get_telegram_status"):
+            try:
+                ts = ops_engine.get_telegram_status()
+                checks.append({
+                    "id": "telegram",
+                    "status": "healthy" if ts.get("configured") else "unconfigured",
+                    "details": f"configured={bool(ts.get('configured'))}",
+                    "recovery": "Set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in bridge/.env" if not ts.get("configured") else "",
+                })
+            except Exception as exc:
+                checks.append({"id": "telegram", "status": "error", "details": str(exc)[:100], "recovery": "Inspect ops_engine"})
+        if compute_mesh is not None and hasattr(compute_mesh, "list_workers"):
+            workers = compute_mesh.list_workers()
+            online = sum(1 for w in workers if w.get("status") == "online")
+            checks.append({
+                "id": "compute_mesh",
+                "status": "healthy" if online > 0 else "standby",
+                "details": f"{online}/{len(workers)} workers online",
+                "recovery": "Start worker/aoi_worker.py on local node when needed" if online == 0 else "",
+            })
+        overall = "healthy" if all(c["status"] in {"healthy", "standby"} for c in checks) else "degraded"
+        return {"ok": True, "overall": overall, "checked_at": _now_iso(), "checks": checks}
+
+    def generate_daily_briefing(
+        self,
+        *,
+        ops_engine: Any = None,
+        learning_engine: Any = None,
+        intel_engine: Any = None,
+        store: Any = None,
+    ) -> dict[str, Any]:
+        proto_mode = "normal"
+        if store is not None:
+            try:
+                proto_mode = str((store.get_protocol() or {}).get("mode", "normal"))
+            except Exception:
+                pass
+        if proto_mode in {"ghost", "barndoor"}:
+            return {"ok": True, "suppressed": True, "reason": f"protocol:{proto_mode}", "generated_at": _now_iso()}
+
+        goals = self.list_goals(status="active")
+        projects = self.list_projects()
+        tasks = ops_engine.list_pocketdock_tasks() if ops_engine and hasattr(ops_engine, "list_pocketdock_tasks") else []
+        open_tasks = [t for t in tasks if str(t.get("status", "")).lower() not in {"done", "completed"}]
+        overnight = learning_engine.get_overnight_learning_summary() if learning_engine and hasattr(learning_engine, "get_overnight_learning_summary") else {}
+        intel = intel_engine.list_nodes(limit=5) if intel_engine and hasattr(intel_engine, "list_nodes") else []
+
+        return {
+            "ok": True,
+            "suppressed": False,
+            "generated_at": _now_iso(),
+            "protocol": proto_mode,
+            "active_goals": [{"title": g["title"], "priority": g["priority"], "progress_pct": g["progress_pct"]} for g in goals[:5]],
+            "active_projects": [{"name": p["name"], "branch": p["branch"], "summary": p["summary"]} for p in projects[:4]],
+            "open_tasks_count": len(open_tasks),
+            "top_tasks": [t.get("title", "") for t in open_tasks[:5]],
+            "overnight_learning": overnight,
+            "top_intel": [{"title": n.get("title", ""), "category": n.get("category", "")} for n in intel[:3]],
         }

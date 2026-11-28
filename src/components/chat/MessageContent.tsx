@@ -185,12 +185,13 @@ function MediaEmbedCard({ item }: { item: MediaEmbedItem }) {
               onError={() => setFailed(true)}
               className="w-full"
             />
-          ) : item.aspect === "portrait" ? (
+            ) : item.aspect === "portrait" ? (
             <div className="mx-auto w-full max-w-[340px]">
               <iframe
                 src={item.embedUrl}
                 title={item.title}
                 loading="lazy"
+                referrerPolicy="strict-origin-when-cross-origin"
                 allow="autoplay; encrypted-media; picture-in-picture; fullscreen; clipboard-write"
                 allowFullScreen
                 onError={() => setFailed(true)}
@@ -202,6 +203,7 @@ function MediaEmbedCard({ item }: { item: MediaEmbedItem }) {
               src={item.embedUrl}
               title={item.title}
               loading="lazy"
+              referrerPolicy="strict-origin-when-cross-origin"
               allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
               onError={() => setFailed(true)}
               className="h-[152px] w-full rounded-lg border-0 bg-transparent"
@@ -211,6 +213,7 @@ function MediaEmbedCard({ item }: { item: MediaEmbedItem }) {
               src={item.embedUrl}
               title={item.title}
               loading="lazy"
+              referrerPolicy="strict-origin-when-cross-origin"
               allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
               onError={() => setFailed(true)}
               className="h-[352px] w-full rounded-lg border-0 bg-transparent"
@@ -220,6 +223,7 @@ function MediaEmbedCard({ item }: { item: MediaEmbedItem }) {
               src={item.embedUrl}
               title={item.title}
               loading="lazy"
+              referrerPolicy="strict-origin-when-cross-origin"
               allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen"
               allowFullScreen
               onError={() => setFailed(true)}

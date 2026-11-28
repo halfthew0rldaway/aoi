@@ -158,3 +158,38 @@ def test_scenarios_n_through_r_api_e2e(tmp_path: Path) -> None:
     assert client.post("/api/os/preview-action", json={"action_type": "control_fedora", "target": "fedora"}).status_code == 200
     route_res = client.post("/api/os/route", json={"message": "hi"}).json()
     assert route_res["route"]["invoke_council"] is False
+
+    # Priority 1: Encrypted Cognitive Backup -> Verify -> Tamper Fail -> Restore
+    bak = client.post("/api/os/backup/create", json={"passphrase": "strong-passphrase-123"})
+    assert bak.status_code == 200
+    bak_path = bak.json()["path"]
+    assert client.post("/api/os/backup/verify", json={"path": bak_path, "passphrase": "strong-passphrase-123"}).status_code == 200
+    assert client.post("/api/os/backup/verify", json={"path": bak_path, "passphrase": "wrong-passphrase"}).status_code == 422
+    rest = client.post("/api/os/backup/restore", json={"path": bak_path, "passphrase": "strong-passphrase-123", "dry_run": True})
+    assert rest.status_code == 200 and rest.json()["restored_count"] >= 1
+
+    # Priority 3: Resumable Task Execution (partial run + resume without repeating step 0)
+    ts = client.post(
+        "/api/os/tasks/sessions",
+        json={
+            "title": "Multi-step E2E",
+            "steps": [
+                {"name": "Step 1", "action_type": "record_timeline", "params": {"title": "S1"}},
+                {"name": "Step 2", "action_type": "emit_proactive_notice", "params": {"topic": "tasks", "title": "S2", "body": "Done"}},
+            ],
+        },
+    )
+    assert ts.status_code == 200
+    sid = ts.json()["session"]["id"]
+    r1 = client.post(f"/api/os/tasks/sessions/{sid}/resume?max_steps=1").json()["session"]
+    assert r1["status"] == "paused" and r1["current_step"] == 1
+    r2 = client.post(f"/api/os/tasks/sessions/{sid}/resume").json()["session"]
+    assert r2["status"] == "completed" and r2["current_step"] == 2
+
+    # Priority 4 & 5: Unified Search, Integration Health, Daily Briefing
+    srch = client.get("/api/os/search?q=SQLite").json()
+    assert srch["ok"] and srch["count"] >= 1
+    hlth = client.get("/api/os/health").json()
+    assert hlth["ok"] and len(hlth["checks"]) >= 3
+    brf = client.get("/api/os/briefing").json()
+    assert brf["ok"] and "active_goals" in brf

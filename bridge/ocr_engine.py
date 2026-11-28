@@ -324,6 +324,21 @@ def extract_pdf_with_ocr(
         }
 
 
+def release_ocr() -> None:
+    """Release RapidOCR ONNX singleton and trim glibc arenas when idle."""
+    global _RAPID_OCR
+    import ctypes
+    import gc
+
+    with _ENGINE_LOCK:
+        _RAPID_OCR = None
+    gc.collect()
+    try:
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:
+        pass
+
+
 def get_ocr_status() -> dict[str, Any]:
     rapid_avail = False
     pymupdf_avail = False
