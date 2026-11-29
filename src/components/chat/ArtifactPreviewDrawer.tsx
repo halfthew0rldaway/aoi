@@ -8,6 +8,7 @@ import {
   Download,
   ExternalLink,
   Eye,
+  FileText,
   Monitor,
   RotateCcw,
   Smartphone,
@@ -15,17 +16,26 @@ import {
   X,
 } from "lucide-react";
 
-import type { PreviewArtifact } from "@/components/chat/chat-storage";
+import {
+  toChatArtifactMeta,
+  type ArtifactPreviewSelection,
+  type PreviewArtifact,
+  type StoredArtifactPreview,
+} from "@/components/chat/chat-storage";
 import { MediaEmbedFrame } from "@/components/media/MediaEmbedFrame";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
+import { nexusApi } from "@/lib/api";
 import { parseMediaEmbedUrl } from "@/lib/media-embed";
 import { cn } from "@/lib/utils";
+import type { ArtifactFormat, ArtifactRecord } from "@/types/nexus";
 
 export interface ArtifactPreviewDrawerProps {
-  artifact: PreviewArtifact | null;
+  artifact: ArtifactPreviewSelection | null;
   onClose: () => void;
+  onRequestRevision?: (artifact: StoredArtifactPreview) => void;
+  onArtifactCreated?: (artifact: ArtifactRecord, source: StoredArtifactPreview) => void;
 }
 
 type ViewportPreset = "desktop" | "tablet" | "mobile";
@@ -70,10 +80,13 @@ function downloadArtifactFile(artifact: PreviewArtifact): void {
   URL.revokeObjectURL(url);
 }
 
-export function ArtifactPreviewDrawer({
+function InlineArtifactPreviewDrawer({
   artifact,
   onClose,
-}: ArtifactPreviewDrawerProps) {
+}: {
+  artifact: PreviewArtifact | null;
+  onClose: () => void;
+}) {
   const reducedMotion = usePrefersReducedMotion();
   const [tab, setTab] = React.useState<"preview" | "source">("preview");
   const [viewport, setViewport] = React.useState<ViewportPreset>("desktop");
@@ -445,6 +458,305 @@ export function ArtifactPreviewDrawer({
       </div>
     </motion.aside>
   );
+}
+
+const PREVIEWABLE_FORMATS = new Set([
+  "pdf",
+  "png",
+  "svg",
+  "html",
+  "txt",
+  "md",
+  "csv",
+  "json",
+  "yaml",
+]);
+
+function makeArtifactOperationId(): string {
+  return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `artifact-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+type StoredPreviewContent =
+  | { kind: "url"; url: string }
+  | { kind: "text"; content: string }
+  | null;
+
+function StoredArtifactPreviewDrawer({
+  artifact,
+  onClose,
+  onRequestRevision,
+  onArtifactCreated,
+}: {
+  artifact: StoredArtifactPreview;
+  onClose: () => void;
+  onRequestRevision?: (artifact: StoredArtifactPreview) => void;
+  onArtifactCreated?: (artifact: ArtifactRecord, source: StoredArtifactPreview) => void;
+}) {
+  const reducedMotion = usePrefersReducedMotion();
+  const [metadata, setMetadata] = React.useState<ArtifactRecord | null>(null);
+  const [metadataState, setMetadataState] = React.useState<"loading" | "ready" | "missing">("loading");
+  const [previewState, setPreviewState] = React.useState<"loading" | "ready" | "unsupported" | "error">("loading");
+  const [previewContent, setPreviewContent] = React.useState<StoredPreviewContent>(null);
+  const [capabilities, setCapabilities] = React.useState<Awaited<ReturnType<typeof nexusApi.fetchArtifactCapabilities>> | null>(null);
+  const [targetFormat, setTargetFormat] = React.useState("");
+  const [isDownloading, setIsDownloading] = React.useState(false);
+  const [isConverting, setIsConverting] = React.useState(false);
+  const [actionError, setActionError] = React.useState<string | null>(null);
+  const [previewRevision, setPreviewRevision] = React.useState(0);
+
+  React.useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+    setMetadata(null);
+    setMetadataState("loading");
+    setPreviewContent(null);
+    setPreviewState("loading");
+    setCapabilities(null);
+    setActionError(null);
+
+    if (artifact.status === "failed") {
+      setMetadataState("ready");
+      setPreviewState("error");
+      return () => controller.abort();
+    }
+
+    void nexusApi.fetchArtifactMetadata(artifact.id, controller.signal).then((record) => {
+      if (!active) return;
+      setMetadata(record);
+      setMetadataState("ready");
+    }).catch(() => {
+      if (!active) return;
+      setMetadataState("missing");
+    });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [artifact.id, artifact.status]);
+
+  React.useEffect(() => {
+    if (metadata?.status !== "complete") return;
+    const controller = new AbortController();
+    let active = true;
+    void nexusApi.fetchArtifactCapabilities(controller.signal).then((result) => {
+      if (active) setCapabilities(result);
+    }).catch(() => {
+      if (active) setCapabilities(null);
+    });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [metadata?.id, metadata?.status]);
+
+  React.useEffect(() => {
+    if (metadata?.status !== "complete") return;
+    const format = metadata.format.toLowerCase();
+    if (!PREVIEWABLE_FORMATS.has(format)) {
+      setPreviewState("unsupported");
+      setPreviewContent(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    let active = true;
+    let objectUrl: string | null = null;
+    setPreviewState("loading");
+    setPreviewContent(null);
+    void nexusApi.previewArtifact(artifact.id, controller.signal).then(async (blob) => {
+      if (format === "txt" || format === "md" || format === "csv" || format === "json" || format === "yaml") {
+        const content = await blob.text();
+        if (active) {
+          setPreviewContent({ kind: "text", content });
+          setPreviewState("ready");
+        }
+        return;
+      }
+      objectUrl = URL.createObjectURL(blob);
+      if (active) {
+        setPreviewContent({ kind: "url", url: objectUrl });
+        setPreviewState("ready");
+      }
+    }).catch(() => {
+      if (active) setPreviewState("error");
+    });
+
+    return () => {
+      active = false;
+      controller.abort();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [artifact.id, metadata?.format, metadata?.status, previewRevision]);
+
+  React.useEffect(() => {
+    if (!metadata) return;
+    const formats = Object.entries(capabilities?.formats ?? {})
+      .filter(([format, status]) => status === "available" && format !== metadata.format)
+      .map(([format]) => format as ArtifactFormat);
+    if (!formats.includes(targetFormat as ArtifactFormat)) {
+      setTargetFormat(formats[0] ?? "");
+    }
+  }, [capabilities, metadata, targetFormat]);
+
+  React.useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  const canUseActions = metadata?.status === "complete";
+  const availableFormats = Object.entries(capabilities?.formats ?? {})
+    .filter(([format, status]) => status === "available" && format !== metadata?.format)
+    .map(([format]) => format as ArtifactFormat);
+  const canConvert = capabilities?.operations.convert === "available" && availableFormats.length > 0;
+
+  const handleDownload = async () => {
+    if (!metadata || !canUseActions) return;
+    setActionError(null);
+    setIsDownloading(true);
+    try {
+      const blob = await nexusApi.downloadArtifact(artifact.id);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = metadata.filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Download failed");
+    } finally {
+      setIsDownloading(false);
+    }
+  };
+
+  const handleConvert = async () => {
+    if (!metadata || !targetFormat || !canConvert) return;
+    setActionError(null);
+    setIsConverting(true);
+    try {
+      const record = await nexusApi.convertArtifact(
+        artifact.id,
+        targetFormat as ArtifactFormat,
+        makeArtifactOperationId(),
+      );
+      onArtifactCreated?.(record, artifact);
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Conversion failed");
+    } finally {
+      setIsConverting(false);
+    }
+  };
+
+  const renderStoredPreview = () => {
+    if (metadataState === "loading") {
+      return <p role="status" className="p-5 text-sm text-[var(--text-secondary)]">Loading artifact…</p>;
+    }
+    if (artifact.status === "failed" || metadata?.status === "failed") {
+      return <p role="alert" className="m-5 rounded-lg border border-[var(--status-danger)]/40 bg-[var(--status-danger-bg)] p-4 text-sm text-[#fca5a5]">Validation failed. Friday can revise the artifact and try again.</p>;
+    }
+    if (metadataState === "missing") {
+      return <p role="alert" className="m-5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-2)] p-4 text-sm text-[var(--text-secondary)]">This artifact is no longer available. It may have been removed from storage.</p>;
+    }
+    if (previewState === "unsupported") {
+      return <p className="m-5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-2)] p-4 text-sm text-[var(--text-secondary)]">Preview unavailable for {metadata?.format.toUpperCase()}. Download the file to open it.</p>;
+    }
+    if (previewState === "error") {
+      return <p role="alert" className="m-5 rounded-lg border border-[var(--status-warning)]/40 bg-[var(--status-warning-bg)] p-4 text-sm text-[var(--text-secondary)]">The preview could not be loaded. You can still download the file.</p>;
+    }
+    if (previewState === "loading" || !previewContent) {
+      return <p role="status" className="p-5 text-sm text-[var(--text-secondary)]">Loading preview…</p>;
+    }
+    if (previewContent.kind === "text") {
+      return <ScrollArea className="h-full"><pre className="whitespace-pre-wrap p-4 font-mono text-xs leading-relaxed text-[var(--text-primary)]">{previewContent.content}</pre></ScrollArea>;
+    }
+    if (metadata?.format.toLowerCase() === "png" || metadata?.format.toLowerCase() === "svg") {
+      return <div className="flex h-full items-center justify-center overflow-auto bg-[var(--bg-base)] p-4"><img src={previewContent.url} alt={metadata.filename} className="max-h-full max-w-full object-contain" /></div>;
+    }
+    return <iframe title={`${metadata?.format.toUpperCase()} preview: ${metadata?.filename}`} src={previewContent.url} sandbox="" className="h-full min-h-[360px] w-full bg-[var(--bg-base)]" />;
+  };
+
+  return (
+    <motion.aside
+      key="stored-artifact-preview-drawer"
+      initial={reducedMotion ? false : { x: 24, opacity: 0 }}
+      animate={{ x: 0, opacity: 1 }}
+      transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+      aria-label="Stored artifact preview"
+      className="fixed inset-0 z-40 flex flex-col border-l border-[var(--border-subtle)] bg-[var(--surface-1)] lg:static lg:z-auto lg:h-full lg:w-[48%] lg:min-w-[400px] lg:max-w-[680px] lg:shrink-0"
+    >
+      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4">
+        <div className="flex min-w-0 items-center gap-2">
+          <Badge variant="accent" className="uppercase">{metadata?.format ?? artifact.format}</Badge>
+          <h2 className="truncate text-[13px] font-medium text-[var(--text-primary)]">{metadata?.filename ?? artifact.filename}</h2>
+          {metadata && <span className="hidden shrink-0 text-[11px] text-[var(--text-muted)] sm:inline">{metadata.version > 1 ? `v${metadata.version}` : ""}</span>}
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          {canUseActions && (
+            <>
+              {onRequestRevision && <button type="button" onClick={() => onRequestRevision({ ...toChatArtifactMeta(metadata!), source: "stored", messageId: artifact.messageId, threadId: artifact.threadId })} className="hidden h-8 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 text-xs text-[var(--text-secondary)] hover:border-[var(--accent-signal)] hover:text-[var(--text-primary)] sm:inline-flex">Ask Friday to revise</button>}
+              <button type="button" onClick={() => setPreviewRevision((value) => value + 1)} aria-label="Reload preview" title="Reload preview" className="inline-flex size-8 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"><RotateCcw className="size-3.5" strokeWidth={1.5} /></button>
+              <button type="button" onClick={() => void handleDownload()} disabled={isDownloading} aria-label="Download artifact" title="Download file" className="inline-flex size-8 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50"><Download className="size-3.5" strokeWidth={1.5} /></button>
+            </>
+          )}
+          <button type="button" onClick={onClose} aria-label="Close preview" className="inline-flex size-8 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"><X className="size-4" strokeWidth={1.5} /></button>
+        </div>
+      </header>
+
+      {canUseActions && (
+        <div className="flex shrink-0 flex-col gap-2 border-b border-[var(--border-subtle)] px-4 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs text-[var(--text-muted)]">{metadata?.size_bytes.toLocaleString()} bytes</span>
+            {canConvert && (
+              <div className="flex items-center gap-2">
+                <label htmlFor="artifact-convert-format" className="text-xs text-[var(--text-secondary)]">Convert to</label>
+                <select id="artifact-convert-format" aria-label="Convert artifact to" value={targetFormat} onChange={(event) => setTargetFormat(event.target.value)} className="h-8 rounded-md border border-[var(--border-default)] bg-[var(--bg-base)] px-2 text-xs text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-signal)]">
+                  {availableFormats.map((format) => <option key={format} value={format}>{format.toUpperCase()}</option>)}
+                </select>
+                <button type="button" onClick={() => void handleConvert()} disabled={isConverting || !targetFormat} className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[var(--accent-signal)] px-2.5 text-xs font-medium text-[var(--bg-base)] hover:brightness-110 disabled:opacity-50">
+                  {isConverting ? <span>Converting…</span> : <><FileText className="size-3.5" /><span>Convert</span></>}
+                </button>
+              </div>
+            )}
+          </div>
+          {canConvert && <p role="note" className="text-[11px] leading-relaxed text-[var(--text-muted)]">Conversion extracts text; charts, images, layout, styling, and calculated formula results may be lost. Review the new file before sharing.</p>}
+        </div>
+      )}
+
+      {actionError && <p role="alert" className="border-b border-[var(--status-danger)]/30 bg-[var(--status-danger-bg)] px-4 py-2 text-xs text-[#fca5a5]">{actionError}</p>}
+      <div className="min-h-0 flex-1 overflow-hidden">{renderStoredPreview()}</div>
+    </motion.aside>
+  );
+}
+
+export function ArtifactPreviewDrawer({
+  artifact,
+  onClose,
+  onRequestRevision,
+  onArtifactCreated,
+}: ArtifactPreviewDrawerProps) {
+  if (!artifact) return null;
+  if (isStoredArtifact(artifact)) {
+    return (
+      <StoredArtifactPreviewDrawer
+        artifact={artifact}
+        onClose={onClose}
+        onRequestRevision={onRequestRevision}
+        onArtifactCreated={onArtifactCreated}
+      />
+    );
+  }
+  return <InlineArtifactPreviewDrawer artifact={artifact} onClose={onClose} />;
+}
+
+function isStoredArtifact(artifact: ArtifactPreviewSelection): artifact is StoredArtifactPreview {
+  return "source" in artifact && artifact.source === "stored";
 }
 
 export default ArtifactPreviewDrawer;

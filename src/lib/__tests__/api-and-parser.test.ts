@@ -113,7 +113,100 @@ describe("nexusApi.setProtocol & auth", () => {
   });
 });
 
+describe("nexusApi native artifacts", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    setAuthToken("artifact-auth-token");
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    localStorage.clear();
+  });
+
+  it("fetches metadata and binary preview/download with the existing bearer token", async () => {
+    const record = {
+      id: "A".repeat(24),
+      filename: "brief.pdf",
+      format: "pdf",
+      mime_type: "application/pdf",
+      size_bytes: 64,
+      sha256: "a".repeat(64),
+      created_at: "2026-11-29T00:00:00Z",
+      conversation_id: "chat-1",
+      turn_id: "turn-1",
+      parent_id: null,
+      version: 1,
+      status: "complete",
+      renderer: "reportlab",
+      renderer_version: null,
+      validation: {},
+    };
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    fetchSpy
+      .mockResolvedValueOnce(new Response(JSON.stringify(record), { status: 200 }))
+      .mockResolvedValueOnce(new Response("%PDF preview", { status: 200, headers: { "Content-Type": "application/pdf" } }))
+      .mockResolvedValueOnce(new Response("%PDF download", { status: 200, headers: { "Content-Type": "application/pdf" } }));
+
+    await expect(nexusApi.fetchArtifactMetadata(record.id)).resolves.toEqual(record);
+    await expect(nexusApi.previewArtifact(record.id)).resolves.toBeInstanceOf(Blob);
+    await expect(nexusApi.downloadArtifact(record.id)).resolves.toBeInstanceOf(Blob);
+
+    expect(fetchSpy.mock.calls.map(([url, init]) => [url, init?.method ?? "GET"])).toEqual([
+      [`/api/artifacts/${record.id}`, "GET"],
+      [`/api/artifacts/${record.id}/preview`, "GET"],
+      [`/api/artifacts/${record.id}/download`, "GET"],
+    ]);
+    for (const [, init] of fetchSpy.mock.calls) {
+      expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer artifact-auth-token");
+    }
+  });
+
+  it("sends typed revision and conversion requests with explicit operation turn ids", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async () =>
+      new Response(JSON.stringify({ id: "B".repeat(24), filename: "brief-v2.pdf" }), { status: 201 }),
+    );
+    const spec = { format: "pdf" as const, title: "Brief v2", content: [{ type: "paragraph", text: "Updated" }] };
+
+    await nexusApi.reviseArtifact("A".repeat(24), spec, "turn-revise");
+    await nexusApi.convertArtifact("A".repeat(24), "csv", "turn-convert");
+
+    expect(fetchSpy.mock.calls.map(([url]) => url)).toEqual([
+      `/api/artifacts/${"A".repeat(24)}/revise`,
+      `/api/artifacts/${"A".repeat(24)}/convert`,
+    ]);
+    expect(JSON.parse(String(fetchSpy.mock.calls[0]?.[1]?.body))).toEqual({ turn_id: "turn-revise", spec });
+    expect(JSON.parse(String(fetchSpy.mock.calls[1]?.[1]?.body))).toEqual({ turn_id: "turn-convert", target_format: "csv" });
+  });
+});
+
 describe("parseSseStream", () => {
+  it("preserves artifact handle events in the chat stream", async () => {
+    const artifact = {
+      id: "A".repeat(24),
+      filename: "notes.pdf",
+      format: "pdf",
+      mime_type: "application/pdf",
+      size_bytes: 512,
+      sha256: "a".repeat(64),
+      turn_id: "turn-1",
+    };
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(`event: artifact\ndata: ${JSON.stringify({ turn_id: "turn-1", artifact })}\n\n`, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      }),
+    );
+    const received: unknown[] = [];
+
+    await nexusApi.streamChat(
+      { messages: [{ role: "user", content: "Create a PDF" }] },
+      (event) => received.push(event),
+    );
+
+    expect(received).toEqual([{ type: "artifact", data: { turn_id: "turn-1", artifact } }]);
+  });
+
   it("reconstructs multi-chunk SSE frames split across lines and boundaries", async () => {
     const encoder = new TextEncoder();
     const chunks = [

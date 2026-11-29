@@ -1,0 +1,39 @@
+{
+  "name": "@aoi/openclaw-artifacts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run --config ./vitest.config.ts",
+    "plugin:build": "npm run build && openclaw plugins build --root . --entry ./dist/index.js",
+    "plugin:validate": "npm run build && openclaw plugins validate --root . --entry ./dist/index.js"
+  },
+  "files": [
+    "dist",
+    "openclaw.plugin.json",
+    "README.md"
+  ],
+  "peerDependencies": {
+    "openclaw": "2026.11.4"
+  },
+  "dependencies": {
+    "typebox": "1.1.38"
+  },
+  "devDependencies": {
+    "openclaw": "2026.11.4",
+    "typescript": "7.0.2",
+    "vitest": "3.2.4"
+  },
+  "openclaw": {
+    "extensions": [
+      "./dist/index.js"
+    ],
+    "compat": {
+      "pluginApi": "2026.11.4"
+    },
+    "build": {
+      "openclawVersion": "2026.11.4"
+    }
+  }
+}

@@ -1,4 +1,8 @@
 import type {
+  ArtifactCapabilities,
+  ArtifactFormat,
+  ArtifactRecord,
+  ArtifactSpec,
   AlertRuleItem,
   AutomationsOverviewResponse,
   CanonicalIntelNode,
@@ -80,13 +84,13 @@ export function setAuthToken(token: string | null): void {
   }
 }
 
-function buildHeaders(method: string, hasBody: boolean): Headers {
+function buildHeaders(method: string, hasBody: boolean, authenticatedRead = false): Headers {
   const headers = new Headers();
   if (hasBody) {
     headers.set("Content-Type", "application/json");
   }
   const upper = method.toUpperCase();
-  if (upper === "POST" || upper === "PUT" || upper === "DELETE") {
+  if (authenticatedRead || upper === "POST" || upper === "PUT" || upper === "DELETE") {
     const token = getAuthToken();
     if (token) {
       headers.set("Authorization", `Bearer ${token}`);
@@ -130,10 +134,14 @@ async function ensureOk(response: Response): Promise<Response> {
   return response;
 }
 
-async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
+async function requestJson<T>(
+  url: string,
+  init: RequestInit = {},
+  authenticatedRead = false,
+): Promise<T> {
   const method = (init.method ?? "GET").toUpperCase();
   const hasBody = init.body !== undefined;
-  const headers = buildHeaders(method, hasBody);
+  const headers = buildHeaders(method, hasBody, authenticatedRead);
   if (init.headers) {
     new Headers(init.headers).forEach((val, key) => {
       headers.set(key, val);
@@ -147,6 +155,22 @@ async function requestJson<T>(url: string, init: RequestInit = {}): Promise<T> {
   });
   await ensureOk(response);
   return (await response.json()) as T;
+}
+
+async function requestArtifactBlob(url: string, signal?: AbortSignal): Promise<Blob> {
+  const response = await fetch(url, {
+    method: "GET",
+    headers: buildHeaders("GET", false, true),
+    signal,
+  });
+  await ensureOk(response);
+  return response.blob();
+}
+
+function createArtifactTurnId(): string {
+  return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `artifact-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
 function dispatchSseFrame<T>(
@@ -297,6 +321,48 @@ function applyProviderHeaders(
 }
 
 export const nexusApi = {
+  fetchArtifactMetadata(artifactId: string, signal?: AbortSignal): Promise<ArtifactRecord> {
+    return requestJson<ArtifactRecord>(
+      `/api/artifacts/${encodeURIComponent(artifactId)}`,
+      { signal },
+      true,
+    );
+  },
+
+  previewArtifact(artifactId: string, signal?: AbortSignal): Promise<Blob> {
+    return requestArtifactBlob(`/api/artifacts/${encodeURIComponent(artifactId)}/preview`, signal);
+  },
+
+  downloadArtifact(artifactId: string, signal?: AbortSignal): Promise<Blob> {
+    return requestArtifactBlob(`/api/artifacts/${encodeURIComponent(artifactId)}/download`, signal);
+  },
+
+  reviseArtifact(
+    artifactId: string,
+    spec: ArtifactSpec,
+    turnId = createArtifactTurnId(),
+  ): Promise<ArtifactRecord> {
+    return requestJson<ArtifactRecord>(`/api/artifacts/${encodeURIComponent(artifactId)}/revise`, {
+      method: "POST",
+      body: JSON.stringify({ turn_id: turnId, spec }),
+    });
+  },
+
+  convertArtifact(
+    artifactId: string,
+    targetFormat: ArtifactFormat,
+    turnId = createArtifactTurnId(),
+  ): Promise<ArtifactRecord> {
+    return requestJson<ArtifactRecord>(`/api/artifacts/${encodeURIComponent(artifactId)}/convert`, {
+      method: "POST",
+      body: JSON.stringify({ turn_id: turnId, target_format: targetFormat }),
+    });
+  },
+
+  fetchArtifactCapabilities(signal?: AbortSignal): Promise<ArtifactCapabilities> {
+    return requestJson<ArtifactCapabilities>("/api/artifacts/capabilities", { signal }, true);
+  },
+
   fetchChatStatus(
     override?: ChatProviderOverride | null,
   ): Promise<ChatStatusResponse> {
@@ -325,7 +391,7 @@ export const nexusApi = {
     await parseSseStream<ChatStreamEvent["data"]>(
       response,
       (eventName, data) => {
-        if (eventName === "meta" || eventName === "delta" || eventName === "done") {
+        if (eventName === "meta" || eventName === "delta" || eventName === "artifact" || eventName === "done") {
           onEvent({ type: eventName, data } as ChatStreamEvent);
         }
       },

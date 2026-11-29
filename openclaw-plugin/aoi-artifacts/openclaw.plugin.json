@@ -1,0 +1,53 @@
+{
+  "id": "aoi-artifacts",
+  "name": "AOI Artifacts",
+  "description": "Create, revise, convert, and explicitly deliver validated AOI artifacts.",
+  "version": "0.1.0",
+  "configSchema": {
+    "type": "object",
+    "required": [
+      "baseUrl",
+      "apiToken"
+    ],
+    "properties": {
+      "baseUrl": {
+        "type": "string",
+        "format": "uri",
+        "description": "Root URL of the authenticated AOI Bridge API."
+      },
+      "apiToken": {
+        "type": "string",
+        "minLength": 1,
+        "description": "SecretRef-backed AOI Bridge bearer token."
+      }
+    },
+    "additionalProperties": false
+  },
+  "activation": {
+    "onStartup": true,
+    "onCapabilities": [
+      "tool",
+      "hook"
+    ]
+  },
+  "configContracts": {
+    "secretInputs": {
+      "paths": [
+        {
+          "path": "apiToken",
+          "expected": "string",
+          "ownerKind": "capability"
+        }
+      ]
+    }
+  },
+  "contracts": {
+    "tools": [
+      "create_artifact",
+      "revise_artifact",
+      "convert_artifact",
+      "deliver_artifact",
+      "get_artifact_capabilities"
+    ]
+  }
+}

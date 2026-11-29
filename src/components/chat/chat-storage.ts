@@ -1,4 +1,6 @@
 import type {
+  ArtifactRecord,
+  ChatArtifactMeta,
   ChatProviderOverride,
   ChatThread,
 } from "@/types/nexus";
@@ -14,6 +16,36 @@ export interface PreviewArtifact {
   title: string;
   content: string;
   language?: string;
+}
+
+export type StoredArtifactPreview = ChatArtifactMeta & {
+  source: "stored";
+  messageId?: string;
+  threadId?: string;
+};
+
+export type ArtifactPreviewSelection = PreviewArtifact | StoredArtifactPreview;
+
+export function toChatArtifactMeta(record: ArtifactRecord): ChatArtifactMeta {
+  return {
+    id: record.id,
+    filename: record.filename,
+    format: record.format,
+    mime_type: record.mime_type,
+    size_bytes: record.size_bytes,
+    sha256: record.sha256,
+    turn_id: record.turn_id,
+    parent_id: record.parent_id,
+    version: record.version,
+    status: record.status,
+  };
+}
+
+export function formatArtifactFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "Unknown size";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
 export function loadChatThreads(): ChatThread[] {

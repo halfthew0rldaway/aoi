@@ -9,8 +9,9 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { FridayChatView } from "@/components/chat/FridayChatView";
+import { saveChatThreads } from "@/components/chat/chat-storage";
 import { nexusApi } from "@/lib/api";
-import type { ChatStatusResponse, PulseData } from "@/types/nexus";
+import type { ArtifactRecord, ChatStatusResponse, ChatThread, PulseData } from "@/types/nexus";
 
 const SAMPLE_PULSE: PulseData = {
   mood: {
@@ -60,6 +61,55 @@ const SAMPLE_STATUS: ChatStatusResponse = {
   },
 };
 
+function makeArtifact(format: string = "pdf", status: "complete" | "failed" = "complete"): ArtifactRecord {
+  return {
+    id: "A".repeat(24),
+    filename: `brief.${format}`,
+    format,
+    mime_type: format === "pdf" ? "application/pdf" : "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    size_bytes: 2048,
+    sha256: "a".repeat(64),
+    created_at: "2026-11-29T00:00:00Z",
+    conversation_id: "thread-restore",
+    turn_id: "turn-current",
+    parent_id: null,
+    version: 1,
+    status,
+    renderer: "test-renderer",
+    renderer_version: null,
+    validation: status === "failed" ? { errors: ["Required content is missing"] } : { valid: true },
+  };
+}
+
+function mockArtifactStream(artifact: ArtifactRecord) {
+  vi.spyOn(nexusApi, "streamChat").mockImplementation(async (_payload, onEvent) => {
+    onEvent({
+      type: "meta",
+      data: {
+        engine: "local_brain",
+        model: "friday-local-brain",
+        fallback: false,
+        recall_count: 0,
+        recalled_rules: [],
+        recalled_edges: [],
+        latency_ms: 1,
+        turn_id: artifact.turn_id,
+      },
+    });
+    onEvent({ type: "artifact", data: { turn_id: artifact.turn_id, artifact } });
+    onEvent({
+      type: "done",
+      data: {
+        full_text: "Your file is ready.",
+        engine: "local_brain",
+        model: "friday-local-brain",
+        fallback: false,
+        latency_ms: 2,
+      },
+    });
+  });
+}
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -67,6 +117,140 @@ afterEach(() => {
 });
 
 describe("FridayChatView (Main Room, Live Preview, Voice & Fallbacks)", () => {
+  it("shows a received native artifact card and previews a PDF from authenticated bytes", async () => {
+    vi.spyOn(nexusApi, "fetchChatStatus").mockResolvedValue(SAMPLE_STATUS);
+    const artifact = makeArtifact();
+    mockArtifactStream(artifact);
+    vi.spyOn(nexusApi, "fetchArtifactMetadata").mockResolvedValue(artifact);
+    vi.spyOn(nexusApi, "previewArtifact").mockResolvedValue(new Blob(["%PDF-1.7"], { type: "application/pdf" }));
+
+    render(<FridayChatView pulse={SAMPLE_PULSE} onAuthRequired={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText(/Message Friday/i), { target: { value: "Create a PDF" } });
+    fireEvent.click(screen.getByRole("button", { name: /Send message to Friday/i }));
+
+    const cardButton = await screen.findByRole("button", { name: /Preview brief\.pdf/i });
+    expect(screen.getByText(/2 KB/)).toBeInTheDocument();
+    fireEvent.click(cardButton);
+
+    expect(await screen.findByTitle("PDF preview: brief.pdf")).toBeInTheDocument();
+    expect(nexusApi.fetchArtifactMetadata).toHaveBeenCalledWith(artifact.id, expect.any(AbortSignal));
+    expect(nexusApi.previewArtifact).toHaveBeenCalledWith(artifact.id, expect.any(AbortSignal));
+  });
+
+  it("explains unsupported Office previews and leaves download available", async () => {
+    vi.spyOn(nexusApi, "fetchChatStatus").mockResolvedValue(SAMPLE_STATUS);
+    const artifact = makeArtifact("docx");
+    mockArtifactStream(artifact);
+    vi.spyOn(nexusApi, "fetchArtifactMetadata").mockResolvedValue(artifact);
+    const previewSpy = vi.spyOn(nexusApi, "previewArtifact");
+
+    render(<FridayChatView pulse={SAMPLE_PULSE} onAuthRequired={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText(/Message Friday/i), { target: { value: "Create a document" } });
+    fireEvent.click(screen.getByRole("button", { name: /Send message to Friday/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Preview brief\.docx/i }));
+
+    expect(await screen.findByText(/Preview unavailable for DOCX/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Download artifact/i })).toBeEnabled();
+    expect(previewSpy).not.toHaveBeenCalled();
+  });
+
+  it("shows failed validation and hides file actions", async () => {
+    vi.spyOn(nexusApi, "fetchChatStatus").mockResolvedValue(SAMPLE_STATUS);
+    const artifact = makeArtifact("pdf", "failed");
+    mockArtifactStream(artifact);
+    const metadataSpy = vi.spyOn(nexusApi, "fetchArtifactMetadata");
+
+    render(<FridayChatView pulse={SAMPLE_PULSE} onAuthRequired={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText(/Message Friday/i), { target: { value: "Create a PDF" } });
+    fireEvent.click(screen.getByRole("button", { name: /Send message to Friday/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Preview brief\.pdf/i }));
+
+    const drawer = await screen.findByRole("complementary", { name: /Stored artifact preview/i });
+    expect(within(drawer).getByRole("alert")).toHaveTextContent(/Validation failed/i);
+    expect(screen.queryByRole("button", { name: /Download artifact/i })).not.toBeInTheDocument();
+    expect(metadataSpy).not.toHaveBeenCalled();
+  });
+
+  it("shows a recovery state when a stored chat artifact is missing", async () => {
+    vi.spyOn(nexusApi, "fetchChatStatus").mockResolvedValue(SAMPLE_STATUS);
+    const artifact = makeArtifact();
+    mockArtifactStream(artifact);
+    vi.spyOn(nexusApi, "fetchArtifactMetadata").mockRejectedValue(new Error("Artifact not found"));
+
+    render(<FridayChatView pulse={SAMPLE_PULSE} onAuthRequired={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText(/Message Friday/i), { target: { value: "Create a PDF" } });
+    fireEvent.click(screen.getByRole("button", { name: /Send message to Friday/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Preview brief\.pdf/i }));
+
+    expect(await screen.findByText(/This artifact is no longer available/i)).toBeInTheDocument();
+  });
+
+  it("offers a revision draft and converts an artifact into a persisted new card", async () => {
+    vi.spyOn(nexusApi, "fetchChatStatus").mockResolvedValue(SAMPLE_STATUS);
+    const artifact = makeArtifact();
+    mockArtifactStream(artifact);
+    vi.spyOn(nexusApi, "fetchArtifactMetadata").mockResolvedValue(artifact);
+    vi.spyOn(nexusApi, "previewArtifact").mockResolvedValue(new Blob(["%PDF-1.7"], { type: "application/pdf" }));
+    vi.spyOn(nexusApi, "fetchArtifactCapabilities").mockResolvedValue({
+      formats: { pdf: "available", csv: "available" },
+      operations: { convert: "available" },
+      max_artifact_bytes: 8_000_000,
+    } as never);
+    const convertSpy = vi.spyOn(nexusApi, "convertArtifact").mockResolvedValue({ ...artifact, id: "B".repeat(24), filename: "brief.csv", format: "csv" });
+
+    render(<FridayChatView pulse={SAMPLE_PULSE} onAuthRequired={vi.fn()} />);
+    fireEvent.change(screen.getByLabelText(/Message Friday/i), { target: { value: "Create a PDF" } });
+    fireEvent.click(screen.getByRole("button", { name: /Send message to Friday/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Preview brief\.pdf/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Ask Friday to revise/i }));
+    expect((screen.getByLabelText(/Message Friday/i) as HTMLTextAreaElement).value).toContain(artifact.id);
+
+    fireEvent.click(screen.getByRole("button", { name: /Preview Canvas/i }));
+    fireEvent.change(await screen.findByLabelText(/Convert artifact to/i), { target: { value: "csv" } });
+    expect(screen.getByText(/Conversion extracts text; charts, images, layout, styling, and calculated formula results may be lost/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Convert$/i }));
+
+    await waitFor(() => expect(convertSpy).toHaveBeenCalledWith(artifact.id, "csv", expect.any(String)));
+    expect(await screen.findByRole("button", { name: /Preview brief\.csv/i })).toBeInTheDocument();
+  }, 10000);
+
+  it("restores native artifact cards from saved chat threads without storing file bytes", async () => {
+    vi.spyOn(nexusApi, "fetchChatStatus").mockResolvedValue(SAMPLE_STATUS);
+    const artifact = makeArtifact();
+    const thread: ChatThread = {
+      id: "thread-restore",
+      title: "Saved artifact",
+      updatedAt: Date.now(),
+      messages: [{
+        id: "assistant-saved",
+        role: "assistant",
+        content: "Your file is ready.",
+        createdAt: Date.now(),
+        status: "done",
+        artifacts: [{
+          id: artifact.id,
+          filename: artifact.filename,
+          format: artifact.format,
+          mime_type: artifact.mime_type,
+          size_bytes: artifact.size_bytes,
+          sha256: artifact.sha256,
+          status: artifact.status,
+          version: artifact.version,
+          turn_id: artifact.turn_id,
+          parent_id: artifact.parent_id,
+        }],
+      }],
+    };
+    saveChatThreads([thread]);
+
+    render(<FridayChatView pulse={SAMPLE_PULSE} onAuthRequired={vi.fn()} />);
+
+    expect(await screen.findByRole("button", { name: /Preview brief\.pdf/i })).toBeInTheDocument();
+    const saved = JSON.parse(localStorage.getItem("nexus_friday_threads_v1") || "[]") as Array<{ messages: Array<{ artifacts?: Array<Record<string, unknown>> }> }>;
+    expect(saved[0]?.messages[0]?.artifacts?.[0]).not.toHaveProperty("content");
+    expect(saved[0]?.messages[0]?.artifacts?.[0]).not.toHaveProperty("data_base64");
+  });
+
   it("streams Friday response, auto-opens Live HTML Artifact Preview, and supports clickable links", async () => {
     vi.spyOn(nexusApi, "fetchChatStatus").mockResolvedValue(SAMPLE_STATUS);
     const streamSpy = vi

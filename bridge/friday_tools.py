@@ -65,6 +65,10 @@ MUTATING_TOOLS: frozenset[str] = frozenset(
         "crawl_custom_topic",
         "manage_watchlist",
         "record_episode_outcome",
+        "create_artifact",
+        "revise_artifact",
+        "convert_artifact",
+        "deliver_artifact",
     }
 )
 
@@ -670,6 +674,70 @@ FRIDAY_TOOL_SCHEMAS: list[dict[str, Any]] = [
     },
 ]
 
+from artifacts.models import ArtifactSpec
+
+_ARTIFACT_SPEC_SCHEMA = ArtifactSpec.model_json_schema()
+_ARTIFACT_SPEC_DEFS = {
+    **_ARTIFACT_SPEC_SCHEMA.pop("$defs", {}),
+    "ArtifactSpec": _ARTIFACT_SPEC_SCHEMA,
+}
+
+
+def _artifact_tool_schema(name: str, description: str, properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
+    parameters: dict[str, Any] = {
+        "type": "object",
+        "properties": properties,
+        "required": required,
+        "additionalProperties": False,
+        "$defs": _ARTIFACT_SPEC_DEFS,
+    }
+    return {"type": "function", "function": {"name": name, "description": description, "parameters": parameters}}
+
+
+FRIDAY_TOOL_SCHEMAS.extend(
+    [
+        _artifact_tool_schema(
+            "create_artifact",
+            "Create and validate a real native file, then return its saved metadata. Do not claim success unless this tool returns ok=true.",
+            {"spec": {"$ref": "#/$defs/ArtifactSpec"}},
+            ["spec"],
+        ),
+        _artifact_tool_schema(
+            "revise_artifact",
+            "Create a revised artifact as a new parent-linked version. Use an artifact ID from the current conversation, never invent one.",
+            {
+                "artifact_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{24}$"},
+                "spec": {"$ref": "#/$defs/ArtifactSpec"},
+            },
+            ["artifact_id", "spec"],
+        ),
+        _artifact_tool_schema(
+            "convert_artifact",
+            "Convert an existing artifact using its extractable content and save a linked version. Unsupported conversions return an explicit error.",
+            {
+                "artifact_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{24}$"},
+                "target_format": {"type": "string", "enum": [item.value for item in __import__("artifacts.models", fromlist=["ArtifactFormat"]).ArtifactFormat]},
+            },
+            ["artifact_id", "target_format"],
+        ),
+        _artifact_tool_schema(
+            "deliver_artifact",
+            "Send an existing artifact only after Bleu explicitly asks to send it. This action has an external side effect.",
+            {
+                "artifact_id": {"type": "string", "pattern": "^[A-Za-z0-9_-]{24}$"},
+                "caption": {"type": "string", "maxLength": 1000},
+            },
+            ["artifact_id"],
+        ),
+        _artifact_tool_schema(
+            "get_artifact_capabilities",
+            "Check which artifact formats and operations are available on this AOI Bridge instance.",
+            {},
+            [],
+        ),
+    ]
+)
+
 
 _CITY_ALIASES: dict[str, str] = {
     "jogja": "Yogyakarta",
@@ -964,6 +1032,10 @@ async def execute_friday_tool(
     name: str,
     raw_arguments: str | dict[str, Any] | None,
     store: SnapshotStore,
+    *,
+    artifact_service: Any | None = None,
+    conversation_id: str | None = None,
+    turn_id: str | None = None,
 ) -> str:
     """Execute one allowlisted tool cleanly and return compact JSON string."""
     args: dict[str, Any] = {}
@@ -978,6 +1050,72 @@ async def execute_friday_tool(
             args = {}
 
     try:
+        if name in {
+            "create_artifact",
+            "revise_artifact",
+            "convert_artifact",
+            "deliver_artifact",
+            "get_artifact_capabilities",
+        }:
+            service = artifact_service() if callable(artifact_service) else artifact_service
+            if service is None:
+                return json.dumps({"ok": False, "error": "Artifact service is unavailable."})
+            if name == "get_artifact_capabilities":
+                return json.dumps(
+                    {"ok": True, "capabilities": service.capabilities().model_dump(mode="json")},
+                    ensure_ascii=False,
+                )
+            if name == "deliver_artifact":
+                artifact_id = str(args.get("artifact_id") or "")
+                record = service.get(artifact_id)
+                if record is None:
+                    return json.dumps({"ok": False, "error": "Artifact not found."})
+                if record.status.value != "complete":
+                    return json.dumps({"ok": False, "error": "Artifact is not ready for delivery."})
+                artifact_path = service.store.resolve_path(record.id)
+                if artifact_path is None:
+                    return json.dumps({"ok": False, "error": "Artifact file is unavailable."})
+                if store is None:
+                    return json.dumps({"ok": False, "error": "Friday operations storage is unavailable."})
+                from ops_engine import OpsEngine
+
+                telegram = OpsEngine(store.workspace_dir, auto_init=False)
+                result = await telegram.send_telegram_document(
+                    artifact_path,
+                    filename=record.filename,
+                    artifact_id=record.id,
+                    caption=str(args.get("caption") or "").strip() or None,
+                )
+                return json.dumps(result, ensure_ascii=False)
+            if not turn_id or not conversation_id and name == "create_artifact":
+                return json.dumps({"ok": False, "error": "Server turn context is missing; no artifact was created."})
+            if name == "create_artifact":
+                from artifacts.models import ArtifactSpec
+
+                record = await asyncio.to_thread(
+                    service.create,
+                    ArtifactSpec.model_validate(args.get("spec")),
+                    conversation_id=conversation_id,
+                    turn_id=turn_id,
+                )
+            elif name == "revise_artifact":
+                from artifacts.models import ArtifactSpec
+
+                record = await asyncio.to_thread(
+                    service.revise,
+                    str(args.get("artifact_id") or ""),
+                    ArtifactSpec.model_validate(args.get("spec")),
+                    turn_id=turn_id,
+                )
+            else:
+                record = await asyncio.to_thread(
+                    service.convert,
+                    str(args.get("artifact_id") or ""),
+                    str(args.get("target_format") or ""),
+                    turn_id=turn_id,
+                )
+            return json.dumps({"ok": True, "artifact": record.model_dump(mode="json")}, ensure_ascii=False)
+
         if name == "rollback_learning_batch":
             return json.dumps(
                 {"ok": False, "error": "Batch rollback requires an explicit authenticated API action."},

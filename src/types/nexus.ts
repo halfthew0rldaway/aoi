@@ -645,7 +645,8 @@ export type ChatEngineId =
   | "remote_llm"
   | "openclaw_gateway"
   | "ollama"
-  | "local_brain";
+  | "local_brain"
+  | "artifact_renderer";
 
 export type ChatStatusResponse = {
   ok: boolean;
@@ -691,11 +692,60 @@ export type ChatAttachmentMeta = {
   previewUrl?: string;
 };
 
+export type ArtifactFormat =
+  | "pdf"
+  | "docx"
+  | "xlsx"
+  | "pptx"
+  | "csv"
+  | "txt"
+  | "md"
+  | "json"
+  | "yaml"
+  | "html"
+  | "svg"
+  | "png"
+  | "zip";
+
+export type ArtifactSpec = {
+  format: ArtifactFormat;
+  kind?: string;
+  title?: string;
+  filename?: string | null;
+  page_size?: "A4" | "A5" | "A6" | "Letter" | "Legal" | null;
+  page_width_mm?: number | null;
+  page_height_mm?: number | null;
+  orientation?: "portrait" | "landscape";
+  copies?: number;
+  content?: Array<Record<string, unknown>>;
+  data?: Record<string, unknown> | unknown[] | null;
+  archive_entries?: Record<string, string>;
+  source_artifact_ids?: string[];
+  template_artifact_id?: string | null;
+  preferences?: Record<string, string | number | boolean>;
+  citations?: string[];
+};
+
+export type ArtifactCapabilityStatus =
+  | "available"
+  | "unavailable"
+  | "disabled"
+  | "missing_dependency"
+  | "unauthorized"
+  | "resource_limited";
+
+export type ArtifactCapabilities = {
+  formats: Partial<Record<ArtifactFormat, ArtifactCapabilityStatus>>;
+  operations: Record<string, ArtifactCapabilityStatus>;
+  max_artifact_bytes: number;
+};
+
 export type ChatMessageRecord = {
   id: string;
   role: "user" | "assistant";
   content: string;
   attachments?: ChatAttachmentMeta[];
+  artifacts?: ChatArtifactMeta[];
   createdAt: number;
   engine?: ChatEngineId;
   model?: string;
@@ -719,6 +769,38 @@ export type ChatProviderOverride = {
   model: string;
 };
 
+export type ArtifactRecord = {
+  id: string;
+  filename: string;
+  format: string;
+  mime_type: string;
+  size_bytes: number;
+  sha256: string;
+  created_at: string;
+  conversation_id: string;
+  turn_id: string;
+  parent_id: string | null;
+  version: number;
+  status: "complete" | "failed";
+  renderer: string | null;
+  renderer_version: string | null;
+  validation: Record<string, unknown>;
+};
+
+export type ChatArtifactMeta = Pick<
+  ArtifactRecord,
+  | "id"
+  | "filename"
+  | "format"
+  | "mime_type"
+  | "size_bytes"
+  | "sha256"
+  | "turn_id"
+  | "parent_id"
+  | "version"
+  | "status"
+>;
+
 export type ChatStreamEvent =
   | {
       type: "meta";
@@ -731,12 +813,20 @@ export type ChatStreamEvent =
         recalled_rules: MemoryRule[];
         recalled_edges: CascadeStep[];
         latency_ms: number;
+        turn_id?: string;
       };
     }
   | {
       type: "delta";
       data: {
         text: string;
+      };
+    }
+  | {
+      type: "artifact";
+      data: {
+        turn_id: string;
+        artifact: ArtifactRecord;
       };
     }
   | {

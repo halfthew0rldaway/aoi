@@ -33,11 +33,14 @@ import {
   deriveThreadTitle,
   exportThreadAsMarkdown,
   extractArtifactsFromMarkdown,
+  formatArtifactFileSize,
   loadChatThreads,
   loadProviderOverride,
   saveChatThreads,
   saveProviderOverride,
-  type PreviewArtifact,
+  toChatArtifactMeta,
+  type ArtifactPreviewSelection,
+  type StoredArtifactPreview,
 } from "@/components/chat/chat-storage";
 import { EngineSettingsDrawer } from "@/components/chat/EngineSettingsDrawer";
 import { MessageContent } from "@/components/chat/MessageContent";
@@ -52,6 +55,8 @@ import { parseMoodDisplay, stripEmojis } from "@/lib/humanize";
 import { cn } from "@/lib/utils";
 import type {
   ChatAttachmentMeta,
+  ChatArtifactMeta,
+  ArtifactRecord,
   ChatMessageRecord,
   ChatProviderOverride,
   ChatStatusResponse,
@@ -110,7 +115,7 @@ interface ChatMessageRowProps {
   onStopSpeaking: () => void;
   onRegenerate: () => void;
   onPushToPocketDock: (msg: ChatMessageRecord) => void;
-  onOpenArtifact: (artifact: PreviewArtifact) => void;
+  onOpenArtifact: (artifact: ArtifactPreviewSelection, messageId?: string) => void;
   onOpenLightbox?: (media: { url: string; name: string; sizeBytes?: number }) => void;
   onOpenCouncil?: () => void;
 }
@@ -278,6 +283,50 @@ const ChatMessageRow = React.memo(function ChatMessageRow({
               </div>
             )}
           </div>
+
+          {msg.artifacts && msg.artifacts.length > 0 && (
+            <section aria-label="Generated files" className="space-y-2">
+              {msg.artifacts.map((artifact) => (
+                <div
+                  key={artifact.id}
+                  className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-2)]/70 px-3 py-2.5"
+                >
+                  <FileText className="size-4 shrink-0 text-[var(--accent-soft)]" strokeWidth={1.6} />
+                  <div className="min-w-0 flex-1">
+                    <div className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+                      {artifact.filename}
+                    </div>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-[var(--text-secondary)]">
+                      <span className="uppercase">{artifact.format}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{formatArtifactFileSize(artifact.size_bytes)}</span>
+                      {artifact.version > 1 && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span>Version {artifact.version}</span>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                  {artifact.status === "failed" && <Badge variant="danger">Validation failed</Badge>}
+                  <button
+                    type="button"
+                    aria-label={`Preview ${artifact.filename}`}
+                    onClick={() =>
+                      onOpenArtifact(
+                        { ...artifact, source: "stored" },
+                        msg.id,
+                      )
+                    }
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--accent-signal)]/40 bg-[var(--bg-base)] px-2.5 text-xs font-medium text-[var(--accent-soft)] transition-colors hover:border-[var(--accent-signal)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-signal)]"
+                  >
+                    <Eye className="size-3.5" strokeWidth={1.6} />
+                    <span>Preview</span>
+                  </button>
+                </div>
+              ))}
+            </section>
+          )}
 
           {/* Message Actions */}
           {!isStreamingMsg && msg.content && (
@@ -953,7 +1002,8 @@ export function FridayChatView({
   const [voiceOpen, setVoiceOpen] = React.useState(false);
   const [handsFree, setHandsFree] = React.useState(true);
   const [activeArtifact, setActiveArtifact] =
-    React.useState<PreviewArtifact | null>(null);
+    React.useState<ArtifactPreviewSelection | null>(null);
+  const [artifactDraft, setArtifactDraft] = React.useState<{ id: string; text: string } | null>(null);
   const [copiedMsgId, setCopiedMsgId] = React.useState<string | null>(null);
   const [pushedMsgId, setPushedMsgId] = React.useState<string | null>(null);
   const [cloudSyncState, setCloudSyncState] = React.useState<"synced" | "local">("local");
@@ -1064,15 +1114,47 @@ export function FridayChatView({
   const messages = activeThread?.messages ?? [];
 
   // Latest previewable artifact in current thread for quick reopen button
-  const latestThreadArtifact = React.useMemo<PreviewArtifact | null>(() => {
+  const latestThreadArtifact = React.useMemo<ArtifactPreviewSelection | null>(() => {
     for (let i = messages.length - 1; i >= 0; i -= 1) {
       const m = messages[i];
       if (m.role !== "assistant") continue;
+      const stored = m.artifacts?.[m.artifacts.length - 1];
+      if (stored) {
+        return {
+          ...stored,
+          source: "stored",
+          messageId: m.id,
+          threadId: activeThread?.id,
+        };
+      }
       const found = extractArtifactsFromMarkdown(m.content);
       if (found.length > 0) return found[found.length - 1];
     }
     return null;
-  }, [messages]);
+  }, [activeThread?.id, messages]);
+
+  const handleOpenArtifact = React.useCallback(
+    (artifact: ArtifactPreviewSelection, messageId?: string) => {
+      if ("source" in artifact && artifact.source === "stored") {
+        setActiveArtifact({
+          ...artifact,
+          messageId: messageId ?? artifact.messageId,
+          threadId: artifact.threadId ?? activeThreadId,
+        });
+        return;
+      }
+      setActiveArtifact(artifact);
+    },
+    [activeThreadId],
+  );
+
+  const handleRequestArtifactRevision = React.useCallback((artifact: StoredArtifactPreview) => {
+    setArtifactDraft({
+      id: makeMessageId(),
+      text: `Please revise "${artifact.filename}" (artifact ID: ${artifact.id}). Preserve its current purpose and content unless I ask to change them. Changes requested: `,
+    });
+    setActiveArtifact(null);
+  }, []);
 
   // Instant scroll during active streaming; smooth scroll when new complete message mounts
   React.useEffect(() => {
@@ -1105,6 +1187,37 @@ export function FridayChatView({
       );
     },
     [],
+  );
+
+  const handleArtifactCreated = React.useCallback(
+    (artifact: ChatArtifactMeta, source: StoredArtifactPreview) => {
+      const targetThreadId = source.threadId ?? activeThreadId;
+      if (!source.messageId || !targetThreadId) return;
+      updateThreadMessages(targetThreadId, (prev) =>
+        prev.map((message) => {
+          if (message.id !== source.messageId) return message;
+          const current = message.artifacts ?? [];
+          return current.some((item) => item.id === artifact.id)
+            ? message
+            : { ...message, artifacts: [...current, artifact] };
+        }),
+      );
+    },
+    [activeThreadId, updateThreadMessages],
+  );
+
+  const handleConvertedArtifact = React.useCallback(
+    (record: ArtifactRecord, source: StoredArtifactPreview) => {
+      const artifact = toChatArtifactMeta(record);
+      handleArtifactCreated(artifact, source);
+      setActiveArtifact({
+        ...artifact,
+        source: "stored",
+        messageId: source.messageId,
+        threadId: source.threadId ?? activeThreadId,
+      });
+    },
+    [activeThreadId, handleArtifactCreated],
   );
 
   const handleStopGeneration = React.useCallback(() => {
@@ -1257,6 +1370,7 @@ export function FridayChatView({
         }
       };
 
+      let currentTurnId: string | undefined;
       try {
         await nexusApi.streamChat(
           {
@@ -1272,6 +1386,7 @@ export function FridayChatView({
           },
           (event) => {
             if (event.type === "meta") {
+              currentTurnId = event.data.turn_id;
               updateThreadMessages(threadId, (prev) =>
                 prev.map((m) =>
                   m.id === assistantId
@@ -1286,6 +1401,25 @@ export function FridayChatView({
                       }
                     : m,
                 ),
+              );
+            } else if (event.type === "artifact") {
+              const record = event.data.artifact;
+              if (
+                !currentTurnId ||
+                event.data.turn_id !== currentTurnId ||
+                record.turn_id !== currentTurnId
+              ) {
+                return;
+              }
+              const artifact = toChatArtifactMeta(record);
+              updateThreadMessages(threadId, (prev) =>
+                prev.map((message) => {
+                  if (message.id !== assistantId) return message;
+                  const current = message.artifacts ?? [];
+                  return current.some((item) => item.id === artifact.id)
+                    ? message
+                    : { ...message, artifacts: [...current, artifact] };
+                }),
               );
             } else if (event.type === "delta") {
               accumulated += event.data.text;
@@ -1728,7 +1862,7 @@ export function FridayChatView({
             {latestThreadArtifact && !activeArtifact && (
               <button
                 type="button"
-                onClick={() => setActiveArtifact(latestThreadArtifact)}
+                onClick={() => handleOpenArtifact(latestThreadArtifact)}
                 className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--accent-signal)]/40 bg-[var(--accent-muted)] px-2.5 text-xs font-medium text-[var(--accent-soft)] transition-colors duration-150 hover:border-[var(--accent-signal)] hover:text-white"
               >
                 <Eye className="size-3.5" strokeWidth={1.5} />
@@ -1883,7 +2017,7 @@ export function FridayChatView({
                   onStopSpeaking={voice.stopSpeaking}
                   onRegenerate={handleRegenerate}
                   onPushToPocketDock={handlePushMessageToPocketDock}
-                  onOpenArtifact={setActiveArtifact}
+                  onOpenArtifact={handleOpenArtifact}
                   onOpenLightbox={setLightboxMedia}
                   onOpenCouncil={onOpenCouncil}
                 />
@@ -1896,8 +2030,14 @@ export function FridayChatView({
         {/* Composer — isolated draft state prevents typing lag across chat history */}
         <ChatComposer
           textareaRef={textareaRef}
-          initialDraft={initialDraft}
-          onInitialDraftConsumed={onInitialDraftConsumed}
+          initialDraft={artifactDraft ?? initialDraft}
+          onInitialDraftConsumed={() => {
+            if (artifactDraft) {
+              setArtifactDraft(null);
+            } else {
+              onInitialDraftConsumed?.();
+            }
+          }}
           isStreaming={isStreaming}
           streamError={streamError}
           isListening={voice.isListening}
@@ -1922,6 +2062,8 @@ export function FridayChatView({
       <ArtifactPreviewDrawer
         artifact={activeArtifact}
         onClose={() => setActiveArtifact(null)}
+        onRequestRevision={handleRequestArtifactRevision}
+        onArtifactCreated={handleConvertedArtifact}
       />
 
       {/* Full-Screen GPT-Style Voice Session Overlay */}

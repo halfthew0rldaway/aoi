@@ -7,9 +7,13 @@ import hmac
 import json
 import math
 import os
+import re
+import time
+import uuid
 from datetime import datetime
 from pathlib import Path
 from typing import Any, AsyncIterator
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
@@ -17,7 +21,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from brain_notes import SecondBrainStore
 from personal_os import PersonalOSEngine
@@ -47,6 +51,11 @@ from snapshot_store import SnapshotStore
 from vector_engine import VectorRecallEngine
 from voice_engine import VOICE_CATALOG, synthesize_speech_with_meta, transcribe_audio
 from web_intelligence import WebIntelligenceEngine, route_research_mode
+from artifacts.models import ArtifactFormat, ArtifactSpec
+from artifacts.renderers import ArtifactRenderError, ArtifactRendererUnavailable
+from artifacts.service import ArtifactConversionError, ArtifactService, share_link_configured
+from artifacts.store import ArtifactQuotaExceeded, ArtifactStore, ArtifactStoreError
+from artifacts.validation import ArtifactValidationError
 
 
 class ProtocolRequest(BaseModel):
@@ -252,6 +261,13 @@ class TelegramSendRequest(BaseModel):
     kind: str = Field(default="custom")  # custom | morning_brief | bom | kulon
 
 
+class TelegramArtifactSendRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    artifact_id: str = Field(pattern=r"^[A-Za-z0-9_-]{24}$")
+    caption: str | None = Field(default=None, max_length=1_000)
+
+
 class LearningCandidateDecisionRequest(BaseModel):
     decision: str = Field(min_length=1, max_length=20)
 
@@ -368,6 +384,88 @@ class WebResearchRequest(BaseModel):
     assimilate: bool = True
 
 
+class ArtifactCreateRequest(BaseModel):
+    conversation_id: str = Field(min_length=1, max_length=256)
+    turn_id: str = Field(min_length=1, max_length=256)
+    spec: ArtifactSpec
+
+
+class ArtifactReviseRequest(BaseModel):
+    turn_id: str = Field(min_length=1, max_length=256)
+    spec: ArtifactSpec
+
+
+class ArtifactConvertRequest(BaseModel):
+    turn_id: str = Field(min_length=1, max_length=256)
+    target_format: ArtifactFormat
+
+
+class ArtifactRequestSizeLimitMiddleware:
+    """Bounds JSON artifact requests before FastAPI buffers or parses them."""
+
+    def __init__(self, app, *, max_body_bytes: int = 8_000_000) -> None:
+        self.app = app
+        self.max_body_bytes = max_body_bytes
+
+    async def __call__(self, scope, receive, send) -> None:
+        if (
+            scope["type"] != "http"
+            or scope.get("method") != "POST"
+            or not (scope.get("path") == "/api/artifacts" or scope.get("path", "").startswith("/api/artifacts/"))
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        headers = {key.lower(): value for key, value in scope.get("headers", [])}
+        raw_length = headers.get(b"content-length")
+        if raw_length is not None:
+            try:
+                if int(raw_length) > self.max_body_bytes:
+                    await self._too_large(send)
+                    return
+            except ValueError:
+                await self._too_large(send)
+                return
+
+        messages = []
+        body_size = 0
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            body_size += len(message.get("body", b""))
+            if body_size > self.max_body_bytes:
+                await self._too_large(send)
+                return
+            messages.append(message)
+            if not message.get("more_body", False):
+                break
+
+        message_index = 0
+
+        async def replay_receive():
+            nonlocal message_index
+            if message_index < len(messages):
+                message = messages[message_index]
+                message_index += 1
+                return message
+            return await receive()
+
+        await self.app(scope, replay_receive, send)
+
+    @staticmethod
+    async def _too_large(send) -> None:
+        payload = b'{"detail":"Artifact request body exceeds the 8 MB limit"}'
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 413,
+                "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(payload)).encode())],
+            }
+        )
+        await send({"type": "http.response.body", "body": payload})
+
+
 def _sse_event(event: str, payload: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(payload)}\n\n"
 
@@ -396,6 +494,7 @@ def create_app(
     pocketdock_key: str | None = None,
     api_token: str | None = None,
     dist_dir: Path | str | None = None,
+    artifact_service: ArtifactService | None = None,
 ) -> FastAPI:
     resolved_workspace = Path(
         workspace_dir
@@ -445,6 +544,8 @@ def create_app(
     web_intel = WebIntelligenceEngine(workspace_dir=resolved_workspace, auto_init=False)
 
     app = FastAPI(title="AOI Bridge", version="0.1.0")
+    app.add_middleware(ArtifactRequestSizeLimitMiddleware)
+    app.state.artifact_service = artifact_service
 
     @app.exception_handler(RequestValidationError)
     async def validation_exception_handler(
@@ -464,6 +565,177 @@ def create_app(
             expected.encode("utf-8"),
         ):
             raise HTTPException(status_code=401, detail="Unauthorized")
+
+    async def require_private_artifact_auth(authorization: str | None = Header(default=None)) -> None:
+        if not resolved_token:
+            raise HTTPException(
+                status_code=503,
+                detail="FRIDAY_API_TOKEN must be configured for private artifact and Telegram delivery routes",
+            )
+        await require_auth(authorization)
+
+    def _get_artifact_service() -> ArtifactService:
+        current = app.state.artifact_service
+        if current is None:
+            try:
+                current = ArtifactService(ArtifactStore.from_environment())
+            except (OSError, ValueError, ArtifactStoreError) as exc:
+                raise HTTPException(status_code=503, detail="Artifact storage is unavailable") from exc
+            app.state.artifact_service = current
+        return current
+
+    def _artifact_error(exc: Exception) -> HTTPException:
+        if isinstance(exc, KeyError):
+            return HTTPException(status_code=404, detail="Artifact not found")
+        if isinstance(exc, ArtifactRendererUnavailable):
+            return HTTPException(status_code=503, detail=str(exc))
+        if isinstance(exc, ArtifactQuotaExceeded):
+            return HTTPException(status_code=507, detail=str(exc))
+        if isinstance(exc, (ArtifactValidationError, ArtifactRenderError, ArtifactConversionError, ValueError)):
+            return HTTPException(status_code=422, detail=str(exc))
+        if isinstance(exc, ArtifactStoreError):
+            return HTTPException(status_code=507, detail="Artifact storage could not save this file")
+        return HTTPException(status_code=503, detail="Artifact service failed")
+
+    def _artifact_file(record, *, disposition: str) -> FileResponse:
+        service = _get_artifact_service()
+        path = service.store.resolve_path(record.id)
+        if path is None:
+            raise HTTPException(status_code=404, detail="Artifact bytes are unavailable")
+        headers = {
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+            "Referrer-Policy": "no-referrer",
+        }
+        if disposition == "inline":
+            headers["Content-Security-Policy"] = "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:"
+        return FileResponse(
+            path,
+            media_type=record.mime_type,
+            filename=record.filename,
+            content_disposition_type=disposition,
+            headers=headers,
+        )
+
+    @app.get("/api/artifacts/capabilities", dependencies=[Depends(require_private_artifact_auth)])
+    async def get_artifact_capabilities() -> dict[str, Any]:
+        return jsonable_encoder(_get_artifact_service().capabilities())
+
+    @app.post("/api/artifacts", status_code=201, dependencies=[Depends(require_private_artifact_auth)])
+    async def create_artifact(body: ArtifactCreateRequest) -> dict[str, Any]:
+        try:
+            service = _get_artifact_service()
+            record = await asyncio.to_thread(
+                service.create,
+                body.spec,
+                conversation_id=body.conversation_id,
+                turn_id=body.turn_id,
+            )
+        except Exception as exc:
+            raise _artifact_error(exc) from exc
+        return jsonable_encoder(record)
+
+    @app.get("/api/artifacts/{artifact_id}", dependencies=[Depends(require_private_artifact_auth)])
+    async def get_artifact_metadata(artifact_id: str) -> dict[str, Any]:
+        record = _get_artifact_service().get(artifact_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Artifact not found")
+        return jsonable_encoder(record)
+
+    @app.get("/api/artifacts/{artifact_id}/download", dependencies=[Depends(require_private_artifact_auth)])
+    async def download_artifact(artifact_id: str) -> FileResponse:
+        record = _get_artifact_service().get(artifact_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Artifact not found")
+        return _artifact_file(record, disposition="attachment")
+
+    @app.get("/api/artifacts/{artifact_id}/preview", dependencies=[Depends(require_private_artifact_auth)])
+    async def preview_artifact(artifact_id: str) -> FileResponse:
+        record = _get_artifact_service().get(artifact_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Artifact not found")
+        if record.format not in {
+            ArtifactFormat.PDF,
+            ArtifactFormat.PNG,
+            ArtifactFormat.SVG,
+            ArtifactFormat.HTML,
+            ArtifactFormat.TXT,
+            ArtifactFormat.MARKDOWN,
+            ArtifactFormat.CSV,
+            ArtifactFormat.JSON,
+            ArtifactFormat.YAML,
+        }:
+            raise HTTPException(status_code=415, detail=f"Preview is not available for {record.format.value}")
+        return _artifact_file(record, disposition="inline")
+
+    @app.post("/api/artifacts/{artifact_id}/revise", status_code=201, dependencies=[Depends(require_private_artifact_auth)])
+    async def revise_artifact(artifact_id: str, body: ArtifactReviseRequest) -> dict[str, Any]:
+        try:
+            service = _get_artifact_service()
+            record = await asyncio.to_thread(service.revise, artifact_id, body.spec, turn_id=body.turn_id)
+        except Exception as exc:
+            raise _artifact_error(exc) from exc
+        return jsonable_encoder(record)
+
+    @app.post("/api/artifacts/{artifact_id}/convert", status_code=201, dependencies=[Depends(require_private_artifact_auth)])
+    async def convert_artifact(artifact_id: str, body: ArtifactConvertRequest) -> dict[str, Any]:
+        try:
+            service = _get_artifact_service()
+            record = await asyncio.to_thread(
+                service.convert,
+                artifact_id,
+                body.target_format.value,
+                turn_id=body.turn_id,
+            )
+        except Exception as exc:
+            raise _artifact_error(exc) from exc
+        return jsonable_encoder(record)
+
+    @app.post("/api/artifacts/{artifact_id}/share-link", dependencies=[Depends(require_private_artifact_auth)])
+    async def create_artifact_share_link(artifact_id: str) -> dict[str, Any]:
+        service = _get_artifact_service()
+        record = service.get(artifact_id)
+        if record is None or service.store.resolve_path(artifact_id) is None:
+            raise HTTPException(status_code=404, detail="Artifact not found")
+        share_key = os.environ.get("AOI_ARTIFACT_SHARE_KEY", "")
+        public_base = os.environ.get("AOI_PUBLIC_BASE_URL", "")
+        base = urlsplit(public_base)
+        if not share_link_configured():
+            raise HTTPException(status_code=503, detail="Temporary artifact sharing is not configured")
+        expires = int(time.time()) + 900
+        signature = hmac.new(
+            share_key.encode("utf-8"),
+            f"{artifact_id}\n{expires}".encode("utf-8"),
+            "sha256",
+        ).hexdigest()
+        prefix = base.path.rstrip("/")
+        path = f"{prefix}/api/artifacts/{artifact_id}/shared-download"
+        return {
+            "url": f"{base.scheme}://{base.netloc}{path}?expires={expires}&sig={signature}",
+            "expires_at": expires,
+            "expires_in_seconds": 900,
+        }
+
+    @app.get("/api/artifacts/{artifact_id}/shared-download")
+    async def download_shared_artifact(artifact_id: str, expires: str, sig: str) -> FileResponse:
+        share_key = os.environ.get("AOI_ARTIFACT_SHARE_KEY", "")
+        if len(share_key) < 16 or not expires.isdigit() or not re.fullmatch(r"[a-f0-9]{64}", sig):
+            raise HTTPException(status_code=403, detail="Invalid or expired artifact share link")
+        expiration = int(expires)
+        now = int(time.time())
+        if expiration <= now or expiration > now + 900:
+            raise HTTPException(status_code=403, detail="Invalid or expired artifact share link")
+        expected = hmac.new(
+            share_key.encode("utf-8"),
+            f"{artifact_id}\n{expires}".encode("utf-8"),
+            "sha256",
+        ).hexdigest()
+        if not hmac.compare_digest(expected, sig):
+            raise HTTPException(status_code=403, detail="Invalid or expired artifact share link")
+        record = _get_artifact_service().get(artifact_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Artifact not found")
+        return _artifact_file(record, disposition="attachment")
 
     def _pd_headers() -> dict[str, str]:
         return {"X-API-Key": resolved_pd_key} if resolved_pd_key else {}
@@ -498,6 +770,8 @@ def create_app(
     ) -> StreamingResponse:
         serialized = [{"role": m.role, "content": m.content} for m in body.messages]
         attachments_payload = [a.model_dump() for a in body.attachments]
+        conversation_id = body.session_id or uuid.uuid4().hex
+        turn_id = uuid.uuid4().hex
         if not any(m["content"].strip() for m in serialized) and not attachments_payload:
             raise HTTPException(status_code=422, detail="Message content or attachment is required")
 
@@ -516,7 +790,11 @@ def create_app(
                 override_model=body.model or x_friday_model,
                 attachments=attachments_payload,
                 vector_engine=vector_engine if resolved_live else None,
+                artifact_service=_get_artifact_service if resolved_token else None,
+                conversation_id=conversation_id,
+                turn_id=turn_id,
             ):
+                payload.setdefault("turn_id", turn_id)
                 yield _sse_event(event_name, payload)
 
         return StreamingResponse(
@@ -1483,6 +1761,25 @@ def create_app(
             else:
                 raise HTTPException(status_code=422, detail="Message text is required for custom Telegram send")
         return await ops_engine.send_telegram_message(text, kind=kind, intel_engine=intel_engine)
+
+    @app.post("/api/ops/telegram/send-document", dependencies=[Depends(require_private_artifact_auth)])
+    async def post_ops_telegram_send_document(body: TelegramArtifactSendRequest) -> dict[str, Any]:
+        service = _get_artifact_service()
+        record = service.get(body.artifact_id)
+        if record is None:
+            raise HTTPException(status_code=404, detail="Artifact not found")
+        if record.status.value != "complete":
+            raise HTTPException(status_code=409, detail="Artifact is not ready for delivery")
+        artifact_path = service.store.resolve_path(record.id)
+        if artifact_path is None:
+            raise HTTPException(status_code=404, detail="Artifact file not found")
+        return await ops_engine.send_telegram_document(
+            artifact_path,
+            filename=record.filename,
+            artifact_id=record.id,
+            caption=body.caption,
+            intel_engine=intel_engine,
+        )
 
     @app.post("/api/ops/telegram/sync-inbound", dependencies=[Depends(require_auth)])
     async def post_ops_telegram_sync_inbound() -> dict[str, Any]:

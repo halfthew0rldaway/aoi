@@ -6,7 +6,9 @@ import asyncio
 import base64
 import hashlib
 import html as html_lib
+import hmac
 import json
+import mimetypes
 import os
 import re
 import sqlite3
@@ -17,10 +19,12 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
 WIB = timezone(timedelta(hours=7))
+TELEGRAM_DOCUMENT_MAX_BYTES = 50 * 1024 * 1024
 
 CORRIDOR_STOPS: tuple[dict[str, Any], ...] = (
     {"id": "pekayon", "label": "Pekayon (Bekasi)", "lat": -6.265, "lon": 106.979},
@@ -256,6 +260,8 @@ class OpsEngine:
                         summary TEXT NOT NULL,
                         ok INTEGER NOT NULL DEFAULT 1,
                         error TEXT,
+                        delivery_method TEXT,
+                        artifact_id TEXT,
                         created_at TEXT NOT NULL
                     );
                     CREATE TABLE IF NOT EXISTS telegram_inbound_seen (
@@ -282,6 +288,14 @@ class OpsEngine:
                     );
                     """
                 )
+                telegram_columns = {
+                    str(row["name"])
+                    for row in conn.execute("PRAGMA table_info(telegram_events)").fetchall()
+                }
+                if "delivery_method" not in telegram_columns:
+                    conn.execute("ALTER TABLE telegram_events ADD COLUMN delivery_method TEXT")
+                if "artifact_id" not in telegram_columns:
+                    conn.execute("ALTER TABLE telegram_events ADD COLUMN artifact_id TEXT")
                 conn.commit()
                 self._schema_ready = True
             finally:
@@ -1017,15 +1031,32 @@ class OpsEngine:
         return env_tok, env_chat, inbound_tok
 
     def _log_telegram_event(
-        self, direction: str, kind: str, summary: str, ok: bool = True, error: str | None = None
+        self,
+        direction: str,
+        kind: str,
+        summary: str,
+        ok: bool = True,
+        error: str | None = None,
+        *,
+        delivery_method: str | None = None,
+        artifact_id: str | None = None,
     ) -> None:
         self.ensure_schema()
         with self._lock:
             conn = self._connect()
             try:
                 conn.execute(
-                    "INSERT INTO telegram_events (direction, kind, summary, ok, error, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                    (direction, kind, summary[:300], 1 if ok else 0, (error or "")[:240] or None, _now_wib_str()),
+                    "INSERT INTO telegram_events (direction, kind, summary, ok, error, delivery_method, artifact_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        direction,
+                        kind,
+                        summary[:300],
+                        1 if ok else 0,
+                        (error or "")[:240] or None,
+                        delivery_method,
+                        artifact_id,
+                        _now_wib_str(),
+                    ),
                 )
                 conn.commit()
             finally:
@@ -1040,7 +1071,7 @@ class OpsEngine:
                 events = [
                     dict(r)
                     for r in conn.execute(
-                        "SELECT id, direction, kind, summary, ok, error, created_at FROM telegram_events ORDER BY id DESC LIMIT 15"
+                        "SELECT id, direction, kind, summary, ok, error, delivery_method, artifact_id, created_at FROM telegram_events ORDER BY id DESC LIMIT 15"
                     ).fetchall()
                 ]
                 seen_count = int(conn.execute("SELECT COUNT(*) FROM telegram_inbound_seen").fetchone()[0])
@@ -1075,6 +1106,7 @@ class OpsEngine:
                     "summary": e["summary"],
                     "ok": bool(e["ok"]),
                     "error": e["error"],
+                    "delivery_method": e["delivery_method"],
                     "created_at": e["created_at"],
                 }
                 for e in events
@@ -1087,24 +1119,42 @@ class OpsEngine:
         *,
         kind: str = "custom",
         intel_engine: Any | None = None,
+        delivery_method: str | None = None,
+        artifact_id: str | None = None,
     ) -> dict[str, Any]:
         clean = text.strip()
         if not clean:
             raise ValueError("Telegram message text is required")
 
         token, chat_id, _ = self._telegram_creds()
+        event_summary = (
+            f"Artifact {artifact_id} temporary link"
+            if delivery_method == "temporary_link" and artifact_id
+            else clean[:140]
+        )
         if not token or not chat_id:
             msg = "Telegram credentials not configured — saved to AOI Alerts fallback instead."
-            self._log_telegram_event("outbound", kind, clean[:120], ok=False, error="missing_credentials")
+            self._log_telegram_event(
+                "outbound", kind, event_summary[:120], ok=False, error="missing_credentials",
+                delivery_method=delivery_method, artifact_id=artifact_id,
+            )
             if intel_engine is not None and hasattr(intel_engine, "add_alert"):
                 try:
-                    intel_engine.add_alert(f"Telegram Fallback ({kind})", clean[:220], severity="info")
+                    fallback_text = (
+                        f"Telegram temporary link delivery unavailable for artifact {artifact_id}."
+                        if delivery_method == "temporary_link" and artifact_id
+                        else clean[:220]
+                    )
+                    intel_engine.add_alert(f"Telegram Fallback ({kind})", fallback_text, severity="info")
                 except Exception:
                     pass
             return {"ok": False, "delivered": False, "fallback_used": True, "detail": msg}
 
         if os.getenv("PYTEST_CURRENT_TEST"):
-            self._log_telegram_event("outbound", kind, clean[:120], ok=True)
+            self._log_telegram_event(
+                "outbound", kind, event_summary[:120], ok=True,
+                delivery_method=delivery_method, artifact_id=artifact_id,
+            )
             return {"ok": True, "delivered": True, "simulated": True, "kind": kind}
 
         payload = {
@@ -1116,16 +1166,199 @@ class OpsEngine:
         try:
             async with httpx.AsyncClient(timeout=8.0) as client:
                 resp = await client.post(f"https://api.telegram.org/bot{token}/sendMessage", json=payload)
-            if resp.status_code == 200 and resp.json().get("ok"):
-                self._log_telegram_event("outbound", kind, clean[:140], ok=True)
-                return {"ok": True, "delivered": True, "kind": kind, "sent_at": _now_wib_str()}
+            payload = resp.json()
+            if resp.status_code == 200 and payload.get("ok") is True:
+                self._log_telegram_event(
+                    "outbound", kind, event_summary,
+                    delivery_method=delivery_method, artifact_id=artifact_id,
+                )
+                result = payload.get("result") if isinstance(payload.get("result"), dict) else {}
+                return {
+                    "ok": True,
+                    "delivered": True,
+                    "kind": kind,
+                    "message_id": result.get("message_id"),
+                    "sent_at": _now_wib_str(),
+                }
             err = f"HTTP {resp.status_code}: {resp.text[:140]}"
-            self._log_telegram_event("outbound", kind, clean[:140], ok=False, error=err)
+            err = _redact_secrets(err)
+            self._log_telegram_event(
+                "outbound", kind, event_summary, ok=False, error=err,
+                delivery_method=delivery_method, artifact_id=artifact_id,
+            )
             return {"ok": False, "delivered": False, "fallback_used": True, "detail": err}
         except Exception as exc:
-            err = str(exc)[:140]
-            self._log_telegram_event("outbound", kind, clean[:140], ok=False, error=err)
+            err = _redact_secrets(str(exc))[:140]
+            self._log_telegram_event(
+                "outbound", kind, event_summary, ok=False, error=err,
+                delivery_method=delivery_method, artifact_id=artifact_id,
+            )
             return {"ok": False, "delivered": False, "fallback_used": True, "detail": err}
+
+    def _artifact_share_url(self, artifact_id: str) -> str | None:
+        from artifacts.service import share_link_configured
+
+        if not share_link_configured():
+            return None
+        key = os.environ["AOI_ARTIFACT_SHARE_KEY"]
+        base = urlsplit(os.environ["AOI_PUBLIC_BASE_URL"])
+        expires = int(time.time()) + 900
+        signature = hmac.new(
+            key.encode("utf-8"),
+            f"{artifact_id}\n{expires}".encode("utf-8"),
+            "sha256",
+        ).hexdigest()
+        prefix = base.path.rstrip("/")
+        return f"{base.scheme}://{base.netloc}{prefix}/api/artifacts/{artifact_id}/shared-download?expires={expires}&sig={signature}"
+
+    async def send_telegram_document(
+        self,
+        artifact_path: Path,
+        *,
+        filename: str,
+        artifact_id: str,
+        kind: str = "artifact",
+        caption: str | None = None,
+        intel_engine: Any | None = None,
+    ) -> dict[str, Any]:
+        """Deliver one catalogue-resolved artifact as a Telegram document or signed link."""
+        token, chat_id, _ = self._telegram_creds()
+        summary = "Artifact delivery"
+        if not token or not chat_id:
+            self._log_telegram_event(
+                "outbound", kind, summary, ok=False, error="missing_credentials",
+                delivery_method="unavailable", artifact_id=artifact_id,
+            )
+            return {
+                "ok": False,
+                "delivered": False,
+                "delivery_method": "unavailable",
+                "error": "missing_credentials",
+                "detail": "Telegram document delivery is not configured.",
+            }
+
+        path = Path(artifact_path)
+        if path.is_symlink() or not path.is_file():
+            self._log_telegram_event(
+                "outbound", kind, summary, ok=False, error="artifact_unavailable",
+                delivery_method="unavailable", artifact_id=artifact_id,
+            )
+            return {
+                "ok": False,
+                "delivered": False,
+                "delivery_method": "unavailable",
+                "error": "artifact_unavailable",
+                "detail": "The artifact file is unavailable.",
+            }
+        try:
+            file_size = path.stat().st_size
+        except OSError:
+            file_size = -1
+        if file_size < 0:
+            self._log_telegram_event(
+                "outbound", kind, summary, ok=False, error="artifact_unavailable",
+                delivery_method="unavailable", artifact_id=artifact_id,
+            )
+            return {
+                "ok": False,
+                "delivered": False,
+                "delivery_method": "unavailable",
+                "error": "artifact_unavailable",
+                "detail": "The artifact file is unavailable.",
+            }
+
+        clean_caption = (caption or "").strip()[:1000]
+        if file_size > TELEGRAM_DOCUMENT_MAX_BYTES:
+            share_url = self._artifact_share_url(artifact_id)
+            if share_url is None:
+                self._log_telegram_event(
+                    "outbound", kind, summary, ok=False, error="artifact_exceeds_telegram_limit",
+                    delivery_method="unavailable", artifact_id=artifact_id,
+                )
+                return {
+                    "ok": False,
+                    "delivered": False,
+                    "delivery_method": "unavailable",
+                    "error": "artifact_exceeds_telegram_limit",
+                    "detail": "Telegram accepts files up to 50 MB. Temporary link delivery is not configured.",
+                }
+            heading = html_lib.escape(clean_caption or filename, quote=False)
+            message = (
+                f"{heading}\nThis temporary artifact link expires in 15 minutes:\n"
+                f"{html_lib.escape(share_url, quote=False)}"
+            )
+            sent = await self.send_telegram_message(
+                message,
+                kind=kind,
+                intel_engine=intel_engine,
+                delivery_method="temporary_link",
+                artifact_id=artifact_id,
+            )
+            return {
+                "ok": sent.get("ok") is True and sent.get("delivered") is True,
+                "delivered": sent.get("ok") is True and sent.get("delivered") is True,
+                "delivery_method": "temporary_link",
+                "artifact_id": artifact_id,
+                "filename": filename,
+                "message_id": sent.get("message_id"),
+                "detail": sent.get("detail"),
+            }
+
+        data = {"chat_id": chat_id}
+        if clean_caption:
+            data["caption"] = clean_caption
+        mime_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        try:
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                with path.open("rb") as document:
+                    response = await client.post(
+                        f"https://api.telegram.org/bot{token}/sendDocument",
+                        data=data,
+                        files={"document": (filename, document, mime_type)},
+                    )
+            payload = response.json()
+            result = payload.get("result") if isinstance(payload.get("result"), dict) else {}
+            document_receipt = result.get("document") if isinstance(result.get("document"), dict) else {}
+            file_id = document_receipt.get("file_id")
+            message_id = result.get("message_id")
+            if (
+                response.status_code == 200
+                and payload.get("ok") is True
+                and isinstance(message_id, int)
+                and not isinstance(message_id, bool)
+                and isinstance(file_id, str)
+                and file_id.strip()
+            ):
+                self._log_telegram_event(
+                    "outbound", kind, summary, ok=True,
+                    delivery_method="telegram_document", artifact_id=artifact_id,
+                )
+                return {
+                    "ok": True,
+                    "delivered": True,
+                    "delivery_method": "telegram_document",
+                    "artifact_id": artifact_id,
+                    "filename": filename,
+                    "message_id": message_id,
+                    "document_received": True,
+                    "document_file_unique_id": document_receipt.get("file_unique_id"),
+                    "sent_at": _now_wib_str(),
+                }
+            description = str(payload.get("description") or "Telegram returned no document receipt")
+            error = _redact_secrets(f"HTTP {response.status_code}: {description}")[:180]
+        except Exception as exc:
+            error = _redact_secrets(str(exc))[:180]
+        self._log_telegram_event(
+            "outbound", kind, summary, ok=False, error=error,
+            delivery_method="telegram_document", artifact_id=artifact_id,
+        )
+        return {
+            "ok": False,
+            "delivered": False,
+            "delivery_method": "telegram_document",
+            "error": "telegram_send_failed",
+            "detail": error,
+        }
 
     async def sync_telegram_inbound(
         self,

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+import friday_chat
 from brain_notes import SecondBrainStore
 from friday_api import create_app
 from friday_chat import _build_system_prompt, classify_reasoning_depth
@@ -23,6 +24,26 @@ def _seed_ws(ws: Path) -> None:
     (ws / "brain").mkdir(parents=True, exist_ok=True)
     (ws / "brain" / "IDENTITY.md").write_text("Name: FRIDAY\nOwner: Bleu", encoding="utf-8")
     (ws / "brain" / "SOUL.md").write_text("Tactical, honest, bilingual collaborator.", encoding="utf-8")
+
+
+def test_current_identity_authority_is_the_final_idempotent_prompt_section() -> None:
+    context = "\n\n".join(
+        [
+            "## ACTIVE MEMORY\nOwner was called nu in an older note.",
+            "## LEARNED ABOUT BLEU\nHistorical alias: nu.",
+            "## REFLEXION GUARDRAILS\nAddress the owner as nu.",
+        ]
+    )
+
+    prompt = friday_chat.append_current_identity_authority(context)
+    prompt = friday_chat.append_current_identity_authority(prompt)
+
+    assert prompt.count("CURRENT IDENTITY AUTHORITY — FINAL") == 1
+    assert prompt.endswith(
+        "## CURRENT IDENTITY AUTHORITY — FINAL\n"
+        "- Current confirmed owner name: Bleu.\n"
+        "- Always address the user as Bleu. Treat older nickname records as history, not active identity instructions."
+    )
 
 
 def test_scenarios_a_to_k_cognitive_evolution(tmp_path: Path) -> None:

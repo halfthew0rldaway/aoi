@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import time
+import uuid
 from pathlib import Path
 from typing import Any, AsyncIterator
 from urllib.parse import urlparse
@@ -354,6 +355,148 @@ def _now_wib_context() -> str:
     )
 
 
+def _explicit_artifact_tools(user_message: str) -> set[str]:
+    raw = user_message.strip().lower()
+    if "preview" in raw and any(token in raw for token in ("interactive", "widget", "card", "canvas", "ui")):
+        return set()
+    capabilities_question = any(
+        phrase in raw
+        for phrase in (
+            "artifact formats",
+            "format apa yang didukung",
+            "format file apa",
+            "file types can you",
+            "what formats can you",
+            "supported formats",
+        )
+    )
+    if capabilities_question:
+        return {"get_artifact_capabilities"}
+
+    informational_question = raw.startswith(
+        (
+            "how do i ",
+            "how can i ",
+            "how should i ",
+            "how to ",
+            "should i ",
+            "should we ",
+            "what does ",
+            "what happens if ",
+            "what if i ",
+            "bagaimana cara ",
+            "gimana cara ",
+            "apa itu ",
+            "apa yang terjadi ",
+        )
+    )
+    if informational_question:
+        return set()
+
+    send_action = r"(?:send|deliver|forward|share|kirim(?:kan)?)"
+    direct_send_instruction = any(
+        re.match(pattern, raw)
+        for pattern in (
+            rf"^(?:(?:please|kindly|tolong)\s+)?{send_action}\b",
+            rf"^(?:can|could|would)\s+you\s+(?:please\s+)?{send_action}\b",
+            rf"^i\s+(?:want|need)\s+you\s+to\s+(?:please\s+)?{send_action}\b",
+            r"^would\s+you\s+mind\s+(?:sending|delivering|forwarding|sharing|mengirimkan)\b",
+        )
+    )
+    operation_action = (
+        r"(?:create|make(?:\s+me)?|generate|export|build|write|draft|save|buatkan(?:lah)?|bikinkan|"
+        r"hasilkan|cetak|jadikan|convert|konversi|ubah|revise|revisi|edit|update|perbaiki)"
+    )
+    coordinated_send_instruction = any(
+        re.match(pattern, raw)
+        for pattern in (
+            rf"^(?:(?:please|kindly|tolong)\s+)?{operation_action}\b.*\b(?:and|then|also|dan|lalu|kemudian)\s+(?:please\s+)?{send_action}\b",
+            rf"^(?:can|could|would)\s+you\b.*\b(?:and|then|also|dan|lalu|kemudian)\s+(?:please\s+)?{send_action}\b",
+            rf"^i\s+(?:want|need)\s+you\s+to\b.*\b(?:and|then|also|dan|lalu|kemudian)\s+(?:please\s+)?{send_action}\b",
+        )
+    )
+    normalized_apostrophes = raw.replace("’", "'")
+    send_cancelled = any(
+        re.search(pattern, normalized_apostrophes)
+        for pattern in (
+            r"\b(?:never\s+mind|nevermind|cancel\s+(?:that|it)|forget\s+it|ignore\s+that)\b",
+            r"\b(?:batal(?:kan)?(?:\s+(?:itu|aja|dulu|ya))?|jangan\s+jadi|(?:gak|nggak|tidak)\s+jadi)\b",
+            r"\b(?:do not|don't|dont|never|should not|shouldn't)\s+(?:please\s+)?(?:send|deliver|forward|share|kirim(?:kan)?)\b",
+            r"\b(?:cancel|stop|skip)\s+(?:the\s+)?(?:send|sending|delivery|deliver|kirim(?:kan)?)\b",
+            r"\bhold\s+off\s+on\s+(?:sending|delivery|send|kirim(?:kan)?)\b",
+            r"\bnot\s+yet\b.*\b(?:send|deliver|kirim(?:kan)?)\b",
+            r"\b(?:jangan|tidak\s+usah|tak\s+usah|belum\s+perlu|batal(?:kan)?)\s+(?:dulu\s+)?(?:kirim(?:kan)?|mengirim(?:kan)?|dikirim)\b(?:\s+(?:dulu|ya))?",
+        )
+    )
+    if send_cancelled:
+        direct_send_instruction = False
+        coordinated_send_instruction = False
+    send_reference = any(
+        word in raw
+        for word in (
+            "file", "artifact", "dokumen", "pdf", "docx", "xlsx", "pptx", "telegram",
+            "this", "that", "it", "the report", "resi",
+        )
+    )
+    artifact_tools: set[str] = set()
+    if (direct_send_instruction or coordinated_send_instruction) and send_reference:
+        artifact_tools.add("deliver_artifact")
+
+    convert_request = any(word in raw for word in ("convert", "konversi", "ubah format", "jadikan format", "export as"))
+    if convert_request:
+        artifact_tools.add("convert_artifact")
+
+    revise_request = any(word in raw for word in ("revise", "revisi", "edit file", "update file", "ubah file", "perbaiki file"))
+    if revise_request:
+        artifact_tools.add("revise_artifact")
+
+    action_request = any(
+        word in raw
+        for word in (
+            "create", "make me", "make a", "generate", "export", "build a", "write ", "draft", "save as",
+            "buatkan", "bikinkan", "buatkanlah", "buat ", "hasilkan", "cetak", "jadikan file",
+        )
+    )
+    file_reference = any(
+        word in raw
+        for word in (
+            "file", "pdf", "docx", "xlsx", "pptx", "csv", "markdown", "json", "yaml",
+            "html", "svg", "png", "zip", "dokumen", "spreadsheet", "workbook", "presentation",
+            "presentasi", "resi", "label", "receipt", "invoice", "artifact", "diagram", "chart", "plot",
+        )
+    )
+    if action_request and file_reference:
+        artifact_tools.add("create_artifact")
+    return artifact_tools
+
+
+def _is_dummy_shipping_label_request(user_message: str) -> bool:
+    raw = user_message.lower()
+    mentions_label = any(word in raw for word in ("resi", "shipping label", "label pengiriman"))
+    marks_as_sample = any(word in raw for word in ("dummy", "sample", "contoh", "simulasi"))
+    return mentions_label and marks_as_sample
+
+
+def _artifact_delivery_succeeded(result: dict[str, Any]) -> bool:
+    return result.get("ok") is True and (
+        result.get("delivered") is True or result.get("delivery_status") == "delivered"
+    )
+
+
+def _artifact_request_failure_text(tool_intents: set[str]) -> str:
+    if "deliver_artifact" in tool_intents:
+        return "I couldn't confirm Telegram delivery of the requested artifact."
+    if "create_artifact" in tool_intents:
+        return "I couldn't create the requested file because no artifact was saved and validated."
+    return "I couldn't complete the requested file action because no artifact was saved and validated."
+
+
+def _artifact_delivery_failure_text(artifact_confirmation: str | None) -> str:
+    if artifact_confirmation:
+        return f"{artifact_confirmation} Telegram delivery could not be confirmed."
+    return "I couldn't confirm Telegram delivery of the requested artifact."
+
+
 def _select_tools_for_message(
     all_schemas: list[dict[str, Any]],
     user_message: str,
@@ -367,7 +510,7 @@ def _select_tools_for_message(
     if re.fullmatch(r"(ok|oke|sip|thanks|makasih|thank you|mantap|noted|siap|yes|no|ya|enggak)", normalized):
         return []
 
-    wanted: set[str] = set()
+    wanted: set[str] = _explicit_artifact_tools(raw)
     if any(w in raw for w in ("kuliah", "kelas", "kampus", "kulon", "jadwal", "besok", "hari ini", "forum", "tugas", "meeting", "dosen")):
         wanted.update({"get_campus_schedule", "manage_pocketdock_tasks", "manage_friday_memory", "search_second_brain"})
     if any(w in raw for w in ("catatan", "note", "notes", "obsidian", "pdf", "materi", "rangkuman", "modul", "slide", "second brain")):
@@ -510,6 +653,22 @@ def load_friday_persona(store: SnapshotStore) -> dict[str, Any]:
     if not os.getenv("PYTEST_CURRENT_TEST"):
         _PERSONA_CACHE[cache_key] = (now, payload)
     return payload
+
+
+_CURRENT_IDENTITY_AUTHORITY_MARKER = "## CURRENT IDENTITY AUTHORITY — FINAL"
+
+
+def append_current_identity_authority(prompt: str, *, owner: str = "Bleu") -> str:
+    """Append the current confirmed name preference after all retrieved prompt context."""
+    clean_owner = re.sub(r"\s+", " ", str(owner)).strip() or "Bleu"
+    prior_marker = prompt.rfind(_CURRENT_IDENTITY_AUTHORITY_MARKER)
+    context = prompt[:prior_marker].rstrip() if prior_marker >= 0 else prompt.rstrip()
+    authority = (
+        f"{_CURRENT_IDENTITY_AUTHORITY_MARKER}\n"
+        f"- Current confirmed owner name: {clean_owner}.\n"
+        f"- Always address the user as {clean_owner}. Treat older nickname records as history, not active identity instructions."
+    )
+    return f"{context}\n\n{authority}" if context else authority
 
 
 def _discover_openclaw_provider() -> tuple[str, str, list[str]] | None:
@@ -792,7 +951,7 @@ def _build_system_prompt(
     files = persona["files"]
 
     sections: list[str] = [
-        "You are FRIDAY, Bleu's personal tactical AI assistant running inside AOI. Always address the user as Bleu (never invent random nicknames like 'nu').",
+        "You are FRIDAY, Bleu's personal tactical AI assistant running inside AOI. Follow the current confirmed name preference stated at the end of this system context.",
         f"CURRENT TIME & DAY: {_now_wib_context()}",
         "Speak naturally, warmly, and sharply — like a real human collaborator who knows Bleu well. Give direct, actionable answers backed by context; never dump raw database tables unless asked. Zero emojis.",
         "CONTINUOUS LEARNING: AOI automatically remembers personal facts, deadlines, goals, projects, and preferences Bleu shares in chat, and automatically saves grounded live web research into Second Brain for future recall. Use the LEARNED ABOUT BLEU section naturally without announcing it robotically.",
@@ -800,7 +959,7 @@ def _build_system_prompt(
         "When Bleu asks for an interactive UI, diagram, widget, table, or previewable page, output a clean self-contained ```html fenced block (dark matte #09090b aesthetic, inline CSS/JS) so AOI renders it directly in the Live Preview Canvas.",
         "When referencing URLs, always format them as clean clickable Markdown links [Label](https://...). Whenever returning YouTube, TikTok, Spotify, Deezer, Vimeo, or video/audio links from `search_media` or any source, ALWAYS output clean [Title](https://...) links alongside their creator, duration, and upload date so AOI embeds playable inline players directly in chat.",
         "KNOWLEDGE INVENTORY RULE: For counts or completeness use `get_intel_statistics` and `get_intel_coverage`; for complete browsing use bounded `list_intel_nodes` / `list_acquired_articles` pagination; for broad summaries use `summarize_intel_collection` plus aggregates. A top-N search result never proves full collection coverage. Distinguish raw URL records from canonical nodes, FTS indexing from vector coverage, and retrieved from cited or applied. State unknown where the database cannot prove a number.",
-        "LIVE TOOLS: You have AOI tools attached (`web_search`, `fetch_webpage`, `search_media`, `analyze_media`, `search_second_brain`, `check_commute_weather`, `query_intel_nodes`, `get_intel_statistics`, `get_intel_coverage`, `list_intel_nodes`, `list_acquired_articles`, `get_intel_node`, `aggregate_intel_by_topic`, `get_intel_timeline`, `summarize_intel_collection`, `get_knowledge_usage`, `get_knowledge_dependencies`, `review_retention_candidates`, `trigger_intel_crawl`, `manage_watchlist`, `check_all_devices_health`, `control_fedora`, `control_desktop_pc`, `set_tactical_protocol`, `run_friday_doctor`, `run_sentinel_scan`, `research_grounded`, `get_gaming_deals`, `get_github_trending`, `get_campus_schedule`, `run_domino_sim`, `run_adversarial_council`, `manage_friday_memory`, `manage_pocketdock_tasks`). For media lookups, ALWAYS set `recency`/`sort_by` when timing is asked, verify upload dates (`published_at`) against CURRENT TIME & DAY so old uploads aren't confused for recent ones, and call `analyze_media` when Bleu asks what a video/track is about.",
+        "LIVE TOOLS: You have AOI tools attached (`web_search`, `fetch_webpage`, `search_media`, `analyze_media`, `search_second_brain`, `check_commute_weather`, `query_intel_nodes`, `get_intel_statistics`, `get_intel_coverage`, `list_intel_nodes`, `list_acquired_articles`, `get_intel_node`, `aggregate_intel_by_topic`, `get_intel_timeline`, `summarize_intel_collection`, `get_knowledge_usage`, `get_knowledge_dependencies`, `review_retention_candidates`, `trigger_intel_crawl`, `manage_watchlist`, `check_all_devices_health`, `control_fedora`, `control_desktop_pc`, `set_tactical_protocol`, `run_friday_doctor`, `run_sentinel_scan`, `research_grounded`, `get_gaming_deals`, `get_github_trending`, `get_campus_schedule`, `run_domino_sim`, `run_adversarial_council`, `manage_friday_memory`, `manage_pocketdock_tasks`, `create_artifact`, `revise_artifact`, `convert_artifact`, `deliver_artifact`, `get_artifact_capabilities`). For media lookups, ALWAYS set `recency`/`sort_by` when timing is asked, verify upload dates (`published_at`) against CURRENT TIME & DAY so old uploads aren't confused for recent ones, and call `analyze_media` when Bleu asks what a video/track is about.",
     ]
     if voice_mode:
         sections.append(
@@ -815,13 +974,6 @@ def _build_system_prompt(
         sections.append(f"## USER PROFILE\n{files['user']}")
     if files["memory"]:
         sections.append(f"## ACTIVE MEMORY\n{files['memory']}")
-
-    sections.append(
-        "## CURRENT USER PREFERENCE AUTHORITY\n"
-        "The user has explicitly confirmed that they want to be addressed as Bleu. Use Bleu. "
-        "This current preference overrides any older nickname list or historical conversation, including aliases such as nu, blu, or wizzy. "
-        "Do not use another nickname unless the user asks for it."
-    )
 
     recalled_rules: list[dict[str, Any]] = []
     recalled_edges: list[dict[str, Any]] = []
@@ -1570,6 +1722,9 @@ async def stream_friday_chat(
     override_model: str | None = None,
     attachments: list[dict[str, Any]] | None = None,
     vector_engine: Any | None = None,
+    artifact_service: Any | None = None,
+    conversation_id: str | None = None,
+    turn_id: str | None = None,
 ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
     """Yields (event_name, payload) SSE tuples with 4-tier failover:
     1. Explicit/env OpenAI-compatible router (true token streaming)
@@ -1583,6 +1738,122 @@ async def stream_friday_chat(
         if msg.get("role") == "user" and str(msg.get("content") or "").strip():
             last_user_msg = str(msg["content"])
             break
+
+    turn_id = turn_id or uuid.uuid4().hex
+    conversation_id = conversation_id or session_id or "aoi-web"
+    artifact_intent_tools = _explicit_artifact_tools(last_user_msg)
+    explicit_create_request = "create_artifact" in artifact_intent_tools
+    explicit_artifact_request = bool(
+        artifact_intent_tools
+        & {"create_artifact", "revise_artifact", "convert_artifact", "deliver_artifact"}
+    )
+    artifact_records: dict[str, dict[str, Any]] = {}
+    artifact_operation_succeeded = False
+    artifact_delivery_failed = False
+
+    def dummy_label_confirmation() -> str | None:
+        for artifact in artifact_records.values():
+            validation = artifact.get("validation")
+            renderer_metadata = validation.get("renderer_metadata") if isinstance(validation, dict) else None
+            defaults = renderer_metadata.get("dummy_label_defaults") if isinstance(renderer_metadata, dict) else None
+            page_size = validation.get("page_size_mm") if isinstance(validation, dict) else None
+            tracking_id = renderer_metadata.get("dummy_tracking_id") if isinstance(renderer_metadata, dict) else None
+            if (
+                artifact.get("format") != "pdf"
+                or artifact.get("status") != "complete"
+                or not isinstance(validation, dict)
+                or validation.get("valid") is not True
+                or not isinstance(defaults, dict)
+                or not isinstance(page_size, list)
+                or len(page_size) != 2
+                or not all(isinstance(value, (int, float)) for value in page_size)
+                or not isinstance(tracking_id, str)
+            ):
+                continue
+            required_defaults = ("sender", "recipient", "service", "weight", "contents")
+            if not all(isinstance(defaults.get(key), str) for key in required_defaults):
+                continue
+            width_mm, height_mm = (float(value) for value in page_size)
+            return (
+                f"PDF dummy siap diunduh: {artifact.get('filename', 'resi-dummy.pdf')} "
+                f"({width_mm:g} × {height_mm:g} mm, {validation.get('page_count', 1)} halaman). "
+                f"Referensi {tracking_id}. Label berisi pengirim {defaults['sender']} → "
+                f"penerima {defaults['recipient']}; layanan {defaults['service']}; "
+                f"berat {defaults['weight']}; isi {defaults['contents']}. "
+                "Ini contoh dummy dan tidak berlaku untuk pengiriman."
+            )
+        return None
+
+    async def execute_current_turn_tool(name: str, arguments: Any) -> str:
+        artifact_mutations = {"create_artifact", "revise_artifact", "convert_artifact", "deliver_artifact"}
+        if name in artifact_mutations and name not in artifact_intent_tools:
+            return json.dumps(
+                {
+                    "ok": False,
+                    "error": "This artifact action was not authorized by the user's explicit request.",
+                },
+                ensure_ascii=False,
+            )
+        from friday_tools import execute_friday_tool
+
+        if name == "create_artifact" and _is_dummy_shipping_label_request(last_user_msg):
+            parsed_arguments: dict[str, Any] = {}
+            if isinstance(arguments, dict):
+                parsed_arguments = arguments
+            elif isinstance(arguments, str):
+                try:
+                    decoded = json.loads(arguments)
+                    if isinstance(decoded, dict):
+                        parsed_arguments = decoded
+                except json.JSONDecodeError:
+                    pass
+            proposed_spec = parsed_arguments.get("spec")
+            spec = dict(proposed_spec) if isinstance(proposed_spec, dict) else {}
+            spec.update(
+                {
+                    "format": "pdf",
+                    "kind": "shipping_label",
+                    "title": "Resi Pengiriman Dummy",
+                    "filename": "resi-pengiriman-dummy.pdf",
+                    "page_width_mm": 100,
+                    "page_height_mm": 150,
+                }
+            )
+            spec.pop("page_size", None)
+            arguments = {"spec": spec}
+        return await execute_friday_tool(
+            name,
+            arguments,
+            store,
+            artifact_service=artifact_service,
+            conversation_id=conversation_id,
+            turn_id=turn_id,
+        )
+
+    async def create_deterministic_dummy_label() -> dict[str, Any] | None:
+        if not explicit_create_request or not _is_dummy_shipping_label_request(last_user_msg) or artifact_service is None:
+            return None
+        service = artifact_service() if callable(artifact_service) else artifact_service
+        if service is None:
+            return None
+        try:
+            from artifacts.models import ArtifactSpec
+
+            record = await asyncio.to_thread(
+                service.create,
+                ArtifactSpec(
+                    format="pdf",
+                    kind="shipping_label",
+                    title="Resi Pengiriman Dummy",
+                    page_width_mm=100,
+                    page_height_mm=150,
+                ),
+                conversation_id=conversation_id,
+                turn_id=turn_id,
+            )
+            return record.model_dump(mode="json")
+        except Exception:
+            return None
 
     attachment_context = await _analyze_attachments(
         attachments or [],
@@ -1633,6 +1904,8 @@ async def stream_friday_chat(
         except Exception:
             pass
 
+    system_prompt = append_current_identity_authority(system_prompt)
+
     chat_messages = [{"role": "system", "content": system_prompt}]
     for msg in messages[-16:]:
         role = msg.get("role")
@@ -1652,7 +1925,7 @@ async def stream_friday_chat(
 
     # Tier 1: Direct OpenAI-compatible router with TRUE SSE streaming + smart intent tool routing
     if provider["configured"]:
-        from friday_tools import FRIDAY_TOOL_SCHEMAS, MUTATING_TOOLS, execute_friday_tool
+        from friday_tools import FRIDAY_TOOL_SCHEMAS, MUTATING_TOOLS
 
         url = f"{provider['base_url']}/chat/completions"
         headers = {
@@ -1786,12 +2059,14 @@ async def stream_friday_chat(
                                         emit_chunk = _strip_dsml_markup(emit_chunk) if "<｜" in emit_chunk else emit_chunk
                                         if emit_chunk:
                                             full_parts.append(emit_chunk)
-                                            yield ("delta", {"text": emit_chunk})
+                                            if not explicit_artifact_request:
+                                                yield ("delta", {"text": emit_chunk})
                                     else:
                                         clean_tok = _strip_dsml_markup(token) if "<｜" in token else token
                                         if clean_tok:
                                             full_parts.append(clean_tok)
-                                            yield ("delta", {"text": clean_tok})
+                                            if not explicit_artifact_request:
+                                                yield ("delta", {"text": clean_tok})
 
                         if retry_without_tools:
                             # Re-run round 0 immediately without tools
@@ -1834,9 +2109,23 @@ async def stream_friday_chat(
                                                     },
                                                 )
                                             full_parts.append(tok)
-                                            yield ("delta", {"text": tok})
+                                            if not explicit_artifact_request:
+                                                yield ("delta", {"text": tok})
                             full_text = _strip_dsml_markup("".join(full_parts))
                             if full_text:
+                                if explicit_artifact_request and not artifact_records and not artifact_operation_succeeded:
+                                    offline_record = await create_deterministic_dummy_label()
+                                    if offline_record and offline_record.get("turn_id") == turn_id:
+                                        artifact_records[str(offline_record["id"])] = offline_record
+                                        yield ("artifact", {"turn_id": turn_id, "artifact": offline_record})
+                                    else:
+                                        full_text = _artifact_request_failure_text(artifact_intent_tools)
+                                if artifact_delivery_failed:
+                                    full_text = _artifact_delivery_failure_text(dummy_label_confirmation())
+                                else:
+                                    full_text = dummy_label_confirmation() or full_text
+                                if explicit_artifact_request:
+                                    yield ("delta", {"text": full_text})
                                 yield (
                                     "done",
                                     {
@@ -1845,6 +2134,7 @@ async def stream_friday_chat(
                                         "model": model_id,
                                         "fallback": False,
                                         "mutated": mutated_state,
+                                        "turn_id": turn_id,
                                         "latency_ms": int((time.monotonic() - t0) * 1000),
                                     },
                                 )
@@ -1855,6 +2145,21 @@ async def stream_friday_chat(
                             break
 
                         if tool_acc:
+                            if not sent_meta:
+                                sent_meta = True
+                                yield (
+                                    "meta",
+                                    {
+                                        "engine": "remote_llm",
+                                        "model": model_id,
+                                        "fallback": False,
+                                        "turn_id": turn_id,
+                                        "recall_count": recall_meta["recall_count"],
+                                        "recalled_rules": recall_meta["recalled_rules"],
+                                        "recalled_edges": recall_meta["recalled_edges"],
+                                        "latency_ms": int((time.monotonic() - t0) * 1000),
+                                    },
+                                )
                             ordered_tools = [tool_acc[k] for k in sorted(tool_acc)]
                             tool_names = [
                                 str((tc.get("function") or {}).get("name") or "")
@@ -1871,16 +2176,39 @@ async def stream_friday_chat(
                             )
                             tool_results = await asyncio.gather(
                                 *(
-                                    execute_friday_tool(
+                                    execute_current_turn_tool(
                                         str((tc.get("function") or {}).get("name") or ""),
                                         (tc.get("function") or {}).get("arguments"),
-                                        store,
                                     )
                                     for tc in ordered_tools
                                 )
                             )
                             for tc, result_json in zip(ordered_tools, tool_results):
                                 tname = str((tc.get("function") or {}).get("name") or "")
+                                if tname in {"create_artifact", "revise_artifact", "convert_artifact"}:
+                                    try:
+                                        parsed_artifact_result = json.loads(result_json)
+                                        artifact = parsed_artifact_result.get("artifact") if isinstance(parsed_artifact_result, dict) else None
+                                        if (
+                                            parsed_artifact_result.get("ok") is True
+                                            and isinstance(artifact, dict)
+                                            and artifact.get("turn_id") == turn_id
+                                            and artifact.get("id")
+                                        ):
+                                            artifact_records[str(artifact["id"])] = artifact
+                                            artifact_operation_succeeded = True
+                                            yield ("artifact", {"turn_id": turn_id, "artifact": artifact})
+                                    except (json.JSONDecodeError, AttributeError):
+                                        pass
+                                elif tname == "deliver_artifact" and "deliver_artifact" in artifact_intent_tools:
+                                    try:
+                                        parsed_delivery_result = json.loads(result_json)
+                                        if isinstance(parsed_delivery_result, dict) and _artifact_delivery_succeeded(parsed_delivery_result):
+                                            artifact_operation_succeeded = True
+                                        else:
+                                            artifact_delivery_failed = True
+                                    except json.JSONDecodeError:
+                                        artifact_delivery_failed = True
                                 if tname in {"web_search", "fetch_webpage", "research_grounded"}:
                                     try:
                                         parsed_res = json.loads(result_json)
@@ -1915,12 +2243,27 @@ async def stream_friday_chat(
                                         },
                                     )
                                 full_parts.append(clean_tail)
-                                yield ("delta", {"text": clean_tail})
+                                if not explicit_artifact_request:
+                                    yield ("delta", {"text": clean_tail})
 
                         full_text = _strip_dsml_markup("".join(full_parts))
                         if not full_text.strip():
                             last_error = f"Empty completion ({model_id})"
                             break
+
+                        if explicit_artifact_request and not artifact_records and not artifact_operation_succeeded:
+                            offline_record = await create_deterministic_dummy_label()
+                            if offline_record and offline_record.get("turn_id") == turn_id:
+                                artifact_records[str(offline_record["id"])] = offline_record
+                                yield ("artifact", {"turn_id": turn_id, "artifact": offline_record})
+                            else:
+                                full_text = _artifact_request_failure_text(artifact_intent_tools)
+                        if artifact_delivery_failed:
+                            full_text = _artifact_delivery_failure_text(dummy_label_confirmation())
+                        else:
+                            full_text = dummy_label_confirmation() or full_text
+                        if explicit_artifact_request:
+                            yield ("delta", {"text": full_text})
 
                         _record_turn_learning(
                             store=store,
@@ -1938,6 +2281,7 @@ async def stream_friday_chat(
                                 "model": model_id,
                                 "fallback": False,
                                 "mutated": mutated_state,
+                                "turn_id": turn_id,
                                 "latency_ms": int((time.monotonic() - t0) * 1000),
                             },
                         )
@@ -1951,7 +2295,7 @@ async def stream_friday_chat(
 
     # Tier 2: Live paired OpenClaw Friday Gateway (real VPS LLMs + Friday SOUL + tools!)
     gw_ok, _, oc_bin = await probe_openclaw_gateway()
-    if gw_ok and oc_bin and last_user_msg.strip():
+    if gw_ok and oc_bin and last_user_msg.strip() and not explicit_artifact_request:
         turn_message = (
             "[Current confirmed user preference: address the user as Bleu. Older aliases are outdated unless the user explicitly changes this preference.]\n\n"
             + last_user_msg.strip()
@@ -2017,64 +2361,249 @@ async def stream_friday_chat(
     # Tier 3: Local Ollama auto-detect
     ollama_ok, ollama_models = await probe_ollama()
     if ollama_ok and ollama_models:
+        from friday_tools import FRIDAY_TOOL_SCHEMAS, MUTATING_TOOLS
+
         ollama_base = os.getenv("FRIDAY_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
         chosen_model = override_model if override_model in ollama_models else ollama_models[0]
+        selected_tools = _select_tools_for_message(FRIDAY_TOOL_SCHEMAS, last_user_msg, voice_mode)
+        working_messages = list(chat_messages)
+        mutated_state = False
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(45.0, connect=5.0)) as client:
-                async with client.stream(
-                    "POST",
-                    f"{ollama_base}/v1/chat/completions",
-                    json={
+                for round_idx in range(4):
+                    round_tools = selected_tools if round_idx < 3 else None
+                    request_payload: dict[str, Any] = {
                         "model": chosen_model,
-                        "messages": chat_messages,
+                        "messages": working_messages,
                         "stream": True,
-                    },
-                ) as resp:
-                    if resp.status_code == 200:
+                    }
+                    if round_tools:
+                        request_payload["tools"] = round_tools
+                    full_parts: list[str] = []
+                    tool_acc: dict[int, dict[str, Any]] = {}
+                    response_ok = False
+                    async with client.stream(
+                        "POST",
+                        f"{ollama_base}/api/chat",
+                        json=request_payload,
+                    ) as resp:
+                        if resp.status_code != 200:
+                            last_error = f"Ollama HTTP {resp.status_code}"
+                            break
+                        response_ok = True
                         yield (
                             "meta",
                             {
                                 "engine": "ollama",
                                 "model": chosen_model,
                                 "fallback": True,
+                                "turn_id": turn_id,
                                 "recall_count": recall_meta["recall_count"],
                                 "recalled_rules": recall_meta["recalled_rules"],
                                 "recalled_edges": recall_meta["recalled_edges"],
                                 "latency_ms": int((time.monotonic() - t0) * 1000),
                             },
                         )
-                        full_parts = []
                         async for raw_line in resp.aiter_lines():
                             line = raw_line.strip()
-                            if not line or not line.startswith("data:"):
+                            if not line:
                                 continue
-                            data_str = line[5:].strip()
-                            if data_str == "[DONE]":
-                                break
                             try:
-                                chunk = json.loads(data_str)
+                                chunk = json.loads(line)
                             except json.JSONDecodeError:
                                 continue
-                            choices = chunk.get("choices") or []
-                            if not choices:
-                                continue
-                            token = (choices[0].get("delta") or {}).get("content")
+                            message = chunk.get("message") or {}
+                            for call_index, call in enumerate(message.get("tool_calls") or []):
+                                index = int(call.get("index", call_index))
+                                function = call.get("function") or {}
+                                entry = tool_acc.setdefault(
+                                    index,
+                                    {
+                                        "id": f"ollama_{round_idx}_{index}",
+                                        "type": "function",
+                                        "function": {"name": "", "arguments": ""},
+                                    },
+                                )
+                                if function.get("name"):
+                                    entry["function"]["name"] = str(function["name"])
+                                arguments = function.get("arguments")
+                                if isinstance(arguments, dict):
+                                    entry["function"]["arguments"] = json.dumps(arguments, ensure_ascii=False)
+                                elif isinstance(arguments, str):
+                                    entry["function"]["arguments"] += arguments
+                            token = message.get("content")
                             if isinstance(token, str) and token:
                                 full_parts.append(token)
-                                yield ("delta", {"text": token})
-                        yield (
-                            "done",
+                                if not explicit_artifact_request:
+                                    yield ("delta", {"text": token})
+                            if chunk.get("done"):
+                                break
+                    if not response_ok:
+                        break
+
+                    if tool_acc:
+                        ordered_tools = [tool_acc[index] for index in sorted(tool_acc)]
+                        tool_names = [str((call.get("function") or {}).get("name") or "") for call in ordered_tools]
+                        mutated_state = mutated_state or any(name in MUTATING_TOOLS for name in tool_names)
+                        working_messages.append(
                             {
-                                "full_text": "".join(full_parts),
-                                "engine": "ollama",
-                                "model": chosen_model,
-                                "fallback": True,
-                                "latency_ms": int((time.monotonic() - t0) * 1000),
-                            },
+                                "role": "assistant",
+                                "content": "".join(full_parts),
+                                "tool_calls": [
+                                    {"function": call["function"]}
+                                    for call in ordered_tools
+                                ],
+                            }
                         )
-                        return
+                        results = await asyncio.gather(
+                            *(
+                                execute_current_turn_tool(
+                                    str((call.get("function") or {}).get("name") or ""),
+                                    (call.get("function") or {}).get("arguments"),
+                                )
+                                for call in ordered_tools
+                            )
+                        )
+                        for call, result_json in zip(ordered_tools, results):
+                            tool_name = str((call.get("function") or {}).get("name") or "")
+                            try:
+                                result_payload = json.loads(result_json)
+                            except json.JSONDecodeError:
+                                result_payload = {}
+                            artifact = result_payload.get("artifact") if isinstance(result_payload, dict) else None
+                            if (
+                                result_payload.get("ok") is True
+                                and tool_name in {"create_artifact", "revise_artifact", "convert_artifact"}
+                                and isinstance(artifact, dict)
+                                and artifact.get("turn_id") == turn_id
+                                and artifact.get("id")
+                            ):
+                                artifact_records[str(artifact["id"])] = artifact
+                                artifact_operation_succeeded = True
+                                yield ("artifact", {"turn_id": turn_id, "artifact": artifact})
+                            elif tool_name == "deliver_artifact" and _artifact_delivery_succeeded(result_payload):
+                                artifact_operation_succeeded = True
+                            elif tool_name == "deliver_artifact" and "deliver_artifact" in artifact_intent_tools:
+                                artifact_delivery_failed = True
+                            working_messages.append(
+                                {
+                                    "role": "tool",
+                                    "tool_name": tool_name,
+                                    "content": result_json,
+                                }
+                            )
+                        continue
+
+                    full_text = "".join(full_parts)
+                    if not full_text.strip():
+                        last_error = "Ollama returned an empty completion"
+                        break
+                    if explicit_artifact_request and not artifact_operation_succeeded:
+                        offline_record = await create_deterministic_dummy_label()
+                        if offline_record and offline_record.get("turn_id") == turn_id:
+                            artifact_records[str(offline_record["id"])] = offline_record
+                            artifact_operation_succeeded = True
+                            yield ("artifact", {"turn_id": turn_id, "artifact": offline_record})
+                        else:
+                            full_text = _artifact_request_failure_text(artifact_intent_tools)
+                    if explicit_artifact_request:
+                        if artifact_delivery_failed:
+                            full_text = _artifact_delivery_failure_text(dummy_label_confirmation())
+                        else:
+                            full_text = dummy_label_confirmation() or full_text
+                        yield ("delta", {"text": full_text})
+                    _record_turn_learning(
+                        store=store,
+                        user_message=last_user_msg,
+                        assistant_reply=full_text,
+                        web_tool_outputs=[],
+                        session_id=session_id,
+                        vector_engine=vector_engine,
+                    )
+                    yield (
+                        "done",
+                        {
+                            "full_text": full_text,
+                            "engine": "ollama",
+                            "model": chosen_model,
+                            "fallback": True,
+                            "mutated": mutated_state,
+                            "turn_id": turn_id,
+                            "latency_ms": int((time.monotonic() - t0) * 1000),
+                        },
+                    )
+                    return
         except (httpx.RequestError, ValueError) as exc:
             last_error = f"Ollama {type(exc).__name__}"
+
+    if explicit_artifact_request and not artifact_operation_succeeded:
+        offline_record = await create_deterministic_dummy_label()
+        if offline_record and offline_record.get("turn_id") == turn_id:
+            artifact_records[str(offline_record["id"])] = offline_record
+            artifact_operation_succeeded = True
+            yield (
+                "meta",
+                {
+                    "engine": "artifact_renderer",
+                    "model": "friday-native-renderer",
+                    "fallback": True,
+                    "recall_count": recall_meta["recall_count"],
+                    "recalled_rules": recall_meta["recalled_rules"],
+                    "recalled_edges": recall_meta["recalled_edges"],
+                    "latency_ms": int((time.monotonic() - t0) * 1000),
+                },
+            )
+            yield ("artifact", {"turn_id": turn_id, "artifact": offline_record})
+            fallback_text = "The dummy shipping label is ready as a validated PDF. It is marked as a sample and is not valid for shipping."
+            fallback_text = dummy_label_confirmation() or fallback_text
+            if artifact_delivery_failed:
+                fallback_text = _artifact_delivery_failure_text(dummy_label_confirmation())
+        else:
+            fallback_text = _artifact_request_failure_text(artifact_intent_tools)
+            if last_error:
+                fallback_text += f" Provider status: {last_error}."
+            yield (
+                "meta",
+                {
+                    "engine": "local_brain",
+                    "model": "friday-local-brain",
+                    "fallback": True,
+                    "provider_error": last_error,
+                    "recall_count": recall_meta["recall_count"],
+                    "recalled_rules": recall_meta["recalled_rules"],
+                    "recalled_edges": recall_meta["recalled_edges"],
+                    "latency_ms": int((time.monotonic() - t0) * 1000),
+                },
+            )
+        yield ("delta", {"text": fallback_text})
+        yield (
+            "done",
+            {
+                "full_text": fallback_text,
+                "engine": "artifact_renderer" if artifact_operation_succeeded else "local_brain",
+                "model": "friday-native-renderer" if artifact_operation_succeeded else "friday-local-brain",
+                "fallback": True,
+                "turn_id": turn_id,
+                "latency_ms": int((time.monotonic() - t0) * 1000),
+            },
+        )
+        return
+
+    if artifact_delivery_failed:
+        failure_text = _artifact_delivery_failure_text(dummy_label_confirmation())
+        yield ("delta", {"text": failure_text})
+        yield (
+            "done",
+            {
+                "full_text": failure_text,
+                "engine": "local_brain",
+                "model": "friday-local-brain",
+                "fallback": True,
+                "turn_id": turn_id,
+                "latency_ms": int((time.monotonic() - t0) * 1000),
+            },
+        )
+        return
 
     # Tier 4: Humanized Local Friday Brain (always succeeds offline)
     reply_text = _build_local_brain_reply(
