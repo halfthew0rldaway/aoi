@@ -26,8 +26,8 @@ Concise map for coding agents (Antigravity, Codex) and maintainers.
   - `routes_web.py` — `/api/web/*` (unified search, fetch, browse, cache stats, multi-step research sessions)
 
 ### Domain Engines (Must NEVER import `friday_api` or `api.*`)
-- `friday_chat.py` & `friday_tools.py` — LLM SSE orchestration, tool selection, and registered tool execution.
-- `web_intelligence.py` — Multi-provider search (`ddgs` Yahoo + Google News/HN/Wiki/GitHub/OpenAlex/arXiv + optional Brave/Tavily/SearXNG), hop-by-hop SSRF guard, ETag/304 SQLite cache, optional Playwright escalation, multi-step research.
+- `friday_chat.py` & `friday_tools.py` (+ `tools/schemas.py`) — LLM SSE orchestration, dynamic tool selection (92–100% schema token savings), registered tool schemas, and execution.
+- `web_intelligence.py` (+ `web_intel/{security,extract,routing}.py`) — Multi-provider search (`ddgs` Yahoo + Google News/HN/Wiki/GitHub/OpenAlex/arXiv + optional Brave/Tavily/SearXNG), hop-by-hop SSRF guard, ETag/304 SQLite cache, optional Playwright escalation, multi-step research.
 - `intel_engine.py` — Autonomous feed crawler, canonical nodes, knowledge lifecycle & retention policies (`intel.db`).
 - `personal_os.py` — World State, Projects, Goals, Proactive triggers, Research Dossiers, encrypted backups (`personal_os.db`).
 - `learning_engine.py` — Dream consolidation, reflexions, predictions, knowledge gaps, personal facts (`learning.db`).
@@ -35,6 +35,10 @@ Concise map for coding agents (Antigravity, Codex) and maintainers.
 - `brain_notes.py` & `vector_engine.py` / `vector_worker.py` — Second Brain FTS5 (`second_brain.db`) + isolated Qdrant/FastEmbed/FlashRank hybrid semantic recall (`vector_sync.db`).
 - `artifacts/` — Native PDF/DOCX/XLSX/PPTX/chart/QR generation, validation, conversion, and private signed delivery.
 - `campus_engine.py`, `ocr_engine.py`, `voice_engine.py`, `media_engine.py`, `compute_mesh.py`, `snapshot_store.py`.
+
+### Frontend Module Map (`src/`)
+- `src/lib/api/http.ts` + `src/lib/api.ts` — Shared Bearer auth, `ApiAuthError`, FastAPI 422 formatting, SSE parser (`parseSseStream`), and typed `nexusApi` facade.
+- `src/components/chat/` — `FridayChatView.tsx` (orchestration/threads/streaming), `ChatMessageRow.tsx` (memoized message rows), `ChatComposer.tsx` (composer & compressed media attachments), `MessageContent.tsx` (Markdown + code cards + media embeds), `ArtifactPreviewDrawer.tsx`.
 
 ## 3. Strict Operational & Security Rules
 

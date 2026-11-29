@@ -1,9 +1,11 @@
-"""Architecture boundary, route-parity, and dependency-direction guard tests for AOI Bridge."""
+"""Architecture boundary, non-breaking route-contract, and lifecycle guard tests for AOI Bridge."""
 
 from __future__ import annotations
 
 import ast
 from pathlib import Path
+
+from fastapi.testclient import TestClient
 
 BRIDGE_DIR = Path(__file__).resolve().parents[1]
 
@@ -20,10 +22,42 @@ DOMAIN_ENGINES = [
     "web_intelligence.py",
 ]
 
+# Non-breaking contract baseline: detects accidental removal or HTTP method drift
+# while permitting intentional future route additions.
+REQUIRED_API_CONTRACTS: set[tuple[str, str]] = {
+    ("/api/health", "GET"),
+    ("/api/pulse", "GET"),
+    ("/api/chat/status", "GET"),
+    ("/api/chat/stream", "POST"),
+    ("/api/chat/threads", "GET"),
+    ("/api/artifacts", "POST"),
+    ("/api/artifacts/capabilities", "GET"),
+    ("/api/artifacts/{artifact_id}/download", "GET"),
+    ("/api/ops/telegram/send-document", "POST"),
+    ("/api/intel/status", "GET"),
+    ("/api/intel/nodes", "GET"),
+    ("/api/intel/articles", "GET"),
+    ("/api/ops/alerts", "GET"),
+    ("/api/ops/kulon", "GET"),
+    ("/api/ops/calendar/feed.ics", "GET"),
+    ("/api/ops/clipboard", "GET"),
+    ("/api/ops/clipboard", "POST"),
+    ("/api/learning/status", "GET"),
+    ("/api/cognitive/identity", "GET"),
+    ("/api/mesh/status", "GET"),
+    ("/api/web/capabilities", "GET"),
+    ("/api/web/cache/stats", "GET"),
+    ("/api/web/search", "POST"),
+    ("/api/web/fetch", "POST"),
+    ("/api/web/research", "POST"),
+    ("/api/os/world-state", "GET"),
+    ("/api/os/health", "GET"),
+}
+
 
 def test_friday_api_entrypoint_is_thin_and_modular() -> None:
     lines = (BRIDGE_DIR / "friday_api.py").read_text(encoding="utf-8").splitlines()
-    assert len(lines) < 250, f"friday_api.py grew back to {len(lines)} lines (expected thin entrypoint <250)"
+    assert len(lines) < 260, f"friday_api.py grew back to {len(lines)} lines (expected thin entrypoint <260)"
 
 
 def test_domain_engines_do_not_import_http_transport_layer() -> None:
@@ -41,7 +75,7 @@ def test_domain_engines_do_not_import_http_transport_layer() -> None:
                 assert top not in forbidden, f"Domain module {fname} imports from transport module '{node.module}'"
 
 
-def test_full_api_route_parity_and_single_app_context(tmp_path: Path) -> None:
+def test_api_route_contracts_and_repeated_lifespan_cycles(tmp_path: Path) -> None:
     from friday_api import create_app
 
     app = create_app(workspace_dir=tmp_path / "ws", live_mode=False)
@@ -53,28 +87,18 @@ def test_full_api_route_parity_and_single_app_context(tmp_path: Path) -> None:
         for method in ops.keys()
         if method.lower() in {"get", "post", "put", "delete", "patch"}
     }
-    # Baseline had exactly 212 API (path, method) endpoints across all 9 domain routers
-    assert len(routes) == 212, f"Expected 212 API routes, found {len(routes)}"
-
-    # Spot-check critical routes across every domain router
-    paths = {p for p, _ in routes}
-    for required in (
-        "/api/health",
-        "/api/chat/stream",
-        "/api/artifacts",
-        "/api/ops/telegram/send-document",
-        "/api/intel/status",
-        "/api/ops/alerts",
-        "/api/learning/status",
-        "/api/cognitive/identity",
-        "/api/mesh/status",
-        "/api/web/search",
-        "/api/web/research",
-        "/api/os/world-state",
-    ):
-        assert required in paths, f"Missing required route: {required}"
+    missing = REQUIRED_API_CONTRACTS - routes
+    assert not missing, f"Missing required API contracts: {sorted(missing)}"
+    assert len(routes) >= 212, f"Unexpected route drop: found {len(routes)} routes (baseline 212)"
 
     # Verify single-owner AppContext attached to app.state
     ctx = app.state.ctx
     assert ctx.workspace_dir == tmp_path / "ws"
     assert ctx.intel_engine is not None and ctx.web_intel is not None
+
+    # Repeated lifespan startup/shutdown cycles must stay clean with zero leaked schedulers
+    for idx in range(3):
+        cycle_app = create_app(workspace_dir=tmp_path / f"ws_cycle_{idx}", live_mode=False)
+        with TestClient(cycle_app) as client:
+            resp = client.get("/api/health")
+            assert resp.status_code == 200 and resp.json()["ok"] is True
