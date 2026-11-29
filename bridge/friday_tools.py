@@ -1413,7 +1413,7 @@ async def execute_friday_tool(
 
             if (force_refresh or cache_stale) and not _is_test_or_disabled():
                 rc, out, _err = await _exec_allowlisted_cli(
-                    store.workspace_dir, "kulon", ["json"], timeout=12.0
+                    store.workspace_dir, "kulon", ["json"], timeout=25.0
                 )
                 if rc == 0 and out.strip():
                     try:

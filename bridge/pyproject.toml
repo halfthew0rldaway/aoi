@@ -9,6 +9,7 @@ dependencies = [
   "httpx>=0.28.0",
   "websockets>=13.0",
   "edge-tts>=7.0.0",
+  "ddgs>=7.0.0",
 ]
 
 [project.optional-dependencies]

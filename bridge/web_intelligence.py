@@ -1068,12 +1068,10 @@ class WebIntelligenceEngine:
                     if not self._is_breaker_open("hackernews"):
                         tasks.append(self._search_hn(client, q_enc, 4))
                 else:
-                    # General / docs / product: always pair keyless web + news + tech/wiki
+                    # General / docs / product: use real ddgs (yahoo backend) instead of poisoned Bing datacenter SERPs
                     if not tasks:
-                        if not self._is_breaker_open("bing"):
-                            tasks.append(self._search_bing(client, q_enc, limit))
-                        if not self._is_breaker_open("ddg"):
-                            tasks.append(self._search_ddg(client, effective_q, limit))
+                        if not self._is_breaker_open("yahoo_web"):
+                            tasks.append(self._search_ddgs_yahoo(effective_q, limit))
                     if not self._is_breaker_open("google_news"):
                         tasks.append(self._search_gnews(client, q_enc, eff_locale, 5))
                     if category in {"docs", "general"} and not self._is_breaker_open("hackernews"):
@@ -1089,7 +1087,11 @@ class WebIntelligenceEngine:
                             providers_used.append(pname)
                             results.extend(items)
 
-        # Deduplicate by normalized URL, apply domain exclusions, rank by authority + rank
+        # Deduplicate by normalized URL, filter zero-overlap irrelevant decoy results, rank by relevance + authority
+        q_tokens = [
+            tok for tok in re.findall(r"[a-z0-9]{3,}", clean_q.lower())
+            if tok not in {"the", "and", "for", "with", "yang", "dan", "dari", "untuk", "apa", "cari", "api", "terbaru", "2025", "2026"}
+        ]
         excl = {d.lower().removeprefix("www.") for d in exclude_domains}
         deduped: list[dict[str, Any]] = []
         seen_urls: set[str] = set()
@@ -1100,16 +1102,27 @@ class WebIntelligenceEngine:
             dom = (urllib.parse.urlparse(u).hostname or "").lower().removeprefix("www.")
             if any(dom == e or dom.endswith("." + e) for e in excl):
                 continue
+            haystack = f"{item.get('title', '')} {item.get('snippet', '')} {u}".lower()
+            overlap = sum(1 for tok in q_tokens if tok in haystack)
+            if q_tokens and overlap == 0:
+                continue
             seen_urls.add(u)
             auth_score, auth_tier = score_source_authority(u)
             item["domain"] = dom
             item["authority_score"] = auth_score
             item["authority_tier"] = auth_tier
+            item["relevance_overlap"] = overlap
             item["retrieved_at"] = now_str
             item["source_status"] = "live"
             deduped.append(item)
 
-        deduped.sort(key=lambda x: (-float(x.get("authority_score", 0.5)), int(x.get("rank", 99))))
+        deduped.sort(
+            key=lambda x: (
+                -int(x.get("relevance_overlap", 0)),
+                -float(x.get("authority_score", 0.5)),
+                int(x.get("rank", 99)),
+            )
+        )
         final_results = deduped[:limit]
         for idx, it in enumerate(final_results, start=1):
             it["rank"] = idx
@@ -1176,6 +1189,40 @@ class WebIntelligenceEngine:
                 conn.close()
 
     # ── Provider Adapters ─────────────────────────────────────────────────────
+
+    async def _search_ddgs_yahoo(self, q: str, limit: int) -> tuple[str, list[dict[str, Any]]]:
+        """Reliable keyless web search via ddgs Yahoo backend (avoids datacenter Bing decoy SERPs)."""
+        def _run_sync() -> list[dict[str, Any]]:
+            from ddgs import DDGS
+
+            raw = DDGS().text(q, backend="yahoo", max_results=min(limit, 10))
+            out: list[dict[str, Any]] = []
+            for idx, it in enumerate(raw or [], start=1):
+                title = str(it.get("title") or "").strip()
+                url = str(it.get("href") or "").strip()
+                body = str(it.get("body") or "").strip()
+                if title and url.startswith(("http://", "https://")):
+                    out.append(
+                        {
+                            "title": title[:200],
+                            "url": url,
+                            "snippet": body[:320],
+                            "published_at": "",
+                            "rank": idx,
+                            "provider": "yahoo_web",
+                            "result_type": "web",
+                        }
+                    )
+            return out
+
+        try:
+            items = await asyncio.wait_for(asyncio.to_thread(_run_sync), timeout=9.0)
+            if items:
+                self._record_provider_success("yahoo_web")
+            return "yahoo_web", items
+        except Exception:
+            self._record_provider_failure("yahoo_web")
+            return "yahoo_web", []
 
     async def _search_brave(
         self, client: httpx.AsyncClient, q: str, api_key: str, locale: str, limit: int
