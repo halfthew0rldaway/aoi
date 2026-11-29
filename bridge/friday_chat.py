@@ -404,8 +404,31 @@ def _select_tools_for_message(
         )
     ):
         wanted.update({"search_media", "analyze_media", "web_search"})
-    if any(w in raw for w in ("intel", "crawl", "watchlist", "pantau", "rollback", "batch", "learning", "belajar", "node")):
-        wanted.update({"query_intel_nodes", "trigger_intel_crawl", "manage_watchlist", "rollback_learning_batch"})
+    if any(w in raw for w in ("intel", "crawl", "watchlist", "pantau", "batch", "learning", "belajar", "node")):
+        wanted.update({"query_intel_nodes", "trigger_intel_crawl", "manage_watchlist"})
+    if any(
+        w in raw
+        for w in (
+            "knowledge inventory", "inventory", "berapa banyak", "how many", "coverage",
+            "acquired item", "acquired article", "unprocessed", "pending item", "retention",
+            "archive candidate", "knowledge usage", "how much have", "everything learned",
+            "summarize all", "ringkas semua", "intel stats", "statistics", "timeline",
+            "all nodes", "browse nodes", "knowledge database", "database knowledge",
+        )
+    ):
+        wanted.update(
+            {
+                "get_intel_statistics",
+                "get_intel_coverage",
+                "list_intel_nodes",
+                "list_acquired_articles",
+                "aggregate_intel_by_topic",
+                "get_intel_timeline",
+                "summarize_intel_collection",
+                "get_knowledge_usage",
+                "review_retention_candidates",
+            }
+        )
     if any(w in raw for w in ("game", "steam", "dota", "epic", "diskon", "deal")):
         wanted.add("get_gaming_deals")
     if any(w in raw for w in ("github", "repo", "trending", "open source")):
@@ -776,7 +799,8 @@ def _build_system_prompt(
         "CAMPUS & KULON ANTI-HALLUCINATION RULE: Bleu's UNDIRA classes run Monday-Saturday only (Sunday/Minggu = ZERO classes — never list Saturday or Monday classes as Sunday's schedule; instead remind Bleu of pending Kulon tasks/quizzes/forums). Always trust the pre-verified `DATE-EXACT UNDIRA CAMPUS BRIEFING` or `get_campus_schedule(date_query=...)` output. NEVER hand out a stale/expired Google Meet link from an earlier Pertemuan — if a class meeting is marked `STALE_ONLY` or `MISSING`, explicitly tell Bleu which last Pertemuan was found and remind him that the lecturer may have posted the new link manually in Google Classroom (GC) or WhatsApp.",
         "When Bleu asks for an interactive UI, diagram, widget, table, or previewable page, output a clean self-contained ```html fenced block (dark matte #09090b aesthetic, inline CSS/JS) so AOI renders it directly in the Live Preview Canvas.",
         "When referencing URLs, always format them as clean clickable Markdown links [Label](https://...). Whenever returning YouTube, TikTok, Spotify, Deezer, Vimeo, or video/audio links from `search_media` or any source, ALWAYS output clean [Title](https://...) links alongside their creator, duration, and upload date so AOI embeds playable inline players directly in chat.",
-        "LIVE TOOLS: You have AOI tools attached (`web_search`, `fetch_webpage`, `search_media`, `analyze_media`, `search_second_brain`, `check_commute_weather`, `query_intel_nodes`, `trigger_intel_crawl`, `manage_watchlist`, `rollback_learning_batch`, `check_all_devices_health`, `control_fedora`, `control_desktop_pc`, `set_tactical_protocol`, `run_friday_doctor`, `run_sentinel_scan`, `research_grounded`, `get_gaming_deals`, `get_github_trending`, `get_campus_schedule`, `run_domino_sim`, `run_adversarial_council`, `manage_friday_memory`, `manage_pocketdock_tasks`). For media lookups, ALWAYS set `recency`/`sort_by` when timing is asked, verify upload dates (`published_at`) against CURRENT TIME & DAY so old uploads aren't confused for recent ones, and call `analyze_media` when Bleu asks what a video/track is about.",
+        "KNOWLEDGE INVENTORY RULE: For counts or completeness use `get_intel_statistics` and `get_intel_coverage`; for complete browsing use bounded `list_intel_nodes` / `list_acquired_articles` pagination; for broad summaries use `summarize_intel_collection` plus aggregates. A top-N search result never proves full collection coverage. Distinguish raw URL records from canonical nodes, FTS indexing from vector coverage, and retrieved from cited or applied. State unknown where the database cannot prove a number.",
+        "LIVE TOOLS: You have AOI tools attached (`web_search`, `fetch_webpage`, `search_media`, `analyze_media`, `search_second_brain`, `check_commute_weather`, `query_intel_nodes`, `get_intel_statistics`, `get_intel_coverage`, `list_intel_nodes`, `list_acquired_articles`, `get_intel_node`, `aggregate_intel_by_topic`, `get_intel_timeline`, `summarize_intel_collection`, `get_knowledge_usage`, `get_knowledge_dependencies`, `review_retention_candidates`, `trigger_intel_crawl`, `manage_watchlist`, `check_all_devices_health`, `control_fedora`, `control_desktop_pc`, `set_tactical_protocol`, `run_friday_doctor`, `run_sentinel_scan`, `research_grounded`, `get_gaming_deals`, `get_github_trending`, `get_campus_schedule`, `run_domino_sim`, `run_adversarial_council`, `manage_friday_memory`, `manage_pocketdock_tasks`). For media lookups, ALWAYS set `recency`/`sort_by` when timing is asked, verify upload dates (`published_at`) against CURRENT TIME & DAY so old uploads aren't confused for recent ones, and call `analyze_media` when Bleu asks what a video/track is about.",
     ]
     if voice_mode:
         sections.append(
@@ -791,6 +815,13 @@ def _build_system_prompt(
         sections.append(f"## USER PROFILE\n{files['user']}")
     if files["memory"]:
         sections.append(f"## ACTIVE MEMORY\n{files['memory']}")
+
+    sections.append(
+        "## CURRENT USER PREFERENCE AUTHORITY\n"
+        "The user has explicitly confirmed that they want to be addressed as Bleu. Use Bleu. "
+        "This current preference overrides any older nickname list or historical conversation, including aliases such as nu, blu, or wizzy. "
+        "Do not use another nickname unless the user asks for it."
+    )
 
     recalled_rules: list[dict[str, Any]] = []
     recalled_edges: list[dict[str, Any]] = []
@@ -1921,7 +1952,10 @@ async def stream_friday_chat(
     # Tier 2: Live paired OpenClaw Friday Gateway (real VPS LLMs + Friday SOUL + tools!)
     gw_ok, _, oc_bin = await probe_openclaw_gateway()
     if gw_ok and oc_bin and last_user_msg.strip():
-        turn_message = last_user_msg.strip()
+        turn_message = (
+            "[Current confirmed user preference: address the user as Bleu. Older aliases are outdated unless the user explicitly changes this preference.]\n\n"
+            + last_user_msg.strip()
+        )
         if voice_mode:
             turn_message = (
                 f"{turn_message}\n\n"

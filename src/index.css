@@ -211,4 +211,11 @@
     padding-right: env(safe-area-inset-right);
     padding-bottom: env(safe-area-inset-bottom);
   }
+
+  @media (max-width: 1023px) {
+    .proactive-hub :is(button, input, select) {
+      min-height: 44px;
+      font-size: 13px;
+    }
+  }
 }

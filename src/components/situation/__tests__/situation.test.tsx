@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ApiAuthError, nexusApi } from "@/lib/api";
@@ -804,7 +804,7 @@ describe("IntelOperationsPanel", () => {
         onTriggerCrawl={onTriggerCrawl}
         onUpdateNodeStatus={onUpdateNodeStatus}
         onRollbackBatch={onRollbackBatch}
-        onMaintainDb={onMaintainDb}
+      onMaintainDb={onMaintainDb}
         onToggleScheduler={onToggleScheduler}
         onCreateWatchlist={onCreateWatchlist}
         onToggleWatchlist={onToggleWatchlist}
@@ -867,6 +867,244 @@ describe("IntelOperationsPanel", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Undo/i }));
     expect(onRollbackBatch).toHaveBeenCalledWith("batch-20261127-1");
+  });
+
+  it("shows authoritative inventory and exposes protection and retention dry-run controls", async () => {
+    const onMaintainDb = vi.fn().mockResolvedValue({
+      ok: true,
+      dry_run: true,
+      integrity: "ok",
+      archived_stale: 0,
+      retention_candidates: {
+        count: 1,
+        items: [{
+          id: 42,
+          title: "Expired temporary silicon item",
+          category: "silicon",
+          status: "candidate",
+          lifecycle_class: "temporary_intel",
+          ttl_expires_at: "2026-11-01",
+          is_pinned: false,
+          is_protected: false,
+          category_protected: false,
+          archive_recommended: true,
+          requires_review: true,
+          permanent_deletion_eligible: false,
+          reason: "Temporary intelligence has expired; archive is a reversible review option.",
+        }],
+        limit: 100,
+        has_more: false,
+        checked_at: "2026-11-29T00:00:00Z",
+        dry_run: true,
+      },
+      db_size_kb: 128,
+      snapshot: null,
+      checked_at: "2026-11-29T00:00:00Z",
+    });
+    const onUpdateNodeStatus = vi.fn();
+    const onUpdateNodePin = vi.fn();
+    const onUpdateNodeProtection = vi.fn();
+    const onUpdateCategoryProtection = vi.fn();
+    const onUpdateCategoryLifecycle = vi.fn();
+    const inventoryStatus: IntelStatusResponse = {
+      ...SAMPLE_INTEL_STATUS,
+      knowledge_statistics: {
+        checked_at: "2026-11-29 07:00 WIB",
+        feeds: {
+          configured_count: 32,
+          active_count: null,
+          active_count_reason: "Feed config has no enabled field",
+          last_ok_count: 31,
+          last_ready_count: 0,
+          last_cooldown_count: 1,
+          last_status_counts: { ok: 31, cooldown: 1 },
+        },
+        articles: {
+          total_url_records: 606,
+          unique_url_records: 606,
+          duplicate_url_records: 0,
+          payload_available: 7,
+          hashable_payloads: 7,
+          exact_duplicate_content_surplus_records: 0,
+          processing_status: { legacy_unknown: 599, processed: 7 },
+          pending: 0,
+          processing: 0,
+          processed: 7,
+          failed: 0,
+          rejected: 0,
+          legacy_unknown: 599,
+          linked_records: 7,
+          queue_remaining: 0,
+          item_level_coverage_available: false,
+        },
+        canonical: {
+          total: 370,
+          active: 370,
+          stale: 0,
+          archived: 0,
+          quarantined: 0,
+          pinned: 0,
+          protected: 0,
+          by_status: { candidate: 314, verified: 56 },
+          by_category: {},
+          stored_source_references: 424,
+          key_fact_entries: 689,
+          related_entity_mentions: 0,
+          relationship_count: null,
+          deleted_record_count: null,
+          deletion_tracking_available: false,
+        },
+        fts_index: { indexed_nodes: 370, pending_nodes: 0, coverage_percent: 100 },
+        vector_index: {
+          sync_ledger_known: false,
+          sync_ledger_document_count: null,
+          sync_ledger_by_kind: {},
+          qdrant_reachable: null,
+          qdrant_points_count: null,
+          coverage_percent: null,
+          reason: "Vector index coverage has not been measured",
+        },
+        usage: { observed_event_count: 0, event_meaning: "retrieval observations only" },
+        retention: {
+          expired_review_candidate_count: 0,
+          automatic_archive_enabled: false,
+          permanent_deletion_eligible_count: 0,
+          protected_categories: [],
+        },
+        historical_batch_counters: {
+          batch_count: 49,
+          scanned: 618,
+          created: 359,
+          merged: 72,
+          rejected: 15,
+          reconcilable_to_article_rows: false,
+        },
+        storage: {
+          database_bytes: 1_523_712,
+          wal_bytes: 0,
+          shm_bytes: 0,
+          snapshot_bytes: 0,
+        },
+      },
+      retention_policies: [
+        { category: "silicon", protected: false, lifecycle_class: "durable_technical", updated_at: null },
+      ],
+    };
+
+    render(
+      <IntelOperationsPanel
+        intel={inventoryStatus}
+        crawling={false}
+        onTriggerCrawl={vi.fn()}
+        onUpdateNodeStatus={onUpdateNodeStatus}
+        onRollbackBatch={vi.fn()}
+        onMaintainDb={onMaintainDb}
+        onToggleScheduler={vi.fn()}
+        onCreateWatchlist={vi.fn()}
+        onToggleWatchlist={vi.fn()}
+        onRunCli={vi.fn()}
+        runningCli={null}
+        cliOutput={null}
+        onUpdateNodePin={onUpdateNodePin}
+        onUpdateNodeProtection={onUpdateNodeProtection}
+        onUpdateCategoryProtection={onUpdateCategoryProtection}
+        onUpdateCategoryLifecycle={onUpdateCategoryLifecycle}
+      />,
+    );
+
+    expect(screen.getByText("Raw URL records").parentElement).toHaveTextContent("606");
+    expect(screen.getByText(/370 active · 0 archived/i)).toBeInTheDocument();
+    expect(screen.getByText(/Vector index coverage has not been measured/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Pin" }));
+    fireEvent.click(screen.getByRole("button", { name: "Protect" }));
+    expect(onUpdateNodePin).toHaveBeenCalledWith(42, true);
+    expect(onUpdateNodeProtection).toHaveBeenCalledWith(42, true);
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Category lifecycle class" }), {
+      target: { value: "durable_technical" },
+    });
+    expect(onUpdateCategoryLifecycle).toHaveBeenCalledWith("silicon", "durable_technical");
+    fireEvent.click(screen.getByRole("button", { name: "Protect category" }));
+    expect(onUpdateCategoryProtection).toHaveBeenCalledWith("silicon", true);
+
+    fireEvent.click(screen.getByRole("button", { name: "Review TTL" }));
+    expect(await screen.findByText(/Dry run · integrity ok · 1 expired record for review/)).toBeInTheDocument();
+    const candidateReview = screen.getByText(/Inspect 1 candidate details/).closest("details")!;
+    fireEvent.click(screen.getByText(/Inspect 1 candidate details/));
+    fireEvent.click(within(candidateReview).getByRole("button", { name: "Archive" }));
+    expect(onUpdateNodeStatus).toHaveBeenCalledWith(42, "archived");
+    expect(onMaintainDb).toHaveBeenCalledTimes(1);
+  });
+
+  it("browses acquired items and archived nodes with bounded cursors and restoration", () => {
+    const onLoadAcquiredArticles = vi.fn();
+    const onLoadArchivedNodes = vi.fn();
+    const onRestoreNode = vi.fn();
+    const article = {
+      url_hash: "a".repeat(64),
+      url: "https://example.test/story",
+      feed_id: "example-rss",
+      title: "Example article",
+      published_at: "2026-11-28",
+      crawled_at: "2026-11-29 07:00 WIB",
+      category: "ai_ml",
+      trust_score: 0.8,
+      processing_status: "legacy_unknown",
+      processing_error: "",
+      attempt_count: 0,
+      processed_at: null,
+      canonical_node_ids: [],
+      canonical_operation: null,
+      has_payload: false,
+      raw_summary_length: 0,
+      raw_summary: "",
+    };
+    const archivedNode = {
+      ...SAMPLE_INTEL_STATUS.nodes[0],
+      id: 43,
+      status: "archived" as const,
+    };
+
+    render(
+      <IntelOperationsPanel
+        intel={SAMPLE_INTEL_STATUS}
+        crawling={false}
+        onTriggerCrawl={vi.fn()}
+        onUpdateNodeStatus={vi.fn()}
+        onRollbackBatch={vi.fn()}
+        onMaintainDb={vi.fn()}
+        onToggleScheduler={vi.fn()}
+        onCreateWatchlist={vi.fn()}
+        onToggleWatchlist={vi.fn()}
+        onRunCli={vi.fn()}
+        runningCli={null}
+        cliOutput={null}
+        acquiredArticlesPage={{ items: [article], limit: 1, has_more: true, next_cursor: "b".repeat(64) }}
+        onLoadAcquiredArticles={onLoadAcquiredArticles}
+        archivedNodesPage={{ items: [archivedNode], limit: 1, has_more: true, next_cursor: 43 }}
+        onLoadArchivedNodes={onLoadArchivedNodes}
+        onRestoreNode={onRestoreNode}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("tab", { name: /Acquired Items/i }));
+    expect(screen.getByText("Example article")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Processing status"), { target: { value: "legacy_unknown" } });
+    fireEvent.change(screen.getByLabelText("Search acquired items"), { target: { value: "example" } });
+    fireEvent.click(screen.getByRole("button", { name: /Apply filters/i }));
+    expect(onLoadAcquiredArticles).toHaveBeenCalledWith({ status: "legacy_unknown", query: "example" });
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(onLoadAcquiredArticles).toHaveBeenLastCalledWith({
+      after_url_hash: "b".repeat(64),
+      status: "legacy_unknown",
+      query: "example",
+    });
+    fireEvent.click(screen.getByRole("tab", { name: "Archived" }));
+    expect(screen.getByText(/Archived knowledge/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Restore" }));
+    expect(onRestoreNode).toHaveBeenCalledWith(43);
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(onLoadArchivedNodes).toHaveBeenCalledWith({ after_id: 43 });
   });
 });
 

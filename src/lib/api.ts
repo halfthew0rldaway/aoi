@@ -16,6 +16,9 @@ import type {
   GmailDigestResponse,
   HealthStatus,
   IntelLiveProgress,
+  IntelMaintenanceReport,
+  IntelAcquiredArticlesPage,
+  IntelNodesPage,
   IntelResourceGuard,
   IntelStatusResponse,
   IntelWatchlist,
@@ -393,8 +396,72 @@ export const nexusApi = {
     });
   },
 
-  maintainIntelDb(): Promise<Record<string, unknown>> {
-    return requestJson<Record<string, unknown>>("/api/intel/maintain", {
+  maintainIntelDb(): Promise<IntelMaintenanceReport> {
+    return requestJson<IntelMaintenanceReport>("/api/intel/maintain", {
+      method: "POST",
+    });
+  },
+
+  fetchAcquiredIntelArticles(params: {
+    limit?: number;
+    after_url_hash?: string | null;
+    status?: string;
+    query?: string;
+  } = {}): Promise<IntelAcquiredArticlesPage> {
+    const search = new URLSearchParams();
+    search.set("limit", String(params.limit ?? 20));
+    if (params.after_url_hash) search.set("after_url_hash", params.after_url_hash);
+    if (params.status) search.set("status", params.status);
+    if (params.query?.trim()) search.set("q", params.query.trim());
+    return requestJson<IntelAcquiredArticlesPage>(`/api/intel/articles?${search.toString()}`);
+  },
+
+  fetchIntelNodes(params: {
+    limit?: number;
+    after_id?: number | null;
+    status?: string;
+    include_archived?: boolean;
+    include_expired?: boolean;
+  } = {}): Promise<IntelNodesPage> {
+    const search = new URLSearchParams();
+    search.set("limit", String(params.limit ?? 20));
+    if (params.after_id !== null && params.after_id !== undefined) search.set("after_id", String(params.after_id));
+    if (params.status) search.set("status", params.status);
+    if (params.include_archived) search.set("include_archived", "true");
+    if (params.include_expired) search.set("include_expired", "true");
+    return requestJson<IntelNodesPage>(`/api/intel/nodes?${search.toString()}`);
+  },
+
+  setIntelNodePin(nodeId: number, pinned: boolean): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>(`/api/intel/nodes/${nodeId}/pin`, {
+      method: "POST",
+      body: JSON.stringify({ pinned }),
+    });
+  },
+
+  setIntelNodeProtection(nodeId: number, protectedState: boolean, reason = ""): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>(`/api/intel/nodes/${nodeId}/protection`, {
+      method: "POST",
+      body: JSON.stringify({ protected: protectedState, reason }),
+    });
+  },
+
+  setIntelCategoryProtection(category: string, protectedState: boolean): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>(`/api/intel/categories/${encodeURIComponent(category)}/protection`, {
+      method: "POST",
+      body: JSON.stringify({ protected: protectedState }),
+    });
+  },
+
+  setIntelCategoryLifecycle(category: string, lifecycleClass: string): Promise<{ ok: boolean }> {
+    return requestJson<{ ok: boolean }>(`/api/intel/categories/${encodeURIComponent(category)}/lifecycle`, {
+      method: "POST",
+      body: JSON.stringify({ lifecycle_class: lifecycleClass }),
+    });
+  },
+
+  restoreIntelNode(nodeId: number): Promise<{ ok: boolean; node: CanonicalIntelNode; reindex_required: boolean }> {
+    return requestJson<{ ok: boolean; node: CanonicalIntelNode; reindex_required: boolean }>(`/api/intel/nodes/${nodeId}/restore`, {
       method: "POST",
     });
   },

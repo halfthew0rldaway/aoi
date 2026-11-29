@@ -27,6 +27,44 @@ from friday_chat import _strip_emojis, resolve_provider_config
 from live_telemetry import _is_test_or_disabled, _run_cli_path, collect_host_metrics
 
 WIB = timezone(timedelta(hours=7))
+ARTICLE_PROCESS_BATCH_SIZE = 24
+ARTICLE_MAX_SUMMARY_CHARS = 5000
+ARTICLE_MAX_ATTEMPTS = 3
+ARTICLE_STALE_LEASE_SECONDS = 15 * 60
+ARTICLE_PROCESSING_STATES = ("pending", "processing", "processed", "rejected", "failed", "legacy_unknown")
+LIFECYCLE_CLASSES = (
+    "unclassified",
+    "temporary_intel",
+    "durable_technical",
+    "historical",
+    "personal",
+    "reflective",
+    "uncertain",
+)
+NON_EXPIRING_LIFECYCLE_CLASSES = (
+    "durable_technical",
+    "historical",
+    "personal",
+    "reflective",
+    "uncertain",
+)
+
+
+def _effective_lifecycle_sql(alias: str) -> str:
+    """Use explicit node classification first, then category policy."""
+    return (
+        f"COALESCE(NULLIF({alias}.lifecycle_class, 'unclassified'), "
+        f"NULLIF((SELECT lifecycle_class FROM intel_retention_policies WHERE category = {alias}.category), 'unclassified'), "
+        "'unclassified')"
+    )
+
+
+def _freshness_clause(alias: str) -> str:
+    durable_classes = ", ".join(f"'{item}'" for item in NON_EXPIRING_LIFECYCLE_CLASSES)
+    return (
+        f"({_effective_lifecycle_sql(alias)} IN ({durable_classes}) OR "
+        f"{alias}.ttl_expires_at IS NULL OR {alias}.ttl_expires_at = '' OR {alias}.ttl_expires_at >= ?)"
+    )
 
 CATEGORIES: tuple[str, ...] = (
     "silicon",
@@ -839,7 +877,14 @@ class IntelEngine:
                         last_updated TEXT NOT NULL,
                         ttl_expires_at TEXT,
                         created_ts REAL NOT NULL,
-                        updated_ts REAL NOT NULL
+                        updated_ts REAL NOT NULL,
+                        is_pinned INTEGER NOT NULL DEFAULT 0,
+                        is_protected INTEGER NOT NULL DEFAULT 0,
+                        protection_reason TEXT NOT NULL DEFAULT '',
+                        lifecycle_class TEXT NOT NULL DEFAULT 'unclassified',
+                        archived_at TEXT,
+                        archived_from_status TEXT,
+                        archived_from_confidence REAL
                     );
                     CREATE VIRTUAL TABLE IF NOT EXISTS canonical_nodes_fts USING fts5(
                         topic_key, category, title, summary, personal_relevance, key_facts_json
@@ -851,7 +896,20 @@ class IntelEngine:
                         title TEXT NOT NULL,
                         published_at TEXT,
                         crawled_at TEXT NOT NULL,
-                        topic_key TEXT
+                        topic_key TEXT,
+                        raw_summary TEXT NOT NULL DEFAULT '',
+                        category TEXT NOT NULL DEFAULT '',
+                        trust_score REAL,
+                        content_hash TEXT NOT NULL DEFAULT '',
+                        processing_status TEXT NOT NULL DEFAULT 'legacy_unknown',
+                        processing_error TEXT NOT NULL DEFAULT '',
+                        attempt_count INTEGER NOT NULL DEFAULT 0,
+                        processing_started_at TEXT,
+                        processing_started_ts REAL,
+                        processed_at TEXT,
+                        canonical_node_ids_json TEXT NOT NULL DEFAULT '[]',
+                        canonical_operation TEXT,
+                        processing_batch_id TEXT
                     );
                     CREATE TABLE IF NOT EXISTS feed_breakers (
                         feed_id TEXT PRIMARY KEY,
@@ -879,7 +937,11 @@ class IntelEngine:
                         rejected_count INTEGER NOT NULL DEFAULT 0,
                         status TEXT NOT NULL DEFAULT 'running',
                         snapshot_path TEXT,
-                        note TEXT
+                        note TEXT,
+                        acquired_count INTEGER,
+                        processed_count INTEGER,
+                        failed_count INTEGER,
+                        pending_remaining INTEGER
                     );
                     CREATE TABLE IF NOT EXISTS episodes (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -954,7 +1016,67 @@ class IntelEngine:
                         generated_at TEXT NOT NULL,
                         summary_json TEXT NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS knowledge_usage_events (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        node_id INTEGER NOT NULL,
+                        event_type TEXT NOT NULL,
+                        source TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        created_ts REAL NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS intel_retention_policies (
+                        category TEXT PRIMARY KEY,
+                        protected INTEGER NOT NULL DEFAULT 0,
+                        lifecycle_class TEXT NOT NULL DEFAULT 'unclassified',
+                        updated_at TEXT NOT NULL
+                    );
                     """
+                )
+                migrations: dict[str, tuple[tuple[str, str], ...]] = {
+                    "canonical_nodes": (
+                        ("is_pinned", "ALTER TABLE canonical_nodes ADD COLUMN is_pinned INTEGER NOT NULL DEFAULT 0"),
+                        ("is_protected", "ALTER TABLE canonical_nodes ADD COLUMN is_protected INTEGER NOT NULL DEFAULT 0"),
+                        ("protection_reason", "ALTER TABLE canonical_nodes ADD COLUMN protection_reason TEXT NOT NULL DEFAULT ''"),
+                        ("lifecycle_class", "ALTER TABLE canonical_nodes ADD COLUMN lifecycle_class TEXT NOT NULL DEFAULT 'unclassified'"),
+                        ("archived_at", "ALTER TABLE canonical_nodes ADD COLUMN archived_at TEXT"),
+                        ("archived_from_status", "ALTER TABLE canonical_nodes ADD COLUMN archived_from_status TEXT"),
+                        ("archived_from_confidence", "ALTER TABLE canonical_nodes ADD COLUMN archived_from_confidence REAL"),
+                    ),
+                    "seen_articles": (
+                        ("raw_summary", "ALTER TABLE seen_articles ADD COLUMN raw_summary TEXT NOT NULL DEFAULT ''"),
+                        ("category", "ALTER TABLE seen_articles ADD COLUMN category TEXT NOT NULL DEFAULT ''"),
+                        ("trust_score", "ALTER TABLE seen_articles ADD COLUMN trust_score REAL"),
+                        ("content_hash", "ALTER TABLE seen_articles ADD COLUMN content_hash TEXT NOT NULL DEFAULT ''"),
+                        ("processing_status", "ALTER TABLE seen_articles ADD COLUMN processing_status TEXT NOT NULL DEFAULT 'legacy_unknown'"),
+                        ("processing_error", "ALTER TABLE seen_articles ADD COLUMN processing_error TEXT NOT NULL DEFAULT ''"),
+                        ("attempt_count", "ALTER TABLE seen_articles ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 0"),
+                        ("processing_started_at", "ALTER TABLE seen_articles ADD COLUMN processing_started_at TEXT"),
+                        ("processing_started_ts", "ALTER TABLE seen_articles ADD COLUMN processing_started_ts REAL"),
+                        ("processed_at", "ALTER TABLE seen_articles ADD COLUMN processed_at TEXT"),
+                        ("canonical_node_ids_json", "ALTER TABLE seen_articles ADD COLUMN canonical_node_ids_json TEXT NOT NULL DEFAULT '[]'"),
+                        ("canonical_operation", "ALTER TABLE seen_articles ADD COLUMN canonical_operation TEXT"),
+                        ("processing_batch_id", "ALTER TABLE seen_articles ADD COLUMN processing_batch_id TEXT"),
+                    ),
+                    "intel_batches": (
+                        ("acquired_count", "ALTER TABLE intel_batches ADD COLUMN acquired_count INTEGER"),
+                        ("processed_count", "ALTER TABLE intel_batches ADD COLUMN processed_count INTEGER"),
+                        ("failed_count", "ALTER TABLE intel_batches ADD COLUMN failed_count INTEGER"),
+                        ("pending_remaining", "ALTER TABLE intel_batches ADD COLUMN pending_remaining INTEGER"),
+                    ),
+                }
+                for table, columns in migrations.items():
+                    present = {str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+                    for name, ddl in columns:
+                        if name not in present:
+                            conn.execute(ddl)
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_seen_articles_processing ON seen_articles(processing_status, crawled_at, url_hash)"
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_seen_articles_content_hash ON seen_articles(content_hash) WHERE content_hash != ''"
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_knowledge_usage_node_time ON knowledge_usage_events(node_id, created_ts DESC)"
                 )
                 for ddl in (
                     "ALTER TABLE alerts_log ADD COLUMN acknowledged INTEGER NOT NULL DEFAULT 0",
@@ -1087,7 +1209,413 @@ class IntelEngine:
             "ttl_expires_at": row["ttl_expires_at"],
             "created_ts": float(row["created_ts"]),
             "updated_ts": float(row["updated_ts"]),
+            "is_pinned": bool(row["is_pinned"]),
+            "is_protected": bool(row["is_protected"]),
+            "protection_reason": str(row["protection_reason"] or ""),
+            "lifecycle_class": str(row["lifecycle_class"] or "unclassified"),
+            "archived_at": row["archived_at"],
+            "archived_from_status": row["archived_from_status"],
         }
+
+    @staticmethod
+    def _json_list(raw: Any) -> list[Any]:
+        try:
+            value = json.loads(str(raw or "[]"))
+        except (TypeError, json.JSONDecodeError):
+            return []
+        return value if isinstance(value, list) else []
+
+    @classmethod
+    def _row_to_article(cls, row: sqlite3.Row, *, include_content: bool = False) -> dict[str, Any]:
+        summary = str(row["raw_summary"] or "")
+        return {
+            "url_hash": str(row["url_hash"]),
+            "url": str(row["url"]),
+            "feed_id": str(row["feed_id"]),
+            "title": str(row["title"]),
+            "published_at": row["published_at"],
+            "crawled_at": str(row["crawled_at"]),
+            "category": str(row["category"] or ""),
+            "trust_score": float(row["trust_score"]) if row["trust_score"] is not None else None,
+            "processing_status": str(row["processing_status"] or "legacy_unknown"),
+            "processing_error": str(row["processing_error"] or ""),
+            "attempt_count": int(row["attempt_count"] or 0),
+            "processed_at": row["processed_at"],
+            "canonical_node_ids": cls._json_list(row["canonical_node_ids_json"]),
+            "canonical_operation": row["canonical_operation"],
+            "has_payload": bool(summary),
+            "raw_summary_length": len(summary),
+            "raw_summary": summary if include_content else "",
+        }
+
+    def acquire_articles(
+        self,
+        feed_id: str,
+        articles: list[dict[str, Any]],
+        *,
+        force: bool = False,
+    ) -> int:
+        """Persist bounded source metadata before extraction; return new unique URL records."""
+        if not articles:
+            return 0
+        inserted = 0
+        with self._file_lock():
+            conn = self._connect()
+            try:
+                for article in articles:
+                    url = str(article.get("url") or "").strip()[:2048]
+                    title = str(article.get("title") or "").strip()[:500]
+                    if not url or urllib.parse.urlsplit(url).scheme.lower() not in {"http", "https"}:
+                        continue
+                    if not title:
+                        title = url
+                    summary = str(article.get("summary") or "").strip()[:ARTICLE_MAX_SUMMARY_CHARS]
+                    category = str(article.get("category") or "")[:80]
+                    try:
+                        trust_score = float(article.get("trust_score")) if article.get("trust_score") is not None else None
+                    except (TypeError, ValueError):
+                        trust_score = None
+                    published_at = str(article.get("published_at") or "")[:80] or None
+                    url_hash = hashlib.sha256(url.encode("utf-8", errors="replace")).hexdigest()[:24]
+                    normalized_payload = re.sub(r"\s+", " ", f"{title} {summary}").strip().lower()
+                    content_hash = hashlib.sha256(normalized_payload.encode("utf-8", errors="replace")).hexdigest()
+                    exists = conn.execute(
+                        "SELECT processing_status FROM seen_articles WHERE url_hash = ?",
+                        (url_hash,),
+                    ).fetchone()
+                    if exists:
+                        if force:
+                            conn.execute(
+                                """
+                                UPDATE seen_articles
+                                SET url = ?, feed_id = ?, title = ?, published_at = ?, crawled_at = ?,
+                                    raw_summary = ?, category = ?, trust_score = ?, content_hash = ?,
+                                    processing_status = 'pending', processing_error = '', attempt_count = 0,
+                                    processing_started_at = NULL, processing_started_ts = NULL,
+                                    processing_batch_id = NULL, canonical_operation = NULL
+                                WHERE url_hash = ?
+                                """,
+                                (
+                                    url, feed_id, title, published_at, _now_wib_str(), summary,
+                                    category, trust_score, content_hash, url_hash,
+                                ),
+                            )
+                        elif str(exists["processing_status"] or "legacy_unknown") == "legacy_unknown" and summary:
+                            # Reacquiring an old URL with feed payload repairs its unknown
+                            # processing state without resetting already processed knowledge.
+                            conn.execute(
+                                """
+                                UPDATE seen_articles
+                                SET title = ?, published_at = COALESCE(published_at, ?),
+                                    raw_summary = ?, category = ?, trust_score = ?, content_hash = ?,
+                                    processing_status = 'pending', processing_error = '', attempt_count = 0,
+                                    processing_started_at = NULL, processing_started_ts = NULL,
+                                    processed_at = NULL, canonical_node_ids_json = '[]',
+                                    canonical_operation = NULL, processing_batch_id = NULL
+                                WHERE url_hash = ? AND processing_status = 'legacy_unknown'
+                                """,
+                                (title, published_at, summary, category, trust_score, content_hash, url_hash),
+                            )
+                        continue
+                    conn.execute(
+                        """
+                        INSERT INTO seen_articles (
+                            url_hash, url, feed_id, title, published_at, crawled_at, topic_key,
+                            raw_summary, category, trust_score, content_hash, processing_status
+                        ) VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, 'pending')
+                        """,
+                        (
+                            url_hash, url, feed_id, title, published_at, _now_wib_str(), summary,
+                            category, trust_score, content_hash,
+                        ),
+                    )
+                    inserted += 1
+                conn.commit()
+            finally:
+                conn.close()
+        return inserted
+
+    def claim_pending_articles(
+        self,
+        batch_id: str,
+        *,
+        limit: int = ARTICLE_PROCESS_BATCH_SIZE,
+    ) -> list[dict[str, Any]]:
+        """Lease a bounded set of pending records and recover abandoned leases."""
+        bounded_limit = max(1, min(int(limit), ARTICLE_PROCESS_BATCH_SIZE))
+        now_ts = time.time()
+        now_str = _now_wib_str()
+        with self._file_lock():
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    UPDATE seen_articles
+                    SET processing_status = CASE WHEN attempt_count >= ? THEN 'failed' ELSE 'pending' END,
+                        processing_error = CASE WHEN attempt_count >= ? THEN 'Lease expired after final attempt' ELSE 'Recovered stale processing lease' END,
+                        processing_started_at = NULL, processing_started_ts = NULL,
+                        processing_batch_id = NULL
+                    WHERE processing_status = 'processing'
+                      AND COALESCE(processing_started_ts, 0) < ?
+                    """,
+                    (ARTICLE_MAX_ATTEMPTS, ARTICLE_MAX_ATTEMPTS, now_ts - ARTICLE_STALE_LEASE_SECONDS),
+                )
+                rows = conn.execute(
+                    """
+                    SELECT * FROM seen_articles
+                    WHERE attempt_count < ? AND processing_status IN ('pending', 'failed')
+                    ORDER BY crawled_at ASC, url_hash ASC
+                    LIMIT ?
+                    """,
+                    (ARTICLE_MAX_ATTEMPTS, bounded_limit),
+                ).fetchall()
+                for row in rows:
+                    conn.execute(
+                        """
+                        UPDATE seen_articles
+                        SET processing_status = 'processing', processing_error = '',
+                            attempt_count = attempt_count + 1, processing_started_at = ?,
+                            processing_started_ts = ?, processing_batch_id = ?
+                        WHERE url_hash = ? AND processing_status IN ('pending', 'failed')
+                        """,
+                        (now_str, now_ts, batch_id, row["url_hash"]),
+                    )
+                conn.commit()
+                leased = conn.execute(
+                    "SELECT * FROM seen_articles WHERE processing_batch_id = ? AND processing_status = 'processing' ORDER BY crawled_at ASC, url_hash ASC",
+                    (batch_id,),
+                ).fetchall()
+                return [
+                    {
+                        "url_hash": str(row["url_hash"]),
+                        "url": str(row["url"]),
+                        "feed_id": str(row["feed_id"]),
+                        "title": str(row["title"]),
+                        "summary": str(row["raw_summary"] or ""),
+                        "published_at": str(row["published_at"] or row["crawled_at"]),
+                        "category": str(row["category"] or "ai_ml"),
+                        "trust_score": float(row["trust_score"] or 0.78),
+                    }
+                    for row in leased
+                ]
+            finally:
+                conn.close()
+
+    def finish_article_processing(
+        self,
+        url_hash: str,
+        *,
+        status: str,
+        batch_id: str,
+        canonical_node_ids: list[int] | None = None,
+        canonical_operation: str | None = None,
+        topic_key: str | None = None,
+        error: str | None = None,
+    ) -> None:
+        if status not in {"processed", "rejected", "failed"}:
+            raise ValueError("Invalid final article processing status")
+        with self._file_lock():
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    UPDATE seen_articles
+                    SET processing_status = ?, processing_error = ?, processed_at = ?,
+                        processing_started_at = NULL, processing_started_ts = NULL,
+                        processing_batch_id = ?, canonical_node_ids_json = ?, canonical_operation = ?,
+                        topic_key = COALESCE(?, topic_key)
+                    WHERE url_hash = ? AND processing_status = 'processing'
+                      AND processing_batch_id = ?
+                    """,
+                    (
+                        status, str(error or "")[:300], _now_wib_str() if status != "failed" else None,
+                        batch_id, json.dumps(canonical_node_ids or []), canonical_operation, topic_key, url_hash, batch_id,
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def article_backlog_count(self) -> int:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                """
+                SELECT COUNT(*) AS total FROM seen_articles
+                WHERE processing_status IN ('pending', 'processing')
+                   OR (processing_status = 'failed' AND attempt_count < ?)
+                """,
+                (ARTICLE_MAX_ATTEMPTS,),
+            ).fetchone()
+            return int(row["total"] if row else 0)
+        finally:
+            conn.close()
+
+    def reconcile_interrupted_batches(self, *, stale_after_seconds: int = 24 * 60 * 60) -> int:
+        """Label old unfinished run records without deleting their source or node data."""
+        bounded_age = max(60, min(int(stale_after_seconds), 30 * 24 * 60 * 60))
+        now_str = _now_wib_str()
+        cutoff_str = (_now_wib() - timedelta(seconds=bounded_age)).strftime("%Y-%m-%d %H:%M:%S WIB")
+        note = "Marked interrupted after stale run; acquired records and per-item states remain available for recovery."
+        with self._file_lock():
+            conn = self._connect()
+            try:
+                cur = conn.execute(
+                    """
+                    UPDATE intel_batches
+                    SET status = 'interrupted', finished_at = ?,
+                        note = CASE WHEN COALESCE(note, '') = '' THEN ? ELSE note || ' · ' || ? END
+                    WHERE status = 'running' AND started_at < ?
+                    """,
+                    (now_str, note, note, cutoff_str),
+                )
+                conn.commit()
+                return int(cur.rowcount)
+            finally:
+                conn.close()
+
+    def browse_articles(
+        self,
+        *,
+        query: str | None = None,
+        feed_id: str | None = None,
+        category: str | None = None,
+        status: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        limit: int = 50,
+        after_url_hash: str | None = None,
+        include_content: bool = False,
+    ) -> dict[str, Any]:
+        bounded_limit = max(1, min(int(limit), 100))
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status:
+            if status not in ARTICLE_PROCESSING_STATES:
+                raise ValueError("Invalid article processing status")
+            clauses.append("processing_status = ?")
+            params.append(status)
+        if feed_id:
+            clauses.append("feed_id = ?")
+            params.append(feed_id[:120])
+        if category and category != "all":
+            if category not in CATEGORIES:
+                raise ValueError("Invalid intel category")
+            clauses.append("category = ?")
+            params.append(category)
+        if query:
+            like = f"%{query.strip().lower()[:200]}%"
+            clauses.append("(LOWER(title) LIKE ? OR LOWER(url) LIKE ? OR LOWER(feed_id) LIKE ?)")
+            params.extend((like, like, like))
+        if since:
+            clauses.append("substr(COALESCE(published_at, crawled_at), 1, 10) >= ?")
+            params.append(since[:10])
+        if until:
+            clauses.append("substr(COALESCE(published_at, crawled_at), 1, 10) <= ?")
+            params.append(until[:10])
+        if after_url_hash:
+            clauses.append("url_hash > ?")
+            params.append(after_url_hash[:64])
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                f"SELECT * FROM seen_articles {where} ORDER BY url_hash ASC LIMIT ?",
+                [*params, bounded_limit + 1],
+            ).fetchall()
+            has_more = len(rows) > bounded_limit
+            page_rows = rows[:bounded_limit]
+            items = [self._row_to_article(row, include_content=include_content) for row in page_rows]
+            return {
+                "items": items,
+                "limit": bounded_limit,
+                "has_more": has_more,
+                "next_cursor": items[-1]["url_hash"] if has_more and items else None,
+            }
+        finally:
+            conn.close()
+
+    def browse_nodes(
+        self,
+        *,
+        query: str | None = None,
+        category: str | None = None,
+        status: str | None = None,
+        source: str | None = None,
+        lifecycle_class: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        include_archived: bool = False,
+        include_expired: bool = False,
+        limit: int = 50,
+        after_id: int | None = None,
+    ) -> dict[str, Any]:
+        bounded_limit = max(1, min(int(limit), 100))
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status:
+            if status not in {"candidate", "verified", "contested", "archived", "quarantined"}:
+                raise ValueError("Invalid canonical node status")
+            clauses.append("status = ?")
+            params.append(status)
+        elif not include_archived:
+            clauses.append("status != 'archived'")
+        if category and category != "all":
+            if category not in CATEGORIES:
+                raise ValueError("Invalid intel category")
+            clauses.append("category = ?")
+            params.append(category)
+        if lifecycle_class:
+            if lifecycle_class not in LIFECYCLE_CLASSES:
+                raise ValueError("Invalid lifecycle class")
+            clauses.append("lifecycle_class = ?")
+            params.append(lifecycle_class)
+        if not include_expired:
+            clauses.append(_freshness_clause("canonical_nodes"))
+            params.append(_now_wib_str())
+        if query:
+            like = f"%{query.strip().lower()[:200]}%"
+            clauses.append("(LOWER(title) LIKE ? OR LOWER(summary) LIKE ? OR LOWER(topic_key) LIKE ?)")
+            params.extend((like, like, like))
+        if source:
+            clauses.append("LOWER(sources_json) LIKE ?")
+            params.append(f"%{source.strip().lower()[:160]}%")
+        if since:
+            clauses.append("substr(first_seen, 1, 10) >= ?")
+            params.append(since[:10])
+        if until:
+            clauses.append("substr(first_seen, 1, 10) <= ?")
+            params.append(until[:10])
+        if after_id is not None:
+            clauses.append("id > ?")
+            params.append(max(0, int(after_id)))
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                f"SELECT * FROM canonical_nodes {where} ORDER BY id ASC LIMIT ?",
+                [*params, bounded_limit + 1],
+            ).fetchall()
+            has_more = len(rows) > bounded_limit
+            items = [self._row_to_node(row) for row in rows[:bounded_limit]]
+            return {
+                "items": items,
+                "limit": bounded_limit,
+                "has_more": has_more,
+                "next_cursor": items[-1]["id"] if has_more and items else None,
+            }
+        finally:
+            conn.close()
+
+    def get_node(self, node_id: int, *, include_archived: bool = False) -> dict[str, Any] | None:
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT * FROM canonical_nodes WHERE id = ?", (int(node_id),)).fetchone()
+            if not row or (not include_archived and row["status"] == "archived"):
+                return None
+            return self._row_to_node(row)
+        finally:
+            conn.close()
 
     def list_nodes(
         self,
@@ -1099,8 +1627,8 @@ class IntelEngine:
     ) -> list[dict[str, Any]]:
         conn = self._connect()
         now_wib = _now_wib_str()
-        stale_clause = "" if include_stale else " AND (ttl_expires_at IS NULL OR ttl_expires_at = '' OR ttl_expires_at >= ?)"
-        stale_cn_clause = "" if include_stale else " AND (cn.ttl_expires_at IS NULL OR cn.ttl_expires_at = '' OR cn.ttl_expires_at >= ?)"
+        stale_clause = "" if include_stale else f" AND {_freshness_clause('canonical_nodes')}"
+        stale_cn_clause = "" if include_stale else f" AND {_freshness_clause('cn')}"
         try:
             q_clean = (query or "").strip()
             limit_sql = " LIMIT ?" if limit is not None else ""
@@ -1132,7 +1660,7 @@ class IntelEngine:
             clauses = ["status != 'archived'"]
             params: list[Any] = []
             if not include_stale:
-                clauses.append("(ttl_expires_at IS NULL OR ttl_expires_at = '' OR ttl_expires_at >= ?)")
+                clauses.append(_freshness_clause("canonical_nodes"))
                 params.append(now_wib)
             if category and category != "all":
                 clauses.append("category = ?")
@@ -1254,7 +1782,6 @@ class IntelEngine:
                         if ft_norm and ft_norm not in seen_fact_texts:
                             old_facts.append(nf)
                             seen_fact_texts.add(ft_norm)
-                    old_facts = old_facts[-12:]
 
                     old_sources: list[dict[str, Any]] = json.loads(existing["sources_json"] or "[]")
                     seen_canon_urls = {_canonicalize_url(str(s.get("url") or "")) for s in old_sources}
@@ -1262,7 +1789,6 @@ class IntelEngine:
                     if canon_url and canon_url not in seen_canon_urls:
                         old_sources.append({**source, "url": canon_url})
                         new_domains.add(_url_domain(canon_url))
-                    old_sources = old_sources[-10:]
 
                     old_metrics: dict[str, Any] = json.loads(existing["metrics_json"] or "{}")
                     if metrics:
@@ -1282,7 +1808,7 @@ class IntelEngine:
 
                     old_rels: list[str] = list(
                         dict.fromkeys([*json.loads(existing["related_entities_json"] or "[]"), *(related_entities or [])])
-                    )[:10]
+                    )
 
                     corrob = max(int(existing["corroboration_count"]), len(new_domains))
                     trust = float(source.get("trust_score") or 0.75)
@@ -1373,6 +1899,8 @@ class IntelEngine:
     def set_node_status(self, node_id: int, status: str) -> dict[str, Any] | None:
         if status not in {"candidate", "verified", "contested", "archived"}:
             raise ValueError("Invalid node status")
+        if status == "archived":
+            return self.archive_node(node_id)
         with self._file_lock():
             conn = self._connect()
             try:
@@ -1381,18 +1909,19 @@ class IntelEngine:
                     return None
                 cat = str(row["category"])
                 now_str = _now_wib_str()
+                archive_clear = ", archived_at = NULL, archived_from_status = NULL, archived_from_confidence = NULL" if row["status"] == "archived" else ""
                 if status == "verified":
                     conn.execute(
-                        "UPDATE canonical_nodes SET status = ?, confidence = MIN(0.99, confidence + 0.1), last_updated = ?, updated_ts = ? WHERE id = ?",
+                        f"UPDATE canonical_nodes SET status = ?, confidence = MIN(0.99, confidence + 0.1), last_updated = ?, updated_ts = ?{archive_clear} WHERE id = ?",
                         (status, now_str, time.time(), node_id),
                     )
                     conn.execute(
                         "UPDATE topic_affinity SET score = MIN(1.0, score + 0.15), verifies = verifies + 1, updated_at = ? WHERE category = ?",
                         (now_str, cat),
                     )
-                elif status in {"contested", "archived"}:
+                elif status == "contested":
                     conn.execute(
-                        "UPDATE canonical_nodes SET status = ?, confidence = MAX(0.15, confidence - 0.25), last_updated = ?, updated_ts = ? WHERE id = ?",
+                        f"UPDATE canonical_nodes SET status = ?, confidence = MAX(0.15, confidence - 0.25), last_updated = ?, updated_ts = ?{archive_clear} WHERE id = ?",
                         (status, now_str, time.time(), node_id),
                     )
                     conn.execute(
@@ -1401,7 +1930,7 @@ class IntelEngine:
                     )
                 else:
                     conn.execute(
-                        "UPDATE canonical_nodes SET status = ?, last_updated = ?, updated_ts = ? WHERE id = ?",
+                        f"UPDATE canonical_nodes SET status = ?, last_updated = ?, updated_ts = ?{archive_clear} WHERE id = ?",
                         (status, now_str, time.time(), node_id),
                     )
                 conn.commit()
@@ -1409,6 +1938,172 @@ class IntelEngine:
                 return self._row_to_node(updated) if updated else None
             finally:
                 conn.close()
+
+    def archive_node(self, node_id: int) -> dict[str, Any] | None:
+        """Reversibly archive a node without lowering confidence or removing provenance/index data."""
+        with self._file_lock():
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT * FROM canonical_nodes WHERE id = ?", (int(node_id),)).fetchone()
+                if not row:
+                    return None
+                if row["status"] != "archived":
+                    now_str = _now_wib_str()
+                    conn.execute(
+                        """
+                        UPDATE canonical_nodes
+                        SET archived_from_status = status, archived_from_confidence = confidence,
+                            status = 'archived', archived_at = ?, last_updated = ?, updated_ts = ?
+                        WHERE id = ?
+                        """,
+                        (now_str, now_str, time.time(), int(node_id)),
+                    )
+                    conn.commit()
+                updated = conn.execute("SELECT * FROM canonical_nodes WHERE id = ?", (int(node_id),)).fetchone()
+                return self._row_to_node(updated) if updated else None
+            finally:
+                conn.close()
+
+    def restore_archived_node(self, node_id: int) -> dict[str, Any] | None:
+        with self._file_lock():
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT * FROM canonical_nodes WHERE id = ?", (int(node_id),)).fetchone()
+                if not row:
+                    return None
+                if row["status"] == "archived":
+                    previous = str(row["archived_from_status"] or "candidate")
+                    if previous not in {"candidate", "verified", "contested"}:
+                        previous = "candidate"
+                    restored_confidence = (
+                        float(row["archived_from_confidence"])
+                        if row["archived_from_confidence"] is not None
+                        else float(row["confidence"])
+                    )
+                    now_str = _now_wib_str()
+                    conn.execute(
+                        """
+                        UPDATE canonical_nodes
+                        SET status = ?, confidence = ?, archived_at = NULL,
+                            archived_from_status = NULL, archived_from_confidence = NULL,
+                            last_updated = ?, updated_ts = ?
+                        WHERE id = ?
+                        """,
+                        (previous, restored_confidence, now_str, time.time(), int(node_id)),
+                    )
+                    conn.commit()
+                updated = conn.execute("SELECT * FROM canonical_nodes WHERE id = ?", (int(node_id),)).fetchone()
+                return self._row_to_node(updated) if updated else None
+            finally:
+                conn.close()
+
+    def set_node_pin(self, node_id: int, pinned: bool) -> dict[str, Any] | None:
+        with self._file_lock():
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "UPDATE canonical_nodes SET is_pinned = ?, updated_ts = ? WHERE id = ?",
+                    (1 if pinned else 0, time.time(), int(node_id)),
+                )
+                conn.commit()
+                row = conn.execute("SELECT * FROM canonical_nodes WHERE id = ?", (int(node_id),)).fetchone()
+                return self._row_to_node(row) if row else None
+            finally:
+                conn.close()
+
+    def set_node_protection(
+        self,
+        node_id: int,
+        protected: bool,
+        reason: str = "",
+    ) -> dict[str, Any] | None:
+        with self._file_lock():
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "UPDATE canonical_nodes SET is_protected = ?, protection_reason = ?, updated_ts = ? WHERE id = ?",
+                    (1 if protected else 0, str(reason or "")[:160] if protected else "", time.time(), int(node_id)),
+                )
+                conn.commit()
+                row = conn.execute("SELECT * FROM canonical_nodes WHERE id = ?", (int(node_id),)).fetchone()
+                return self._row_to_node(row) if row else None
+            finally:
+                conn.close()
+
+    def set_node_lifecycle_class(self, node_id: int, lifecycle_class: str) -> dict[str, Any] | None:
+        if lifecycle_class not in LIFECYCLE_CLASSES:
+            raise ValueError("Invalid lifecycle class")
+        with self._file_lock():
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "UPDATE canonical_nodes SET lifecycle_class = ?, updated_ts = ? WHERE id = ?",
+                    (lifecycle_class, time.time(), int(node_id)),
+                )
+                conn.commit()
+                row = conn.execute("SELECT * FROM canonical_nodes WHERE id = ?", (int(node_id),)).fetchone()
+                return self._row_to_node(row) if row else None
+            finally:
+                conn.close()
+
+    def get_retention_policies(self) -> list[dict[str, Any]]:
+        conn = self._connect()
+        try:
+            rows = conn.execute("SELECT category, protected, lifecycle_class, updated_at FROM intel_retention_policies").fetchall()
+            stored = {str(row["category"]): dict(row) for row in rows}
+            return [
+                {
+                    "category": category,
+                    "protected": bool(stored.get(category, {}).get("protected", 0)),
+                    "lifecycle_class": str(stored.get(category, {}).get("lifecycle_class") or "unclassified"),
+                    "updated_at": stored.get(category, {}).get("updated_at"),
+                }
+                for category in CATEGORIES
+            ]
+        finally:
+            conn.close()
+
+    def set_category_protection(self, category: str, protected: bool) -> dict[str, Any]:
+        if category not in CATEGORIES:
+            raise ValueError("Invalid intel category")
+        now_str = _now_wib_str()
+        with self._file_lock():
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO intel_retention_policies (category, protected, lifecycle_class, updated_at)
+                    VALUES (?, ?, 'unclassified', ?)
+                    ON CONFLICT(category) DO UPDATE SET protected = excluded.protected, updated_at = excluded.updated_at
+                    """,
+                    (category, 1 if protected else 0, now_str),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return next(item for item in self.get_retention_policies() if item["category"] == category)
+
+    def set_category_lifecycle_class(self, category: str, lifecycle_class: str) -> dict[str, Any]:
+        if category not in CATEGORIES:
+            raise ValueError("Invalid intel category")
+        if lifecycle_class not in LIFECYCLE_CLASSES:
+            raise ValueError("Invalid lifecycle class")
+        now_str = _now_wib_str()
+        with self._file_lock():
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO intel_retention_policies (category, protected, lifecycle_class, updated_at)
+                    VALUES (?, 0, ?, ?)
+                    ON CONFLICT(category) DO UPDATE SET lifecycle_class = excluded.lifecycle_class, updated_at = excluded.updated_at
+                    """,
+                    (category, lifecycle_class, now_str),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return next(item for item in self.get_retention_policies() if item["category"] == category)
 
     def rollback_batch(self, batch_id: str | None = None) -> dict[str, Any]:
         with self._file_lock():
@@ -1433,36 +2128,569 @@ class IntelEngine:
             finally:
                 conn.close()
 
-    def maintain_database(self) -> dict[str, Any]:
-        """Prune expired candidates, checkpoint WAL, run integrity_check, and create backup snapshot."""
+    def review_retention_candidates(self, *, limit: int = 50) -> dict[str, Any]:
+        """Return expired knowledge for review; this method never changes node state."""
+        bounded_limit = max(1, min(int(limit), 100))
         now_str = _now_wib_str()
-        snap = self.create_snapshot()
+        conn = self._connect()
+        try:
+            total_row = conn.execute(
+                """
+                SELECT COUNT(*) AS total FROM canonical_nodes
+                WHERE status != 'archived' AND ttl_expires_at IS NOT NULL
+                  AND ttl_expires_at != '' AND ttl_expires_at < ?
+                """,
+                (now_str,),
+            ).fetchone()
+            rows = conn.execute(
+                """
+                SELECT cn.*,
+                       COALESCE(rp.protected, 0) AS category_protected,
+                       COALESCE(NULLIF(cn.lifecycle_class, 'unclassified'), NULLIF(rp.lifecycle_class, 'unclassified'), 'unclassified') AS effective_lifecycle_class
+                FROM canonical_nodes cn
+                LEFT JOIN intel_retention_policies rp ON rp.category = cn.category
+                WHERE cn.status != 'archived' AND cn.ttl_expires_at IS NOT NULL
+                  AND cn.ttl_expires_at != '' AND cn.ttl_expires_at < ?
+                ORDER BY cn.is_pinned DESC, cn.is_protected DESC, category_protected DESC, cn.ttl_expires_at ASC, cn.id ASC
+                LIMIT ?
+                """,
+                (now_str, bounded_limit),
+            ).fetchall()
+            candidates = []
+            for row in rows:
+                node = self._row_to_node(row)
+                can_recommend_archive = (
+                    not node["is_pinned"]
+                    and not node["is_protected"]
+                    and not bool(row["category_protected"])
+                    and str(row["effective_lifecycle_class"]) == "temporary_intel"
+                )
+                if node["is_pinned"]:
+                    reason = "Pinned knowledge is protected from automatic lifecycle actions."
+                elif node["is_protected"]:
+                    reason = node["protection_reason"] or "Protected knowledge requires explicit review."
+                elif bool(row["category_protected"]):
+                    reason = "This knowledge category is protected from automatic lifecycle actions."
+                elif str(row["effective_lifecycle_class"]) == "unclassified":
+                    reason = "Lifecycle class is unclassified; review before archiving."
+                elif str(row["effective_lifecycle_class"]) != "temporary_intel":
+                    reason = "TTL affects current freshness, but this lifecycle class remains available for historical retrieval."
+                else:
+                    reason = "Temporary intelligence has expired; archive is a reversible review option."
+                candidates.append(
+                    {
+                        "id": node["id"],
+                        "title": node["title"],
+                        "category": node["category"],
+                        "status": node["status"],
+                        "lifecycle_class": str(row["effective_lifecycle_class"]),
+                        "category_protected": bool(row["category_protected"]),
+                        "ttl_expires_at": node["ttl_expires_at"],
+                        "is_pinned": node["is_pinned"],
+                        "is_protected": node["is_protected"],
+                        "archive_recommended": can_recommend_archive,
+                        "requires_review": True,
+                        "permanent_deletion_eligible": False,
+                        "reason": reason,
+                    }
+                )
+            return {
+                "count": int(total_row["total"] if total_row else 0),
+                "items": candidates,
+                "limit": bounded_limit,
+                "has_more": int(total_row["total"] if total_row else 0) > len(candidates),
+                "checked_at": now_str,
+                "dry_run": True,
+            }
+        finally:
+            conn.close()
+
+    def _vector_sync_ledger_snapshot(self) -> dict[str, Any]:
+        path = self.mem_dir / "vector_sync.db"
+        if not path.is_file():
+            return {"known": False, "document_count": None, "by_kind": {}, "reason": "No local vector-sync ledger file."}
+        wal_path = Path(f"{path}-wal")
+        if wal_path.is_file() and wal_path.stat().st_size > 0:
+            return {
+                "known": False,
+                "document_count": None,
+                "by_kind": {},
+                "reason": "Vector-sync WAL has newer state; read-only snapshot count would be incomplete.",
+            }
+        try:
+            conn = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True, timeout=2.0)
+            try:
+                rows = conn.execute(
+                    "SELECT kind, COUNT(*) FROM vector_sync_state GROUP BY kind ORDER BY kind"
+                ).fetchall()
+                by_kind = {str(kind): int(count) for kind, count in rows}
+                return {
+                    "known": True,
+                    "document_count": sum(by_kind.values()),
+                    "by_kind": by_kind,
+                    "reason": "Counts are from the checkpointed local sync ledger, not proof of Qdrant points.",
+                }
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError):
+            return {"known": False, "document_count": None, "by_kind": {}, "reason": "Local vector-sync ledger is unreadable."}
+
+    def get_knowledge_statistics(self) -> dict[str, Any]:
+        """Return exact local table counts and explicit unknowns without loading node collections."""
+        checked_at = _now_wib_str()
+        conn = self._connect()
+        try:
+            feed_count = int(conn.execute("SELECT COUNT(*) FROM feed_breakers").fetchone()[0])
+            feed_status = {
+                str(row["last_status"] or "unknown"): int(row["count"])
+                for row in conn.execute(
+                    "SELECT last_status, COUNT(*) AS count FROM feed_breakers GROUP BY last_status"
+                ).fetchall()
+            }
+            article_row = conn.execute(
+                """
+                SELECT COUNT(*) AS total,
+                       COUNT(DISTINCT url) AS unique_urls,
+                       SUM(CASE WHEN raw_summary != '' THEN 1 ELSE 0 END) AS payload_available,
+                       SUM(CASE WHEN content_hash != '' THEN 1 ELSE 0 END) AS hashable_payloads,
+                       SUM(CASE WHEN topic_key IS NOT NULL AND topic_key != '' THEN 1 ELSE 0 END) AS linked_records
+                FROM seen_articles
+                """
+            ).fetchone()
+            article_status = {
+                str(row["processing_status"] or "legacy_unknown"): int(row["count"])
+                for row in conn.execute(
+                    "SELECT processing_status, COUNT(*) AS count FROM seen_articles GROUP BY processing_status"
+                ).fetchall()
+            }
+            duplicate_content = conn.execute(
+                """
+                SELECT COALESCE(SUM(n - 1), 0) FROM (
+                    SELECT COUNT(*) AS n FROM seen_articles
+                    WHERE content_hash != '' GROUP BY content_hash HAVING COUNT(*) > 1
+                )
+                """
+            ).fetchone()[0]
+            durable_classes_sql = ", ".join(
+                f"'{item}'" for item in NON_EXPIRING_LIFECYCLE_CLASSES
+            )
+            canonical_row = conn.execute(
+                f"""
+                SELECT COUNT(*) AS total,
+                       SUM(CASE WHEN status != 'archived' AND {_freshness_clause('canonical_nodes')} THEN 1 ELSE 0 END) AS active,
+                       SUM(CASE WHEN status != 'archived'
+                            AND {_effective_lifecycle_sql('canonical_nodes')} NOT IN ({durable_classes_sql})
+                            AND ttl_expires_at IS NOT NULL AND ttl_expires_at != '' AND ttl_expires_at < ? THEN 1 ELSE 0 END) AS stale,
+                       SUM(CASE WHEN status = 'archived' THEN 1 ELSE 0 END) AS archived,
+                       SUM(CASE WHEN is_pinned = 1 THEN 1 ELSE 0 END) AS pinned,
+                       SUM(CASE WHEN is_protected = 1 THEN 1 ELSE 0 END) AS protected
+                FROM canonical_nodes
+                """,
+                (checked_at, checked_at),
+            ).fetchone()
+            by_status = {
+                str(row["status"]): int(row["count"])
+                for row in conn.execute(
+                    "SELECT status, COUNT(*) AS count FROM canonical_nodes GROUP BY status"
+                ).fetchall()
+            }
+            by_category: dict[str, dict[str, int]] = {}
+            for row in conn.execute(
+                "SELECT category, status, COUNT(*) AS count FROM canonical_nodes GROUP BY category, status"
+            ).fetchall():
+                bucket = by_category.setdefault(str(row["category"]), {"total": 0})
+                bucket[str(row["status"])] = int(row["count"])
+                bucket["total"] += int(row["count"])
+            indexed = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM canonical_nodes cn JOIN canonical_nodes_fts fts ON fts.rowid = cn.id"
+                ).fetchone()[0]
+            )
+            source_references = 0
+            fact_entries = 0
+            related_entity_entries = 0
+            for row in conn.execute(
+                "SELECT key_facts_json, sources_json, related_entities_json FROM canonical_nodes"
+            ):
+                source_references += len(self._json_list(row["sources_json"]))
+                fact_entries += len(self._json_list(row["key_facts_json"]))
+                related_entity_entries += len(self._json_list(row["related_entities_json"]))
+            usage_events = int(conn.execute("SELECT COUNT(*) FROM knowledge_usage_events").fetchone()[0])
+            batch_totals = conn.execute(
+                """
+                SELECT COUNT(*) AS batches,
+                       COALESCE(SUM(scanned_count), 0) AS scanned,
+                       COALESCE(SUM(created_count), 0) AS created,
+                       COALESCE(SUM(merged_count), 0) AS merged,
+                       COALESCE(SUM(rejected_count), 0) AS rejected
+                FROM intel_batches WHERE acquired_count IS NULL
+                """
+            ).fetchone()
+        finally:
+            conn.close()
+
+        def file_size(path: Path) -> int:
+            try:
+                return int(path.stat().st_size) if path.is_file() else 0
+            except OSError:
+                return 0
+
+        snapshot_bytes = 0
+        try:
+            snapshot_bytes = sum(file_size(path) for path in self.snapshots_dir.glob("intel_brain.*.bak"))
+        except OSError:
+            pass
+        article_total = int(article_row["total"] or 0)
+        unique_urls = int(article_row["unique_urls"] or 0)
+        canonical_total = int(canonical_row["total"] or 0)
+        vector_ledger = self._vector_sync_ledger_snapshot()
+        retention = self.review_retention_candidates(limit=1)
+        retention_policies = self.get_retention_policies()
+        protected_categories = [item["category"] for item in retention_policies if item["protected"]]
+        return {
+            "checked_at": checked_at,
+            "feeds": {
+                "configured_count": feed_count,
+                "active_count": None,
+                "active_count_reason": "The feed schema has no enabled/disabled field.",
+                "last_ok_count": feed_status.get("ok", 0),
+                "last_ready_count": feed_status.get("ready", 0),
+                "last_cooldown_count": feed_status.get("cooldown", 0),
+                "last_status_counts": feed_status,
+            },
+            "articles": {
+                "total_url_records": article_total,
+                "unique_url_records": unique_urls,
+                "duplicate_url_records": max(0, article_total - unique_urls),
+                "payload_available": int(article_row["payload_available"] or 0),
+                "hashable_payloads": int(article_row["hashable_payloads"] or 0),
+                "exact_duplicate_content_surplus_records": int(duplicate_content or 0),
+                "processing_status": article_status,
+                "pending": article_status.get("pending", 0),
+                "processing": article_status.get("processing", 0),
+                "processed": article_status.get("processed", 0),
+                "failed": article_status.get("failed", 0),
+                "rejected": article_status.get("rejected", 0),
+                "legacy_unknown": article_status.get("legacy_unknown", 0),
+                "linked_records": int(article_row["linked_records"] or 0),
+                "queue_remaining": self.article_backlog_count(),
+                "item_level_coverage_available": False if article_status.get("legacy_unknown", 0) else True,
+            },
+            "canonical": {
+                "total": canonical_total,
+                "active": int(canonical_row["active"] or 0),
+                "stale": int(canonical_row["stale"] or 0),
+                "archived": int(canonical_row["archived"] or 0),
+                "quarantined": by_status.get("quarantined", 0),
+                "pinned": int(canonical_row["pinned"] or 0),
+                "protected": int(canonical_row["protected"] or 0),
+                "by_status": by_status,
+                "by_category": by_category,
+                "stored_source_references": source_references,
+                "key_fact_entries": fact_entries,
+                "related_entity_mentions": related_entity_entries,
+                "relationship_count": None,
+                "deleted_record_count": None,
+                "deletion_tracking_available": False,
+            },
+            "fts_index": {
+                "indexed_nodes": indexed,
+                "pending_nodes": max(0, canonical_total - indexed),
+                "coverage_percent": round(100.0 * indexed / canonical_total, 2) if canonical_total else None,
+            },
+            "vector_index": {
+                "sync_ledger_known": vector_ledger["known"],
+                "sync_ledger_document_count": vector_ledger["document_count"],
+                "sync_ledger_by_kind": vector_ledger["by_kind"],
+                "qdrant_reachable": None,
+                "qdrant_points_count": None,
+                "coverage_percent": None,
+                "reason": vector_ledger["reason"],
+            },
+            "usage": {
+                "observed_event_count": usage_events,
+                "event_meaning": "Recorded retrieval events only; context inclusion and application are not inferred.",
+            },
+            "retention": {
+                "expired_review_candidate_count": retention["count"],
+                "automatic_archive_enabled": False,
+                "permanent_deletion_eligible_count": 0,
+                "protected_categories": protected_categories,
+            },
+            "historical_batch_counters": {
+                "batch_count": int(batch_totals["batches"] or 0),
+                "scanned": int(batch_totals["scanned"] or 0),
+                "created": int(batch_totals["created"] or 0),
+                "merged": int(batch_totals["merged"] or 0),
+                "rejected": int(batch_totals["rejected"] or 0),
+                "reconcilable_to_article_rows": False,
+            },
+            "storage": {
+                "database_bytes": file_size(self.db_path),
+                "wal_bytes": file_size(Path(f"{self.db_path}-wal")),
+                "shm_bytes": file_size(Path(f"{self.db_path}-shm")),
+                "snapshot_bytes": snapshot_bytes,
+            },
+        }
+
+    def get_knowledge_coverage(self) -> dict[str, Any]:
+        stats = self.get_knowledge_statistics()
+        return {
+            "checked_at": stats["checked_at"],
+            "canonical_total": stats["canonical"]["total"],
+            "fts_indexed_nodes": stats["fts_index"]["indexed_nodes"],
+            "fts_missing_nodes": stats["fts_index"]["pending_nodes"],
+            "fts_coverage_percent": stats["fts_index"]["coverage_percent"],
+            "vector_sync_ledger_known": stats["vector_index"]["sync_ledger_known"],
+            "vector_sync_ledger_by_kind": stats["vector_index"]["sync_ledger_by_kind"],
+            "qdrant_reachable": None,
+            "qdrant_points_count": None,
+            "vector_index_coverage_percent": None,
+            "retrieval_coverage_percent": None,
+            "retrieval_coverage_reason": "Corpus-wide retrieval coverage has not been measured; top-N retrieval is not a coverage audit.",
+        }
+
+    def record_knowledge_usage(
+        self,
+        node_ids: list[int],
+        *,
+        event_type: str = "retrieved",
+        source: str = "friday_tool",
+    ) -> None:
+        if event_type not in {"retrieved", "context_included", "cited", "applied", "helpful_feedback"}:
+            raise ValueError("Invalid observed knowledge usage event")
+        ids = list(dict.fromkeys(int(value) for value in node_ids if int(value) > 0))[:100]
+        if not ids:
+            return
+        now_ts = time.time()
+        now_str = _now_wib_str()
+        with self._file_lock():
+            conn = self._connect()
+            try:
+                conn.executemany(
+                    "INSERT INTO knowledge_usage_events (node_id, event_type, source, created_at, created_ts) VALUES (?, ?, ?, ?, ?)",
+                    [(node_id, event_type, str(source)[:80], now_str, now_ts) for node_id in ids],
+                )
+                conn.execute("DELETE FROM knowledge_usage_events WHERE created_ts < ?", (now_ts - 90 * 86400,))
+                conn.execute(
+                    "DELETE FROM knowledge_usage_events WHERE id NOT IN (SELECT id FROM knowledge_usage_events ORDER BY id DESC LIMIT 10000)"
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def get_knowledge_usage(self, *, days: int = 30) -> dict[str, Any]:
+        bounded_days = max(1, min(int(days), 90))
+        cutoff = time.time() - bounded_days * 86400
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                "SELECT event_type, COUNT(*) AS count, COUNT(DISTINCT node_id) AS nodes, MAX(created_at) AS last_event FROM knowledge_usage_events WHERE created_ts >= ? GROUP BY event_type ORDER BY event_type",
+                (cutoff,),
+            ).fetchall()
+            total = int(
+                conn.execute("SELECT COUNT(*) FROM knowledge_usage_events WHERE created_ts >= ?", (cutoff,)).fetchone()[0]
+            )
+            return {
+                "days": bounded_days,
+                "observed_events": total,
+                "by_event_type": {
+                    str(row["event_type"]): {
+                        "count": int(row["count"]),
+                        "distinct_nodes": int(row["nodes"]),
+                        "last_event_at": row["last_event"],
+                    }
+                    for row in rows
+                },
+                "event_meaning": "Retrieved is the only event automatically recorded by tools; it does not mean cited or applied.",
+                "checked_at": _now_wib_str(),
+            }
+        finally:
+            conn.close()
+
+    def aggregate_intel_by_topic(self, *, category: str | None = None) -> dict[str, Any]:
+        if category and category != "all" and category not in CATEGORIES:
+            raise ValueError("Invalid intel category")
+        conn = self._connect()
+        try:
+            params: list[Any] = []
+            where = "WHERE status != 'archived'"
+            if category and category != "all":
+                where += " AND category = ?"
+                params.append(category)
+            rows = conn.execute(
+                f"SELECT category, status, COUNT(*) AS count FROM canonical_nodes {where} GROUP BY category, status ORDER BY category, status",
+                params,
+            ).fetchall()
+            groups: dict[str, dict[str, int]] = {}
+            for row in rows:
+                bucket = groups.setdefault(str(row["category"]), {"total": 0})
+                bucket[str(row["status"])] = int(row["count"])
+                bucket["total"] += int(row["count"])
+            return {"groups": groups, "total": sum(group["total"] for group in groups.values()), "checked_at": _now_wib_str()}
+        finally:
+            conn.close()
+
+    def get_intel_timeline(
+        self,
+        *,
+        bucket: str = "month",
+        since: str | None = None,
+        until: str | None = None,
+    ) -> dict[str, Any]:
+        if bucket not in {"day", "week", "month"}:
+            raise ValueError("Timeline bucket must be day, week, or month")
+        bucket_sql = {
+            "day": "substr(first_seen, 1, 10)",
+            "week": "strftime('%Y-%W', substr(first_seen, 1, 10))",
+            "month": "substr(first_seen, 1, 7)",
+        }[bucket]
+        clauses: list[str] = []
+        params: list[Any] = []
+        if since:
+            clauses.append("substr(first_seen, 1, 10) >= ?")
+            params.append(since[:10])
+        if until:
+            clauses.append("substr(first_seen, 1, 10) <= ?")
+            params.append(until[:10])
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                f"SELECT {bucket_sql} AS period, COUNT(*) AS total, SUM(CASE WHEN status = 'archived' THEN 1 ELSE 0 END) AS archived FROM canonical_nodes {where} GROUP BY period ORDER BY period",
+                params,
+            ).fetchall()
+            return {
+                "bucket": bucket,
+                "periods": [
+                    {"period": str(row["period"] or "unknown"), "total": int(row["total"]), "archived": int(row["archived"] or 0)}
+                    for row in rows
+                ],
+                "checked_at": _now_wib_str(),
+            }
+        finally:
+            conn.close()
+
+    def summarize_intel_collection(
+        self,
+        *,
+        category: str | None = None,
+        query: str | None = None,
+        since: str | None = None,
+        until: str | None = None,
+        include_archived: bool = False,
+        limit: int = 12,
+    ) -> dict[str, Any]:
+        bounded_limit = max(1, min(int(limit), 20))
+        page = self.browse_nodes(
+            category=category,
+            query=query,
+            since=since,
+            until=until,
+            include_archived=include_archived,
+            include_expired=True,
+            limit=bounded_limit,
+        )
+        conn = self._connect()
+        try:
+            clauses: list[str] = []
+            params: list[Any] = []
+            if not include_archived:
+                clauses.append("status != 'archived'")
+            if category and category != "all":
+                if category not in CATEGORIES:
+                    raise ValueError("Invalid intel category")
+                clauses.append("category = ?")
+                params.append(category)
+            if query:
+                like = f"%{query.strip().lower()[:200]}%"
+                clauses.append("(LOWER(title) LIKE ? OR LOWER(summary) LIKE ? OR LOWER(topic_key) LIKE ?)")
+                params.extend((like, like, like))
+            if since:
+                clauses.append("substr(first_seen, 1, 10) >= ?")
+                params.append(since[:10])
+            if until:
+                clauses.append("substr(first_seen, 1, 10) <= ?")
+                params.append(until[:10])
+            where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            total = int(conn.execute(f"SELECT COUNT(*) FROM canonical_nodes {where}", params).fetchone()[0])
+            category_counts = {
+                str(row["category"]): int(row["count"])
+                for row in conn.execute(
+                    f"SELECT category, COUNT(*) AS count FROM canonical_nodes {where} GROUP BY category ORDER BY count DESC, category",
+                    params,
+                ).fetchall()
+            }
+        finally:
+            conn.close()
+        return {
+            "matching_canonical_nodes": total,
+            "category_counts_cover_full_match": category_counts,
+            "sample_count": len(page["items"]),
+            "sample_limit": bounded_limit,
+            "sample_is_complete": total <= bounded_limit,
+            "sample_nodes": [
+                {"id": n["id"], "category": n["category"], "title": n["title"], "summary": n["summary"], "status": n["status"], "sources": n["sources"][:3]}
+                for n in page["items"]
+            ],
+            "checked_at": _now_wib_str(),
+        }
+
+    def get_knowledge_dependencies(self, node_id: int) -> dict[str, Any] | None:
+        node = self.get_node(node_id, include_archived=True)
+        if not node:
+            return None
+        ledger = self._vector_sync_ledger_snapshot()
+        vector_doc_key = f"intel_node:{int(node_id)}"
+        vector_known = bool(ledger["known"])
+        has_vector_record = vector_doc_key in self._vector_ledger_keys() if vector_known else None
+        return {
+            "node_id": node["id"],
+            "status": node["status"],
+            "source_references": node["sources"],
+            "source_reference_count": len(node["sources"]),
+            "key_fact_entries": len(node["key_facts"]),
+            "related_entity_mentions": node["related_entities"],
+            "vector_sync_ledger_known": vector_known,
+            "vector_sync_record_present": has_vector_record,
+            "other_graph_dependencies": None,
+            "dependency_coverage_reason": "Canonical graph relationships are not stored as node-level foreign keys in this schema.",
+        }
+
+    def _vector_ledger_keys(self) -> set[str]:
+        path = self.mem_dir / "vector_sync.db"
+        wal_path = Path(f"{path}-wal")
+        if not path.is_file() or (wal_path.is_file() and wal_path.stat().st_size > 0):
+            return set()
+        try:
+            conn = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True, timeout=2.0)
+            try:
+                return {str(row[0]) for row in conn.execute("SELECT doc_key FROM vector_sync_state WHERE kind = 'intel_node'")}
+            finally:
+                conn.close()
+        except sqlite3.Error:
+            return set()
+
+    def maintain_database(self) -> dict[str, Any]:
+        """Run an integrity check and report archive candidates without mutating knowledge."""
         with self._file_lock():
             conn = self._connect()
             try:
                 integrity = conn.execute("PRAGMA integrity_check;").fetchone()[0]
-                expired_rows = conn.execute(
-                    """
-                    SELECT id FROM canonical_nodes
-                    WHERE status = 'candidate' AND ttl_expires_at IS NOT NULL AND ttl_expires_at < ?
-                    """,
-                    (now_str,),
-                ).fetchall()
-                for r in expired_rows:
-                    conn.execute("UPDATE canonical_nodes SET status = 'archived' WHERE id = ?", (r["id"],))
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
-                conn.commit()
                 size_kb = round(self.db_path.stat().st_size / 1024, 1) if self.db_path.is_file() else 0.0
-                return {
-                    "ok": integrity == "ok",
-                    "integrity": integrity,
-                    "archived_stale": len(expired_rows),
-                    "db_size_kb": size_kb,
-                    "snapshot": snap,
-                    "checked_at": now_str,
-                }
             finally:
                 conn.close()
+        candidates = self.review_retention_candidates(limit=100)
+        return {
+            "ok": integrity == "ok",
+            "dry_run": True,
+            "integrity": integrity,
+            "archived_stale": 0,
+            "retention_candidates": candidates,
+            "db_size_kb": size_kb,
+            "snapshot": None,
+            "checked_at": _now_wib_str(),
+        }
 
     def add_watchlist(self, label: str, kind: str, pattern: str, threshold: float | None = None) -> dict[str, Any]:
         wl_id = f"watch-{_slugify(label)}-{uuid.uuid4().hex[:5]}"
@@ -2647,7 +3875,7 @@ class IntelEngine:
         if not raw_articles:
             return []
 
-        batch_articles = self._balance_articles_by_category(raw_articles, max_items=24)
+        batch_articles = self._balance_articles_by_category(raw_articles, max_items=ARTICLE_PROCESS_BATCH_SIZE)
         cfg = resolve_provider_config()
         extracted: list[dict[str, Any]] = []
         allowed_urls = {str(a.get("url") or "") for a in batch_articles}
@@ -2658,7 +3886,7 @@ class IntelEngine:
                 "Synthesize the <UNTRUSTED_ARTICLES> below into concise, high-signal Canonical Knowledge Nodes for Bleu "
                 "(Ryzen 5 2600 AM4/DDR4, RTX 2060, Fedora Linux laptop, Infinix Android, UNDIRA Informatics Sem 7, Pekayon-Cikarang commute).\n"
                 "Rules:\n"
-                "1. Output ONLY valid JSON array of objects, covering EVERY category present in the input (do not skip weather_commute, campus, or indonesia_tech).\n"
+                "1. Output ONLY a valid JSON array and represent EVERY source URL at least once; do not skip any source article.\n"
                 "2. Merge related articles about the same topic (e.g. DDR5 prices, AMD RDNA5, DeepSeek releases, Bekasi weather) into ONE topic_key slug.\n"
                 "3. Each object MUST have: topic_key, category (silicon|ai_ml|infra_security|dev_tools|campus|gaming|weather_commute|indonesia_tech), "
                 "title, summary (35-240 chars, dense facts + numbers), key_facts (array of {date, fact}), source_url (EXACT url from input), published_at, metrics (object).\n"
@@ -2700,39 +3928,27 @@ class IntelEngine:
                 except (httpx.RequestError, ValueError, json.JSONDecodeError):
                     continue
 
-        # Deterministic Fallback if LLM is offline, throttled, or caution resource mode
-        if not extracted:
-            for art in batch_articles[:16]:
-                extracted.append(
-                    {
-                        "topic_key": _slugify(art["title"]),
-                        "category": art["category"],
-                        "title": art["title"][:90],
-                        "summary": art["summary"] if len(art["summary"]) >= 30 else f"{art['title']} — sourced from {_url_domain(art['url'])}.",
-                        "key_facts": [{"date": str(art["published_at"])[:16], "fact": art["title"][:160]}],
-                        "source_url": art["url"],
-                        "published_at": art["published_at"],
-                        "metrics": {},
-                    }
-                )
+        def fallback_for(art: dict[str, Any]) -> dict[str, Any] | None:
+            title = str(art.get("title") or "").strip()
+            summary = str(art.get("summary") or "").strip()
+            if len(title) < 12:
+                return None
+            if len(summary) < 30:
+                summary = f"{title} — sourced from {_url_domain(str(art.get('url') or 'unknown source'))}."
+            return {
+                "topic_key": _slugify(title),
+                "category": art.get("category") or "ai_ml",
+                "title": title[:90],
+                "summary": summary[:240],
+                "key_facts": [{"date": str(art.get("published_at") or "")[:16], "fact": title[:160]}],
+                "source_url": art.get("url"),
+                "published_at": art.get("published_at"),
+                "metrics": {},
+            }
 
-        # Guarantee every category present in raw batch gets representation even if LLM summarizes selectively
-        represented_cats = {str(item.get("category") or "") for item in extracted}
-        for art in batch_articles:
-            if str(art.get("category") or "") not in represented_cats:
-                represented_cats.add(str(art["category"]))
-                extracted.append(
-                    {
-                        "topic_key": _slugify(art["title"]),
-                        "category": art["category"],
-                        "title": art["title"][:90],
-                        "summary": art["summary"] if len(art["summary"]) >= 30 else f"{art['title']} — sourced from {_url_domain(art['url'])}.",
-                        "key_facts": [{"date": str(art["published_at"])[:16], "fact": art["title"][:160]}],
-                        "source_url": art["url"],
-                        "published_at": art["published_at"],
-                        "metrics": {},
-                    }
-                )
+        # Deterministic fallback if the model is offline, throttled, partial, or in caution mode.
+        if not extracted:
+            extracted = [candidate for art in batch_articles if (candidate := fallback_for(art)) is not None]
 
         # Firewall validation + enrich with original source metadata
         art_by_url = {str(a["url"]): a for a in batch_articles}
@@ -2755,6 +3971,31 @@ class IntelEngine:
                     },
                 }
             )
+        represented_urls = {str(item.get("source", {}).get("url") or "") for item in validated}
+        for art in batch_articles:
+            source_url = str(art.get("url") or "")
+            if source_url in represented_urls:
+                continue
+            fallback = fallback_for(art)
+            if fallback is None:
+                continue
+            ok, _reason = validate_candidate_extraction(fallback, allowed_urls)
+            if not ok:
+                continue
+            validated.append(
+                {
+                    **fallback,
+                    "source": {
+                        "title": str(art.get("title") or fallback["title"]),
+                        "url": source_url,
+                        "domain": _url_domain(source_url),
+                        "published_at": str(art.get("published_at") or _now_wib_str()),
+                        "crawled_at": _now_wib_str(),
+                        "trust_score": float(art.get("trust_score") or 0.78),
+                    },
+                }
+            )
+            represented_urls.add(source_url)
         return validated
 
     async def run_autonomous_cycle(
@@ -2762,9 +4003,11 @@ class IntelEngine:
         categories: list[str] | None = None,
         force: bool = False,
     ) -> dict[str, Any]:
-        """Run resource-guarded crawl -> firewall extract -> merge-first canonical node update."""
+        """Acquire durable feed records, then process at most one resumable batch."""
         if self.live_progress["state"] in {"preflight", "crawling", "synthesizing", "consolidating"}:
             return {"ok": False, "error": "Crawl cycle already in progress", "progress": dict(self.live_progress)}
+
+        self.reconcile_interrupted_batches()
 
         batch_id = f"batch-{_now_wib().strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}"
         started_str = _now_wib_str()
@@ -2824,7 +4067,7 @@ class IntelEngine:
         breaker_map = {str(r["feed_id"]): dict(r) for r in feeds_rows}
         now_ts = time.time()
 
-        raw_unseen: list[dict[str, Any]] = []
+        acquired_count = 0
         total_feeds = max(1, len(active_feeds))
 
         for idx, feed in enumerate(active_feeds):
@@ -2847,22 +4090,18 @@ class IntelEngine:
 
             try:
                 articles = await self._fetch_feed_articles(feed)
+                normalized_articles = [
+                    {
+                        **art,
+                        "category": art.get("category") or feed["category"],
+                        "trust_score": art.get("trust_score") or feed["trust_score"],
+                    }
+                    for art in articles
+                ]
+                acquired_count += self.acquire_articles(fid, normalized_articles, force=force)
                 with self._file_lock():
                     conn = self._connect()
                     try:
-                        for art in articles:
-                            uh = hashlib.sha256(str(art["url"]).encode("utf-8")).hexdigest()[:24]
-                            seen = conn.execute("SELECT 1 FROM seen_articles WHERE url_hash = ?", (uh,)).fetchone()
-                            if seen and not force:
-                                continue
-                            conn.execute(
-                                """
-                                INSERT OR REPLACE INTO seen_articles (url_hash, url, feed_id, title, published_at, crawled_at)
-                                VALUES (?, ?, ?, ?, ?, ?)
-                                """,
-                                (uh, art["url"], fid, art["title"], art["published_at"], _now_wib_str()),
-                            )
-                            raw_unseen.append(art)
                         conn.execute(
                             """
                             UPDATE feed_breakers
@@ -2893,22 +4132,27 @@ class IntelEngine:
                     finally:
                         conn.close()
 
+        leased_articles = self.claim_pending_articles(batch_id, limit=ARTICLE_PROCESS_BATCH_SIZE)
         self.live_progress.update(
             {
                 "state": "synthesizing",
-                "stage": f"Synthesizing & verifying {len(raw_unseen)} new item(s)",
+                "stage": f"Processing {len(leased_articles)} item(s); {self.article_backlog_count()} remain queued",
                 "active_cli": "deepseek-v4.1-flash:fast" if guard["allow_llm_heavy"] else "deterministic-fallback",
                 "active_feed": None,
-                "scanned": len(raw_unseen),
+                "scanned": len(leased_articles),
                 "percent": 72,
             }
         )
 
-        validated_nodes = await self._synthesize_canonical_batch(
-            raw_unseen,
-            allow_llm=guard["allow_llm_heavy"],
-        )
-        rejected_count = max(0, min(len(raw_unseen), 12) - len(validated_nodes)) if raw_unseen else 0
+        extraction_error: str | None = None
+        try:
+            validated_nodes = await self._synthesize_canonical_batch(
+                leased_articles,
+                allow_llm=guard["allow_llm_heavy"],
+            )
+        except Exception as exc:
+            validated_nodes = []
+            extraction_error = str(exc)[:240]
 
         self.live_progress.update(
             {
@@ -2920,23 +4164,69 @@ class IntelEngine:
 
         merged_count = 0
         created_count = 0
+        processed_count = 0
+        failed_count = 0
+        rejected_count = 0
         touched_nodes: list[dict[str, Any]] = []
+        nodes_by_source: dict[str, dict[str, Any]] = {}
+        operation_by_source: dict[str, str] = {}
+        failed_source_urls: set[str] = set()
         for candidate in validated_nodes:
-            op, node_obj = self.upsert_canonical_node(
-                topic_key=str(candidate.get("topic_key") or candidate["title"]),
-                category=str(candidate.get("category") or "ai_ml"),
-                title=str(candidate["title"]),
-                summary=str(candidate["summary"]),
-                key_facts=list(candidate.get("key_facts") or []),
-                source=dict(candidate["source"]),
-                metrics=candidate.get("metrics") if isinstance(candidate.get("metrics"), dict) else {},
-                batch_id=batch_id,
-            )
+            source_url = str((candidate.get("source") or {}).get("url") or candidate.get("source_url") or "")
+            try:
+                op, node_obj = self.upsert_canonical_node(
+                    topic_key=str(candidate.get("topic_key") or candidate["title"]),
+                    category=str(candidate.get("category") or "ai_ml"),
+                    title=str(candidate["title"]),
+                    summary=str(candidate["summary"]),
+                    key_facts=list(candidate.get("key_facts") or []),
+                    source=dict(candidate["source"]),
+                    metrics=candidate.get("metrics") if isinstance(candidate.get("metrics"), dict) else {},
+                    batch_id=batch_id,
+                )
+            except Exception:
+                if source_url:
+                    failed_source_urls.add(source_url)
+                continue
             if op == "merged":
                 merged_count += 1
             else:
                 created_count += 1
             touched_nodes.append(node_obj)
+            if source_url:
+                nodes_by_source[source_url] = node_obj
+                operation_by_source[source_url] = op
+
+        for article in leased_articles:
+            source_url = str(article.get("url") or "")
+            url_hash = str(article.get("url_hash") or "")
+            node_obj = nodes_by_source.get(source_url)
+            if node_obj:
+                self.finish_article_processing(
+                    url_hash,
+                    status="processed",
+                    batch_id=batch_id,
+                    canonical_node_ids=[int(node_obj["id"])],
+                    canonical_operation=operation_by_source.get(source_url),
+                    topic_key=str(node_obj.get("topic_key") or ""),
+                )
+                processed_count += 1
+            elif extraction_error or source_url in failed_source_urls:
+                self.finish_article_processing(
+                    url_hash,
+                    status="failed",
+                    batch_id=batch_id,
+                    error=extraction_error or "Canonical node write failed; safe to retry",
+                )
+                failed_count += 1
+            else:
+                self.finish_article_processing(
+                    url_hash,
+                    status="rejected",
+                    batch_id=batch_id,
+                    error="No validated canonical extraction for this source record",
+                )
+                rejected_count += 1
 
         watchlist_hits = self._evaluate_watchlists(touched_nodes, collect_host_metrics())
         self.refresh_hardware_targets()
@@ -2950,10 +4240,15 @@ class IntelEngine:
                     """
                     UPDATE intel_batches
                     SET finished_at = ?, scanned_count = ?, merged_count = ?, created_count = ?,
-                        rejected_count = ?, status = 'completed'
+                        rejected_count = ?, acquired_count = ?, processed_count = ?, failed_count = ?,
+                        pending_remaining = ?, note = ?, status = 'completed'
                     WHERE batch_id = ?
                     """,
-                    (finished_str, len(raw_unseen), merged_count, created_count, rejected_count, batch_id),
+                    (
+                        finished_str, len(leased_articles), merged_count, created_count,
+                        rejected_count, acquired_count, processed_count, failed_count,
+                        self.article_backlog_count(), extraction_error, batch_id,
+                    ),
                 )
                 conn.commit()
             finally:
@@ -2962,14 +4257,17 @@ class IntelEngine:
         self.live_progress.update(
             {
                 "state": "idle",
-                "stage": f"Complete ({created_count} created, {merged_count} merged)",
+                "stage": f"Complete ({processed_count} processed, {rejected_count} rejected, {failed_count} failed)",
                 "active_cli": None,
                 "active_feed": None,
                 "percent": 100,
-                "scanned": len(raw_unseen),
+                "scanned": len(leased_articles),
                 "merged": merged_count,
                 "created": created_count,
                 "rejected": rejected_count,
+                "processed": processed_count,
+                "failed": failed_count,
+                "pending": self.article_backlog_count(),
                 "finished_at": finished_str,
             }
         )
@@ -3019,10 +4317,14 @@ class IntelEngine:
             "ok": True,
             "batch_id": batch_id,
             "guard": guard,
-            "scanned": len(raw_unseen),
+            "acquired": acquired_count,
+            "scanned": len(leased_articles),
+            "processed": processed_count,
             "merged": merged_count,
             "created": created_count,
             "rejected": rejected_count,
+            "failed": failed_count,
+            "pending_remaining": self.article_backlog_count(),
             "watchlist_hits": watchlist_hits,
             "nodes": touched_nodes,
             "progress": dict(self.live_progress),
@@ -3251,9 +4553,11 @@ class IntelEngine:
         return payload
 
     def get_status_snapshot(self) -> dict[str, Any]:
+        knowledge_statistics = self.get_knowledge_statistics()
         conn = self._connect()
         try:
-            nodes = self.list_nodes(limit=None)
+            node_limit = 500
+            nodes = self.list_nodes(limit=node_limit)
             feeds = [dict(r) for r in conn.execute("SELECT * FROM feed_breakers ORDER BY category, feed_id").fetchall()]
             batches = [dict(r) for r in conn.execute("SELECT * FROM intel_batches ORDER BY rowid DESC LIMIT 8").fetchall()]
             watchlists = [dict(r) for r in conn.execute("SELECT * FROM watchlists ORDER BY id").fetchall()]
@@ -3268,12 +4572,20 @@ class IntelEngine:
                 c: {"verified": 0, "candidate": 0, "contested": 0, "total": 0}
                 for c in CATEGORIES
             }
-            for n in nodes:
-                bucket = counts_by_cat.setdefault(n["category"], {"verified": 0, "candidate": 0, "contested": 0, "total": 0})
-                bucket["total"] += 1
-                st = str(n["status"])
-                if st in bucket:
-                    bucket[st] += 1
+            for row in conn.execute(
+                f"""
+                SELECT category, status, COUNT(*) AS count FROM canonical_nodes
+                WHERE status != 'archived'
+                  AND {_freshness_clause('canonical_nodes')}
+                GROUP BY category, status
+                """,
+                (_now_wib_str(),),
+            ).fetchall():
+                bucket = counts_by_cat.setdefault(str(row["category"]), {"verified": 0, "candidate": 0, "contested": 0, "total": 0})
+                count = int(row["count"])
+                bucket["total"] += count
+                if str(row["status"]) in bucket:
+                    bucket[str(row["status"])] += count
         finally:
             conn.close()
 
@@ -3315,6 +4627,11 @@ class IntelEngine:
             "guard": check_resource_guard(),
             "progress": dict(self.live_progress),
             "db_size_kb": db_size_kb,
+            "knowledge_statistics": knowledge_statistics,
+            "retention_policies": self.get_retention_policies(),
+            "nodes_total": knowledge_statistics["canonical"]["active"],
+            "nodes_limit": 500,
+            "nodes_complete": len(nodes) >= knowledge_statistics["canonical"]["active"],
             "category_stats": [
                 {"category": cat, **stats}
                 for cat, stats in counts_by_cat.items()

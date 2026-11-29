@@ -44,6 +44,8 @@ const IS_JSDOM =
 export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
   const [notice, setNotice] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  const [initialLoading, setInitialLoading] = React.useState(!IS_JSDOM);
+  const [initialLoadFailed, setInitialLoadFailed] = React.useState(false);
 
   // 1. Smart Alerts
   const [alerts, setAlerts] = React.useState<ProactiveAlertsResponse | null>(null);
@@ -96,24 +98,34 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
   };
 
   const loadInitial = React.useCallback(async () => {
-    try {
-      const [al, cl, ev, gh] = await Promise.allSettled([
-        nexusApi.fetchProactiveAlerts(),
-        nexusApi.fetchUniversalClipboard(),
-        nexusApi.fetchCalendarEvents(),
-        nexusApi.fetchGithubActivity("halfthew0rldaway", false),
-      ]);
-      if (al.status === "fulfilled") setAlerts(al.value);
-      if (cl.status === "fulfilled") {
-        setClipboard(cl.value);
-        setClipText(cl.value.text || "");
-      }
-      if (ev.status === "fulfilled") setCalEvents(ev.value.events || []);
-      if (gh.status === "fulfilled") setGithub(gh.value);
-    } catch {
-      // ignore offline load errors
+    setInitialLoading(true);
+    setInitialLoadFailed(false);
+    setError(null);
+    const [al, cl, ev, gh] = await Promise.allSettled([
+      nexusApi.fetchProactiveAlerts(),
+      nexusApi.fetchUniversalClipboard(),
+      nexusApi.fetchCalendarEvents(),
+      nexusApi.fetchGithubActivity("halfthew0rldaway", false),
+    ]);
+    if (al.status === "fulfilled") setAlerts(al.value);
+    if (cl.status === "fulfilled") {
+      setClipboard(cl.value);
+      setClipText(cl.value.text || "");
     }
-  }, []);
+    if (ev.status === "fulfilled") setCalEvents(ev.value.events || []);
+    if (gh.status === "fulfilled") setGithub(gh.value);
+    if (
+      [al, cl, ev, gh].some(
+        (result) =>
+          result.status === "rejected" &&
+          result.reason instanceof ApiAuthError,
+      )
+    ) {
+      onAuthRequired();
+    }
+    setInitialLoadFailed([al, cl, ev, gh].some((result) => result.status === "rejected"));
+    setInitialLoading(false);
+  }, [onAuthRequired]);
 
   React.useEffect(() => {
     if (IS_JSDOM) return;
@@ -258,12 +270,15 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
   };
 
   const handleCopyClipboard = async () => {
+    setError(null);
     try {
       await navigator.clipboard.writeText(clipText);
       setClipCopied(true);
       setTimeout(() => setClipCopied(false), 1800);
     } catch {
-      // ignore clipboard permission error
+      setError(
+        "Clipboard access is blocked. Allow clipboard permission and try again.",
+      );
     }
   };
 
@@ -321,9 +336,37 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
   };
 
   return (
-    <div className="space-y-4">
+    <div className="proactive-hub space-y-4">
+      {(initialLoading || initialLoadFailed) && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2.5 text-[13px] text-[var(--text-secondary)]"
+        >
+          <span
+            role="status"
+            aria-live="polite"
+            aria-busy={initialLoading || undefined}
+          >
+            {initialLoading
+              ? "Loading Proactive Hub data…"
+              : "Some Proactive Hub data could not be loaded."}
+          </span>
+          {initialLoadFailed && (
+            <button
+              type="button"
+              onClick={() => void loadInitial()}
+              disabled={initialLoading}
+              className="inline-flex min-h-9 items-center rounded-md border border-[var(--border-default)] bg-[var(--surface-2)] px-3 font-medium text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:opacity-50"
+            >
+              Retry loading
+            </button>
+          )}
+        </div>
+      )}
+
       {(notice || error) && (
         <div
+          role={error ? "alert" : "status"}
+          aria-live="polite"
           className={`flex items-center justify-between rounded-lg border px-3 py-2 text-xs ${
             error
               ? "border-[var(--status-danger)]/40 bg-[var(--status-danger-bg)] text-[#fca5a5]"
@@ -358,7 +401,7 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
               type="button"
               onClick={() => void handleEvaluateAlerts()}
               disabled={alertsBusy}
-              className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--accent-signal)]/40 bg-[var(--accent-muted)] px-2.5 text-[11px] font-medium text-[var(--accent-soft)] hover:brightness-110 disabled:opacity-50"
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--accent-signal)]/40 bg-[var(--accent-muted)] px-2.5 text-[12px] font-medium text-[var(--accent-soft)] hover:brightness-110 disabled:opacity-50"
             >
               <Zap className="size-3" />
               <span>{alertsBusy ? "Checking..." : "Check & Push Now"}</span>
@@ -368,15 +411,17 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
           <form onSubmit={handleAddRule} className="grid grid-cols-2 gap-1.5 sm:grid-cols-6">
             <input
               type="text"
+              aria-label="Alert rule name"
               value={ruleLabel}
               onChange={(e) => setRuleLabel(e.target.value)}
               placeholder="Rule label (e.g. BTC Dip)"
-              className="col-span-2 h-7 rounded border border-[var(--border-default)] bg-[var(--surface-1)] px-2 text-[11px] text-[var(--text-primary)]"
+              className="col-span-2 h-7 rounded border border-[var(--border-default)] bg-[var(--surface-1)] px-2 text-[12px] text-[var(--text-primary)]"
             />
             <select
+              aria-label="Alert condition"
               value={ruleKind}
               onChange={(e) => setRuleKind(e.target.value as AlertRuleItem["kind"])}
-              className="h-7 rounded border border-[var(--border-default)] bg-[var(--surface-1)] px-1.5 text-[11px] text-[var(--text-primary)]"
+              className="h-7 rounded border border-[var(--border-default)] bg-[var(--surface-1)] px-1.5 text-[12px] text-[var(--text-primary)]"
             >
               <option value="market_price_usd">Price USD</option>
               <option value="market_price_idr">Price IDR</option>
@@ -386,31 +431,34 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
             </select>
             <input
               type="text"
+              aria-label="Alert target"
               value={ruleTarget}
               onChange={(e) => setRuleTarget(e.target.value)}
               placeholder="BTC / XAU"
-              className="h-7 rounded border border-[var(--border-default)] bg-[var(--surface-1)] px-2 text-[11px] text-[var(--text-primary)]"
+              className="h-7 rounded border border-[var(--border-default)] bg-[var(--surface-1)] px-2 text-[12px] text-[var(--text-primary)]"
             />
             <div className="flex gap-1">
               <select
+                aria-label="Alert comparison"
                 value={ruleOp}
                 onChange={(e) => setRuleOp(e.target.value as "lte" | "gte")}
-                className="h-7 w-12 rounded border border-[var(--border-default)] bg-[var(--surface-1)] px-1 text-[11px] text-[var(--text-primary)]"
+                className="h-7 w-12 rounded border border-[var(--border-default)] bg-[var(--surface-1)] px-1 text-[12px] text-[var(--text-primary)]"
               >
                 <option value="lte">&le;</option>
                 <option value="gte">&ge;</option>
               </select>
               <input
                 type="number"
+                aria-label="Alert threshold"
                 value={ruleThreshold}
                 onChange={(e) => setRuleThreshold(e.target.value)}
-                className="h-7 w-full rounded border border-[var(--border-default)] bg-[var(--surface-1)] px-1.5 text-[11px] text-[var(--text-primary)]"
+                className="h-7 w-full rounded border border-[var(--border-default)] bg-[var(--surface-1)] px-1.5 text-[12px] text-[var(--text-primary)]"
               />
             </div>
             <button
               type="submit"
               disabled={alertsBusy}
-              className="inline-flex h-7 items-center justify-center gap-1 rounded bg-[var(--accent-signal)] px-2 text-[11px] font-medium text-white hover:brightness-110 disabled:opacity-50"
+              className="inline-flex h-7 items-center justify-center gap-1 rounded bg-[var(--accent-signal)] px-2 text-[12px] font-medium text-white hover:brightness-110 disabled:opacity-50"
             >
               <Plus className="size-3" />
               <span>Add</span>
@@ -421,7 +469,7 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
             {(alerts?.rules ?? []).map((r) => (
               <div
                 key={r.id}
-                className="flex items-center justify-between rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 py-1.5 text-[11px]"
+                className="flex items-center justify-between rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 py-1.5 text-[12px]"
               >
                 <div className="min-w-0 truncate">
                   <span className="font-medium text-[var(--text-primary)]">{r.label}</span>
@@ -434,6 +482,7 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
                   onClick={() => void handleDeleteRule(r.id)}
                   className="text-[var(--text-muted)] hover:text-[#f87171]"
                   title="Delete rule"
+                  aria-label={`Delete alert rule ${r.label}`}
                 >
                   <Trash2 className="size-3" />
                 </button>
@@ -443,14 +492,14 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
 
           {alerts && alerts.events.length > 0 && (
             <div className="border-t border-[var(--border-subtle)] pt-2">
-              <p className="mb-1 text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+              <p className="mb-1 text-[12px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
                 Recent Alert History
               </p>
-              <div className="max-h-24 space-y-1 overflow-y-auto text-[11px] text-[var(--text-secondary)]">
+              <div className="max-h-24 space-y-1 overflow-y-auto text-[12px] text-[var(--text-secondary)]">
                 {alerts.events.slice(0, 5).map((ev) => (
                   <div key={ev.id} className="flex items-center justify-between gap-2">
                     <span className="truncate">{ev.title}</span>
-                    <span className="shrink-0 font-mono-tabular text-[10px] text-[var(--text-muted)]">
+                    <span className="shrink-0 font-mono-tabular text-[12px] text-[var(--text-muted)]">
                       {ev.created_at}
                     </span>
                   </div>
@@ -494,7 +543,7 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
           </div>
 
           <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] p-2.5">
-            <p className="mb-1.5 text-[11px] text-[var(--text-muted)]">
+            <p className="mb-1.5 text-[12px] text-[var(--text-muted)]">
               Latest Morning Briefing Audio (auto-runs daily at 06:30 WIB)
             </p>
             <audio
@@ -505,14 +554,14 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
               className="h-8 w-full"
             />
             {podcastResult?.script && (
-              <p className="mt-2 line-clamp-3 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+              <p className="mt-2 line-clamp-3 text-[12px] leading-relaxed text-[var(--text-secondary)]">
                 {podcastResult.script}
               </p>
             )}
           </div>
 
           {wrappedResult?.markdown && (
-            <pre className="max-h-36 overflow-y-auto whitespace-pre-wrap rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] p-2.5 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+            <pre className="max-h-36 overflow-y-auto whitespace-pre-wrap rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] p-2.5 text-[12px] leading-relaxed text-[var(--text-secondary)]">
               {wrappedResult.markdown}
             </pre>
           )}
@@ -529,6 +578,7 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
           <form onSubmit={handleDigestUrl} className="flex gap-2">
             <input
               type="url"
+              aria-label="URL to summarize"
               value={digestUrl}
               onChange={(e) => setDigestUrl(e.target.value)}
               placeholder="Paste YouTube, TikTok, or article URL..."
@@ -545,7 +595,7 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
             </button>
           </form>
           {digestResult?.tldr && (
-            <div className="max-h-44 space-y-1 overflow-y-auto rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] p-2.5 text-[11px]">
+            <div className="max-h-44 space-y-1 overflow-y-auto rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] p-2.5 text-[12px]">
               <p className="font-semibold text-[var(--text-primary)]">{digestResult.title}</p>
               <p className="whitespace-pre-wrap leading-relaxed text-[var(--text-secondary)]">
                 {digestResult.tldr}
@@ -565,6 +615,7 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
           <form onSubmit={handleDeepResearch} className="flex gap-2">
             <input
               type="text"
+              aria-label="Research topic"
               value={researchTopic}
               onChange={(e) => setResearchTopic(e.target.value)}
               placeholder="Topic (e.g. Hybrid RAG reranking quantization 2026)..."
@@ -587,7 +638,7 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
                 <Badge variant="neutral">Web: {researchResult.sources_counts.web}</Badge>
                 <Badge variant="accent">arXiv: {researchResult.sources_counts.arxiv}</Badge>
               </div>
-              <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] p-2.5 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+              <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] p-2.5 text-[12px] leading-relaxed text-[var(--text-secondary)]">
                 {researchResult.report}
               </pre>
             </div>
@@ -604,13 +655,14 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
               </h3>
             </div>
             {clipboard?.updated_at && (
-              <span className="font-mono-tabular text-[10px] text-[var(--text-muted)]">
+              <span className="font-mono-tabular text-[12px] text-[var(--text-muted)]">
                 {clipboard.device} · {clipboard.updated_at}
               </span>
             )}
           </div>
 
           <textarea
+            aria-label="Universal clipboard text"
             rows={3}
             value={clipText}
             onChange={(e) => setClipText(e.target.value)}
@@ -622,14 +674,14 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
               type="button"
               onClick={() => void handleSaveClipboard()}
               disabled={clipBusy}
-              className="inline-flex h-7 items-center gap-1 rounded bg-[var(--accent-signal)] px-2.5 text-[11px] font-medium text-white hover:brightness-110 disabled:opacity-50"
+              className="inline-flex h-7 items-center gap-1 rounded bg-[var(--accent-signal)] px-2.5 text-[12px] font-medium text-white hover:brightness-110 disabled:opacity-50"
             >
               <span>{clipBusy ? "Syncing..." : "Push to All Devices"}</span>
             </button>
             <button
               type="button"
               onClick={() => void handleCopyClipboard()}
-              className="inline-flex h-7 items-center gap-1 rounded border border-[var(--border-default)] bg-[var(--surface-1)] px-2.5 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              className="inline-flex h-7 items-center gap-1 rounded border border-[var(--border-default)] bg-[var(--surface-1)] px-2.5 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
               {clipCopied ? <Check className="size-3 text-[var(--status-success)]" /> : <Copy className="size-3" />}
               <span>{clipCopied ? "Copied" : "Copy Local"}</span>
@@ -637,7 +689,7 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
           </div>
 
           <div className="border-t border-[var(--border-subtle)] pt-2.5">
-            <p className="mb-1.5 text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+            <p className="mb-1.5 text-[12px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
               One-Click Remote Macros
             </p>
             <div className="flex flex-wrap gap-1.5">
@@ -655,7 +707,7 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
                   type="button"
                   disabled={macroBusy !== null}
                   onClick={() => void handleRunMacro(id)}
-                  className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)] disabled:opacity-50"
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 text-[12px] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)] disabled:opacity-50"
                 >
                   <Zap className="size-3 text-[var(--accent-soft)]" />
                   <span>{macroBusy === id ? "Running..." : label}</span>
@@ -678,7 +730,7 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
               type="button"
               onClick={() => void handleRefreshGithub()}
               disabled={githubBusy}
-              className="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              className="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
               <RefreshCw className={githubBusy ? "size-3 animate-spin" : "size-3"} />
               <span>GitHub</span>
@@ -693,12 +745,12 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
                   href={repo.url}
                   target="_blank"
                   rel="noreferrer"
-                  className="flex items-center justify-between rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 py-1.5 text-[11px] hover:border-[var(--accent-signal)]/50"
+                  className="flex items-center justify-between rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 py-1.5 text-[12px] hover:border-[var(--accent-signal)]/50"
                 >
                   <span className="truncate font-medium text-[var(--text-primary)]">
                     {repo.name}
                   </span>
-                  <span className="shrink-0 font-mono-tabular text-[10px] text-[var(--text-muted)]">
+                  <span className="shrink-0 font-mono-tabular text-[12px] text-[var(--text-muted)]">
                     {repo.language || "repo"} · ★{repo.stars}
                   </span>
                 </a>
@@ -709,54 +761,62 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
           {/* Unified Calendar ICS Feed */}
           <div className="space-y-2 border-t border-[var(--border-subtle)] pt-2.5">
             <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-primary)]">
+              <div className="flex items-center gap-1.5 text-[12px] font-medium text-[var(--text-primary)]">
                 <Calendar className="size-3.5 text-[var(--accent-soft)]" />
                 <span>Unified Calendar Feed (.ics)</span>
               </div>
               <button
                 type="button"
                 onClick={async () => {
+                  setError(null);
                   try {
                     await navigator.clipboard.writeText(icsUrl);
                     setIcsCopied(true);
                     setTimeout(() => setIcsCopied(false), 1800);
                   } catch {
-                    // ignore
+                    setError(
+                      "Clipboard access is blocked. Allow clipboard permission and try again.",
+                    );
                   }
                 }}
-                className="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                className="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
                 {icsCopied ? <Check className="size-3 text-[var(--status-success)]" /> : <Copy className="size-3" />}
                 <span>{icsCopied ? "Copied ICS URL" : "Copy ICS Subscribe URL"}</span>
               </button>
             </div>
-            <form onSubmit={handleAddCalendarEvent} className="flex gap-1.5">
+            <form
+              onSubmit={handleAddCalendarEvent}
+              className="grid grid-cols-1 gap-1.5 sm:grid-cols-[minmax(0,1fr)_auto_auto]"
+            >
               <input
                 type="text"
+                aria-label="Calendar event title"
                 value={evtTitle}
                 onChange={(e) => setEvtTitle(e.target.value)}
                 placeholder="Add reminder (e.g. UTS Keamanan)"
-                className="h-7 flex-1 rounded border border-[var(--border-default)] bg-[var(--surface-1)] px-2 text-[11px] text-[var(--text-primary)]"
+                className="h-7 flex-1 rounded border border-[var(--border-default)] bg-[var(--surface-1)] px-2 text-[12px] text-[var(--text-primary)]"
               />
               <input
                 type="datetime-local"
+                aria-label="Calendar event start time"
                 value={evtStart}
                 onChange={(e) => setEvtStart(e.target.value)}
-                className="h-7 rounded border border-[var(--border-default)] bg-[var(--surface-1)] px-1.5 text-[11px] text-[var(--text-primary)]"
+                className="h-7 rounded border border-[var(--border-default)] bg-[var(--surface-1)] px-1.5 text-[12px] text-[var(--text-primary)]"
               />
               <button
                 type="submit"
-                className="h-7 rounded bg-[var(--accent-signal)] px-2.5 text-[11px] font-medium text-white hover:brightness-110"
+                className="h-7 rounded bg-[var(--accent-signal)] px-2.5 text-[12px] font-medium text-white hover:brightness-110"
               >
                 Add
               </button>
             </form>
             {calEvents.length > 0 && (
-              <div className="max-h-20 space-y-1 overflow-y-auto text-[11px] text-[var(--text-secondary)]">
+              <div className="max-h-20 space-y-1 overflow-y-auto text-[12px] text-[var(--text-secondary)]">
                 {calEvents.slice(0, 4).map((ev) => (
                   <div key={ev.id} className="flex items-center justify-between gap-2">
                     <span className="truncate">{ev.title}</span>
-                    <span className="shrink-0 font-mono-tabular text-[10px] text-[var(--text-muted)]">
+                    <span className="shrink-0 font-mono-tabular text-[12px] text-[var(--text-muted)]">
                       {ev.start_iso}
                     </span>
                   </div>
@@ -767,7 +827,7 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
 
           {/* Optional Gmail Read-Only Digest */}
           <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-2">
-            <span className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+            <span className="inline-flex items-center gap-1.5 text-[12px] text-[var(--text-secondary)]">
               <Mail className="size-3.5 text-[var(--accent-soft)]" />
               {gmail
                 ? gmail.configured
@@ -778,7 +838,7 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
             <button
               type="button"
               onClick={() => void handleProbeGmail()}
-              className="h-6 rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              className="h-6 rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
               Check Inbox
             </button>

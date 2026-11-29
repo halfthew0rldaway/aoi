@@ -1,18 +1,22 @@
 import * as React from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
+  Archive,
   Activity,
   BellRing,
+  Bookmark,
   Check,
   CheckCircle2,
   ChevronDown,
   Database,
   ExternalLink,
   Layers,
+  LoaderCircle,
   Play,
   Plus,
   RefreshCw,
   RotateCcw,
+  Search,
   ShieldAlert,
   ShieldCheck,
   Terminal,
@@ -36,6 +40,9 @@ import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-type
 import { cn } from "@/lib/utils";
 import type {
   CanonicalIntelNode,
+  IntelAcquiredArticlesPage,
+  IntelMaintenanceReport,
+  IntelNodesPage,
   IntelStatusResponse,
 } from "@/types/nexus";
 
@@ -48,7 +55,24 @@ export interface IntelOperationsPanelProps {
     status: "candidate" | "verified" | "contested" | "archived",
   ) => void;
   onRollbackBatch: (batchId?: string) => void;
-  onMaintainDb: () => void;
+  onMaintainDb: () => Promise<IntelMaintenanceReport | null> | void;
+  acquiredArticlesPage?: IntelAcquiredArticlesPage | null;
+  acquiredArticlesLoading?: boolean;
+  acquiredArticlesError?: string | null;
+  onLoadAcquiredArticles?: (params?: {
+    after_url_hash?: string | null;
+    status?: string;
+    query?: string;
+  }) => void;
+  archivedNodesPage?: IntelNodesPage | null;
+  archivedNodesLoading?: boolean;
+  archivedNodesError?: string | null;
+  onLoadArchivedNodes?: (params?: { after_id?: number | null }) => void;
+  onRestoreNode?: (nodeId: number) => void;
+  onUpdateNodePin?: (nodeId: number, pinned: boolean) => void;
+  onUpdateNodeProtection?: (nodeId: number, protectedState: boolean) => void;
+  onUpdateCategoryProtection?: (category: string, protectedState: boolean) => void;
+  onUpdateCategoryLifecycle?: (category: string, lifecycleClass: string) => void;
   onToggleScheduler: (enabled: boolean) => void;
   onCreateWatchlist: (payload: {
     label: string;
@@ -62,12 +86,23 @@ export interface IntelOperationsPanelProps {
   cliOutput: { cli: string; output: string; ok: boolean } | null;
 }
 
-type IntelTab = "nodes" | "clis" | "guardrails";
+type IntelTab = "nodes" | "acquired" | "archived" | "clis" | "guardrails";
+
+const LIFECYCLE_OPTIONS = [
+  "unclassified",
+  "temporary_intel",
+  "durable_technical",
+  "historical",
+  "personal",
+  "reflective",
+  "uncertain",
+] as const;
 
 const CATEGORY_LABELS: Record<string, string> = {
   all: "All",
   silicon: "Silicon & RAM/SSD",
   ai_ml: "AI & Models",
+  dev_tools: "Dev Tools & OSS",
   campus: "Campus UNDIRA",
   gaming: "Gaming",
   weather_commute: "Weather & Commute",
@@ -96,6 +131,30 @@ function statusBadgeVariant(
   return "neutral";
 }
 
+function InventoryMetric({
+  label,
+  value,
+  detail,
+}: {
+  label: string;
+  value: string;
+  detail: string;
+}) {
+  return (
+    <div className="min-w-0 border-l border-[var(--border-subtle)] pl-2.5 first:border-0 first:pl-0">
+      <dt className="truncate text-[10px] uppercase tracking-wide text-[var(--text-muted)]">
+        {label}
+      </dt>
+      <dd className="mt-0.5 font-mono-tabular text-sm text-[var(--text-primary)]">
+        {value}
+      </dd>
+      <dd className="mt-0.5 line-clamp-2 text-[10px] leading-snug text-[var(--text-muted)]">
+        {detail}
+      </dd>
+    </div>
+  );
+}
+
 export function IntelOperationsPanel({
   intel,
   crawling,
@@ -103,6 +162,19 @@ export function IntelOperationsPanel({
   onUpdateNodeStatus,
   onRollbackBatch,
   onMaintainDb,
+  acquiredArticlesPage,
+  acquiredArticlesLoading = false,
+  acquiredArticlesError = null,
+  onLoadAcquiredArticles,
+  archivedNodesPage,
+  archivedNodesLoading = false,
+  archivedNodesError = null,
+  onLoadArchivedNodes,
+  onRestoreNode,
+  onUpdateNodePin,
+  onUpdateNodeProtection,
+  onUpdateCategoryProtection,
+  onUpdateCategoryLifecycle,
   onToggleScheduler,
   onCreateWatchlist,
   onToggleWatchlist,
@@ -119,9 +191,22 @@ export function IntelOperationsPanel({
   const [batchPage, setBatchPage] = React.useState(1);
   const [watchLabel, setWatchLabel] = React.useState("");
   const [watchPattern, setWatchPattern] = React.useState("");
+  const [policyCategory, setPolicyCategory] = React.useState("silicon");
+  const [articleStatus, setArticleStatus] = React.useState("all");
+  const [articleQuery, setArticleQuery] = React.useState("");
+  const [articleCursors, setArticleCursors] = React.useState<Array<string | null>>([null]);
+  const [archivedCursors, setArchivedCursors] = React.useState<Array<number | null>>([null]);
+  const [retentionReport, setRetentionReport] =
+    React.useState<IntelMaintenanceReport | null>(null);
+  const [retentionLoading, setRetentionLoading] = React.useState(false);
+  const [retentionError, setRetentionError] = React.useState<string | null>(null);
 
   const progress = intel?.progress;
   const guard = intel?.guard;
+  const knowledge = intel?.knowledge_statistics;
+  const retentionPolicy = intel?.retention_policies?.find(
+    (policy) => policy.category === policyCategory,
+  );
   const isWorking =
     crawling ||
     progress?.state === "preflight" ||
@@ -138,6 +223,90 @@ export function IntelOperationsPanel({
   React.useEffect(() => {
     setNodePage(1);
   }, [selectedCategory]);
+
+  React.useEffect(() => {
+    if (
+      activeTab === "acquired" &&
+      !acquiredArticlesPage &&
+      !acquiredArticlesLoading &&
+      !acquiredArticlesError
+    ) {
+      onLoadAcquiredArticles?.();
+    }
+  }, [
+    activeTab,
+    acquiredArticlesError,
+    acquiredArticlesLoading,
+    acquiredArticlesPage,
+    onLoadAcquiredArticles,
+  ]);
+
+  React.useEffect(() => {
+    if (
+      activeTab === "archived" &&
+      !archivedNodesPage &&
+      !archivedNodesLoading &&
+      !archivedNodesError
+    ) {
+      onLoadArchivedNodes?.();
+    }
+  }, [
+    activeTab,
+    archivedNodesError,
+    archivedNodesLoading,
+    archivedNodesPage,
+    onLoadArchivedNodes,
+  ]);
+
+  const runRetentionReview = async () => {
+    setRetentionLoading(true);
+    setRetentionError(null);
+    try {
+      const report = await onMaintainDb();
+      if (report) setRetentionReport(report);
+      else setRetentionError("Retention review did not return a report.");
+    } catch {
+      setRetentionError("Retention review failed. No maintenance changes were applied.");
+    } finally {
+      setRetentionLoading(false);
+    }
+  };
+
+  const loadNextArticles = () => {
+    if (!acquiredArticlesPage?.next_cursor) return;
+    setArticleCursors((current) => [...current, acquiredArticlesPage.next_cursor]);
+    onLoadAcquiredArticles?.({
+      after_url_hash: acquiredArticlesPage.next_cursor,
+      status: articleStatus === "all" ? undefined : articleStatus,
+      query: articleQuery.trim() || undefined,
+    });
+  };
+
+  const loadPreviousArticles = () => {
+    if (articleCursors.length < 2) return;
+    const nextCursors = articleCursors.slice(0, -1);
+    const cursor = nextCursors[nextCursors.length - 1];
+    setArticleCursors(nextCursors);
+    onLoadAcquiredArticles?.({
+      after_url_hash: cursor,
+      status: articleStatus === "all" ? undefined : articleStatus,
+      query: articleQuery.trim() || undefined,
+    });
+  };
+
+  const loadNextArchivedNodes = () => {
+    if (archivedNodesPage?.next_cursor == null) return;
+    setArchivedCursors((current) => [...current, archivedNodesPage.next_cursor]);
+    onLoadArchivedNodes?.({ after_id: archivedNodesPage.next_cursor });
+  };
+
+  const loadPreviousArchivedNodes = () => {
+    if (archivedCursors.length < 2) return;
+    const nextCursors = archivedCursors.slice(0, -1);
+    const cursor = nextCursors[nextCursors.length - 1];
+    setArchivedCursors(nextCursors);
+    onLoadArchivedNodes?.({ after_id: cursor });
+  };
 
   const NODE_PAGE_SIZE = 5;
   const FEED_PAGE_SIZE = 6;
@@ -287,12 +456,17 @@ export function IntelOperationsPanel({
 
           <button
             type="button"
-            onClick={onMaintainDb}
-            title="Prune expired candidates, checkpoint WAL, and snapshot DB"
+            onClick={() => void runRetentionReview()}
+            disabled={retentionLoading}
+            title="Preview retention candidates without changing stored knowledge"
             className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
           >
-            <Database className="size-3.5" strokeWidth={1.5} />
-            <span>Maintain</span>
+            {retentionLoading ? (
+              <LoaderCircle className="size-3.5 animate-spin" strokeWidth={1.5} />
+            ) : (
+              <Database className="size-3.5" strokeWidth={1.5} />
+            )}
+            <span>{retentionLoading ? "Reviewing…" : "Review TTL"}</span>
           </button>
 
           <button
@@ -341,6 +515,148 @@ export function IntelOperationsPanel({
         </div>
       )}
 
+      <section
+        aria-label="Knowledge inventory"
+        className="border-b border-[var(--border-subtle)] bg-[var(--bg-base)]/35 px-4 py-3"
+      >
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-xs font-medium text-[var(--text-secondary)]">
+            Knowledge inventory
+          </h3>
+          <span className="font-mono-tabular text-[10px] text-[var(--text-muted)]">
+            {knowledge?.checked_at
+              ? `Checked ${knowledge.checked_at}`
+              : "Exact inventory unavailable in this response"}
+          </span>
+        </div>
+        {knowledge ? (
+          <dl className="grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-4 xl:grid-cols-5">
+            <InventoryMetric
+              label="Raw URL records"
+              value={knowledge.articles.total_url_records.toLocaleString()}
+              detail={`${knowledge.articles.unique_url_records.toLocaleString()} unique · ${knowledge.articles.duplicate_url_records.toLocaleString()} duplicate URLs`}
+            />
+            <InventoryMetric
+              label="Processed"
+              value={knowledge.articles.processed.toLocaleString()}
+              detail={`${knowledge.articles.failed.toLocaleString()} failed · ${knowledge.articles.rejected.toLocaleString()} rejected`}
+            />
+            <InventoryMetric
+              label="Queue"
+              value={knowledge.articles.queue_remaining.toLocaleString()}
+              detail={`${knowledge.articles.pending.toLocaleString()} pending · ${knowledge.articles.processing.toLocaleString()} leased`}
+            />
+            <InventoryMetric
+              label="Legacy unknown"
+              value={knowledge.articles.legacy_unknown.toLocaleString()}
+              detail="Older rows have no processing outcome"
+            />
+            <InventoryMetric
+              label="Canonical nodes"
+              value={knowledge.canonical.total.toLocaleString()}
+              detail={`${knowledge.canonical.active.toLocaleString()} active · ${knowledge.canonical.archived.toLocaleString()} archived`}
+            />
+            <InventoryMetric
+              label="FTS coverage"
+              value={knowledge.fts_index.coverage_percent == null
+                ? "Unknown"
+                : `${knowledge.fts_index.coverage_percent.toFixed(1)}%`}
+              detail={`${knowledge.fts_index.indexed_nodes.toLocaleString()} indexed · ${knowledge.fts_index.pending_nodes.toLocaleString()} pending`}
+            />
+            <InventoryMetric
+              label="Vector coverage"
+              value={knowledge.vector_index.coverage_percent == null
+                ? "Unknown"
+                : `${knowledge.vector_index.coverage_percent.toFixed(1)}%`}
+              detail={knowledge.vector_index.reason || "Not measured"}
+            />
+            <InventoryMetric
+              label="Feed sources"
+              value={`${knowledge.feeds.configured_count.toLocaleString()} configured`}
+              detail={knowledge.feeds.active_count == null
+                ? "Active count unknown"
+                : `${knowledge.feeds.active_count.toLocaleString()} active`}
+            />
+            <InventoryMetric
+              label="Observed use"
+              value={knowledge.usage.observed_event_count.toLocaleString()}
+              detail={knowledge.usage.event_meaning}
+            />
+            <InventoryMetric
+              label="SQLite storage"
+              value={`${(knowledge.storage.database_bytes / 1024).toFixed(0)} KB`}
+              detail={`WAL ${(knowledge.storage.wal_bytes / 1024).toFixed(0)} KB · SHM ${(knowledge.storage.shm_bytes / 1024).toFixed(0)} KB · snapshots ${(knowledge.storage.snapshot_bytes / 1024).toFixed(0)} KB`}
+            />
+            <InventoryMetric
+              label="Deletion eligible"
+              value={knowledge.retention.permanent_deletion_eligible_count.toLocaleString()}
+              detail="Automatic permanent deletion is disabled"
+            />
+          </dl>
+        ) : (
+          <p className="text-xs text-[var(--text-muted)]">
+            Inventory metrics will appear when the Intel status response includes authoritative counts.
+          </p>
+        )}
+        {(retentionError || retentionReport) && (
+          <div
+            role={retentionError ? "alert" : "status"}
+            className="mt-3 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-2 text-xs"
+          >
+            {retentionError ? (
+              <p className="text-[var(--status-warning)]">{retentionError}</p>
+            ) : retentionReport ? (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[var(--text-primary)]">
+                    Dry run · integrity {retentionReport.integrity} · {retentionReport.retention_candidates.count} expired record{retentionReport.retention_candidates.count === 1 ? "" : "s"} for review
+                    {retentionReport.retention_candidates.has_more ? " (candidate list is partial)" : ""}
+                  </span>
+                  <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                    {retentionReport.db_size_kb.toLocaleString()} KB · no changes applied
+                  </span>
+                </div>
+                <details className="mt-2 rounded border border-[var(--border-subtle)] px-2.5 py-2">
+                  <summary className="cursor-pointer text-[11px] text-[var(--text-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-signal)]">
+                    Inspect {retentionReport.retention_candidates.items.length} candidate details
+                  </summary>
+                  {retentionReport.retention_candidates.items.length > 0 ? (
+                    <ul className="mt-2 space-y-2">
+                      {retentionReport.retention_candidates.items.map((candidate) => (
+                        <li key={candidate.id} className="flex flex-wrap items-start justify-between gap-2 border-t border-[var(--border-subtle)] pt-2">
+                          <div className="min-w-0 flex-1">
+                            <p className="break-words text-xs text-[var(--text-primary)]">{candidate.title}</p>
+                            <p className="mt-0.5 text-[10px] text-[var(--text-muted)]">
+                              {CATEGORY_LABELS[candidate.category] || candidate.category} · {candidate.lifecycle_class} · {candidate.reason}
+                            </p>
+                          </div>
+                          {candidate.archive_recommended ? (
+                            <button
+                              type="button"
+                              onClick={() => onUpdateNodeStatus(candidate.id, "archived")}
+                              className="inline-flex min-h-7 shrink-0 items-center gap-1 rounded border border-[var(--border-subtle)] px-2 text-[11px] text-[var(--text-secondary)] hover:border-[var(--accent-signal)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-signal)]"
+                            >
+                              <Archive className="size-3" /> Archive
+                            </button>
+                          ) : (
+                            <Badge variant="neutral">Review only</Badge>
+                          )}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="mt-2 text-[11px] text-[var(--text-muted)]">No expired candidates were found.</p>
+                  )}
+                  <p className="mt-2 text-[10px] text-[var(--text-muted)]">
+                    Archive is reversible. Permanent deletion is not enabled here.
+                  </p>
+                </details>
+              </>
+            ) : null}
+          </div>
+        )}
+      </section>
+
       {/* Sub-navigation Tabs */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-2">
         <div
@@ -351,6 +667,16 @@ export function IntelOperationsPanel({
           {(
             [
               { id: "nodes", label: "Canonical Nodes", count: nodes.length },
+              {
+                id: "acquired",
+                label: "Acquired Items",
+                count: knowledge?.articles.unique_url_records ?? 0,
+              },
+              {
+                id: "archived",
+                label: "Archived",
+                count: knowledge?.canonical.archived ?? 0,
+              },
               {
                 id: "clis",
                 label: "CLIs & Feed Breakers",
@@ -488,6 +814,52 @@ export function IntelOperationsPanel({
                   </button>
                 ))}
               </div>
+
+              <section className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/60 p-3" aria-label="Category retention policy">
+                <div>
+                  <h3 className="text-xs font-medium text-[var(--text-secondary)]">Category retention policy</h3>
+                  <p className="mt-0.5 text-[10px] leading-relaxed text-[var(--text-muted)]">
+                    Classification guides review. Protection excludes a category from automatic archive recommendations.
+                  </p>
+                </div>
+                <label className="flex items-center justify-between gap-3 text-xs">
+                  <span className="text-[var(--text-muted)]">Category</span>
+                  <select
+                    aria-label="Retention policy category"
+                    value={policyCategory}
+                    onChange={(event) => setPolicyCategory(event.target.value)}
+                    className="h-8 min-w-0 rounded-md border border-[var(--border-default)] bg-[var(--bg-base)] px-2 text-xs text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-signal)]"
+                  >
+                    {Object.entries(CATEGORY_LABELS)
+                      .filter(([key]) => key !== "all")
+                      .map(([key, label]) => <option key={key} value={key}>{label}</option>)}
+                  </select>
+                </label>
+                <label className="flex items-center justify-between gap-3 text-xs">
+                  <span className="text-[var(--text-muted)]">Lifecycle class</span>
+                  <select
+                    aria-label="Category lifecycle class"
+                    value={retentionPolicy?.lifecycle_class ?? "unclassified"}
+                    onChange={(event) => onUpdateCategoryLifecycle?.(policyCategory, event.target.value)}
+                    disabled={!onUpdateCategoryLifecycle}
+                    className="h-8 min-w-0 rounded-md border border-[var(--border-default)] bg-[var(--bg-base)] px-2 text-xs text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-signal)] disabled:opacity-50"
+                  >
+                    {LIFECYCLE_OPTIONS.map((lifecycle) => (
+                      <option key={lifecycle} value={lifecycle}>{lifecycle.replaceAll("_", " ")}</option>
+                    ))}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  aria-pressed={retentionPolicy?.protected ?? false}
+                  onClick={() => onUpdateCategoryProtection?.(policyCategory, !(retentionPolicy?.protected ?? false))}
+                  disabled={!onUpdateCategoryProtection}
+                  className="inline-flex min-h-8 w-full items-center justify-center gap-1.5 rounded-md border border-[var(--border-subtle)] px-2 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-signal)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-signal)] disabled:opacity-50"
+                >
+                  <ShieldCheck className="size-3.5" />
+                  {retentionPolicy?.protected ? "Category protected" : "Protect category"}
+                </button>
+              </section>
             </div>
 
             {/* Right Rich Canonical Node List */}
@@ -579,6 +951,26 @@ export function IntelOperationsPanel({
                                 {node.last_updated}
                               </span>
                               <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  aria-pressed={node.is_pinned ?? false}
+                                  disabled={!onUpdateNodePin}
+                                  onClick={() => onUpdateNodePin?.(node.id, !(node.is_pinned ?? false))}
+                                  className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--accent-signal)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-signal)] disabled:opacity-50"
+                                >
+                                  <Bookmark className="size-3" />
+                                  <span>{node.is_pinned ? "Unpin" : "Pin"}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-pressed={node.is_protected ?? false}
+                                  disabled={!onUpdateNodeProtection}
+                                  onClick={() => onUpdateNodeProtection?.(node.id, !(node.is_protected ?? false))}
+                                  className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--accent-signal)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-signal)] disabled:opacity-50"
+                                >
+                                  <ShieldCheck className="size-3" />
+                                  <span>{node.is_protected ? "Unprotect" : "Protect"}</span>
+                                </button>
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -684,6 +1076,171 @@ export function IntelOperationsPanel({
               )}
             </div>
           </div>
+        )}
+
+        {activeTab === "acquired" && (
+          <section aria-label="Acquired feed items" className="space-y-3">
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-medium text-[var(--text-primary)]">Acquired feed items</h3>
+                <p className="mt-0.5 text-xs text-[var(--text-muted)]">
+                  Browse stored URL records and processing outcomes. Payload text stays collapsed unless explicitly requested by a tool.
+                </p>
+              </div>
+              {acquiredArticlesPage && (
+                <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                  {acquiredArticlesPage.items.length} loaded · bounded page of {acquiredArticlesPage.limit}
+                </span>
+              )}
+            </div>
+            <form
+              className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/50 p-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                setArticleCursors([null]);
+                onLoadAcquiredArticles?.({
+                  status: articleStatus === "all" ? undefined : articleStatus,
+                  query: articleQuery.trim() || undefined,
+                });
+              }}
+            >
+              <label className="sr-only" htmlFor="acquired-status-filter">Processing status</label>
+              <select
+                id="acquired-status-filter"
+                value={articleStatus}
+                onChange={(event) => setArticleStatus(event.target.value)}
+                className="h-8 rounded-md border border-[var(--border-default)] bg-[var(--bg-base)] px-2 text-xs text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-signal)]"
+              >
+                <option value="all">All processing states</option>
+                {["pending", "processing", "processed", "failed", "rejected", "legacy_unknown"].map((status) => (
+                  <option key={status} value={status}>{status.replaceAll("_", " ")}</option>
+                ))}
+              </select>
+              <label className="sr-only" htmlFor="acquired-query-filter">Search acquired items</label>
+              <div className="flex h-8 min-w-[180px] flex-1 items-center gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-base)] px-2">
+                <Search className="size-3.5 shrink-0 text-[var(--text-muted)]" />
+                <input
+                  id="acquired-query-filter"
+                  value={articleQuery}
+                  onChange={(event) => setArticleQuery(event.target.value)}
+                  placeholder="Search title, URL, or feed"
+                  className="min-w-0 flex-1 bg-transparent text-xs text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={acquiredArticlesLoading || !onLoadAcquiredArticles}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-2)] px-3 text-xs text-[var(--text-primary)] hover:border-[var(--border-default)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-signal)] disabled:opacity-50"
+              >
+                {acquiredArticlesLoading && <LoaderCircle className="size-3.5 animate-spin" />}
+                Apply filters
+              </button>
+            </form>
+            {acquiredArticlesError ? (
+              <div role="alert" className="rounded-lg border border-[var(--status-warning)]/40 bg-[var(--status-warning)]/5 p-4 text-xs text-[var(--text-secondary)]">
+                <p>{acquiredArticlesError}</p>
+                <button type="button" onClick={() => onLoadAcquiredArticles?.()} className="mt-2 rounded border border-[var(--border-subtle)] px-2.5 py-1 text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-signal)]">Retry</button>
+              </div>
+            ) : acquiredArticlesLoading ? (
+              <div role="status" className="space-y-2">
+                {[0, 1, 2].map((item) => <div key={item} className="h-16 animate-pulse rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/60" />)}
+                <span className="sr-only">Loading acquired items</span>
+              </div>
+            ) : !acquiredArticlesPage || acquiredArticlesPage.items.length === 0 ? (
+              <EmptyState compact icon={<Database className="size-4" />} title="No acquired records in this view" description="Try another processing state or search term." />
+            ) : (
+              <>
+                <ul className="space-y-2">
+                  {acquiredArticlesPage.items.map((article) => (
+                    <li key={article.url_hash} className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/50 p-3">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <a href={article.url} target="_blank" rel="noreferrer" className="inline-flex max-w-full items-center gap-1 text-xs font-medium text-[var(--accent-soft)] hover:underline">
+                            <span className="truncate">{article.title || article.url}</span>
+                            <ExternalLink className="size-3 shrink-0" />
+                          </a>
+                          <p className="mt-1 truncate font-mono text-[10px] text-[var(--text-muted)]">{article.feed_id} · {article.category || "uncategorized"} · acquired {article.crawled_at}</p>
+                        </div>
+                        <Badge variant={article.processing_status === "processed" ? "success" : article.processing_status === "failed" ? "warning" : "neutral"}>
+                          {article.processing_status.replaceAll("_", " ")}
+                        </Badge>
+                      </div>
+                      <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[10px] text-[var(--text-muted)]">
+                        <span>{article.has_payload ? `${article.raw_summary_length.toLocaleString()} payload characters` : "No stored payload"}</span>
+                        <span>{article.attempt_count} processing attempts</span>
+                        {article.canonical_node_ids.length > 0 && <span>Canonical nodes: {article.canonical_node_ids.join(", ")}</span>}
+                      </div>
+                      {article.processing_error && <p className="mt-2 break-words text-[11px] text-[var(--status-warning)]">{article.processing_error}</p>}
+                    </li>
+                  ))}
+                </ul>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3">
+                  <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">Cursor page {articleCursors.length}</span>
+                  <div className="flex gap-2">
+                    <button type="button" onClick={loadPreviousArticles} disabled={articleCursors.length < 2 || acquiredArticlesLoading} className="rounded border border-[var(--border-subtle)] px-2.5 py-1 text-xs text-[var(--text-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-signal)] disabled:opacity-40">Previous</button>
+                    <button type="button" onClick={loadNextArticles} disabled={!acquiredArticlesPage.has_more || acquiredArticlesLoading} className="rounded border border-[var(--border-subtle)] px-2.5 py-1 text-xs text-[var(--text-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-signal)] disabled:opacity-40">Next</button>
+                  </div>
+                </div>
+              </>
+            )}
+          </section>
+        )}
+
+        {activeTab === "archived" && (
+          <section aria-label="Archived knowledge" className="space-y-3">
+            <div className="flex flex-wrap items-end justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-medium text-[var(--text-primary)]">Archived knowledge</h3>
+                <p className="mt-0.5 text-xs text-[var(--text-muted)]">Archive is reversible. Restored nodes re-enter active browsing and can be reconciled into the search index.</p>
+              </div>
+              <button type="button" onClick={() => { setArchivedCursors([null]); onLoadArchivedNodes?.(); }} disabled={archivedNodesLoading || !onLoadArchivedNodes} className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] px-2.5 text-xs text-[var(--text-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-signal)] disabled:opacity-50">
+                <RefreshCw className={cn("size-3.5", archivedNodesLoading && "animate-spin")} /> Refresh
+              </button>
+            </div>
+            {archivedNodesError ? (
+              <div role="alert" className="rounded-lg border border-[var(--status-warning)]/40 p-4 text-xs text-[var(--text-secondary)]">
+                <p>{archivedNodesError}</p>
+                <button type="button" onClick={() => onLoadArchivedNodes?.()} className="mt-2 rounded border border-[var(--border-subtle)] px-2.5 py-1 text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-signal)]">Retry</button>
+              </div>
+            ) : archivedNodesLoading ? (
+              <div role="status" className="space-y-2">
+                {[0, 1].map((item) => <div key={item} className="h-20 animate-pulse rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/60" />)}
+                <span className="sr-only">Loading archived knowledge</span>
+              </div>
+            ) : !archivedNodesPage || archivedNodesPage.items.length === 0 ? (
+              <EmptyState compact icon={<Archive className="size-4" />} title="No archived knowledge in this view" description="Archived records will remain available here for review and restoration." />
+            ) : (
+              <>
+                <ul className="space-y-2">
+                  {archivedNodesPage.items.map((node) => (
+                    <li key={node.id} className="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/50 p-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge variant="neutral">{node.lifecycle_class || "unclassified"}</Badge>
+                          <Badge variant="neutral">{CATEGORY_LABELS[node.category] || node.category}</Badge>
+                          {node.is_protected && <Badge variant="success">protected</Badge>}
+                          {node.is_pinned && <Badge variant="accent">pinned</Badge>}
+                        </div>
+                        <h4 className="mt-1.5 break-words text-xs font-medium text-[var(--text-primary)]">{node.title}</h4>
+                        <p className="mt-1 line-clamp-2 text-xs text-[var(--text-secondary)]">{node.summary}</p>
+                        <p className="mt-1 font-mono-tabular text-[10px] text-[var(--text-muted)]">Confidence {Math.round(node.confidence * 100)}% · {node.sources.length} source references · updated {node.last_updated}</p>
+                      </div>
+                      <button type="button" disabled={!onRestoreNode} onClick={() => { setArchivedCursors([null]); onRestoreNode?.(node.id); }} className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 text-xs text-[var(--text-primary)] hover:border-[var(--accent-signal)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-signal)] disabled:opacity-50">
+                        <RotateCcw className="size-3.5" /> Restore
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                <div className="flex items-center justify-between border-t border-[var(--border-subtle)] pt-3">
+                  <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">Cursor page {archivedCursors.length}</span>
+                  <div className="flex gap-2">
+                    <button type="button" onClick={loadPreviousArchivedNodes} disabled={archivedCursors.length < 2 || archivedNodesLoading} className="rounded border border-[var(--border-subtle)] px-2.5 py-1 text-xs text-[var(--text-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-signal)] disabled:opacity-40">Previous</button>
+                    <button type="button" onClick={loadNextArchivedNodes} disabled={!archivedNodesPage.has_more || archivedNodesLoading} className="rounded border border-[var(--border-subtle)] px-2.5 py-1 text-xs text-[var(--text-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-signal)] disabled:opacity-40">Next</button>
+                  </div>
+                </div>
+              </>
+            )}
+          </section>
         )}
 
         {activeTab === "clis" && (

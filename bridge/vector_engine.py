@@ -44,6 +44,7 @@ DEFAULT_VECTOR_SIZE = 384
 _CHUNK_MAX_CHARS = 900
 _CHUNK_OVERLAP = 150
 _MAX_CHUNKS_PER_DOC = 12
+_SYNC_UPSERT_BATCH_SIZE = 24
 
 
 def _malloc_trim() -> None:
@@ -853,7 +854,7 @@ class VectorRecallEngine:
         store: Any | None = None,
         force: bool = False,
     ) -> dict[str, Any]:
-        """Incrementally sync all AOI knowledge stores into Qdrant and prune deleted docs."""
+        """Incrementally sync stores; prune only after a complete authoritative scan."""
         t0 = time.monotonic()
         if not self.enabled:
             return {"ok": False, "error": "Vector engine disabled via AOI_VECTOR_ENABLED=0"}
@@ -865,94 +866,205 @@ class VectorRecallEngine:
             }
 
         self.ensure_sync_schema()
-        docs: list[dict[str, Any]] = []
+        pending_docs: list[dict[str, Any]] = []
+        active_keys: set[str] = set()
+        scanned_docs = 0
+        upserted = 0
+        skipped = 0
+        complete_kinds: set[str] = set()
+        incomplete_sources: set[str] = set()
+
+        def flush_docs() -> None:
+            nonlocal upserted, skipped
+            batch = pending_docs[:]
+            pending_docs.clear()
+            for doc in batch:
+                changed = self.upsert_document(
+                    doc_key=doc["doc_key"],
+                    kind=doc["kind"],
+                    title=doc["title"],
+                    text=doc["text"],
+                    meta=doc["meta"],
+                    force=force,
+                )
+                if changed:
+                    upserted += 1
+                else:
+                    skipped += 1
+
+        def queue_doc(doc: dict[str, Any]) -> None:
+            nonlocal scanned_docs
+            active_keys.add(str(doc["doc_key"]))
+            pending_docs.append(doc)
+            scanned_docs += 1
+            if len(pending_docs) >= _SYNC_UPSERT_BATCH_SIZE:
+                flush_docs()
+
+        def iter_id_pages(source: Any, *, page_method: str, legacy_method: str, legacy_limit: int, safe_limit: int):
+            pager = getattr(source, page_method, None)
+            if callable(pager):
+                after_id = 0
+                while True:
+                    page = pager(after_id=after_id, limit=100)
+                    items = page.get("items") or []
+                    has_more = bool(page.get("has_more"))
+                    yield items, not has_more
+                    if not has_more:
+                        return
+                    next_cursor = page.get("next_cursor")
+                    if next_cursor is None or int(next_cursor) <= after_id:
+                        raise RuntimeError(f"{page_method} cursor did not advance")
+                    after_id = int(next_cursor)
+                return
+            items = getattr(source, legacy_method)(limit=legacy_limit)
+            yield items[:safe_limit], len(items) < legacy_limit
 
         # 1. Personal Memory facts + Reflexion guardrails
         if learning_engine is not None:
             try:
-                for fact in learning_engine.list_personal_facts(limit=500):
-                    docs.append(
-                        {
-                            "doc_key": f"personal_fact:{fact['id']}",
-                            "kind": "personal_fact",
-                            "title": f"Personal ({fact.get('category', 'context')})",
-                            "text": str(fact.get("fact") or ""),
-                            "meta": {
-                                "id": fact["id"],
-                                "category": fact.get("category", "context"),
-                                "updated_at": fact.get("updated_at", ""),
-                            },
-                        }
-                    )
-                for ref in learning_engine.list_reflexions(limit=200):
-                    docs.append(
-                        {
-                            "doc_key": f"reflexion:{ref['id']}",
-                            "kind": "reflexion",
-                            "title": f"Guardrail: {str(ref.get('preventive_rule') or '')[:80]}",
-                            "text": f"{ref.get('preventive_rule', '')} Avoid: {ref.get('symptom', '')} Cause: {ref.get('root_cause', '')}",
-                            "meta": {
-                                "id": ref["id"],
-                                "symptom": ref.get("symptom", ""),
-                                "preventive_rule": ref.get("preventive_rule", ""),
-                            },
-                        }
-                    )
+                facts_complete = False
+                for facts, facts_complete in iter_id_pages(
+                    learning_engine,
+                    page_method="list_personal_facts_page",
+                    legacy_method="list_personal_facts",
+                    legacy_limit=501,
+                    safe_limit=500,
+                ):
+                    for fact in facts:
+                        queue_doc(
+                            {
+                                "doc_key": f"personal_fact:{fact['id']}",
+                                "kind": "personal_fact",
+                                "title": f"Personal ({fact.get('category', 'context')})",
+                                "text": str(fact.get("fact") or ""),
+                                "meta": {
+                                    "id": fact["id"],
+                                    "category": fact.get("category", "context"),
+                                    "updated_at": fact.get("updated_at", ""),
+                                },
+                            }
+                        )
+                    flush_docs()
+                if facts_complete:
+                    complete_kinds.add("personal_fact")
+                else:
+                    incomplete_sources.add("personal_fact")
+                reflexions_complete = False
+                for reflexions, reflexions_complete in iter_id_pages(
+                    learning_engine,
+                    page_method="list_reflexions_page",
+                    legacy_method="list_reflexions",
+                    legacy_limit=201,
+                    safe_limit=200,
+                ):
+                    for ref in reflexions:
+                        queue_doc(
+                            {
+                                "doc_key": f"reflexion:{ref['id']}",
+                                "kind": "reflexion",
+                                "title": f"Guardrail: {str(ref.get('preventive_rule') or '')[:80]}",
+                                "text": f"{ref.get('preventive_rule', '')} Avoid: {ref.get('symptom', '')} Cause: {ref.get('root_cause', '')}",
+                                "meta": {
+                                    "id": ref["id"],
+                                    "symptom": ref.get("symptom", ""),
+                                    "preventive_rule": ref.get("preventive_rule", ""),
+                                },
+                            }
+                        )
+                    flush_docs()
+                if reflexions_complete:
+                    complete_kinds.add("reflexion")
+                else:
+                    incomplete_sources.add("reflexion")
             except Exception:
-                pass
+                incomplete_sources.update({"personal_fact", "reflexion"})
 
         # 2. Second Brain Notes (includes Kuliah PDFs, Saved Live Web Knowledge, Quick Drops, Telegram)
         if second_brain is not None and getattr(second_brain, "db_path", None) and second_brain.db_path.is_file():
             try:
-                for note in second_brain.list_notes(limit=1000):
-                    content = str(note.get("content") or note.get("excerpt") or "")
-                    docs.append(
-                        {
-                            "doc_key": f"brain_note:{note['note_key']}",
-                            "kind": "brain_note",
-                            "title": str(note.get("title") or "Note"),
-                            "text": content,
-                            "meta": {
-                                "note_key": note.get("note_key"),
-                                "folder_label": note.get("folder_label", ""),
-                                "source_type": note.get("source_type", ""),
-                                "tags": note.get("tags", []),
-                            },
-                        }
-                    )
+                notes_complete = False
+                for notes, notes_complete in iter_id_pages(
+                    second_brain,
+                    page_method="list_notes_page",
+                    legacy_method="list_notes",
+                    legacy_limit=1001,
+                    safe_limit=1000,
+                ):
+                    for note in notes:
+                        content = str(note.get("content") or note.get("excerpt") or "")
+                        queue_doc(
+                            {
+                                "doc_key": f"brain_note:{note['note_key']}",
+                                "kind": "brain_note",
+                                "title": str(note.get("title") or "Note"),
+                                "text": content,
+                                "meta": {
+                                    "note_key": note.get("note_key"),
+                                    "folder_label": note.get("folder_label", ""),
+                                    "source_type": note.get("source_type", ""),
+                                    "tags": note.get("tags", []),
+                                },
+                            }
+                        )
+                    flush_docs()
+                if notes_complete:
+                    complete_kinds.add("brain_note")
+                else:
+                    incomplete_sources.add("brain_note")
             except Exception:
-                pass
+                incomplete_sources.add("brain_note")
 
         # 3. Canonical Intel Nodes
         if intel_engine is not None and getattr(intel_engine, "db_path", None) and intel_engine.db_path.is_file():
             try:
-                for node in intel_engine.list_nodes(limit=1000):
-                    if node.get("status") == "archived":
-                        continue
-                    docs.append(
-                        {
-                            "doc_key": f"intel_node:{node['id']}",
-                            "kind": "intel_node",
-                            "title": str(node.get("title") or ""),
-                            "text": f"{node.get('summary') or ''} {node.get('personal_relevance') or ''}".strip(),
-                            "meta": {
-                                "id": node["id"],
-                                "category": node.get("category", ""),
-                                "status": node.get("status", ""),
-                                "confidence": node.get("confidence", 0.7),
-                                "last_updated": node.get("last_updated", ""),
-                            },
-                        }
+                after_id = 0
+                page_count = 0
+                while True:
+                    page_count += 1
+                    if page_count > 10000:
+                        raise RuntimeError("Intel pagination safety limit reached")
+                    page = intel_engine.browse_nodes(
+                        after_id=after_id,
+                        limit=100,
+                        include_archived=False,
+                        include_expired=True,
                     )
+                    nodes = page["items"]
+                    for node in nodes:
+                        queue_doc(
+                            {
+                                "doc_key": f"intel_node:{node['id']}",
+                                "kind": "intel_node",
+                                "title": str(node.get("title") or ""),
+                                "text": f"{node.get('summary') or ''} {node.get('personal_relevance') or ''}".strip(),
+                                "meta": {
+                                    "id": node["id"],
+                                    "category": node.get("category", ""),
+                                    "status": node.get("status", ""),
+                                    "confidence": node.get("confidence", 0.7),
+                                    "last_updated": node.get("last_updated", ""),
+                                    "ttl_expires_at": node.get("ttl_expires_at"),
+                                },
+                            }
+                        )
+                    flush_docs()
+                    if not page.get("has_more"):
+                        complete_kinds.add("intel_node")
+                        break
+                    next_cursor = page.get("next_cursor")
+                    if next_cursor is None or int(next_cursor) <= after_id:
+                        raise RuntimeError("Intel pagination cursor did not advance")
+                    after_id = int(next_cursor)
             except Exception:
-                pass
+                incomplete_sources.add("intel_node")
 
         # 4. Hermes Learned Rules
         if store is not None:
             try:
                 g = store.get_memory_graph()
-                for r in g.get("rules") or []:
-                    docs.append(
+                rules = g.get("rules") or []
+                for r in rules:
+                    queue_doc(
                         {
                             "doc_key": f"rule:{r['id']}",
                             "kind": "rule",
@@ -961,50 +1073,38 @@ class VectorRecallEngine:
                             "meta": {"id": r["id"], "category": r.get("category", "general")},
                         }
                     )
+                flush_docs()
+                complete_kinds.add("rule")
             except Exception:
-                pass
+                incomplete_sources.add("rule")
 
-        upserted = 0
-        skipped = 0
-        active_keys: set[str] = set()
-        for doc in docs:
-            active_keys.add(doc["doc_key"])
-            changed = self.upsert_document(
-                doc_key=doc["doc_key"],
-                kind=doc["kind"],
-                title=doc["title"],
-                text=doc["text"],
-                meta=doc["meta"],
-                force=force,
-            )
-            if changed:
-                upserted += 1
-            else:
-                skipped += 1
+        flush_docs()
 
-        # Prune vectors for deleted/archived docs
+        # A missing store is unknown, not an empty store. Only prune kinds whose
+        # authoritative source was fully enumerated during this sync.
         pruned = 0
         with self._lock:
             conn = self._connect_sync()
             try:
                 existing_keys = [
-                    str(r["doc_key"])
-                    for r in conn.execute("SELECT doc_key FROM vector_sync_state").fetchall()
+                    (str(r["doc_key"]), str(r["kind"]))
+                    for r in conn.execute("SELECT doc_key, kind FROM vector_sync_state").fetchall()
                 ]
             finally:
                 conn.close()
-        for old_key in existing_keys:
-            if old_key not in active_keys:
+        for old_key, kind in existing_keys:
+            if kind in complete_kinds and old_key not in active_keys:
                 self.delete_document(old_key)
                 pruned += 1
 
         dur_ms = int((time.monotonic() - t0) * 1000)
         return {
             "ok": True,
-            "scanned": len(docs),
+            "scanned": scanned_docs,
             "upserted": upserted,
             "skipped": skipped,
             "pruned": pruned,
+            "incomplete_sources": sorted(incomplete_sources),
             "duration_ms": dur_ms,
             "synced_at": _now_wib_str(),
         }
@@ -1044,7 +1144,7 @@ class VectorRecallEngine:
             "qdrant_reachable": healthy,
             "qdrant_url": self.qdrant_url,
             "collection": self.collection,
-            "points_count": points_count,
+            "points_count": points_count if healthy else None,
             "indexed_docs_by_kind": by_kind,
             "embed_model": self.embed_model_name,
             "embedder_loaded": self._embedder is not None or self._custom_embed_fn is not None,

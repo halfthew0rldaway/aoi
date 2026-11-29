@@ -64,7 +64,6 @@ MUTATING_TOOLS: frozenset[str] = frozenset(
         "trigger_intel_crawl",
         "crawl_custom_topic",
         "manage_watchlist",
-        "rollback_learning_batch",
         "record_episode_outcome",
     }
 )
@@ -373,13 +372,13 @@ FRIDAY_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "manage_friday_memory",
-            "description": "Search Hermes memory, add causal edge, forget a rule, or log a quick health/meal/brain-dump note.",
+            "description": "Search Hermes memory, add a causal edge, or log a quick health/meal/brain-dump note. Memory deletion is available only through explicit authenticated user controls.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["search", "link_edge", "forget", "log_note"],
+                        "enum": ["search", "link_edge", "log_note"],
                     },
                     "query": {"type": "string"},
                     "cause": {"type": "string"},
@@ -396,7 +395,7 @@ FRIDAY_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "query_intel_nodes",
-            "description": "Search canonical auto-learned knowledge nodes (silicon/chipsets, AI models, UNDIRA campus, gaming, infra) with dates, sources & confidence.",
+            "description": "Search up to 10 current canonical intel matches. This is a top-N search result, never a complete inventory; use get_intel_statistics or list_intel_nodes for counts and pagination.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -405,6 +404,124 @@ FRIDAY_TOOL_SCHEMAS: list[dict[str, Any]] = [
                 },
                 "required": [],
             },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_intel_statistics",
+            "description": "Return exact bounded SQLite inventory counts for acquired URL records, processing states, canonical nodes, FTS, feeds, retention, and storage. Unknown coverage stays null; historical batch counters are labeled unreconciled.",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_intel_coverage",
+            "description": "Report canonical-to-FTS coverage and whether vector/retrieval coverage is actually measurable. Does not treat top-N results as full coverage.",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_intel_nodes",
+            "description": "Browse canonical knowledge with bounded cursor pagination and category, lifecycle, status, source, date, archive, and expiry filters.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "maxLength": 200},
+                    "category": {"type": "string", "enum": ["all", "silicon", "ai_ml", "infra_security", "dev_tools", "campus", "gaming", "weather_commute", "indonesia_tech", "indonesia_politics", "crypto", "gold_markets"]},
+                    "status": {"type": "string", "enum": ["candidate", "verified", "contested", "archived", "quarantined"]},
+                    "source": {"type": "string", "maxLength": 160},
+                    "lifecycle_class": {"type": "string", "enum": ["unclassified", "temporary_intel", "durable_technical", "historical", "personal", "reflective", "uncertain"]},
+                    "since": {"type": "string", "maxLength": 10},
+                    "until": {"type": "string", "maxLength": 10},
+                    "include_archived": {"type": "boolean"},
+                    "include_expired": {"type": "boolean"},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                    "after_id": {"type": "integer", "minimum": 0},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_acquired_articles",
+            "description": "Browse acquired feed URL records by cursor, feed, category, date, or processing state. Existing legacy records may have no retained source summary and are reported as unknown.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "maxLength": 200},
+                    "feed_id": {"type": "string", "maxLength": 120},
+                    "category": {"type": "string", "enum": ["all", "silicon", "ai_ml", "infra_security", "dev_tools", "campus", "gaming", "weather_commute", "indonesia_tech", "indonesia_politics", "crypto", "gold_markets"]},
+                    "status": {"type": "string", "enum": ["pending", "processing", "processed", "rejected", "failed", "legacy_unknown"]},
+                    "since": {"type": "string", "maxLength": 10},
+                    "until": {"type": "string", "maxLength": 10},
+                    "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+                    "after_url_hash": {"type": "string", "maxLength": 64},
+                    "include_content": {"type": "boolean"},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_intel_node",
+            "description": "Fetch one canonical node by exact integer ID, optionally including archived historical knowledge.",
+            "parameters": {"type": "object", "properties": {"node_id": {"type": "integer", "minimum": 1}, "include_archived": {"type": "boolean"}}, "required": ["node_id"]},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "aggregate_intel_by_topic",
+            "description": "Return deterministic full-collection canonical node counts grouped by category and status.",
+            "parameters": {"type": "object", "properties": {"category": {"type": "string"}}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_intel_timeline",
+            "description": "Aggregate canonical knowledge by day, week, or month and optional first-seen date range.",
+            "parameters": {"type": "object", "properties": {"bucket": {"type": "string", "enum": ["day", "week", "month"]}, "since": {"type": "string", "maxLength": 10}, "until": {"type": "string", "maxLength": 10}}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "summarize_intel_collection",
+            "description": "Return complete matching counts and category aggregates plus a bounded sample of canonical summaries. Clearly report sample coverage; never claim every node was read when sample_count is smaller than matching_canonical_nodes.",
+            "parameters": {"type": "object", "properties": {"category": {"type": "string"}, "query": {"type": "string", "maxLength": 200}, "since": {"type": "string", "maxLength": 10}, "until": {"type": "string", "maxLength": 10}, "include_archived": {"type": "boolean"}, "limit": {"type": "integer", "minimum": 1, "maximum": 20}}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_knowledge_usage",
+            "description": "Report bounded observed usage events. Retrieved means retrieved only; it does not imply cited, applied, or helpful.",
+            "parameters": {"type": "object", "properties": {"days": {"type": "integer", "minimum": 1, "maximum": 90}}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_knowledge_dependencies",
+            "description": "Inspect a canonical node's stored source references, facts, related entities, and known vector-sync ledger relationship. Unknown dependency stores are reported explicitly.",
+            "parameters": {"type": "object", "properties": {"node_id": {"type": "integer", "minimum": 1}}, "required": ["node_id"]},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "review_retention_candidates",
+            "description": "Run a read-only TTL review. It may recommend reversible archive review but never archives or deletes records.",
+            "parameters": {"type": "object", "properties": {"limit": {"type": "integer", "minimum": 1, "maximum": 100}}, "required": []},
         },
     },
     {
@@ -439,18 +556,6 @@ FRIDAY_TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "enabled": {"type": "boolean"},
                 },
                 "required": ["action"],
-            },
-        },
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "rollback_learning_batch",
-            "description": "Roll back the last or specific autonomous learning batch if any crawled data looked wrong or noisy.",
-            "parameters": {
-                "type": "object",
-                "properties": {"batch_id": {"type": "string"}},
-                "required": [],
             },
         },
     },
@@ -845,6 +950,12 @@ async def execute_friday_tool(
             args = {}
 
     try:
+        if name == "rollback_learning_batch":
+            return json.dumps(
+                {"ok": False, "error": "Batch rollback requires an explicit authenticated API action."},
+                ensure_ascii=False,
+            )
+
         if name == "check_all_devices_health":
             return json.dumps(await probe_device_ecosystem(DEFAULT_NODES), ensure_ascii=False)
 
@@ -1214,10 +1325,9 @@ async def execute_friday_tool(
                 edge = store.link_overlay(cause, rel, effect, conf)
                 return json.dumps({"ok": True, "edge": edge}, ensure_ascii=False)
             if action == "forget":
-                q = str(args.get("query") or "").strip()
-                if not q:
-                    return json.dumps({"ok": False, "error": "query is required"})
-                return json.dumps({"ok": True, "removed": store.forget_overlay(q)})
+                return json.dumps(
+                    {"ok": False, "error": "Memory deletion requires an explicit authenticated API action."}
+                )
             if action == "log_note":
                 note = str(args.get("note") or "").strip()
                 if not note:
@@ -1234,8 +1344,133 @@ async def execute_friday_tool(
             ie = IntelEngine(store.workspace_dir)
             q = str(args.get("query") or "").strip() or None
             cat = str(args.get("category") or "").strip() or None
-            nodes = ie.list_nodes(category=cat, query=q, limit=10)
-            return json.dumps({"count": len(nodes), "nodes": nodes}, ensure_ascii=False)
+            page = ie.browse_nodes(category=cat, query=q, limit=10)
+            nodes = page["items"]
+            ie.record_knowledge_usage([int(node["id"]) for node in nodes], source="query_intel_nodes")
+            return json.dumps(
+                {
+                    "count": len(nodes), "nodes": nodes, "has_more": page["has_more"],
+                    "query_results_complete": not page["has_more"],
+                    "inventory_complete": False,
+                    "note": "A top-N search result is not a complete inventory.",
+                },
+                ensure_ascii=False,
+            )
+
+        if name == "get_intel_statistics":
+            from intel_engine import IntelEngine
+
+            return json.dumps(IntelEngine(store.workspace_dir).get_knowledge_statistics(), ensure_ascii=False)
+
+        if name == "get_intel_coverage":
+            from intel_engine import IntelEngine
+
+            return json.dumps(IntelEngine(store.workspace_dir).get_knowledge_coverage(), ensure_ascii=False)
+
+        if name == "list_intel_nodes":
+            from intel_engine import IntelEngine
+
+            ie = IntelEngine(store.workspace_dir)
+            page = ie.browse_nodes(
+                query=str(args.get("query") or "").strip() or None,
+                category=str(args.get("category") or "").strip() or None,
+                status=str(args.get("status") or "").strip() or None,
+                source=str(args.get("source") or "").strip() or None,
+                lifecycle_class=str(args.get("lifecycle_class") or "").strip() or None,
+                since=str(args.get("since") or "").strip() or None,
+                until=str(args.get("until") or "").strip() or None,
+                include_archived=bool(args.get("include_archived", False)),
+                include_expired=bool(args.get("include_expired", False)),
+                limit=int(args.get("limit") or 50),
+                after_id=int(args["after_id"]) if args.get("after_id") is not None else None,
+            )
+            ie.record_knowledge_usage([int(node["id"]) for node in page["items"]], source="list_intel_nodes")
+            return json.dumps(page, ensure_ascii=False)
+
+        if name == "list_acquired_articles":
+            from intel_engine import IntelEngine
+
+            ie = IntelEngine(store.workspace_dir)
+            page = ie.browse_articles(
+                query=str(args.get("query") or "").strip() or None,
+                feed_id=str(args.get("feed_id") or "").strip() or None,
+                category=str(args.get("category") or "").strip() or None,
+                status=str(args.get("status") or "").strip() or None,
+                since=str(args.get("since") or "").strip() or None,
+                until=str(args.get("until") or "").strip() or None,
+                limit=int(args.get("limit") or 50),
+                after_url_hash=str(args.get("after_url_hash") or "").strip() or None,
+                include_content=bool(args.get("include_content", False)),
+            )
+            return json.dumps(page, ensure_ascii=False)
+
+        if name == "get_intel_node":
+            from intel_engine import IntelEngine
+
+            ie = IntelEngine(store.workspace_dir)
+            node = ie.get_node(int(args.get("node_id") or 0), include_archived=bool(args.get("include_archived", False)))
+            if node:
+                ie.record_knowledge_usage([int(node["id"])], source="get_intel_node")
+            return json.dumps({"node": node, "ok": node is not None}, ensure_ascii=False)
+
+        if name == "aggregate_intel_by_topic":
+            from intel_engine import IntelEngine
+
+            return json.dumps(
+                IntelEngine(store.workspace_dir).aggregate_intel_by_topic(
+                    category=str(args.get("category") or "").strip() or None
+                ),
+                ensure_ascii=False,
+            )
+
+        if name == "get_intel_timeline":
+            from intel_engine import IntelEngine
+
+            return json.dumps(
+                IntelEngine(store.workspace_dir).get_intel_timeline(
+                    bucket=str(args.get("bucket") or "month"),
+                    since=str(args.get("since") or "").strip() or None,
+                    until=str(args.get("until") or "").strip() or None,
+                ),
+                ensure_ascii=False,
+            )
+
+        if name == "summarize_intel_collection":
+            from intel_engine import IntelEngine
+
+            ie = IntelEngine(store.workspace_dir)
+            result = ie.summarize_intel_collection(
+                category=str(args.get("category") or "").strip() or None,
+                query=str(args.get("query") or "").strip() or None,
+                since=str(args.get("since") or "").strip() or None,
+                until=str(args.get("until") or "").strip() or None,
+                include_archived=bool(args.get("include_archived", False)),
+                limit=int(args.get("limit") or 12),
+            )
+            ie.record_knowledge_usage([int(node["id"]) for node in result["sample_nodes"]], source="summarize_intel_collection")
+            return json.dumps(result, ensure_ascii=False)
+
+        if name == "get_knowledge_usage":
+            from intel_engine import IntelEngine
+
+            return json.dumps(
+                IntelEngine(store.workspace_dir).get_knowledge_usage(days=int(args.get("days") or 30)),
+                ensure_ascii=False,
+            )
+
+        if name == "get_knowledge_dependencies":
+            from intel_engine import IntelEngine
+
+            result = IntelEngine(store.workspace_dir).get_knowledge_dependencies(int(args.get("node_id") or 0))
+            return json.dumps({"ok": result is not None, "dependencies": result}, ensure_ascii=False)
+
+        if name == "review_retention_candidates":
+            from intel_engine import IntelEngine
+
+            return json.dumps(
+                IntelEngine(store.workspace_dir).review_retention_candidates(limit=int(args.get("limit") or 50)),
+                ensure_ascii=False,
+            )
 
         if name == "trigger_intel_crawl":
             from intel_engine import IntelEngine
@@ -1263,13 +1498,6 @@ async def execute_friday_tool(
                 wl = ie.toggle_watchlist(str(args.get("id") or ""), bool(args.get("enabled", True)))
                 return json.dumps({"ok": wl is not None, "watchlist": wl}, ensure_ascii=False)
             return json.dumps({"ok": False, "error": f"Unknown watchlist action '{action}'"})
-
-        if name == "rollback_learning_batch":
-            from intel_engine import IntelEngine
-
-            ie = IntelEngine(store.workspace_dir)
-            bid = str(args.get("batch_id") or "").strip() or None
-            return json.dumps(ie.rollback_batch(bid), ensure_ascii=False)
 
         if name == "crawl_custom_topic":
             from intel_engine import IntelEngine

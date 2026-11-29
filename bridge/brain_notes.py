@@ -492,6 +492,47 @@ class SecondBrainStore:
             finally:
                 conn.close()
 
+    def count_notes(self) -> int:
+        """Return an exact note count without materializing note contents."""
+        if not self.db_path.is_file():
+            return 0
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                return int(conn.execute("SELECT COUNT(*) FROM notes").fetchone()[0])
+            finally:
+                conn.close()
+
+    def list_notes_page(self, *, after_id: int = 0, limit: int = 100) -> dict[str, Any]:
+        """Read a bounded note page for background indexing without loading the collection."""
+        if not self.db_path.is_file():
+            return {"items": [], "limit": 0, "has_more": False, "next_cursor": None}
+        self.ensure_schema()
+        bounded_limit = max(1, min(int(limit), 100))
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT id, note_key, source_type, title, folder_label, file_path,
+                           tags_json, substr(excerpt, 1, 2000) AS excerpt,
+                           substr(content, 1, 4000) AS content, word_count, updated_at
+                    FROM notes WHERE id > ? ORDER BY id ASC LIMIT ?
+                    """,
+                    (max(0, int(after_id)), bounded_limit + 1),
+                ).fetchall()
+                has_more = len(rows) > bounded_limit
+                items = [self._row_to_dict(row) for row in rows[:bounded_limit]]
+                return {
+                    "items": items,
+                    "limit": bounded_limit,
+                    "has_more": has_more,
+                    "next_cursor": items[-1]["id"] if has_more and items else None,
+                }
+            finally:
+                conn.close()
+
     def delete_note(self, note_id: int) -> bool:
         self.ensure_schema()
         with self._lock:

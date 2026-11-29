@@ -190,6 +190,10 @@ function mockInitialApis() {
   });
 }
 
+function findSurfaceHeading(name: string | RegExp) {
+  return screen.findByRole("heading", { name }, { timeout: 15_000 });
+}
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -215,7 +219,7 @@ describe("App", () => {
 
     fireEvent.click(within(rail).getByRole("button", { name: /Situation/i }));
     expect(
-      await screen.findByRole("heading", { name: "Situation HUD" }),
+      await findSurfaceHeading("Situation HUD"),
     ).toBeInTheDocument();
     expect(screen.getAllByText("Focused Sentinel").length).toBeGreaterThan(0);
     expect(
@@ -225,16 +229,14 @@ describe("App", () => {
     // Switch to Intel Feed via LeftRail
     fireEvent.click(within(rail).getByRole("button", { name: /Intel Feed/i }));
     expect(
-      await screen.findByRole("heading", {
-        name: /Intel Feed & Autonomous Learning/i,
-      }),
+      await findSurfaceHeading(/Intel Feed & Autonomous Learning/i),
     ).toBeInTheDocument();
 
     // Switch to Neural Graph via LeftRail
     fireEvent.click(within(rail).getByRole("button", { name: /Neural Graph/i }));
 
     expect(
-      await screen.findByRole("heading", { name: "Neural Memory Constellation" }),
+      await findSurfaceHeading("Neural Memory Constellation"),
     ).toBeInTheDocument();
     expect(
       screen.getByTestId("constellation-svg-fallback"),
@@ -244,7 +246,7 @@ describe("App", () => {
     // Switch to Council via LeftRail
     fireEvent.click(within(rail).getByRole("button", { name: /Council/i }));
     expect(
-      await screen.findByRole("heading", { name: "Council War Room" }),
+      await findSurfaceHeading("Council War Room"),
     ).toBeInTheDocument();
 
     // Open CommandPalette with Ctrl+K and switch back to Situation
@@ -259,9 +261,9 @@ describe("App", () => {
       within(paletteDialog).getByRole("button", { name: /Situation/i }),
     );
     expect(
-      await screen.findByRole("heading", { name: "Situation HUD" }),
+      await findSurfaceHeading("Situation HUD"),
     ).toBeInTheDocument();
-  });
+  }, 20_000);
 
   it("recovers from HTTP 401 ApiAuthError by opening TokenPromptModal, saving token via setAuthToken, and retrying", async () => {
     mockInitialApis();
@@ -401,13 +403,14 @@ describe("App", () => {
     });
 
     render(<App />);
-    await screen.findByRole("heading", { name: /Friday is listening, Bleu/i });
+    await findSurfaceHeading(/Friday is listening, Bleu/i);
 
     const rail = screen.getByRole("complementary", {
       name: "Primary navigation",
     });
     fireEvent.click(within(rail).getByRole("button", { name: /Council/i }));
 
+    await screen.findByLabelText(/Council topic/i, {}, { timeout: 15_000 });
     fireEvent.change(screen.getByLabelText(/Council topic/i), {
       target: { value: "Verify bridge rollout" },
     });
@@ -428,6 +431,7 @@ describe("App", () => {
     });
 
     fireEvent.click(within(rail).getByRole("button", { name: /Situation/i }));
+    await findSurfaceHeading("Situation HUD");
     expect(await screen.findByText("Run bridge dry-run")).toBeInTheDocument();
   });
 
@@ -464,4 +468,5 @@ describe("App", () => {
 
     consoleErrorSpy.mockRestore();
   });
+
 });

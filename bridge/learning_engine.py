@@ -817,6 +817,28 @@ class SelfLearningEngine:
             finally:
                 conn.close()
 
+    def list_reflexions_page(self, *, after_id: int = 0, limit: int = 100) -> dict[str, Any]:
+        """List a bounded reflexion page for incremental vector indexing."""
+        self.ensure_schema()
+        bounded_limit = max(1, min(int(limit), 100))
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM reflexion_lessons WHERE id > ? ORDER BY id ASC LIMIT ?",
+                    (max(0, int(after_id)), bounded_limit + 1),
+                ).fetchall()
+                has_more = len(rows) > bounded_limit
+                items = [dict(row) for row in rows[:bounded_limit]]
+                return {
+                    "items": items,
+                    "limit": bounded_limit,
+                    "has_more": has_more,
+                    "next_cursor": int(items[-1]["id"]) if has_more and items else None,
+                }
+            finally:
+                conn.close()
+
     def delete_reflexion(self, lesson_id: int) -> bool:
         self.ensure_schema()
         with self._lock:
@@ -1424,6 +1446,28 @@ class SelfLearningEngine:
                         (limit,),
                     ).fetchall()
                 ]
+            finally:
+                conn.close()
+
+    def list_personal_facts_page(self, *, after_id: int = 0, limit: int = 100) -> dict[str, Any]:
+        """List active personal facts in bounded ID order for incremental indexing."""
+        self.ensure_schema()
+        bounded_limit = max(1, min(int(limit), 100))
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM personal_facts WHERE status = 'active' AND id > ? ORDER BY id ASC LIMIT ?",
+                    (max(0, int(after_id)), bounded_limit + 1),
+                ).fetchall()
+                has_more = len(rows) > bounded_limit
+                items = [dict(row) for row in rows[:bounded_limit]]
+                return {
+                    "items": items,
+                    "limit": bounded_limit,
+                    "has_more": has_more,
+                    "next_cursor": int(items[-1]["id"]) if has_more and items else None,
+                }
             finally:
                 conn.close()
 
@@ -2111,16 +2155,21 @@ class SelfLearningEngine:
     ) -> dict[str, Any]:
         """Audit knowledge nodes, notes, and learning state for gaps or stale items."""
         self.ensure_schema()
-        notes_count = len(second_brain.list_notes(limit=200)) if second_brain is not None else 0
-        fresh_intel = len(intel_engine.list_nodes(limit=200, include_stale=False)) if intel_engine is not None else 0
-        all_intel = len(intel_engine.list_nodes(limit=200, include_stale=True)) if intel_engine is not None else 0
-        stale_intel = max(0, all_intel - fresh_intel)
+        notes_count = second_brain.count_notes() if second_brain is not None else 0
+        intel_stats = intel_engine.get_knowledge_statistics() if intel_engine is not None else None
+        fresh_intel = int(intel_stats["canonical"]["active"]) if intel_stats else 0
+        stale_intel = int(intel_stats["canonical"]["stale"]) if intel_stats else 0
         st = self.get_status()
         return {
             "ok": True,
             "notes_indexed": notes_count,
             "fresh_intel_nodes": fresh_intel,
             "stale_intel_nodes": stale_intel,
+            "archived_intel_nodes": int(intel_stats["canonical"]["archived"]) if intel_stats else 0,
+            "canonical_intel_total": int(intel_stats["canonical"]["total"]) if intel_stats else 0,
+            "intel_fts_indexed": int(intel_stats["fts_index"]["indexed_nodes"]) if intel_stats else 0,
+            "intel_vector_coverage_percent": None,
+            "intel_retrieval_coverage_percent": None,
             "active_personal_facts": len(st.get("personal_facts") or []),
             "active_reflexions": len(st.get("reflexions") or []),
             "open_gaps": sum(1 for g in (st.get("gaps") or []) if g.get("status") == "open"),

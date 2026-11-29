@@ -7,6 +7,7 @@ import hmac
 import json
 import math
 import os
+from datetime import datetime
 from pathlib import Path
 from typing import Any, AsyncIterator
 
@@ -98,6 +99,27 @@ class IntelCrawlRequest(BaseModel):
 
 class IntelNodeStatusRequest(BaseModel):
     status: str = Field(min_length=1)
+
+
+class IntelNodePinRequest(BaseModel):
+    pinned: bool
+
+
+class IntelNodeProtectionRequest(BaseModel):
+    protected: bool
+    reason: str = Field(default="", max_length=160)
+
+
+class IntelNodeLifecycleRequest(BaseModel):
+    lifecycle_class: str = Field(min_length=1, max_length=40)
+
+
+class IntelCategoryProtectionRequest(BaseModel):
+    protected: bool
+
+
+class IntelCategoryLifecycleRequest(BaseModel):
+    lifecycle_class: str = Field(min_length=1, max_length=40)
 
 
 class IntelRollbackRequest(BaseModel):
@@ -406,7 +428,7 @@ def create_app(
             content={"detail": _sanitize_json_value(jsonable_encoder(exc.errors()))},
         )
 
-    def require_auth(authorization: str | None = Header(default=None)) -> None:
+    async def require_auth(authorization: str | None = Header(default=None)) -> None:
         if not resolved_token:
             return
         expected = f"Bearer {resolved_token}"
@@ -608,6 +630,129 @@ def create_app(
     async def get_intel_status() -> dict[str, Any]:
         return intel_engine.get_status_snapshot()
 
+    def validate_intel_date(value: str | None, field_name: str) -> None:
+        if value is None:
+            return
+        try:
+            datetime.strptime(value, "%Y-%m-%d")
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=f"{field_name} must be YYYY-MM-DD") from exc
+
+    @app.get("/api/intel/statistics")
+    async def get_intel_statistics() -> dict[str, Any]:
+        return intel_engine.get_knowledge_statistics()
+
+    @app.get("/api/intel/coverage")
+    async def get_intel_coverage() -> dict[str, Any]:
+        return intel_engine.get_knowledge_coverage()
+
+    @app.get("/api/intel/nodes")
+    async def get_intel_nodes(
+        q: str | None = Query(default=None, max_length=200),
+        category: str | None = Query(default=None, max_length=80),
+        status: str | None = Query(default=None, max_length=24),
+        source: str | None = Query(default=None, max_length=160),
+        lifecycle_class: str | None = Query(default=None, max_length=40),
+        since: str | None = Query(default=None, max_length=10),
+        until: str | None = Query(default=None, max_length=10),
+        include_archived: bool = Query(default=False),
+        include_expired: bool = Query(default=False),
+        limit: int = Query(default=50, ge=1, le=100),
+        after_id: int | None = Query(default=None, ge=0),
+    ) -> dict[str, Any]:
+        validate_intel_date(since, "since")
+        validate_intel_date(until, "until")
+        try:
+            return intel_engine.browse_nodes(
+                query=q, category=category, status=status, source=source,
+                lifecycle_class=lifecycle_class, since=since, until=until,
+                include_archived=include_archived, include_expired=include_expired,
+                limit=limit, after_id=after_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/intel/nodes/{node_id}")
+    async def get_intel_node(node_id: int, include_archived: bool = Query(default=False)) -> dict[str, Any]:
+        node = intel_engine.get_node(node_id, include_archived=include_archived)
+        if node is None:
+            raise HTTPException(status_code=404, detail="Canonical node not found")
+        return {"node": node}
+
+    @app.get("/api/intel/nodes/{node_id}/dependencies")
+    async def get_intel_node_dependencies(node_id: int) -> dict[str, Any]:
+        dependencies = intel_engine.get_knowledge_dependencies(node_id)
+        if dependencies is None:
+            raise HTTPException(status_code=404, detail="Canonical node not found")
+        return dependencies
+
+    @app.get("/api/intel/articles", dependencies=[Depends(require_auth)])
+    async def get_intel_articles(
+        q: str | None = Query(default=None, max_length=200),
+        feed_id: str | None = Query(default=None, max_length=120),
+        category: str | None = Query(default=None, max_length=80),
+        status: str | None = Query(default=None, max_length=24),
+        since: str | None = Query(default=None, max_length=10),
+        until: str | None = Query(default=None, max_length=10),
+        limit: int = Query(default=50, ge=1, le=100),
+        after_url_hash: str | None = Query(default=None, max_length=64),
+        include_content: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        validate_intel_date(since, "since")
+        validate_intel_date(until, "until")
+        try:
+            return intel_engine.browse_articles(
+                query=q, feed_id=feed_id, category=category, status=status,
+                since=since, until=until, limit=limit, after_url_hash=after_url_hash,
+                include_content=include_content,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/intel/aggregate")
+    async def get_intel_aggregate(category: str | None = Query(default=None, max_length=80)) -> dict[str, Any]:
+        try:
+            return intel_engine.aggregate_intel_by_topic(category=category)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/intel/timeline")
+    async def get_intel_timeline(
+        bucket: str = Query(default="month", pattern="^(day|week|month)$"),
+        since: str | None = Query(default=None, max_length=10),
+        until: str | None = Query(default=None, max_length=10),
+    ) -> dict[str, Any]:
+        validate_intel_date(since, "since")
+        validate_intel_date(until, "until")
+        return intel_engine.get_intel_timeline(bucket=bucket, since=since, until=until)
+
+    @app.get("/api/intel/collection-summary")
+    async def get_intel_collection_summary(
+        category: str | None = Query(default=None, max_length=80),
+        q: str | None = Query(default=None, max_length=200),
+        since: str | None = Query(default=None, max_length=10),
+        until: str | None = Query(default=None, max_length=10),
+        include_archived: bool = Query(default=False),
+        limit: int = Query(default=12, ge=1, le=20),
+    ) -> dict[str, Any]:
+        validate_intel_date(since, "since")
+        validate_intel_date(until, "until")
+        try:
+            return intel_engine.summarize_intel_collection(
+                category=category, query=q, since=since, until=until,
+                include_archived=include_archived, limit=limit,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/intel/usage", dependencies=[Depends(require_auth)])
+    async def get_intel_usage(days: int = Query(default=30, ge=1, le=90)) -> dict[str, Any]:
+        return intel_engine.get_knowledge_usage(days=days)
+
+    @app.get("/api/intel/retention-candidates", dependencies=[Depends(require_auth)])
+    async def get_intel_retention_candidates(limit: int = Query(default=50, ge=1, le=100)) -> dict[str, Any]:
+        return intel_engine.review_retention_candidates(limit=limit)
+
     @app.get("/api/intel/markets")
     async def get_intel_markets(force: bool = Query(default=False)) -> dict[str, Any]:
         return await intel_engine.get_live_markets(force=force)
@@ -633,12 +778,70 @@ def create_app(
     @app.post("/api/intel/nodes/{node_id}/status", dependencies=[Depends(require_auth)])
     async def post_intel_node_status(node_id: int, body: IntelNodeStatusRequest) -> dict[str, Any]:
         try:
-            updated = intel_engine.set_node_status(node_id, body.status)
+            updated = (
+                intel_engine.archive_node(node_id)
+                if body.status == "archived"
+                else intel_engine.set_node_status(node_id, body.status)
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         if updated is None:
             raise HTTPException(status_code=404, detail="Canonical node not found")
         return {"ok": True, "node": updated}
+
+    @app.post("/api/intel/nodes/{node_id}/archive", dependencies=[Depends(require_auth)])
+    async def post_intel_node_archive(node_id: int) -> dict[str, Any]:
+        updated = intel_engine.archive_node(node_id)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Canonical node not found")
+        return {"ok": True, "node": updated, "permanent_deletion": False}
+
+    @app.post("/api/intel/nodes/{node_id}/restore", dependencies=[Depends(require_auth)])
+    async def post_intel_node_restore(node_id: int) -> dict[str, Any]:
+        updated = intel_engine.restore_archived_node(node_id)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Canonical node not found")
+        return {"ok": True, "node": updated, "reindex_required": True}
+
+    @app.post("/api/intel/nodes/{node_id}/pin", dependencies=[Depends(require_auth)])
+    async def post_intel_node_pin(node_id: int, body: IntelNodePinRequest) -> dict[str, Any]:
+        updated = intel_engine.set_node_pin(node_id, body.pinned)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Canonical node not found")
+        return {"ok": True, "node": updated}
+
+    @app.post("/api/intel/nodes/{node_id}/protection", dependencies=[Depends(require_auth)])
+    async def post_intel_node_protection(node_id: int, body: IntelNodeProtectionRequest) -> dict[str, Any]:
+        updated = intel_engine.set_node_protection(node_id, body.protected, body.reason)
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Canonical node not found")
+        return {"ok": True, "node": updated}
+
+    @app.post("/api/intel/nodes/{node_id}/lifecycle", dependencies=[Depends(require_auth)])
+    async def post_intel_node_lifecycle(node_id: int, body: IntelNodeLifecycleRequest) -> dict[str, Any]:
+        try:
+            updated = intel_engine.set_node_lifecycle_class(node_id, body.lifecycle_class)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Canonical node not found")
+        return {"ok": True, "node": updated}
+
+    @app.post("/api/intel/categories/{category}/protection", dependencies=[Depends(require_auth)])
+    async def post_intel_category_protection(category: str, body: IntelCategoryProtectionRequest) -> dict[str, Any]:
+        try:
+            policy = intel_engine.set_category_protection(category, body.protected)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"ok": True, "policy": policy}
+
+    @app.post("/api/intel/categories/{category}/lifecycle", dependencies=[Depends(require_auth)])
+    async def post_intel_category_lifecycle(category: str, body: IntelCategoryLifecycleRequest) -> dict[str, Any]:
+        try:
+            policy = intel_engine.set_category_lifecycle_class(category, body.lifecycle_class)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return {"ok": True, "policy": policy}
 
     @app.post("/api/intel/rollback", dependencies=[Depends(require_auth)])
     async def post_intel_rollback(body: IntelRollbackRequest | None = None) -> dict[str, Any]:

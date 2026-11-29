@@ -136,6 +136,12 @@ export function IntelFeedView({
 
   const {
     intelStatus,
+    acquiredArticlesPage,
+    acquiredArticlesLoading,
+    acquiredArticlesError,
+    archivedNodesPage,
+    archivedNodesLoading,
+    archivedNodesError,
     intelCrawling,
     runningCli,
     cliOutput,
@@ -146,6 +152,13 @@ export function IntelFeedView({
     linkNodeEdge,
     rollbackBatch,
     maintainDb,
+    loadAcquiredArticles,
+    loadArchivedNodes,
+    restoreNode,
+    updateNodePin,
+    updateNodeProtection,
+    updateCategoryProtection,
+    updateCategoryLifecycle,
     toggleScheduler,
     refreshDigest,
     refreshBom,
@@ -1189,7 +1202,20 @@ export function IntelFeedView({
             onTriggerCrawl={(cats) => void triggerCrawl(cats)}
             onUpdateNodeStatus={(id, st) => void updateNodeStatus(id, st)}
             onRollbackBatch={(bid) => void rollbackBatch(bid)}
-            onMaintainDb={() => void maintainDb()}
+            onMaintainDb={maintainDb}
+            acquiredArticlesPage={acquiredArticlesPage}
+            acquiredArticlesLoading={acquiredArticlesLoading}
+            acquiredArticlesError={acquiredArticlesError}
+            onLoadAcquiredArticles={loadAcquiredArticles}
+            archivedNodesPage={archivedNodesPage}
+            archivedNodesLoading={archivedNodesLoading}
+            archivedNodesError={archivedNodesError}
+            onLoadArchivedNodes={loadArchivedNodes}
+            onRestoreNode={restoreNode}
+            onUpdateNodePin={updateNodePin}
+            onUpdateNodeProtection={updateNodeProtection}
+            onUpdateCategoryProtection={updateCategoryProtection}
+            onUpdateCategoryLifecycle={updateCategoryLifecycle}
             onToggleScheduler={(en) => void toggleScheduler(en)}
             onCreateWatchlist={(payload) => void createWatchlist(payload)}
             onToggleWatchlist={(wid, en) => void toggleWatchlist(wid, en)}

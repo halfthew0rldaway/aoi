@@ -164,6 +164,10 @@ export type CanonicalIntelNode = {
   ttl_expires_at: string | null;
   created_ts: number;
   updated_ts: number;
+  is_pinned?: boolean;
+  is_protected?: boolean;
+  protection_reason?: string;
+  lifecycle_class?: string;
 };
 
 export type IntelResourceGuard = {
@@ -337,11 +341,175 @@ export type IntelSystemdTimerStatus = {
   service_path: string;
 };
 
+export type IntelKnowledgeStatistics = {
+  checked_at: string;
+  feeds: {
+    configured_count: number;
+    active_count: number | null;
+    active_count_reason: string;
+    last_ok_count: number;
+    last_ready_count: number;
+    last_cooldown_count: number;
+    last_status_counts: Record<string, number>;
+  };
+  articles: {
+    total_url_records: number;
+    unique_url_records: number;
+    duplicate_url_records: number;
+    payload_available: number;
+    hashable_payloads: number;
+    exact_duplicate_content_surplus_records: number;
+    processing_status: Record<string, number>;
+    pending: number;
+    processing: number;
+    processed: number;
+    failed: number;
+    rejected: number;
+    legacy_unknown: number;
+    linked_records: number;
+    queue_remaining: number;
+    item_level_coverage_available: boolean;
+  };
+  canonical: {
+    total: number;
+    active: number;
+    stale: number;
+    archived: number;
+    quarantined: number;
+    pinned: number;
+    protected: number;
+    by_status: Record<string, number>;
+    by_category: Record<string, Record<string, number>>;
+    stored_source_references: number;
+    key_fact_entries: number;
+    related_entity_mentions: number;
+    relationship_count: number | null;
+    deleted_record_count: number | null;
+    deletion_tracking_available: boolean;
+  };
+  fts_index: {
+    indexed_nodes: number;
+    pending_nodes: number;
+    coverage_percent: number | null;
+  };
+  vector_index: {
+    sync_ledger_known: boolean;
+    sync_ledger_document_count: number | null;
+    sync_ledger_by_kind: Record<string, number>;
+    qdrant_reachable: boolean | null;
+    qdrant_points_count: number | null;
+    coverage_percent: number | null;
+    reason: string;
+  };
+  usage: {
+    observed_event_count: number;
+    event_meaning: string;
+  };
+  retention: {
+    expired_review_candidate_count: number;
+    automatic_archive_enabled: boolean;
+    permanent_deletion_eligible_count: number;
+    protected_categories: string[];
+  };
+  historical_batch_counters: {
+    batch_count: number;
+    scanned: number;
+    created: number;
+    merged: number;
+    rejected: number;
+    reconcilable_to_article_rows: boolean;
+  };
+  storage: {
+    database_bytes: number;
+    wal_bytes: number;
+    shm_bytes: number;
+    snapshot_bytes: number;
+  };
+};
+
+export type IntelRetentionCandidate = {
+  id: number;
+  title: string;
+  category: string;
+  status: string;
+  lifecycle_class: string;
+  ttl_expires_at: string | null;
+  is_pinned: boolean;
+  is_protected: boolean;
+  category_protected: boolean;
+  archive_recommended: boolean;
+  requires_review: boolean;
+  permanent_deletion_eligible: false;
+  reason: string;
+};
+
+export type IntelMaintenanceReport = {
+  ok: boolean;
+  dry_run: true;
+  integrity: string;
+  archived_stale: 0;
+  retention_candidates: {
+    count: number;
+    items: IntelRetentionCandidate[];
+    limit: number;
+    has_more: boolean;
+    checked_at: string;
+    dry_run: true;
+  };
+  db_size_kb: number;
+  snapshot: null;
+  checked_at: string;
+};
+
+export type IntelAcquiredArticle = {
+  url_hash: string;
+  url: string;
+  feed_id: string;
+  title: string;
+  published_at: string | null;
+  crawled_at: string;
+  category: string;
+  trust_score: number | null;
+  processing_status: string;
+  processing_error: string;
+  attempt_count: number;
+  processed_at: string | null;
+  canonical_node_ids: number[];
+  canonical_operation: "created" | "merged" | null;
+  has_payload: boolean;
+  raw_summary_length: number;
+  raw_summary: string;
+};
+
+export type IntelAcquiredArticlesPage = {
+  items: IntelAcquiredArticle[];
+  limit: number;
+  has_more: boolean;
+  next_cursor: string | null;
+};
+
+export type IntelNodesPage = {
+  items: CanonicalIntelNode[];
+  limit: number;
+  has_more: boolean;
+  next_cursor: number | null;
+};
+
 export type IntelStatusResponse = {
   ok: boolean;
   guard: IntelResourceGuard;
   progress: IntelLiveProgress;
   db_size_kb: number;
+  knowledge_statistics?: IntelKnowledgeStatistics;
+  retention_policies?: Array<{
+    category: string;
+    protected: boolean;
+    lifecycle_class: string;
+    updated_at: string | null;
+  }>;
+  nodes_total?: number;
+  nodes_limit?: number;
+  nodes_complete?: boolean;
   category_stats: Array<{
     category: string;
     verified: number;

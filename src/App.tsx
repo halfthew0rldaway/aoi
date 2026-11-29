@@ -3,15 +3,11 @@ import { motion } from "motion/react";
 import { AlertTriangle, RefreshCw, RotateCcw } from "lucide-react";
 
 import { FridayChatView } from "@/components/chat/FridayChatView";
-import { CouncilView } from "@/components/council/CouncilView";
-import { NeuralLabView } from "@/components/graph/NeuralLabView";
-import { IntelFeedView } from "@/components/intel/IntelFeedView";
 import { CommandPalette } from "@/components/shell/CommandPalette";
 import { DockedMediaPlayer } from "@/components/shell/DockedMediaPlayer";
 import { LeftRail } from "@/components/shell/LeftRail";
 import { TokenPromptModal } from "@/components/shell/TokenPromptModal";
 import { TopBar } from "@/components/shell/TopBar";
-import { SituationView } from "@/components/situation/SituationView";
 import { MediaPlayerProvider } from "@/contexts/MediaPlayerContext";
 import { useIntelOperations } from "@/hooks/useIntelOperations";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -164,6 +160,26 @@ export function App() {
   const [selectedNodeName, setSelectedNodeName] = React.useState<string | null>(
     null,
   );
+  const [surfaceLoadAttempt, setSurfaceLoadAttempt] = React.useState(0);
+  const secondarySurfaces = React.useMemo(
+    () => ({
+      SituationView: React.lazy(
+        () => import("@/components/situation/SituationView"),
+      ),
+      IntelFeedView: React.lazy(
+        () => import("@/components/intel/IntelFeedView"),
+      ),
+      NeuralLabView: React.lazy(
+        () => import("@/components/graph/NeuralLabView"),
+      ),
+      CouncilView: React.lazy(
+        () => import("@/components/council/CouncilView"),
+      ),
+    }),
+    [surfaceLoadAttempt],
+  );
+  const { SituationView, IntelFeedView, NeuralLabView, CouncilView } =
+    secondarySurfaces;
   const [knowledgeFilter, setKnowledgeFilter] =
     React.useState<KnowledgeFilter>("all");
 
@@ -503,6 +519,12 @@ export function App() {
   );
 
   const activeProtocol = pulse?.protocol ?? DEFAULT_PROTOCOL;
+  const activeSurfaceLabel = {
+    situation: "Situation",
+    intel: "Intel Feed",
+    graph: "Neural Graph",
+    council: "Council",
+  }[activeSurface === "chat" ? "situation" : activeSurface];
 
   const renderSecondarySurface = () => {
     if (activeSurface === "situation") {
@@ -649,8 +671,11 @@ export function App() {
             )}
 
             <SurfaceErrorBoundary
-              resetKey={activeSurface}
-              onReset={() => void loadAll()}
+              resetKey={`${activeSurface}:${surfaceLoadAttempt}`}
+              onReset={() => {
+                setSurfaceLoadAttempt((attempt) => attempt + 1);
+                void loadAll();
+              }}
             >
               {initialLoading ? (
                 <div className="flex min-h-0 flex-1 flex-col bg-[var(--bg-base)]">
@@ -684,7 +709,26 @@ export function App() {
                       transition={{ duration: 0.18, ease: "easeOut" }}
                       className="flex min-h-0 flex-1 flex-col bg-[var(--bg-base)]"
                     >
-                      {renderSecondarySurface()}
+                      <React.Suspense
+                        fallback={
+                          <div
+                            role="status"
+                            aria-live="polite"
+                            aria-busy="true"
+                            className="mx-auto flex w-full max-w-[1440px] flex-1 flex-col gap-4 p-4 sm:p-6"
+                          >
+                            <span className="text-[13px] text-[var(--text-secondary)]">
+                              Loading {activeSurfaceLabel}…
+                            </span>
+                            <div
+                              aria-hidden="true"
+                              className="surface-card h-32 animate-pulse"
+                            />
+                          </div>
+                        }
+                      >
+                        {renderSecondarySurface()}
+                      </React.Suspense>
                     </motion.div>
                   )}
                 </>
