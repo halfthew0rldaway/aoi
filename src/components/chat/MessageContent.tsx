@@ -9,7 +9,10 @@ import {
 } from "@/components/chat/chat-storage";
 import { MediaEmbedFrame } from "@/components/media/MediaEmbedFrame";
 import { useMediaPlayer } from "@/contexts/MediaPlayerContext";
-import { stripEmojis } from "@/lib/humanize";
+import {
+  normalizeMarkdownCodeFences,
+  stripEmojisPreserveMarkdown,
+} from "@/lib/humanize";
 import {
   extractMediaEmbeds,
   type MediaEmbedItem,
@@ -31,7 +34,9 @@ function CodeBlock({
   onOpenArtifact?: (artifact: PreviewArtifact) => void;
 }) {
   const [copied, setCopied] = React.useState(false);
+  const [wrapLines, setWrapLines] = React.useState(false);
   const previewKind = normalizePreviewKind(language);
+  const lineCount = React.useMemo(() => code.split("\n").length, [code]);
 
   const handleCopy = async () => {
     try {
@@ -59,11 +64,16 @@ function CodeBlock({
   };
 
   return (
-    <div className="my-3 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-base)]">
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-2)]/70 px-3 py-1.5">
-        <span className="font-mono text-xs text-[var(--text-secondary)]">
-          {language || "code"}
-        </span>
+    <div className="my-3.5 overflow-hidden rounded-xl border border-[var(--border-default)]/80 bg-[#090b10] shadow-md">
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-2)]/90 px-3.5 py-2">
+        <div className="flex items-center gap-2">
+          <span className="font-mono text-xs font-medium lowercase text-[var(--text-primary)]">
+            {language || "code"}
+          </span>
+          <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
+            {lineCount} {lineCount === 1 ? "line" : "lines"}
+          </span>
+        </div>
         <div className="flex items-center gap-1.5">
           {previewKind && onOpenArtifact && (
             <button
@@ -77,19 +87,30 @@ function CodeBlock({
           )}
           <button
             type="button"
+            onClick={() => setWrapLines((w) => !w)}
+            className="inline-flex h-7 items-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-[11px] text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
+          >
+            {wrapLines ? "No wrap" : "Wrap"}
+          </button>
+          <button
+            type="button"
             onClick={() => void handleCopy()}
-            className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-xs text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 text-xs text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
           >
             {copied ? (
               <Check className="size-3.5 text-[#4ade80]" strokeWidth={1.5} />
             ) : (
               <Copy className="size-3.5" strokeWidth={1.5} />
             )}
-            <span>{copied ? "Copied" : "Copy"}</span>
+            <span>{copied ? "Copied" : "Copy code"}</span>
           </button>
         </div>
       </div>
-      <pre className="max-h-[340px] overflow-auto p-3.5 font-mono text-xs leading-relaxed text-[var(--text-primary)]">
+      <pre
+        className={`max-h-[480px] overflow-auto p-4 font-mono text-[12.5px] leading-6 text-[#e4e4e7] ${
+          wrapLines ? "whitespace-pre-wrap break-words" : "whitespace-pre"
+        }`}
+      >
         <code>{code}</code>
       </pre>
     </div>
@@ -168,7 +189,10 @@ export const MessageContent = React.memo(function MessageContent({
   isStreaming = false,
   onOpenArtifact,
 }: MessageContentProps) {
-  const cleanContent = React.useMemo(() => stripEmojis(content), [content]);
+  const cleanContent = React.useMemo(
+    () => normalizeMarkdownCodeFences(stripEmojisPreserveMarkdown(content)),
+    [content],
+  );
   const mediaEmbeds = React.useMemo(
     () => (isStreaming ? [] : extractMediaEmbeds(cleanContent)),
     [cleanContent, isStreaming],

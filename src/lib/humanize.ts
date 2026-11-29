@@ -12,6 +12,80 @@ export function stripEmojis(input: string): string {
     .trim();
 }
 
+/**
+ * Strips Unicode emoji pictographs from multi-line Markdown/code without
+ * collapsing newlines, paragraph breaks, or code indentation.
+ */
+export function stripEmojisPreserveMarkdown(input: string): string {
+  return input
+    .replace(/[\p{Emoji_Presentation}\u{1F000}-\u{1FAFF}\u2600-\u27BF\uFE0F\u200D]/gu, "")
+    .replace(/\r\n/g, "\n");
+}
+
+/**
+ * Ensures fenced code blocks (```lang ... ```) always sit on their own lines
+ * so react-markdown renders them as separate ChatGPT/Claude-style code cards
+ * even if an LLM emits ``` inline right after prose or forgets trailing newlines.
+ */
+export function normalizeMarkdownCodeFences(input: string): string {
+  const tokenRe = /```([a-zA-Z0-9_+-]*)/g;
+  let result = "";
+  let lastIndex = 0;
+  let inFence = false;
+
+  let match: RegExpExecArray | null;
+  while ((match = tokenRe.exec(input)) !== null) {
+    const start = match.index;
+    const end = start + match[0].length;
+    const lang = match[1] ?? "";
+    const before = input.slice(lastIndex, start);
+
+    if (!inFence) {
+      // Opening fence: ensure it starts on its own paragraph
+      if (before.length > 0) {
+        result += before.endsWith("\n\n")
+          ? before
+          : before.endsWith("\n")
+            ? `${before}\n`
+            : `${before.replace(/[ \t]+$/, "")}\n\n`;
+      } else if (result.length > 0 && !result.endsWith("\n")) {
+        result += "\n\n";
+      }
+      result += `\`\`\`${lang}`;
+      // Ensure a newline immediately follows the opening fence
+      const nextChar = input[end];
+      if (nextChar !== undefined && nextChar !== "\n") {
+        result += "\n";
+      }
+      inFence = true;
+    } else {
+      // Closing fence: ensure it sits on its own line and separates trailing prose
+      result += before.replace(/[ \t]+$/, "");
+      if (result.length > 0 && !result.endsWith("\n")) {
+        result += "\n";
+      }
+      result += "```";
+      const restAfter = input.slice(end);
+      const trailingSpaceMatch = restAfter.match(/^([ \t]+)([^\n])/);
+      if (trailingSpaceMatch) {
+        result += "\n\n";
+        lastIndex = end + trailingSpaceMatch[1].length;
+        inFence = false;
+        continue;
+      }
+      if (restAfter.length > 0 && restAfter[0] !== "\n") {
+        result += "\n\n";
+      }
+      inFence = false;
+    }
+
+    lastIndex = end;
+  }
+
+  result += input.slice(lastIndex);
+  return result;
+}
+
 export interface ParsedMoodDisplay {
   title: string;
   role: string | null;

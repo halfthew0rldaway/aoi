@@ -188,3 +188,17 @@ describe("parseSseStream", () => {
     ).rejects.toThrow("messages: List should have at most 120 items after validation");
   });
 });
+
+describe("markdown code fence preservation", () => {
+  it("preserves newlines, indentation, and separates inline code fences from prose", async () => {
+    const { normalizeMarkdownCodeFences, stripEmojisPreserveMarkdown } = await import(
+      "@/lib/humanize"
+    );
+    const raw =
+      "Tinggal copy. ```html\n<!DOCTYPE html>\n<html>\n  <body>\n    <h1>Hi</h1>\n  </body>\n</html> ``` Yang udah gw handle:\n- Validasi";
+    const normalized = normalizeMarkdownCodeFences(stripEmojisPreserveMarkdown(raw));
+    expect(normalized).toContain("Tinggal copy.\n\n```html\n<!DOCTYPE html>");
+    expect(normalized).toContain("  <body>\n    <h1>Hi</h1>");
+    expect(normalized).toContain("</html>\n```\n\nYang udah gw handle:\n- Validasi");
+  });
+});
