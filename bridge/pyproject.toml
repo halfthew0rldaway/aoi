@@ -39,7 +39,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["api", "artifacts", "tools", "web_intel"]
+packages = ["api", "artifacts", "intel", "tools", "web_intel"]
 py-modules = [
   "brain_notes",
   "campus_engine",

@@ -26,9 +26,9 @@ Concise map for coding agents (Antigravity, Codex) and maintainers.
   - `routes_web.py` — `/api/web/*` (unified search, fetch, browse, cache stats, multi-step research sessions)
 
 ### Domain Engines (Must NEVER import `friday_api` or `api.*`)
-- `friday_chat.py` & `friday_tools.py` (+ `tools/schemas.py`) — LLM SSE orchestration, dynamic tool selection (92–100% schema token savings), registered tool schemas, and execution.
+- `friday_chat.py` & `friday_tools.py` (+ `tools/{schemas,discovery}.py`) — LLM SSE orchestration, dynamic tool selection (92–100% schema token savings), mid-turn `discover_capabilities` schema injection with authorization gating, tool-result bounding, real provider usage capture, and registered tool execution.
 - `web_intelligence.py` (+ `web_intel/{security,extract,routing}.py`) — Multi-provider search (`ddgs` Yahoo + Google News/HN/Wiki/GitHub/OpenAlex/arXiv + optional Brave/Tavily/SearXNG), hop-by-hop SSRF guard, ETag/304 SQLite cache, optional Playwright escalation, multi-step research.
-- `intel_engine.py` — Autonomous feed crawler, canonical nodes, knowledge lifecycle & retention policies (`intel.db`).
+- `intel_engine.py` (+ `intel/catalog.py`) — Autonomous feed crawler, canonical nodes, knowledge lifecycle & retention policies (`intel.db`).
 - `personal_os.py` — World State, Projects, Goals, Proactive triggers, Research Dossiers, encrypted backups (`personal_os.db`).
 - `learning_engine.py` — Dream consolidation, reflexions, predictions, knowledge gaps, personal facts (`learning.db`).
 - `proactive_engine.py` & `ops_engine.py` — Smart alerts, Edge-TTS morning podcast, Kulon drafts, Telegram sync, commute radar (`aoi_ops.db`).

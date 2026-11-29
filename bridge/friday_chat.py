@@ -1934,6 +1934,8 @@ async def stream_friday_chat(
             "User-Agent": "aoi/1.0",
         }
         selected_tools = _select_tools_for_message(FRIDAY_TOOL_SCHEMAS, last_user_msg, voice_mode)
+        from tools.discovery import DISCOVER_CAPABILITIES_SCHEMA, bound_tool_result, discover_tools
+
         model_candidates = _prioritize_models(
             provider["models"],
             provider["base_url"],
@@ -1955,16 +1957,26 @@ async def stream_friday_chat(
             for model_id in model_candidates[:4]:
                 try:
                     working_messages = list(chat_messages)
-                    used_tools = bool(selected_tools)
+                    active_tools = list(selected_tools)
+                    if active_tools and not any(
+                        (s.get("function") or {}).get("name") == "discover_capabilities"
+                        for s in active_tools
+                    ):
+                        active_tools.append(DISCOVER_CAPABILITIES_SCHEMA)
+                    used_tools = bool(active_tools)
                     mutated_state = False
                     captured_web_outputs: list[dict[str, Any]] = []
+                    tools_invoked: list[str] = []
+                    tools_discovered: list[str] = []
+                    provider_usage: dict[str, Any] = {}
 
-                    for round_idx in range(4):
-                        round_tools = selected_tools if (used_tools and round_idx < 3) else None
+                    for round_idx in range(5):
+                        round_tools = active_tools if (used_tools and round_idx < 4) else None
                         req_payload: dict[str, Any] = {
                             "model": model_id,
                             "messages": working_messages,
                             "stream": True,
+                            "stream_options": {"include_usage": True},
                             "temperature": 0.45 if round_tools else 0.55,
                         }
                         if round_tools:
@@ -2002,6 +2014,8 @@ async def stream_friday_chat(
                                         chunk = json.loads(data_str)
                                     except json.JSONDecodeError:
                                         continue
+                                    if isinstance(chunk.get("usage"), dict) and chunk["usage"]:
+                                        provider_usage = dict(chunk["usage"])
                                     choices = chunk.get("choices") or []
                                     if not choices:
                                         continue
@@ -2087,6 +2101,8 @@ async def stream_friday_chat(
                                         chunk = json.loads(data_str)
                                     except json.JSONDecodeError:
                                         continue
+                                    if isinstance(chunk.get("usage"), dict) and chunk["usage"]:
+                                        provider_usage = dict(chunk["usage"])
                                     choices = chunk.get("choices") or []
                                     if not choices:
                                         continue
@@ -2165,6 +2181,7 @@ async def stream_friday_chat(
                                 str((tc.get("function") or {}).get("name") or "")
                                 for tc in ordered_tools
                             ]
+                            tools_invoked.extend(t for t in tool_names if t)
                             if any(tname in MUTATING_TOOLS for tname in tool_names):
                                 mutated_state = True
                             working_messages.append(
@@ -2174,14 +2191,36 @@ async def stream_friday_chat(
                                     "tool_calls": ordered_tools,
                                 }
                             )
-                            tool_results = await asyncio.gather(
-                                *(
-                                    execute_current_turn_tool(
-                                        str((tc.get("function") or {}).get("name") or ""),
-                                        (tc.get("function") or {}).get("arguments"),
+
+                            async def _exec_or_discover(tc_item: dict[str, Any]) -> str:
+                                tname_i = str((tc_item.get("function") or {}).get("name") or "")
+                                raw_args_i = (tc_item.get("function") or {}).get("arguments")
+                                if tname_i == "discover_capabilities":
+                                    try:
+                                        parsed_a = json.loads(raw_args_i) if isinstance(raw_args_i, str) and raw_args_i.strip() else (raw_args_i if isinstance(raw_args_i, dict) else {})
+                                    except json.JSONDecodeError:
+                                        parsed_a = {}
+                                    loaded_names = {
+                                        str((s.get("function") or {}).get("name") or "")
+                                        for s in active_tools
+                                    }
+                                    payload_d, new_schemas = discover_tools(
+                                        FRIDAY_TOOL_SCHEMAS,
+                                        query=str(parsed_a.get("query") or ""),
+                                        domain=parsed_a.get("domain"),
+                                        artifact_enabled=artifact_service is not None,
+                                        already_loaded=loaded_names,
                                     )
-                                    for tc in ordered_tools
-                                )
+                                    for ns in new_schemas:
+                                        active_tools.append(ns)
+                                        n_name = str((ns.get("function") or {}).get("name") or "")
+                                        if n_name:
+                                            tools_discovered.append(n_name)
+                                    return json.dumps(payload_d, ensure_ascii=False)
+                                return await execute_current_turn_tool(tname_i, raw_args_i)
+
+                            tool_results = await asyncio.gather(
+                                *(_exec_or_discover(tc) for tc in ordered_tools)
                             )
                             for tc, result_json in zip(ordered_tools, tool_results):
                                 tname = str((tc.get("function") or {}).get("name") or "")
@@ -2220,7 +2259,7 @@ async def stream_friday_chat(
                                     {
                                         "role": "tool",
                                         "tool_call_id": str(tc.get("id") or ""),
-                                        "content": result_json,
+                                        "content": bound_tool_result(tname, result_json),
                                     }
                                 )
                             continue
@@ -2283,6 +2322,9 @@ async def stream_friday_chat(
                                 "mutated": mutated_state,
                                 "turn_id": turn_id,
                                 "latency_ms": int((time.monotonic() - t0) * 1000),
+                                "tools_invoked": tools_invoked,
+                                "tools_discovered": tools_discovered,
+                                **({"usage": provider_usage} if provider_usage else {}),
                             },
                         )
                         return
