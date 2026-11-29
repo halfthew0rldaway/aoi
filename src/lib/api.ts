@@ -1386,4 +1386,21 @@ export const nexusApi = {
       body: JSON.stringify({ send_to_telegram }),
     });
   },
+
+  // ── Unified Web Intelligence & Caching ─────────────────────────────────
+  fetchWebCacheStats(): Promise<import("@/types/nexus").WebCacheStatsResponse> {
+    return requestJson("/api/web/cache/stats");
+  },
+
+  runUnifiedWebResearch(payload: {
+    topic: string;
+    category?: string;
+    max_queries?: number;
+    max_pages?: number;
+  }): Promise<import("@/types/nexus").WebResearchResponse> {
+    return requestJson("/api/web/research", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
 };

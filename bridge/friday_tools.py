@@ -640,6 +640,34 @@ FRIDAY_TOOL_SCHEMAS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "browse_page",
+            "description": (
+                "Open a public webpage in an isolated, SSRF-protected headless browser when static HTTP fetching "
+                "cannot render JavaScript content. Honestly reports if headless browser is unavailable."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "Public http/https URL to render"},
+                },
+                "required": ["url"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_web_cache_stats",
+            "description": (
+                "Inspect AOI Web Intelligence runtime capabilities (configured search providers, browser availability, "
+                "daily budgets) and persistent cache statistics (hit rates, HTTP 304 revalidations, cached pages)."
+            ),
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
 ]
 
 
@@ -1097,25 +1125,42 @@ async def execute_friday_tool(
                 return json.dumps({"error": "query is required"})
             if _is_test_or_disabled():
                 return json.dumps({"query": query, "web_results": [], "news_results": [], "simulated": True})
-            return json.dumps(await _web_search_live(query, focus=focus), ensure_ascii=False)
+            from web_intelligence import WebIntelligenceEngine
+
+            we = WebIntelligenceEngine(store.workspace_dir, auto_init=False)
+            cat_map = {"general": "general", "news": "news", "tech": "docs"}
+            res = await we.search(query, category=cat_map.get(focus, "general"), limit=8)
+            return json.dumps(res, ensure_ascii=False)
 
         if name == "fetch_webpage":
             raw_url = str(args.get("url") or "").strip()
-            ok_url, info = _is_safe_public_url(raw_url)
+            from web_intelligence import WebIntelligenceEngine, validate_public_url
+
+            ok_url, info = validate_public_url(raw_url)
             if not ok_url:
-                return json.dumps({"ok": False, "error": info})
+                return json.dumps({"ok": False, "error": info, "blocked": True})
             if _is_test_or_disabled():
                 return json.dumps({"ok": True, "url": info, "simulated": True})
-            async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, headers=_BROWSER_HEADERS) as client:
-                resp = await client.get(info)
-                final_ok, final_info = _is_safe_public_url(str(resp.url))
-                if not final_ok:
-                    return json.dumps({"ok": False, "error": final_info})
-                ctype = resp.headers.get("content-type", "")
-                if "json" in ctype.lower():
-                    return json.dumps({"ok": True, "url": str(resp.url), "status": resp.status_code, "content": resp.text[:5500]}, ensure_ascii=False)
-                title, content = _clean_html_text(resp.text[:140000])
-                return json.dumps({"ok": True, "url": str(resp.url), "status": resp.status_code, "title": title, "content": content}, ensure_ascii=False)
+            we = WebIntelligenceEngine(store.workspace_dir, auto_init=False)
+            res = await we.fetch_url(info, allow_browser_escalation=True, max_chars=7500)
+            return json.dumps(res, ensure_ascii=False)
+
+        if name == "browse_page":
+            raw_url = str(args.get("url") or "").strip()
+            from web_intelligence import WebIntelligenceEngine
+
+            we = WebIntelligenceEngine(store.workspace_dir, auto_init=False)
+            res = await we.browse_page(raw_url, max_chars=7500)
+            return json.dumps(res, ensure_ascii=False)
+
+        if name == "get_web_cache_stats":
+            from web_intelligence import WebIntelligenceEngine
+
+            we = WebIntelligenceEngine(store.workspace_dir, auto_init=False)
+            return json.dumps(
+                {"capabilities": we.get_capabilities(), "cache": we.get_cache_stats()},
+                ensure_ascii=False,
+            )
 
         if name == "research_grounded":
             query = str(args.get("query") or "").strip()
@@ -1592,16 +1637,19 @@ async def execute_friday_tool(
 
         if name == "run_deep_research":
             from brain_notes import SecondBrainStore
-            from proactive_engine import ProactiveEngine
+            from personal_os import PersonalOSEngine
             from vector_engine import VectorRecallEngine
+            from web_intelligence import WebIntelligenceEngine
 
-            pe = ProactiveEngine(store.workspace_dir, auto_init=False)
+            we = WebIntelligenceEngine(store.workspace_dir, auto_init=False)
             sb = SecondBrainStore(store.workspace_dir, auto_init=False)
             ve = VectorRecallEngine(store.workspace_dir, auto_init=False)
-            res = await pe.run_deep_research(
+            pos = PersonalOSEngine(store.workspace_dir, auto_init=False)
+            res = await we.research_topic(
                 topic=str(args.get("topic") or "").strip(),
                 second_brain=sb,
                 vector_engine=ve,
+                personal_os=pos,
             )
             return json.dumps(res, ensure_ascii=False)
 

@@ -39,6 +39,7 @@ py-modules = [
   "vector_engine",
   "vector_worker",
   "voice_engine",
+  "web_intelligence",
 ]
 
 [tool.pytest.ini_options]

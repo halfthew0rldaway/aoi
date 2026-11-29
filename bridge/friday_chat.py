@@ -374,8 +374,8 @@ def _select_tools_for_message(
         wanted.add("search_second_brain")
     if any(w in raw for w in ("cuaca", "weather", "hujan", "suhu", "komuter", "commute", "pekayon", "cikarang", "jogja", "macet")):
         wanted.update({"check_commute_weather", "web_search"})
-    if any(w in raw for w in ("berita", "news", "cari", "search", "web", "link", "url", "http", "terbaru", "harga", "rilis", "research", "riset", "internet", "paper", "arxiv", "deep dive", "dossier", "digest", "rangkum", "simpan link")):
-        wanted.update({"web_search", "fetch_webpage", "research_grounded", "query_intel_nodes", "analyze_media", "run_deep_research", "digest_url"})
+    if any(w in raw for w in ("berita", "news", "cari", "search", "web", "link", "url", "http", "terbaru", "harga", "rilis", "research", "riset", "internet", "paper", "arxiv", "deep dive", "dossier", "digest", "rangkum", "simpan link", "browse", "buka web", "cache")):
+        wanted.update({"web_search", "fetch_webpage", "browse_page", "get_web_cache_stats", "research_grounded", "query_intel_nodes", "analyze_media", "run_deep_research", "digest_url"})
     if any(
         w in raw
         for w in (

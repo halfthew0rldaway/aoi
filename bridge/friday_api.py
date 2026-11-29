@@ -46,6 +46,7 @@ from proactive_engine import ProactiveEngine
 from snapshot_store import SnapshotStore
 from vector_engine import VectorRecallEngine
 from voice_engine import VOICE_CATALOG, synthesize_speech_with_meta, transcribe_audio
+from web_intelligence import WebIntelligenceEngine, route_research_mode
 
 
 class ProtocolRequest(BaseModel):
@@ -342,6 +343,31 @@ class WeeklyWrappedRequest(BaseModel):
     send_to_telegram: bool = True
 
 
+class WebSearchRequest(BaseModel):
+    query: str = Field(min_length=2, max_length=280)
+    category: str = Field(default="general", max_length=32)
+    locale: str = Field(default="auto", max_length=12)
+    limit: int = Field(default=8, ge=1, le=15)
+    domain_filter: str = Field(default="", max_length=120)
+    exclude_domains: list[str] = Field(default_factory=list, max_length=10)
+    force_refresh: bool = False
+
+
+class WebFetchRequest(BaseModel):
+    url: str = Field(min_length=8, max_length=2048)
+    force_refresh: bool = False
+    allow_browser_escalation: bool = True
+
+
+class WebResearchRequest(BaseModel):
+    topic: str = Field(min_length=3, max_length=240)
+    category: str = Field(default="general", max_length=32)
+    max_queries: int = Field(default=3, ge=1, le=4)
+    max_pages: int = Field(default=3, ge=1, le=6)
+    session_id: str | None = Field(default=None, max_length=64)
+    assimilate: bool = True
+
+
 def _sse_event(event: str, payload: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(payload)}\n\n"
 
@@ -416,6 +442,7 @@ def create_app(
     vector_engine = VectorRecallEngine(workspace_dir=resolved_workspace, auto_init=False)
     compute_mesh = ComputeMeshStore(workspace_dir=resolved_workspace, auto_init=False)
     personal_os = PersonalOSEngine(workspace_dir=resolved_workspace, auto_init=False)
+    web_intel = WebIntelligenceEngine(workspace_dir=resolved_workspace, auto_init=False)
 
     app = FastAPI(title="AOI Bridge", version="0.1.0")
 
@@ -2186,6 +2213,80 @@ def create_app(
             campus_data=store.get_campus(),
             send_to_telegram=send_tg,
         )
+
+    @app.get("/api/web/capabilities")
+    async def get_web_capabilities() -> dict[str, Any]:
+        return web_intel.get_capabilities()
+
+    @app.get("/api/web/cache/stats")
+    async def get_web_cache_stats() -> dict[str, Any]:
+        return web_intel.get_cache_stats()
+
+    @app.get("/api/web/route")
+    async def get_web_route(q: str = Query(..., min_length=1, max_length=400)) -> dict[str, Any]:
+        internal_hits = 0
+        if second_brain.db_path.is_file():
+            try:
+                internal_hits = len(second_brain.list_notes(query=q, limit=3))
+            except Exception:
+                pass
+        return {"ok": True, "query": q, "internal_hits": internal_hits, **route_research_mode(q, internal_hits=internal_hits)}
+
+    @app.post("/api/web/search", dependencies=[Depends(require_auth)])
+    async def post_web_search(body: WebSearchRequest) -> dict[str, Any]:
+        return await web_intel.search(
+            body.query,
+            category=body.category,
+            locale=body.locale,
+            limit=body.limit,
+            domain_filter=body.domain_filter,
+            exclude_domains=body.exclude_domains,
+            force_refresh=body.force_refresh,
+        )
+
+    @app.post("/api/web/fetch", dependencies=[Depends(require_auth)])
+    async def post_web_fetch(body: WebFetchRequest) -> dict[str, Any]:
+        return await web_intel.fetch_url(
+            body.url,
+            force_refresh=body.force_refresh,
+            allow_browser_escalation=body.allow_browser_escalation,
+        )
+
+    @app.post("/api/web/browse", dependencies=[Depends(require_auth)])
+    async def post_web_browse(body: WebFetchRequest) -> dict[str, Any]:
+        return await web_intel.browse_page(body.url)
+
+    @app.post("/api/web/research", dependencies=[Depends(require_auth)])
+    async def post_web_research(body: WebResearchRequest) -> dict[str, Any]:
+        try:
+            return await web_intel.research_topic(
+                topic=body.topic,
+                category=body.category,
+                max_queries=body.max_queries,
+                max_pages=body.max_pages,
+                session_id=body.session_id,
+                second_brain=second_brain,
+                vector_engine=vector_engine if resolved_live else None,
+                personal_os=personal_os,
+                assimilate=body.assimilate,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/web/research/sessions")
+    async def get_web_research_sessions(limit: int = Query(default=20, ge=1, le=50)) -> dict[str, Any]:
+        return {"ok": True, "sessions": web_intel.list_research_sessions(limit=limit)}
+
+    @app.get("/api/web/research/sessions/{session_id}")
+    async def get_web_research_session(session_id: str) -> dict[str, Any]:
+        sess = web_intel.get_research_session(session_id)
+        if not sess:
+            raise HTTPException(status_code=404, detail="Research session not found")
+        return {"ok": True, "session": sess}
+
+    @app.post("/api/web/research/sessions/{session_id}/cancel", dependencies=[Depends(require_auth)])
+    async def post_web_research_cancel(session_id: str) -> dict[str, Any]:
+        return web_intel.cancel_research(session_id)
 
     @app.post("/api/voice/tts")
     async def post_voice_tts(body: VoiceTtsRequest) -> Response:

@@ -61,10 +61,13 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
   const [digestBusy, setDigestBusy] = React.useState(false);
   const [digestResult, setDigestResult] = React.useState<UrlDigestResponse | null>(null);
 
-  // 3. Deep Research Agent
+  // 3. Deep Research Agent (Unified Web Intelligence)
   const [researchTopic, setResearchTopic] = React.useState("");
+  const [researchCategory, setResearchCategory] = React.useState<"general" | "news" | "docs" | "academic" | "github">("general");
   const [researchBusy, setResearchBusy] = React.useState(false);
   const [researchResult, setResearchResult] = React.useState<DeepResearchResponse | null>(null);
+  const [unifiedResearch, setUnifiedResearch] = React.useState<import("@/types/nexus").WebResearchResponse | null>(null);
+  const [webCacheStats, setWebCacheStats] = React.useState<import("@/types/nexus").WebCacheStatsResponse | null>(null);
 
   // 4. Morning Podcast & Weekly Wrapped
   const [podcastBusy, setPodcastBusy] = React.useState(false);
@@ -212,9 +215,31 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
     setResearchBusy(true);
     setError(null);
     try {
-      const res = await nexusApi.runDeepResearch(researchTopic.trim());
-      setResearchResult(res);
-      setNotice("Deep Research dossier saved to Second Brain + Qdrant.");
+      const res = await nexusApi.runUnifiedWebResearch({
+        topic: researchTopic.trim(),
+        category: researchCategory,
+        max_queries: 3,
+        max_pages: 3,
+      });
+      setUnifiedResearch(res);
+      setResearchResult({
+        ok: res.ok,
+        topic: res.topic,
+        report: res.report,
+        sources_counts: {
+          local: res.internal_hits,
+          web: res.opened_pages,
+          arxiv: res.total_sources,
+        },
+        note_key: res.note_key,
+        generated_at: res.completed_at,
+      });
+      try {
+        setWebCacheStats(await nexusApi.fetchWebCacheStats());
+      } catch {
+        // non-fatal
+      }
+      setNotice("Unified Web Research dossier saved to Second Brain, Qdrant & Research Dossiers.");
     } catch (err) {
       handleErr(err, "Deep Research failed");
     } finally {
@@ -604,15 +629,34 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
           )}
         </div>
 
-        {/* 4. Deep Research Agent */}
+        {/* 4. Unified Web Research Agent */}
         <div className="space-y-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/60 p-3.5">
-          <div className="flex items-center gap-2">
-            <Search className="size-4 text-[var(--accent-soft)]" />
-            <h3 className="text-xs font-semibold text-[var(--text-primary)]">
-              Deep Research Agent (Local Qdrant + Web + arXiv)
-            </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Search className="size-4 text-[var(--accent-soft)]" />
+              <h3 className="text-xs font-semibold text-[var(--text-primary)]">
+                Unified Web Research Agent (Multi-Step + Cache + Citations)
+              </h3>
+            </div>
+            {webCacheStats && (
+              <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                Cache: {webCacheStats.http_cache_entries} pages · {webCacheStats.today_search_hit_rate_pct}% hit
+              </span>
+            )}
           </div>
-          <form onSubmit={handleDeepResearch} className="flex gap-2">
+          <form onSubmit={handleDeepResearch} className="flex flex-wrap gap-2">
+            <select
+              aria-label="Research category"
+              value={researchCategory}
+              onChange={(e) => setResearchCategory(e.target.value as typeof researchCategory)}
+              className="h-8 rounded-md border border-[var(--border-default)] bg-[var(--surface-1)] px-2 text-xs text-[var(--text-primary)]"
+            >
+              <option value="general">General</option>
+              <option value="docs">Tech Docs</option>
+              <option value="academic">Academic</option>
+              <option value="news">News</option>
+              <option value="github">GitHub</option>
+            </select>
             <input
               type="text"
               aria-label="Research topic"
@@ -620,7 +664,7 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
               onChange={(e) => setResearchTopic(e.target.value)}
               placeholder="Topic (e.g. Hybrid RAG reranking quantization 2026)..."
               required
-              className="h-8 flex-1 rounded-md border border-[var(--border-default)] bg-[var(--surface-1)] px-2.5 text-xs text-[var(--text-primary)]"
+              className="h-8 min-w-[180px] flex-1 rounded-md border border-[var(--border-default)] bg-[var(--surface-1)] px-2.5 text-xs text-[var(--text-primary)]"
             />
             <button
               type="submit"
@@ -628,20 +672,47 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
               className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[var(--accent-signal)] px-3 text-xs font-medium text-white hover:brightness-110 disabled:opacity-50"
             >
               <Sparkles className="size-3.5" />
-              <span>{researchBusy ? "Researching..." : "Run Research"}</span>
+              <span>{researchBusy ? "Investigating..." : "Run Research"}</span>
             </button>
           </form>
-          {researchResult?.report && (
-            <div className="space-y-1.5">
+          {unifiedResearch && (
+            <div className="space-y-2">
               <div className="flex flex-wrap gap-1.5">
-                <Badge variant="neutral">Local: {researchResult.sources_counts.local}</Badge>
-                <Badge variant="neutral">Web: {researchResult.sources_counts.web}</Badge>
-                <Badge variant="accent">arXiv: {researchResult.sources_counts.arxiv}</Badge>
+                <Badge variant="neutral">Internal: {unifiedResearch.internal_hits}</Badge>
+                <Badge variant="accent">Opened Pages: {unifiedResearch.opened_pages}</Badge>
+                <Badge variant="neutral">Total Sources: {unifiedResearch.total_sources}</Badge>
+                {unifiedResearch.contradictions.length > 0 && (
+                  <Badge variant="warning">Caveats Detected</Badge>
+                )}
               </div>
+              {unifiedResearch.sources.length > 0 && (
+                <div className="max-h-36 space-y-1.5 overflow-y-auto rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)]/70 p-2">
+                  {unifiedResearch.sources.map((src) => (
+                    <div key={src.index} className="flex items-center justify-between gap-2 text-[11px]">
+                      <a
+                        href={src.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="min-w-0 truncate font-medium text-[var(--accent-soft)] hover:underline"
+                      >
+                        [{src.index}] {src.title}
+                      </a>
+                      <span className="shrink-0 font-mono-tabular text-[10px] text-[var(--text-muted)]">
+                        {src.read_mode === "full_page" ? "Full" : "Snippet"} · {src.source_status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
               <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] p-2.5 text-[12px] leading-relaxed text-[var(--text-secondary)]">
-                {researchResult.report}
+                {unifiedResearch.report}
               </pre>
             </div>
+          )}
+          {!unifiedResearch && researchResult?.report && (
+            <pre className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] p-2.5 text-[12px] leading-relaxed text-[var(--text-secondary)]">
+              {researchResult.report}
+            </pre>
           )}
         </div>
 

@@ -1366,3 +1366,48 @@ export type WeeklyWrappedResponse = {
   telegram_sent: boolean;
   generated_at: string;
 };
+
+export type WebResearchSourceItem = {
+  index: number;
+  title: string;
+  url: string;
+  domain?: string;
+  published_at?: string;
+  retrieved_at?: string;
+  source_status: "live" | "cached" | "revalidated_304" | "stale_fallback" | "snippet_only";
+  read_mode: "full_page" | "snippet_only";
+  authority_tier: string;
+  excerpt: string;
+};
+
+export type WebResearchResponse = {
+  ok: boolean;
+  session_id: string;
+  topic: string;
+  status: string;
+  queries: Array<{ query: string; locale: string; purpose: string }>;
+  internal_hits: number;
+  opened_pages: number;
+  total_sources: number;
+  sources: WebResearchSourceItem[];
+  contradictions: string[];
+  privacy_redactions: string[];
+  report: string;
+  note_key: string;
+  dossier_id: string;
+  completed_at: string;
+};
+
+export type WebCacheStatsResponse = {
+  ok: boolean;
+  search_cache_entries: number;
+  search_cache_total_hits: number;
+  http_cache_entries: number;
+  http_cache_size_kb: number;
+  http_cache_total_hits: number;
+  research_sessions_count: number;
+  research_claims_count: number;
+  today_search_hit_rate_pct: number;
+  today_fetch_hit_rate_pct: number;
+  checked_at: string;
+};
