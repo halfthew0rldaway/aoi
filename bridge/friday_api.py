@@ -147,7 +147,8 @@ def create_app(
                         pass
                     await asyncio.sleep(900)
 
-            bg_tasks.append(asyncio.create_task(_warm_vectors()))
+            if env_bool("FRIDAY_WARM_VECTORS_ON_STARTUP", False):
+                bg_tasks.append(asyncio.create_task(_warm_vectors()))
             bg_tasks.append(asyncio.create_task(_autonomous_personal_os_loop()))
         try:
             yield

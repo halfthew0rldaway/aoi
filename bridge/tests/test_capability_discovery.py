@@ -69,3 +69,51 @@ def test_bound_tool_result_preserves_valid_json_under_budget() -> None:
     parsed = json.loads(bounded)
     assert parsed["ok"] is True
     assert parsed.get("_context_bounded") is True or parsed.get("truncated") is True
+
+
+def test_dsml_stream_filter_blocks_fragmented_leaks_and_preserves_prose() -> None:
+    from friday_chat import DsmlStreamFilter, _strip_dsml_markup
+
+    # 1. Fragmented <｜DSML｜function_calls> across chunk boundaries
+    f1 = DsmlStreamFilter()
+    chunks = ["Halo Bleu, ini ringkasan. ", "<｜DS", "ML｜function_calls>", "<｜DSML｜invoke name=\"web_search\">"]
+    out = "".join(f1.feed(c) for c in chunks) + f1.flush()
+    assert out == "Halo Bleu, ini ringkasan. "
+
+    # 2. Orphaned calls> name= tail (real production DeepSeek leak pattern)
+    f2 = DsmlStreamFilter()
+    chunks2 = ["Cek harganya dulu", "calls> name=\"fetch_webpage\">", "url=\"https://example.com\""]
+    out2 = "".join(f2.feed(c) for c in chunks2) + f2.flush()
+    assert out2 == "Cek harganya dulu"
+
+    # 3. Legitimate prose with HTML/angle brackets is preserved intact
+    f3 = DsmlStreamFilter()
+    prose = "Gunakan tag `<div>` dan `a < b` untuk contoh HTML."
+    out3 = "".join(f3.feed(prose[i : i + 3]) for i in range(0, len(prose), 3)) + f3.flush()
+    assert out3 == prose
+
+    # 4. Direct _strip_dsml_markup cleans both full and orphaned DSML
+    assert _strip_dsml_markup("Ringkasan.<｜DSML｜function_calls>junk") == "Ringkasan."
+    assert _strip_dsml_markup("Ringkasan. calls> name=\"fetch_webpage\">junk") == "Ringkasan."
+
+
+def test_progressive_casual_context_is_compact(tmp_path) -> None:
+    from friday_chat import _build_system_prompt
+    from snapshot_store import SnapshotStore
+
+    store = SnapshotStore(workspace_dir=tmp_path, live_mode=False)
+    casual_prompt, casual_meta = _build_system_prompt(store, "hi", True, False, False, False, False)
+    full_prompt, full_meta = _build_system_prompt(
+        store,
+        "cek jadwal kuliah undira dan berita tech hari ini",
+        True,
+        False,
+        False,
+        False,
+        False,
+    )
+    assert casual_meta["recall_mode"] == "progressive_casual"
+    assert full_meta["recall_mode"] != "progressive_casual"
+    assert "Bleu" in casual_prompt
+    # Casual prompt must be dramatically smaller than full contextual prompt
+    assert len(casual_prompt) < len(full_prompt) * 0.35

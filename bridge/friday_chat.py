@@ -114,10 +114,60 @@ _CASUAL_GREETINGS = frozenset(
 )
 
 
+_DSML_START_RE = re.compile(
+    r"(?:<[｜|]DSML[｜|]|</?[｜|]?DSML[｜|]?|function_calls>|calls>\s*name=|invoke\s+name=)",
+    re.I,
+)
+
+
 def _strip_dsml_markup(text: str) -> str:
-    """Strip any leaked DeepSeek <｜DSML｜...> internal tool XML tags."""
+    """Strip any leaked DeepSeek <｜DSML｜...> internal tool XML tags or orphaned fragments."""
+    if not text:
+        return ""
     cleaned = re.sub(r"<[｜|]DSML[｜|].*", "", text, flags=re.DOTALL)
+    cleaned = re.sub(r"(?:function_calls>|calls>\s*name=|invoke\s+name=).*", "", cleaned, flags=re.DOTALL | re.I)
     return cleaned.strip()
+
+
+class DsmlStreamFilter:
+    """Stateful streaming filter that blocks fragmented DeepSeek DSML protocol leaks across chunks."""
+
+    def __init__(self) -> None:
+        self._buf = ""
+        self._suppressed = False
+
+    def feed(self, chunk: str) -> str:
+        if self._suppressed or not chunk:
+            return ""
+        self._buf += chunk
+        m = _DSML_START_RE.search(self._buf)
+        if m:
+            safe_prefix = self._buf[: m.start()]
+            self._buf = ""
+            self._suppressed = True
+            return safe_prefix
+        # Keep a small lookahead if a potential marker prefix is at the end of the buffer
+        hold = 0
+        for marker in ("<｜DSML｜", "<|DSML|", "function_calls>", "calls>"):
+            for k in range(min(len(marker) - 1, len(self._buf)), 0, -1):
+                if self._buf.endswith(marker[:k]):
+                    hold = max(hold, k)
+                    break
+        if hold > 0:
+            emit = self._buf[:-hold]
+            self._buf = self._buf[-hold:]
+            return emit
+        emit = self._buf
+        self._buf = ""
+        return emit
+
+    def flush(self) -> str:
+        if self._suppressed:
+            self._buf = ""
+            return ""
+        tail = _strip_dsml_markup(self._buf)
+        self._buf = ""
+        return tail
 
 
 def _strip_emojis(text: str, strip_whitespace: bool = True) -> str:
@@ -949,6 +999,54 @@ def _build_system_prompt(
 ) -> tuple[str, dict[str, Any]]:
     persona = load_friday_persona(store)
     files = persona["files"]
+
+    norm_msg = re.sub(r"[^a-z0-9\s]", "", (last_user_message or "").strip().lower()).strip()
+    is_casual_greeting = bool(norm_msg and norm_msg in _CASUAL_GREETINGS)
+
+    if is_casual_greeting:
+        casual_sections: list[str] = [
+            "You are FRIDAY, Bleu's personal tactical AI assistant running inside AOI. Follow the current confirmed name preference stated at the end of this system context. Zero emojis.",
+            "Speak naturally, warmly, and concisely — like a sharp human collaborator who knows Bleu well.",
+            f"CURRENT TIME & DAY: {_now_wib_context()}",
+        ]
+        if voice_mode:
+            casual_sections.append(
+                "VOICE MODE ACTIVE: Reply in 1-2 short natural spoken sentences."
+            )
+        if files["identity"]:
+            casual_sections.append(f"## IDENTITY\n{files['identity'][:600]}")
+        if files["soul"]:
+            casual_sections.append(f"## SOUL\n{files['soul'][:900]}")
+        if include_memory and files["memory"]:
+            casual_sections.append(f"## ACTIVE MEMORY\n{files['memory'][:1000]}")
+        if include_memory:
+            try:
+                if (store.workspace_dir / "memory" / "aoi_learning.db").is_file():
+                    from learning_engine import SelfLearningEngine
+
+                    learner_fast = SelfLearningEngine(store.workspace_dir, auto_init=False)
+                    ident = learner_fast.get_identity_core()
+                    pers = learner_fast.get_personality_state()
+                    trait_str = ", ".join(
+                        f"{t['trait']}={t['value']}" for t in (pers.get("traits") or [])[:4]
+                    )
+                    casual_sections.append(
+                        f"## PROTECTED IDENTITY ANCHOR (v{ident['version']})\n"
+                        f"- Identity: {ident['name']} ({ident['role']}) · Owner: {ident['owner']}\n"
+                        f"- Adaptive Traits: {trait_str}"
+                    )
+            except Exception:
+                pass
+        return "\n\n".join(casual_sections), {
+            "recall_count": 0,
+            "recalled_rules": [],
+            "recalled_edges": [],
+            "citations": [],
+            "recall_mode": "progressive_casual",
+            "reasoning_depth": "fast",
+            "mood_name": persona["mood_name"],
+            "protocol_mode": persona["protocol_mode"],
+        }
 
     sections: list[str] = [
         "You are FRIDAY, Bleu's personal tactical AI assistant running inside AOI. Follow the current confirmed name preference stated at the end of this system context.",
@@ -1968,10 +2066,49 @@ async def stream_friday_chat(
                     captured_web_outputs: list[dict[str, Any]] = []
                     tools_invoked: list[str] = []
                     tools_discovered: list[str] = []
-                    provider_usage: dict[str, Any] = {}
+                    seen_tool_calls: set[tuple[str, str]] = set()
+                    cumulative_usage: dict[str, int] = {
+                        "prompt_tokens": 0,
+                        "completion_tokens": 0,
+                        "total_tokens": 0,
+                        "cached_tokens": 0,
+                        "uncached_prompt_tokens": 0,
+                        "model_rounds": 0,
+                    }
+
+                    def _fold_round_usage(ru: dict[str, Any]) -> None:
+                        if not ru:
+                            return
+                        pt = int(ru.get("prompt_tokens") or 0)
+                        ct = int(ru.get("completion_tokens") or 0)
+                        tt = int(ru.get("total_tokens") or (pt + ct))
+                        details = ru.get("prompt_tokens_details")
+                        cached = int(
+                            ru.get("cached_tokens")
+                            or (details.get("cached_tokens") if isinstance(details, dict) else 0)
+                            or 0
+                        )
+                        cumulative_usage["prompt_tokens"] += pt
+                        cumulative_usage["completion_tokens"] += ct
+                        cumulative_usage["total_tokens"] += tt
+                        cumulative_usage["cached_tokens"] += cached
+                        cumulative_usage["uncached_prompt_tokens"] += max(0, pt - cached)
+                        cumulative_usage["model_rounds"] += 1
 
                     for round_idx in range(5):
                         round_tools = active_tools if (used_tools and round_idx < 4) else None
+                        if round_idx == 4 and tools_invoked:
+                            working_messages.append(
+                                {
+                                    "role": "system",
+                                    "content": (
+                                        "TOOL BUDGET REACHED: No more tool calls are available in this turn. "
+                                        "Do NOT emit tool calls, XML, or DSML tags. "
+                                        "Synthesize a complete, direct, cited final answer for Bleu using only the tool results already collected above. "
+                                        "If any detail is still missing, state it honestly."
+                                    ),
+                                }
+                            )
                         req_payload: dict[str, Any] = {
                             "model": model_id,
                             "messages": working_messages,
@@ -1989,6 +2126,8 @@ async def stream_friday_chat(
                         tool_acc: dict[int, dict[str, Any]] = {}
                         retry_without_tools = False
                         round_failed = False
+                        round_usage: dict[str, Any] = {}
+                        dsml_filter = DsmlStreamFilter()
 
                         async with client.stream(
                             "POST",
@@ -2015,7 +2154,7 @@ async def stream_friday_chat(
                                     except json.JSONDecodeError:
                                         continue
                                     if isinstance(chunk.get("usage"), dict) and chunk["usage"]:
-                                        provider_usage = dict(chunk["usage"])
+                                        round_usage = dict(chunk["usage"])
                                     choices = chunk.get("choices") or []
                                     if not choices:
                                         continue
@@ -2047,7 +2186,10 @@ async def stream_friday_chat(
                                     if not isinstance(raw_token, str) or not raw_token:
                                         continue
                                     token = _strip_emojis(raw_token, strip_whitespace=False)
-                                    if not token or "<｜DSML｜" in token or "<|DSML|" in token:
+                                    if not token:
+                                        continue
+                                    token = dsml_filter.feed(token)
+                                    if not token:
                                         continue
 
                                     if not sent_meta:
@@ -2070,22 +2212,31 @@ async def stream_friday_chat(
                                         )
                                         emit_chunk = pending_buf
                                         pending_buf = ""
-                                        emit_chunk = _strip_dsml_markup(emit_chunk) if "<｜" in emit_chunk else emit_chunk
                                         if emit_chunk:
                                             full_parts.append(emit_chunk)
                                             if not explicit_artifact_request:
                                                 yield ("delta", {"text": emit_chunk})
                                     else:
-                                        clean_tok = _strip_dsml_markup(token) if "<｜" in token else token
-                                        if clean_tok:
-                                            full_parts.append(clean_tok)
-                                            if not explicit_artifact_request:
-                                                yield ("delta", {"text": clean_tok})
+                                        full_parts.append(token)
+                                        if not explicit_artifact_request:
+                                            yield ("delta", {"text": token})
+
+                        _fold_round_usage(round_usage)
+                        flushed_dsml_tail = dsml_filter.flush()
+                        if flushed_dsml_tail and not tool_acc:
+                            if not sent_meta:
+                                pending_buf += flushed_dsml_tail
+                            else:
+                                full_parts.append(flushed_dsml_tail)
+                                if not explicit_artifact_request:
+                                    yield ("delta", {"text": flushed_dsml_tail})
 
                         if retry_without_tools:
                             # Re-run round 0 immediately without tools
                             req_payload.pop("tools", None)
                             req_payload.pop("tool_choice", None)
+                            retry_usage: dict[str, Any] = {}
+                            retry_dsml = DsmlStreamFilter()
                             async with client.stream("POST", url, headers=headers, json=req_payload) as resp2:
                                 if resp2.status_code != 200:
                                     last_error = f"HTTP {resp2.status_code} ({model_id})"
@@ -2102,13 +2253,13 @@ async def stream_friday_chat(
                                     except json.JSONDecodeError:
                                         continue
                                     if isinstance(chunk.get("usage"), dict) and chunk["usage"]:
-                                        provider_usage = dict(chunk["usage"])
+                                        retry_usage = dict(chunk["usage"])
                                     choices = chunk.get("choices") or []
                                     if not choices:
                                         continue
                                     raw_token = (choices[0].get("delta") or {}).get("content")
                                     if isinstance(raw_token, str) and raw_token:
-                                        tok = _strip_emojis(raw_token, strip_whitespace=False)
+                                        tok = retry_dsml.feed(_strip_emojis(raw_token, strip_whitespace=False))
                                         if tok:
                                             if not sent_meta:
                                                 sent_meta = True
@@ -2127,6 +2278,12 @@ async def stream_friday_chat(
                                             full_parts.append(tok)
                                             if not explicit_artifact_request:
                                                 yield ("delta", {"text": tok})
+                            _fold_round_usage(retry_usage)
+                            retry_tail = retry_dsml.flush()
+                            if retry_tail:
+                                full_parts.append(retry_tail)
+                                if not explicit_artifact_request:
+                                    yield ("delta", {"text": retry_tail})
                             full_text = _strip_dsml_markup("".join(full_parts))
                             if full_text:
                                 if explicit_artifact_request and not artifact_records and not artifact_operation_succeeded:
@@ -2152,6 +2309,7 @@ async def stream_friday_chat(
                                         "mutated": mutated_state,
                                         "turn_id": turn_id,
                                         "latency_ms": int((time.monotonic() - t0) * 1000),
+                                        **({"usage": cumulative_usage} if cumulative_usage["model_rounds"] else {}),
                                     },
                                 )
                                 return
@@ -2217,6 +2375,25 @@ async def stream_friday_chat(
                                         if n_name:
                                             tools_discovered.append(n_name)
                                     return json.dumps(payload_d, ensure_ascii=False)
+                                try:
+                                    norm_args = json.dumps(
+                                        json.loads(raw_args_i) if isinstance(raw_args_i, str) and raw_args_i.strip() else (raw_args_i or {}),
+                                        sort_keys=True,
+                                        ensure_ascii=False,
+                                    )
+                                except (json.JSONDecodeError, TypeError):
+                                    norm_args = str(raw_args_i or "").strip()
+                                call_key = (tname_i, norm_args)
+                                if call_key in seen_tool_calls:
+                                    return json.dumps(
+                                        {
+                                            "ok": True,
+                                            "already_called_in_turn": True,
+                                            "note": "Duplicate tool call skipped; reuse the earlier result from this turn and synthesize the final answer.",
+                                        },
+                                        ensure_ascii=False,
+                                    )
+                                seen_tool_calls.add(call_key)
                                 return await execute_current_turn_tool(tname_i, raw_args_i)
 
                             tool_results = await asyncio.gather(
@@ -2286,6 +2463,21 @@ async def stream_friday_chat(
                                     yield ("delta", {"text": clean_tail})
 
                         full_text = _strip_dsml_markup("".join(full_parts))
+                        if not full_text.strip() and captured_web_outputs:
+                            # Model emitted only DSML on final round after collecting web evidence; synthesize cleanly
+                            fallback_lines = ["Berikut ringkasan singkat dari sumber yang berhasil diambil:"]
+                            for item in captured_web_outputs[:3]:
+                                for r in (item.get("results") or [])[:3]:
+                                    title = str(r.get("title") or "").strip()
+                                    url_r = str(r.get("url") or "").strip()
+                                    snip = str(r.get("snippet") or "").strip()
+                                    if title or snip:
+                                        fallback_lines.append(f"- **{title or 'Sumber'}**: {snip[:220]} ({url_r})")
+                                if item.get("excerpt") and item.get("url"):
+                                    fallback_lines.append(f"- **{item.get('title') or item.get('url')}**: {str(item.get('excerpt'))[:240]} ({item.get('url')})")
+                            full_text = "\n".join(fallback_lines)
+                            if not explicit_artifact_request:
+                                yield ("delta", {"text": full_text})
                         if not full_text.strip():
                             last_error = f"Empty completion ({model_id})"
                             break
@@ -2324,7 +2516,7 @@ async def stream_friday_chat(
                                 "latency_ms": int((time.monotonic() - t0) * 1000),
                                 "tools_invoked": tools_invoked,
                                 "tools_discovered": tools_discovered,
-                                **({"usage": provider_usage} if provider_usage else {}),
+                                **({"usage": cumulative_usage} if cumulative_usage["model_rounds"] else {}),
                             },
                         )
                         return
