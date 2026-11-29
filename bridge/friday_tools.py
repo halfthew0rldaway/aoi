@@ -500,6 +500,41 @@ FRIDAY_TOOL_SCHEMAS: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "run_deep_research",
+            "description": (
+                "Run AOI Deep Research Agent on a topic: combines local Qdrant/Second Brain memory, "
+                "live Google News web evidence, and arXiv academic papers into a cited Markdown dossier "
+                "saved to Second Brain + Qdrant."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "topic": {"type": "string", "description": "Research topic or technical question"},
+                },
+                "required": ["topic"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "digest_url",
+            "description": (
+                "Distill a YouTube, TikTok, or web article URL into a 5-bullet Watch-Later TL;DR "
+                "and automatically save it to Bleu's Second Brain and Qdrant vector memory."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "Public http/https URL to digest"},
+                },
+                "required": ["url"],
+            },
+        },
+    },
 ]
 
 
@@ -1326,6 +1361,36 @@ async def execute_friday_tool(
                 return json.dumps({"ok": True, "completed": match["title"], "tasks": all_tasks}, ensure_ascii=False)
 
             return json.dumps({"error": f"Unsupported action '{action}'"})
+
+        if name == "run_deep_research":
+            from brain_notes import SecondBrainStore
+            from proactive_engine import ProactiveEngine
+            from vector_engine import VectorRecallEngine
+
+            pe = ProactiveEngine(store.workspace_dir, auto_init=False)
+            sb = SecondBrainStore(store.workspace_dir, auto_init=False)
+            ve = VectorRecallEngine(store.workspace_dir, auto_init=False)
+            res = await pe.run_deep_research(
+                topic=str(args.get("topic") or "").strip(),
+                second_brain=sb,
+                vector_engine=ve,
+            )
+            return json.dumps(res, ensure_ascii=False)
+
+        if name == "digest_url":
+            from brain_notes import SecondBrainStore
+            from proactive_engine import ProactiveEngine
+            from vector_engine import VectorRecallEngine
+
+            pe = ProactiveEngine(store.workspace_dir, auto_init=False)
+            sb = SecondBrainStore(store.workspace_dir, auto_init=False)
+            ve = VectorRecallEngine(store.workspace_dir, auto_init=False)
+            res = await pe.digest_url(
+                url=str(args.get("url") or "").strip(),
+                second_brain=sb,
+                vector_engine=ve,
+            )
+            return json.dumps(res, ensure_ascii=False)
 
         return json.dumps({"error": f"Unknown tool '{name}'"})
     except Exception as exc:

@@ -41,6 +41,7 @@ from intel_engine import IntelEngine, check_resource_guard
 from learning_engine import SelfLearningEngine
 from live_telemetry import LiveTelemetryService, _now_wib_iso, _run_cli_path, probe_tailscale_nodes
 from ops_engine import OpsEngine
+from proactive_engine import ProactiveEngine
 from snapshot_store import SnapshotStore
 from vector_engine import VectorRecallEngine
 from voice_engine import VOICE_CATALOG, synthesize_speech_with_meta, transcribe_audio
@@ -269,6 +270,56 @@ class OcrExtractRequest(BaseModel):
     filename: str = Field(default="upload.png", max_length=160)
 
 
+class AlertRuleCreateRequest(BaseModel):
+    label: str = Field(min_length=3, max_length=120)
+    kind: str = Field(min_length=3, max_length=40)
+    target: str = Field(default="", max_length=60)
+    operator: str = Field(default="lte", max_length=8)
+    threshold: float = Field(default=0.0)
+    cooldown_minutes: int = Field(default=180, ge=10, le=10080)
+
+
+class AlertEvaluateRequest(BaseModel):
+    notify_telegram: bool = True
+
+
+class KulonAutoDraftRequest(BaseModel):
+    course: str = Field(min_length=1, max_length=120)
+    title: str = Field(min_length=1, max_length=160)
+    prompt: str = Field(default="", max_length=4000)
+    lecturer: str = Field(default="", max_length=120)
+    filename: str = Field(default="", max_length=120)
+
+
+class CalendarEventCreateRequest(BaseModel):
+    title: str = Field(min_length=2, max_length=160)
+    start_iso: str = Field(min_length=8, max_length=40)
+    end_iso: str = Field(default="", max_length=40)
+    notes: str = Field(default="", max_length=500)
+
+
+class PodcastGenerateRequest(BaseModel):
+    send_to_telegram: bool = True
+
+
+class UrlDigestRequest(BaseModel):
+    url: str = Field(min_length=8, max_length=2000)
+    send_to_telegram: bool = False
+
+
+class ClipboardSetRequest(BaseModel):
+    text: str = Field(default="", max_length=20_000)
+    device: str = Field(default="web", max_length=40)
+
+
+class DeepResearchRequest(BaseModel):
+    topic: str = Field(min_length=4, max_length=200)
+
+
+class WeeklyWrappedRequest(BaseModel):
+    send_to_telegram: bool = True
+
+
 def _sse_event(event: str, payload: dict[str, Any]) -> str:
     return f"event: {event}\ndata: {json.dumps(payload)}\n\n"
 
@@ -338,6 +389,7 @@ def create_app(
     intel_engine = IntelEngine(workspace_dir=resolved_workspace, auto_init=False)
     second_brain = SecondBrainStore(workspace_dir=resolved_workspace, auto_init=False)
     ops_engine = OpsEngine(workspace_dir=resolved_workspace, auto_init=False)
+    proactive_engine = ProactiveEngine(workspace_dir=resolved_workspace, auto_init=False)
     learning_engine = SelfLearningEngine(workspace_dir=resolved_workspace, auto_init=False)
     vector_engine = VectorRecallEngine(workspace_dir=resolved_workspace, auto_init=False)
     compute_mesh = ComputeMeshStore(workspace_dir=resolved_workspace, auto_init=False)
@@ -1728,6 +1780,209 @@ def create_app(
             return compute_mesh.enqueue_diagnostic_job()
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/ops/alerts")
+    async def get_ops_alerts() -> dict[str, Any]:
+        return {
+            "ok": True,
+            "rules": proactive_engine.list_alert_rules(),
+            "events": proactive_engine.list_alert_events(limit=30),
+        }
+
+    @app.post("/api/ops/alerts/rules", dependencies=[Depends(require_auth)])
+    async def post_ops_alert_rule(body: AlertRuleCreateRequest) -> dict[str, Any]:
+        try:
+            rule = proactive_engine.add_alert_rule(
+                label=body.label,
+                kind=body.kind,
+                target=body.target,
+                operator=body.operator,
+                threshold=body.threshold,
+                cooldown_minutes=body.cooldown_minutes,
+            )
+            return {"ok": True, "rule": rule}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.delete("/api/ops/alerts/rules/{rule_id}", dependencies=[Depends(require_auth)])
+    async def delete_ops_alert_rule(rule_id: int) -> dict[str, Any]:
+        deleted = proactive_engine.delete_alert_rule(rule_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Alert rule not found")
+        return {"ok": True, "deleted": rule_id}
+
+    @app.post("/api/ops/alerts/evaluate", dependencies=[Depends(require_auth)])
+    async def post_ops_alerts_evaluate(body: AlertEvaluateRequest | None = None) -> dict[str, Any]:
+        notify = body.notify_telegram if body is not None else True
+        return await proactive_engine.evaluate_alerts(
+            ops_engine=ops_engine,
+            intel_engine=intel_engine,
+            campus_data=store.get_campus(),
+            notify_telegram=notify,
+        )
+
+    @app.post("/api/ops/kulon/auto-draft", dependencies=[Depends(require_auth)])
+    async def post_ops_kulon_auto_draft(body: KulonAutoDraftRequest) -> dict[str, Any]:
+        return await proactive_engine.auto_draft_kulon_response(
+            course=body.course,
+            title=body.title,
+            prompt=body.prompt,
+            lecturer=body.lecturer,
+            filename=body.filename,
+            ops_engine=ops_engine,
+            second_brain=second_brain,
+            vector_engine=vector_engine if resolved_live else None,
+        )
+
+    @app.get("/api/ops/calendar/feed.ics")
+    async def get_ops_calendar_ics() -> Response:
+        tasks = store.list_ephemeral_tasks()
+        ics_body = proactive_engine.build_combined_ics_feed(tasks=tasks)
+        return Response(
+            content=ics_body,
+            media_type="text/calendar; charset=utf-8",
+            headers={
+                "Content-Disposition": 'inline; filename="aoi-calendar.ics"',
+                "Cache-Control": "no-cache",
+            },
+        )
+
+    @app.get("/api/ops/calendar/events")
+    async def get_ops_calendar_events() -> dict[str, Any]:
+        return {"ok": True, "events": proactive_engine.list_calendar_events()}
+
+    @app.post("/api/ops/calendar/events", dependencies=[Depends(require_auth)])
+    async def post_ops_calendar_event(body: CalendarEventCreateRequest) -> dict[str, Any]:
+        try:
+            evt = proactive_engine.add_calendar_event(
+                title=body.title,
+                start_iso=body.start_iso,
+                end_iso=body.end_iso,
+                notes=body.notes,
+            )
+            return {"ok": True, "event": evt}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/ops/gmail/digest")
+    async def get_ops_gmail_digest(limit: int = Query(default=8, ge=1, le=20)) -> dict[str, Any]:
+        return await asyncio.to_thread(proactive_engine.fetch_gmail_digest, limit)
+
+    @app.get("/api/ops/github/activity")
+    async def get_ops_github_activity(
+        username: str = Query(default="halfthew0rldaway", min_length=1, max_length=60),
+        force: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        return await proactive_engine.get_github_activity(username=username, force=force)
+
+    @app.post("/api/ops/briefing/podcast", dependencies=[Depends(require_auth)])
+    async def post_ops_briefing_podcast(body: PodcastGenerateRequest | None = None) -> dict[str, Any]:
+        send_tg = body.send_to_telegram if body is not None else True
+        return await proactive_engine.generate_morning_podcast(
+            ops_engine=ops_engine,
+            intel_engine=intel_engine,
+            campus_data=store.get_campus(),
+            send_to_telegram=send_tg,
+        )
+
+    @app.get("/api/ops/briefing/podcast/latest")
+    async def get_ops_briefing_podcast_latest() -> FileResponse:
+        if not proactive_engine.podcast_dir.is_dir():
+            raise HTTPException(status_code=404, detail="No morning podcast generated yet")
+        mp3s = sorted(proactive_engine.podcast_dir.glob("morning-brief-*.mp3"), reverse=True)
+        if not mp3s:
+            raise HTTPException(status_code=404, detail="No morning podcast generated yet")
+        return FileResponse(
+            mp3s[0],
+            media_type="audio/mpeg",
+            filename=mp3s[0].name,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/api/ops/digest/url", dependencies=[Depends(require_auth)])
+    async def post_ops_digest_url(body: UrlDigestRequest) -> dict[str, Any]:
+        try:
+            return await proactive_engine.digest_url(
+                url=body.url,
+                second_brain=second_brain,
+                vector_engine=vector_engine if resolved_live else None,
+                ops_engine=ops_engine,
+                send_to_telegram=body.send_to_telegram,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.get("/api/ops/clipboard")
+    async def get_ops_clipboard() -> dict[str, Any]:
+        return proactive_engine.get_clipboard()
+
+    @app.post("/api/ops/clipboard", dependencies=[Depends(require_auth)])
+    async def post_ops_clipboard(body: ClipboardSetRequest) -> dict[str, Any]:
+        return proactive_engine.set_clipboard(text=body.text, device=body.device)
+
+    @app.post("/api/ops/macros/{macro_id}", dependencies=[Depends(require_auth)])
+    async def post_ops_macro(macro_id: str) -> dict[str, Any]:
+        clean = macro_id.strip().lower()
+        steps: list[dict[str, Any]] = []
+        if clean == "coding_mode":
+            proto_res = await run_protocol("workshop", hours=3.0)
+            steps.append({"step": "protocol_workshop", "ok": bool(proto_res.get("ok"))})
+            return {"ok": True, "macro": clean, "summary": "Coding Mode activated (Workshop protocol 3h).", "steps": steps}
+        if clean == "health_sweep":
+            alerts_res = await proactive_engine.evaluate_alerts(
+                ops_engine=ops_engine,
+                intel_engine=intel_engine,
+                campus_data=store.get_campus(),
+                notify_telegram=False,
+            )
+            steps.append({"step": "alerts_sweep", "triggered": alerts_res.get("triggered_count", 0)})
+            if resolved_live:
+                vec_res = await asyncio.to_thread(
+                    vector_engine.sync_all,
+                    learning_engine=learning_engine,
+                    second_brain=second_brain,
+                    intel_engine=intel_engine,
+                    store=store,
+                    force=False,
+                )
+                steps.append({"step": "vector_sync", "ok": bool(vec_res.get("ok"))})
+            return {"ok": True, "macro": clean, "summary": f"Health Sweep complete ({alerts_res.get('triggered_count', 0)} alerts).", "steps": steps}
+        if clean == "kulon_fresh":
+            sync_res = await ops_engine.sync_kulon_now()
+            steps.append({"step": "kulon_sync", "ok": bool(sync_res.get("ok"))})
+            return {"ok": bool(sync_res.get("ok")), "macro": clean, "summary": sync_res.get("summary") or "Kulon sync triggered.", "steps": steps}
+        if clean in {"lock_pc", "sleep_pc"}:
+            action = "pc_lock" if clean == "lock_pc" else "pc_sleep"
+            res = await run_node_action(action)
+            steps.append({"step": action, "ok": bool(res.get("ok")), "detail": res.get("stderr") or res.get("stdout") or ""})
+            return {"ok": bool(res.get("ok")), "macro": clean, "summary": f"Dispatched {action} to Windows PC.", "steps": steps}
+        raise HTTPException(
+            status_code=422,
+            detail="Unsupported macro. Allowed: coding_mode, health_sweep, kulon_fresh, lock_pc, sleep_pc",
+        )
+
+    @app.post("/api/ops/research/deep", dependencies=[Depends(require_auth)])
+    async def post_ops_deep_research(body: DeepResearchRequest) -> dict[str, Any]:
+        try:
+            return await proactive_engine.run_deep_research(
+                topic=body.topic,
+                second_brain=second_brain,
+                vector_engine=vector_engine if resolved_live else None,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @app.post("/api/ops/wrapped/weekly", dependencies=[Depends(require_auth)])
+    async def post_ops_weekly_wrapped(body: WeeklyWrappedRequest | None = None) -> dict[str, Any]:
+        send_tg = body.send_to_telegram if body is not None else True
+        return await proactive_engine.generate_weekly_wrapped(
+            learning_engine=learning_engine,
+            ops_engine=ops_engine,
+            second_brain=second_brain,
+            vector_engine=vector_engine if resolved_live else None,
+            campus_data=store.get_campus(),
+            send_to_telegram=send_tg,
+        )
 
     @app.post("/api/voice/tts")
     async def post_voice_tts(body: VoiceTtsRequest) -> Response:

@@ -1082,3 +1082,119 @@ export type AutomationRuleItem = {
   last_triggered_at: string;
 };
 
+export type AlertRuleItem = {
+  id: number;
+  label: string;
+  kind: "market_price_idr" | "market_price_usd" | "market_change_abs" | "commute_rain" | "bom_target";
+  target: string;
+  operator: "lte" | "gte";
+  threshold: number;
+  cooldown_minutes: number;
+  enabled: number;
+  last_triggered_at?: string | null;
+  created_at: string;
+};
+
+export type AlertEventItem = {
+  id: number;
+  rule_key: string;
+  title: string;
+  message: string;
+  delivered_telegram: number;
+  created_at: string;
+};
+
+export type ProactiveAlertsResponse = {
+  ok: boolean;
+  rules: AlertRuleItem[];
+  events: AlertEventItem[];
+};
+
+export type CustomCalendarEventItem = {
+  id: string;
+  title: string;
+  start_iso: string;
+  end_iso: string;
+  notes: string;
+  created_at?: string;
+};
+
+export type GithubActivityResponse = {
+  ok: boolean;
+  username: string;
+  cached?: boolean;
+  stale?: boolean;
+  error?: string;
+  repos: Array<{
+    name: string;
+    language?: string | null;
+    stars: number;
+    open_issues: number;
+    pushed_at: string;
+    url: string;
+  }>;
+  events: Array<{
+    type: string;
+    repo: string;
+    created_at: string;
+    summary: string;
+  }>;
+  checked_at?: string;
+};
+
+export type GmailDigestResponse = {
+  ok: boolean;
+  configured: boolean;
+  note?: string;
+  error?: string;
+  messages: Array<{
+    subject: string;
+    from: string;
+    date: string;
+  }>;
+  checked_at?: string;
+};
+
+export type MorningPodcastResponse = {
+  ok: boolean;
+  filename?: string;
+  size_kb?: number;
+  script: string;
+  telegram_sent?: boolean;
+  error?: string;
+  generated_at?: string;
+};
+
+export type UrlDigestResponse = {
+  ok: boolean;
+  title?: string;
+  url: string;
+  tldr?: string;
+  note_key?: string;
+  error?: string;
+  digested_at?: string;
+};
+
+export type UniversalClipboardResponse = {
+  ok: boolean;
+  text: string;
+  device: string;
+  updated_at: string;
+};
+
+export type DeepResearchResponse = {
+  ok: boolean;
+  topic: string;
+  report: string;
+  sources_counts: { local: number; web: number; arxiv: number };
+  note_key: string;
+  generated_at: string;
+};
+
+export type WeeklyWrappedResponse = {
+  ok: boolean;
+  week: string;
+  markdown: string;
+  telegram_sent: boolean;
+  generated_at: string;
+};

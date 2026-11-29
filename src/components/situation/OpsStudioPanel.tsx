@@ -19,10 +19,12 @@ import {
   Terminal,
   Trash2,
   Video,
+  Zap,
 } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/ui/empty-state";
+import { ProactiveHubTab } from "@/components/situation/ProactiveHubTab";
 import { SelfLearningPanel } from "@/components/situation/SelfLearningPanel";
 import { ApiAuthError, nexusApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -42,7 +44,7 @@ export interface OpsStudioPanelProps {
   onAskFriday?: (prompt: string) => void;
 }
 
-type OpsTab = "commute" | "kulon" | "drops" | "telegram" | "learning" | "automations";
+type OpsTab = "commute" | "kulon" | "proactive" | "drops" | "telegram" | "learning" | "automations";
 
 const DROPS_CACHE_KEY = "aoi_quick_drops_cache_v1";
 const IS_JSDOM =
@@ -98,6 +100,7 @@ export function OpsStudioPanel({
   const [draftCourse, setDraftCourse] = React.useState("UNDIRA");
   const [draftMessage, setDraftMessage] = React.useState("");
   const [draftSaving, setDraftSaving] = React.useState(false);
+  const [draftAutoBusy, setDraftAutoBusy] = React.useState(false);
 
   // Quick Drop state
   const [drops, setDrops] = React.useState<QuickDropItem[]>(() => loadCachedDrops());
@@ -445,11 +448,39 @@ export function OpsStudioPanel({
   const tabs: Array<{ id: OpsTab; label: string; icon: React.ReactNode }> = [
     { id: "commute", label: "Commute Radar", icon: <CloudRain className="size-3.5" /> },
     { id: "kulon", label: "Kulon Studio", icon: <GraduationCap className="size-3.5" /> },
+    { id: "proactive", label: "Proactive Hub", icon: <Zap className="size-3.5" /> },
     { id: "drops", label: "Quick Drop", icon: <Clipboard className="size-3.5" /> },
     { id: "telegram", label: "Telegram Sync", icon: <Send className="size-3.5" /> },
     { id: "learning", label: "Self-Learning", icon: <Brain className="size-3.5" /> },
     { id: "automations", label: "Automations & Logs", icon: <Terminal className="size-3.5" /> },
   ];
+
+  const handleAutoDraftKulon = async () => {
+    if (!draftTitle.trim()) {
+      setBannerError("Enter a forum or assignment title first to run Auto-Draft AI.");
+      return;
+    }
+    setDraftAutoBusy(true);
+    setBannerError(null);
+    try {
+      const res = await nexusApi.autoDraftKulonResponse({
+        course: draftCourse.trim() || "UNDIRA",
+        title: draftTitle.trim(),
+        prompt: draftMessage.trim() || selectedDraft?.prompt || draftTitle.trim(),
+        lecturer: selectedDraft?.lecturer || "",
+        filename: selectedDraft?.filename || "",
+      });
+      if (res.draft?.message) {
+        setDraftMessage(res.draft.message);
+      }
+      await loadKulon();
+    } catch (err) {
+      if (err instanceof ApiAuthError) onAuthRequired();
+      else setBannerError(err instanceof Error ? err.message : "Auto-Draft AI failed");
+    } finally {
+      setDraftAutoBusy(false);
+    }
+  };
 
   return (
     <section
@@ -756,7 +787,16 @@ export function OpsStudioPanel({
                   required
                   className="w-full rounded-md border border-[var(--border-default)] bg-[var(--surface-1)] p-2.5 text-xs leading-relaxed text-[var(--text-primary)]"
                 />
-                <div className="flex justify-end gap-2">
+                <div className="flex flex-wrap justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleAutoDraftKulon()}
+                    disabled={draftAutoBusy || draftSaving}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--accent-signal)]/40 bg-[var(--accent-muted)] px-3 text-xs font-medium text-[var(--accent-soft)] hover:brightness-110 disabled:opacity-50"
+                  >
+                    <Sparkles className="size-3.5" />
+                    <span>{draftAutoBusy ? "Drafting with Second Brain..." : "Auto-Draft AI"}</span>
+                  </button>
                   <button
                     type="submit"
                     disabled={draftSaving}
@@ -1249,6 +1289,11 @@ export function OpsStudioPanel({
               </pre>
             </div>
           </div>
+        )}
+
+        {/* ── TAB: PROACTIVE HUB ───────────────────────────────────────── */}
+        {activeTab === "proactive" && (
+          <ProactiveHubTab onAuthRequired={onAuthRequired} />
         )}
       </div>
     </section>

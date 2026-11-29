@@ -1,4 +1,5 @@
 import type {
+  AlertRuleItem,
   AutomationsOverviewResponse,
   CanonicalIntelNode,
   CausalEdge,
@@ -8,7 +9,11 @@ import type {
   ChatThread,
   CommuteRadarResponse,
   CouncilStreamEvent,
+  CustomCalendarEventItem,
+  DeepResearchResponse,
   DoctorReport,
+  GithubActivityResponse,
+  GmailDigestResponse,
   HealthStatus,
   IntelLiveProgress,
   IntelResourceGuard,
@@ -19,9 +24,11 @@ import type {
   LiveMarketsResponse,
   LiveTelemetryResponse,
   MemoryGraphData,
+  MorningPodcastResponse,
   NodeActionResult,
   NodesResponse,
   PocketDockTask,
+  ProactiveAlertsResponse,
   ProtocolMode,
   ProtocolState,
   PulseData,
@@ -33,7 +40,10 @@ import type {
   TelegramInboundSyncResponse,
   TelegramSendResponse,
   TelegramStatusResponse,
+  UniversalClipboardResponse,
+  UrlDigestResponse,
   VectorStatusResponse,
+  WeeklyWrappedResponse,
 } from "@/types/nexus";
 
 const TOKEN_STORAGE_KEY = "nexus_bridge_token";
@@ -1183,6 +1193,130 @@ export const nexusApi = {
     return requestJson("/api/os/ambient", {
       method: "POST",
       body: JSON.stringify(payload),
+    });
+  },
+
+  // ── Proactive Hub (Alerts, Auto-Draft, Calendar, GitHub, Podcast, Digest, Research, Wrapped) ──
+  fetchProactiveAlerts(): Promise<ProactiveAlertsResponse> {
+    return requestJson<ProactiveAlertsResponse>("/api/ops/alerts");
+  },
+
+  createAlertRule(payload: {
+    label: string;
+    kind: AlertRuleItem["kind"];
+    target: string;
+    operator: "lte" | "gte";
+    threshold: number;
+    cooldown_minutes?: number;
+  }): Promise<{ ok: boolean; rule: AlertRuleItem }> {
+    return requestJson("/api/ops/alerts/rules", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteAlertRule(ruleId: number): Promise<{ ok: boolean; deleted: number }> {
+    return requestJson(`/api/ops/alerts/rules/${ruleId}`, { method: "DELETE" });
+  },
+
+  evaluateProactiveAlerts(notify_telegram = true): Promise<{
+    ok: boolean;
+    triggered_count: number;
+    delivered_telegram: number;
+    checked_at: string;
+  }> {
+    return requestJson("/api/ops/alerts/evaluate", {
+      method: "POST",
+      body: JSON.stringify({ notify_telegram }),
+    });
+  },
+
+  autoDraftKulonResponse(payload: {
+    course: string;
+    title: string;
+    prompt: string;
+    lecturer?: string;
+    filename?: string;
+  }): Promise<{
+    ok: boolean;
+    draft: { filename: string; course: string; title: string; message: string; saved_at?: string };
+    grounded_notes_used: number;
+    generated_at: string;
+  }> {
+    return requestJson("/api/ops/kulon/auto-draft", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  fetchCalendarEvents(): Promise<{ ok: boolean; events: CustomCalendarEventItem[] }> {
+    return requestJson("/api/ops/calendar/events");
+  },
+
+  createCalendarEvent(payload: {
+    title: string;
+    start_iso: string;
+    end_iso?: string;
+    notes?: string;
+  }): Promise<{ ok: boolean; event: CustomCalendarEventItem }> {
+    return requestJson("/api/ops/calendar/events", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  fetchGmailDigest(limit = 8): Promise<GmailDigestResponse> {
+    return requestJson<GmailDigestResponse>(`/api/ops/gmail/digest?limit=${limit}`);
+  },
+
+  fetchGithubActivity(username = "halfthew0rldaway", force = false): Promise<GithubActivityResponse> {
+    return requestJson<GithubActivityResponse>(
+      `/api/ops/github/activity?username=${encodeURIComponent(username)}&force=${force ? "true" : "false"}`,
+    );
+  },
+
+  generateMorningPodcast(send_to_telegram = true): Promise<MorningPodcastResponse> {
+    return requestJson<MorningPodcastResponse>("/api/ops/briefing/podcast", {
+      method: "POST",
+      body: JSON.stringify({ send_to_telegram }),
+    });
+  },
+
+  digestWatchLaterUrl(url: string, send_to_telegram = false): Promise<UrlDigestResponse> {
+    return requestJson<UrlDigestResponse>("/api/ops/digest/url", {
+      method: "POST",
+      body: JSON.stringify({ url, send_to_telegram }),
+    });
+  },
+
+  fetchUniversalClipboard(): Promise<UniversalClipboardResponse> {
+    return requestJson<UniversalClipboardResponse>("/api/ops/clipboard");
+  },
+
+  setUniversalClipboard(text: string, device = "web"): Promise<UniversalClipboardResponse> {
+    return requestJson<UniversalClipboardResponse>("/api/ops/clipboard", {
+      method: "POST",
+      body: JSON.stringify({ text, device }),
+    });
+  },
+
+  runRemoteMacro(
+    macroId: "coding_mode" | "health_sweep" | "kulon_fresh" | "lock_pc" | "sleep_pc",
+  ): Promise<{ ok: boolean; macro: string; summary: string }> {
+    return requestJson(`/api/ops/macros/${encodeURIComponent(macroId)}`, { method: "POST" });
+  },
+
+  runDeepResearch(topic: string): Promise<DeepResearchResponse> {
+    return requestJson<DeepResearchResponse>("/api/ops/research/deep", {
+      method: "POST",
+      body: JSON.stringify({ topic }),
+    });
+  },
+
+  generateWeeklyWrapped(send_to_telegram = true): Promise<WeeklyWrappedResponse> {
+    return requestJson<WeeklyWrappedResponse>("/api/ops/wrapped/weekly", {
+      method: "POST",
+      body: JSON.stringify({ send_to_telegram }),
     });
   },
 };

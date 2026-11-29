@@ -1813,6 +1813,103 @@ def test_compute_mesh_leases_emergency_stop_and_eval_benchmark(tmp_path: Path) -
     assert estop.json()["cancelled_jobs"] >= 1
 
 
+def test_proactive_hub_all_nine_features(tmp_path: Path) -> None:
+    from friday_api import create_app
+
+    ws = _seed_workspace(tmp_path)
+    app = create_app(workspace_dir=ws, live_mode=False)
+    client = TestClient(app)
+
+    # 1. Proactive Smart Alerts CRUD + Evaluate
+    al0 = client.get("/api/ops/alerts")
+    assert al0.status_code == 200 and al0.json()["ok"] is True
+    assert len(al0.json()["rules"]) >= 2
+
+    created = client.post(
+        "/api/ops/alerts/rules",
+        json={
+            "label": "BTC Dip Alert",
+            "kind": "market_price_usd",
+            "target": "BTC",
+            "operator": "lte",
+            "threshold": 55000,
+            "cooldown_minutes": 60,
+        },
+    )
+    assert created.status_code == 200
+    rule_id = created.json()["rule"]["id"]
+
+    ev = client.post("/api/ops/alerts/evaluate", json={"notify_telegram": False})
+    assert ev.status_code == 200 and ev.json()["ok"] is True
+
+    deleted = client.delete(f"/api/ops/alerts/rules/{rule_id}")
+    assert deleted.status_code == 200 and deleted.json()["deleted"] == rule_id
+
+    # 2. One-Click Kulon Auto-Draft Co-Pilot
+    ad = client.post(
+        "/api/ops/kulon/auto-draft",
+        json={
+            "course": "Keamanan Sistem Informasi",
+            "title": "Pertemuan 10 SQL Injection",
+            "prompt": "Jelaskan mitigasi SQL Injection dengan prepared statements.",
+        },
+    )
+    assert ad.status_code == 200 and ad.json()["ok"] is True
+    assert ad.json()["draft"]["saved_at"]
+
+    # 3. Unified Calendar ICS Feed + Custom Event + Gmail Digest
+    ce = client.post(
+        "/api/ops/calendar/events",
+        json={"title": "UTS Keamanan Sistem", "start_iso": "2026-12-05T18:30:00"},
+    )
+    assert ce.status_code == 200 and ce.json()["ok"] is True
+    ics = client.get("/api/ops/calendar/feed.ics")
+    assert ics.status_code == 200
+    assert "BEGIN:VCALENDAR" in ics.text and "UTS Keamanan Sistem" in ics.text
+
+    gm = client.get("/api/ops/gmail/digest")
+    assert gm.status_code == 200 and gm.json()["ok"] is True
+
+    # 4. GitHub Dev Ops Activity Watcher
+    gh = client.get("/api/ops/github/activity?username=halfthew0rldaway")
+    assert gh.status_code == 200 and gh.json()["ok"] is True
+    assert len(gh.json()["repos"]) >= 1
+
+    # 5. Morning Podcast MP3 + Latest Audio Stream
+    pod = client.post("/api/ops/briefing/podcast", json={"send_to_telegram": False})
+    assert pod.status_code == 200 and pod.json()["ok"] is True
+    latest_mp3 = client.get("/api/ops/briefing/podcast/latest")
+    assert latest_mp3.status_code == 200
+    assert latest_mp3.headers["content-type"].startswith("audio/mpeg")
+
+    # 6. Watch-Later URL Auto-Digest -> Second Brain
+    dg = client.post(
+        "/api/ops/digest/url",
+        json={"url": "https://example.com/distributed-systems-rag"},
+    )
+    assert dg.status_code == 200 and dg.json()["ok"] is True
+    assert dg.json()["note_key"].startswith("digest:")
+
+    # 7. Universal Clipboard + Remote Macros
+    cb_set = client.post("/api/ops/clipboard", json={"text": "ssh ubuntu@100.111.24.88", "device": "fedora"})
+    assert cb_set.status_code == 200 and cb_set.json()["device"] == "fedora"
+    cb_get = client.get("/api/ops/clipboard")
+    assert cb_get.status_code == 200 and cb_get.json()["text"] == "ssh ubuntu@100.111.24.88"
+
+    mac = client.post("/api/ops/macros/health_sweep")
+    assert mac.status_code == 200 and mac.json()["ok"] is True
+
+    # 8. Deep Research Agent
+    dr = client.post("/api/ops/research/deep", json={"topic": "Qdrant Hybrid RAG Reranking"})
+    assert dr.status_code == 200 and dr.json()["ok"] is True
+    assert dr.json()["sources_counts"]["arxiv"] >= 1
+
+    # 9. Weekly Wrapped
+    ww = client.post("/api/ops/wrapped/weekly", json={"send_to_telegram": False})
+    assert ww.status_code == 200 and ww.json()["ok"] is True
+    assert "AOI Weekly Wrapped" in ww.json()["markdown"]
+
+
 
 
 

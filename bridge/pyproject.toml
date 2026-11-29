@@ -34,6 +34,7 @@ py-modules = [
   "ocr_engine",
   "ops_engine",
   "personal_os",
+  "proactive_engine",
   "snapshot_store",
   "vector_engine",
   "vector_worker",
