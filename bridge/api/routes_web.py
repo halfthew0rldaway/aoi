@@ -1,0 +1,145 @@
+"""Domain APIRouter module: routes_web."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import copy
+import json
+import os
+import time
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Any, AsyncIterator
+
+import httpx
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+
+from api.context import AppContext, sse_event as _sse_event
+from api.schemas import *  # noqa: F401,F403
+from cli_runner import (
+    ALLOWED_PROTOCOLS,
+    DEFAULT_NODES,
+    run_cli_json,
+    run_council,
+    run_graph_link,
+    run_graph_predict,
+    run_learn_forget,
+    run_node_action,
+    run_protocol,
+    run_sentinel,
+    run_sim,
+    run_verify_arbitrage,
+    validate_node_action,
+)
+from friday_chat import get_chat_status, stream_friday_chat
+from intel_engine import check_resource_guard
+from live_telemetry import _now_wib_iso, _run_cli_path, probe_tailscale_nodes
+from voice_engine import VOICE_CATALOG, synthesize_speech_with_meta, transcribe_audio
+from web_intelligence import route_research_mode
+
+
+def build_router(ctx: AppContext) -> APIRouter:
+    router = APIRouter()
+    resolved_workspace = ctx.workspace_dir
+    resolved_live = ctx.live_mode
+    resolved_pd_url = ctx.pocketdock_url
+    resolved_pd_key = ctx.pocketdock_key
+    resolved_token = ctx.api_token
+    store = ctx.store
+    telemetry_service = ctx.telemetry_service
+    intel_engine = ctx.intel_engine
+    second_brain = ctx.second_brain
+    ops_engine = ctx.ops_engine
+    proactive_engine = ctx.proactive_engine
+    learning_engine = ctx.learning_engine
+    vector_engine = ctx.vector_engine
+    compute_mesh = ctx.compute_mesh
+    personal_os = ctx.personal_os
+    web_intel = ctx.web_intel
+    require_auth = ctx.require_auth
+    require_private_artifact_auth = ctx.require_private_artifact_auth
+    _pd_headers = ctx.pd_headers
+    _check_pocketdock_reachable = ctx.check_pocketdock_reachable
+    _get_artifact_service = ctx.get_artifact_service
+    _artifact_error = ctx.artifact_error
+    _artifact_file = ctx.artifact_file
+
+    @router.get("/api/web/capabilities")
+    async def get_web_capabilities() -> dict[str, Any]:
+        return web_intel.get_capabilities()
+
+    @router.get("/api/web/cache/stats")
+    async def get_web_cache_stats() -> dict[str, Any]:
+        return web_intel.get_cache_stats()
+
+    @router.get("/api/web/route")
+    async def get_web_route(q: str = Query(..., min_length=1, max_length=400)) -> dict[str, Any]:
+        internal_hits = 0
+        if second_brain.db_path.is_file():
+            try:
+                internal_hits = len(second_brain.list_notes(query=q, limit=3))
+            except Exception:
+                pass
+        return {"ok": True, "query": q, "internal_hits": internal_hits, **route_research_mode(q, internal_hits=internal_hits)}
+
+    @router.post("/api/web/search", dependencies=[Depends(require_auth)])
+    async def post_web_search(body: WebSearchRequest) -> dict[str, Any]:
+        return await web_intel.search(
+            body.query,
+            category=body.category,
+            locale=body.locale,
+            limit=body.limit,
+            domain_filter=body.domain_filter,
+            exclude_domains=body.exclude_domains,
+            force_refresh=body.force_refresh,
+        )
+
+    @router.post("/api/web/fetch", dependencies=[Depends(require_auth)])
+    async def post_web_fetch(body: WebFetchRequest) -> dict[str, Any]:
+        return await web_intel.fetch_url(
+            body.url,
+            force_refresh=body.force_refresh,
+            allow_browser_escalation=body.allow_browser_escalation,
+        )
+
+    @router.post("/api/web/browse", dependencies=[Depends(require_auth)])
+    async def post_web_browse(body: WebFetchRequest) -> dict[str, Any]:
+        return await web_intel.browse_page(body.url)
+
+    @router.post("/api/web/research", dependencies=[Depends(require_auth)])
+    async def post_web_research(body: WebResearchRequest) -> dict[str, Any]:
+        try:
+            return await web_intel.research_topic(
+                topic=body.topic,
+                category=body.category,
+                max_queries=body.max_queries,
+                max_pages=body.max_pages,
+                session_id=body.session_id,
+                second_brain=second_brain,
+                vector_engine=vector_engine if resolved_live else None,
+                personal_os=personal_os,
+                assimilate=body.assimilate,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.get("/api/web/research/sessions")
+    async def get_web_research_sessions(limit: int = Query(default=20, ge=1, le=50)) -> dict[str, Any]:
+        return {"ok": True, "sessions": web_intel.list_research_sessions(limit=limit)}
+
+    @router.get("/api/web/research/sessions/{session_id}")
+    async def get_web_research_session(session_id: str) -> dict[str, Any]:
+        sess = web_intel.get_research_session(session_id)
+        if not sess:
+            raise HTTPException(status_code=404, detail="Research session not found")
+        return {"ok": True, "session": sess}
+
+    @router.post("/api/web/research/sessions/{session_id}/cancel", dependencies=[Depends(require_auth)])
+    async def post_web_research_cancel(session_id: str) -> dict[str, Any]:
+        return web_intel.cancel_research(session_id)
+
+    return router

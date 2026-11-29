@@ -1,0 +1,418 @@
+"""Pydantic request/response schemas and artifact size-limit middleware for AOI Bridge."""
+
+from __future__ import annotations
+
+import math
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from artifacts.models import ArtifactFormat, ArtifactSpec
+
+class ProtocolRequest(BaseModel):
+    mode: str
+    hours: float | None = Field(default=None, gt=0, le=8760)
+
+    @field_validator("hours")
+    @classmethod
+    def validate_hours_finite(cls, value: float | None) -> float | None:
+        if value is not None and not math.isfinite(value):
+            raise ValueError("hours must be a finite number")
+        return value
+
+
+class NodeActionRequest(BaseModel):
+    action: str
+    target: str | None = None
+
+
+class ForgetRequest(BaseModel):
+    query: str = Field(min_length=1)
+
+
+class LinkEdgeRequest(BaseModel):
+    cause: str = Field(min_length=1)
+    relation: str = Field(min_length=1)
+    effect: str = Field(min_length=1)
+    confidence: float = Field(default=0.8, ge=0.0, le=1.0)
+
+
+class SimRequest(BaseModel):
+    scenario: str = Field(min_length=1)
+
+
+class CouncilRequest(BaseModel):
+    topic: str = Field(min_length=1)
+    include_campus: bool = False
+    include_graph: bool = False
+    include_health: bool = False
+
+
+class PocketDockPushRequest(BaseModel):
+    tasks: list[dict[str, Any]]
+
+
+class IntelCrawlRequest(BaseModel):
+    categories: list[str] | None = None
+    force: bool = False
+    sync: bool = False
+
+
+class IntelNodeStatusRequest(BaseModel):
+    status: str = Field(min_length=1)
+
+
+class IntelNodePinRequest(BaseModel):
+    pinned: bool
+
+
+class IntelNodeProtectionRequest(BaseModel):
+    protected: bool
+    reason: str = Field(default="", max_length=160)
+
+
+class IntelNodeLifecycleRequest(BaseModel):
+    lifecycle_class: str = Field(min_length=1, max_length=40)
+
+
+class IntelCategoryProtectionRequest(BaseModel):
+    protected: bool
+
+
+class IntelCategoryLifecycleRequest(BaseModel):
+    lifecycle_class: str = Field(min_length=1, max_length=40)
+
+
+class IntelRollbackRequest(BaseModel):
+    batch_id: str | None = None
+
+
+class IntelSchedulerRequest(BaseModel):
+    enabled: bool
+
+
+class IntelWatchlistCreateRequest(BaseModel):
+    label: str = Field(min_length=1, max_length=140)
+    kind: str = Field(default="topic")
+    pattern: str = Field(min_length=1, max_length=200)
+    threshold: float | None = None
+
+
+class IntelToggleRequest(BaseModel):
+    enabled: bool
+
+
+class IntelCustomTopicRequest(BaseModel):
+    topic: str = Field(min_length=2, max_length=160)
+    category: str | None = None
+
+
+class IntelSystemdTimerRequest(BaseModel):
+    enabled: bool
+
+
+class VoiceTtsRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=3000)
+    lang: str = "auto"
+    voice_id: str | None = None
+    rate: float = Field(default=1.04, ge=0.75, le=1.5)
+
+
+class ChatAttachmentItem(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    mime_type: str = Field(default="text/plain", max_length=120)
+    data_base64: str | None = Field(default=None, max_length=8_500_000)
+    text_content: str | None = Field(default=None, max_length=120_000)
+
+
+class ChatMessageItem(BaseModel):
+    role: str
+    content: str = Field(default="", max_length=64000)
+
+    @field_validator("role")
+    @classmethod
+    def validate_role(cls, value: str) -> str:
+        if value not in {"user", "assistant"}:
+            raise ValueError("role must be 'user' or 'assistant'")
+        return value
+
+
+class ChatStreamRequest(BaseModel):
+    messages: list[ChatMessageItem] = Field(min_length=1, max_length=120)
+    include_memory: bool = True
+    include_pulse: bool = True
+    include_graph: bool = True
+    include_tasks: bool = True
+    voice_mode: bool = False
+    session_id: str | None = Field(default=None, max_length=80)
+    model: str | None = Field(default=None, max_length=120)
+    attachments: list[ChatAttachmentItem] = Field(default_factory=list, max_length=6)
+
+
+class BomTargetBudgetRequest(BaseModel):
+    target_price_idr: int = Field(ge=0, le=500_000_000)
+
+
+class BrainFolderRequest(BaseModel):
+    path: str = Field(min_length=1, max_length=400)
+    label: str | None = Field(default=None, max_length=80)
+
+
+class BrainUploadRequest(BaseModel):
+    filename: str = Field(min_length=1, max_length=160)
+    content: str | None = Field(default=None, max_length=250_000)
+    data_base64: str | None = Field(default=None, max_length=8_500_000)
+    folder_label: str = Field(default="Uploads & Kuliah", max_length=60)
+    tags: list[str] = Field(default_factory=list, max_length=12)
+
+
+class ChatThreadUpsertRequest(BaseModel):
+    id: str = Field(min_length=1, max_length=80)
+    title: str = Field(default="New conversation", max_length=120)
+    updatedAt: int = Field(default=0)
+    messages: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class ChatThreadsSyncRequest(BaseModel):
+    threads: list[ChatThreadUpsertRequest] = Field(default_factory=list)
+
+
+class AoiPreferencesUpdateRequest(BaseModel):
+    voice_preset: str | None = Field(default=None, max_length=80)
+    voice_lang: str | None = Field(default=None, max_length=16)
+    voice_rate: float | None = Field(default=None, ge=0.75, le=1.5)
+    auto_speak: bool | None = None
+    ai_model: str | None = Field(default=None, max_length=120)
+
+
+class QuickDropCreateRequest(BaseModel):
+    content: str = Field(default="", max_length=40_000)
+    title: str = Field(default="", max_length=120)
+    kind: str = Field(default="text")
+    source_device: str = Field(default="web", max_length=40)
+    file_name: str | None = Field(default=None, max_length=160)
+    mime_type: str | None = Field(default=None, max_length=100)
+    data_base64: str | None = Field(default=None, max_length=8_500_000)
+    pin_to_brain: bool = False
+
+
+class KulonDraftSaveRequest(BaseModel):
+    filename: str | None = Field(default=None, max_length=120)
+    course: str = Field(default="UNDIRA", max_length=120)
+    title: str = Field(min_length=1, max_length=160)
+    message: str = Field(min_length=1, max_length=60_000)
+    lecturer: str = Field(default="", max_length=120)
+    prompt: str = Field(default="", max_length=4_000)
+    subject: str = Field(default="", max_length=200)
+    url: str = Field(default="", max_length=500)
+
+
+class TelegramSendRequest(BaseModel):
+    text: str | None = Field(default=None, max_length=4_000)
+    kind: str = Field(default="custom")  # custom | morning_brief | bom | kulon
+
+
+class TelegramArtifactSendRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    artifact_id: str = Field(pattern=r"^[A-Za-z0-9_-]{24}$")
+    caption: str | None = Field(default=None, max_length=1_000)
+
+
+class LearningCandidateDecisionRequest(BaseModel):
+    decision: str = Field(min_length=1, max_length=20)
+
+
+class ReflexionCreateRequest(BaseModel):
+    symptom: str = Field(default="", max_length=260)
+    root_cause: str = Field(default="", max_length=260)
+    preventive_rule: str = Field(min_length=3, max_length=280)
+    trigger_keywords: list[str] | None = None
+
+
+class PredictionCreateRequest(BaseModel):
+    claim: str = Field(min_length=5, max_length=280)
+    domain: str = Field(default="general", max_length=32)
+    probability: float = Field(default=0.7, ge=0.05, le=0.95)
+    due_date: str = Field(default="", max_length=32)
+    causal_cause: str = Field(default="", max_length=80)
+    causal_effect: str = Field(default="", max_length=80)
+
+
+class PredictionResolveRequest(BaseModel):
+    outcome: str = Field(min_length=1, max_length=20)
+    note: str = Field(default="", max_length=240)
+
+
+class SkillCrystallizeRequest(BaseModel):
+    topic: str | None = Field(default=None, max_length=120)
+
+
+class PersonalFactCreateRequest(BaseModel):
+    fact: str = Field(min_length=6, max_length=280)
+    category: str = Field(default="context", max_length=24)
+    evidence: str = Field(default="manual", max_length=120)
+
+
+class OcrExtractRequest(BaseModel):
+    data_base64: str = Field(min_length=8)
+    mime_type: str = Field(default="image/png", max_length=80)
+    filename: str = Field(default="upload.png", max_length=160)
+
+
+class AlertRuleCreateRequest(BaseModel):
+    label: str = Field(min_length=3, max_length=120)
+    kind: str = Field(min_length=3, max_length=40)
+    target: str = Field(default="", max_length=60)
+    operator: str = Field(default="lte", max_length=8)
+    threshold: float = Field(default=0.0)
+    cooldown_minutes: int = Field(default=180, ge=10, le=10080)
+
+
+class AlertEvaluateRequest(BaseModel):
+    notify_telegram: bool = True
+
+
+class KulonAutoDraftRequest(BaseModel):
+    course: str = Field(min_length=1, max_length=120)
+    title: str = Field(min_length=1, max_length=160)
+    prompt: str = Field(default="", max_length=4000)
+    lecturer: str = Field(default="", max_length=120)
+    filename: str = Field(default="", max_length=120)
+
+
+class CalendarEventCreateRequest(BaseModel):
+    title: str = Field(min_length=2, max_length=160)
+    start_iso: str = Field(min_length=8, max_length=40)
+    end_iso: str = Field(default="", max_length=40)
+    notes: str = Field(default="", max_length=500)
+
+
+class PodcastGenerateRequest(BaseModel):
+    send_to_telegram: bool = True
+
+
+class UrlDigestRequest(BaseModel):
+    url: str = Field(min_length=8, max_length=2000)
+    send_to_telegram: bool = False
+
+
+class ClipboardSetRequest(BaseModel):
+    text: str = Field(default="", max_length=20_000)
+    device: str = Field(default="web", max_length=40)
+
+
+class DeepResearchRequest(BaseModel):
+    topic: str = Field(min_length=4, max_length=200)
+
+
+class WeeklyWrappedRequest(BaseModel):
+    send_to_telegram: bool = True
+
+
+class WebSearchRequest(BaseModel):
+    query: str = Field(min_length=2, max_length=280)
+    category: str = Field(default="general", max_length=32)
+    locale: str = Field(default="auto", max_length=12)
+    limit: int = Field(default=8, ge=1, le=15)
+    domain_filter: str = Field(default="", max_length=120)
+    exclude_domains: list[str] = Field(default_factory=list, max_length=10)
+    force_refresh: bool = False
+
+
+class WebFetchRequest(BaseModel):
+    url: str = Field(min_length=8, max_length=2048)
+    force_refresh: bool = False
+    allow_browser_escalation: bool = True
+
+
+class WebResearchRequest(BaseModel):
+    topic: str = Field(min_length=3, max_length=240)
+    category: str = Field(default="general", max_length=32)
+    max_queries: int = Field(default=3, ge=1, le=4)
+    max_pages: int = Field(default=3, ge=1, le=6)
+    session_id: str | None = Field(default=None, max_length=64)
+    assimilate: bool = True
+
+
+class ArtifactCreateRequest(BaseModel):
+    conversation_id: str = Field(min_length=1, max_length=256)
+    turn_id: str = Field(min_length=1, max_length=256)
+    spec: ArtifactSpec
+
+
+class ArtifactReviseRequest(BaseModel):
+    turn_id: str = Field(min_length=1, max_length=256)
+    spec: ArtifactSpec
+
+
+class ArtifactConvertRequest(BaseModel):
+    turn_id: str = Field(min_length=1, max_length=256)
+    target_format: ArtifactFormat
+
+
+class ArtifactRequestSizeLimitMiddleware:
+    """Bounds JSON artifact requests before FastAPI buffers or parses them."""
+
+    def __init__(self, app, *, max_body_bytes: int = 8_000_000) -> None:
+        self.app = app
+        self.max_body_bytes = max_body_bytes
+
+    async def __call__(self, scope, receive, send) -> None:
+        if (
+            scope["type"] != "http"
+            or scope.get("method") != "POST"
+            or not (scope.get("path") == "/api/artifacts" or scope.get("path", "").startswith("/api/artifacts/"))
+        ):
+            await self.app(scope, receive, send)
+            return
+
+        headers = {key.lower(): value for key, value in scope.get("headers", [])}
+        raw_length = headers.get(b"content-length")
+        if raw_length is not None:
+            try:
+                if int(raw_length) > self.max_body_bytes:
+                    await self._too_large(send)
+                    return
+            except ValueError:
+                await self._too_large(send)
+                return
+
+        messages = []
+        body_size = 0
+        while True:
+            message = await receive()
+            if message["type"] == "http.disconnect":
+                return
+            body_size += len(message.get("body", b""))
+            if body_size > self.max_body_bytes:
+                await self._too_large(send)
+                return
+            messages.append(message)
+            if not message.get("more_body", False):
+                break
+
+        message_index = 0
+
+        async def replay_receive():
+            nonlocal message_index
+            if message_index < len(messages):
+                message = messages[message_index]
+                message_index += 1
+                return message
+            return await receive()
+
+        await self.app(scope, replay_receive, send)
+
+    @staticmethod
+    async def _too_large(send) -> None:
+        payload = b'{"detail":"Artifact request body exceeds the 8 MB limit"}'
+        await send(
+            {
+                "type": "http.response.start",
+                "status": 413,
+                "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(payload)).encode())],
+            }
+        )
+        await send({"type": "http.response.body", "body": payload})
+

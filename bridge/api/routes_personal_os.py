@@ -1,0 +1,466 @@
+"""Domain APIRouter module: routes_personal_os."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import copy
+import json
+import os
+import time
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Any, AsyncIterator
+
+import httpx
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+
+from api.context import AppContext, sse_event as _sse_event
+from api.schemas import *  # noqa: F401,F403
+from cli_runner import (
+    ALLOWED_PROTOCOLS,
+    DEFAULT_NODES,
+    run_cli_json,
+    run_council,
+    run_graph_link,
+    run_graph_predict,
+    run_learn_forget,
+    run_node_action,
+    run_protocol,
+    run_sentinel,
+    run_sim,
+    run_verify_arbitrage,
+    validate_node_action,
+)
+from friday_chat import get_chat_status, stream_friday_chat
+from intel_engine import check_resource_guard
+from live_telemetry import _now_wib_iso, _run_cli_path, probe_tailscale_nodes
+from voice_engine import VOICE_CATALOG, synthesize_speech_with_meta, transcribe_audio
+from web_intelligence import route_research_mode
+
+
+def build_router(ctx: AppContext) -> APIRouter:
+    router = APIRouter()
+    resolved_workspace = ctx.workspace_dir
+    resolved_live = ctx.live_mode
+    resolved_pd_url = ctx.pocketdock_url
+    resolved_pd_key = ctx.pocketdock_key
+    resolved_token = ctx.api_token
+    store = ctx.store
+    telemetry_service = ctx.telemetry_service
+    intel_engine = ctx.intel_engine
+    second_brain = ctx.second_brain
+    ops_engine = ctx.ops_engine
+    proactive_engine = ctx.proactive_engine
+    learning_engine = ctx.learning_engine
+    vector_engine = ctx.vector_engine
+    compute_mesh = ctx.compute_mesh
+    personal_os = ctx.personal_os
+    web_intel = ctx.web_intel
+    require_auth = ctx.require_auth
+    require_private_artifact_auth = ctx.require_private_artifact_auth
+    _pd_headers = ctx.pd_headers
+    _check_pocketdock_reachable = ctx.check_pocketdock_reachable
+    _get_artifact_service = ctx.get_artifact_service
+    _artifact_error = ctx.artifact_error
+    _artifact_file = ctx.artifact_file
+
+    @router.get("/api/os/world-state")
+    async def get_os_world_state(
+        refresh: bool = Query(default=False),
+        domain: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        if refresh:
+            await asyncio.to_thread(
+                personal_os.refresh_world_state_from_sources,
+                store=store,
+                ops_engine=ops_engine,
+                compute_mesh=compute_mesh,
+                intel_engine=intel_engine,
+            )
+        return personal_os.get_world_state(domain=domain)
+
+    @router.post("/api/os/world-state", dependencies=[Depends(require_auth)])
+    async def post_os_world_state(body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            entry = personal_os.update_world_state(
+                domain=str(body.get("domain", "personal")),
+                key=str(body.get("key", "note")),
+                value=body.get("value"),
+                source=str(body.get("source", "api")),
+                ttl_minutes=int(body.get("ttl_minutes", 120)),
+                confidence=float(body.get("confidence", 1.0)),
+                state_kind=str(body.get("state_kind", "confirmed")),
+            )
+            return {"ok": True, "entry": entry}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.get("/api/os/projects")
+    async def get_os_projects() -> dict[str, Any]:
+        return {"ok": True, "projects": personal_os.list_projects()}
+
+    @router.post("/api/os/projects", dependencies=[Depends(require_auth)])
+    async def post_os_project(body: dict[str, Any]) -> dict[str, Any]:
+        name = str(body.get("name", "")).strip()
+        if not name:
+            raise HTTPException(status_code=422, detail="Project name is required")
+        proj = personal_os.upsert_project(
+            project_id=body.get("project_id"),
+            name=name,
+            repo_path=str(body.get("repo_path", "")),
+            branch=str(body.get("branch", "")),
+            summary=str(body.get("summary", "")),
+            status=str(body.get("status", "active")),
+            next_actions=body.get("next_actions"),
+        )
+        return {"ok": True, "project": proj}
+
+    @router.post("/api/os/projects/{project_id}/decisions", dependencies=[Depends(require_auth)])
+    async def post_os_project_decision(project_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            proj = personal_os.record_project_decision(
+                project_id,
+                decision=str(body.get("decision", "")),
+                rationale=str(body.get("rationale", "")),
+            )
+            return {"ok": True, "project": proj}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.post("/api/os/projects/{project_id}/handoff", dependencies=[Depends(require_auth)])
+    async def post_os_project_handoff(project_id: str) -> dict[str, Any]:
+        try:
+            handoff = personal_os.generate_project_handoff(project_id, active_tasks=ops_engine.list_pocketdock_tasks())
+            return {"ok": True, "handoff": handoff}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.get("/api/os/goals")
+    async def get_os_goals(status: str | None = Query(default=None)) -> dict[str, Any]:
+        return {"ok": True, "goals": personal_os.list_goals(status=status)}
+
+    @router.post("/api/os/goals", dependencies=[Depends(require_auth)])
+    async def post_os_goal(body: dict[str, Any]) -> dict[str, Any]:
+        title = str(body.get("title", "")).strip()
+        if not title:
+            raise HTTPException(status_code=422, detail="Goal title is required")
+        goal = personal_os.upsert_goal(
+            goal_id=body.get("goal_id"),
+            title=title,
+            domain=str(body.get("domain", "personal")),
+            priority=int(body.get("priority", 3)),
+            status=str(body.get("status", "active")),
+            progress_pct=int(body.get("progress_pct", 0)),
+            linked_project_id=str(body.get("linked_project_id", "")),
+            linked_task_ids=body.get("linked_task_ids"),
+            research_topics=body.get("research_topics"),
+            due_at=str(body.get("due_at", "")),
+            source=str(body.get("source", "user")),
+            notes=str(body.get("notes", "")),
+        )
+        return {"ok": True, "goal": goal}
+
+    @router.get("/api/os/proactive")
+    async def get_os_proactive(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+        return {"ok": True, "notifications": personal_os.list_proactive_notifications(limit=limit)}
+
+    @router.post("/api/os/proactive/evaluate", dependencies=[Depends(require_auth)])
+    async def post_os_proactive_evaluate() -> dict[str, Any]:
+        return personal_os.evaluate_proactive_triggers(ops_engine=ops_engine, store=store)
+
+    @router.post("/api/os/proactive/{notification_id}/feedback", dependencies=[Depends(require_auth)])
+    async def post_os_proactive_feedback(notification_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return personal_os.submit_proactive_feedback(notification_id, str(body.get("feedback", "")))
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.get("/api/os/automations")
+    async def get_os_automations() -> dict[str, Any]:
+        return {
+            "ok": True,
+            "rules": personal_os.list_automation_rules(),
+            "audit": personal_os.get_automation_audit(limit=30),
+        }
+
+    @router.post("/api/os/automations/rules", dependencies=[Depends(require_auth)])
+    async def post_os_automation_rule(body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            rule = personal_os.upsert_automation_rule(
+                rule_id=body.get("rule_id"),
+                name=str(body.get("name", "Untitled Rule")),
+                event_type=str(body.get("event_type", "manual")),
+                conditions=body.get("conditions"),
+                action_type=str(body.get("action_type", "")),
+                action_payload=body.get("action_payload"),
+                enabled=bool(body.get("enabled", True)),
+                cooldown_seconds=int(body.get("cooldown_seconds", 300)),
+                max_runs_per_hour=int(body.get("max_runs_per_hour", 6)),
+            )
+            return {"ok": True, "rule": rule}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.post("/api/os/automations/events", dependencies=[Depends(require_auth)])
+    async def post_os_automation_event(body: dict[str, Any]) -> dict[str, Any]:
+        return personal_os.evaluate_automation_event(
+            event_type=str(body.get("event_type", "")),
+            payload=body.get("payload"),
+            idempotency_key=str(body.get("idempotency_key", "")),
+            dry_run=bool(body.get("dry_run", False)),
+            ops_engine=ops_engine,
+            store=store,
+        )
+
+    @router.get("/api/os/workflows")
+    async def get_os_workflows() -> dict[str, Any]:
+        return {"ok": True, "workflows": personal_os.list_workflow_candidates()}
+
+    @router.post("/api/os/workflows/patterns", dependencies=[Depends(require_auth)])
+    async def post_os_workflow_pattern(body: dict[str, Any]) -> dict[str, Any]:
+        wf = personal_os.record_task_pattern(
+            title=str(body.get("title", "")),
+            steps=list(body.get("steps") or []),
+            description=str(body.get("description", "")),
+        )
+        return {"ok": True, "workflow": wf}
+
+    @router.post("/api/os/workflows/{workflow_id}/review", dependencies=[Depends(require_auth)])
+    async def post_os_workflow_review(workflow_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            wf = personal_os.review_workflow_candidate(workflow_id, str(body.get("decision", "")))
+            return {"ok": True, "workflow": wf}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.get("/api/os/inbox")
+    async def get_os_inbox(limit: int = Query(default=30, ge=1, le=100)) -> dict[str, Any]:
+        return {"ok": True, "items": personal_os.list_inbox_items(limit=limit)}
+
+    @router.post("/api/os/inbox", dependencies=[Depends(require_auth)])
+    async def post_os_inbox(body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return personal_os.ingest_inbox_item(
+                content=str(body.get("content", "")),
+                kind=str(body.get("kind", "auto")),
+                source_channel=str(body.get("source_channel", "web")),
+                ops_engine=ops_engine,
+                second_brain=second_brain,
+                learning_engine=learning_engine,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.get("/api/os/dossiers")
+    async def get_os_dossiers(limit: int = Query(default=20, ge=1, le=50)) -> dict[str, Any]:
+        return {"ok": True, "dossiers": personal_os.list_research_dossiers(limit=limit)}
+
+    @router.post("/api/os/dossiers", dependencies=[Depends(require_auth)])
+    async def post_os_dossier(body: dict[str, Any]) -> dict[str, Any]:
+        topic = str(body.get("topic", "")).strip()
+        if not topic:
+            raise HTTPException(status_code=422, detail="Topic is required")
+        dossier = personal_os.create_research_dossier(
+            topic=topic,
+            goal_id=str(body.get("goal_id", "")),
+            summary=str(body.get("summary", "")),
+            intel_engine=intel_engine,
+            second_brain=second_brain,
+        )
+        return {"ok": True, "dossier": dossier}
+
+    @router.post("/api/os/study-pack", dependencies=[Depends(require_auth)])
+    async def post_os_study_pack(body: dict[str, Any]) -> dict[str, Any]:
+        return personal_os.generate_study_pack(
+            topic=str(body.get("topic", "")),
+            mode=str(body.get("mode", "quiz")),
+            second_brain=second_brain,
+        )
+
+    @router.post("/api/os/ambient", dependencies=[Depends(require_auth)])
+    async def post_os_ambient(body: dict[str, Any]) -> dict[str, Any]:
+        return personal_os.set_ambient_context(
+            session_id=str(body.get("session_id", "web-session")),
+            device_label=str(body.get("device_label", "web-client")),
+            opted_in=bool(body.get("opted_in", False)),
+            context=body.get("context"),
+            ttl_minutes=int(body.get("ttl_minutes", 60)),
+        )
+
+    @router.get("/api/os/timeline")
+    async def get_os_timeline(
+        limit: int = Query(default=40, ge=1, le=150),
+        domain: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        return {"ok": True, "events": personal_os.get_timeline(limit=limit, domain=domain)}
+
+    @router.get("/api/os/capabilities")
+    async def get_os_capabilities() -> dict[str, Any]:
+        return personal_os.get_capability_registry(
+            vector_engine=vector_engine,
+            compute_mesh=compute_mesh,
+            ops_engine=ops_engine,
+        )
+
+    @router.post("/api/os/preview-action", dependencies=[Depends(require_auth)])
+    async def post_os_preview_action(body: dict[str, Any]) -> dict[str, Any]:
+        return personal_os.preview_action(
+            action_type=str(body.get("action_type", "")),
+            target=str(body.get("target", "")),
+            params=body.get("params"),
+        )
+
+    @router.post("/api/os/route", dependencies=[Depends(require_auth)])
+    async def post_os_route(body: dict[str, Any]) -> dict[str, Any]:
+        from friday_chat import route_intelligence_request
+
+        return {
+            "ok": True,
+            "route": route_intelligence_request(
+                str(body.get("message", "")),
+                has_attachments=bool(body.get("has_attachments", False)),
+                council_requested=bool(body.get("council_requested", False)),
+            ),
+        }
+
+    @router.post("/api/os/backup/create", dependencies=[Depends(require_auth)])
+    async def post_os_backup_create(body: dict[str, Any]) -> dict[str, Any]:
+        from cognitive_backup import create_cognitive_backup
+
+        passphrase = str(body.get("passphrase", ""))
+        try:
+            return await asyncio.to_thread(create_cognitive_backup, resolved_workspace, passphrase)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.post("/api/os/backup/verify", dependencies=[Depends(require_auth)])
+    async def post_os_backup_verify(body: dict[str, Any]) -> dict[str, Any]:
+        from cognitive_backup import verify_cognitive_backup
+
+        try:
+            return await asyncio.to_thread(
+                verify_cognitive_backup,
+                Path(str(body.get("path", ""))),
+                str(body.get("passphrase", "")),
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.post("/api/os/backup/restore", dependencies=[Depends(require_auth)])
+    async def post_os_backup_restore(body: dict[str, Any]) -> dict[str, Any]:
+        from cognitive_backup import restore_cognitive_backup
+
+        target = Path(str(body.get("target_workspace") or resolved_workspace))
+        try:
+            return await asyncio.to_thread(
+                restore_cognitive_backup,
+                Path(str(body.get("path", ""))),
+                str(body.get("passphrase", "")),
+                target,
+                dry_run=bool(body.get("dry_run", True)),
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.post("/api/os/proactive/deliver-telegram", dependencies=[Depends(require_auth)])
+    async def post_os_proactive_deliver_telegram(limit: int = Query(default=3, ge=1, le=10)) -> dict[str, Any]:
+        return await personal_os.deliver_proactive_to_telegram(ops_engine, limit=limit)
+
+    @router.post("/api/os/projects/{project_id}/sync-repo", dependencies=[Depends(require_auth)])
+    async def post_os_project_sync_repo(project_id: str) -> dict[str, Any]:
+        try:
+            return await asyncio.to_thread(personal_os.sync_repo_project_context, project_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.post("/api/os/goals/research", dependencies=[Depends(require_auth)])
+    async def post_os_goals_research() -> dict[str, Any]:
+        return await asyncio.to_thread(
+            personal_os.run_autonomous_goal_research,
+            intel_engine=intel_engine,
+            second_brain=second_brain,
+        )
+
+    @router.get("/api/os/tasks/sessions")
+    async def get_os_task_sessions(limit: int = Query(default=20, ge=1, le=50)) -> dict[str, Any]:
+        return {"ok": True, "sessions": personal_os.list_task_sessions(limit=limit)}
+
+    @router.post("/api/os/tasks/sessions", dependencies=[Depends(require_auth)])
+    async def post_os_task_session(body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            sess = personal_os.create_task_session(
+                title=str(body.get("title", "Resumable Task")),
+                steps=list(body.get("steps") or []),
+                max_retries=int(body.get("max_retries", 2)),
+                timeout_seconds=int(body.get("timeout_seconds", 30)),
+            )
+            return {"ok": True, "session": sess}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.post("/api/os/tasks/sessions/{session_id}/resume", dependencies=[Depends(require_auth)])
+    async def post_os_task_session_resume(
+        session_id: str,
+        max_steps: int | None = Query(default=None, ge=1, le=20),
+    ) -> dict[str, Any]:
+        try:
+            sess = personal_os.resume_task_session(
+                session_id,
+                ops_engine=ops_engine,
+                store=store,
+                max_steps=max_steps,
+            )
+            return {"ok": True, "session": sess}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.post("/api/os/tasks/sessions/{session_id}/cancel", dependencies=[Depends(require_auth)])
+    async def post_os_task_session_cancel(session_id: str) -> dict[str, Any]:
+        try:
+            return {"ok": True, "session": personal_os.cancel_task_session(session_id)}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.get("/api/os/search")
+    async def get_os_unified_search(
+        q: str = Query(..., min_length=1, max_length=240),
+        limit: int = Query(default=12, ge=1, le=30),
+    ) -> dict[str, Any]:
+        return await asyncio.to_thread(
+            personal_os.unified_search,
+            q,
+            learning_engine=learning_engine,
+            second_brain=second_brain,
+            intel_engine=intel_engine,
+            vector_engine=vector_engine,
+            limit=limit,
+        )
+
+    @router.get("/api/os/health")
+    async def get_os_health() -> dict[str, Any]:
+        return await asyncio.to_thread(
+            personal_os.get_integration_health,
+            vector_engine=vector_engine,
+            ops_engine=ops_engine,
+            compute_mesh=compute_mesh,
+        )
+
+    @router.get("/api/os/briefing")
+    async def get_os_briefing() -> dict[str, Any]:
+        return await asyncio.to_thread(
+            personal_os.generate_daily_briefing,
+            ops_engine=ops_engine,
+            learning_engine=learning_engine,
+            intel_engine=intel_engine,
+            store=store,
+        )
+
+    return router

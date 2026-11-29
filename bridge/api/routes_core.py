@@ -1,0 +1,615 @@
+"""Domain APIRouter module: routes_core."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import copy
+import json
+import os
+import time
+import uuid
+from datetime import datetime
+from pathlib import Path
+from typing import Any, AsyncIterator
+
+import httpx
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+
+from api.context import AppContext, sse_event as _sse_event
+from api.schemas import *  # noqa: F401,F403
+from cli_runner import (
+    ALLOWED_PROTOCOLS,
+    DEFAULT_NODES,
+    run_cli_json,
+    run_council,
+    run_graph_link,
+    run_graph_predict,
+    run_learn_forget,
+    run_node_action,
+    run_protocol,
+    run_sentinel,
+    run_sim,
+    run_verify_arbitrage,
+    validate_node_action,
+)
+from friday_chat import get_chat_status, stream_friday_chat
+from intel_engine import check_resource_guard
+from live_telemetry import _now_wib_iso, _run_cli_path, probe_tailscale_nodes
+from voice_engine import VOICE_CATALOG, synthesize_speech_with_meta, transcribe_audio
+from web_intelligence import route_research_mode
+
+
+def build_router(ctx: AppContext) -> APIRouter:
+    router = APIRouter()
+    resolved_workspace = ctx.workspace_dir
+    resolved_live = ctx.live_mode
+    resolved_pd_url = ctx.pocketdock_url
+    resolved_pd_key = ctx.pocketdock_key
+    resolved_token = ctx.api_token
+    store = ctx.store
+    telemetry_service = ctx.telemetry_service
+    intel_engine = ctx.intel_engine
+    second_brain = ctx.second_brain
+    ops_engine = ctx.ops_engine
+    proactive_engine = ctx.proactive_engine
+    learning_engine = ctx.learning_engine
+    vector_engine = ctx.vector_engine
+    compute_mesh = ctx.compute_mesh
+    personal_os = ctx.personal_os
+    web_intel = ctx.web_intel
+    require_auth = ctx.require_auth
+    require_private_artifact_auth = ctx.require_private_artifact_auth
+    _pd_headers = ctx.pd_headers
+    _check_pocketdock_reachable = ctx.check_pocketdock_reachable
+    _get_artifact_service = ctx.get_artifact_service
+    _artifact_error = ctx.artifact_error
+    _artifact_file = ctx.artifact_file
+
+    @router.get("/api/health")
+    async def get_health() -> dict[str, Any]:
+        return {
+            "ok": True,
+            "mode": "live" if resolved_live else "snapshot",
+            "workspace": str(resolved_workspace),
+            "db_ok": store.check_db_ok(),
+            "pocketdock_reachable": await _check_pocketdock_reachable(),
+            "auth_required": bool(resolved_token),
+        }
+
+    @router.get("/api/pulse")
+    async def get_pulse() -> dict[str, Any]:
+        return {
+            "mood": store.get_mood(),
+            "protocol": store.get_protocol(),
+            "profile": store.get_profile(),
+            "campus": store.get_campus() or telemetry_service.radar_cache.get("campus"),
+            "gaming": store.get_gaming() or telemetry_service.radar_cache.get("gaming"),
+            "github": store.get_github() or telemetry_service.radar_cache.get("github"),
+            "journey": store.get_journey(),
+        }
+
+    @router.get("/api/telemetry/live")
+    async def get_live_telemetry(force: bool = Query(default=False)) -> dict[str, Any]:
+        return await telemetry_service.get_live_snapshot(DEFAULT_NODES, force=force)
+
+    @router.get("/api/radar/status")
+    async def get_radar_status() -> dict[str, Any]:
+        return telemetry_service.radar_cache
+
+    @router.post("/api/radar/sync", dependencies=[Depends(require_auth)])
+    async def post_radar_sync() -> dict[str, Any]:
+        return await telemetry_service.sync_radar(force=True)
+
+    @router.post("/api/doctor/heal", dependencies=[Depends(require_auth)])
+    async def post_doctor_heal() -> dict[str, Any]:
+        return await telemetry_service.heal_doctor()
+
+    @router.post("/api/protocol", dependencies=[Depends(require_auth)])
+    async def post_protocol(body: ProtocolRequest) -> dict[str, Any]:
+        if body.mode not in ALLOWED_PROTOCOLS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid protocol mode '{body.mode}'. Allowed: {sorted(ALLOWED_PROTOCOLS)}",
+            )
+        if not resolved_live:
+            proto = store.set_protocol_overlay(body.mode, hours=body.hours)
+            return {"ok": True, "protocol": proto}
+
+        rc, stdout, stderr = await run_protocol(body.mode, hours=body.hours)
+        if rc != 0:
+            detail = stderr or stdout or f"friday-protocol failed with exit code {rc}"
+            raise HTTPException(status_code=502, detail=detail)
+
+        cli_proto: dict[str, Any] | None = None
+        if stdout:
+            try:
+                parsed = json.loads(stdout)
+                if isinstance(parsed, dict) and parsed.get("mode"):
+                    cli_proto = parsed
+            except json.JSONDecodeError:
+                pass
+        if cli_proto is None:
+            queried = await run_cli_json(["friday-protocol", "--json"])
+            if isinstance(queried, dict) and queried.get("mode"):
+                cli_proto = queried
+
+        proto = cli_proto if cli_proto is not None else store.get_protocol()
+        return {"ok": True, "protocol": proto}
+
+    @router.get("/api/nodes")
+    async def get_nodes() -> dict[str, Any]:
+        nodes = await probe_tailscale_nodes(DEFAULT_NODES)
+        sentinel: dict[str, Any] = {
+            "ssh_failed_count": 0,
+            "listening_ports": [18789, 18880, 18890],
+            "alerts": [],
+            "source": "tailscale" if any(n.get("last_seen") for n in nodes) else "snapshot",
+        }
+        if resolved_live:
+            live_sentinel = await run_sentinel()
+            if isinstance(live_sentinel, dict):
+                if isinstance(live_sentinel.get("nodes"), list):
+                    nodes = live_sentinel["nodes"]
+                sentinel = {
+                    "ssh_failed_count": int(live_sentinel.get("ssh_failed_count", 0)),
+                    "listening_ports": list(live_sentinel.get("listening_ports", [])),
+                    "alerts": list(live_sentinel.get("alerts", [])),
+                    "source": "live",
+                }
+        return {"nodes": nodes, "sentinel": sentinel}
+
+    @router.post("/api/nodes/{name}/action", dependencies=[Depends(require_auth)])
+    async def post_node_action(name: str, body: NodeActionRequest) -> dict[str, Any]:
+        try:
+            validate_node_action(name, body.action, body.target)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if not resolved_live:
+            return {
+                "ok": True,
+                "node": name,
+                "action": body.action,
+                "output": {
+                    "preview": True,
+                    "target": body.target,
+                    "status": f"Simulated {body.action} on {name} (snapshot mode)",
+                },
+            }
+
+        output = await run_node_action(name, body.action, body.target)
+        ok = True
+        if isinstance(output, dict) and "returncode" in output:
+            ok = output["returncode"] == 0
+        return {"ok": ok, "node": name, "action": body.action, "output": output}
+
+    @router.get("/api/memory/graph")
+    async def get_memory_graph(q: str = Query(default="")) -> dict[str, Any]:
+        payload = store.get_memory_graph(q=q)
+        payload["intel_nodes"] = intel_engine.list_nodes(query=q, limit=None) if intel_engine.db_path.is_file() else []
+        payload["notes"] = second_brain.list_notes(query=q, limit=None) if second_brain.db_path.is_file() else []
+        return payload
+
+    @router.get("/api/brain/notes")
+    async def get_brain_notes(q: str = Query(default="")) -> dict[str, Any]:
+        if q.strip():
+            return {"ok": True, "notes": second_brain.list_notes(query=q, limit=None), "folders": second_brain.list_folders()}
+        return second_brain.get_status()
+
+    @router.post("/api/brain/sync", dependencies=[Depends(require_auth)])
+    async def post_brain_sync() -> dict[str, Any]:
+        res = second_brain.sync_folders()
+        return {"ok": True, **res, **second_brain.get_status()}
+
+    @router.post("/api/brain/folders", dependencies=[Depends(require_auth)])
+    async def post_brain_folder(body: BrainFolderRequest) -> dict[str, Any]:
+        try:
+            res = second_brain.add_folder(body.path, label=body.label)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {**res, **second_brain.get_status()}
+
+    @router.post("/api/brain/notes/upload", dependencies=[Depends(require_auth)])
+    async def post_brain_note_upload(body: BrainUploadRequest) -> dict[str, Any]:
+        raw_bytes = b""
+        if body.data_base64:
+            b64 = body.data_base64.split(",", 1)[1] if body.data_base64.startswith("data:") else body.data_base64
+            try:
+                raw_bytes = base64.b64decode(b64, validate=False)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid base64 payload: {exc}") from exc
+        elif body.content is not None:
+            raw_bytes = body.content.encode("utf-8")
+        else:
+            raise HTTPException(status_code=422, detail="Either content or data_base64 is required")
+        try:
+            note = second_brain.ingest_uploaded_file(
+                body.filename,
+                raw_bytes,
+                folder_label=body.folder_label,
+                extra_tags=body.tags,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "note": note}
+
+    @router.delete("/api/brain/notes/{note_id}", dependencies=[Depends(require_auth)])
+    async def delete_brain_note(note_id: int) -> dict[str, Any]:
+        return {"ok": second_brain.delete_note(note_id)}
+
+    @router.post("/api/memory/forget", dependencies=[Depends(require_auth)])
+    async def post_memory_forget(body: ForgetRequest) -> dict[str, Any]:
+        if not resolved_live:
+            removed = store.forget_overlay(body.query)
+            return {"ok": True, "removed": removed}
+        removed = await run_learn_forget(body.query)
+        return {"ok": True, "removed": removed}
+
+    @router.post("/api/memory/link", dependencies=[Depends(require_auth)])
+    async def post_memory_link(body: LinkEdgeRequest) -> dict[str, Any]:
+        if not resolved_live:
+            edge = store.link_overlay(
+                cause=body.cause,
+                relation=body.relation,
+                effect=body.effect,
+                confidence=body.confidence,
+            )
+            return {"ok": True, "edge": edge}
+
+        edge = await run_graph_link(body.cause, body.relation, body.effect, body.confidence)
+        if edge is None:
+            raise HTTPException(
+                status_code=502,
+                detail="friday-graph link failed in live mode",
+            )
+        return {"ok": True, "edge": edge}
+
+    @router.post("/api/sim", dependencies=[Depends(require_auth)])
+    async def post_sim(body: SimRequest) -> StreamingResponse:
+        async def event_stream() -> AsyncIterator[str]:
+            if resolved_live:
+                chains = await run_graph_predict(body.scenario)
+                if not chains:
+                    chains = store.predict_chain(body.scenario)
+            else:
+                chains = store.predict_chain(body.scenario)
+
+            matched_count = sum(len(c.get("chain", [])) for c in chains)
+            model_name = "friday-sim-live" if resolved_live else "local-bfs-preview"
+
+            yield _sse_event(
+                "telemetry",
+                {
+                    "scenario": body.scenario,
+                    "matched_count": matched_count,
+                    "model": model_name,
+                },
+            )
+            yield _sse_event("cascade", {"chains": chains})
+
+            if resolved_live:
+                sim_out = await run_sim(body.scenario)
+                if sim_out is not None:
+                    yield _sse_event(
+                        "response",
+                        {
+                            "scenario": body.scenario,
+                            "model": str(sim_out.get("model", model_name)),
+                            "friday_response": str(sim_out.get("friday_response", "")),
+                            "preview": False,
+                        },
+                    )
+                    return
+
+            if chains:
+                summary_lines = [
+                    f"- {step['from']} --[{step['relation']}]--> {step['to']} (conf {step['confidence']})"
+                    for item in chains
+                    for step in item["chain"]
+                ]
+                preview_text = (
+                    f"[LOCAL PREVIEW] Domino trace for '{body.scenario}' across "
+                    f"{matched_count} causal link(s):\n" + "\n".join(summary_lines)
+                )
+            else:
+                preview_text = (
+                    f"[LOCAL PREVIEW] No direct causal edges matched '{body.scenario}' in local snapshot."
+                )
+
+            yield _sse_event(
+                "response",
+                {
+                    "scenario": body.scenario,
+                    "model": model_name,
+                    "friday_response": preview_text,
+                    "preview": True,
+                },
+            )
+
+        return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+    @router.post("/api/council", dependencies=[Depends(require_auth)])
+    async def post_council(body: CouncilRequest) -> StreamingResponse:
+        context_parts: list[str] = []
+        if body.include_campus:
+            campus = store.get_campus()
+            context_parts.append(
+                f"Campus: {json.dumps(campus)}" if campus else "Campus: no cached campus data"
+            )
+        if body.include_graph:
+            graph = store.get_memory_graph(q=body.topic)
+            context_parts.append(
+                f"Graph: {len(graph['rules'])} rules, {len(graph['edges'])} edges"
+            )
+        if body.include_health:
+            profile = store.get_profile()
+            metrics = (profile or {}).get("user", {}).get("metrics", {})
+            context_parts.append(f"Health/Profile: {json.dumps(metrics)}")
+
+        full_topic = body.topic if not context_parts else f"{body.topic}\n\nContext:\n" + "\n".join(context_parts)
+
+        async def event_stream() -> AsyncIterator[str]:
+            if resolved_live:
+                models = await run_verify_arbitrage()
+                if not models:
+                    models = [
+                        {"id": "architect-live", "status": "ready", "latency_ms": 120},
+                        {"id": "skeptic-live", "status": "ready", "latency_ms": 145},
+                        {"id": "friday-prime", "status": "ready", "latency_ms": 110},
+                    ]
+                yield _sse_event("models", {"models": models})
+
+                council_out = await run_council(full_topic)
+                if isinstance(council_out, dict):
+                    for key, ev in (
+                        ("architect", "architect"),
+                        ("red_team", "red_team"),
+                        ("friday_prime_verdict", "verdict"),
+                    ):
+                        part = council_out.get(key, {})
+                        yield _sse_event(
+                            ev,
+                            {
+                                "model": str(part.get("model", ev)),
+                                "latency_ms": int(part.get("latency_ms", 0)),
+                                "response": str(part.get("response", "")),
+                                "preview": False,
+                            },
+                        )
+                    return
+
+            yield _sse_event(
+                "models",
+                {
+                    "models": [
+                        {"id": "snapshot-architect", "status": "preview", "latency_ms": 12},
+                        {"id": "snapshot-skeptic", "status": "preview", "latency_ms": 14},
+                        {"id": "snapshot-friday-prime", "status": "preview", "latency_ms": 10},
+                    ]
+                },
+            )
+            ctx_note = f" (context: {', '.join(context_parts)})" if context_parts else ""
+            yield _sse_event(
+                "architect",
+                {
+                    "model": "snapshot-architect",
+                    "latency_ms": 12,
+                    "response": f"[LOCAL PREVIEW] Structural plan for '{body.topic}'{ctx_note}:\n- Define measurable success criteria\n- Isolate irreversible changes behind dry-run checks",
+                    "preview": True,
+                },
+            )
+            yield _sse_event(
+                "red_team",
+                {
+                    "model": "snapshot-skeptic",
+                    "latency_ms": 14,
+                    "response": f"[LOCAL PREVIEW] Failure modes for '{body.topic}':\n- Watch for silent stale cache assumptions\n- Verify rollback path before execution",
+                    "preview": True,
+                },
+            )
+            yield _sse_event(
+                "verdict",
+                {
+                    "model": "snapshot-friday-prime",
+                    "latency_ms": 10,
+                    "response": f"[LOCAL PREVIEW] Consensus verdict on '{body.topic}':\n1. Run preflight validation on target state\n2. Execute primary milestone with telemetry check",
+                    "preview": True,
+                },
+            )
+
+        return StreamingResponse(event_stream(), media_type="text/event-stream")
+
+    @router.get("/api/pocketdock/tasks")
+    async def get_pocketdock_tasks() -> dict[str, Any]:
+        try:
+            async with httpx.AsyncClient(timeout=3.0) as client:
+                resp = await client.get(f"{resolved_pd_url}/api/v1/tasks", headers=_pd_headers())
+                resp.raise_for_status()
+                data = resp.json()
+                tasks = data.get("tasks", data) if isinstance(data, dict) else data
+                return {
+                    "ok": True,
+                    "reachable": True,
+                    "tasks": tasks if isinstance(tasks, list) else [],
+                }
+        except (httpx.RequestError, httpx.HTTPStatusError, ValueError):
+            fallback_tasks = (
+                ops_engine.list_pocketdock_tasks()
+                if resolved_live
+                else store.list_ephemeral_tasks()
+            )
+            return {
+                "ok": True,
+                "reachable": False,
+                "tasks": fallback_tasks,
+            }
+
+    @router.post("/api/pocketdock/push", dependencies=[Depends(require_auth)])
+    async def post_pocketdock_push(body: PocketDockPushRequest) -> dict[str, Any]:
+        try:
+            normalized_tasks = store.normalize_ephemeral_tasks(body.tasks)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                push_resp = await client.post(
+                    f"{resolved_pd_url}/api/v1/sync/push",
+                    headers=_pd_headers(),
+                    json={"tasks": normalized_tasks},
+                )
+                push_resp.raise_for_status()
+                list_resp = await client.get(
+                    f"{resolved_pd_url}/api/v1/tasks",
+                    headers=_pd_headers(),
+                )
+                list_resp.raise_for_status()
+                list_data = list_resp.json()
+                tasks = list_data.get("tasks", list_data) if isinstance(list_data, dict) else list_data
+                return {
+                    "ok": True,
+                    "reachable": True,
+                    "applied": len(normalized_tasks),
+                    "tasks": tasks if isinstance(tasks, list) else [],
+                }
+        except (httpx.RequestError, httpx.HTTPStatusError, ValueError):
+            try:
+                if resolved_live:
+                    applied, tasks = ops_engine.upsert_pocketdock_tasks(normalized_tasks)
+                else:
+                    applied, tasks = store.upsert_ephemeral_tasks(normalized_tasks)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+            return {
+                "ok": True,
+                "reachable": False,
+                "applied": applied,
+                "tasks": tasks,
+            }
+
+    @router.get("/api/voice/voices")
+    async def get_voice_catalog() -> dict[str, Any]:
+        return {"ok": True, "voices": VOICE_CATALOG}
+
+    @router.get("/api/vector/status")
+    async def get_vector_status() -> dict[str, Any]:
+        return await asyncio.to_thread(vector_engine.get_status)
+
+    @router.get("/api/ocr/status")
+    async def get_ocr_engine_status() -> dict[str, Any]:
+        from ocr_engine import get_ocr_status
+
+        return get_ocr_status()
+
+    @router.post("/api/ocr/extract", dependencies=[Depends(require_auth)])
+    async def post_ocr_extract(body: OcrExtractRequest) -> dict[str, Any]:
+        import base64 as _b64
+
+        from ocr_engine import extract_pdf_with_ocr, ocr_image_bytes
+
+        raw_b64 = body.data_base64.split(",", 1)[1] if "," in body.data_base64 else body.data_base64
+        try:
+            raw_bytes = _b64.b64decode(raw_b64, validate=False)
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"Invalid base64 payload: {exc}") from exc
+        is_pdf = body.mime_type.lower() == "application/pdf" or body.filename.lower().endswith(".pdf")
+        if is_pdf:
+            return await asyncio.to_thread(extract_pdf_with_ocr, raw_bytes)
+        return await asyncio.to_thread(ocr_image_bytes, raw_bytes)
+
+    @router.post("/api/vector/sync", dependencies=[Depends(require_auth)])
+    async def post_vector_sync(force: bool = Query(default=False)) -> dict[str, Any]:
+        return await asyncio.to_thread(
+            vector_engine.sync_all,
+            learning_engine=learning_engine,
+            second_brain=second_brain,
+            intel_engine=intel_engine,
+            store=store,
+            force=force,
+        )
+
+    @router.get("/api/vector/search")
+    async def get_vector_search(
+        q: str = Query(..., min_length=2, max_length=240),
+        kind: str | None = Query(default=None),
+        limit: int = Query(default=8, ge=1, le=20),
+    ) -> dict[str, Any]:
+        kinds = [k.strip() for k in kind.split(",") if k.strip()] if kind else None
+        fts_hits: list[dict[str, Any]] = []
+        if not kinds or "brain_note" in kinds:
+            try:
+                if second_brain.db_path.is_file():
+                    for n in second_brain.list_notes(query=q, limit=6):
+                        fts_hits.append(
+                            {
+                                "doc_key": f"brain_note:{n.get('note_key')}",
+                                "kind": "brain_note",
+                                "title": str(n.get("title") or ""),
+                                "text": str(n.get("excerpt") or ""),
+                                "meta": {"folder_label": n.get("folder_label")},
+                            }
+                        )
+            except Exception:
+                pass
+        if not kinds or "personal_fact" in kinds:
+            try:
+                if learning_engine.db_path.is_file():
+                    for f in learning_engine.recall_personal_facts(q, limit=6):
+                        fts_hits.append(
+                            {
+                                "doc_key": f"personal_fact:{f['id']}",
+                                "kind": "personal_fact",
+                                "title": f"Personal ({f.get('category', 'context')})",
+                                "text": str(f.get("fact") or ""),
+                                "meta": {"category": f.get("category")},
+                            }
+                        )
+            except Exception:
+                pass
+        results, mode = await asyncio.to_thread(
+            vector_engine.hybrid_search,
+            q,
+            kinds=kinds,
+            fts_candidates=fts_hits,
+            top_k=limit,
+            use_reranker=True,
+        )
+        return {"ok": True, "query": q, "mode": mode, "count": len(results), "results": results}
+
+    @router.post("/api/voice/tts")
+    async def post_voice_tts(body: VoiceTtsRequest) -> Response:
+        audio_bytes, media_type, meta = await synthesize_speech_with_meta(
+            body.text,
+            lang=body.lang,
+            voice_id=body.voice_id,
+            rate=body.rate,
+        )
+        if not audio_bytes:
+            raise HTTPException(status_code=503, detail="Speech synthesis engine unavailable")
+        resp_headers = {
+            "Cache-Control": "no-store",
+            "X-Friday-Voice-Engine": meta.get("engine", "unknown"),
+            "X-Friday-Voice-Id": meta.get("voice_id", "unknown"),
+        }
+        if meta.get("fallback_from"):
+            resp_headers["X-Friday-Voice-Fallback"] = meta["fallback_from"]
+        return Response(
+            content=audio_bytes,
+            media_type=media_type,
+            headers=resp_headers,
+        )
+
+    @router.post("/api/voice/stt")
+    async def post_voice_stt(request: Request, lang: str = Query(default="id-ID")) -> dict[str, Any]:
+        raw_audio = await request.body()
+        if len(raw_audio) > 12 * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Audio clip too large (max 12MB)")
+        result = await transcribe_audio(raw_audio, lang=lang)
+        if not result.get("ok"):
+            return JSONResponse(status_code=422, content=result)
+        return result
+
+    return router

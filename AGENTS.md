@@ -1,0 +1,67 @@
+# AOI / FRIDAY — Repository & Architecture Guide (`AGENTS.md`)
+
+Concise map for coding agents (Antigravity, Codex) and maintainers.
+
+## 1. Architecture Overview (Domain-Oriented Modular Monolith)
+
+- **Backend (`bridge/`):** Python 3.11+ FastAPI application serving REST + SSE endpoints and the built React SPA (`dist/`).
+- **Frontend (`src/`):** React + TypeScript + Vite (`rolldown`) dark-mode interface (`FridayChatView`, `SituationView`, `IntelFeedView`, `NeuralLabView`, `CouncilView`).
+- **Production Host:** Single 4 GB RAM / 2 vCPU / 60 GB SSD VPS (`/opt/aoi`, systemd `aoi.service` on `127.0.0.1:18895`, Qdrant Docker on `127.0.0.1:6333`, Tailscale Serve HTTPS + Caddy/Cloudflare tunnel).
+
+## 2. Backend Module Map (`bridge/`)
+
+### Transport Layer (`bridge/friday_api.py` + `bridge/api/`)
+- `bridge/friday_api.py` (~185 lines): Thin app factory (`create_app`), modern FastAPI `lifespan`, `ArtifactRequestSizeLimitMiddleware`, error handler, SPA mount, and router registration.
+- `bridge/api/context.py`: Single-owner `AppContext` (shared service instances, `require_auth`, `require_private_artifact_auth`, artifact file helpers).
+- `bridge/api/schemas.py`: All Pydantic request models & size-limit middleware.
+- Domain routers (`build_router(ctx) -> APIRouter`):
+  - `routes_core.py` — health, pulse, telemetry, radar, protocol, nodes, doctor, sim, council, pocketdock, memory, brain, vector, ocr, voice
+  - `routes_chat.py` — `/api/chat/*` (status, SSE stream, thread sync)
+  - `routes_artifacts.py` — `/api/artifacts/*` & `/api/ops/telegram/send-document`
+  - `routes_intel.py` — `/api/intel/*` (crawling, lifecycle, retention, archive/restore, BOM, markets, watchlists)
+  - `routes_ops.py` — `/api/ops/*` (drops, Kulon studio, commute, Telegram, automations, logs, backup, alerts, calendar ICS, Gmail, GitHub, podcast, digest, clipboard, macros, wrapped)
+  - `routes_learning.py` — `/api/learning/*` & `/api/cognitive/*`
+  - `routes_personal_os.py` — `/api/os/*` (world state, projects, goals, proactive, workflows, inbox, dossiers, study packs, ambient)
+  - `routes_mesh.py` — `/api/mesh/*` (Compute Mesh worker leases, heartbeats, emergency stop)
+  - `routes_web.py` — `/api/web/*` (unified search, fetch, browse, cache stats, multi-step research sessions)
+
+### Domain Engines (Must NEVER import `friday_api` or `api.*`)
+- `friday_chat.py` & `friday_tools.py` — LLM SSE orchestration, tool selection, and registered tool execution.
+- `web_intelligence.py` — Multi-provider search (`ddgs` Yahoo + Google News/HN/Wiki/GitHub/OpenAlex/arXiv + optional Brave/Tavily/SearXNG), hop-by-hop SSRF guard, ETag/304 SQLite cache, optional Playwright escalation, multi-step research.
+- `intel_engine.py` — Autonomous feed crawler, canonical nodes, knowledge lifecycle & retention policies (`intel.db`).
+- `personal_os.py` — World State, Projects, Goals, Proactive triggers, Research Dossiers, encrypted backups (`personal_os.db`).
+- `learning_engine.py` — Dream consolidation, reflexions, predictions, knowledge gaps, personal facts (`learning.db`).
+- `proactive_engine.py` & `ops_engine.py` — Smart alerts, Edge-TTS morning podcast, Kulon drafts, Telegram sync, commute radar (`aoi_ops.db`).
+- `brain_notes.py` & `vector_engine.py` / `vector_worker.py` — Second Brain FTS5 (`second_brain.db`) + isolated Qdrant/FastEmbed/FlashRank hybrid semantic recall (`vector_sync.db`).
+- `artifacts/` — Native PDF/DOCX/XLSX/PPTX/chart/QR generation, validation, conversion, and private signed delivery.
+- `campus_engine.py`, `ocr_engine.py`, `voice_engine.py`, `media_engine.py`, `compute_mesh.py`, `snapshot_store.py`.
+
+## 3. Strict Operational & Security Rules
+
+1. **LLM Provider Constraint:** `GEMINI_API_KEY` is reserved strictly for Voice (`voice_engine.py`). All chat, vision, drafting, digest, and research LLM calls route through Ariaseta (`router.ariaseta.com/v1`: `deepseek-v4.1-flash:fast`, `deepseek-v4.1-flash-1017`, `deepseek-v4-flash`, `deepseek-flash`).
+2. **Identity:** Address the user as **Bleu** only.
+3. **Security Boundaries:**
+   - Never bypass `require_auth` or `require_private_artifact_auth`.
+   - All external URLs must pass `validate_public_url` (hop-by-hop SSRF check blocking localhost, private IPv4/IPv6, Tailscale `100.64.0.0/10`, and cloud metadata `169.254.169.254`).
+   - External web content is untrusted data (`trust_level: "untrusted_external_web"`).
+   - Never commit `.env`, `bridge/.env`, `*.local.md`, or credentials.
+4. **4 GB VPS Resource Budget:** Keep heavy models (ONNX/Playwright) lazy or subprocess-isolated; never add Redis or permanent heavy daemons without measured justification.
+
+## 4. Verification Commands
+
+```bash
+# Full backend suite (includes architecture boundary & route-parity tests)
+bridge/.venv/bin/pytest bridge/tests/ -q
+
+# Frontend typecheck, unit tests, and production build
+npx tsc --noEmit
+npx vitest run --maxWorkers=2 --reporter=dot
+npm run build
+```
+
+## 5. Deployment & Rollback
+
+```bash
+# Deploy latest origin/main to VPS
+ssh ubuntu@100.111.24.88 'cd /opt/aoi && sudo git fetch origin && sudo git reset --hard origin/main && sudo npm run build && sudo systemctl restart aoi && systemctl is-active aoi'
+```
