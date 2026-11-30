@@ -6,6 +6,7 @@ import contextvars
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -21,6 +22,8 @@ from chat_execution import ExecutionBudget, ToolResultLedger, TurnLimits, iter_w
 from research_context import ResearchContext
 from runtime_resources import ResourceAdmissionDenied
 from snapshot_store import SnapshotStore
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_ROUTER_URL = "https://router.ariaseta.com/v1"
 DEFAULT_FASTEST_DEEPSEEK_MODEL = "deepseek-v4.1-flash:fast"
@@ -722,6 +725,67 @@ def _select_tools_for_message(
             wanted = {"web_search", "fetch_webpage", "query_intel_nodes", "manage_friday_memory", "manage_pocketdock_tasks"}
 
     return [s for s in all_schemas if (s.get("function") or {}).get("name") in wanted]
+
+
+def _missing_tool_results(messages: list[dict[str, Any]]) -> list[str]:
+    """Return tool-call ids declared by an assistant turn that have no result message."""
+    all_ids: list[str] = []
+    answered: set[str] = set()
+    for message in messages:
+        if message.get("role") == "assistant":
+            for call in message.get("tool_calls") or []:
+                call_id = str(call.get("id") or "")
+                if call_id:
+                    all_ids.append(call_id)
+        elif message.get("role") == "tool":
+            answered.add(str(message.get("tool_call_id") or ""))
+    return [call_id for call_id in all_ids if call_id not in answered]
+
+
+def _drop_unanswered_tool_calls(messages: list[dict[str, Any]]) -> list[str]:
+    """Remove tool calls whose result never arrived, and report what was dropped.
+
+    OpenAI-compatible upstreams reject the whole request when an assistant turn declares
+    more tool calls than there are results, so a half-answered group must never be sent.
+    The sweep is idempotent: it pairs a group's calls with the results that follow it,
+    retires the unpaired ones, then walks again in case removing a call merged groups.
+    """
+    dropped: list[str] = []
+    for _ in range(4):
+        changed = False
+        index = 0
+        while index < len(messages):
+            message = messages[index]
+            if message.get("role") != "assistant" or not message.get("tool_calls"):
+                index += 1
+                continue
+            answered: set[str] = set()
+            cursor = index + 1
+            while cursor < len(messages) and messages[cursor].get("role") == "tool":
+                answered.add(str(messages[cursor].get("tool_call_id") or ""))
+                cursor += 1
+            calls = message["tool_calls"]
+            kept = [call for call in calls if str(call.get("id") or "") in answered]
+            for call in calls:
+                call_id = str(call.get("id") or "")
+                if call_id not in answered:
+                    dropped.append(call_id)
+            if len(kept) == len(calls):
+                index = cursor
+                continue
+            changed = True
+            if kept:
+                message["tool_calls"] = kept
+            elif str(message.get("content") or "").strip():
+                message.pop("tool_calls", None)
+            else:
+                # Nothing left to say and nothing to match: the turn becomes a plain note.
+                messages.pop(index)
+                continue
+            index += 1
+        if not changed:
+            break
+    return dropped
 
 
 def _prioritize_models(
@@ -2435,11 +2499,19 @@ async def stream_friday_chat(
                         can_offer_tools = used_tools and tool_rounds_used < 1 + int(additional_tool_round_allowed)
                         round_tools = active_tools if can_offer_tools else None
                         request_phase = "tool" if round_tools else "synthesis"
+                        budget_exhausted_tools = False
                         if not execution_budget.reserve_call(request_phase):
                             if not round_tools or not execution_budget.reserve_call("synthesis"):
+                                if round_tools and tools_invoked:
+                                    # Tools ran but the synthesis call cannot be paid for.
+                                    # Ending here answers nothing, so stop the loop cleanly and
+                                    # let the evidence-backed fallback speak.
+                                    budget_exhausted_tools = True
                                 break
                             round_tools = None
                             request_phase = "synthesis"
+                        if budget_exhausted_tools:
+                            break
                         round_request_id = execution_budget.current_request_id
                         output_limit = execution_budget.reserve_output_tokens(
                             model_id,
@@ -2451,6 +2523,16 @@ async def stream_friday_chat(
                         round_usage_observed = False
                         retry_usage: dict[str, Any] = {}
                         retry_usage_observed = False
+                        # An upstream answers 400 for the entire request when a tool call has no
+                        # matching result. Retire unanswered calls so the synthesis round still
+                        # runs instead of the turn dying.
+                        dropped_calls = _drop_unanswered_tool_calls(working_messages)
+                        if dropped_calls:
+                            logger.warning(
+                                "dropped %d unanswered tool call(s) before synthesis: %s",
+                                len(dropped_calls),
+                                ", ".join(dropped_calls[:4]),
+                            )
                         if round_idx == 4 and tools_invoked:
                             working_messages.append(
                                 {
@@ -2508,6 +2590,24 @@ async def stream_friday_chat(
                                     if isinstance(error_payload, dict) and isinstance(error_payload.get("usage"), dict):
                                         round_usage = dict(error_payload["usage"])
                                 except (json.JSONDecodeError, UnicodeDecodeError):
+                                    pass
+                            elif (
+                                resp.status_code in (400, 422)
+                                and round_idx > 0
+                                and any(m.get("role") == "tool" for m in working_messages)
+                            ):
+                                # The provider rejected the conversation built from earlier tool
+                                # results. Rather than losing the turn, rebuild it from its roles
+                                # alone (no tool payloads) and answer from the evidence summary.
+                                last_error = f"HTTP {resp.status_code} ({model_id})"
+                                round_tools = None
+                                retry_without_tools = True
+                                try:
+                                    await asyncio.wait_for(
+                                        resp.aread(),
+                                        timeout=execution_budget.remaining_seconds(),
+                                    )
+                                except (asyncio.TimeoutError, httpx.HTTPError):
                                     pass
                             elif resp.status_code != 200:
                                 last_error = f"HTTP {resp.status_code} ({model_id})"
@@ -2631,9 +2731,16 @@ async def stream_friday_chat(
                                     yield ("delta", {"text": flushed_dsml_tail})
 
                         if retry_without_tools:
-                            # Re-run round 0 immediately without tools
+                            # Re-run this round without tools. A later round also sheds the tool
+                            # exchange itself, because that conversation is what was rejected.
                             req_payload.pop("tools", None)
                             req_payload.pop("tool_choice", None)
+                            if round_idx > 0:
+                                req_payload["messages"] = [
+                                    message
+                                    for message in working_messages
+                                    if message.get("role") in {"system", "user"}
+                                ]
                             if not execution_budget.reserve_call("synthesis"):
                                 break
                             retry_request_id = execution_budget.current_request_id
