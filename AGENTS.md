@@ -42,6 +42,37 @@ Concise map for coding agents (Antigravity, Codex) and maintainers.
 
 ## 3. Strict Operational & Security Rules
 
+### Owner trust boundary (auth)
+
+Four tiers; `FRIDAY_API_TOKEN` never reaches browser JavaScript:
+
+| Tier | Proof | Grants |
+|---|---|---|
+| `operator` | `Authorization: Bearer <FRIDAY_API_TOKEN>` | everything, including privileged side effects |
+| `owner` | signed HttpOnly `aoi_session` cookie | chat, search, memory, artifacts, private files |
+| `owner_ingress` | first request through a verified ingress | same as owner, and mints the session |
+| `discovery` | tokenless loopback only | read-only discovery |
+
+Identity headers (`Tailscale-User-Login`, `X-AOI-Basic-User`) are **never** trusted on
+their own. They count only alongside `X-AOI-Ingress`, whose value is
+`AOI_INGRESS_ASSERTION_SECRET` — a secret held solely by Caddy. Caddy strips every
+client-supplied identity header on each ingress, then stamps its own:
+
+- `Tailscale-User-Login` — identity verified upstream (Tailscale Serve), matched against
+  `AOI_TRUSTED_TAILSCALE_LOGINS`.
+- `X-AOI-Basic-User` — account Caddy authenticated via basic auth, matched against
+  `AOI_INGRESS_OWNER_ACCOUNT` and mapped to the owner identity.
+
+`require_privileged` keeps consequential side effects (Telegram sends that leave the
+device, credential rotation, bulk deletion) behind the operator token even with a valid
+session, so a stolen cookie cannot exfiltrate or destroy. It fails closed (503) when no
+token is configured rather than silently opening.
+
+**Caddy 2.6.x caveat:** `vars` and the `basic_auth` directive name do not exist in 2.6.2.
+Resolve placeholders inline (`request_header X-AOI-Basic-User {http.auth.user.id}`) and
+use `basicauth`. A `vars`-based assertion silently forwards empty values.
+
+
 1. **LLM Provider Constraint:** `GEMINI_API_KEY` is reserved strictly for Voice (`voice_engine.py`). All chat, vision, drafting, digest, and research LLM calls route through Ariaseta (`router.ariaseta.com/v1`: `deepseek-v4.1-flash:fast`, `deepseek-v4.1-flash-1017`, `deepseek-v4-flash`, `deepseek-flash`).
 2. **Identity:** Address the user as **Bleu** only.
 3. **Security Boundaries:**
