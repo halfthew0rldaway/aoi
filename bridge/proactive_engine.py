@@ -887,6 +887,7 @@ class ProactiveEngine:
         self,
         *,
         url: str,
+        web_intel: Any | None = None,
         second_brain: Any | None = None,
         vector_engine: Any | None = None,
         ops_engine: Any | None = None,
@@ -897,14 +898,28 @@ class ProactiveEngine:
         clean_url = url.strip()
         if not clean_url.startswith(("http://", "https://")):
             raise ValueError("URL must start with http:// or https://")
+        from web_intelligence import validate_public_url
+
+        safe, validated_url = validate_public_url(clean_url, resolve_dns=False)
+        if not safe:
+            return {"ok": False, "url": clean_url, "error": f"SSRF blocked: {validated_url}", "blocked": True}
+        clean_url = validated_url
 
         from media_engine import analyze_media
 
-        is_media = any(d in clean_url.lower() for d in ("youtube.com", "youtu.be", "tiktok.com", "spotify.com", "vimeo.com"))
+        host = (urllib.parse.urlsplit(clean_url).hostname or "").lower().rstrip(".")
+        is_media = any(
+            host == domain or host.endswith("." + domain)
+            for domain in ("youtube.com", "youtu.be", "tiktok.com", "spotify.com", "vimeo.com")
+        )
         title = clean_url
         raw_text = ""
 
         if is_media:
+            media_safe, media_url = validate_public_url(clean_url)
+            if not media_safe:
+                return {"ok": False, "url": clean_url, "error": f"SSRF blocked: {media_url}", "blocked": True}
+            clean_url = media_url
             if execution_budget is not None:
                 remaining = execution_budget.remaining_seconds()
                 if remaining <= 0:
@@ -926,20 +941,34 @@ class ProactiveEngine:
                 raw_text = "Sample article content about distributed systems and Qdrant hybrid search."
             else:
                 try:
-                    timeout = 12.0
+                    fetcher = web_intel
+                    if fetcher is None:
+                        from web_intelligence import WebIntelligenceEngine
+
+                        fetcher = WebIntelligenceEngine(self.workspace_dir, auto_init=False)
+                    fetch = fetcher.fetch_url(
+                        clean_url,
+                        allow_browser_escalation=False,
+                        max_chars=9000,
+                    )
                     if execution_budget is not None:
-                        timeout = min(timeout, execution_budget.remaining_seconds())
+                        timeout = execution_budget.remaining_seconds()
                         if timeout <= 0:
                             return {"ok": False, "url": clean_url, "error": "execution time limit reached"}
-                    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-                        resp = await client.get(clean_url, headers={"User-Agent": "Mozilla/5.0 AOI-Digest/1.0"})
-                    html_txt = resp.text[:180_000]
-                    tm = re.search(r"<title[^>]*>([^<]{1,200})</title>", html_txt, re.I)
-                    if tm:
-                        title = html_lib.unescape(tm.group(1)).strip()
-                    stripped = re.sub(r"<(script|style|noscript)[^>]*>[\s\S]*?</\1>", " ", html_txt, flags=re.I)
-                    stripped = re.sub(r"<[^>]+>", " ", stripped)
-                    raw_text = re.sub(r"\s+", " ", html_lib.unescape(stripped)).strip()[:9000]
+                        fetched = await asyncio.wait_for(fetch, timeout=timeout)
+                    else:
+                        fetched = await fetch
+                    if not fetched.get("ok"):
+                        return {
+                            "ok": False,
+                            "url": clean_url,
+                            "error": str(fetched.get("error") or "Failed to retrieve page"),
+                            "blocked": bool(fetched.get("blocked")),
+                        }
+                    title = str(fetched.get("title") or clean_url)
+                    raw_text = str(fetched.get("text") or "")[:9000]
+                    if not raw_text.strip():
+                        return {"ok": False, "url": clean_url, "error": "No readable article text was extracted"}
                 except Exception as exc:
                     return {"ok": False, "url": clean_url, "error": f"Failed to fetch URL: {exc}"}
 

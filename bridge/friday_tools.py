@@ -1161,11 +1161,13 @@ async def execute_friday_tool(
         if name == "digest_url":
             from brain_notes import SecondBrainStore
             from proactive_engine import ProactiveEngine
+            we = _web_engine()
             pe = ProactiveEngine(store.workspace_dir, auto_init=False)
             sb = SecondBrainStore(store.workspace_dir, auto_init=False)
             ve = _vector_recall_engine()
             res = await pe.digest_url(
                 url=str(args.get("url") or "").strip(),
+                web_intel=we,
                 second_brain=sb,
                 vector_engine=ve,
                 execution_budget=execution_budget,

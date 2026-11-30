@@ -177,8 +177,8 @@ def test_tool_result_ledger_retries_only_retryable_read_once() -> None:
             policy,
         )
         assert json.loads(first_blocked)["blocked"] is True
-        assert json.loads(next_attempt)["ok"] is True
-        assert calls == 2
+        assert next_attempt == first_blocked
+        assert calls == 1
 
     asyncio.run(retryable_cases())
 
@@ -382,6 +382,121 @@ def test_usage_report_includes_failed_candidate_and_nested_tool_calls() -> None:
     assert report["tool_result_chars"] == 2_345
     assert report["repeated_source_count"] == 2
     assert all(value >= 0 for value in (report["prompt_tokens"], report["completion_tokens"], report["total_tokens"]))
+
+
+def test_output_reservations_are_reconciled_to_the_matching_request() -> None:
+    from chat_execution import ExecutionBudget, TurnLimits
+
+    budget = ExecutionBudget(
+        limits=TurnLimits(max_model_calls=3, max_output_tokens=900, max_seconds=30),
+        started_at=time.monotonic(),
+    )
+    assert budget.reserve_call("tool")
+    first = budget.new_request_id()
+    assert budget.reserve_output_tokens("same-model", 300, request_id=first) == 300
+
+    assert budget.reserve_call("tool")
+    second = budget.new_request_id()
+    assert budget.reserve_output_tokens("same-model", 10, request_id=second) == 10
+    budget.observe_usage(
+        "same-model",
+        {"completion_tokens": 10, "phase": "tool"},
+        request_id=second,
+    )
+
+    assert budget.remaining_output_tokens() == 590
+    assert budget.reserve_call("synthesis")
+    final_request = budget.new_request_id()
+    assert budget.reserve_output_tokens("same-model", request_id=final_request) == 590
+
+
+def test_terminal_failure_of_cacheable_read_is_retained_for_same_turn() -> None:
+    from chat_execution import ToolResultLedger, tool_policy_for
+
+    async def scenario() -> None:
+        ledger = ToolResultLedger()
+        policy = tool_policy_for("fetch_webpage", {"url": "https://example.test/page"})
+        attempts = 0
+
+        async def fail_retryably() -> str:
+            nonlocal attempts
+            attempts += 1
+            return json.dumps({"ok": False, "retryable": True, "error": "upstream unavailable"})
+
+        first = await ledger.run("fetch_webpage", {"url": "https://example.test/page"}, fail_retryably, policy)
+        duplicate = await ledger.run("fetch_webpage", {"url": "https://example.test/page"}, fail_retryably, policy)
+
+        assert first == duplicate
+        assert attempts == 2
+
+    asyncio.run(scenario())
+
+
+def test_output_tokens_are_not_reported_as_zero_when_provider_omits_them() -> None:
+    from chat_execution import ExecutionBudget, TurnLimits
+
+    budget = ExecutionBudget(limits=TurnLimits(), started_at=time.monotonic())
+    budget.observe_usage("model-a", {"prompt_tokens": 20})
+
+    report = budget.usage_report()
+
+    assert "output_tokens_used" not in report
+
+
+def test_usage_model_rounds_counts_responses_not_reserved_model_calls() -> None:
+    from chat_execution import ExecutionBudget, TurnLimits
+
+    budget = ExecutionBudget(limits=TurnLimits(), started_at=time.monotonic())
+    assert budget.reserve_call("tool")
+    budget.observe_usage("model-a", {"prompt_tokens": 50, "completion_tokens": 12, "phase": "tool"})
+    assert budget.reserve_call("tool")
+    budget.observe_usage(
+        "nested-tool-model",
+        {"prompt_tokens": 20, "completion_tokens": 5, "phase": "tool", "call_kind": "nested_tool"},
+    )
+    assert budget.reserve_call("synthesis")
+    budget.observe_usage("model-b", {"prompt_tokens": 60, "completion_tokens": 10, "phase": "synthesis"})
+
+    report = budget.usage_report()
+
+    assert report["model_calls"] == 3
+    assert report["model_rounds"] == 2
+
+
+def test_output_budget_report_exposes_adapters_without_enforced_token_caps() -> None:
+    from chat_execution import ExecutionBudget, TurnLimits
+
+    budget = ExecutionBudget(limits=TurnLimits(), started_at=time.monotonic())
+    budget.note_output_limit_unenforced("openclaw_cli")
+
+    report = budget.usage_report()
+
+    assert report["output_token_limit_enforced"] is False
+    assert report["output_token_limit_unenforced_adapters"] == ["openclaw_cli"]
+
+
+def test_stream_deadline_stops_a_provider_that_keeps_emitting_chunks() -> None:
+    from chat_execution import ExecutionBudget, TurnLimits, iter_with_deadline
+
+    async def scenario() -> None:
+        budget = ExecutionBudget(
+            limits=TurnLimits(max_seconds=15),
+            started_at=time.monotonic() - 14.85,
+        )
+        received: list[str] = []
+
+        async def provider_stream():
+            yield "first"
+            await asyncio.sleep(0.25)
+            yield "second"
+
+        with pytest.raises(asyncio.TimeoutError):
+            async for chunk in iter_with_deadline(provider_stream(), budget):
+                received.append(chunk)
+
+        assert received == ["first"]
+
+    asyncio.run(scenario())
 
 
 def test_one_call_limit_omits_tools_caps_output_and_emits_usage(tmp_path, monkeypatch) -> None:

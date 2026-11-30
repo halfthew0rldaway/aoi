@@ -29,7 +29,10 @@ class ExecutionBudget:
         self._calls_reserved = 0
         self._output_tokens_used = 0
         self._output_tokens_reserved = 0
-        self._pending_output_by_model: dict[str, list[int]] = {}
+        self._request_sequence = 0
+        self._current_request_id: str | None = None
+        self._pending_output_by_request: dict[str, tuple[str, int]] = {}
+        self._output_limit_unenforced_adapters: set[str] = set()
         self._usage_rows: list[dict[str, Any]] = []
         self._composition_counters = {
             "message_chars": 0,
@@ -49,6 +52,10 @@ class ExecutionBudget:
     def usage_rows(self) -> list[dict[str, Any]]:
         return list(self._usage_rows)
 
+    @property
+    def current_request_id(self) -> str | None:
+        return self._current_request_id
+
     def reserve_call(self, phase: Literal["tool", "synthesis"]) -> bool:
         if phase not in {"tool", "synthesis"}:
             raise ValueError("phase must be 'tool' or 'synthesis'")
@@ -63,7 +70,13 @@ class ExecutionBudget:
         if calls_left <= 0 or (phase == "tool" and calls_left <= 1):
             return False
         self._calls_reserved += 1
+        self.new_request_id()
         return True
+
+    def new_request_id(self) -> str:
+        self._request_sequence += 1
+        self._current_request_id = f"request-{self._request_sequence}"
+        return self._current_request_id
 
     def remaining_output_tokens(self) -> int:
         return max(
@@ -71,7 +84,13 @@ class ExecutionBudget:
             self.limits.max_output_tokens - self._output_tokens_used - self._output_tokens_reserved,
         )
 
-    def reserve_output_tokens(self, model: str, preferred_limit: int | None = None) -> int:
+    def reserve_output_tokens(
+        self,
+        model: str,
+        preferred_limit: int | None = None,
+        *,
+        request_id: str | None = None,
+    ) -> int:
         """Allocate a per-call slice so unreported usage cannot multiply the turn ceiling."""
         remaining = self.remaining_output_tokens()
         calls_left_including_current = max(1, self.limits.max_model_calls - self._calls_reserved + 1)
@@ -81,7 +100,9 @@ class ExecutionBudget:
         if allowance <= 0:
             return 0
         clean_model = str(model or "unknown")
-        self._pending_output_by_model.setdefault(clean_model, []).append(allowance)
+        bound_request_id = request_id or self._current_request_id or self.new_request_id()
+        self._current_request_id = bound_request_id
+        self._pending_output_by_request[bound_request_id] = (clean_model, allowance)
         self._output_tokens_reserved += allowance
         return allowance
 
@@ -127,7 +148,13 @@ class ExecutionBudget:
         self._consecutive_no_progress += 1
         return self._consecutive_no_progress < 2
 
-    def observe_usage(self, model: str, usage: dict[str, Any]) -> None:
+    def observe_usage(
+        self,
+        model: str,
+        usage: dict[str, Any],
+        *,
+        request_id: str | None = None,
+    ) -> None:
         if not isinstance(usage, dict):
             return
         numeric: dict[str, int] = {}
@@ -161,7 +188,10 @@ class ExecutionBudget:
             )
         if "completion_tokens" in numeric:
             self._output_tokens_used += numeric["completion_tokens"]
-            self._release_output_reservation(str(model or "unknown"))
+            self._release_output_reservation(
+                request_id or self._current_request_id,
+                str(model or "unknown"),
+            )
         if not numeric:
             return
 
@@ -173,13 +203,17 @@ class ExecutionBudget:
         row.update(numeric)
         self._usage_rows.append(row)
 
-    def _release_output_reservation(self, model: str) -> None:
-        pending = self._pending_output_by_model.get(model)
-        if not pending:
+    def _release_output_reservation(self, request_id: str | None, model: str) -> None:
+        normalized_request_id = str(request_id or "")
+        pending = self._pending_output_by_request.get(normalized_request_id)
+        if not pending or (not request_id and pending[0] != model):
             return
-        self._output_tokens_reserved = max(0, self._output_tokens_reserved - pending.pop(0))
-        if not pending:
-            self._pending_output_by_model.pop(model, None)
+        self._pending_output_by_request.pop(normalized_request_id)
+        self._output_tokens_reserved = max(0, self._output_tokens_reserved - pending[1])
+
+    def note_output_limit_unenforced(self, adapter: str) -> None:
+        clean = str(adapter or "unknown")[:80]
+        self._output_limit_unenforced_adapters.add(clean)
 
     def set_composition_counters(self, counters: dict[str, Any]) -> None:
         for key in self._composition_counters:
@@ -200,17 +234,37 @@ class ExecutionBudget:
             "per_round": self.usage_rows,
             "cost_usd": None,
             "cost_status": "unavailable",
+            "model_rounds": sum(
+                1
+                for row in self._usage_rows
+                if row.get("call_kind") not in {"nested_tool", "attachment_vision"}
+            ),
+            "output_token_limit_enforced": not bool(self._output_limit_unenforced_adapters),
+            "output_token_limit_unenforced_adapters": sorted(self._output_limit_unenforced_adapters),
             **self._composition_counters,
         }
         for key in ("prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens", "uncached_prompt_tokens"):
             values = [row[key] for row in self._usage_rows if key in row]
             if values:
                 report[key] = sum(values)
-        if self._usage_rows:
+        if any("completion_tokens" in row for row in self._usage_rows):
             report["output_tokens_used"] = sum(
                 row["completion_tokens"] for row in self._usage_rows if "completion_tokens" in row
             )
         return report
+
+
+async def iter_with_deadline(iterator: Any, budget: ExecutionBudget):
+    """Yield stream items only while the turn's absolute monotonic deadline remains."""
+    while True:
+        remaining = budget.remaining_seconds()
+        if remaining <= 0:
+            raise asyncio.TimeoutError("chat execution deadline reached")
+        try:
+            item = await asyncio.wait_for(iterator.__anext__(), timeout=remaining)
+        except StopAsyncIteration:
+            return
+        yield item
 
 
 @dataclass(frozen=True)
@@ -311,9 +365,7 @@ class ToolResultLedger:
             )
 
         should_retain = policy.mutation or (
-            policy.cache_success
-            and not bool(arguments.get(policy.refresh_argument))
-            and self._is_success(result)
+            policy.cache_success and not bool(arguments.get(policy.refresh_argument))
         )
         async with self._lock:
             if should_retain:

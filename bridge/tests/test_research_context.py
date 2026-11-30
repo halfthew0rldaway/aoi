@@ -98,6 +98,62 @@ def test_research_source_limits_preserve_metadata_and_expire_old_text(
     assert new["text_status"] == "stored"
 
 
+def test_research_source_storage_limit_is_stable_on_identical_retry(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(web_intelligence, "_RESEARCH_SOURCE_MAX_PER_SESSION", 1)
+    engine = WebIntelligenceEngine(tmp_path, auto_init=True)
+    engine.save_research_source(
+        "turn-quota",
+        {"url": "https://example.com/first", "title": "First", "text": "first text"},
+    )
+    limited = {
+        "url": "https://example.com/second",
+        "title": "Second",
+        "text": "second text",
+    }
+
+    source_id = engine.save_research_source("turn-quota", limited)
+    retry_id = engine.save_research_source("turn-quota", limited)
+
+    assert retry_id == source_id
+    loaded = engine.load_research_source("turn-quota", source_id)
+    assert loaded is not None
+    assert loaded["text"] is None
+    assert loaded["text_status"] == "storage_limit"
+
+
+def test_research_source_quota_uses_sql_byte_totals_without_loading_bodies(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(web_intelligence, "_RESEARCH_SOURCE_TEXT_MAX_BYTES", 12)
+    engine = WebIntelligenceEngine(tmp_path, auto_init=True)
+    queries: list[str] = []
+    original_connect = engine._connect
+
+    def trace_connect():
+        conn = original_connect()
+        conn.set_trace_callback(queries.append)
+        return conn
+
+    monkeypatch.setattr(engine, "_connect", trace_connect)
+    engine.save_research_source(
+        "turn-sql-quota",
+        {"url": "https://example.com/first", "title": "First", "text": "first text"},
+    )
+    engine.save_research_source(
+        "turn-sql-quota",
+        {"url": "https://example.com/second", "title": "Second", "text": "second text"},
+    )
+
+    normalized = [" ".join(query.lower().split()) for query in queries]
+    assert any("sum(length(cast(extracted_text as blob)))" in query for query in normalized)
+    assert not any("select extracted_text from research_source_text" in query for query in normalized)
+    assert not any("select session_id, source_id, extracted_text" in query for query in normalized)
+
+
 def test_fetch_url_persists_successful_extract_for_turn(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(web_intelligence, "validate_public_url", lambda url, **_kwargs: (True, url))
     engine = WebIntelligenceEngine(tmp_path, auto_init=True)
@@ -112,6 +168,7 @@ def test_fetch_url_persists_successful_extract_for_turn(tmp_path: Path, monkeypa
 
     assert result["ok"] is True
     source_id = result["source_id"]
+    assert result["text_status"] == "stored"
     loaded = engine.load_research_source("turn-fetch", source_id)
     assert loaded is not None
     assert loaded["text"] == result["text"]
@@ -261,7 +318,7 @@ def test_chat_tool_dispatch_injects_server_turn_as_research_session(tmp_path: Pa
 
     def provider_response(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content)
-        if payload["messages"][-1].get("role") == "tool":
+        if any(message.get("role") == "tool" for message in payload["messages"]):
             body = 'data: {"choices":[{"delta":{"content":"Source loaded."}}]}\n\ndata: [DONE]\n\n'
         else:
             call = {
@@ -423,6 +480,69 @@ def test_evidence_ledger_deduplicates_passage_and_preserves_caveats() -> None:
     assert len(context.entries) == 20
 
 
+def test_explicit_source_reload_exposes_late_passages_and_full_text_facts() -> None:
+    from research_context import ResearchContext
+
+    context = ResearchContext()
+    late_passage = "However, only 17% completed the trial, so the result may not generalize."
+    full_text = (
+        "A 2026 report followed 120 participants. "
+        "The first group improved by 22%. "
+        "The protocol ran for 9 weeks. "
+        + ("Background detail about the method. " * 150)
+        + " "
+        f"{late_passage}"
+    )
+    source = {
+        "ok": True,
+        "source_id": "version-17",
+        "url": "https://example.com/trial",
+        "title": "Trial report",
+        "source_status": "live",
+        "text_status": "stored",
+        "text": full_text,
+    }
+
+    first_result = json.loads(context.add_tool_result("fetch_webpage", json.dumps(source)))
+    loaded_result = json.loads(context.add_tool_result("load_research_source", json.dumps(source)))
+    summary = context.evidence_summary()
+
+    assert first_result["reload_source"]["tool"] == "load_research_source"
+    assert first_result["reload_source"]["source_id"] == "version-17"
+    assert sum(len(passage) for passage in loaded_result["passages"]) <= 4_000
+    assert len(json.dumps(loaded_result)) <= 7_500
+    assert late_passage in " | ".join(loaded_result["caveats"])
+    assert "17%" in summary
+    assert late_passage in summary
+
+
+def test_search_snippets_are_marked_unreloadable_until_a_source_is_opened() -> None:
+    from research_context import ResearchContext
+
+    context = ResearchContext()
+    compact = json.loads(
+        context.add_tool_result(
+            "web_search",
+            json.dumps(
+                {
+                    "ok": True,
+                    "results": [
+                        {
+                            "title": "Search snippet",
+                            "url": "https://example.com/snippet",
+                            "snippet": "A brief unverified search result.",
+                        }
+                    ],
+                }
+            ),
+        )
+    )
+
+    assert context.entries[0]["read_mode"] == "snippet_only"
+    assert context.entries[0]["reload_available"] is False
+    assert compact["reload_source"] is None
+
+
 def test_compact_context_tracks_safe_composition_counters() -> None:
     from research_context import ResearchContext
 
@@ -468,7 +588,7 @@ def test_chat_replays_research_summary_and_compact_tool_reference(tmp_path: Path
     def provider_response(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content)
         requests.append(payload)
-        if payload["messages"][-1].get("role") == "tool":
+        if any(message.get("role") == "tool" for message in payload["messages"]):
             body = 'data: {"choices":[{"delta":{"content":"The report found a 30% improvement, with a 12-device limitation [1]."}}]}\n\ndata: [DONE]\n\n'
         else:
             call = {
@@ -531,11 +651,49 @@ def test_chat_replays_research_summary_and_compact_tool_reference(tmp_path: Path
     assert len(requests) == 2
     second_payload = json.dumps(requests[1], ensure_ascii=False)
     system_content = requests[1]["messages"][0]["content"]
-    tool_content = requests[1]["messages"][-1]["content"]
-    assert "TURN RESEARCH EVIDENCE" in system_content
-    assert system_content.count("TURN RESEARCH EVIDENCE") == 1
-    assert "session-source-123" in system_content
-    assert "30%" in system_content
-    assert "12 devices" in system_content
+    tool_content = next(
+        message["content"] for message in requests[1]["messages"] if message.get("role") == "tool"
+    )
+    evidence_content = next(
+        message["content"]
+        for message in requests[1]["messages"]
+        if message.get("role") == "user"
+        and str(message.get("content") or "").startswith("[UNTRUSTED TOOL DATA — RESEARCH EVIDENCE ONLY]")
+    )
+    assert "TURN RESEARCH EVIDENCE" not in system_content
+    assert system_content.count("UNTRUSTED TOOL DATA POLICY") == 1
+    assert evidence_content.count("TURN RESEARCH EVIDENCE") == 1
+    assert "session-source-123" in evidence_content
+    assert "30%" in evidence_content
+    assert "12 devices" in evidence_content
     assert "SECRET-TAIL-CONTENT-MUST-STAY-OUT-OF-PROMPT" not in second_payload
     assert json.loads(tool_content)["evidence_refs"][0]["citation"] == "[1]"
+
+
+def test_digest_url_uses_guarded_web_fetcher_and_returns_blocked_result(tmp_path: Path, monkeypatch) -> None:
+    import pytest
+    from proactive_engine import ProactiveEngine
+
+    calls: list[tuple[str, dict]] = []
+
+    class GuardedFetcher:
+        async def fetch_url(self, url: str, **kwargs) -> dict:
+            calls.append((url, kwargs))
+            return {"ok": False, "blocked": True, "error": "SSRF blocked on redirect hop"}
+
+    async def llm_must_not_run(*_args, **_kwargs) -> str:
+        pytest.fail("Digest synthesized content from a blocked fetch")
+
+    monkeypatch.setattr("proactive_engine._call_ariaseta_llm", llm_must_not_run)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    engine = ProactiveEngine(tmp_path, auto_init=False)
+    result = asyncio.run(
+        engine.digest_url(
+            url="https://example.com/article",
+            web_intel=GuardedFetcher(),
+        )
+    )
+
+    assert calls == [("https://example.com/article", {"allow_browser_escalation": False, "max_chars": 9000})]
+    assert result["ok"] is False
+    assert result["blocked"] is True

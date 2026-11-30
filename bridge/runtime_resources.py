@@ -6,6 +6,7 @@ import contextvars
 import re
 import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 from typing import Literal
@@ -267,6 +268,7 @@ class ResourceLease:
             self._stop.set()
         self._thread.join(timeout=max(0.1, self._interval * 2))
         after = self.coordinator.probe.read()
+        self._record_peak(after)
         with self._close_lock:
             peak = self._peak
         record = self.coordinator._release(self, peak, after)
@@ -333,6 +335,7 @@ class ResourceCoordinator:
         )
         self._active: ResourceLease | None = None
         self._records: list[dict[str, object]] = []
+        self._denials: list[dict[str, object]] = []
         self._last_decision: dict[str, object] = {"allowed": False, "reason": "not_checked"}
 
     @property
@@ -350,6 +353,20 @@ class ResourceCoordinator:
         with self._lock:
             return dict(self._records[-1]) if self._records else {}
 
+    @property
+    def denials(self) -> list[dict[str, object]]:
+        with self._lock:
+            return [dict(item) for item in self._denials]
+
+    def get_stats(self) -> dict[str, object]:
+        with self._lock:
+            return {
+                "active_workload": self._active.workload if self._active is not None else None,
+                "records": [dict(item) for item in self._records],
+                "denials": [dict(item) for item in self._denials],
+                "last_decision": dict(self._last_decision),
+            }
+
     def snapshot(self) -> ResourceSnapshot:
         return self.probe.read()
 
@@ -360,23 +377,39 @@ class ResourceCoordinator:
         return self._denial_reason(self.snapshot()) is not None
 
     def try_acquire(self, workload: str) -> ResourceLease | None:
+        lease, _decision = self.try_acquire_with_decision(workload)
+        return lease
+
+    def try_acquire_with_decision(
+        self,
+        workload: str,
+    ) -> tuple[ResourceLease | None, dict[str, object]]:
         clean_workload = str(workload or "heavy_workload")[:100]
         with self._lock:
             if self._active is not None:
                 snapshot = self.probe.read()
-                self._last_decision = self._decision(False, clean_workload, "heavy_workload_in_progress", snapshot)
-                return None
+                decision = self._decision(False, clean_workload, "heavy_workload_in_progress", snapshot)
+                self._record_denial(decision)
+                return None, dict(decision)
 
             before = self.probe.read()
             reason = self._denial_reason(before)
             if reason:
-                self._last_decision = self._decision(False, clean_workload, reason, before)
-                return None
+                decision = self._decision(False, clean_workload, reason, before)
+                self._record_denial(decision)
+                return None, dict(decision)
 
             lease = ResourceLease(self, clean_workload, before, self.sample_interval_seconds)
             self._active = lease
-            self._last_decision = self._decision(True, clean_workload, None, before)
-            return lease
+            decision = self._decision(True, clean_workload, None, before)
+            self._last_decision = decision
+            return lease, dict(decision)
+
+    def _record_denial(self, decision: dict[str, object]) -> None:
+        self._last_decision = dict(decision)
+        record = {**decision, "decided_at": time.time()}
+        self._denials.append(record)
+        del self._denials[:-self.max_records]
 
     def _release(
         self,
@@ -444,6 +477,23 @@ class ResourceCoordinator:
         ):
             return "memory_pressure_high"
         return None
+
+
+@contextmanager
+def resource_admission(coordinator: ResourceCoordinator | None, workload: str):
+    """Hold a shared heavy-work lease for the full synchronous operation."""
+    if coordinator is None or coordinator.has_current_lease():
+        yield
+        return
+    lease, decision = coordinator.try_acquire_with_decision(workload)
+    if lease is None:
+        raise ResourceAdmissionDenied(
+            workload,
+            str(decision.get("reason") or "resource_admission_denied"),
+            cgroup_observed=bool(decision.get("cgroup_observed")),
+        )
+    with lease:
+        yield
 
 
 def _max_optional(left: int | float | None, right: int | float | None) -> int | float | None:

@@ -86,17 +86,25 @@ class _SubprocessInferenceClient:
         return self._proc
 
     def call(self, payload: dict[str, Any], timeout: float = 45.0) -> dict[str, Any] | None:
-        with self._lock:
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        lock_wait = max(0.0, deadline - time.monotonic())
+        if not self._lock.acquire(timeout=lock_wait):
+            return None
+        try:
+            request = (json.dumps(payload) + "\n").encode("utf-8")
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Vector worker request preparation timed out")
             for attempt in range(2):
                 proc = self._ensure_proc()
                 if proc is None or proc.stdin is None or proc.stdout is None:
                     return None
                 try:
-                    proc.stdin.write(json.dumps(payload) + "\n")
-                    proc.stdin.flush()
-                    line = self._readline_with_timeout(proc, timeout)
+                    self._write_with_timeout(proc, request, deadline)
+                    line = self._readline_with_timeout(proc, deadline)
                     if not line:
                         self.terminate()
+                        if time.monotonic() >= deadline:
+                            return None
                         continue
                     data = json.loads(line)
                     if isinstance(data, dict) and data.get("ok"):
@@ -107,14 +115,40 @@ class _SubprocessInferenceClient:
                     return None
                 except Exception:
                     self.terminate()
-                    if attempt == 1:
+                    if attempt == 1 or time.monotonic() >= deadline:
                         return None
             return None
+        except TimeoutError:
+            self.terminate()
+            return None
+        except Exception:
+            self.terminate()
+            return None
+        finally:
+            self._lock.release()
 
-    def _readline_with_timeout(self, proc: subprocess.Popen[str], timeout: float) -> str | None:
+    @staticmethod
+    def _write_with_timeout(proc: subprocess.Popen[str], payload: bytes, deadline: float) -> None:
+        if proc.stdin is None:
+            raise BrokenPipeError("Vector worker stdin is unavailable")
+        fd = proc.stdin.fileno()
+        os.set_blocking(fd, False)
+        offset = 0
+        while offset < len(payload):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Vector worker request write timed out")
+            try:
+                offset += os.write(fd, payload[offset : offset + 64 * 1024])
+            except BlockingIOError:
+                with selectors.DefaultSelector() as selector:
+                    selector.register(fd, selectors.EVENT_WRITE)
+                    if not selector.select(remaining):
+                        raise TimeoutError("Vector worker request write timed out")
+
+    def _readline_with_timeout(self, proc: subprocess.Popen[str], deadline: float) -> str | None:
         if proc.stdout is None:
             return None
-        deadline = time.monotonic() + max(0.0, float(timeout))
         while True:
             newline = self._stdout_buffer.find(b"\n")
             if newline >= 0:
@@ -477,17 +511,17 @@ class VectorRecallEngine:
     def _resource_admission(self, workload: str):
         coordinator = self.resource_coordinator
         if coordinator is None or coordinator.has_current_lease():
-            yield True
+            yield True, {}
             return
-        lease = coordinator.try_acquire(workload)
+        lease, decision = coordinator.try_acquire_with_decision(workload)
         if lease is None:
-            yield False
+            yield False, decision
             return
         with lease:
-            yield True
+            yield True, decision
 
-    def _resource_denied(self, workload: str) -> dict[str, Any]:
-        decision = self.resource_coordinator.last_decision if self.resource_coordinator else {}
+    def _resource_denied(self, workload: str, decision: dict[str, Any] | None = None) -> dict[str, Any]:
+        decision = decision or {}
         return {
             "ok": False,
             "error": "resource_admission_denied",
@@ -711,7 +745,7 @@ class VectorRecallEngine:
         meta: dict[str, Any] | None = None,
         force: bool = False,
     ) -> bool:
-        with self._resource_admission("vector_embedding") as admitted:
+        with self._resource_admission("vector_embedding") as (admitted, _decision):
             if not admitted:
                 return False
             return self._upsert_document_admitted(
@@ -920,7 +954,7 @@ class VectorRecallEngine:
         top_k: int = 5,
         use_reranker: bool = True,
     ) -> tuple[list[dict[str, Any]], str]:
-        with self._resource_admission("vector_search") as admitted:
+        with self._resource_admission("vector_search") as (admitted, _decision):
             if not admitted:
                 fts_hits = reciprocal_rank_fusion([], fts_candidates or [])[:top_k]
                 return fts_hits, "fts5_admission_denied" if fts_hits else "empty_admission_denied"
@@ -976,9 +1010,9 @@ class VectorRecallEngine:
         store: Any | None = None,
         force: bool = False,
     ) -> dict[str, Any]:
-        with self._resource_admission("vector_sync") as admitted:
+        with self._resource_admission("vector_sync") as (admitted, decision):
             if not admitted:
-                return self._resource_denied("vector_sync")
+                return self._resource_denied("vector_sync", decision)
             return self._sync_all_admitted(
                 learning_engine=learning_engine,
                 second_brain=second_brain,

@@ -271,3 +271,64 @@ def test_subprocess_call_times_out_terminates_and_recovers(tmp_path: Path) -> No
     assert client.call({"id": "recovered"}, timeout=0.5) == {"ok": True, "id": "recovered"}
     assert client.is_alive()
     client.terminate()
+
+
+def test_ocr_entry_points_deny_before_image_or_pdf_work(tmp_path: Path) -> None:
+    import pytest
+
+    import ocr_engine
+    from runtime_resources import CgroupProbe, ResourceAdmissionDenied, ResourceCoordinator
+
+    proc_root, _mountpoint, _service_cgroup = _fake_linux_resources(tmp_path, memory_current="500")
+    coordinator = ResourceCoordinator(CgroupProbe(proc_root=proc_root))
+    active = coordinator.try_acquire("vector_sync")
+    assert active is not None
+
+    with pytest.raises(ResourceAdmissionDenied, match="ocr_image"):
+        ocr_engine.ocr_image_bytes(b"not-an-image", resource_coordinator=coordinator)
+    with pytest.raises(ResourceAdmissionDenied, match="ocr_pdf"):
+        ocr_engine.extract_pdf_with_ocr(b"%PDF-fake", resource_coordinator=coordinator)
+
+    active.close()
+
+
+def test_subprocess_call_deadline_covers_blocked_stdin_write(tmp_path: Path) -> None:
+    import threading
+    import time
+
+    from vector_engine import _SubprocessInferenceClient
+
+    worker = tmp_path / "worker-does-not-read.py"
+    worker.write_text("import time\ntime.sleep(10)\n", encoding="utf-8")
+    client = _SubprocessInferenceClient(tmp_path / "cache")
+    client._worker_path = worker
+    worker_processes = []
+    ensure_proc = client._ensure_proc
+
+    def capture_process():
+        proc = ensure_proc()
+        if proc is not None:
+            worker_processes.append(proc)
+        return proc
+
+    client._ensure_proc = capture_process
+    results: list[dict | None] = []
+    payload = {"text": "x" * (2 * 1024 * 1024)}
+    started = time.monotonic()
+    caller = threading.Thread(
+        target=lambda: results.append(client.call(payload, timeout=0.15)),
+        daemon=True,
+    )
+    caller.start()
+    caller.join(timeout=1.0)
+    completed_before_intervention = not caller.is_alive()
+    if not completed_before_intervention and worker_processes:
+        worker_processes[0].kill()
+    caller.join(timeout=2.5)
+    elapsed = time.monotonic() - started
+
+    assert completed_before_intervention, "request serialization/write escaped the absolute deadline"
+    assert not caller.is_alive(), "blocked worker call did not clean up after the deadline"
+    assert results == [None]
+    assert elapsed < 1.0
+    assert worker_processes and worker_processes[0].poll() is not None

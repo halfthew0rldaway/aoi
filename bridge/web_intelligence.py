@@ -332,33 +332,46 @@ class WebIntelligenceEngine:
             try:
                 conn.execute("BEGIN IMMEDIATE")
                 existing = conn.execute(
-                    "SELECT extracted_text, created_at FROM research_source_text WHERE session_id = ? AND source_id = ?",
+                    """
+                    SELECT LENGTH(CAST(extracted_text AS BLOB)) AS text_bytes,
+                           text_status, created_at
+                    FROM research_source_text WHERE session_id = ? AND source_id = ?
+                    """,
                     (clean_session_id, source_id),
                 ).fetchone()
-                if existing is None:
-                    session_count = int(
-                        conn.execute(
-                            "SELECT COUNT(*) FROM research_source_text WHERE session_id = ?",
-                            (clean_session_id,),
-                        ).fetchone()[0]
-                    )
-                else:
-                    session_count = 0
+                session_count = int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM research_source_text WHERE session_id = ?",
+                        (clean_session_id,),
+                    ).fetchone()[0]
+                )
 
                 text_status = "stored" if bounded_text is not None else "empty"
-                if existing is None and session_count >= _RESEARCH_SOURCE_MAX_PER_SESSION:
+                new_source_exceeds_session_limit = (
+                    existing is None and session_count >= _RESEARCH_SOURCE_MAX_PER_SESSION
+                )
+                retry_exceeds_session_limit = (
+                    existing is not None
+                    and existing["text_status"] == "storage_limit"
+                    and session_count > _RESEARCH_SOURCE_MAX_PER_SESSION
+                )
+                if bounded_text is not None and (
+                    new_source_exceeds_session_limit or retry_exceeds_session_limit
+                ):
                     bounded_text = None
                     text_status = "storage_limit"
 
                 if bounded_text is not None:
-                    current_total = sum(
-                        len(str(row[0]).encode("utf-8"))
-                        for row in conn.execute(
-                            "SELECT extracted_text FROM research_source_text WHERE extracted_text IS NOT NULL"
-                        ).fetchall()
+                    current_total = int(
+                        conn.execute(
+                            """
+                            SELECT COALESCE(SUM(LENGTH(CAST(extracted_text AS BLOB))), 0)
+                            FROM research_source_text WHERE extracted_text IS NOT NULL
+                            """
+                        ).fetchone()[0]
                     )
-                    if existing is not None and existing["extracted_text"] is not None:
-                        current_total -= len(str(existing["extracted_text"]).encode("utf-8"))
+                    if existing is not None and existing["text_bytes"] is not None:
+                        current_total -= int(existing["text_bytes"])
                     new_size = len(bounded_text.encode("utf-8"))
                     if new_size > _RESEARCH_SOURCE_TEXT_MAX_BYTES:
                         bounded_text = None
@@ -366,7 +379,8 @@ class WebIntelligenceEngine:
                     elif current_total + new_size > _RESEARCH_SOURCE_TEXT_MAX_BYTES:
                         oldest_rows = conn.execute(
                             """
-                            SELECT session_id, source_id, extracted_text
+                            SELECT session_id, source_id,
+                                   LENGTH(CAST(extracted_text AS BLOB)) AS text_bytes
                             FROM research_source_text
                             WHERE extracted_text IS NOT NULL
                               AND NOT (session_id = ? AND source_id = ?)
@@ -375,7 +389,7 @@ class WebIntelligenceEngine:
                             (clean_session_id, source_id),
                         ).fetchall()
                         for row in oldest_rows:
-                            old_size = len(str(row["extracted_text"]).encode("utf-8"))
+                            old_size = int(row["text_bytes"] or 0)
                             conn.execute(
                                 "UPDATE research_source_text SET extracted_text = NULL, text_status = 'expired', updated_at = ? WHERE session_id = ? AND source_id = ?",
                                 (now, row["session_id"], row["source_id"]),
@@ -462,7 +476,24 @@ class WebIntelligenceEngine:
         if not session_id or result.get("ok") is not True:
             return result
         source_id = self.save_research_source(session_id, result)
-        return {**result, "source_id": source_id}
+        return {
+            **result,
+            "source_id": source_id,
+            "text_status": self._research_source_text_status(session_id, source_id),
+        }
+
+    def _research_source_text_status(self, session_id: str, source_id: str) -> str:
+        """Read only the bounded source's status metadata for tool availability decisions."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT text_status FROM research_source_text WHERE session_id = ? AND source_id = ?",
+                    (session_id, source_id),
+                ).fetchone()
+            finally:
+                conn.close()
+        return str(row["text_status"]) if row else "missing"
 
     def _get_today_metrics(self) -> dict[str, int]:
         self.ensure_schema()
@@ -1720,9 +1751,8 @@ class WebIntelligenceEngine:
 
         lease = None
         if self.resource_coordinator is not None and not self.resource_coordinator.has_current_lease():
-            lease = self.resource_coordinator.try_acquire("browser")
+            lease, decision = self.resource_coordinator.try_acquire_with_decision("browser")
             if lease is None:
-                decision = self.resource_coordinator.last_decision
                 return {
                     "ok": False,
                     "url": reason_or_url,
@@ -2043,6 +2073,8 @@ class WebIntelligenceEngine:
                             "published_at": page.get("published_at") or item.get("published_at") or "",
                             "retrieved_at": page.get("validated_at") or _now_wib_str(),
                             "source_status": page.get("source_status", "live"),
+                            "text_status": page.get("text_status")
+                            or self._research_source_text_status(sid, source_id),
                             "read_mode": "full_page",
                             "authority_tier": page.get("authority_tier", item.get("authority_tier", "general_web")),
                             "excerpt": str(page.get("text") or "")[:1600],
@@ -2067,6 +2099,10 @@ class WebIntelligenceEngine:
                 snippet_source["source_id"] = self.save_research_source(
                     sid,
                     {**snippet_source, "text": snippet_source["excerpt"]},
+                )
+                snippet_source["text_status"] = self._research_source_text_status(
+                    sid,
+                    str(snippet_source["source_id"]),
                 )
             sources.append(snippet_source)
 

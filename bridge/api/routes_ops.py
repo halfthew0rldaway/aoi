@@ -38,6 +38,7 @@ from cli_runner import (
 from friday_chat import get_chat_status, stream_friday_chat
 from intel_engine import check_resource_guard
 from live_telemetry import _now_wib_iso, _run_cli_path, probe_tailscale_nodes
+from runtime_resources import ResourceAdmissionDenied
 from voice_engine import VOICE_CATALOG, synthesize_speech_with_meta, transcribe_audio
 from web_intelligence import route_research_mode
 
@@ -125,6 +126,8 @@ def build_router(ctx: AppContext) -> APIRouter:
                 pin_to_brain=body.pin_to_brain,
             )
             return {"ok": True, "drop": drop}
+        except ResourceAdmissionDenied as exc:
+            return JSONResponse(status_code=503, content={"ok": False, "detail": exc.as_dict()})
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -433,6 +436,7 @@ def build_router(ctx: AppContext) -> APIRouter:
         try:
             return await proactive_engine.digest_url(
                 url=body.url,
+                web_intel=web_intel,
                 second_brain=second_brain,
                 vector_engine=vector_engine if resolved_live else None,
                 ops_engine=ops_engine,

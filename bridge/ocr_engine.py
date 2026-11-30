@@ -23,6 +23,8 @@ import time
 from collections import OrderedDict
 from typing import Any
 
+from runtime_resources import ResourceCoordinator, resource_admission
+
 MAX_OCR_BYTES = 15 * 1024 * 1024  # 15 MB safety cap
 MAX_IMAGE_DIM = 2200              # Downscale giant phone photos to keep latency < 1.2s
 DEFAULT_MIN_CONFIDENCE = 0.45
@@ -157,6 +159,16 @@ def ocr_image_bytes(
     image_bytes: bytes,
     *,
     min_confidence: float = DEFAULT_MIN_CONFIDENCE,
+    resource_coordinator: ResourceCoordinator | None = None,
+) -> dict[str, Any]:
+    with resource_admission(resource_coordinator, "ocr_image"):
+        return _ocr_image_bytes_admitted(image_bytes, min_confidence=min_confidence)
+
+
+def _ocr_image_bytes_admitted(
+    image_bytes: bytes,
+    *,
+    min_confidence: float,
 ) -> dict[str, Any]:
     """Run local ONNX RapidOCR on image bytes with EXIF fix, dark-mode boost, and LRU caching."""
     t0 = time.monotonic()
@@ -247,6 +259,21 @@ def extract_pdf_with_ocr(
     pdf_bytes: bytes,
     *,
     max_ocr_pages: int = DEFAULT_MAX_PDF_OCR_PAGES,
+    resource_coordinator: ResourceCoordinator | None = None,
+) -> dict[str, Any]:
+    with resource_admission(resource_coordinator, "ocr_pdf"):
+        return _extract_pdf_with_ocr_admitted(
+            pdf_bytes,
+            max_ocr_pages=max_ocr_pages,
+            resource_coordinator=resource_coordinator,
+        )
+
+
+def _extract_pdf_with_ocr_admitted(
+    pdf_bytes: bytes,
+    *,
+    max_ocr_pages: int,
+    resource_coordinator: ResourceCoordinator | None,
 ) -> dict[str, Any]:
     """Hybrid PDF extractor: native selectable text via PyMuPDF + RapidOCR ONLY on scanned pages."""
     t0 = time.monotonic()
@@ -285,7 +312,10 @@ def extract_pdf_with_ocr(
             elif pages_ocr < max_ocr_pages:
                 # Render scanned/image slide at 180 DPI for crisp RapidOCR
                 pix = page.get_pixmap(dpi=180, alpha=False)
-                ocr_res = ocr_image_bytes(pix.tobytes("png"))
+                ocr_res = ocr_image_bytes(
+                    pix.tobytes("png"),
+                    resource_coordinator=resource_coordinator,
+                )
                 pages_ocr += 1
                 ocr_txt = str(ocr_res.get("text") or "").strip()
                 if ocr_txt:

@@ -97,8 +97,16 @@ def create_app(
         store=SnapshotStore(workspace_dir=resolved_workspace, live_mode=resolved_live),
         telemetry_service=LiveTelemetryService(workspace_dir=resolved_workspace),
         intel_engine=IntelEngine(workspace_dir=resolved_workspace, auto_init=False),
-        second_brain=SecondBrainStore(workspace_dir=resolved_workspace, auto_init=False),
-        ops_engine=OpsEngine(workspace_dir=resolved_workspace, auto_init=False),
+        second_brain=SecondBrainStore(
+            workspace_dir=resolved_workspace,
+            auto_init=False,
+            resource_coordinator=resource_coordinator,
+        ),
+        ops_engine=OpsEngine(
+            workspace_dir=resolved_workspace,
+            auto_init=False,
+            resource_coordinator=resource_coordinator,
+        ),
         proactive_engine=ProactiveEngine(workspace_dir=resolved_workspace, auto_init=False),
         learning_engine=SelfLearningEngine(workspace_dir=resolved_workspace, auto_init=False),
         vector_engine=VectorRecallEngine(

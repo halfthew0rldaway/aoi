@@ -68,9 +68,8 @@ class ArtifactService:
         if coordinator is None or coordinator.has_current_lease():
             yield
             return
-        lease = coordinator.try_acquire(workload)
+        lease, decision = coordinator.try_acquire_with_decision(workload)
         if lease is None:
-            decision = coordinator.last_decision
             raise ResourceAdmissionDenied(
                 workload,
                 str(decision.get("reason") or "resource_admission_denied"),
