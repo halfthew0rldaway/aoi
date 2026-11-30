@@ -332,3 +332,47 @@ def test_subprocess_call_deadline_covers_blocked_stdin_write(tmp_path: Path) -> 
     assert results == [None]
     assert elapsed < 1.0
     assert worker_processes and worker_processes[0].poll() is not None
+
+
+def test_models_are_released_after_idle(tmp_path: Path) -> None:
+    """ONNX models must not stay resident forever.
+
+    Chat recall loads the embedder and reranker into the service process. Without a
+    release they pin roughly 450 MB of native heap indefinitely against a 960 MB
+    cgroup, so a long-running service slowly loses its headroom even when idle.
+    """
+    import time
+
+    from vector_engine import VectorRecallEngine
+
+    engine = VectorRecallEngine(tmp_path / "vec", auto_init=False)
+    try:
+        engine._embedder = object()
+        engine._reranker = object()
+        engine.release_models_after_idle(delay_seconds=0.1)
+
+        # Warm during the window.
+        assert engine._embedder is not None
+        time.sleep(0.45)
+        assert engine._embedder is None
+        assert engine._reranker is None
+    finally:
+        engine.close()
+
+
+def test_recall_activity_cancels_pending_release(tmp_path: Path) -> None:
+    """A release must never fire in the middle of an active recall."""
+    import time
+
+    from vector_engine import VectorRecallEngine
+
+    engine = VectorRecallEngine(tmp_path / "vec", auto_init=False)
+    try:
+        engine._embedder = object()
+        engine._reranker = object()
+        engine.release_models_after_idle(delay_seconds=0.2)
+        engine.mark_model_activity()
+        time.sleep(0.5)
+        assert engine._embedder is not None
+    finally:
+        engine.close()

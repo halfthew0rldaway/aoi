@@ -338,6 +338,9 @@ class VectorRecallEngine:
 
         self._lock = threading.Lock()
         self._model_lock = threading.Lock()
+        self._idle_release_lock = threading.Lock()
+        self._idle_release_timer: threading.Timer | None = None
+        self._last_model_use = time.monotonic()
         self._schema_ready = False
         self._use_subprocess = (
             os.getenv("AOI_VECTOR_SUBPROCESS", "1").strip().lower() not in {"0", "false", "no"}
@@ -365,6 +368,10 @@ class VectorRecallEngine:
             self.ensure_sync_schema()
 
     def close(self) -> None:
+        with self._idle_release_lock:
+            if self._idle_release_timer is not None:
+                self._idle_release_timer.cancel()
+                self._idle_release_timer = None
         self.release_models()
         try:
             self._client.close()
@@ -542,6 +549,51 @@ class VectorRecallEngine:
                 self._embedder = None
         gc.collect()
         _malloc_trim()
+
+    @staticmethod
+    def _decode_background_refresh_seconds() -> float:
+        """How long ONNX models may stay resident after the last recall."""
+        try:
+            value = float(os.getenv("AOI_VECTOR_IDLE_RELEASE_SECONDS", "300"))
+        except ValueError:
+            return 300.0
+        return value if value > 0 else 300.0
+
+    def mark_model_activity(self) -> None:
+        """Cancel a pending idle release because a recall is about to use the models."""
+        with self._idle_release_lock:
+            if self._idle_release_timer is not None:
+                self._idle_release_timer.cancel()
+                self._idle_release_timer = None
+
+    def release_models_after_idle(self, delay_seconds: float | None = None) -> None:
+        """Drop heavyweight models once no query has needed them for a while.
+
+        Chat recall loads the embedding and reranking ONNX models inside the service
+        process and they never unload, which pins ~450 MB indefinitely against a 960 MB
+        cgroup. Releasing on idle keeps recall fast during active conversation while
+        returning the native heap between sessions. A subsequent recall simply reloads.
+        """
+        delay = self._decode_background_refresh_seconds() if delay_seconds is None else delay_seconds
+        with self._model_lock:
+            if self._embedder is None and self._reranker is None:
+                return
+        idle_since = time.monotonic()
+
+        def _timer() -> None:
+            # Compare against the moment the release was scheduled, not "now", otherwise
+            # the check can never be satisfied and the models stay resident forever.
+            if time.monotonic() - idle_since < delay:
+                return
+            self.release_models()
+
+        handle = threading.Timer(delay, _timer)
+        handle.daemon = True
+        with self._idle_release_lock:
+            if self._idle_release_timer is not None:
+                self._idle_release_timer.cancel()
+            self._idle_release_timer = handle
+        handle.start()
 
     def _get_embedder(self) -> Any:
         if self._embedder is not None:
@@ -954,17 +1006,23 @@ class VectorRecallEngine:
         top_k: int = 5,
         use_reranker: bool = True,
     ) -> tuple[list[dict[str, Any]], str]:
+        # A recall in progress must never race a scheduled idle release.
+        self.mark_model_activity()
         with self._resource_admission("vector_search") as (admitted, _decision):
             if not admitted:
                 fts_hits = reciprocal_rank_fusion([], fts_candidates or [])[:top_k]
                 return fts_hits, "fts5_admission_denied" if fts_hits else "empty_admission_denied"
-            return self._hybrid_search_admitted(
-                query,
-                kinds=kinds,
-                fts_candidates=fts_candidates,
-                top_k=top_k,
-                use_reranker=use_reranker,
-            )
+            try:
+                return self._hybrid_search_admitted(
+                    query,
+                    kinds=kinds,
+                    fts_candidates=fts_candidates,
+                    top_k=top_k,
+                    use_reranker=use_reranker,
+                )
+            finally:
+                # Models stay warm during active use but are not pinned forever.
+                self.release_models_after_idle()
 
     def _hybrid_search_admitted(
         self,
