@@ -296,7 +296,7 @@ export function SituationView({
           <Badge variant={effectiveIntel.intelCrawling ? "accent" : "neutral"}>
             {effectiveIntel.intelCrawling
               ? `Learning · ${effectiveIntel.intelStatus?.progress.percent ?? 0}%`
-              : `${effectiveIntel.intelStatus?.nodes.length ?? 0} nodes`}
+              : `${effectiveIntel.intelStatus?.nodes_total ?? effectiveIntel.intelStatus?.nodes.length ?? 0} nodes`}
           </Badge>
           <span className="truncate font-mono-tabular text-xs text-[var(--text-muted)]">
             {effectiveIntel.intelStatus?.progress.stage || "Guarded background research & briefings ready"}

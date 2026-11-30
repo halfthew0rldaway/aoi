@@ -666,7 +666,7 @@ export function IntelOperationsPanel({
         >
           {(
             [
-              { id: "nodes", label: "Canonical Nodes", count: nodes.length },
+              { id: "nodes", label: "Canonical Nodes", count: intel?.nodes_total ?? nodes.length },
               {
                 id: "acquired",
                 label: "Acquired Items",

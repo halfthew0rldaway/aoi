@@ -495,7 +495,11 @@ export function App() {
       learning: intelOps.intelCrawling,
       percent: intelOps.intelStatus?.progress.percent ?? 0,
       autoScheduler: intelOps.intelStatus?.progress.auto_scheduler ?? false,
+      // The status payload caps `nodes` at `nodes_limit` (500), so prefer the
+      // authoritative `nodes_total` and fall back to the row count only when
+      // the backend does not report a total.
       nodeCount:
+        intelOps.intelStatus?.nodes_total ??
         intelOps.intelStatus?.nodes.length ??
         graphData?.intel_nodes?.length ??
         0,

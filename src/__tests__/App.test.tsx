@@ -13,7 +13,9 @@ import App, { SurfaceErrorBoundary } from "@/App";
 import * as apiModule from "@/lib/api";
 import { ApiAuthError, nexusApi } from "@/lib/api";
 import type {
+  CanonicalIntelNode,
   HealthStatus,
+  IntelStatusResponse,
   MemoryGraphData,
   NodesResponse,
   PocketDockTask,
@@ -264,6 +266,101 @@ describe("App", () => {
       await findSurfaceHeading("Situation HUD"),
     ).toBeInTheDocument();
   }, 20_000);
+
+  it("shows the true intel node total in the sidebar when the status payload caps its node list at 500", async () => {
+    mockInitialApis();
+
+    const baseNode: CanonicalIntelNode = {
+      id: 1,
+      topic_key: "silicon:capped-node",
+      category: "silicon",
+      title: "Capped intel node",
+      summary: "A canonical node returned in the bounded status snapshot.",
+      key_facts: [],
+      metrics: {},
+      sources: [],
+      related_entities: [],
+      personal_relevance: "",
+      status: "verified",
+      confidence: 0.9,
+      corroboration_count: 1,
+      affinity_score: 0.5,
+      batch_id: "batch-capped",
+      first_seen: "2026-11-30 08:00 WIB",
+      last_updated: "2026-11-30 08:00 WIB",
+      ttl_expires_at: null,
+      created_ts: 1764480000,
+      updated_ts: 1764480000,
+    };
+
+    const cappedStatus: IntelStatusResponse = {
+      ok: true,
+      guard: {
+        level: "nominal",
+        allow_crawl: true,
+        allow_llm_heavy: true,
+        reasons: [],
+        disk_free_gb: 40,
+        disk_pct: 30,
+        mem_available_mb: 2048,
+        swap_pct: 1,
+        checked_at: "2026-11-30 08:00 WIB",
+      },
+      progress: {
+        state: "idle",
+        stage: "Standby",
+        active_cli: null,
+        active_feed: null,
+        percent: 0,
+        scanned: 0,
+        merged: 0,
+        created: 0,
+        rejected: 0,
+        started_at: null,
+        finished_at: null,
+        last_error: null,
+        auto_scheduler: true,
+      },
+      db_size_kb: 1024,
+      nodes_total: 612,
+      nodes_limit: 500,
+      nodes_complete: false,
+      category_stats: [],
+      nodes: Array.from({ length: 500 }, (_, index) => ({
+        ...baseNode,
+        id: index + 1,
+        topic_key: `silicon:capped-node-${index + 1}`,
+      })),
+      feeds: [],
+      batches: [],
+      watchlists: [],
+      episodes: [],
+      affinity: [],
+      clis: [],
+      alerts: [],
+      unacked_alerts_count: 0,
+      hardware_targets: [],
+    };
+
+    vi.spyOn(nexusApi, "fetchIntelStatus").mockResolvedValue(cappedStatus);
+
+    render(<App />);
+
+    const rail = screen.getByRole("complementary", {
+      name: "Primary navigation",
+    });
+    fireEvent.click(within(rail).getByRole("button", { name: /Intel Feed/i }));
+    expect(
+      await findSurfaceHeading(/Intel Feed & Autonomous Learning/i),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Sync/i }));
+
+    await waitFor(() => {
+      expect(within(rail).getByText("612")).toBeInTheDocument();
+    });
+    expect(within(rail).queryByText("500")).toBeNull();
+  });
 
   it("recovers from HTTP 401 ApiAuthError by opening TokenPromptModal, saving token via setAuthToken, and retrying", async () => {
     mockInitialApis();
