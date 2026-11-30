@@ -275,27 +275,46 @@ def _find_openclaw_bin() -> str | None:
     return None
 
 
+def _openclaw_gateway_url_from_config(path: Path) -> str | None:
+    """Resolve the gateway HTTP base from one OpenClaw config file."""
+    if not path.is_file():
+        return None
+    try:
+        cfg = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    gw = cfg.get("gateway")
+    if not isinstance(gw, dict):
+        return None
+    remote = gw.get("remote")
+    if isinstance(remote, dict) and remote.get("url"):
+        raw = str(remote["url"]).strip()
+        http_url = raw.replace("wss://", "https://").replace("ws://", "http://").rstrip("/")
+        if _is_valid_http_url(http_url):
+            return http_url
+    # A local gateway has no `remote.url`: it binds a port on this host. Without this
+    # branch every local install reported "no live LLM backend" while the gateway was
+    # running and healthy, because Tier 2 was skipped for lack of a URL.
+    if str(gw.get("mode") or "").strip().lower() == "local":
+        port = gw.get("port")
+        try:
+            port_num = int(port) if port else 18789
+        except (TypeError, ValueError):
+            port_num = 18789
+        if 0 < port_num < 65536:
+            return f"http://127.0.0.1:{port_num}"
+    return None
+
+
 def _read_openclaw_gateway_url() -> str | None:
     candidates = [
         Path.home() / ".openclaw" / "openclaw.json",
         Path("/home/openclaw/.openclaw/openclaw.json"),
     ]
     for path in candidates:
-        if not path.is_file():
-            continue
-        try:
-            cfg = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        gw = cfg.get("gateway")
-        if not isinstance(gw, dict):
-            continue
-        remote = gw.get("remote")
-        if isinstance(remote, dict) and remote.get("url"):
-            raw = str(remote["url"]).strip()
-            http_url = raw.replace("wss://", "https://").replace("ws://", "http://").rstrip("/")
-            if _is_valid_http_url(http_url):
-                return http_url
+        resolved = _openclaw_gateway_url_from_config(path)
+        if resolved:
+            return resolved
     return None
 
 
