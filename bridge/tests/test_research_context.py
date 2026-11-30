@@ -311,3 +311,231 @@ def test_chat_tool_dispatch_injects_server_turn_as_research_session(tmp_path: Pa
     assert done["full_text"] == "Source loaded."
     assert dispatched[0]["turn_id"] == "turn-server-generated"
     assert dispatched[0]["research_session_id"] == "turn-server-generated"
+
+
+def test_evidence_ledger_deduplicates_passage_and_preserves_caveats() -> None:
+    from research_context import ResearchContext
+
+    context = ResearchContext()
+    passage = (
+        "Example Labs reports a 30% reduction in processing time in its 2026 trial. "
+        "However, the test covered only 12 devices, so the result may not generalize."
+    )
+    search = {
+        "ok": True,
+        "freshness_bucket": "daily",
+        "results": [
+            {
+                "title": "2026 processing trial",
+                "url": "https://EXAMPLE.com/reports/trial?utm_source=search#results",
+                "snippet": passage,
+                "published_at": "2026-11-28",
+                "retrieved_at": "2026-11-30 12:00 WIB",
+                "source_status": "live",
+                "citation": "[7]",
+            }
+        ],
+    }
+    fetch = {
+        "ok": True,
+        "source_id": "source-version-1",
+        "url": "https://example.com/reports/trial",
+        "final_url": "https://example.com/reports/trial",
+        "title": "2026 processing trial",
+        "source_status": "live",
+        "validated_at": "2026-11-30 12:02 WIB",
+        "text": f"{passage} A separate test found a 14% change with a different method.",
+    }
+    deep_research = {
+        "ok": True,
+        "sources": [
+            {
+                "index": 3,
+                "source_id": "source-version-1",
+                "title": "2026 processing trial",
+                "url": "https://example.com/reports/trial",
+                "source_status": "live",
+                "read_mode": "full_page",
+                "retrieved_at": "2026-11-30 12:02 WIB",
+                "excerpt": passage,
+            },
+            {
+                "index": 4,
+                "source_id": "source-version-2",
+                "title": "Independent follow-up",
+                "url": "https://example.com/reports/follow-up",
+                "source_status": "snippet_only",
+                "published_at": "2026-11-25",
+                "excerpt": "A follow-up reported a 9% reduction, but the sample was not randomized.",
+            },
+        ],
+        "contradictions": ["Sources [3] and [4] report different effect sizes: 30% versus 9%."],
+    }
+
+    first = json.loads(context.add_tool_result("web_search", json.dumps(search)))
+    duplicate = json.loads(context.add_tool_result("fetch_webpage", json.dumps(fetch)))
+    research = json.loads(context.add_tool_result("run_deep_research", json.dumps(deep_research)))
+    context.add_tool_result(
+        "digest_url",
+        json.dumps(
+            {
+                "ok": True,
+                "title": "Digest article",
+                "url": "https://example.com/digest",
+                "tldr": "The article found a 22% improvement, with a small sample caveat.",
+            }
+        ),
+    )
+    summary = context.evidence_summary()
+
+    assert len(first["evidence_refs"]) == 1
+    assert duplicate["evidence_refs"][0]["citation"] == first["evidence_refs"][0]["citation"]
+    assert len(research["evidence_refs"]) == 2
+    assert context.repeated_source_count >= 2
+    assert "source-version-1" in summary
+    assert "Original citation labels: [7]" in summary
+    assert "2026-11-30 12:02 WIB" in summary
+    assert "daily" in summary or "live" in summary
+    assert "30%" in summary
+    assert "12 devices" in summary
+    assert "not randomized" in summary
+    assert "30% versus 9%" in summary
+    assert "small sample caveat" in summary
+    assert all(len(excerpt) <= 640 for item in context.entries for excerpt in item["excerpts"])
+    assert len(context.entries) <= 20
+    assert "A separate test found a 14% change" in summary
+    for index in range(25):
+        context.add_tool_result(
+            "web_search",
+            json.dumps(
+                {
+                    "ok": True,
+                    "results": [
+                        {
+                            "title": f"Source {index}",
+                            "url": f"https://evidence-{index}.example.test/report",
+                            "snippet": f"Unique evidence passage {index}.",
+                        }
+                    ],
+                }
+            ),
+        )
+    assert len(context.entries) == 20
+
+
+def test_compact_context_tracks_safe_composition_counters() -> None:
+    from research_context import ResearchContext
+
+    context = ResearchContext()
+    private_text = "PRIVATE-RESEARCH-CONTENT-DO-NOT-RETURN"
+    result = {
+        "ok": True,
+        "source_id": "source-secret-id",
+        "url": "https://example.com/private",
+        "title": "Private page",
+        "source_status": "cached",
+        "text": f"A public result summary. {private_text}",
+    }
+
+    compact = context.add_tool_result("fetch_webpage", json.dumps(result))
+    context.observe_messages(
+        [
+            {"role": "user", "content": "Research this page."},
+            {"role": "tool", "content": compact},
+        ]
+    )
+    counters = context.safe_counters
+
+    assert counters["message_chars"] > 0
+    assert counters["tool_result_chars"] == len(compact)
+    assert counters["repeated_source_count"] == 0
+    assert all(isinstance(value, int) for value in counters.values())
+    assert private_text not in json.dumps(counters)
+    assert private_text not in compact
+    assert context.add_tool_result("get_gaming_deals", json.dumps(result)) == json.dumps(result)
+    failed = json.dumps({"ok": False, "error": "fetch denied"})
+    assert context.add_tool_result("fetch_webpage", failed) == failed
+
+
+def test_chat_replays_research_summary_and_compact_tool_reference(tmp_path: Path, monkeypatch) -> None:
+    import friday_chat
+    import friday_tools
+    import httpx
+
+    requests: list[dict[str, object]] = []
+    raw_tail = "SECRET-TAIL-CONTENT-MUST-STAY-OUT-OF-PROMPT"
+
+    def provider_response(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        requests.append(payload)
+        if payload["messages"][-1].get("role") == "tool":
+            body = 'data: {"choices":[{"delta":{"content":"The report found a 30% improvement, with a 12-device limitation [1]."}}]}\n\ndata: [DONE]\n\n'
+        else:
+            call = {
+                "index": 0,
+                "id": "call_fetch_evidence",
+                "function": {
+                    "name": "fetch_webpage",
+                    "arguments": json.dumps({"url": "https://example.com/report"}),
+                },
+            }
+            body = "data: " + json.dumps({"choices": [{"delta": {"tool_calls": [call]}}]}) + "\n\ndata: [DONE]\n\n"
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+    async def fake_execute(*_args, **_kwargs) -> str:
+        return json.dumps(
+            {
+                "ok": True,
+                "source_id": "session-source-123",
+                "url": "https://example.com/report",
+                "final_url": "https://example.com/report",
+                "title": "Technical report",
+                "source_status": "live",
+                "validated_at": "2026-11-30 12:00 WIB",
+                "text": (
+                    "A technical report found 30% improvement. "
+                    "The result may be limited to 12 devices. "
+                    "This was a retrospective test. "
+                    f"{raw_tail}"
+                ),
+            }
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(provider_response))
+    monkeypatch.setattr(friday_chat, "_build_system_prompt", lambda **_kwargs: ("base system", {"recall_count": 0, "recalled_rules": [], "recalled_edges": []}))
+    monkeypatch.setattr(friday_chat, "resolve_provider_config", lambda *_args, **_kwargs: {"configured": True, "base_url": "https://provider.test/v1", "api_key": "token", "models": ["test-model"]})
+    monkeypatch.setattr(friday_chat, "_prioritize_models", lambda *_args, **_kwargs: ["test-model"])
+    monkeypatch.setattr(friday_chat, "_get_pooled_llm_client", lambda: client)
+    monkeypatch.setattr(friday_tools, "execute_friday_tool", fake_execute)
+    store = type("Store", (), {"live_mode": False, "workspace_dir": tmp_path})()
+
+    async def collect_events():
+        return [
+            event
+            async for event in friday_chat.stream_friday_chat(
+                store,
+                [{"role": "user", "content": "Fetch https://example.com/report"}],
+                include_memory=False,
+                include_pulse=False,
+                include_graph=False,
+                include_tasks=False,
+                turn_id="turn-research-context",
+            )
+        ]
+
+    try:
+        asyncio.run(collect_events())
+    finally:
+        asyncio.run(client.aclose())
+
+    assert len(requests) == 2
+    second_payload = json.dumps(requests[1], ensure_ascii=False)
+    system_content = requests[1]["messages"][0]["content"]
+    tool_content = requests[1]["messages"][-1]["content"]
+    assert "TURN RESEARCH EVIDENCE" in system_content
+    assert system_content.count("TURN RESEARCH EVIDENCE") == 1
+    assert "session-source-123" in system_content
+    assert "30%" in system_content
+    assert "12 devices" in system_content
+    assert "SECRET-TAIL-CONTENT-MUST-STAY-OUT-OF-PROMPT" not in second_payload
+    assert json.loads(tool_content)["evidence_refs"][0]["citation"] == "[1]"

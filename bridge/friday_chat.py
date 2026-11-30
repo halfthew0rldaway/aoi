@@ -16,6 +16,7 @@ from urllib.parse import urlparse
 import httpx
 
 from snapshot_store import SnapshotStore
+from research_context import ResearchContext
 
 DEFAULT_ROUTER_URL = "https://router.ariaseta.com/v1"
 DEFAULT_FASTEST_DEEPSEEK_MODEL = "deepseek-v4.1-flash:fast"
@@ -2022,6 +2023,19 @@ async def stream_friday_chat(
 
     provider = resolve_provider_config(override_url, override_key, override_model)
     last_error: str | None = None
+    research_context = ResearchContext()
+
+    def compact_web_learning_outputs() -> list[dict[str, Any]]:
+        sources = [
+            {
+                "title": str(entry.get("title") or entry.get("url") or "Source"),
+                "url": str(entry.get("url") or ""),
+                "snippet": str((entry.get("excerpts") or [""])[0])[:640],
+            }
+            for entry in research_context.entries
+            if entry.get("url")
+        ]
+        return [{"results": sources}] if sources else []
 
     # Tier 1: Direct OpenAI-compatible router with TRUE SSE streaming + smart intent tool routing
     if provider["configured"]:
@@ -2057,6 +2071,7 @@ async def stream_friday_chat(
             for model_id in model_candidates[:4]:
                 try:
                     working_messages = list(chat_messages)
+                    base_system_content = str(working_messages[0].get("content") or "") if working_messages else ""
                     active_tools = list(selected_tools)
                     if active_tools and not any(
                         (s.get("function") or {}).get("name") == "discover_capabilities"
@@ -2065,7 +2080,7 @@ async def stream_friday_chat(
                         active_tools.append(DISCOVER_CAPABILITIES_SCHEMA)
                     used_tools = bool(active_tools)
                     mutated_state = False
-                    captured_web_outputs: list[dict[str, Any]] = []
+                    captured_web_outputs = compact_web_learning_outputs()
                     tools_invoked: list[str] = []
                     tools_discovered: list[str] = []
                     seen_tool_calls: set[tuple[str, str]] = set()
@@ -2098,6 +2113,9 @@ async def stream_friday_chat(
                         cumulative_usage["model_rounds"] += 1
 
                     for round_idx in range(5):
+                        if research_context.has_evidence and working_messages and working_messages[0].get("role") == "system":
+                            summary = research_context.evidence_summary()
+                            working_messages[0]["content"] = f"{summary}\n\n{base_system_content}"
                         round_tools = active_tools if (used_tools and round_idx < 4) else None
                         if round_idx == 4 and tools_invoked:
                             working_messages.append(
@@ -2111,6 +2129,7 @@ async def stream_friday_chat(
                                     ),
                                 }
                             )
+                        research_context.observe_messages(working_messages)
                         req_payload: dict[str, Any] = {
                             "model": model_id,
                             "messages": working_messages,
@@ -2427,18 +2446,14 @@ async def stream_friday_chat(
                                             artifact_delivery_failed = True
                                     except json.JSONDecodeError:
                                         artifact_delivery_failed = True
-                                if tname in {"web_search", "fetch_webpage", "research_grounded"}:
-                                    try:
-                                        parsed_res = json.loads(result_json)
-                                        if isinstance(parsed_res, dict) and parsed_res.get("ok"):
-                                            captured_web_outputs.append(parsed_res)
-                                    except json.JSONDecodeError:
-                                        pass
+                                compact_result_json = research_context.add_tool_result(tname, result_json)
+                                if research_context.has_evidence:
+                                    captured_web_outputs[:] = compact_web_learning_outputs()
                                 working_messages.append(
                                     {
                                         "role": "tool",
                                         "tool_call_id": str(tc.get("id") or ""),
-                                        "content": bound_tool_result(tname, result_json),
+                                        "content": bound_tool_result(tname, compact_result_json),
                                     }
                                 )
                             continue
@@ -2603,10 +2618,15 @@ async def stream_friday_chat(
         chosen_model = override_model if override_model in ollama_models else ollama_models[0]
         selected_tools = _select_tools_for_message(FRIDAY_TOOL_SCHEMAS, last_user_msg, voice_mode)
         working_messages = list(chat_messages)
+        base_system_content = str(working_messages[0].get("content") or "") if working_messages else ""
         mutated_state = False
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(45.0, connect=5.0)) as client:
                 for round_idx in range(4):
+                    if research_context.has_evidence and working_messages and working_messages[0].get("role") == "system":
+                        summary = research_context.evidence_summary()
+                        working_messages[0]["content"] = f"{summary}\n\n{base_system_content}"
+                    research_context.observe_messages(working_messages)
                     round_tools = selected_tools if round_idx < 3 else None
                     request_payload: dict[str, Any] = {
                         "model": chosen_model,
@@ -2721,11 +2741,12 @@ async def stream_friday_chat(
                                 artifact_operation_succeeded = True
                             elif tool_name == "deliver_artifact" and "deliver_artifact" in artifact_intent_tools:
                                 artifact_delivery_failed = True
+                            compact_result_json = research_context.add_tool_result(tool_name, result_json)
                             working_messages.append(
                                 {
                                     "role": "tool",
                                     "tool_name": tool_name,
-                                    "content": result_json,
+                                    "content": compact_result_json,
                                 }
                             )
                         continue
