@@ -120,17 +120,30 @@ _CASUAL_GREETINGS = frozenset(
 
 
 _DSML_START_RE = re.compile(
-    r"(?:<[｜|]DSML[｜|]|</?[｜|]?DSML[｜|]?|function_calls>|calls>\s*name=|invoke\s+name=)",
+    r"""(?:[<]?\s*[｜|]+\s*DSML\s*[｜|]+|</?[｜|]?\s*DSML\s*[｜|]?|function_calls>|calls>\s*name=|invoke\s+name=)""",
     re.I,
 )
 
 
 def _strip_dsml_markup(text: str) -> str:
-    """Strip any leaked DeepSeek <｜DSML｜...> internal tool XML tags or orphaned fragments."""
+    """Strip any leaked DeepSeek <｜DSML｜...> internal tool XML tags or orphaned fragments.
+
+    A tool block begins at its first marker and runs to the end of the message, so the
+    content *after* a marker is protocol, not prose. Markers appear from the router in
+    several shapes (full-width and ASCII bars, single or doubled bars, `<｜｜DSML｜｜` as
+    well as `</｜DSML｜function_calls>`); matching only the narrow form let raw markup
+    through as if it were the answer.
+    """
     if not text:
         return ""
-    cleaned = re.sub(r"<[｜|]DSML[｜|].*", "", text, flags=re.DOTALL)
-    cleaned = re.sub(r"(?:function_calls>|calls>\s*name=|invoke\s+name=).*", "", cleaned, flags=re.DOTALL | re.I)
+    cleaned = re.sub(r"[<]?\s*[｜|]+\s*DSML\s*[｜|]+.*", "", text, flags=re.I | re.DOTALL)
+    cleaned = re.sub(r"</?[｜|]?\s*DSML\s*[｜|]?.*", "", cleaned, flags=re.I | re.DOTALL)
+    cleaned = re.sub(
+        r"(?:function_calls>|calls>\s*name=|invoke\s+name=).*",
+        "",
+        cleaned,
+        flags=re.DOTALL | re.I,
+    )
     return cleaned.strip()
 
 
@@ -2919,6 +2932,30 @@ async def stream_friday_chat(
                             additional_tool_round_allowed = (
                                 tool_rounds_used < 2 and not round_had_error and continue_allowed
                             )
+                            # The tool loop is capped, so after the last round the model must be
+                            # told plainly to answer from what it already collected. Otherwise it
+                            # tries to call tools again, emits only DSML markup, and the user is
+                            # shown an empty reply. The notice goes before the tool results so
+                            # the conversation still ends on a tool message, which is what
+                            # providers expect when they also receive tool results.
+                            if not additional_tool_round_allowed:
+                                notice_index = len(working_messages)
+                                for position in range(len(working_messages) - 1, -1, -1):
+                                    if working_messages[position].get("role") != "tool":
+                                        notice_index = position + 1
+                                        break
+                                    notice_index = position
+                                working_messages.insert(
+                                    notice_index,
+                                    {
+                                        "role": "system",
+                                        "content": (
+                                            "TOOL BUDGET REACHED: No further tool calls are available in this turn. "
+                                            "Answer now using only the evidence already gathered above. Do not emit "
+                                            "tool-call markup, XML, or DSML tags. Cite the sources you used."
+                                        ),
+                                    },
+                                )
                             continue
 
                         if pending_buf:
@@ -2958,6 +2995,24 @@ async def stream_friday_chat(
                             full_text = "\n".join(fallback_lines)
                             if not explicit_artifact_request:
                                 yield ("delta", {"text": full_text})
+                        elif (
+                            not full_text.strip()
+                            and tools_invoked
+                            and not additional_tool_round_allowed
+                        ):
+                            # The tool budget is spent, the model did real work, and still
+                            # produced no prose. Report that honestly rather than showing
+                            # an empty answer or claiming a quiet success.
+                            last_error = f"Empty completion after tool use ({model_id})"
+                            if not execution_budget.should_continue(
+                                task_complete=False,
+                                unresolved=True,
+                                evidence_gap=research_context.has_evidence,
+                                progress_signature=None,
+                                error=True,
+                            ):
+                                stop_model_candidates = True
+                            break
                         if not full_text.strip():
                             last_error = f"Empty completion ({model_id})"
                             if not execution_budget.should_continue(
