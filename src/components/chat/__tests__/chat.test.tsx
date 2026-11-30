@@ -293,9 +293,9 @@ describe("FridayChatView (Main Room, Live Preview, Voice & Fallbacks)", () => {
       .mockReturnValueOnce("blob:preview")
       .mockReturnValueOnce("blob:stored-download");
     const revokeObjectURLSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
-    let clickedAnchor: HTMLAnchorElement | null = null;
+    const clickedAnchors: HTMLAnchorElement[] = [];
     const anchorClickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
-      clickedAnchor = this;
+      clickedAnchors.push(this);
     });
     saveChatThreads([thread]);
 
@@ -314,6 +314,8 @@ describe("FridayChatView (Main Room, Live Preview, Voice & Fallbacks)", () => {
     });
 
     expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+    expect(clickedAnchors).toHaveLength(1);
+    const clickedAnchor = clickedAnchors[0];
     expect(downloadSpy).toHaveBeenCalledWith(artifact.id);
     expect(createObjectURLSpy).toHaveBeenNthCalledWith(2, downloadBlob);
     expect(await downloadBlob.text()).toBe(downloadBytes);
