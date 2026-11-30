@@ -192,3 +192,61 @@ def test_browser_gate_stays_disabled_without_flag(tmp_path: Path, monkeypatch) -
     assert result["ok"] is False
     assert result["browser_available"] is False
     assert engine.get_cache_stats()["metrics_today"]["browser_sessions"] == 0
+
+
+class _FlakyYahoo:
+    """Simulates Yahoo's intermittent 'No results found' refusal."""
+
+    def __init__(self, failures_before_success: int) -> None:
+        self.failures = failures_before_success
+        self.calls = 0
+
+    def text(self, q, backend=None, max_results=None):  # noqa: ANN001, ARG002
+        self.calls += 1
+        if self.calls <= self.failures:
+            raise RuntimeError("DDGSException No results found.")
+        return [{"title": "SumoPod", "href": "https://sumopod.com", "body": "VPS Indonesia"}]
+
+
+def test_yahoo_search_retries_transient_empty_result(monkeypatch) -> None:
+    """A single transient refusal must not be reported as 'nothing exists'.
+
+    Yahoo answers a valid query with an empty result set roughly 40% of the time; the
+    retry is what separates a transient refusal from genuine absence of evidence.
+    """
+    import asyncio
+    import sys
+    import types
+
+    from web_intelligence import WebIntelligenceEngine
+
+    flaky = _FlakyYahoo(failures_before_success=2)
+    fake_ddgs = types.SimpleNamespace(DDGS=lambda: flaky)
+    monkeypatch.setitem(sys.modules, "ddgs", fake_ddgs)
+
+    engine = WebIntelligenceEngine("/tmp/aoi-webtest", auto_init=False)
+    provider, items = asyncio.run(engine._search_ddgs_yahoo("harga VPS SumoPod Indonesia", 5))
+
+    assert provider == "yahoo_web"
+    assert len(items) == 1
+    assert items[0]["url"] == "https://sumopod.com"
+    assert flaky.calls == 3
+
+
+def test_yahoo_search_gives_up_after_bounded_attempts(monkeypatch) -> None:
+    import asyncio
+    import sys
+    import types
+
+    from web_intelligence import WebIntelligenceEngine
+
+    flaky = _FlakyYahoo(failures_before_success=99)
+    fake_ddgs = types.SimpleNamespace(DDGS=lambda: flaky)
+    monkeypatch.setitem(sys.modules, "ddgs", fake_ddgs)
+
+    engine = WebIntelligenceEngine("/tmp/aoi-webtest", auto_init=False)
+    provider, items = asyncio.run(engine._search_ddgs_yahoo("impossible query", 5))
+
+    assert provider == "yahoo_web"
+    assert items == []
+    assert flaky.calls == 3  # bounded, never an unbounded retry loop

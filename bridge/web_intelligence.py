@@ -899,7 +899,13 @@ class WebIntelligenceEngine:
             "privacy_redactions": redactions,
             "count": len(final_results),
             "results": final_results,
-            "error": "" if final_results else "No results returned by available search providers",
+            "error": ""
+            if final_results
+            else (
+                "Search providers returned no usable results for this query. This is a "
+                "provider-side outcome after retries, not evidence that the information "
+                "does not exist; try rephrasing or a narrower query."
+            ),
         }
 
     def _store_search_cache(
@@ -949,7 +955,14 @@ class WebIntelligenceEngine:
     # ── Provider Adapters ─────────────────────────────────────────────────────
 
     async def _search_ddgs_yahoo(self, q: str, limit: int) -> tuple[str, list[dict[str, Any]]]:
-        """Reliable keyless web search via ddgs Yahoo backend (avoids datacenter Bing decoy SERPs)."""
+        """Reliable keyless web search via ddgs Yahoo backend (avoids datacenter Bing decoy SERPs).
+
+        Yahoo intermittently answers a perfectly valid query with "No results found" (an
+        anti-automation artifact, measured at roughly 40% of attempts for identical input).
+        A single attempt therefore reports a false "nothing exists" for queries that do
+        have evidence, which is worse than an honest outage. A small number of spaced
+        retries distinguishes a transient refusal from a genuine absence of results.
+        """
         def _run_sync() -> list[dict[str, Any]]:
             from ddgs import DDGS
 
@@ -973,14 +986,25 @@ class WebIntelligenceEngine:
                     )
             return out
 
-        try:
-            items = await asyncio.wait_for(asyncio.to_thread(_run_sync), timeout=9.0)
+        attempts = 3
+        delay_seconds = (0.45, 0.9)
+        last_error: Exception | None = None
+        for attempt in range(attempts):
+            try:
+                items = await asyncio.wait_for(asyncio.to_thread(_run_sync), timeout=9.0)
+            except Exception as exc:  # noqa: BLE001 - classified below
+                last_error = exc
+                items = []
             if items:
-                self._record_provider_success("yahoo_web")
-            return "yahoo_web", items
-        except Exception:
+                if attempt:
+                    self._record_provider_success("yahoo_web")
+                return "yahoo_web", items
+            if attempt < attempts - 1:
+                await asyncio.sleep(delay_seconds[min(attempt, len(delay_seconds) - 1)])
+
+        if last_error is not None:
             self._record_provider_failure("yahoo_web")
-            return "yahoo_web", []
+        return "yahoo_web", []
 
     async def _search_brave(
         self, client: httpx.AsyncClient, q: str, api_key: str, locale: str, limit: int
