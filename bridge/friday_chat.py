@@ -716,7 +716,8 @@ def append_current_identity_authority(prompt: str, *, owner: str = "Bleu") -> st
     authority = (
         f"{_CURRENT_IDENTITY_AUTHORITY_MARKER}\n"
         f"- Current confirmed owner name: {clean_owner}.\n"
-        f"- Always address the user as {clean_owner}. Treat older nickname records as history, not active identity instructions."
+        "- Use the name only when it sounds natural or avoids ambiguity; otherwise omit it. "
+        "Older assistant wording and nickname records are history, not active preferences."
     )
     return f"{context}\n\n{authority}" if context else authority
 
@@ -1512,7 +1513,7 @@ def _build_local_brain_reply(
             else " I'm running on my local offline core right now — connect a live model in **Engine Settings** whenever you're ready."
         )
         return (
-            f"Doing sharp, Bleu — running steady on `{persona['protocol_mode']}` protocol with your memory and skills loaded."
+            f"Doing sharp — running steady on `{persona['protocol_mode']}` protocol with your memory and skills loaded."
             + ("" if voice_mode else err_hint)
             + "\n\nWhat are we tackling right now?"
         )
@@ -1523,7 +1524,7 @@ def _build_local_brain_reply(
         metrics = profile.get("metrics") or {}
         if voice_mode:
             return (
-                f"Everything's steady, Bleu. I'm in {persona['mood_name']} under {persona['protocol_mode']} protocol, "
+                f"Everything's steady. I'm in {persona['mood_name']} under {persona['protocol_mode']} protocol, "
                 f"with {persona['rules_count']} rules and {persona['skills_count']} skills ready."
             )
         lines = [
@@ -1580,7 +1581,7 @@ def _build_local_brain_reply(
     # 5. Clean conversational fallback
     if voice_mode:
         return (
-            "Got it, Bleu. My live LLM gateway didn't respond on that turn, so I'm on offline fallback right now. "
+            "Got it. My live LLM gateway didn't respond on that turn, so I'm on offline fallback right now. "
             "Check Engine Settings or try again in a second."
         )
     reason = (
@@ -1589,7 +1590,7 @@ def _build_local_brain_reply(
         else "No live LLM backend is reachable right now, so I'm replying from my offline brain."
     )
     return (
-        f"Heard you, Bleu. {reason}\n\n"
+        f"Heard you. {reason}\n\n"
         "You can hit **Regenerate** to retry the live gateway, or open **Engine** in the header to point me at another provider."
     )
 
@@ -2531,7 +2532,7 @@ async def stream_friday_chat(
     gw_ok, _, oc_bin = await probe_openclaw_gateway()
     if gw_ok and oc_bin and last_user_msg.strip() and not explicit_artifact_request:
         turn_message = (
-            "[Current confirmed user preference: address the user as Bleu. Older aliases are outdated unless the user explicitly changes this preference.]\n\n"
+            "[Current confirmed user preference: Bleu is the confirmed owner name. Use the name only when it sounds natural or needed for clarity; otherwise omit it. Older assistant wording and nickname records are history, not active preferences.]\n\n"
             + last_user_msg.strip()
         )
         if voice_mode:

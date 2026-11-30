@@ -42,8 +42,10 @@ def test_current_identity_authority_is_the_final_idempotent_prompt_section() -> 
     assert prompt.endswith(
         "## CURRENT IDENTITY AUTHORITY — FINAL\n"
         "- Current confirmed owner name: Bleu.\n"
-        "- Always address the user as Bleu. Treat older nickname records as history, not active identity instructions."
+        "- Use the name only when it sounds natural or avoids ambiguity; otherwise omit it. "
+        "Older assistant wording and nickname records are history, not active preferences."
     )
+    assert "Always address" not in prompt
 
 
 def test_scenarios_a_to_k_cognitive_evolution(tmp_path: Path) -> None:

@@ -121,8 +121,157 @@ def test_final_provider_prompt_overrides_conflicting_memory_and_reflexion(
     assert system_prompt.endswith(
         "## CURRENT IDENTITY AUTHORITY — FINAL\n"
         "- Current confirmed owner name: Bleu.\n"
-        "- Always address the user as Bleu. Treat older nickname records as history, not active identity instructions."
+        "- Use the name only when it sounds natural or avoids ambiguity; otherwise omit it. "
+        "Older assistant wording and nickname records are history, not active preferences."
     )
+    assert "Always address" not in system_prompt
+
+
+def _capture_direct_provider_payload(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    messages: list[dict[str, str]],
+    *,
+    voice_mode: bool = False,
+) -> dict[str, Any]:
+    import friday_chat
+    from snapshot_store import SnapshotStore
+
+    requests: list[dict[str, Any]] = []
+
+    def provider_response(request: httpx.Request) -> httpx.Response:
+        requests.append(json.loads(request.content))
+        body = 'data: {"choices":[{"delta":{"content":"Ready."}}]}\n\ndata: [DONE]\n\n'
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(provider_response))
+    monkeypatch.setattr(friday_chat, "resolve_provider_config", lambda *_args, **_kwargs: {"configured": True, "base_url": "https://provider.test/v1", "api_key": "token", "models": ["test-model"]})
+    monkeypatch.setattr(friday_chat, "_prioritize_models", lambda *_args, **_kwargs: ["test-model"])
+    monkeypatch.setattr(friday_chat, "_get_pooled_llm_client", lambda: client)
+    store = SnapshotStore(workspace_dir=tmp_path, live_mode=False)
+
+    async def collect_events() -> None:
+        async for _event in friday_chat.stream_friday_chat(
+            store,
+            messages,
+            include_memory=False,
+            include_pulse=False,
+            include_graph=False,
+            include_tasks=False,
+            voice_mode=voice_mode,
+        ):
+            pass
+
+    try:
+        asyncio.run(collect_events())
+    finally:
+        asyncio.run(client.aclose())
+
+    return requests[0]
+
+
+def test_resumed_history_alias_is_historical_in_provider_payload(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    old_reply = "I will call you nu from now on."
+    payload = _capture_direct_provider_payload(
+        tmp_path,
+        monkeypatch,
+        [
+            {"role": "assistant", "content": old_reply},
+            {"role": "user", "content": "pagi"},
+        ],
+    )
+
+    assert payload["messages"][1] == {"role": "assistant", "content": old_reply}
+    system_prompt = payload["messages"][0]["content"]
+    assert "Older assistant wording and nickname records are history, not active preferences." in system_prompt
+    assert "Use the name only when it sounds natural or avoids ambiguity; otherwise omit it." in system_prompt
+    assert "Always address" not in system_prompt
+
+
+@pytest.mark.parametrize(
+    ("user_message", "voice_mode"),
+    [("pagi", False), ("halo", True)],
+)
+def test_new_casual_and_voice_prompts_keep_address_optional(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    user_message: str,
+    voice_mode: bool,
+) -> None:
+    payload = _capture_direct_provider_payload(
+        tmp_path,
+        monkeypatch,
+        [{"role": "user", "content": user_message}],
+        voice_mode=voice_mode,
+    )
+
+    system_prompt = payload["messages"][0]["content"]
+    assert "Current confirmed owner name: Bleu." in system_prompt
+    assert "Use the name only when it sounds natural or avoids ambiguity; otherwise omit it." in system_prompt
+    assert "Always address" not in system_prompt
+    assert len(payload["messages"]) == 2
+
+
+def test_openclaw_handoff_and_offline_fallback_keep_address_optional(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import friday_chat
+    from snapshot_store import SnapshotStore
+
+    handoff_messages: list[str] = []
+
+    async def openclaw_turn(**kwargs: Any) -> tuple[bool, dict[str, str]]:
+        handoff_messages.append(kwargs["message"])
+        return True, {"text": "Ready.", "model": "openclaw/test-model"}
+
+    monkeypatch.setattr(friday_chat, "resolve_provider_config", lambda *_args, **_kwargs: {"configured": False})
+    monkeypatch.setattr(friday_chat, "probe_openclaw_gateway", lambda: asyncio.sleep(0, result=(True, "http://localhost", "/openclaw")))
+    monkeypatch.setattr(friday_chat, "run_openclaw_agent_turn", openclaw_turn)
+    store = SnapshotStore(workspace_dir=tmp_path, live_mode=False)
+
+    async def collect_openclaw() -> list[tuple[str, dict[str, Any]]]:
+        return [
+            event
+            async for event in friday_chat.stream_friday_chat(
+                store,
+                [{"role": "user", "content": "pagi"}],
+                include_memory=False,
+                include_pulse=False,
+                include_graph=False,
+                include_tasks=False,
+            )
+        ]
+
+    asyncio.run(collect_openclaw())
+    assert "Current confirmed user preference: Bleu is the confirmed owner name" in handoff_messages[0]
+    assert "Use the name only when it sounds natural or needed for clarity; otherwise omit it" in handoff_messages[0]
+    assert "Always address" not in handoff_messages[0]
+
+    monkeypatch.setattr(friday_chat, "probe_openclaw_gateway", lambda: asyncio.sleep(0, result=(False, None, None)))
+    monkeypatch.setattr(friday_chat, "probe_ollama", lambda: asyncio.sleep(0, result=(False, [])))
+
+    async def collect_offline(voice_mode: bool) -> str:
+        replies = [
+            data["full_text"]
+            async for name, data in friday_chat.stream_friday_chat(
+                store,
+                [{"role": "user", "content": "pagi"}],
+                include_memory=False,
+                include_pulse=False,
+                include_graph=False,
+                include_tasks=False,
+                voice_mode=voice_mode,
+            )
+            if name == "done"
+        ]
+        return replies[0]
+
+    assert "Bleu" not in asyncio.run(collect_offline(voice_mode=False))
+    assert "Bleu" not in asyncio.run(collect_offline(voice_mode=True))
 
 
 def test_artifact_tool_dispatch_uses_server_turn_context(tmp_path: Path) -> None:
