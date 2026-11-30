@@ -144,6 +144,9 @@ class ChatStreamRequest(BaseModel):
     include_graph: bool = True
     include_tasks: bool = True
     voice_mode: bool = False
+    max_model_calls: int = Field(default=5, ge=1, le=5)
+    max_output_tokens: int = Field(default=8192, ge=256, le=8192)
+    max_seconds: int = Field(default=180, ge=15, le=180)
     session_id: str | None = Field(default=None, max_length=80)
     model: str | None = Field(default=None, max_length=120)
     attachments: list[ChatAttachmentItem] = Field(default_factory=list, max_length=6)

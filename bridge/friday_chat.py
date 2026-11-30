@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from datetime import datetime, timedelta, timezone
+import hashlib
 import json
 import os
 import re
@@ -15,8 +16,9 @@ from urllib.parse import urlparse
 
 import httpx
 
-from snapshot_store import SnapshotStore
+from chat_execution import ExecutionBudget, TurnLimits
 from research_context import ResearchContext
+from snapshot_store import SnapshotStore
 
 DEFAULT_ROUTER_URL = "https://router.ariaseta.com/v1"
 DEFAULT_FASTEST_DEEPSEEK_MODEL = "deepseek-v4.1-flash:fast"
@@ -367,12 +369,23 @@ async def run_openclaw_agent_turn(
     model_name = str(agent_meta.get("model") or "friday-prime")
     full_model = f"{provider_name}/{model_name}" if "/" not in model_name else model_name
     duration_ms = int(meta.get("durationMs") or 0)
+    response_usage: dict[str, Any] = {}
+    for usage_candidate in (
+        parsed.get("usage") if isinstance(parsed, dict) else None,
+        result.get("usage"),
+        meta.get("usage"),
+        agent_meta.get("usage"),
+    ):
+        if isinstance(usage_candidate, dict):
+            response_usage = dict(usage_candidate)
+            break
 
     return True, {
         "text": text,
         "model": full_model,
         "provider": provider_name,
         "duration_ms": duration_ms,
+        **({"usage": response_usage} if response_usage else {}),
     }
 
 
@@ -1604,6 +1617,7 @@ async def _inspect_inline_with_router(
     override_url: str | None = None,
     override_key: str | None = None,
     override_model: str | None = None,
+    execution_budget: ExecutionBudget | None = None,
 ) -> str:
     """Analyze pasted image via the configured primary OpenAI-compatible router (Ariaseta). Never touches GEMINI_API_KEY."""
     if os.getenv("PYTEST_CURRENT_TEST"):
@@ -1625,12 +1639,24 @@ async def _inspect_inline_with_router(
         "User-Agent": "aoi/1.0",
     }
     try:
-        async with httpx.AsyncClient(timeout=22.0) as client:
+        timeout = 22.0
+        if execution_budget is not None:
+            timeout = min(timeout, execution_budget.remaining_seconds())
+            if timeout <= 0:
+                return ""
+        async with httpx.AsyncClient(timeout=timeout) as client:
             for model_id in models[:4]:
+                output_limit = 1024
+                if execution_budget is not None:
+                    if not execution_budget.reserve_call("tool"):
+                        break
+                    output_limit = execution_budget.reserve_output_tokens(model_id, 1024)
+                    if output_limit <= 0:
+                        break
                 payload = {
                     "model": model_id,
                     "temperature": 0.2,
-                    "max_tokens": 1024,
+                    "max_tokens": output_limit,
                     "messages": [
                         {
                             "role": "user",
@@ -1645,20 +1671,74 @@ async def _inspect_inline_with_router(
                     ],
                 }
                 try:
+                    request_timeout = 22.0
+                    request_kwargs: dict[str, Any] = {}
+                    if execution_budget is not None:
+                        request_timeout = min(22.0, execution_budget.remaining_seconds())
+                        if request_timeout <= 0:
+                            break
+                        request_kwargs["timeout"] = request_timeout
                     resp = await client.post(
                         f"{base_url}/chat/completions",
                         headers=headers,
                         json=payload,
+                        **request_kwargs,
                     )
+                    try:
+                        response_payload = resp.json()
+                    except ValueError:
+                        response_payload = {}
+                    choices = response_payload.get("choices") or [] if isinstance(response_payload, dict) else []
+                    text = str((choices[0].get("message") or {}).get("content") or "").strip() if choices else ""
+                    usage = response_payload.get("usage") if isinstance(response_payload, dict) else None
+                    if execution_budget is not None and isinstance(usage, dict):
+                        execution_budget.observe_usage(
+                            model_id,
+                            {
+                                **usage,
+                                "phase": "tool",
+                                "call_kind": "attachment_vision",
+                                "provider": "direct",
+                                "status": "success" if resp.status_code == 200 and text else "failed_candidate",
+                            },
+                        )
                     if resp.status_code != 200:
+                        if execution_budget is not None and not execution_budget.should_continue(
+                            task_complete=False,
+                            unresolved=True,
+                            evidence_gap=True,
+                            progress_signature=None,
+                            error=True,
+                        ):
+                            break
                         continue
-                    choices = resp.json().get("choices") or []
-                    if not choices:
-                        continue
-                    text = str((choices[0].get("message") or {}).get("content") or "").strip()
                     if text:
+                        if execution_budget is not None:
+                            execution_budget.should_continue(
+                                task_complete=False,
+                                unresolved=True,
+                                evidence_gap=True,
+                                progress_signature=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                                error=False,
+                            )
                         return text[:4500]
+                    if execution_budget is not None and not execution_budget.should_continue(
+                        task_complete=False,
+                        unresolved=True,
+                        evidence_gap=True,
+                        progress_signature=None,
+                        error=True,
+                    ):
+                        break
                 except (httpx.RequestError, ValueError):
+                    if execution_budget is not None and not execution_budget.should_continue(
+                        task_complete=False,
+                        unresolved=True,
+                        evidence_gap=True,
+                        progress_signature=None,
+                        error=True,
+                    ):
+                        break
                     continue
     except Exception:
         return ""
@@ -1671,6 +1751,7 @@ async def _analyze_attachments(
     override_url: str | None = None,
     override_key: str | None = None,
     override_model: str | None = None,
+    execution_budget: ExecutionBudget | None = None,
 ) -> str:
     """Decode text/code/PDF/image attachments cleanly using primary Ariaseta LLM router (never consumes GEMINI_API_KEY)."""
     if not attachments:
@@ -1721,6 +1802,7 @@ async def _analyze_attachments(
                 override_url=override_url,
                 override_key=override_key,
                 override_model=override_model,
+                execution_budget=execution_budget,
             )
             parts: list[str] = []
             if ocr_text:
@@ -1825,6 +1907,8 @@ async def stream_friday_chat(
     artifact_service: Any | None = None,
     conversation_id: str | None = None,
     turn_id: str | None = None,
+    execution_limits: TurnLimits | None = None,
+    execution_budget: ExecutionBudget | None = None,
 ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
     """Yields (event_name, payload) SSE tuples with 4-tier failover:
     1. Explicit/env OpenAI-compatible router (true token streaming)
@@ -1833,6 +1917,10 @@ async def stream_friday_chat(
     4. Humanized Local Friday Brain (always works offline)
     """
     t0 = time.monotonic()
+    execution_budget = execution_budget or ExecutionBudget(
+        limits=execution_limits or TurnLimits(),
+        started_at=t0,
+    )
     last_user_msg = ""
     for msg in reversed(messages):
         if msg.get("role") == "user" and str(msg.get("content") or "").strip():
@@ -1921,15 +2009,25 @@ async def stream_friday_chat(
             )
             spec.pop("page_size", None)
             arguments = {"spec": spec}
-        return await execute_friday_tool(
-            name,
-            arguments,
-            store,
-            artifact_service=artifact_service,
-            conversation_id=conversation_id,
-            turn_id=turn_id,
-            research_session_id=turn_id,
-        )
+        remaining = execution_budget.remaining_seconds()
+        if remaining <= 0:
+            return json.dumps({"ok": False, "error": "execution time limit reached"})
+        try:
+            return await asyncio.wait_for(
+                execute_friday_tool(
+                    name,
+                    arguments,
+                    store,
+                    artifact_service=artifact_service,
+                    conversation_id=conversation_id,
+                    turn_id=turn_id,
+                    research_session_id=turn_id,
+                    execution_budget=execution_budget,
+                ),
+                timeout=remaining,
+            )
+        except asyncio.TimeoutError:
+            return json.dumps({"ok": False, "error": "execution time limit reached"})
 
     async def create_deterministic_dummy_label() -> dict[str, Any] | None:
         if not explicit_create_request or not _is_dummy_shipping_label_request(last_user_msg) or artifact_service is None:
@@ -1962,6 +2060,7 @@ async def stream_friday_chat(
         override_url=override_url,
         override_key=override_key,
         override_model=override_model,
+        execution_budget=execution_budget,
     )
     effective_user_query = last_user_msg or ("Analyze the attached files/screenshots." if attachment_context else "")
 
@@ -2024,6 +2123,13 @@ async def stream_friday_chat(
     provider = resolve_provider_config(override_url, override_key, override_model)
     last_error: str | None = None
     research_context = ResearchContext()
+    tool_rounds_used = 0
+    additional_tool_round_allowed = False
+    stop_model_candidates = False
+
+    def usage_report() -> dict[str, Any]:
+        execution_budget.set_composition_counters(research_context.safe_counters)
+        return execution_budget.usage_report()
 
     def compact_web_learning_outputs() -> list[dict[str, Any]]:
         sources = [
@@ -2066,9 +2172,10 @@ async def stream_friday_chat(
         )
         client = pooled_client or temp_client
         assert client is not None
-
         try:
             for model_id in model_candidates[:4]:
+                if stop_model_candidates or execution_budget.remaining_seconds() <= 0:
+                    break
                 try:
                     working_messages = list(chat_messages)
                     base_system_content = str(working_messages[0].get("content") or "") if working_messages else ""
@@ -2084,39 +2191,30 @@ async def stream_friday_chat(
                     tools_invoked: list[str] = []
                     tools_discovered: list[str] = []
                     seen_tool_calls: set[tuple[str, str]] = set()
-                    cumulative_usage: dict[str, int] = {
-                        "prompt_tokens": 0,
-                        "completion_tokens": 0,
-                        "total_tokens": 0,
-                        "cached_tokens": 0,
-                        "uncached_prompt_tokens": 0,
-                        "model_rounds": 0,
-                    }
-
-                    def _fold_round_usage(ru: dict[str, Any]) -> None:
-                        if not ru:
-                            return
-                        pt = int(ru.get("prompt_tokens") or 0)
-                        ct = int(ru.get("completion_tokens") or 0)
-                        tt = int(ru.get("total_tokens") or (pt + ct))
-                        details = ru.get("prompt_tokens_details")
-                        cached = int(
-                            ru.get("cached_tokens")
-                            or (details.get("cached_tokens") if isinstance(details, dict) else 0)
-                            or 0
-                        )
-                        cumulative_usage["prompt_tokens"] += pt
-                        cumulative_usage["completion_tokens"] += ct
-                        cumulative_usage["total_tokens"] += tt
-                        cumulative_usage["cached_tokens"] += cached
-                        cumulative_usage["uncached_prompt_tokens"] += max(0, pt - cached)
-                        cumulative_usage["model_rounds"] += 1
-
+                    request_phase = "synthesis"
+                    round_usage: dict[str, Any] = {}
+                    round_usage_observed = True
+                    retry_usage: dict[str, Any] = {}
+                    retry_usage_observed = True
                     for round_idx in range(5):
                         if research_context.has_evidence and working_messages and working_messages[0].get("role") == "system":
                             summary = research_context.evidence_summary()
                             working_messages[0]["content"] = f"{summary}\n\n{base_system_content}"
-                        round_tools = active_tools if (used_tools and round_idx < 4) else None
+                        can_offer_tools = used_tools and tool_rounds_used < 1 + int(additional_tool_round_allowed)
+                        round_tools = active_tools if can_offer_tools else None
+                        request_phase = "tool" if round_tools else "synthesis"
+                        if not execution_budget.reserve_call(request_phase):
+                            if not round_tools or not execution_budget.reserve_call("synthesis"):
+                                break
+                            round_tools = None
+                            request_phase = "synthesis"
+                        output_limit = execution_budget.reserve_output_tokens(model_id)
+                        if output_limit <= 0:
+                            break
+                        round_usage: dict[str, Any] = {}
+                        round_usage_observed = False
+                        retry_usage: dict[str, Any] = {}
+                        retry_usage_observed = False
                         if round_idx == 4 and tools_invoked:
                             working_messages.append(
                                 {
@@ -2136,6 +2234,7 @@ async def stream_friday_chat(
                             "stream": True,
                             "stream_options": {"include_usage": True},
                             "temperature": 0.45 if round_tools else 0.55,
+                            "max_tokens": output_limit,
                         }
                         if round_tools:
                             req_payload["tools"] = round_tools
@@ -2147,21 +2246,38 @@ async def stream_friday_chat(
                         tool_acc: dict[int, dict[str, Any]] = {}
                         retry_without_tools = False
                         round_failed = False
-                        round_usage: dict[str, Any] = {}
                         dsml_filter = DsmlStreamFilter()
 
+                        remaining_seconds = execution_budget.remaining_seconds()
+                        request_timeout = max(0.1, min(45.0, remaining_seconds))
                         async with client.stream(
                             "POST",
                             url,
                             headers=headers,
                             json=req_payload,
+                            timeout=httpx.Timeout(
+                                request_timeout,
+                                connect=min(8.0, request_timeout),
+                            ),
                         ) as resp:
                             if resp.status_code in (400, 422) and round_tools and round_idx == 0:
                                 used_tools = False
                                 retry_without_tools = True
+                                try:
+                                    error_payload = json.loads((await resp.aread()).decode("utf-8", errors="replace"))
+                                    if isinstance(error_payload, dict) and isinstance(error_payload.get("usage"), dict):
+                                        round_usage = dict(error_payload["usage"])
+                                except (json.JSONDecodeError, UnicodeDecodeError):
+                                    pass
                             elif resp.status_code != 200:
                                 last_error = f"HTTP {resp.status_code} ({model_id})"
                                 round_failed = True
+                                try:
+                                    error_payload = json.loads((await resp.aread()).decode("utf-8", errors="replace"))
+                                    if isinstance(error_payload, dict) and isinstance(error_payload.get("usage"), dict):
+                                        round_usage = dict(error_payload["usage"])
+                                except (json.JSONDecodeError, UnicodeDecodeError):
+                                    pass
                             else:
                                 async for raw_line in resp.aiter_lines():
                                     line = raw_line.strip()
@@ -2242,7 +2358,24 @@ async def stream_friday_chat(
                                         if not explicit_artifact_request:
                                             yield ("delta", {"text": token})
 
-                        _fold_round_usage(round_usage)
+                        if round_usage:
+                            has_visible_content = bool(
+                                "".join(full_parts).strip() or pending_buf.strip()
+                            )
+                            execution_budget.observe_usage(
+                                model_id,
+                                {
+                                    **round_usage,
+                                    "phase": request_phase,
+                                    "provider": "direct",
+                                    "status": (
+                                        "failed_candidate"
+                                        if round_failed or retry_without_tools or (not tool_acc and not has_visible_content)
+                                        else "success"
+                                    ),
+                                },
+                            )
+                            round_usage_observed = True
                         flushed_dsml_tail = dsml_filter.flush()
                         if flushed_dsml_tail and not tool_acc:
                             if not sent_meta:
@@ -2256,11 +2389,48 @@ async def stream_friday_chat(
                             # Re-run round 0 immediately without tools
                             req_payload.pop("tools", None)
                             req_payload.pop("tool_choice", None)
-                            retry_usage: dict[str, Any] = {}
+                            if not execution_budget.reserve_call("synthesis"):
+                                break
+                            retry_output_limit = execution_budget.reserve_output_tokens(model_id)
+                            if retry_output_limit <= 0:
+                                break
+                            req_payload["max_tokens"] = retry_output_limit
                             retry_dsml = DsmlStreamFilter()
-                            async with client.stream("POST", url, headers=headers, json=req_payload) as resp2:
+                            retry_seconds = max(0.1, min(45.0, execution_budget.remaining_seconds()))
+                            async with client.stream(
+                                "POST",
+                                url,
+                                headers=headers,
+                                json=req_payload,
+                                timeout=httpx.Timeout(retry_seconds, connect=min(8.0, retry_seconds)),
+                            ) as resp2:
                                 if resp2.status_code != 200:
                                     last_error = f"HTTP {resp2.status_code} ({model_id})"
+                                    try:
+                                        error_payload = json.loads((await resp2.aread()).decode("utf-8", errors="replace"))
+                                        if isinstance(error_payload, dict) and isinstance(error_payload.get("usage"), dict):
+                                            retry_usage = dict(error_payload["usage"])
+                                    except (json.JSONDecodeError, UnicodeDecodeError):
+                                        pass
+                                    if retry_usage:
+                                        execution_budget.observe_usage(
+                                            model_id,
+                                            {
+                                                **retry_usage,
+                                                "phase": "synthesis",
+                                                "provider": "direct",
+                                                "status": "failed_candidate",
+                                            },
+                                        )
+                                        retry_usage_observed = True
+                                    if not execution_budget.should_continue(
+                                        task_complete=False,
+                                        unresolved=True,
+                                        evidence_gap=research_context.has_evidence,
+                                        progress_signature=None,
+                                        error=True,
+                                    ):
+                                        stop_model_candidates = True
                                     break
                                 async for raw_line in resp2.aiter_lines():
                                     line = raw_line.strip()
@@ -2299,7 +2469,18 @@ async def stream_friday_chat(
                                             full_parts.append(tok)
                                             if not explicit_artifact_request:
                                                 yield ("delta", {"text": tok})
-                            _fold_round_usage(retry_usage)
+                            if retry_usage:
+                                retry_failed = not bool("".join(full_parts).strip())
+                                execution_budget.observe_usage(
+                                    model_id,
+                                    {
+                                        **retry_usage,
+                                        "phase": "synthesis",
+                                        "provider": "direct",
+                                        "status": "failed_candidate" if retry_failed else "success",
+                                    },
+                                )
+                                retry_usage_observed = True
                             retry_tail = retry_dsml.flush()
                             if retry_tail:
                                 full_parts.append(retry_tail)
@@ -2330,14 +2511,27 @@ async def stream_friday_chat(
                                         "mutated": mutated_state,
                                         "turn_id": turn_id,
                                         "latency_ms": int((time.monotonic() - t0) * 1000),
-                                        **({"usage": cumulative_usage} if cumulative_usage["model_rounds"] else {}),
+                                        "usage": usage_report(),
                                     },
                                 )
                                 return
                             break
 
                         if round_failed:
+                            last_error = last_error or f"Provider request failed ({model_id})"
+                            if not execution_budget.should_continue(
+                                task_complete=False,
+                                unresolved=True,
+                                evidence_gap=research_context.has_evidence,
+                                progress_signature=None,
+                                error=True,
+                            ):
+                                stop_model_candidates = True
                             break
+
+                        if tool_acc and not round_tools:
+                            # A provider may ignore the omitted schema; never execute unsolicited calls.
+                            tool_acc.clear()
 
                         if tool_acc:
                             if not sent_meta:
@@ -2420,6 +2614,8 @@ async def stream_friday_chat(
                             tool_results = await asyncio.gather(
                                 *(_exec_or_discover(tc) for tc in ordered_tools)
                             )
+                            progress_rows: list[dict[str, Any]] = []
+                            result_payloads: list[dict[str, Any]] = []
                             for tc, result_json in zip(ordered_tools, tool_results):
                                 tname = str((tc.get("function") or {}).get("name") or "")
                                 if tname in {"create_artifact", "revise_artifact", "convert_artifact"}:
@@ -2447,6 +2643,13 @@ async def stream_friday_chat(
                                     except json.JSONDecodeError:
                                         artifact_delivery_failed = True
                                 compact_result_json = research_context.add_tool_result(tname, result_json)
+                                progress_rows.append({"tool": tname, "result": compact_result_json})
+                                try:
+                                    parsed_progress = json.loads(result_json)
+                                except (json.JSONDecodeError, TypeError):
+                                    parsed_progress = {}
+                                if isinstance(parsed_progress, dict):
+                                    result_payloads.append(parsed_progress)
                                 if research_context.has_evidence:
                                     captured_web_outputs[:] = compact_web_learning_outputs()
                                 working_messages.append(
@@ -2456,6 +2659,32 @@ async def stream_friday_chat(
                                         "content": bound_tool_result(tname, compact_result_json),
                                     }
                                 )
+                            tool_rounds_used += 1
+                            progress_signature = hashlib.sha256(
+                                json.dumps(progress_rows, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
+                            ).hexdigest()
+                            resource_denied = any(row.get("resource_denied") is True for row in result_payloads)
+                            round_had_error = any(row.get("ok") is False for row in result_payloads)
+                            unresolved = research_context.has_evidence or bool(tools_discovered) or any(
+                                str(row.get("status") or "").lower() in {"pending", "running", "partial"}
+                                or row.get("has_more") is True
+                                or bool(row.get("next_cursor"))
+                                for row in result_payloads
+                            )
+                            task_complete = artifact_operation_succeeded or any(
+                                row.get("task_complete") is True for row in result_payloads
+                            )
+                            continue_allowed = execution_budget.should_continue(
+                                task_complete=task_complete,
+                                unresolved=unresolved,
+                                evidence_gap=research_context.has_evidence,
+                                progress_signature=progress_signature,
+                                error=round_had_error,
+                                resource_denied=resource_denied,
+                            )
+                            additional_tool_round_allowed = (
+                                tool_rounds_used < 2 and not round_had_error and continue_allowed
+                            )
                             continue
 
                         if pending_buf:
@@ -2497,6 +2726,14 @@ async def stream_friday_chat(
                                 yield ("delta", {"text": full_text})
                         if not full_text.strip():
                             last_error = f"Empty completion ({model_id})"
+                            if not execution_budget.should_continue(
+                                task_complete=False,
+                                unresolved=True,
+                                evidence_gap=research_context.has_evidence,
+                                progress_signature=None,
+                                error=True,
+                            ):
+                                stop_model_candidates = True
                             break
 
                         if explicit_artifact_request and not artifact_records and not artifact_operation_succeeded:
@@ -2533,20 +2770,54 @@ async def stream_friday_chat(
                                 "latency_ms": int((time.monotonic() - t0) * 1000),
                                 "tools_invoked": tools_invoked,
                                 "tools_discovered": tools_discovered,
-                                **({"usage": cumulative_usage} if cumulative_usage["model_rounds"] else {}),
+                                "usage": usage_report(),
                             },
                         )
                         return
+                    if stop_model_candidates:
+                        break
                 except (httpx.RequestError, ValueError) as exc:
                     last_error = f"{type(exc).__name__} ({model_id})"
+                    if round_usage and not round_usage_observed:
+                        execution_budget.observe_usage(
+                            model_id,
+                            {
+                                **round_usage,
+                                "phase": request_phase,
+                                "provider": "direct",
+                                "status": "failed_candidate",
+                            },
+                        )
+                    if retry_usage and not retry_usage_observed:
+                        execution_budget.observe_usage(
+                            model_id,
+                            {
+                                **retry_usage,
+                                "phase": "synthesis",
+                                "provider": "direct",
+                                "status": "failed_candidate",
+                            },
+                        )
+                    if not execution_budget.should_continue(
+                        task_complete=False,
+                        unresolved=True,
+                        evidence_gap=research_context.has_evidence,
+                        progress_signature=None,
+                        error=True,
+                    ):
+                        stop_model_candidates = True
                     continue
         finally:
             if temp_client is not None:
                 await temp_client.aclose()
 
     # Tier 2: Live paired OpenClaw Friday Gateway (real VPS LLMs + Friday SOUL + tools!)
-    gw_ok, _, oc_bin = await probe_openclaw_gateway()
-    if gw_ok and oc_bin and last_user_msg.strip() and not explicit_artifact_request:
+    gw_ok, _, oc_bin = (
+        await probe_openclaw_gateway()
+        if execution_budget.remaining_seconds() >= 1.5
+        else (False, "", None)
+    )
+    if gw_ok and oc_bin and last_user_msg.strip() and not explicit_artifact_request and not stop_model_candidates:
         turn_message = (
             "[Current confirmed user preference: Bleu is the confirmed owner name. Use the name only when it sounds natural or needed for clarity; otherwise omit it. Older assistant wording and nickname records are history, not active preferences.]\n\n"
             + last_user_msg.strip()
@@ -2556,17 +2827,38 @@ async def stream_friday_chat(
                 f"{turn_message}\n\n"
                 "[Voice Mode: reply concisely in 2-4 natural spoken sentences, no emojis, no raw markdown tables unless asked.]"
             )
-        ok, payload_or_err = await run_openclaw_agent_turn(
-            oc_bin=oc_bin,
-            message=turn_message,
-            session_id=session_id or "aoi-web",
-            model=override_model,
-        )
+        openclaw_allowed = execution_budget.reserve_call("synthesis")
+        if openclaw_allowed:
+            openclaw_token_limit = execution_budget.reserve_output_tokens("openclaw")
+            openclaw_timeout = min(55.0, execution_budget.remaining_seconds())
+            if openclaw_token_limit > 0 and openclaw_timeout > 0:
+                ok, payload_or_err = await run_openclaw_agent_turn(
+                    oc_bin=oc_bin,
+                    message=turn_message,
+                    session_id=session_id or "aoi-web",
+                    model=override_model,
+                    timeout=openclaw_timeout,
+                )
+            else:
+                ok, payload_or_err = False, "OpenClaw execution budget exhausted"
+        else:
+            ok, payload_or_err = False, "OpenClaw model-call limit reached"
         if ok and isinstance(payload_or_err, dict):
             # Strip emojis server-side so display, copy, PocketDock and TTS all stay clean
             reply_text = re.sub(r"[ \t]{2,}", " ", _strip_emojis(str(payload_or_err["text"])))
             model_used = str(payload_or_err["model"])
             elapsed_ms = int(payload_or_err.get("duration_ms") or (time.monotonic() - t0) * 1000)
+            openclaw_usage = payload_or_err.get("usage")
+            if isinstance(openclaw_usage, dict):
+                execution_budget.observe_usage(
+                    model_used,
+                    {
+                        **openclaw_usage,
+                        "phase": "synthesis",
+                        "provider": "openclaw",
+                        "status": "success",
+                    },
+                )
 
             yield (
                 "meta",
@@ -2604,13 +2896,26 @@ async def stream_friday_chat(
                     "model": model_used,
                     "fallback": False,
                     "latency_ms": elapsed_ms,
+                    "usage": usage_report(),
                 },
             )
             return
         last_error = str(payload_or_err)
+        if openclaw_allowed and not execution_budget.should_continue(
+            task_complete=False,
+            unresolved=True,
+            evidence_gap=research_context.has_evidence,
+            progress_signature=None,
+            error=True,
+        ):
+            stop_model_candidates = True
 
     # Tier 3: Local Ollama auto-detect
-    ollama_ok, ollama_models = await probe_ollama()
+    ollama_ok, ollama_models = (
+        await probe_ollama()
+        if execution_budget.remaining_seconds() >= 0.45 and not stop_model_candidates
+        else (False, [])
+    )
     if ollama_ok and ollama_models:
         from friday_tools import FRIDAY_TOOL_SCHEMAS, MUTATING_TOOLS
 
@@ -2620,6 +2925,9 @@ async def stream_friday_chat(
         working_messages = list(chat_messages)
         base_system_content = str(working_messages[0].get("content") or "") if working_messages else ""
         mutated_state = False
+        request_phase = "synthesis"
+        round_usage: dict[str, Any] = {}
+        round_usage_observed = True
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(45.0, connect=5.0)) as client:
                 for round_idx in range(4):
@@ -2627,24 +2935,49 @@ async def stream_friday_chat(
                         summary = research_context.evidence_summary()
                         working_messages[0]["content"] = f"{summary}\n\n{base_system_content}"
                     research_context.observe_messages(working_messages)
-                    round_tools = selected_tools if round_idx < 3 else None
+                    can_offer_tools = bool(selected_tools) and tool_rounds_used < 1 + int(additional_tool_round_allowed)
+                    round_tools = selected_tools if can_offer_tools else None
+                    request_phase = "tool" if round_tools else "synthesis"
+                    if not execution_budget.reserve_call(request_phase):
+                        if not round_tools or not execution_budget.reserve_call("synthesis"):
+                            break
+                        round_tools = None
+                        request_phase = "synthesis"
+                    output_limit = execution_budget.reserve_output_tokens(chosen_model)
+                    if output_limit <= 0:
+                        break
                     request_payload: dict[str, Any] = {
                         "model": chosen_model,
                         "messages": working_messages,
                         "stream": True,
+                        "options": {"num_predict": output_limit},
                     }
                     if round_tools:
                         request_payload["tools"] = round_tools
                     full_parts: list[str] = []
                     tool_acc: dict[int, dict[str, Any]] = {}
                     response_ok = False
+                    round_usage: dict[str, Any] = {}
+                    round_usage_observed = False
+                    remaining_seconds = execution_budget.remaining_seconds()
+                    request_timeout = max(0.1, min(45.0, remaining_seconds))
                     async with client.stream(
                         "POST",
                         f"{ollama_base}/api/chat",
                         json=request_payload,
+                        timeout=httpx.Timeout(request_timeout, connect=min(5.0, request_timeout)),
                     ) as resp:
                         if resp.status_code != 200:
                             last_error = f"Ollama HTTP {resp.status_code}"
+                            try:
+                                error_payload = json.loads((await resp.aread()).decode("utf-8", errors="replace"))
+                                if isinstance(error_payload, dict):
+                                    round_usage = {
+                                        "prompt_tokens": error_payload.get("prompt_eval_count"),
+                                        "completion_tokens": error_payload.get("eval_count"),
+                                    }
+                            except (json.JSONDecodeError, UnicodeDecodeError):
+                                pass
                             break
                         response_ok = True
                         yield (
@@ -2668,6 +3001,15 @@ async def stream_friday_chat(
                                 chunk = json.loads(line)
                             except json.JSONDecodeError:
                                 continue
+                            if chunk.get("done"):
+                                if chunk.get("prompt_eval_count") is not None:
+                                    round_usage["prompt_tokens"] = chunk.get("prompt_eval_count")
+                                if chunk.get("eval_count") is not None:
+                                    round_usage["completion_tokens"] = chunk.get("eval_count")
+                                if "prompt_tokens" in round_usage and "completion_tokens" in round_usage:
+                                    round_usage["total_tokens"] = (
+                                        round_usage["prompt_tokens"] + round_usage["completion_tokens"]
+                                    )
                             message = chunk.get("message") or {}
                             for call_index, call in enumerate(message.get("tool_calls") or []):
                                 index = int(call.get("index", call_index))
@@ -2694,8 +3036,35 @@ async def stream_friday_chat(
                                     yield ("delta", {"text": token})
                             if chunk.get("done"):
                                 break
+                    if round_usage and any(value is not None for value in round_usage.values()):
+                        execution_budget.observe_usage(
+                            chosen_model,
+                            {
+                                **round_usage,
+                                "phase": request_phase,
+                                "provider": "ollama",
+                                "status": (
+                                    "success"
+                                    if response_ok and (tool_acc or "".join(full_parts).strip())
+                                    else "failed_candidate"
+                                ),
+                            },
+                        )
+                        round_usage_observed = True
                     if not response_ok:
+                        if not execution_budget.should_continue(
+                            task_complete=False,
+                            unresolved=True,
+                            evidence_gap=research_context.has_evidence,
+                            progress_signature=None,
+                            error=True,
+                        ):
+                            break
                         break
+
+                    if tool_acc and not round_tools:
+                        # Ignore any tool request emitted without an offered schema.
+                        tool_acc.clear()
 
                     if tool_acc:
                         ordered_tools = [tool_acc[index] for index in sorted(tool_acc)]
@@ -2720,12 +3089,16 @@ async def stream_friday_chat(
                                 for call in ordered_tools
                             )
                         )
+                        progress_rows: list[dict[str, Any]] = []
+                        result_payloads: list[dict[str, Any]] = []
                         for call, result_json in zip(ordered_tools, results):
                             tool_name = str((call.get("function") or {}).get("name") or "")
                             try:
                                 result_payload = json.loads(result_json)
                             except json.JSONDecodeError:
                                 result_payload = {}
+                            if isinstance(result_payload, dict):
+                                result_payloads.append(result_payload)
                             artifact = result_payload.get("artifact") if isinstance(result_payload, dict) else None
                             if (
                                 result_payload.get("ok") is True
@@ -2742,6 +3115,7 @@ async def stream_friday_chat(
                             elif tool_name == "deliver_artifact" and "deliver_artifact" in artifact_intent_tools:
                                 artifact_delivery_failed = True
                             compact_result_json = research_context.add_tool_result(tool_name, result_json)
+                            progress_rows.append({"tool": tool_name, "result": compact_result_json})
                             working_messages.append(
                                 {
                                     "role": "tool",
@@ -2749,11 +3123,44 @@ async def stream_friday_chat(
                                     "content": compact_result_json,
                                 }
                             )
+                        tool_rounds_used += 1
+                        progress_signature = hashlib.sha256(
+                            json.dumps(progress_rows, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
+                        ).hexdigest()
+                        resource_denied = any(row.get("resource_denied") is True for row in result_payloads)
+                        round_had_error = any(row.get("ok") is False for row in result_payloads)
+                        unresolved = research_context.has_evidence or any(
+                            str(row.get("status") or "").lower() in {"pending", "running", "partial"}
+                            or row.get("has_more") is True
+                            or bool(row.get("next_cursor"))
+                            for row in result_payloads
+                        )
+                        task_complete = artifact_operation_succeeded or any(
+                            row.get("task_complete") is True for row in result_payloads
+                        )
+                        continue_allowed = execution_budget.should_continue(
+                            task_complete=task_complete,
+                            unresolved=unresolved,
+                            evidence_gap=research_context.has_evidence,
+                            progress_signature=progress_signature,
+                            error=round_had_error,
+                            resource_denied=resource_denied,
+                        )
+                        additional_tool_round_allowed = (
+                            tool_rounds_used < 2 and not round_had_error and continue_allowed
+                        )
                         continue
 
                     full_text = "".join(full_parts)
                     if not full_text.strip():
                         last_error = "Ollama returned an empty completion"
+                        execution_budget.should_continue(
+                            task_complete=False,
+                            unresolved=True,
+                            evidence_gap=research_context.has_evidence,
+                            progress_signature=None,
+                            error=True,
+                        )
                         break
                     if explicit_artifact_request and not artifact_operation_succeeded:
                         offline_record = await create_deterministic_dummy_label()
@@ -2787,11 +3194,29 @@ async def stream_friday_chat(
                             "mutated": mutated_state,
                             "turn_id": turn_id,
                             "latency_ms": int((time.monotonic() - t0) * 1000),
+                            "usage": usage_report(),
                         },
                     )
                     return
         except (httpx.RequestError, ValueError) as exc:
             last_error = f"Ollama {type(exc).__name__}"
+            if round_usage and not round_usage_observed:
+                execution_budget.observe_usage(
+                    chosen_model,
+                    {
+                        **round_usage,
+                        "phase": request_phase,
+                        "provider": "ollama",
+                        "status": "failed_candidate",
+                    },
+                )
+            execution_budget.should_continue(
+                task_complete=False,
+                unresolved=True,
+                evidence_gap=research_context.has_evidence,
+                progress_signature=None,
+                error=True,
+            )
 
     if explicit_artifact_request and not artifact_operation_succeeded:
         offline_record = await create_deterministic_dummy_label()
@@ -2842,6 +3267,7 @@ async def stream_friday_chat(
                 "fallback": True,
                 "turn_id": turn_id,
                 "latency_ms": int((time.monotonic() - t0) * 1000),
+                "usage": usage_report(),
             },
         )
         return
@@ -2858,6 +3284,7 @@ async def stream_friday_chat(
                 "fallback": True,
                 "turn_id": turn_id,
                 "latency_ms": int((time.monotonic() - t0) * 1000),
+                "usage": usage_report(),
             },
         )
         return
@@ -2898,5 +3325,6 @@ async def stream_friday_chat(
             "model": "friday-local-brain",
             "fallback": True,
             "latency_ms": int((time.monotonic() - t0) * 1000),
+            "usage": usage_report(),
         },
     )

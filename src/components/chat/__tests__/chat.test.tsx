@@ -468,6 +468,64 @@ describe("FridayChatView (Main Room, Live Preview, Voice & Fallbacks)", () => {
     ).toBeInTheDocument();
   });
 
+  it("persists bounded execution limits and sends them on the next chat turn", async () => {
+    vi.spyOn(nexusApi, "fetchChatStatus").mockResolvedValue(SAMPLE_STATUS);
+    const streamSpy = vi
+      .spyOn(nexusApi, "streamChat")
+      .mockImplementation(async (_payload, onEvent) => {
+        onEvent({
+          type: "done",
+          data: {
+            full_text: "Ready.",
+            engine: "local_brain",
+            model: "friday-local-brain",
+            fallback: true,
+            latency_ms: 5,
+          },
+        });
+      });
+
+    render(<FridayChatView pulse={SAMPLE_PULSE} onAuthRequired={vi.fn()} />);
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /Open Friday engine and fallback settings/i,
+      }),
+    );
+    const engineDialog = screen.getByRole("dialog", {
+      name: /Friday Engine and Fallbacks/i,
+    });
+    fireEvent.change(within(engineDialog).getByLabelText("Maximum model calls"), {
+      target: { value: "2" },
+    });
+    fireEvent.change(within(engineDialog).getByLabelText("Maximum output tokens"), {
+      target: { value: "1024" },
+    });
+    fireEvent.change(within(engineDialog).getByLabelText("Maximum turn seconds"), {
+      target: { value: "60" },
+    });
+    fireEvent.click(
+      within(engineDialog).getByRole("button", { name: /Save execution limits/i }),
+    );
+
+    expect(screen.getByRole("status")).toHaveTextContent(/saved on this device/i);
+    expect(JSON.parse(window.localStorage.getItem("nexus_friday_execution_limits_v1") || "{}"))
+      .toEqual({ max_model_calls: 2, max_output_tokens: 1024, max_seconds: 60 });
+    fireEvent.click(within(engineDialog).getByRole("button", { name: /Close engine settings/i }));
+    fireEvent.change(screen.getByLabelText(/Message Friday/i), {
+      target: { value: "Quick status" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Send message to Friday/i }));
+
+    await waitFor(() => expect(streamSpy).toHaveBeenCalledTimes(1));
+    expect(streamSpy.mock.calls[0][0]).toEqual(
+      expect.objectContaining({
+        max_model_calls: 2,
+        max_output_tokens: 1024,
+        max_seconds: 60,
+      }),
+    );
+  });
+
   it("supports edge-to-edge layout, neural bridge Speak playback, voice presets, and inline mic dictation", async () => {
     vi.spyOn(nexusApi, "fetchChatStatus").mockResolvedValue(SAMPLE_STATUS);
     const ttsSpy = vi

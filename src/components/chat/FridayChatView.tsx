@@ -22,9 +22,11 @@ import {
   deriveThreadTitle,
   exportThreadAsMarkdown,
   extractArtifactsFromMarkdown,
+  loadChatExecutionLimits,
   loadChatThreads,
   loadProviderOverride,
   saveChatThreads,
+  saveChatExecutionLimits,
   saveProviderOverride,
   toChatArtifactMeta,
   type ArtifactPreviewSelection,
@@ -43,6 +45,7 @@ import type {
   ChatAttachmentMeta,
   ChatArtifactMeta,
   ArtifactRecord,
+  ChatExecutionLimits,
   ChatMessageRecord,
   ChatProviderOverride,
   ChatStatusResponse,
@@ -108,6 +111,8 @@ export function FridayChatView({
   );
   const [providerOverride, setProviderOverride] =
     React.useState<ChatProviderOverride>(() => loadProviderOverride());
+  const [executionLimits, setExecutionLimits] =
+    React.useState<ChatExecutionLimits>(() => loadChatExecutionLimits());
   const [chatStatus, setChatStatus] = React.useState<ChatStatusResponse | null>(
     null,
   );
@@ -523,6 +528,9 @@ export function FridayChatView({
             include_graph: includeGraph,
             include_tasks: includeTasks,
             voice_mode: voiceOpen || Boolean(opts?.fromVoice),
+            max_model_calls: executionLimits.max_model_calls,
+            max_output_tokens: executionLimits.max_output_tokens,
+            max_seconds: executionLimits.max_seconds,
             session_id: `aoi-${threadId.slice(0, 24)}`,
             model: providerOverride.model.trim() || undefined,
           },
@@ -669,6 +677,7 @@ export function FridayChatView({
       isStreaming,
       onAuthRequired,
       providerOverride,
+      executionLimits,
       updateThreadMessages,
       voice,
       voiceOpen,
@@ -795,6 +804,11 @@ export function FridayChatView({
     setProviderOverride(next);
     saveProviderOverride(next);
     await refreshChatStatus(next);
+  };
+
+  const handleSaveExecutionLimits = (next: ChatExecutionLimits) => {
+    setExecutionLimits(next);
+    saveChatExecutionLimits(next);
   };
 
   const handleToggleMemory = React.useCallback(
@@ -1228,11 +1242,13 @@ export function FridayChatView({
       <EngineSettingsDrawer
         open={engineDrawerOpen}
         status={chatStatus}
+        executionLimits={executionLimits}
         providerOverride={providerOverride}
         sttSupported={voice.sttSupported}
         ttsSupported={voice.ttsSupported}
         voice={voice}
         onSaveProvider={handleSaveProvider}
+        onSaveExecutionLimits={handleSaveExecutionLimits}
         onExportActiveThread={handleExportActiveThread}
         onResetAllThreads={handleResetAllThreads}
         onRefreshStatus={() => void refreshChatStatus()}

@@ -22,6 +22,7 @@ import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
 import type {
+  ChatExecutionLimits,
   ChatProviderOverride,
   ChatStatusResponse,
 } from "@/types/nexus";
@@ -29,11 +30,13 @@ import type {
 export interface EngineSettingsDrawerProps {
   open: boolean;
   status: ChatStatusResponse | null;
+  executionLimits: ChatExecutionLimits;
   providerOverride: ChatProviderOverride;
   sttSupported: boolean;
   ttsSupported: boolean;
   voice?: FridayVoiceControls;
   onSaveProvider: (next: ChatProviderOverride) => Promise<void>;
+  onSaveExecutionLimits: (next: ChatExecutionLimits) => void;
   onExportActiveThread: () => void;
   onResetAllThreads: () => void;
   onRefreshStatus: () => void;
@@ -61,11 +64,13 @@ const PROVIDER_PRESETS = [
 export function EngineSettingsDrawer({
   open,
   status,
+  executionLimits,
   providerOverride,
   sttSupported,
   ttsSupported,
   voice,
   onSaveProvider,
+  onSaveExecutionLimits,
   onExportActiveThread,
   onResetAllThreads,
   onRefreshStatus,
@@ -75,8 +80,10 @@ export function EngineSettingsDrawer({
   const [baseUrl, setBaseUrl] = React.useState(providerOverride.baseUrl);
   const [apiKey, setApiKey] = React.useState(providerOverride.apiKey);
   const [model, setModel] = React.useState(providerOverride.model);
+  const [limitsDraft, setLimitsDraft] = React.useState(executionLimits);
   const [saving, setSaving] = React.useState(false);
   const [savedNotice, setSavedNotice] = React.useState<string | null>(null);
+  const [limitsNotice, setLimitsNotice] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     if (open) {
@@ -84,8 +91,13 @@ export function EngineSettingsDrawer({
       setApiKey(providerOverride.apiKey);
       setModel(providerOverride.model);
       setSavedNotice(null);
+      setLimitsNotice(null);
     }
   }, [open, providerOverride]);
+
+  React.useEffect(() => {
+    if (open) setLimitsDraft(executionLimits);
+  }, [open, executionLimits]);
 
   React.useEffect(() => {
     if (!open) return;
@@ -127,6 +139,25 @@ export function EngineSettingsDrawer({
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSaveExecutionLimits = () => {
+    const valid =
+      Number.isInteger(limitsDraft.max_model_calls) &&
+      limitsDraft.max_model_calls >= 1 &&
+      limitsDraft.max_model_calls <= 5 &&
+      Number.isInteger(limitsDraft.max_output_tokens) &&
+      limitsDraft.max_output_tokens >= 256 &&
+      limitsDraft.max_output_tokens <= 8192 &&
+      Number.isInteger(limitsDraft.max_seconds) &&
+      limitsDraft.max_seconds >= 15 &&
+      limitsDraft.max_seconds <= 180;
+    if (!valid) {
+      setLimitsNotice("Use values within the displayed ranges.");
+      return;
+    }
+    onSaveExecutionLimits(limitsDraft);
+    setLimitsNotice("Execution limits saved on this device.");
   };
 
   return (
@@ -254,6 +285,102 @@ export function EngineSettingsDrawer({
                   </Badge>
                 </div>
               </div>
+            </section>
+
+            <section className="space-y-3 border-t border-[var(--border-subtle)] pt-4">
+              <div>
+                <h3 className="text-[13px] font-medium text-[var(--text-primary)]">
+                  Per-turn execution limits
+                </h3>
+                <p className="mt-1 text-xs text-[var(--text-muted)]">
+                  These caps apply to each new chat turn. The server enforces the same ranges.
+                </p>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                <div>
+                  <label
+                    htmlFor="friday-max-model-calls"
+                    className="mb-1 block text-xs text-[var(--text-secondary)]"
+                  >
+                    Model calls (1–5)
+                  </label>
+                  <input
+                    id="friday-max-model-calls"
+                    aria-label="Maximum model calls"
+                    type="number"
+                    min={1}
+                    max={5}
+                    step={1}
+                    value={limitsDraft.max_model_calls}
+                    onChange={(event) =>
+                      setLimitsDraft((current) => ({
+                        ...current,
+                        max_model_calls: Number(event.target.value),
+                      }))
+                    }
+                    className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-2 font-mono text-xs text-[var(--text-primary)] focus:border-[var(--accent-signal)] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="friday-max-output-tokens" className="mb-1 block text-xs text-[var(--text-secondary)]">
+                    Output tokens
+                  </label>
+                  <input
+                    id="friday-max-output-tokens"
+                    aria-label="Maximum output tokens"
+                    type="number"
+                    min={256}
+                    max={8192}
+                    step={256}
+                    value={limitsDraft.max_output_tokens}
+                    onChange={(event) =>
+                      setLimitsDraft((current) => ({
+                        ...current,
+                        max_output_tokens: Number(event.target.value),
+                      }))
+                    }
+                    className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-2 font-mono text-xs text-[var(--text-primary)] focus:border-[var(--accent-signal)] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="friday-max-seconds" className="mb-1 block text-xs text-[var(--text-secondary)]">
+                    Time (seconds)
+                  </label>
+                  <input
+                    id="friday-max-seconds"
+                    aria-label="Maximum turn seconds"
+                    type="number"
+                    min={15}
+                    max={180}
+                    step={15}
+                    value={limitsDraft.max_seconds}
+                    onChange={(event) =>
+                      setLimitsDraft((current) => ({
+                        ...current,
+                        max_seconds: Number(event.target.value),
+                      }))
+                    }
+                    className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-2 font-mono text-xs text-[var(--text-primary)] focus:border-[var(--accent-signal)] focus:outline-none"
+                  />
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleSaveExecutionLimits}
+                className="inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-3 text-[13px] font-medium text-[var(--text-primary)] hover:border-[var(--accent-signal)]"
+              >
+                <ShieldCheck className="size-4" strokeWidth={1.5} />
+                <span>Save execution limits</span>
+              </button>
+              {limitsNotice && (
+                <p
+                  className={`flex items-center gap-1.5 text-xs ${limitsNotice.startsWith("Use") ? "text-[var(--status-warning)]" : "text-[#4ade80]"}`}
+                  role="status"
+                >
+                  <CheckCircle2 className="size-3.5 shrink-0" strokeWidth={1.5} />
+                  <span>{limitsNotice}</span>
+                </p>
+              )}
             </section>
 
             {/* Connect Direct LLM Provider */}

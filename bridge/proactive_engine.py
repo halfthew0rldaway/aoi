@@ -53,6 +53,7 @@ async def _call_ariaseta_llm(
     *,
     max_tokens: int = 1200,
     temperature: float = 0.35,
+    execution_budget: Any | None = None,
 ) -> str:
     """Call the primary Ariaseta DeepSeek router cleanly (never touches GEMINI_API_KEY)."""
     if os.getenv("PYTEST_CURRENT_TEST"):
@@ -74,30 +75,95 @@ async def _call_ariaseta_llm(
         "User-Agent": "aoi/1.0",
     }
     try:
-        async with httpx.AsyncClient(timeout=35.0) as client:
+        timeout = 35.0
+        if execution_budget is not None:
+            timeout = min(timeout, execution_budget.remaining_seconds())
+            if timeout <= 0:
+                return ""
+        async with httpx.AsyncClient(timeout=timeout) as client:
             for model_id in models[:4]:
                 try:
+                    request_max_tokens = max_tokens
+                    if execution_budget is not None:
+                        if not execution_budget.reserve_call("tool"):
+                            break
+                        request_max_tokens = execution_budget.reserve_output_tokens(model_id, max_tokens)
+                        if request_max_tokens <= 0:
+                            break
+                        timeout = min(35.0, execution_budget.remaining_seconds())
+                        if timeout <= 0:
+                            break
+                    request_kwargs: dict[str, Any] = {}
+                    if execution_budget is not None:
+                        request_kwargs["timeout"] = timeout
                     resp = await client.post(
                         f"{base_url}/chat/completions",
                         headers=headers,
                         json={
                             "model": model_id,
                             "temperature": temperature,
-                            "max_tokens": max_tokens,
+                            "max_tokens": request_max_tokens,
                             "messages": [
                                 {"role": "system", "content": system_prompt},
                                 {"role": "user", "content": user_prompt},
                             ],
                         },
+                        **request_kwargs,
                     )
+                    try:
+                        payload = resp.json()
+                    except ValueError:
+                        payload = {}
+                    usage = payload.get("usage") if isinstance(payload, dict) else None
+                    choices = payload.get("choices") or [] if isinstance(payload, dict) else []
+                    txt = str((choices[0].get("message") or {}).get("content") or "").strip() if choices else ""
+                    if execution_budget is not None and isinstance(usage, dict):
+                        execution_budget.observe_usage(
+                            model_id,
+                            {
+                                **usage,
+                                "phase": "tool",
+                                "call_kind": "nested_tool",
+                                "status": "success" if resp.status_code == 200 and txt else "failed_candidate",
+                            },
+                        )
                     if resp.status_code != 200:
+                        if execution_budget is not None and not execution_budget.should_continue(
+                            task_complete=False,
+                            unresolved=True,
+                            evidence_gap=True,
+                            progress_signature=None,
+                            error=True,
+                        ):
+                            break
                         continue
-                    choices = resp.json().get("choices") or []
-                    if choices:
-                        txt = str((choices[0].get("message") or {}).get("content") or "").strip()
-                        if txt:
-                            return txt
+                    if txt:
+                        if execution_budget is not None:
+                            execution_budget.should_continue(
+                                task_complete=False,
+                                unresolved=True,
+                                evidence_gap=True,
+                                progress_signature=hashlib.sha256(txt.encode("utf-8")).hexdigest(),
+                                error=False,
+                            )
+                        return txt
+                    if execution_budget is not None and not execution_budget.should_continue(
+                        task_complete=False,
+                        unresolved=True,
+                        evidence_gap=True,
+                        progress_signature=None,
+                        error=True,
+                    ):
+                        break
                 except (httpx.RequestError, ValueError):
+                    if execution_budget is not None and not execution_budget.should_continue(
+                        task_complete=False,
+                        unresolved=True,
+                        evidence_gap=True,
+                        progress_signature=None,
+                        error=True,
+                    ):
+                        break
                     continue
     except Exception:
         return ""
@@ -825,6 +891,7 @@ class ProactiveEngine:
         vector_engine: Any | None = None,
         ops_engine: Any | None = None,
         send_to_telegram: bool = False,
+        execution_budget: Any | None = None,
     ) -> dict[str, Any]:
         """Fetch YouTube/TikTok/article URL, distill 5-bullet TL;DR via Ariaseta, save to Second Brain + Qdrant."""
         clean_url = url.strip()
@@ -838,7 +905,16 @@ class ProactiveEngine:
         raw_text = ""
 
         if is_media:
-            meta = await analyze_media(clean_url, "Extract key takeaways and main points.")
+            if execution_budget is not None:
+                remaining = execution_budget.remaining_seconds()
+                if remaining <= 0:
+                    return {"ok": False, "url": clean_url, "error": "execution time limit reached"}
+                meta = await asyncio.wait_for(
+                    analyze_media(clean_url, "Extract key takeaways and main points."),
+                    timeout=remaining,
+                )
+            else:
+                meta = await analyze_media(clean_url, "Extract key takeaways and main points.")
             title = str(meta.get("title") or clean_url)
             raw_text = (
                 f"Title: {title}\nCreator: {meta.get('creator')}\nUploaded: {meta.get('upload_date')}\n"
@@ -850,7 +926,12 @@ class ProactiveEngine:
                 raw_text = "Sample article content about distributed systems and Qdrant hybrid search."
             else:
                 try:
-                    async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
+                    timeout = 12.0
+                    if execution_budget is not None:
+                        timeout = min(timeout, execution_budget.remaining_seconds())
+                        if timeout <= 0:
+                            return {"ok": False, "url": clean_url, "error": "execution time limit reached"}
+                    async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
                         resp = await client.get(clean_url, headers={"User-Agent": "Mozilla/5.0 AOI-Digest/1.0"})
                     html_txt = resp.text[:180_000]
                     tm = re.search(r"<title[^>]*>([^<]{1,200})</title>", html_txt, re.I)
@@ -867,6 +948,7 @@ class ProactiveEngine:
             "plus 1 'Why It Matters' takeaway in clean Indonesian/English. No fluff, no emojis.",
             f"URL: {clean_url}\nSource Content:\n{raw_text[:7000]}",
             max_tokens=700,
+            execution_budget=execution_budget,
         )
         if not tldr:
             tldr = raw_text[:800] or f"Saved bookmark: {title} ({clean_url})"

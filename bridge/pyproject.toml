@@ -43,6 +43,7 @@ packages = ["api", "artifacts", "intel", "tools", "web_intel"]
 py-modules = [
   "brain_notes",
   "campus_engine",
+  "chat_execution",
   "cli_runner",
   "cognitive_backup",
   "compute_mesh",

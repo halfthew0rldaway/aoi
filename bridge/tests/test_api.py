@@ -643,6 +643,60 @@ def test_chat_status_and_stream_local_brain_fallback(
     assert "```html" in raw_text
 
 
+def test_chat_stream_rejects_limits_above_server_ceiling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import friday_api
+    from friday_api import create_app
+
+    async def empty_stream(**_kwargs):
+        if False:
+            yield "done", {}
+
+    monkeypatch.setattr(friday_api, "stream_friday_chat", empty_stream)
+    app = create_app(workspace_dir=tmp_path / "limits", live_mode=False)
+    client = TestClient(app)
+    base_payload = {"messages": [{"role": "user", "content": "Check the execution limits"}]}
+
+    for field, value in (
+        ("max_model_calls", 6),
+        ("max_output_tokens", 8193),
+        ("max_seconds", 181),
+    ):
+        response = client.post("/api/chat/stream", json={**base_payload, field: value})
+        assert response.status_code == 422, f"Expected {field}={value} to be rejected"
+
+
+def test_chat_stream_passes_valid_execution_limits_to_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import friday_api
+    from friday_api import create_app
+
+    captured: dict[str, object] = {}
+
+    async def fake_stream(**kwargs):
+        captured.update(kwargs)
+        yield "done", {"full_text": "Ready."}
+
+    monkeypatch.setattr(friday_api, "stream_friday_chat", fake_stream)
+    app = create_app(workspace_dir=tmp_path / "limits", live_mode=False)
+    client = TestClient(app)
+    response = client.post(
+        "/api/chat/stream",
+        json={
+            "messages": [{"role": "user", "content": "Check the execution limits"}],
+            "max_model_calls": 3,
+            "max_output_tokens": 2048,
+            "max_seconds": 60,
+        },
+    )
+
+    assert response.status_code == 200
+    limits = captured["execution_limits"]
+    assert limits.max_model_calls == 3
+    assert limits.max_output_tokens == 2048
+    assert limits.max_seconds == 60
+
+
 def test_chat_provider_defaults_to_ariaseta_fastest_deepseek(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

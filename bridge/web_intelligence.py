@@ -1864,6 +1864,7 @@ class WebIntelligenceEngine:
         max_pages: int = 3,
         session_id: str | None = None,
         research_session_id: str | None = None,
+        execution_budget: Any | None = None,
         second_brain: Any | None = None,
         vector_engine: Any | None = None,
         personal_os: Any | None = None,
@@ -1923,7 +1924,19 @@ class WebIntelligenceEngine:
         for q_obj in queries:
             if sid in self._cancelled_sessions:
                 return {"ok": False, "session_id": sid, "status": "cancelled"}
-            sr = await self.search(q_obj["query"], category=category, locale=q_obj["locale"], limit=5)
+            if execution_budget is not None:
+                remaining = execution_budget.remaining_seconds()
+                if remaining <= 0:
+                    break
+                try:
+                    sr = await asyncio.wait_for(
+                        self.search(q_obj["query"], category=category, locale=q_obj["locale"], limit=5),
+                        timeout=remaining,
+                    )
+                except asyncio.TimeoutError:
+                    break
+            else:
+                sr = await self.search(q_obj["query"], category=category, locale=q_obj["locale"], limit=5)
             for item in sr.get("results") or []:
                 u = str(item.get("url") or "")
                 if u and u not in seen_u:
@@ -1942,12 +1955,29 @@ class WebIntelligenceEngine:
                 return {"ok": False, "session_id": sid, "status": "cancelled"}
             u = str(item["url"])
             if opened_count < max_pages:
-                page = await self.fetch_url(
-                    u,
-                    allow_browser_escalation=True,
-                    max_chars=4500,
-                    research_session_id=sid,
-                )
+                if execution_budget is not None:
+                    remaining = execution_budget.remaining_seconds()
+                    if remaining <= 0:
+                        break
+                    try:
+                        page = await asyncio.wait_for(
+                            self.fetch_url(
+                                u,
+                                allow_browser_escalation=True,
+                                max_chars=4500,
+                                research_session_id=sid,
+                            ),
+                            timeout=remaining,
+                        )
+                    except asyncio.TimeoutError:
+                        break
+                else:
+                    page = await self.fetch_url(
+                        u,
+                        allow_browser_escalation=True,
+                        max_chars=4500,
+                        research_session_id=sid,
+                    )
                 if page.get("ok") and page.get("text"):
                     opened_count += 1
                     source_id = str(page.get("source_id") or "")
@@ -2032,6 +2062,7 @@ class WebIntelligenceEngine:
             f"Research Topic: {clean_topic}\n\n{evidence_blob}",
             max_tokens=1600,
             temperature=0.25,
+            execution_budget=execution_budget,
         )
         if not report:
             src_list = "\n".join(

@@ -339,6 +339,7 @@ async def execute_friday_tool(
     conversation_id: str | None = None,
     turn_id: str | None = None,
     research_session_id: str | None = None,
+    execution_budget: Any | None = None,
 ) -> str:
     """Execute one allowlisted tool cleanly and return compact JSON string."""
     args: dict[str, Any] = {}
@@ -1122,6 +1123,7 @@ async def execute_friday_tool(
             res = await we.research_topic(
                 topic=str(args.get("topic") or "").strip(),
                 research_session_id=research_session_id,
+                execution_budget=execution_budget,
                 second_brain=sb,
                 vector_engine=ve,
                 personal_os=pos,
@@ -1140,6 +1142,7 @@ async def execute_friday_tool(
                 url=str(args.get("url") or "").strip(),
                 second_brain=sb,
                 vector_engine=ve,
+                execution_budget=execution_budget,
             )
             return json.dumps(res, ensure_ascii=False)
 
