@@ -96,6 +96,6 @@ jobs:
             sudo -u openclaw bash -lc 'cd /opt/aoi && git fetch origin main && git reset --hard origin/main && npm ci --no-audit --no-fund && NODE_OPTIONS=--max-old-space-size=1024 npm run build'
             sudo systemctl restart aoi
             sudo systemctl is-active --quiet aoi
-            curl -sf --max-time 10 http://127.0.0.1:18895/api/health > /dev/null
+            curl -sf --retry 15 --retry-delay 1 --retry-connrefused --max-time 5 http://127.0.0.1:18895/api/health > /dev/null
             echo "AOI deploy succeeded ($(sudo -u openclaw git -C /opt/aoi rev-parse --short HEAD)) and service is healthy."
           EOF
