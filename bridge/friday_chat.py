@@ -2125,12 +2125,23 @@ async def stream_friday_chat(
             tool_policy_for(name, normalized_arguments),
         )
 
-    async def create_deterministic_dummy_label() -> dict[str, Any] | None:
-        if not explicit_create_request or not _is_dummy_shipping_label_request(last_user_msg) or artifact_service is None:
-            return None
-        service = artifact_service() if callable(artifact_service) else artifact_service
+    async def create_deterministic_dummy_label() -> tuple[dict[str, Any] | None, str]:
+        """Render the canonical dummy label, reporting why when it cannot.
+
+        Returning a bare ``None`` on failure made a genuinely broken renderer
+        indistinguishable from "this was not a label request", so the user was told no
+        artifact had been saved with no hint that the renderer itself had failed.
+        """
+        if not explicit_create_request or not _is_dummy_shipping_label_request(last_user_msg):
+            return None, "not_a_dummy_label_request"
+        if artifact_service is None:
+            return None, "artifact_service_unavailable"
+        try:
+            service = artifact_service() if callable(artifact_service) else artifact_service
+        except Exception as exc:  # noqa: BLE001 - surfaced to the caller, not swallowed
+            return None, f"artifact_storage_unavailable: {type(exc).__name__}: {exc}"[:300]
         if service is None:
-            return None
+            return None, "artifact_service_unavailable"
         try:
             from artifacts.models import ArtifactSpec
 
@@ -2146,9 +2157,9 @@ async def stream_friday_chat(
                 conversation_id=conversation_id,
                 turn_id=turn_id,
             )
-            return record.model_dump(mode="json")
-        except Exception:
-            return None
+            return record.model_dump(mode="json"), ""
+        except Exception as exc:  # noqa: BLE001 - surfaced to the caller, not swallowed
+            return None, f"render_failed: {type(exc).__name__}: {exc}"[:300]
 
     try:
         attachment_context = await asyncio.wait_for(
@@ -2702,12 +2713,14 @@ async def stream_friday_chat(
                             if full_text:
                                 mark_unconfirmed_delivery()
                                 if explicit_artifact_request and not artifact_request_complete() and not artifact_records and not artifact_operation_succeeded:
-                                    offline_record = await create_deterministic_dummy_label()
+                                    offline_record, offline_reason = await create_deterministic_dummy_label()
                                     if offline_record and offline_record.get("turn_id") == turn_id:
                                         artifact_records[str(offline_record["id"])] = offline_record
                                         yield ("artifact", {"turn_id": turn_id, "artifact": offline_record})
                                     else:
                                         full_text = _artifact_request_failure_text(artifact_intent_tools)
+                                        if offline_reason and not offline_reason.startswith("not_a_dummy_label_request"):
+                                            full_text += f" Renderer status: {offline_reason}."
                                 if artifact_delivery_failed:
                                     full_text = _artifact_delivery_failure_text(dummy_label_confirmation())
                                 else:
@@ -2939,12 +2952,14 @@ async def stream_friday_chat(
                             break
 
                         if explicit_artifact_request and not artifact_request_complete() and not artifact_records and not artifact_operation_succeeded:
-                            offline_record = await create_deterministic_dummy_label()
+                            offline_record, offline_reason = await create_deterministic_dummy_label()
                             if offline_record and offline_record.get("turn_id") == turn_id:
                                 artifact_records[str(offline_record["id"])] = offline_record
                                 yield ("artifact", {"turn_id": turn_id, "artifact": offline_record})
                             else:
                                 full_text = _artifact_request_failure_text(artifact_intent_tools)
+                                if offline_reason and not offline_reason.startswith("not_a_dummy_label_request"):
+                                    full_text += f" Renderer status: {offline_reason}."
                         mark_unconfirmed_delivery()
                         if artifact_delivery_failed:
                             full_text = _artifact_delivery_failure_text(dummy_label_confirmation())
@@ -3387,13 +3402,15 @@ async def stream_friday_chat(
                         )
                         break
                     if explicit_artifact_request and not artifact_request_complete() and not artifact_records and not artifact_operation_succeeded:
-                        offline_record = await create_deterministic_dummy_label()
+                        offline_record, offline_reason = await create_deterministic_dummy_label()
                         if offline_record and offline_record.get("turn_id") == turn_id:
                             artifact_records[str(offline_record["id"])] = offline_record
                             artifact_operation_succeeded = True
                             yield ("artifact", {"turn_id": turn_id, "artifact": offline_record})
                         else:
                             full_text = _artifact_request_failure_text(artifact_intent_tools)
+                            if offline_reason and not offline_reason.startswith("not_a_dummy_label_request"):
+                                full_text += f" Renderer status: {offline_reason}."
                     mark_unconfirmed_delivery()
                     if explicit_artifact_request:
                         if artifact_delivery_failed:
@@ -3445,7 +3462,7 @@ async def stream_friday_chat(
             )
 
     if explicit_artifact_request and not artifact_request_complete():
-        offline_record = await create_deterministic_dummy_label()
+        offline_record, offline_reason = await create_deterministic_dummy_label()
         if offline_record and offline_record.get("turn_id") == turn_id:
             artifact_records[str(offline_record["id"])] = offline_record
             artifact_operation_succeeded = True
@@ -3468,6 +3485,8 @@ async def stream_friday_chat(
             fallback_text = _artifact_request_failure_text(artifact_intent_tools)
             if last_error:
                 fallback_text += f" Provider status: {last_error}."
+            elif offline_reason and not offline_reason.startswith("not_a_dummy_label_request"):
+                fallback_text += f" Renderer status: {offline_reason}."
             yield (
                 "meta",
                 {
