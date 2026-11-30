@@ -6,6 +6,7 @@ import hashlib
 import html as html_lib
 import ipaddress
 import json
+import logging
 import os
 import re
 import shutil
@@ -26,6 +27,8 @@ import httpx
 from friday_chat import _strip_emojis, resolve_provider_config
 from live_telemetry import _is_test_or_disabled, _run_cli_path, collect_host_metrics
 
+
+logger = logging.getLogger(__name__)
 
 from intel.catalog import (  # noqa: F401
     ARTICLE_MAX_ATTEMPTS,
@@ -2830,17 +2833,36 @@ class IntelEngine:
 
         async with httpx.AsyncClient(timeout=8.0, follow_redirects=False, headers=req_headers) as client:
             resp = await client.get(url)
-            if resp.status_code in (301, 302, 303, 307, 308) and resp.headers.get("location"):
-                redir = urllib.parse.urljoin(url, resp.headers["location"])
-                ok_redir, redir_reason = validate_external_url(redir)
+            # Follow redirects manually so every hop is SSRF-validated. Feeds commonly
+            # migrate http→https→canonical path, which is two hops; following only one
+            # reported a working feed as broken.
+            follow_url = url
+            for _hop in range(4):
+                if resp.status_code not in (301, 302, 303, 307, 308):
+                    break
+                location = resp.headers.get("location")
+                if not location:
+                    break
+                follow_url = urllib.parse.urljoin(follow_url, location)
+                ok_redir, redir_reason = validate_external_url(follow_url)
                 if not ok_redir:
                     raise RuntimeError(f"Blocked unsafe redirect ({redir_reason})")
-                resp = await client.get(redir)
+                resp = await client.get(follow_url)
             if resp.status_code == 304:
                 return []
+            if resp.status_code in (401, 403, 429):
+                # Public feeds that reject the plain HTTP client are usually filtered by
+                # bot rules, not actually broken. Try once with a real browser before
+                # recording a failure, so the feed is not written off incorrectly.
+                rendered = await self._render_feed_with_browser(url, kind=kind, cat=cat, trust=trust)
+                if rendered:
+                    return rendered
             resp.raise_for_status()
-            if len(resp.content) > 2_000_000:
-                raise RuntimeError("Feed response exceeded 2 MB safety limit")
+            # 8 MB, not 2: large publisher feeds legitimately exceed 2 MB (Tom's Hardware
+            # is 2.4 MB), and rejecting them looked like the feed was broken. The cap still
+            # exists so a hostile or runaway response cannot exhaust memory.
+            if len(resp.content) > 8_000_000:
+                raise RuntimeError("Feed response exceeded 8 MB safety limit")
             if feed_id:
                 new_etag = resp.headers.get("ETag")
                 new_lm = resp.headers.get("Last-Modified")
@@ -3128,6 +3150,93 @@ class IntelEngine:
                 ]
         return []
 
+    async def _render_feed_with_browser(
+        self,
+        url: str,
+        *,
+        kind: str,
+        cat: str,
+        trust: float,
+    ) -> list[dict[str, Any]]:
+        """Fetch a feed the HTTP client cannot reach, using headless Chromium.
+
+        Deliberately narrow: only after an HTTP 401/403/429, only for textual feeds, and
+        the rendered body goes through the same parsing as an HTTP response. Background
+        crawling still uses plain HTTP first, so the browser is never on the hot path and
+        a feed that works normally never costs 200 MB of RAM.
+        """
+        if kind not in {"rss", "json", "hf_json", "hn_json", "openalex_json"}:
+            return []
+        try:
+            from web_intel.browser import BrowserManager
+
+            manager = BrowserManager(
+                Path(self.workspace_dir),
+                validator=validate_external_url,
+            )
+            if not (manager.health.playwright_installed and manager.health.chromium_installed):
+                return []
+            rendered = await manager.render_once(url, max_chars=400_000, extract_links=False)
+        except Exception:
+            return []
+        body = rendered.get("text") or ""
+        if not rendered.get("ok") or len(body) < 40:
+            return []
+
+        if kind == "rss":
+            try:
+                root = ET.fromstring(body)
+            except ET.ParseError:
+                return []
+            entries = root.findall(".//item") or root.findall(".//{http://www.w3.org/2005/Atom}entry")
+            parsed: list[dict[str, Any]] = []
+            for entry in entries[:6]:
+                title = (
+                    entry.findtext("title")
+                    or entry.findtext("{http://www.w3.org/2005/Atom}title")
+                    or ""
+                ).strip()
+                link = (entry.findtext("link") or "").strip()
+                if not link:
+                    link_el = entry.find("{http://www.w3.org/2005/Atom}link")
+                    if link_el is not None:
+                        link = str(link_el.attrib.get("href") or "").strip()
+                if title and link:
+                    parsed.append(
+                        {
+                            "title": _strip_emojis(title),
+                            "summary": _strip_html(title, max_len=360) or title,
+                            "url": link,
+                            "published_at": _now_wib_str(),
+                            "category": cat,
+                            "trust_score": trust,
+                        }
+                    )
+            return parsed
+
+        try:
+            payload = json.loads(body)
+        except ValueError:
+            return []
+        if kind != "json" or not isinstance(payload, dict):
+            return []
+        items: list[dict[str, Any]] = []
+        for row in (payload.get("vulnerabilities") or [])[:6]:
+            title = str(row.get("vulnerabilityName") or row.get("cveID") or "").strip()
+            if not title:
+                continue
+            items.append(
+                {
+                    "title": title,
+                    "summary": str(row.get("shortDescription") or title)[:360],
+                    "url": "https://www.cisa.gov/known-exploited-vulnerabilities-catalog",
+                    "published_at": str(row.get("dateAdded") or _now_wib_str()),
+                    "category": cat,
+                    "trust_score": trust,
+                }
+            )
+        return items
+
     @staticmethod
     def _balance_articles_by_category(
         raw_articles: list[dict[str, Any]], max_items: int = 44
@@ -3357,6 +3466,24 @@ class IntelEngine:
 
         acquired_count = 0
         total_feeds = max(1, len(active_feeds))
+
+        # A feed that has failed identically for many consecutive cycles is not cooling
+        # down, it is broken: the same fault will recur when the cooldown lapses. Left
+        # silent, a systemic fault (every feed failing the same way) reads as thirty
+        # feeds politely waiting, and the dashboard reports a calm, healthy zero.
+        persistent = sorted(
+            fid
+            for fid, b in breaker_map.items()
+            if int(b.get("consecutive_failures") or 0) >= 6 and b.get("last_error")
+        )
+        if persistent:
+            sample = breaker_map[persistent[0]].get("last_error") or ""
+            logger.warning(
+                "Intel: %d feed(s) have failed persistently (e.g. %r): %s",
+                len(persistent),
+                str(sample)[:80],
+                ", ".join(persistent[:8]),
+            )
 
         for idx, feed in enumerate(active_feeds):
             fid = feed["feed_id"]
