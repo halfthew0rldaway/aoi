@@ -1754,6 +1754,24 @@ def test_ocr_engine_line_grouping_api_and_fallback(tmp_path: Path) -> None:
     import base64 as _b64
     from friday_api import create_app
     from ocr_engine import _group_boxes_into_lines
+    from runtime_resources import ResourceSnapshot
+
+    class HealthyProbe:
+        def read(self) -> ResourceSnapshot:
+            return ResourceSnapshot(
+                cgroup_path="/sys/fs/cgroup/system.slice/aoi.service",
+                cgroup_status="available",
+                memory_current_bytes=500,
+                memory_high_bytes=1_000,
+                memory_max_bytes=2_000,
+                memory_events={},
+                host_available_memory_bytes=2_000_000 * 1024,
+                swap_free_bytes=1_000_000 * 1024,
+                memory_pressure_some_avg10=0.0,
+                memory_pressure_full_avg10=0.0,
+                process_rss_bytes=100,
+                sampled_at=0.0,
+            )
 
     # 1. Reading-order box grouping (top-to-bottom, left-to-right, low-conf filtered)
     raw_boxes = [
@@ -1770,6 +1788,7 @@ def test_ocr_engine_line_grouping_api_and_fallback(tmp_path: Path) -> None:
     # 2. REST API /api/ocr/status and /api/ocr/extract
     ws = _seed_workspace(tmp_path)
     app = create_app(workspace_dir=ws, live_mode=False)
+    app.state.ctx.resource_coordinator.probe = HealthyProbe()
     client = TestClient(app)
 
     st = client.get("/api/ocr/status")

@@ -14,6 +14,25 @@ from fastapi.testclient import TestClient
 from artifacts.service import ArtifactService
 from artifacts.store import ArtifactStore
 from friday_api import create_app
+from runtime_resources import ResourceSnapshot
+
+
+class _HealthyResourceProbe:
+    def read(self) -> ResourceSnapshot:
+        return ResourceSnapshot(
+            cgroup_path="/sys/fs/cgroup/system.slice/aoi.service",
+            cgroup_status="available",
+            memory_current_bytes=500,
+            memory_high_bytes=1_000,
+            memory_max_bytes=2_000,
+            memory_events={},
+            host_available_memory_bytes=2_000_000 * 1024,
+            swap_free_bytes=1_000_000 * 1024,
+            memory_pressure_some_avg10=0.0,
+            memory_pressure_full_avg10=0.0,
+            process_rss_bytes=100,
+            sampled_at=0.0,
+        )
 
 
 def _client(tmp_path: Path, monkeypatch, *, share: bool = False) -> TestClient:
@@ -25,6 +44,7 @@ def _client(tmp_path: Path, monkeypatch, *, share: bool = False) -> TestClient:
     store = ArtifactStore(tmp_path / "artifacts", tmp_path / "artifacts" / "catalogue.sqlite3")
     service = ArtifactService(store)
     app = create_app(workspace_dir=tmp_path / "workspace", api_token="api-secret", artifact_service=service)
+    app.state.ctx.resource_coordinator.probe = _HealthyResourceProbe()
     return TestClient(app)
 
 
