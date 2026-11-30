@@ -1,6 +1,6 @@
 import * as React from "react";
 
-import { ApiAuthError, nexusApi } from "@/lib/api";
+import { nexusApi, requiresCredentialPrompt } from "@/lib/api";
 import type {
   IntelAcquiredArticlesPage,
   IntelMaintenanceReport,
@@ -112,7 +112,7 @@ export function useIntelOperations({
         void loadIntelStatus();
       } catch (error) {
         setIntelCrawling(false);
-        if (error instanceof ApiAuthError) {
+        if (requiresCredentialPrompt(error)) {
           onAuthRequired();
         }
       }
@@ -130,7 +130,7 @@ export function useIntelOperations({
         await loadIntelStatus();
         onRefreshAll?.();
       } catch (error) {
-        if (error instanceof ApiAuthError) {
+        if (requiresCredentialPrompt(error)) {
           onAuthRequired();
         }
       }
@@ -145,7 +145,7 @@ export function useIntelOperations({
         await loadIntelStatus();
         onRefreshAll?.();
       } catch (error) {
-        if (error instanceof ApiAuthError) {
+        if (requiresCredentialPrompt(error)) {
           onAuthRequired();
         }
       }
@@ -159,7 +159,7 @@ export function useIntelOperations({
       await loadIntelStatus();
       return report;
     } catch (error) {
-      if (error instanceof ApiAuthError) {
+      if (requiresCredentialPrompt(error)) {
         onAuthRequired();
       }
       return null;
@@ -175,7 +175,7 @@ export function useIntelOperations({
         setAcquiredArticlesPage(page);
       } catch (error) {
         setAcquiredArticlesError("Could not load acquired feed records. Check the connection and try again.");
-        if (error instanceof ApiAuthError) onAuthRequired();
+        if (requiresCredentialPrompt(error)) onAuthRequired();
       } finally {
         setAcquiredArticlesLoading(false);
       }
@@ -198,7 +198,7 @@ export function useIntelOperations({
         setArchivedNodesPage(page);
       } catch (error) {
         setArchivedNodesError("Could not load archived knowledge. Check the connection and try again.");
-        if (error instanceof ApiAuthError) onAuthRequired();
+        if (requiresCredentialPrompt(error)) onAuthRequired();
       } finally {
         setArchivedNodesLoading(false);
       }
@@ -212,7 +212,7 @@ export function useIntelOperations({
         await nexusApi.restoreIntelNode(nodeId);
         await Promise.all([loadIntelStatus(), loadArchivedNodes()]);
       } catch (error) {
-        if (error instanceof ApiAuthError) onAuthRequired();
+        if (requiresCredentialPrompt(error)) onAuthRequired();
       }
     },
     [loadArchivedNodes, loadIntelStatus, onAuthRequired],
@@ -224,7 +224,7 @@ export function useIntelOperations({
         await nexusApi.setIntelNodePin(nodeId, pinned);
         await loadIntelStatus();
       } catch (error) {
-        if (error instanceof ApiAuthError) onAuthRequired();
+        if (requiresCredentialPrompt(error)) onAuthRequired();
       }
     },
     [loadIntelStatus, onAuthRequired],
@@ -236,7 +236,7 @@ export function useIntelOperations({
         await nexusApi.setIntelNodeProtection(nodeId, protectedState);
         await loadIntelStatus();
       } catch (error) {
-        if (error instanceof ApiAuthError) onAuthRequired();
+        if (requiresCredentialPrompt(error)) onAuthRequired();
       }
     },
     [loadIntelStatus, onAuthRequired],
@@ -248,7 +248,7 @@ export function useIntelOperations({
         await nexusApi.setIntelCategoryProtection(category, protectedState);
         await loadIntelStatus();
       } catch (error) {
-        if (error instanceof ApiAuthError) onAuthRequired();
+        if (requiresCredentialPrompt(error)) onAuthRequired();
       }
     },
     [loadIntelStatus, onAuthRequired],
@@ -260,7 +260,7 @@ export function useIntelOperations({
         await nexusApi.setIntelCategoryLifecycle(category, lifecycleClass);
         await loadIntelStatus();
       } catch (error) {
-        if (error instanceof ApiAuthError) onAuthRequired();
+        if (requiresCredentialPrompt(error)) onAuthRequired();
       }
     },
     [loadIntelStatus, onAuthRequired],
@@ -272,7 +272,7 @@ export function useIntelOperations({
         await nexusApi.toggleIntelScheduler(enabled);
         await loadIntelStatus();
       } catch (error) {
-        if (error instanceof ApiAuthError) {
+        if (requiresCredentialPrompt(error)) {
           onAuthRequired();
         }
       }
@@ -291,7 +291,7 @@ export function useIntelOperations({
         await nexusApi.createWatchlist(payload);
         await loadIntelStatus();
       } catch (error) {
-        if (error instanceof ApiAuthError) {
+        if (requiresCredentialPrompt(error)) {
           onAuthRequired();
         }
       }
@@ -305,7 +305,7 @@ export function useIntelOperations({
         await nexusApi.toggleWatchlist(wlId, enabled);
         await loadIntelStatus();
       } catch (error) {
-        if (error instanceof ApiAuthError) {
+        if (requiresCredentialPrompt(error)) {
           onAuthRequired();
         }
       }
@@ -325,7 +325,7 @@ export function useIntelOperations({
         });
         await loadIntelStatus();
       } catch (error) {
-        if (error instanceof ApiAuthError) {
+        if (requiresCredentialPrompt(error)) {
           onAuthRequired();
         }
       } finally {
@@ -343,7 +343,7 @@ export function useIntelOperations({
         await loadIntelStatus();
         onRefreshAll?.();
       } catch (error) {
-        if (error instanceof ApiAuthError) {
+        if (requiresCredentialPrompt(error)) {
           onAuthRequired();
         }
       } finally {
@@ -359,7 +359,7 @@ export function useIntelOperations({
         await nexusApi.linkIntelNodeEdge(nodeId);
         onRefreshAll?.();
       } catch (error) {
-        if (error instanceof ApiAuthError) {
+        if (requiresCredentialPrompt(error)) {
           onAuthRequired();
         }
       }
@@ -373,7 +373,7 @@ export function useIntelOperations({
         await nexusApi.toggleSystemdTimer(nextEnabled);
         await loadIntelStatus();
       } catch (error) {
-        if (error instanceof ApiAuthError) {
+        if (requiresCredentialPrompt(error)) {
           onAuthRequired();
         }
       }
@@ -386,7 +386,7 @@ export function useIntelOperations({
       await nexusApi.refreshDigest();
       await loadIntelStatus();
     } catch (error) {
-      if (error instanceof ApiAuthError) {
+      if (requiresCredentialPrompt(error)) {
         onAuthRequired();
       }
     }
@@ -397,7 +397,7 @@ export function useIntelOperations({
       await nexusApi.refreshBom();
       await loadIntelStatus();
     } catch (error) {
-      if (error instanceof ApiAuthError) {
+      if (requiresCredentialPrompt(error)) {
         onAuthRequired();
       }
     }
@@ -409,7 +409,7 @@ export function useIntelOperations({
         await nexusApi.updateBomTargetBudget(bomId, targetPriceIdr);
         await loadIntelStatus();
       } catch (error) {
-        if (error instanceof ApiAuthError) {
+        if (requiresCredentialPrompt(error)) {
           onAuthRequired();
         }
       }
@@ -422,7 +422,7 @@ export function useIntelOperations({
       await nexusApi.generateMorningBrief();
       await loadIntelStatus();
     } catch (error) {
-      if (error instanceof ApiAuthError) {
+      if (requiresCredentialPrompt(error)) {
         onAuthRequired();
       }
     }
@@ -434,7 +434,7 @@ export function useIntelOperations({
         await nexusApi.ackAlert(alertId);
         await loadIntelStatus();
       } catch (error) {
-        if (error instanceof ApiAuthError) {
+        if (requiresCredentialPrompt(error)) {
           onAuthRequired();
         }
       }
@@ -447,7 +447,7 @@ export function useIntelOperations({
       await nexusApi.ackAllAlerts();
       await loadIntelStatus();
     } catch (error) {
-      if (error instanceof ApiAuthError) {
+      if (requiresCredentialPrompt(error)) {
         onAuthRequired();
       }
     }

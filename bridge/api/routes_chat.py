@@ -62,11 +62,13 @@ def build_router(ctx: AppContext) -> APIRouter:
     personal_os = ctx.personal_os
     web_intel = ctx.web_intel
     resource_coordinator = ctx.resource_coordinator
+    require_access = ctx.require_access
     require_auth = ctx.require_auth
     require_private_artifact_auth = ctx.require_private_artifact_auth
     _pd_headers = ctx.pd_headers
     _check_pocketdock_reachable = ctx.check_pocketdock_reachable
     _get_artifact_service = ctx.get_artifact_service
+    _get_artifact_service_factory = ctx.artifact_service_factory
     _artifact_error = ctx.artifact_error
     _artifact_file = ctx.artifact_file
 
@@ -83,7 +85,7 @@ def build_router(ctx: AppContext) -> APIRouter:
             override_model=x_friday_model,
         )
 
-    @router.post("/api/chat/stream", dependencies=[Depends(require_auth)])
+    @router.post("/api/chat/stream", dependencies=[Depends(require_access)])
     async def post_friday_chat_stream(
         body: ChatStreamRequest,
         x_friday_provider_url: str | None = Header(default=None),
@@ -123,7 +125,7 @@ def build_router(ctx: AppContext) -> APIRouter:
                 vector_engine=vector_engine,
                 resource_coordinator=resource_coordinator,
                 web_intel=web_intel,
-                artifact_service=_get_artifact_service if resolved_token else None,
+                artifact_service=_get_artifact_service_factory(),
                 conversation_id=conversation_id,
                 turn_id=turn_id,
             ):
@@ -158,7 +160,7 @@ def build_router(ctx: AppContext) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    @router.post("/api/chat/threads/sync", dependencies=[Depends(require_auth)])
+    @router.post("/api/chat/threads/sync", dependencies=[Depends(require_access)])
     async def post_chat_threads_sync(body: ChatThreadsSyncRequest) -> dict[str, Any]:
         merged = ops_engine.sync_chat_threads([t.model_dump() for t in body.threads])
         return {"ok": True, "threads": merged}

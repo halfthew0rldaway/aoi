@@ -64,6 +64,7 @@ def create_app(
     api_token: str | None = None,
     dist_dir: Path | str | None = None,
     artifact_service: ArtifactService | None = None,
+    trust_tailscale_identity: bool | None = None,
 ) -> FastAPI:
     resolved_workspace = Path(
         workspace_dir
@@ -85,6 +86,11 @@ def create_app(
     )
     resolved_token = api_token if api_token is not None else os.getenv("FRIDAY_API_TOKEN", "")
     resolved_dist = _resolve_dist_dir(dist_dir)
+    resolved_trust_identity = (
+        trust_tailscale_identity
+        if trust_tailscale_identity is not None
+        else env_bool("AOI_TRUST_TAILSCALE_IDENTITY", True)
+    )
     resource_coordinator = ResourceCoordinator()
 
     ctx = AppContext(
@@ -123,6 +129,7 @@ def create_app(
         ),
         resource_coordinator=resource_coordinator,
         artifact_service=artifact_service,
+        trust_tailscale_identity=resolved_trust_identity,
     )
 
     @asynccontextmanager

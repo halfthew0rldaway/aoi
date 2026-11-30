@@ -124,10 +124,22 @@ def test_tokenless_chat_does_not_receive_artifact_service(tmp_path: Path, monkey
 
     assert response.status_code == 200
     assert len(seen) == 1
-    assert seen[0]["artifact_service"] is None
+    # Chat no longer receives a live service object: it receives a *deferred* accessor so
+    # local generation still works. The security property is that the routes which
+    # actually expose and deliver private bytes remain closed without a token — asserted
+    # below rather than by the absence of a factory.
+    assert callable(seen[0]["artifact_service"])
     assert seen[0]["resource_coordinator"] is context.resource_coordinator
     assert seen[0]["vector_engine"] is context.vector_engine
     assert seen[0]["web_intel"] is context.web_intel
+
+    with TestClient(app) as client:
+        assert client.get("/api/artifacts/capabilities").status_code == 503
+        assert client.get("/api/artifacts/" + "A" * 24 + "/download").status_code == 503
+        assert (
+            client.post("/api/ops/telegram/send-document", json={"artifact_id": "A" * 24}).status_code
+            == 503
+        )
 
 
 def test_artifact_create_body_is_bounded(tmp_path: Path, monkeypatch) -> None:

@@ -367,7 +367,7 @@ describe("App", () => {
     const setTokenSpy = vi.spyOn(apiModule, "setAuthToken");
     const setProtocolSpy = vi
       .spyOn(nexusApi, "setProtocol")
-      .mockRejectedValueOnce(new ApiAuthError())
+      .mockRejectedValueOnce(new ApiAuthError("Unauthorized", true))
       .mockResolvedValueOnce({
         ok: true,
         protocol: {
@@ -411,6 +411,29 @@ describe("App", () => {
       expect(
         screen.getByRole("button", { name: /Protocol mode: Workshop/i }),
       ).toBeInTheDocument();
+    });
+  });
+
+  it("does not raise the token modal when a 401 is not a credential rejection", async () => {
+    mockInitialApis();
+    // A provider-side auth error surfacing through a tool must not be read as "the
+    // user needs to paste the bridge token". Previously every ApiAuthError prompted.
+    vi.spyOn(nexusApi, "setProtocol").mockRejectedValueOnce(
+      new ApiAuthError("Unauthorized", false),
+    );
+
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(
+      await screen.findByRole("heading", { name: /Friday is listening, Bleu/i }),
+    ).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /Protocol mode:/i }));
+    await user.click(await screen.findByRole("menuitem", { name: /Workshop/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
   });
 

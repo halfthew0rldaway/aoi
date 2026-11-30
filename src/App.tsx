@@ -13,7 +13,7 @@ import { useIntelOperations } from "@/hooks/useIntelOperations";
 import { Skeleton } from "@/components/ui/skeleton";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
-import { ApiAuthError, nexusApi, setAuthToken } from "@/lib/api";
+import { ApiAuthError, nexusApi, requiresCredentialPrompt, setAuthToken } from "@/lib/api";
 import type {
   ActiveSurface,
   HealthStatus,
@@ -208,6 +208,7 @@ export function App() {
   const mountedRef = React.useRef(true);
   const loadTokenRef = React.useRef(0);
   const pendingRetryRef = React.useRef<(() => Promise<void>) | null>(null);
+  const tokenModalOpenRef = React.useRef(false);
 
   React.useEffect(() => {
     mountedRef.current = true;
@@ -220,8 +221,33 @@ export function App() {
     if (retryFn) {
       pendingRetryRef.current = retryFn;
     }
+    // Already open means a prompt is on screen and will retry on submit; pushing again
+    // would reset the input the user is typing into.
+    if (tokenModalOpenRef.current) {
+      return;
+    }
+    tokenModalOpenRef.current = true;
     setTokenModalOpen(true);
   }, []);
+
+  /**
+   * Route an error to the token prompt only when re-entering a credential can help.
+   * Everything else becomes an inline message so a broken page never demands a secret.
+   */
+  const handleApiError = React.useCallback(
+    (error: unknown, retryFn: () => Promise<void>, fallback: string) => {
+      if (requiresCredentialPrompt(error)) {
+        promptForAuth(retryFn);
+        return;
+      }
+      if (error instanceof ApiAuthError) {
+        setActionError("This action is not available in the current session.");
+        return;
+      }
+      setActionError(error instanceof Error ? error.message : fallback);
+    },
+    [promptForAuth],
+  );
 
   const loadAll = React.useCallback(async () => {
     const requestToken = ++loadTokenRef.current;
@@ -261,7 +287,7 @@ export function App() {
       (res): res is PromiseRejectedResult => res.status === "rejected",
     );
 
-    if (rejected.some((res) => res.reason instanceof ApiAuthError)) {
+    if (rejected.some((res) => requiresCredentialPrompt(res.reason))) {
       promptForAuth(() => loadAll());
     }
 
@@ -293,17 +319,9 @@ export function App() {
       }
     } catch (error) {
       if (!mountedRef.current) return;
-      if (error instanceof ApiAuthError) {
-        promptForAuth(refreshMemoryGraph);
-      } else {
-        setActionError(
-          error instanceof Error
-            ? error.message
-            : "Failed to refresh memory graph.",
-        );
-      }
+      handleApiError(error, refreshMemoryGraph, "Failed to refresh memory graph.");
     }
-  }, [promptForAuth]);
+  }, [handleApiError]);
 
   // Auto-refresh Neural Graph whenever the user switches to it so newly learned nodes appear and flash in
   React.useEffect(() => {
@@ -320,17 +338,9 @@ export function App() {
       }
     } catch (error) {
       if (!mountedRef.current) return;
-      if (error instanceof ApiAuthError) {
-        promptForAuth(refreshPocketDockTasks);
-      } else {
-        setActionError(
-          error instanceof Error
-            ? error.message
-            : "Failed to refresh PocketDock tasks.",
-        );
-      }
+      handleApiError(error, refreshPocketDockTasks, "Failed to refresh PocketDock tasks.");
     }
-  }, [promptForAuth]);
+  }, [handleApiError]);
 
   const handleToggleSidebar = React.useCallback(() => {
     setSidebarCollapsed((prev) => {
@@ -399,18 +409,10 @@ export function App() {
         );
       } catch (error) {
         if (!mountedRef.current) return;
-        if (error instanceof ApiAuthError) {
-          promptForAuth(() => handleSelectProtocol(mode));
-        } else {
-          setActionError(
-            error instanceof Error
-              ? error.message
-              : "Failed to switch protocol mode.",
-          );
-        }
+        handleApiError(error, () => handleSelectProtocol(mode), "Failed to switch protocol mode.");
       }
     },
-    [promptForAuth],
+    [handleApiError],
   );
 
   const handleRunDoctorHeal = React.useCallback(async () => {
@@ -423,17 +425,9 @@ export function App() {
       await loadAll();
     } catch (error) {
       if (!mountedRef.current) return;
-      if (error instanceof ApiAuthError) {
-        promptForAuth(handleRunDoctorHeal);
-      } else {
-        setActionError(
-          error instanceof Error
-            ? error.message
-            : "Failed to run friday-doctor --heal.",
-        );
-      }
+      handleApiError(error, handleRunDoctorHeal, "Failed to run friday-doctor --heal.");
     }
-  }, [loadAll, promptForAuth]);
+  }, [loadAll, handleApiError]);
 
   const handleAuthRequired = React.useCallback(() => {
     promptForAuth();
@@ -442,6 +436,7 @@ export function App() {
   const handleTokenSubmit = React.useCallback(
     (token: string) => {
       setAuthToken(token);
+      tokenModalOpenRef.current = false;
       setTokenModalOpen(false);
       const retry = pendingRetryRef.current;
       pendingRetryRef.current = null;
@@ -455,6 +450,7 @@ export function App() {
   );
 
   const handleTokenClose = React.useCallback(() => {
+    tokenModalOpenRef.current = false;
     setTokenModalOpen(false);
     pendingRetryRef.current = null;
   }, []);

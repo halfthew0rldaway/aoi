@@ -38,7 +38,7 @@ import { VoiceSessionOverlay } from "@/components/chat/VoiceSessionOverlay";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { OrbComposing } from "@/components/ui/thinking-orb";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
-import { ApiAuthError, nexusApi, type ChatAttachmentPayload } from "@/lib/api";
+import { nexusApi, requiresCredentialPrompt, type ChatAttachmentPayload } from "@/lib/api";
 import { parseMoodDisplay, stripEmojis } from "@/lib/humanize";
 import { cn } from "@/lib/utils";
 import type {
@@ -636,7 +636,7 @@ export function FridayChatView({
                 : m,
             ),
           );
-        } else if (error instanceof ApiAuthError) {
+        } else if (requiresCredentialPrompt(error)) {
           updateThreadMessages(threadId, (prev) =>
             prev.filter((m) => m.id !== assistantId),
           );
@@ -760,7 +760,7 @@ export function FridayChatView({
         onTasksPushed?.();
         window.setTimeout(() => setPushedMsgId(null), 1800);
       } catch (err) {
-        if (err instanceof ApiAuthError) {
+        if (requiresCredentialPrompt(err)) {
           onAuthRequired();
         } else {
           setStreamError(

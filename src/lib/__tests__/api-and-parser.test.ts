@@ -111,6 +111,41 @@ describe("nexusApi.setProtocol & auth", () => {
 
     await expect(nexusApi.setProtocol("ghost")).rejects.toBeInstanceOf(ApiAuthError);
   });
+
+  it("marks only an explicit bridge credential rejection as recoverable", async () => {
+    setAuthToken("wrong-token");
+
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ detail: "Unauthorized" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+    await expect(nexusApi.setProtocol("ghost")).rejects.toMatchObject({
+      recoverable: true,
+    });
+
+    // A private route closed because no token is configured must not prompt.
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          detail: "FRIDAY_API_TOKEN must be configured for private artifact delivery routes",
+        }),
+        { status: 401, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    await expect(nexusApi.setProtocol("ghost")).rejects.toMatchObject({
+      recoverable: false,
+    });
+
+    // Non-JSON 401 is a closed route too, not a credential problem.
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response("nope", { status: 401 }),
+    );
+    await expect(nexusApi.setProtocol("ghost")).rejects.toMatchObject({
+      recoverable: false,
+    });
+  });
 });
 
 describe("nexusApi native artifacts", () => {

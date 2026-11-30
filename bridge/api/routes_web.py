@@ -60,6 +60,7 @@ def build_router(ctx: AppContext) -> APIRouter:
     compute_mesh = ctx.compute_mesh
     personal_os = ctx.personal_os
     web_intel = ctx.web_intel
+    require_access = ctx.require_access
     require_auth = ctx.require_auth
     require_private_artifact_auth = ctx.require_private_artifact_auth
     _pd_headers = ctx.pd_headers
@@ -86,7 +87,7 @@ def build_router(ctx: AppContext) -> APIRouter:
                 pass
         return {"ok": True, "query": q, "internal_hits": internal_hits, **route_research_mode(q, internal_hits=internal_hits)}
 
-    @router.post("/api/web/search", dependencies=[Depends(require_auth)])
+    @router.post("/api/web/search", dependencies=[Depends(require_access)])
     async def post_web_search(body: WebSearchRequest) -> dict[str, Any]:
         return await web_intel.search(
             body.query,
@@ -98,7 +99,7 @@ def build_router(ctx: AppContext) -> APIRouter:
             force_refresh=body.force_refresh,
         )
 
-    @router.post("/api/web/fetch", dependencies=[Depends(require_auth)])
+    @router.post("/api/web/fetch", dependencies=[Depends(require_access)])
     async def post_web_fetch(body: WebFetchRequest) -> dict[str, Any]:
         return await web_intel.fetch_url(
             body.url,
@@ -106,11 +107,11 @@ def build_router(ctx: AppContext) -> APIRouter:
             allow_browser_escalation=body.allow_browser_escalation,
         )
 
-    @router.post("/api/web/browse", dependencies=[Depends(require_auth)])
+    @router.post("/api/web/browse", dependencies=[Depends(require_access)])
     async def post_web_browse(body: WebFetchRequest) -> dict[str, Any]:
         return await web_intel.browse_page(body.url)
 
-    @router.post("/api/web/research", dependencies=[Depends(require_auth)])
+    @router.post("/api/web/research", dependencies=[Depends(require_access)])
     async def post_web_research(body: WebResearchRequest) -> dict[str, Any]:
         try:
             return await web_intel.research_topic(
@@ -138,7 +139,7 @@ def build_router(ctx: AppContext) -> APIRouter:
             raise HTTPException(status_code=404, detail="Research session not found")
         return {"ok": True, "session": sess}
 
-    @router.post("/api/web/research/sessions/{session_id}/cancel", dependencies=[Depends(require_auth)])
+    @router.post("/api/web/research/sessions/{session_id}/cancel", dependencies=[Depends(require_access)])
     async def post_web_research_cancel(session_id: str) -> dict[str, Any]:
         return web_intel.cancel_research(session_id)
 

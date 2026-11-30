@@ -62,10 +62,17 @@ import {
   parseSseStream,
   requestArtifactBlob,
   requestJson,
+  requiresCredentialPrompt,
   setAuthToken,
 } from "./api/http";
 
-export { ApiAuthError, getAuthToken, parseSseStream, setAuthToken };
+export {
+  ApiAuthError,
+  getAuthToken,
+  parseSseStream,
+  requiresCredentialPrompt,
+  setAuthToken,
+};
 
 export type CouncilRequestPayload = {
   topic: string;

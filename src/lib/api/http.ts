@@ -6,12 +6,23 @@
 
 const TOKEN_STORAGE_KEY = "nexus_bridge_token";
 
+/** Detail text the backend sends when the presented credential is rejected. */
+const CREDENTIAL_REJECTED_DETAIL = "Unauthorized";
+
 export class ApiAuthError extends Error {
   readonly status = 401;
+  /**
+   * True only when the bridge actively rejected a credential — i.e. re-entering the
+   * token could plausibly fix it. Other 401-shaped failures (a provider's own auth
+   * error surfacing through a tool, or a tokenless deployment refusing a private
+   * route) are marked non-recoverable so they never raise the global token modal.
+   */
+  readonly recoverable: boolean;
 
-  constructor(message = "Bridge authorization required") {
+  constructor(message = "Bridge authorization required", recoverable = false) {
     super(message);
     this.name = "ApiAuthError";
+    this.recoverable = recoverable;
   }
 }
 
@@ -56,7 +67,17 @@ export function buildHeaders(
 
 export async function ensureOk(response: Response): Promise<Response> {
   if (response.status === 401) {
-    throw new ApiAuthError();
+    // Only prompt for a token when the bridge itself rejected the credential. Anything
+    // else that happens to be 401 (upstream provider auth, an intentionally closed
+    // private route) would send the user chasing a token that cannot help.
+    let recoverable = false;
+    try {
+      const payload = (await response.clone().json()) as { detail?: unknown };
+      recoverable = payload?.detail === CREDENTIAL_REJECTED_DETAIL;
+    } catch {
+      // Non-JSON 401: treat as a closed route, not a credential problem.
+    }
+    throw new ApiAuthError(CREDENTIAL_REJECTED_DETAIL, recoverable);
   }
   if (!response.ok) {
     let detail = `${response.status} ${response.statusText}`.trim();
@@ -123,6 +144,18 @@ export async function requestArtifactBlob(
   });
   await ensureOk(response);
   return response.blob();
+}
+
+/**
+ * Whether an error should raise the global token prompt.
+ *
+ * Polling loops, several surfaces loading at once, and background refreshes all
+ * produce bursts of identical 401s. Prompting per-error turns one expired session
+ * into a modal loop, so this gate is the single decision point and the prompt itself
+ * dedupes while it is already open.
+ */
+export function requiresCredentialPrompt(error: unknown): boolean {
+  return error instanceof ApiAuthError && error.recoverable;
 }
 
 export function createArtifactTurnId(): string {

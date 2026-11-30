@@ -26,7 +26,7 @@ import { MediaEmbedFrame } from "@/components/media/MediaEmbedFrame";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
-import { nexusApi } from "@/lib/api";
+import { ApiAuthError, nexusApi } from "@/lib/api";
 import { parseMediaEmbedUrl } from "@/lib/media-embed";
 import { cn } from "@/lib/utils";
 import type { ArtifactFormat, ArtifactRecord } from "@/types/nexus";
@@ -630,7 +630,13 @@ function StoredArtifactPreviewDrawer({
       link.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : "Download failed");
+      setActionError(
+        error instanceof ApiAuthError
+          ? "This file is private. Open AOI over its authorized private link to download it."
+          : error instanceof Error
+            ? error.message
+            : "Download failed",
+      );
     } finally {
       setIsDownloading(false);
     }
