@@ -117,6 +117,42 @@ def _slugify(raw: str) -> str:
     return slug[:48] or f"skill-{int(time.time())}"
 
 
+# Nicknames Friday previously invented for the user. Recalled web answers that contain
+# them reinforce the habit, so they are rewritten to the confirmed owner name.
+_STALE_ADDRESS_TERMS = ("nu", "nuh", "boss", "bos", "bro")
+
+
+def sanitize_stored_answer(text: str, owner: str = "Bleu") -> str:
+    """Neutralize stale self-addressal in recalled/persisted assistant text.
+
+    Friday's own past replies were being stored verbatim into Second Brain and
+    web_learnings, then recalled as context. Any "jujur ya nu" style wording in
+    those notes kept teaching the old nickname back to the model.
+    """
+    if not text:
+        return text
+    cleaned = text
+    for term in _STALE_ADDRESS_TERMS:
+        # Direct address patterns: "jujur nu:", "oke nu,", "ya nu", "nu yang"
+        cleaned = re.sub(
+            rf"(?i)(?<![A-Za-z])([,:]\s*){re.escape(term)}\b(?=[\s,.!:;]|$)",
+            rf"\1{owner}",
+            cleaned,
+        )
+        cleaned = re.sub(
+            rf"(?i)\b(ya|yah|nih|dong|sih|jujur|honest)\s+{re.escape(term)}\b(?=[\s,.!:;]|$)",
+            rf"\1 {owner}",
+            cleaned,
+        )
+        # Leading address: "Oke nu,", "nu, tolong" — require a following comma/colon.
+        cleaned = re.sub(
+            rf"(?i)(^|[.!?]\s+)({re.escape(term)})\s*[,:]\s*",
+            rf"\1{owner}, ",
+            cleaned,
+        )
+    return cleaned
+
+
 def _extract_keywords(text: str, limit: int = 8) -> list[str]:
     tokens = re.findall(r"[a-zA-Z0-9_-]{3,}", text.lower())
     out: list[str] = []
@@ -1614,7 +1650,7 @@ class SelfLearningEngine:
         note_md = (
             f"# {clean_q}\n\n"
             f"_Learned from live web research on {_now_wib_str()}_\n\n"
-            f"{clean_a[:4000]}\n"
+            f"{sanitize_stored_answer(clean_a)[:4000]}\n"
             + (f"\n## Sources\n{src_lines}\n" if src_lines else "")
         )
 
@@ -1634,7 +1670,7 @@ class SelfLearningEngine:
                 pass
 
         now_str = _now_wib_str()
-        short_sum = re.sub(r"\s+", " ", clean_a)[:280]
+        short_sum = re.sub(r"\s+", " ", sanitize_stored_answer(clean_a))[:280]
         with self._lock:
             conn = self._connect()
             try:

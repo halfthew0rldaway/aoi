@@ -890,22 +890,27 @@ async def execute_friday_tool(
             force_refresh = bool(args.get("refresh"))
             campus_raw = store.get_campus()
 
-            # Auto-refresh if cache is missing or older than 90 minutes (live VPS only)
-            cache_stale = False
-            if not campus_raw:
-                cache_stale = True
-            else:
-                cache_path = store.workspace_dir / "campus_cache.json"
+            cache_path = store.workspace_dir / "campus_cache.json"
+            cache_mtime = None
+            try:
                 if cache_path.is_file():
-                    try:
-                        age_sec = time.time() - cache_path.stat().st_mtime
-                        if age_sec > 5400:
-                            cache_stale = True
-                    except OSError:
-                        pass
+                    cache_mtime = cache_path.stat().st_mtime
+            except OSError:
+                cache_mtime = None
 
+            # Auto-refresh if cache is missing or older than 90 minutes (live VPS only)
+            cache_stale = not campus_raw
+            if cache_mtime is not None and not cache_stale:
+                cache_stale = (time.time() - cache_mtime) > 5400
+
+            sync_attempted = False
+            sync_ok = False
+            sync_error: str | None = None
+            sync_attempted_at = None
             if (force_refresh or cache_stale) and not _is_test_or_disabled():
-                rc, out, _err = await _exec_allowlisted_cli(
+                sync_attempted = True
+                sync_attempted_at = datetime.now(WIB).strftime("%Y-%m-%d %H:%M:%S WIB")
+                rc, out, err = await _exec_allowlisted_cli(
                     store.workspace_dir, "kulon", ["json"], timeout=25.0
                 )
                 if rc == 0 and out.strip():
@@ -913,8 +918,13 @@ async def execute_friday_tool(
                         parsed = json.loads(out)
                         if isinstance(parsed, dict) and parsed.get("courses"):
                             campus_raw = parsed
+                            sync_ok = True
+                        else:
+                            sync_error = "Kulon returned no courses"
                     except json.JSONDecodeError:
-                        pass
+                        sync_error = "Kulon returned malformed JSON"
+                else:
+                    sync_error = (err or f"kulon exited with code {rc}").strip()[:200]
 
             if not campus_raw:
                 radar = await _get_fast_radar(store, force=force_refresh)
@@ -925,12 +935,43 @@ async def execute_friday_tool(
                     {
                         "ok": False,
                         "synced": False,
+                        "freshness": "unavailable",
+                        "sync_attempted": sync_attempted,
+                        "sync_attempted_at": sync_attempted_at,
+                        "sync_error": sync_error,
                         "error": "Kulon schedule not synced locally yet. Run kulon sync.",
                     },
                     ensure_ascii=False,
                 )
 
             briefing = build_campus_briefing(campus_raw, query=date_query)
+
+            # Authoritative freshness: last successful Kulon sync recorded in the cache,
+            # never the service start time and never an attempt that failed.
+            last_synced = str(campus_raw.get("last_synced") or "").strip()
+            age_seconds: int | None = None
+            if cache_mtime is not None:
+                age_seconds = max(0, int(time.time() - cache_mtime))
+            if not last_synced:
+                freshness = "unknown"
+            elif age_seconds is None:
+                freshness = "unknown"
+            elif age_seconds > 5400:
+                freshness = "stale"
+            else:
+                freshness = "fresh"
+
+            briefing["freshness"] = {
+                "status": freshness,
+                "last_successful_sync": last_synced or "unknown",
+                "cache_age_seconds": age_seconds,
+                "sync_attempted": sync_attempted,
+                "sync_attempted_at": sync_attempted_at,
+                "sync_succeeded": sync_ok if sync_attempted else None,
+                "sync_error": sync_error,
+                "timezone": "Asia/Jakarta",
+                "source": "kulon",
+            }
             return json.dumps(briefing, ensure_ascii=False)
 
         if name == "search_media":
@@ -1306,4 +1347,50 @@ async def execute_friday_tool(
             ensure_ascii=False,
         )
     except Exception as exc:
-        return json.dumps({"error": f"{type(exc).__name__}: {exc}"})
+        return json.dumps(_classify_tool_failure(name, exc), ensure_ascii=False)
+
+
+_TEMPORARY_ERROR_MARKERS = (
+    "timeout", "timed out", "temporarily", "connection", "reset by peer",
+    "temporarily unavailable", "try again", "429", "502", "503", "504",
+)
+_CONFIG_ERROR_MARKERS = (
+    "unavailable", "not configured", "missing", "unset", "no token",
+    "api key", "credential",
+)
+_AUTH_ERROR_MARKERS = ("unauthorized", "forbidden", "401", "403", "token")
+
+
+def _classify_tool_failure(tool_name: str, exc: Exception) -> dict[str, Any]:
+    """Return a structured, actionable failure the model can reason about.
+
+    Without an explicit class the model cannot tell a transient provider hiccup from a
+    permanent misconfiguration, so it retries identical calls until the round budget dies.
+    """
+    detail = str(exc)
+    lowered = f"{type(exc).__name__} {detail}".lower()
+
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError)) or any(m in lowered for m in _TEMPORARY_ERROR_MARKERS):
+        failure_class, retryable = "temporary", True
+        advice = "Retry once with the same or a narrower request; if it fails again, report the temporary outage."
+    elif isinstance(exc, PermissionError) or any(m in lowered for m in _AUTH_ERROR_MARKERS):
+        failure_class, retryable = "unauthorized", False
+        advice = "Do not retry. Report that this capability is not authorized and name the missing permission."
+    elif isinstance(exc, (ValueError, TypeError, KeyError)) or "invalid" in lowered:
+        failure_class, retryable = "invalid_input", False
+        advice = "Do not repeat the identical call. Fix the arguments or ask Bleu for the missing detail."
+    elif any(m in lowered for m in _CONFIG_ERROR_MARKERS):
+        failure_class, retryable = "missing_configuration", False
+        advice = "Do not retry. Explain which configuration is missing and offer an alternative capability."
+    else:
+        failure_class, retryable = "unexpected", True
+        advice = "Retry at most once, then report the specific error instead of repeating it."
+
+    return {
+        "ok": False,
+        "tool": tool_name,
+        "error_class": failure_class,
+        "retryable": retryable,
+        "recovery": advice,
+        "error": f"{type(exc).__name__}: {detail[:400]}",
+    }
