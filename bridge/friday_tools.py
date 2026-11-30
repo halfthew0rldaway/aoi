@@ -588,11 +588,26 @@ async def execute_friday_tool(
             we = WebIntelligenceEngine(store.workspace_dir, auto_init=False)
             res = await we.fetch_url(
                 info,
+                force_refresh=bool(args.get("force_refresh")),
                 allow_browser_escalation=True,
                 max_chars=7500,
                 research_session_id=research_session_id,
             )
             return json.dumps(res, ensure_ascii=False)
+
+        if name == "get_research_session":
+            if not research_session_id:
+                return json.dumps({"ok": False, "error": "research_session_unavailable"})
+            from web_intelligence import WebIntelligenceEngine
+
+            we = WebIntelligenceEngine(store.workspace_dir, auto_init=False)
+            session = we.get_research_session(research_session_id)
+            if session is None:
+                return json.dumps(
+                    {"ok": False, "error": "research_session_not_found", "session_id": research_session_id},
+                    ensure_ascii=False,
+                )
+            return json.dumps({"ok": True, "session": session}, ensure_ascii=False)
 
         if name == "browse_page":
             raw_url = str(args.get("url") or "").strip()

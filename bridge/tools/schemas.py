@@ -41,6 +41,8 @@ MUTATING_TOOLS: frozenset[str] = frozenset(
         "revise_artifact",
         "convert_artifact",
         "deliver_artifact",
+        "run_deep_research",
+        "digest_url",
     }
 )
 
@@ -174,7 +176,11 @@ FRIDAY_TOOL_SCHEMAS: list[dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "url": {"type": "string", "description": "Public http/https URL to read"}
+                    "url": {"type": "string", "description": "Public http/https URL to read"},
+                    "force_refresh": {
+                        "type": "boolean",
+                        "description": "Bypass the stored page cache and fetch the latest available copy.",
+                    }
                 },
                 "required": ["url"],
             },
@@ -190,6 +196,14 @@ FRIDAY_TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "properties": {"source_id": {"type": "string"}},
                 "required": ["source_id"],
             },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_research_session",
+            "description": "Check the current turn's research-session status and latest progress. The session is selected by the server.",
+            "parameters": {"type": "object", "properties": {}, "required": []},
         },
     },
     {

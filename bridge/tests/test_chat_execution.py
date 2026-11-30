@@ -65,6 +65,267 @@ def test_execution_budget_reserves_synthesis_and_honors_limits() -> None:
     assert call_cap.calls_used == 5
 
 
+def test_tool_result_ledger_reuses_success_and_coalesces_inflight() -> None:
+    from chat_execution import ToolPolicy, ToolResultLedger
+
+    async def scenario() -> None:
+        ledger = ToolResultLedger()
+        policy = ToolPolicy(
+            cache_success=True,
+            retry_transient_once=True,
+            poll=False,
+            refresh_argument=None,
+            mutation=False,
+            idempotent=True,
+        )
+        started = asyncio.Event()
+        release = asyncio.Event()
+        calls = 0
+
+        async def execute() -> str:
+            nonlocal calls
+            calls += 1
+            started.set()
+            await release.wait()
+            return json.dumps({"ok": True, "result": "fresh"})
+
+        first = asyncio.create_task(ledger.run("web_search", {"query": "weather"}, execute, policy))
+        await started.wait()
+        second = asyncio.create_task(ledger.run("web_search", {"query": "weather"}, execute, policy))
+        await asyncio.sleep(0)
+        release.set()
+        first_result, second_result = await asyncio.gather(first, second)
+        cached_result = await ledger.run("web_search", {"query": "weather"}, execute, policy)
+
+        assert first_result == second_result == cached_result
+        assert json.loads(cached_result) == {"ok": True, "result": "fresh"}
+        assert calls == 1
+
+    asyncio.run(scenario())
+
+
+def test_tool_result_ledger_retries_only_retryable_read_once() -> None:
+    from chat_execution import ToolPolicy, ToolResultLedger
+
+    policy = ToolPolicy(
+        cache_success=True,
+        retry_transient_once=True,
+        poll=False,
+        refresh_argument=None,
+        mutation=False,
+        idempotent=True,
+    )
+
+    async def run_case(responses: list[str]) -> tuple[str, int]:
+        ledger = ToolResultLedger()
+        attempts = 0
+
+        async def execute() -> str:
+            nonlocal attempts
+            response = responses[min(attempts, len(responses) - 1)]
+            attempts += 1
+            return response
+
+        result = await ledger.run("fetch_webpage", {"url": "https://example.test"}, execute, policy)
+        return result, attempts
+
+    retryable_failures = [
+        json.dumps({"ok": False, "error": "upstream timeout", "retryable": True}),
+        json.dumps({"ok": False, "error": "upstream unavailable", "status_code": 503, "retryable": True}),
+        json.dumps({"ok": False, "error": "rate limited", "status_code": 429, "retryable": True}),
+    ]
+
+    async def retryable_cases() -> None:
+        for failure in retryable_failures:
+            result, attempts = await run_case([failure, json.dumps({"ok": True, "text": "recovered"})])
+            assert attempts == 2
+            assert json.loads(result) == {"ok": True, "text": "recovered"}
+
+        final_failure, attempts = await run_case([retryable_failures[0]])
+        assert attempts == 2
+        assert json.loads(final_failure)["retryable"] is True
+
+        permanent_results = [
+            json.dumps({"ok": False, "blocked": True, "error": "SSRF blocked"}),
+            json.dumps({"ok": False, "status_code": 404, "error": "not found"}),
+            json.dumps({"ok": False, "error": "validation failed"}),
+            json.dumps({"ok": False, "status_code": 503, "error": "not declared retryable"}),
+        ]
+        for failure in permanent_results:
+            result, attempts = await run_case([failure, json.dumps({"ok": True})])
+            assert attempts == 1
+            assert result == failure
+
+        ledger = ToolResultLedger()
+        calls = 0
+
+        async def blocked_then_success() -> str:
+            nonlocal calls
+            calls += 1
+            return json.dumps({"ok": False, "blocked": True, "error": "SSRF blocked"}) if calls == 1 else json.dumps({"ok": True})
+
+        first_blocked = await ledger.run(
+            "fetch_webpage",
+            {"url": "https://blocked.example"},
+            blocked_then_success,
+            policy,
+        )
+        next_attempt = await ledger.run(
+            "fetch_webpage",
+            {"url": "https://blocked.example"},
+            blocked_then_success,
+            policy,
+        )
+        assert json.loads(first_blocked)["blocked"] is True
+        assert json.loads(next_attempt)["ok"] is True
+        assert calls == 2
+
+    asyncio.run(retryable_cases())
+
+
+def test_poll_refresh_and_mutation_policies_are_distinct() -> None:
+    from chat_execution import ToolResultLedger, tool_policy_for
+
+    async def scenario() -> None:
+        ledger = ToolResultLedger()
+
+        fetch_policy = tool_policy_for("fetch_webpage", {"url": "https://example.test"})
+        assert fetch_policy.cache_success is True
+        assert fetch_policy.refresh_argument == "force_refresh"
+        assert fetch_policy.mutation is False
+
+        calls = 0
+
+        async def fetch() -> str:
+            nonlocal calls
+            calls += 1
+            return json.dumps({"ok": True, "fetch": calls})
+
+        regular = await ledger.run("fetch_webpage", {"url": "https://example.test"}, fetch, fetch_policy)
+        refreshed_policy = tool_policy_for("fetch_webpage", {"url": "https://example.test", "force_refresh": True})
+        refreshed = await ledger.run(
+            "fetch_webpage",
+            {"url": "https://example.test", "force_refresh": True},
+            fetch,
+            refreshed_policy,
+        )
+        regular_again = await ledger.run("fetch_webpage", {"url": "https://example.test"}, fetch, fetch_policy)
+        refreshed_again = await ledger.run(
+            "fetch_webpage",
+            {"url": "https://example.test", "force_refresh": True},
+            fetch,
+            refreshed_policy,
+        )
+        assert [json.loads(value)["fetch"] for value in (regular, refreshed, regular_again, refreshed_again)] == [1, 2, 1, 3]
+
+        poll_policy = tool_policy_for("get_research_session", {"session_id": "untrusted-model-value"})
+        assert poll_policy.poll is True
+        assert poll_policy.cache_success is False
+        poll_calls = 0
+
+        async def poll() -> str:
+            nonlocal poll_calls
+            poll_calls += 1
+            return json.dumps({"ok": True, "poll": poll_calls})
+
+        first_poll = await ledger.run("get_research_session", {}, poll, poll_policy)
+        second_poll = await ledger.run("get_research_session", {}, poll, poll_policy)
+        assert json.loads(first_poll)["poll"] == 1
+        assert json.loads(second_poll)["poll"] == 2
+        assert poll_calls == 2
+
+        mutation_policy = tool_policy_for("deliver_artifact", {"artifact_id": "art-1"})
+        assert mutation_policy.mutation is True
+        assert mutation_policy.cache_success is False
+        mutation_calls = 0
+
+        async def mutate() -> str:
+            nonlocal mutation_calls
+            mutation_calls += 1
+            return json.dumps({"ok": True, "delivery": mutation_calls})
+
+        first_delivery = await ledger.run("deliver_artifact", {"artifact_id": "art-1"}, mutate, mutation_policy)
+        duplicate_delivery = await ledger.run("deliver_artifact", {"artifact_id": "art-1"}, mutate, mutation_policy)
+        assert first_delivery == duplicate_delivery
+        assert mutation_calls == 1
+
+        unknown_policy = tool_policy_for("unregistered_tool", {})
+        assert unknown_policy.mutation is True
+        assert unknown_policy.retry_transient_once is False
+        unknown_calls = 0
+
+        async def unknown_mutation() -> str:
+            nonlocal unknown_calls
+            unknown_calls += 1
+            return json.dumps({"ok": False, "retryable": True, "error": "uncertain result"})
+
+        unknown_first = await ledger.run("unregistered_tool", {}, unknown_mutation, unknown_policy)
+        unknown_duplicate = await ledger.run("unregistered_tool", {}, unknown_mutation, unknown_policy)
+        assert unknown_first == unknown_duplicate
+        assert unknown_calls == 1
+
+    asyncio.run(scenario())
+
+
+def test_research_session_tool_uses_injected_session_not_model_argument(tmp_path, monkeypatch) -> None:
+    import friday_tools
+    from snapshot_store import SnapshotStore
+    from web_intelligence import WebIntelligenceEngine
+
+    requested_sessions: list[str] = []
+
+    def get_session(_engine, session_id: str):
+        requested_sessions.append(session_id)
+        return {"id": session_id, "status": "running"}
+
+    monkeypatch.setattr(WebIntelligenceEngine, "get_research_session", get_session)
+    store = SnapshotStore(workspace_dir=tmp_path, live_mode=False)
+
+    result = asyncio.run(
+        friday_tools.execute_friday_tool(
+            "get_research_session",
+            {"session_id": "attacker-selected-session"},
+            store,
+            research_session_id="server-current-turn",
+        )
+    )
+
+    assert requested_sessions == ["server-current-turn"]
+    assert json.loads(result)["session"]["id"] == "server-current-turn"
+
+
+def test_fetch_webpage_executor_passes_explicit_force_refresh(tmp_path, monkeypatch) -> None:
+    import friday_tools
+    from snapshot_store import SnapshotStore
+    import web_intelligence
+    from web_intelligence import WebIntelligenceEngine
+
+    captured: dict[str, object] = {}
+
+    async def fetch_url(_engine, url: str, **kwargs):
+        captured["url"] = url
+        captured.update(kwargs)
+        return {"ok": True, "url": url, "source_status": "live"}
+
+    monkeypatch.setattr(friday_tools, "_is_test_or_disabled", lambda: False)
+    monkeypatch.setattr(web_intelligence, "validate_public_url", lambda url: (True, url))
+    monkeypatch.setattr(WebIntelligenceEngine, "fetch_url", fetch_url)
+    store = SnapshotStore(workspace_dir=tmp_path, live_mode=False)
+
+    result = asyncio.run(
+        friday_tools.execute_friday_tool(
+            "fetch_webpage",
+            {"url": "https://example.test/page", "force_refresh": True},
+            store,
+            research_session_id="server-current-turn",
+        )
+    )
+
+    assert json.loads(result)["ok"] is True
+    assert captured["force_refresh"] is True
+    assert captured["research_session_id"] == "server-current-turn"
+
+
 def test_usage_report_includes_failed_candidate_and_nested_tool_calls() -> None:
     from chat_execution import ExecutionBudget, TurnLimits
 

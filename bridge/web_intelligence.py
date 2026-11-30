@@ -1401,7 +1401,13 @@ class WebIntelligenceEngine:
                 fut.set_result(res)
             return self._attach_research_source(research_session_id, res)
         except Exception as exc:
-            err_res = {"ok": False, "url": clean_url, "error": f"{type(exc).__name__}: {exc}"}
+            err_res = {
+                "ok": False,
+                "url": clean_url,
+                "error": f"{type(exc).__name__}: {exc}",
+            }
+            if isinstance(exc, httpx.TimeoutException):
+                err_res["retryable"] = True
             if not fut.done():
                 fut.set_result(err_res)
             return err_res
@@ -1525,13 +1531,16 @@ class WebIntelligenceEngine:
 
         if status_code in {401, 403, 429}:
             # Never cache auth/rate-limit errors as valid negative cache
-            return {
+            result = {
                 "ok": False,
                 "url": clean_url,
                 "final_url": current_url,
                 "status_code": status_code,
                 "error": f"Upstream access denied or rate-limited (HTTP {status_code})",
             }
+            if status_code == 429:
+                result["retryable"] = True
+            return result
 
         if status_code >= 400 or status_code == 0:
             if cached_row and not int(cached_row.get("is_negative", 0)):
@@ -1545,13 +1554,16 @@ class WebIntelligenceEngine:
                     "stale_reason": f"upstream_http_{status_code}",
                     **doc,
                 }
-            return {
+            result = {
                 "ok": False,
                 "url": clean_url,
                 "final_url": current_url,
                 "status_code": status_code,
                 "error": f"Failed to retrieve page (HTTP {status_code})",
             }
+            if 500 <= status_code <= 599:
+                result["retryable"] = True
+            return result
 
         if "application/pdf" in content_type or current_url.lower().endswith(".pdf"):
             extracted = await asyncio.to_thread(extract_pdf_bytes, body_bytes, current_url, max_chars)

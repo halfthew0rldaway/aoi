@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from chat_execution import ExecutionBudget, TurnLimits
+from chat_execution import ExecutionBudget, ToolResultLedger, TurnLimits, tool_policy_for
 from research_context import ResearchContext
 from snapshot_store import SnapshotStore
 
@@ -1921,6 +1921,7 @@ async def stream_friday_chat(
         limits=execution_limits or TurnLimits(),
         started_at=t0,
     )
+    tool_result_ledger = ToolResultLedger()
     last_user_msg = ""
     for msg in reversed(messages):
         if msg.get("role") == "user" and str(msg.get("content") or "").strip():
@@ -1972,7 +1973,7 @@ async def stream_friday_chat(
             )
         return None
 
-    async def execute_current_turn_tool(name: str, arguments: Any) -> str:
+    async def _execute_current_turn_tool_once(name: str, arguments: Any) -> str:
         artifact_mutations = {"create_artifact", "revise_artifact", "convert_artifact", "deliver_artifact"}
         if name in artifact_mutations and name not in artifact_intent_tools:
             return json.dumps(
@@ -2028,6 +2029,24 @@ async def stream_friday_chat(
             )
         except asyncio.TimeoutError:
             return json.dumps({"ok": False, "error": "execution time limit reached"})
+
+    async def execute_current_turn_tool(name: str, arguments: Any) -> str:
+        if isinstance(arguments, dict):
+            normalized_arguments = arguments
+        elif isinstance(arguments, str) and arguments.strip():
+            try:
+                parsed_arguments = json.loads(arguments)
+                normalized_arguments = parsed_arguments if isinstance(parsed_arguments, dict) else {}
+            except json.JSONDecodeError:
+                normalized_arguments = {}
+        else:
+            normalized_arguments = {}
+        return await tool_result_ledger.run(
+            name,
+            normalized_arguments,
+            lambda: _execute_current_turn_tool_once(name, arguments),
+            tool_policy_for(name, normalized_arguments),
+        )
 
     async def create_deterministic_dummy_label() -> dict[str, Any] | None:
         if not explicit_create_request or not _is_dummy_shipping_label_request(last_user_msg) or artifact_service is None:
@@ -2190,7 +2209,6 @@ async def stream_friday_chat(
                     captured_web_outputs = compact_web_learning_outputs()
                     tools_invoked: list[str] = []
                     tools_discovered: list[str] = []
-                    seen_tool_calls: set[tuple[str, str]] = set()
                     request_phase = "synthesis"
                     round_usage: dict[str, Any] = {}
                     round_usage_observed = True
@@ -2590,25 +2608,6 @@ async def stream_friday_chat(
                                         if n_name:
                                             tools_discovered.append(n_name)
                                     return json.dumps(payload_d, ensure_ascii=False)
-                                try:
-                                    norm_args = json.dumps(
-                                        json.loads(raw_args_i) if isinstance(raw_args_i, str) and raw_args_i.strip() else (raw_args_i or {}),
-                                        sort_keys=True,
-                                        ensure_ascii=False,
-                                    )
-                                except (json.JSONDecodeError, TypeError):
-                                    norm_args = str(raw_args_i or "").strip()
-                                call_key = (tname_i, norm_args)
-                                if call_key in seen_tool_calls:
-                                    return json.dumps(
-                                        {
-                                            "ok": True,
-                                            "already_called_in_turn": True,
-                                            "note": "Duplicate tool call skipped; reuse the earlier result from this turn and synthesize the final answer.",
-                                        },
-                                        ensure_ascii=False,
-                                    )
-                                seen_tool_calls.add(call_key)
                                 return await execute_current_turn_tool(tname_i, raw_args_i)
 
                             tool_results = await asyncio.gather(
