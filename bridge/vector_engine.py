@@ -230,6 +230,7 @@ class VectorRecallEngine:
         rerank_model: str | None = None,
         embed_fn: Callable[[list[str], bool], list[list[float]]] | None = None,
         rerank_fn: Callable[[str, list[dict[str, Any]]], list[dict[str, Any]]] | None = None,
+        resource_coordinator: Any | None = None,
         auto_init: bool = False,
     ) -> None:
         self.workspace_dir = Path(workspace_dir)
@@ -247,6 +248,7 @@ class VectorRecallEngine:
 
         self._custom_embed_fn = embed_fn
         self._custom_rerank_fn = rerank_fn
+        self.resource_coordinator = resource_coordinator
         self._embedder: Any = None
         self._embedder_error: str | None = None
         self._reranker: Any = None
@@ -397,6 +399,11 @@ class VectorRecallEngine:
     # ── Lazy ONNX Embedder & Reranker with Cgroup Memory Guard ────────────────
 
     def _is_memory_tight(self) -> bool:
+        if self.resource_coordinator is not None:
+            try:
+                return bool(self.resource_coordinator.memory_tight())
+            except Exception:
+                return True
         try:
             meminfo = Path("/proc/meminfo")
             if meminfo.is_file():
