@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+import selectors
 import sqlite3
 import subprocess
 import sys
@@ -62,6 +63,7 @@ class _SubprocessInferenceClient:
         self.cache_dir = cache_dir
         self._lock = threading.Lock()
         self._proc: subprocess.Popen[str] | None = None
+        self._stdout_buffer = bytearray()
         self._worker_path = Path(__file__).resolve().parent / "vector_worker.py"
 
     def _ensure_proc(self) -> subprocess.Popen[str] | None:
@@ -92,7 +94,7 @@ class _SubprocessInferenceClient:
                 try:
                     proc.stdin.write(json.dumps(payload) + "\n")
                     proc.stdin.flush()
-                    line = proc.stdout.readline()
+                    line = self._readline_with_timeout(proc, timeout)
                     if not line:
                         self.terminate()
                         continue
@@ -100,11 +102,41 @@ class _SubprocessInferenceClient:
                     if isinstance(data, dict) and data.get("ok"):
                         return data
                     return None
+                except TimeoutError:
+                    self.terminate()
+                    return None
                 except Exception:
                     self.terminate()
                     if attempt == 1:
                         return None
             return None
+
+    def _readline_with_timeout(self, proc: subprocess.Popen[str], timeout: float) -> str | None:
+        if proc.stdout is None:
+            return None
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        while True:
+            newline = self._stdout_buffer.find(b"\n")
+            if newline >= 0:
+                line = bytes(self._stdout_buffer[:newline])
+                del self._stdout_buffer[: newline + 1]
+                return line.decode("utf-8")
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Vector worker response timed out")
+            with selectors.DefaultSelector() as selector:
+                selector.register(proc.stdout.fileno(), selectors.EVENT_READ)
+                if not selector.select(remaining):
+                    raise TimeoutError("Vector worker response timed out")
+            chunk = os.read(proc.stdout.fileno(), 4096)
+            if not chunk:
+                if not self._stdout_buffer:
+                    return None
+                line = bytes(self._stdout_buffer)
+                self._stdout_buffer.clear()
+                return line.decode("utf-8")
+            self._stdout_buffer.extend(chunk)
 
     def is_alive(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
@@ -112,16 +144,30 @@ class _SubprocessInferenceClient:
     def terminate(self) -> None:
         proc = self._proc
         self._proc = None
+        self._stdout_buffer.clear()
         if proc is not None:
             try:
                 if proc.poll() is None:
                     proc.terminate()
+                try:
                     proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
             except Exception:
                 try:
-                    proc.kill()
+                    if proc.poll() is None:
+                        proc.kill()
+                    proc.wait()
                 except Exception:
                     pass
+            finally:
+                for stream in (proc.stdin, proc.stdout):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except Exception:
+                            pass
 
 
 def _now_wib_str() -> str:

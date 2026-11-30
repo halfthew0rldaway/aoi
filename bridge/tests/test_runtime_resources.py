@@ -173,7 +173,7 @@ def test_shared_coordinator_denies_concurrent_heavy_work(tmp_path: Path, monkeyp
 
         async def sync_after_start() -> dict:
             await start.wait()
-            return await asyncio.to_thread(vector.sync_all)
+            return vector.sync_all()
 
         async def browse_after_start() -> dict:
             await start.wait()
@@ -219,3 +219,55 @@ def test_near_threshold_heavy_work_is_denied() -> None:
     coordinator = ResourceCoordinator(Probe())
     assert coordinator.try_acquire("near-threshold") is None
     assert coordinator.last_decision["reason"] == "cgroup_memory_at_threshold"
+
+
+def test_subprocess_call_times_out_terminates_and_recovers(tmp_path: Path) -> None:
+    import time
+
+    from vector_engine import _SubprocessInferenceClient
+
+    worker = tmp_path / "worker.py"
+    worker.write_text(
+        "import sys, time\n"
+        "sys.stdin.readline()\n"
+        "sys.stdout.write('{\\\"ok\\\":')\n"
+        "sys.stdout.flush()\n"
+        "time.sleep(1.0)\n"
+        "print('true}')\n",
+        encoding="utf-8",
+    )
+    client = _SubprocessInferenceClient(tmp_path / "cache")
+    client._worker_path = worker
+    worker_processes = []
+    ensure_proc = client._ensure_proc
+
+    def capture_process():
+        proc = ensure_proc()
+        if proc is not None:
+            worker_processes.append(proc)
+        return proc
+
+    client._ensure_proc = capture_process
+
+    started = time.monotonic()
+    timed_out = client.call({"id": "slow"}, timeout=0.08)
+    elapsed = time.monotonic() - started
+
+    assert timed_out is None
+    assert elapsed < 0.5
+    assert client._proc is None
+    assert worker_processes[0].poll() is not None
+
+    recovered_worker = tmp_path / "worker-recovered.py"
+    recovered_worker.write_text(
+        "import json, sys\n"
+        "for line in sys.stdin:\n"
+        "    request = json.loads(line)\n"
+        "    print(json.dumps({'ok': True, 'id': request['id']}), flush=True)\n",
+        encoding="utf-8",
+    )
+    client._worker_path = recovered_worker
+
+    assert client.call({"id": "recovered"}, timeout=0.5) == {"ok": True, "id": "recovered"}
+    assert client.is_alive()
+    client.terminate()
