@@ -297,3 +297,43 @@ def test_no_signing_key_means_no_sessions(tmp_path: Path, monkeypatch: pytest.Mo
     monkeypatch.delenv("AOI_SESSION_SIGNING_KEY", raising=False)
     assert issue_session(OWNER) is None
     assert verify_session("anything.at-all") is None
+
+
+def test_basic_auth_account_with_ingress_secret_is_owner(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The tunnel path authenticates with a shared password, not Tailscale identity.
+
+    Caddy proves possession of the password and reports the account it accepted, so a
+    matching account plus the ingress secret is a legitimate owner.
+    """
+    monkeypatch.setenv("AOI_INGRESS_OWNER_ACCOUNT", "aoi")
+    app = _app(tmp_path)
+    headers = {"X-AOI-Ingress": INGRESS_SECRET, "X-AOI-Basic-User": "aoi"}
+
+    with TestClient(app) as client:
+        resp = client.get("/api/auth/session", headers=headers)
+        assert resp.json()["authenticated"] is True
+        assert resp.json()["level"] == "owner_ingress"
+        assert SESSION_COOKIE in resp.cookies
+
+
+def test_basic_auth_account_without_ingress_secret_is_anonymous(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AOI_INGRESS_OWNER_ACCOUNT", "aoi")
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        resp = client.get("/api/auth/session", headers={"X-AOI-Basic-User": "aoi"})
+    assert resp.json()["authenticated"] is False
+
+
+def test_wrong_basic_auth_account_is_anonymous(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AOI_INGRESS_OWNER_ACCOUNT", "aoi")
+    app = _app(tmp_path)
+    headers = {"X-AOI-Ingress": INGRESS_SECRET, "X-AOI-Basic-User": "someone-else"}
+    with TestClient(app) as client:
+        resp = client.get("/api/auth/session", headers=headers)
+    assert resp.json()["authenticated"] is False

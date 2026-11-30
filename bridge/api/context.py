@@ -196,22 +196,52 @@ class AppContext:
         """
         return os.getenv("AOI_INGRESS_ASSERTION_SECRET", "").strip()
 
-    def _ingress_asserted_login(self, request: Request, asserted_secret: str | None) -> str | None:
-        """Return the asserted login only when the caller proved it is the ingress.
+    @property
+    def ingress_owner_login(self) -> str:
+        """The login to grant when the ingress reports a *successfully authenticated* user.
 
-        Both halves must hold: the caller presented the shared secret, and that secret
-        matches the configured one. A caller that supplies the identity header without
-        the secret gets nothing, which is the entire point of the split.
+        Only meaningful for basic auth, where Caddy proves possession of a shared
+        password and reports *which* account it accepted. Anyone holding that password is
+        already the owner, so a correct username is upgraded to this configured identity
+        rather than being compared as-is (the local account name is not an email).
         """
+        return os.getenv("AOI_INGRESS_OWNER_ACCOUNT", "").strip().lower()
+
+    def _assertion_is_trusted(self, request: Request, asserted_secret: str | None) -> bool:
         expected = self.ingress_assertion_secret
         if not expected or not asserted_secret:
-            return None
+            return False
         if not hmac.compare_digest(asserted_secret, expected):
+            return False
+        return self.trust_tailscale_identity
+
+    def _verified_ingress_login(self, request: Request, asserted_secret: str | None) -> str | None:
+        """Resolve the owner login from a request the trusted ingress vouched for.
+
+        Two shapes are accepted, both requiring the ingress secret:
+
+        * ``Tailscale-User-Login`` — an identity the ingress *verified upstream* (e.g.
+          Tailscale Serve). Used verbatim, subject to the trusted-login allowlist.
+        * ``X-AOI-Basic-User`` — the account the ingress authenticated itself with basic
+          auth. Mapped to the configured owner identity.
+
+        A bare header therefore never authenticates anything: the secret is the proof,
+        and it is held only by the ingress process.
+        """
+        if not self._assertion_is_trusted(request, asserted_secret):
             return None
-        if not self.trust_tailscale_identity:
-            return None
-        raw = request.headers.get("Tailscale-User-Login")
-        return raw.strip() if raw else None
+        tailscale_login = (request.headers.get("Tailscale-User-Login") or "").strip().lower()
+        if tailscale_login and tailscale_login in self.trusted_logins:
+            return tailscale_login
+        basic_user = (request.headers.get("X-AOI-Basic-User") or "").strip().lower()
+        owner_account = self.ingress_owner_login
+        if basic_user and owner_account and hmac.compare_digest(basic_user, owner_account):
+            return next(iter(self.trusted_logins), basic_user)
+        return None
+
+    def _ingress_asserted_login(self, request: Request, asserted_secret: str | None) -> str | None:
+        """Backwards-compatible alias for the verified-ingress login."""
+        return self._verified_ingress_login(request, asserted_secret)
 
     def request_principal(
         self,
@@ -343,13 +373,7 @@ class AppContext:
         claims = verify_session(request.cookies.get(SESSION_COOKIE))
         if claims is not None:
             return claims.login
-        asserted = request.headers.get("X-AOI-Ingress")
-        expected = self.ingress_assertion_secret
-        if expected and asserted and hmac.compare_digest(asserted, expected):
-            raw = request.headers.get("Tailscale-User-Login")
-            if raw and raw.strip().lower() in self.trusted_logins:
-                return raw.strip().lower()
-        return None
+        return self._verified_ingress_login(request, request.headers.get("X-AOI-Ingress"))
 
     def pd_headers(self) -> dict[str, str]:
         return {"X-API-Key": self.pocketdock_key} if self.pocketdock_key else {}
