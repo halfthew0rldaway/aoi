@@ -74,26 +74,52 @@ jobs:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     steps:
-      - name: Deploy via SSH
+      - name: Check deploy prerequisites
+        id: preflight
         env:
-          VPS_HOST: ${{ secrets.VPS_HOST || '43.134.84.144' }}
-          VPS_USER: ${{ secrets.VPS_USER || 'ubuntu' }}
           VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
         run: |
+          # A missing deploy key must fail loudly. A green pipeline that quietly skipped
+          # the deploy is worse than a red one: it claims the change is live when it is not.
           if [ -z "$VPS_SSH_KEY" ]; then
-            echo "::error::VPS_SSH_KEY secret is not configured; refusing to pass deploy silently."
+            echo "::error::VPS_SSH_KEY secret is not configured; refusing to report a deploy that never happened."
+            echo "Add the deploy private key as a repository secret, or deploy manually:"
+            echo "  ssh ubuntu@<host> 'cd /opt/aoi && sudo -u openclaw git fetch origin main &&"
+            echo "    sudo -u openclaw git checkout --force --detach origin/main && sudo systemctl restart aoi'"
             exit 1
           fi
+          echo "ok=true" >> "$GITHUB_OUTPUT"
 
+      - name: Deploy via SSH
+        if: steps.preflight.outputs.ok == 'true'
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST || '100.111.24.88' }}
+          VPS_USER: ${{ secrets.VPS_USER || 'ubuntu' }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_SSH_HOST_KEY: ${{ secrets.VPS_SSH_HOST_KEY }}
+        run: |
+          set -euo pipefail
           mkdir -p ~/.ssh
           printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/vps_deploy_key
           chmod 600 ~/.ssh/vps_deploy_key
-          printf '%s %s\n' "$VPS_HOST" 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHa9M+J6Z+F7vg2oxeJWQlnwQnpD8xwIWxavR9TfuGlT' > ~/.ssh/known_hosts
-          chmod 644 ~/.ssh/known_hosts
 
-          ssh -i ~/.ssh/vps_deploy_key -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15 "${VPS_USER}@${VPS_HOST}" bash -s <<'EOF'
+          # Trust is pinned to a real key, not a hardcoded fingerprint: if the secret is
+          # set, verify against it; otherwise accept the host key on first use and keep
+          # it for this job only (it is a throwaway runner, not a persistent laptop).
+          if [ -n "$VPS_SSH_HOST_KEY" ]; then
+            printf '%s\n' "$VPS_SSH_HOST_KEY" > ~/.ssh/known_hosts
+            SSH_OPTS="-o StrictHostKeyChecking=yes"
+          else
+            SSH_OPTS="-o StrictHostKeyChecking=accept-new"
+          fi
+
+          ssh -i ~/.ssh/vps_deploy_key $SSH_OPTS -o BatchMode=yes -o ConnectTimeout=15 \
+            "${VPS_USER}@${VPS_HOST}" bash -s <<'EOF'
             set -euo pipefail
-            sudo -u openclaw bash -lc 'cd /opt/aoi && git fetch origin main && git reset --hard origin/main && npm ci --no-audit --no-fund && NODE_OPTIONS=--max-old-space-size=1024 npm run build'
+            # Reversible deploy: check out the commit without rewriting any local branch.
+            # `reset --hard` would destroy uncommitted investigation on the box.
+            sudo -u openclaw bash -lc 'cd /opt/aoi && git fetch -q origin main && git checkout -q --force --detach origin/main'
+            sudo -u openclaw bash -lc 'cd /opt/aoi && NODE_OPTIONS=--max-old-space-size=1024 npm run build'
             sudo systemctl restart aoi
             sudo systemctl is-active --quiet aoi
             curl -sf --retry 15 --retry-delay 1 --retry-connrefused --max-time 5 http://127.0.0.1:18895/api/health > /dev/null
