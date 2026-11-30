@@ -1174,3 +1174,79 @@ def test_ollama_non_200_response_usage_is_recorded(tmp_path: Path, monkeypatch) 
     assert usage["output_tokens_used"] == 3
     assert usage["per_round"][0]["status"] == "failed_candidate"
     assert usage["per_round"][0]["provider"] == "ollama"
+
+
+def test_normalize_artifact_spec_accepts_natural_llm_block_shapes() -> None:
+    from friday_tools import _normalize_artifact_spec
+
+    normalized = _normalize_artifact_spec(
+        {
+            "format": "pdf",
+            "kind": "invoice",
+            "title": "Invoice INV-2026-001",
+            "content": [
+                {"type": "heading", "text": "INVOICE", "level": 1},
+                {"type": "text", "text": "Terima kasih atas pembelian Anda."},
+                {"type": "title", "text": "Bill To"},
+                {"type": "list", "items": ["Widget x2", "Gadget x1"]},
+                {
+                    "type": "table",
+                    "records": [{"Item": "Widget", "Qty": 2}, {"Item": "Gadget", "Qty": 1}],
+                },
+            ],
+        }
+    )
+
+    blocks = normalized["content"]
+    assert blocks[0] == {"type": "heading", "text": "INVOICE"}
+    assert blocks[1] == {"type": "paragraph", "text": "Terima kasih atas pembelian Anda."}
+    assert blocks[2] == {"type": "heading", "text": "Bill To"}
+    assert blocks[3] == {"type": "bullet", "text": "Widget x2"}
+    assert blocks[4] == {"type": "bullet", "text": "Gadget x1"}
+    assert blocks[5] == {
+        "type": "table",
+        "columns": ["Item", "Qty"],
+        "rows": [["Widget", 2], ["Gadget", 1]],
+    }
+
+
+def test_normalize_artifact_spec_renders_real_invoice_pdf(tmp_path: Path) -> None:
+    from friday_tools import _normalize_artifact_spec
+    from artifacts.models import ArtifactSpec
+
+    spec = ArtifactSpec.model_validate(
+        _normalize_artifact_spec(
+            {
+                "format": "pdf",
+                "kind": "invoice",
+                "title": "Invoice INV-2026-001",
+                "content": [
+                    {"type": "heading", "text": "INVOICE", "level": 1},
+                    {"type": "text", "text": "Contoh invoice untuk menguji fitur artifact."},
+                    {
+                        "type": "table",
+                        "columns": ["Item", "Qty", "Price"],
+                        "rows": [["Widget", 2, 50000], ["Gadget", 1, 75000]],
+                    },
+                ],
+            }
+        )
+    )
+
+    service = ArtifactService(ArtifactStore(tmp_path / "artifacts", tmp_path / "artifacts" / "catalogue.sqlite3"))
+    record = service.create(spec, conversation_id="conversation-1", turn_id="turn-1")
+
+    assert record.status.value == "complete"
+    assert record.filename.endswith(".pdf")
+    assert record.size_bytes > 0
+
+
+def test_artifact_spec_error_text_tells_the_model_what_to_fix() -> None:
+    from friday_tools import _artifact_spec_error_text
+
+    extra = _artifact_spec_error_text(ValueError("content.0.heading.level: Extra inputs are not permitted"))
+    assert "extra fields" in extra
+    assert "paragraph" in extra
+
+    tag = _artifact_spec_error_text(ValueError("Input tag 'text' does not match any of the expected tags"))
+    assert "heading, paragraph" in tag

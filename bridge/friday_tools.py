@@ -331,6 +331,113 @@ async def _exec_allowlisted_cli(
         return 1, "", str(exc)
 
 
+_TEXT_BLOCK_ALIASES = {
+    "text": "paragraph",
+    "p": "paragraph",
+    "body": "paragraph",
+    "para": "paragraph",
+    "title": "heading",
+    "h1": "heading",
+    "h2": "heading",
+    "h3": "heading",
+    "header": "heading",
+    "list": "bullet",
+    "list_item": "bullet",
+    "li": "bullet",
+    "bullets": "bullet",
+    "note": "caption",
+    "footnote": "caption",
+    "subtitle": "caption",
+}
+_TEXT_BLOCK_FIELDS = ("text", "content", "value", "body", "title")
+
+
+def _normalize_block(block: Any) -> Any:
+    """Coerce the natural block shapes LLMs emit into the strict TextBlock/TableBlock contract.
+
+    Models routinely write {"type": "text"} for paragraphs, attach a `level` to headings,
+    or supply {"rows": [{"Item": "x"}]} record-style tables. Rejecting those costs a whole
+    retry round and ends in a "no artifact was saved" failure, so normalize instead.
+    """
+    if not isinstance(block, dict):
+        return block
+    raw_type = str(block.get("type") or block.get("kind") or "").strip().lower()
+    block_type = _TEXT_BLOCK_ALIASES.get(raw_type, raw_type) or "paragraph"
+
+    if block_type in {"heading", "paragraph", "bullet", "caption"}:
+        text = ""
+        for key in _TEXT_BLOCK_FIELDS:
+            candidate = block.get(key)
+            if isinstance(candidate, str) and candidate.strip():
+                text = candidate
+                break
+        if not text and isinstance(block.get("items"), list):
+            items = [str(item).strip() for item in block["items"] if str(item).strip()]
+            if items:
+                return [{"type": "bullet", "text": item} for item in items]
+        return {"type": block_type, "text": text or "(empty)"}
+
+    if block_type == "table":
+        columns = block.get("columns") or block.get("headers")
+        rows = block.get("rows")
+        if rows is None:
+            rows = block.get("records")
+        if isinstance(rows, list) and rows and all(isinstance(row, dict) for row in rows):
+            if not isinstance(columns, list) or not columns:
+                columns = list(dict.fromkeys(key for row in rows for key in row))
+            rows = [[row.get(col) for col in columns] for row in rows]
+        if not isinstance(columns, list) or not columns:
+            columns = ["Value"]
+        return {
+            "type": "table",
+            "columns": [str(col) for col in columns][:50],
+            "rows": [list(row) if isinstance(row, (list, tuple)) else [row] for row in (rows or [])],
+        }
+
+    return block
+
+
+def _normalize_artifact_spec(spec: Any) -> Any:
+    """Normalize an LLM-authored spec into the strict ArtifactSpec contract before validation."""
+    if not isinstance(spec, dict):
+        return spec
+    normalized = dict(spec)
+    content = normalized.get("content")
+    if isinstance(content, str):
+        normalized["content"] = [
+            {"type": "paragraph", "text": line} for line in content.splitlines() if line.strip()
+        ]
+    elif isinstance(content, list):
+        blocks: list[Any] = []
+        for block in content:
+            coerced = _normalize_block(block)
+            if isinstance(coerced, list):
+                blocks.extend(coerced)
+            else:
+                blocks.append(coerced)
+        normalized["content"] = blocks
+    if normalized.get("kind") is None:
+        normalized["kind"] = "document"
+    return normalized
+
+
+def _artifact_spec_error_text(exc: Exception) -> str:
+    """Turn a strict validation failure into an instruction the model can act on."""
+    detail = str(exc)
+    if "Extra inputs are not permitted" in detail:
+        return (
+            "Artifact spec rejected extra fields. Text blocks accept only "
+            '{"type": "heading"|"paragraph"|"bullet"|"caption", "text": "..."} and tables accept '
+            '{"type": "table", "columns": [...], "rows": [[...]]}. Retry with only those keys.'
+        )
+    if "does not match any of the expected tags" in detail:
+        return (
+            'Artifact content block "type" must be one of heading, paragraph, bullet, caption, '
+            "table, image, chart, diagram. Retry with a supported type."
+        )
+    return f"Artifact spec was rejected: {detail[:400]}"
+
+
 async def execute_friday_tool(
     name: str,
     raw_arguments: str | dict[str, Any] | None,
@@ -424,19 +531,37 @@ async def execute_friday_tool(
             if name == "create_artifact":
                 from artifacts.models import ArtifactSpec
 
+                try:
+                    spec = ArtifactSpec.model_validate(
+                        _normalize_artifact_spec(args.get("spec"))
+                    )
+                except Exception as exc:
+                    return json.dumps(
+                        {"ok": False, "error": _artifact_spec_error_text(exc)},
+                        ensure_ascii=False,
+                    )
                 record = await asyncio.to_thread(
                     service.create,
-                    ArtifactSpec.model_validate(args.get("spec")),
+                    spec,
                     conversation_id=conversation_id,
                     turn_id=turn_id,
                 )
             elif name == "revise_artifact":
                 from artifacts.models import ArtifactSpec
 
+                try:
+                    spec = ArtifactSpec.model_validate(
+                        _normalize_artifact_spec(args.get("spec"))
+                    )
+                except Exception as exc:
+                    return json.dumps(
+                        {"ok": False, "error": _artifact_spec_error_text(exc)},
+                        ensure_ascii=False,
+                    )
                 record = await asyncio.to_thread(
                     service.revise,
                     str(args.get("artifact_id") or ""),
-                    ArtifactSpec.model_validate(args.get("spec")),
+                    spec,
                     turn_id=turn_id,
                 )
             else:
