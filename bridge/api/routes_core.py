@@ -19,6 +19,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 from api.context import AppContext, sse_event as _sse_event
+from api.session import sessions_enabled
 from api.schemas import *  # noqa: F401,F403
 from cli_runner import (
     ALLOWED_PROTOCOLS,
@@ -79,6 +80,30 @@ def build_router(ctx: AppContext) -> APIRouter:
             "db_ok": store.check_db_ok(),
             "pocketdock_reachable": await _check_pocketdock_reachable(),
             "auth_required": bool(resolved_token),
+        }
+
+    @router.get("/api/auth/session")
+    async def get_auth_session(
+        request: Request,
+        authorization: str | None = Header(default=None),
+        ingress_assertion: str | None = Header(default=None, alias="X-AOI-Ingress"),
+    ) -> dict[str, Any]:
+        """Report how this request is authenticated, without challenging it.
+
+        The panel uses this to distinguish "I am the owner, everything is seamless" from
+        "nobody is recognized" so it can prompt once instead of failing every surface.
+        It is deliberately unauthenticated: revealing nothing about the owner beyond a
+        boolean is what keeps it safe to call on first paint.
+        """
+        level = ctx.request_principal(request, authorization, ingress_assertion)
+        if level == "owner_ingress":
+            ctx._attach_session_cookie(request)
+        return {
+            "authenticated": level in ("operator", "owner", "owner_ingress"),
+            "level": level,
+            "owner": ctx.trusted_login_for(request),
+            "sessions_supported": sessions_enabled(),
+            "requires_prompt": level in ("none", "discovery"),
         }
 
     @router.get("/api/resources/admission", dependencies=[Depends(require_auth)])

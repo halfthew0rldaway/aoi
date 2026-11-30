@@ -4,20 +4,32 @@ Authentication model
 --------------------
 Three distinct responsibilities are kept apart on purpose:
 
-1. **Discovery** — requests that arrive over a transport the service itself trusts
-   (loopback, or a Tailscale Serve relay forwarding a Tailscale-verified identity).
-   Discovery never authorizes a state change; it only decides whether an ordinary
-   reader may talk to the API at all.
-2. **Operator** — the owner proving who they are. With a token configured, that proof
-   is a bearer credential; without one the service has no identity to verify, so it
-   stays closed to everything except loopback/relay discovery.
-3. **Mutating** — state changes. Always requires ``operator``; being readable is not
-   the same as being allowed to write.
+1. **Reader** — may talk to the API at all. Granted to a verified owner session, an
+   operator bearer token, or (when explicitly enabled) a loopback peer.
+2. **Owner** — a cryptographically established identity: either an operator bearer
+   token, or a signed session issued to the owner after an ingress relay proved the
+   caller's Tailscale identity.
+3. **Privileged** — consequential, externally visible side effects (sending over
+   Telegram, changing engine configuration, bulk deletion). Requires the operator
+   bearer token regardless of session, so a stolen browser session cannot exfiltrate.
 
-A forged ``Tailscale-User-*`` header must never grant anything (see ``resolve_access``):
-precedence is *any authenticated caller* > *token-only* > *discovery*. Discovery can
-be turned off entirely with ``AOI_TRUST_TAILSCALE_IDENTITY=off``, which forces pure
-token semantics.
+Trust boundary
+--------------
+An identity header is **not** proof of identity. ``Tailscale-User-Login`` is only
+meaningful when it was written by a component that verified it. Tailscale Serve strips
+client-supplied copies of these headers (KB 1312), so Serve is a trustworthy writer —
+but any other ingress in front of the same process is not, and neither is a direct
+connection to the listening socket.
+
+Therefore the app trusts an identity header only when it arrives behind a shared
+secret that only the trusted ingress knows (``AOI_INGRESS_ASSERTION_SECRET``). The
+ingress overwrites the assertion header on every request, so a client-supplied copy is
+either replaced or, when the secret is absent, ignored. Recognition then mints an
+HttpOnly session cookie so the browser stops needing any credential at all, which is
+what makes artifact downloads work without exposing the bridge token to JavaScript.
+
+Everything else — a bare header, a forged ``X-Forwarded-For``, a direct socket hit — is
+anonymous. ``AOI_TRUST_TAILSCALE_IDENTITY=off`` disables recognition entirely.
 """
 
 from __future__ import annotations
@@ -43,6 +55,13 @@ from artifacts.service import ArtifactConversionError, ArtifactService
 from artifacts.store import ArtifactQuotaExceeded, ArtifactStore, ArtifactStoreError
 from artifacts.validation import ArtifactValidationError
 from brain_notes import SecondBrainStore
+from api.session import (
+    SESSION_COOKIE,
+    issue_session,
+    sessions_enabled,
+    session_ttl_seconds,
+    verify_session,
+)
 from compute_mesh import ComputeMeshStore
 from intel_engine import IntelEngine
 from learning_engine import SelfLearningEngine
@@ -90,19 +109,19 @@ def resolve_access(
     *,
     authorization: str | None,
     api_token: str,
-    tailscale_login: str | None,
+    ingress_login: str | None,
     trusted_logins: frozenset[str],
     peer_host: str | None,
 ) -> str:
-    """Classify one request as ``operator``, ``token``, ``discovery`` or ``none``.
+    """Classify one request as ``operator``, ``session_source``, ``discovery`` or ``none``.
 
-    Precedence is deliberate and security-critical: a caller who proves they are the
-    operator is an operator regardless of how they arrived, so a panel open on
-    another tailnet device still retains full privileges. Recognition by the relay is
-    only ever *discovery* — it grants reading, never writing — so a forged
-    ``Tailscale-User-Login`` header can at worst act like an anonymous local reader,
-    and cannot escalate. That is why this ordering is safe even when the header
-    originates from a plaintext hop the service does not fully control.
+    ``ingress_login`` is the login asserted by a *verified* ingress, not a raw request
+    header — header trust is decided by the caller before reaching here. Precedence is
+    deliberate: a proven operator is an operator regardless of arrival path, because
+    the bearer token is itself the proof.
+
+    A presented-but-wrong bearer is rejected outright rather than downgraded, so brute
+    forcing the token cannot win even loopback-level read access.
     """
     if api_token:
         exact = f"Bearer {api_token}"
@@ -111,13 +130,11 @@ def resolve_access(
         ):
             return "operator"
         if authorization:
-            # A presented-but-wrong credential is an explicit claim of identity.
-            # Downgrading it to discovery would reward a brute-force attempt.
             return "none"
-    if tailscale_login and tailscale_login.strip().lower() in trusted_logins:
-        return "discovery"
+    if ingress_login and ingress_login.strip().lower() in trusted_logins:
+        # Verified owner identity: permitted to mint a session, and to read directly.
+        return "session_source"
     if not api_token:
-        # No token and no verified identity: fall back to transport-level trust only.
         if _peer_is_loopback(peer_host):
             return "discovery"
         return "none"
@@ -159,7 +176,7 @@ class AppContext:
         """Tailscale logins allowed to open the panel without pasting a bearer token.
 
         Configured through ``AOI_TRUSTED_TAILSCALE_LOGINS`` (comma separated). Empty
-        means "no relay recognition", which leaves bearer auth as the only way in.
+        means no ingress recognition, which leaves bearer auth as the only way in.
         """
         if self._trusted_logins is not None:
             return self._trusted_logins
@@ -170,68 +187,169 @@ class AppContext:
         self._trusted_logins = logins
         return logins
 
+    @property
+    def ingress_assertion_secret(self) -> str:
+        """Shared secret proving an identity header came from the trusted ingress.
+
+        Without it, an identity header is just a string any caller can print, so it is
+        ignored. With it, only a component that knows the secret can assert a login.
+        """
+        return os.getenv("AOI_INGRESS_ASSERTION_SECRET", "").strip()
+
+    def _ingress_asserted_login(self, request: Request, asserted_secret: str | None) -> str | None:
+        """Return the asserted login only when the caller proved it is the ingress.
+
+        Both halves must hold: the caller presented the shared secret, and that secret
+        matches the configured one. A caller that supplies the identity header without
+        the secret gets nothing, which is the entire point of the split.
+        """
+        expected = self.ingress_assertion_secret
+        if not expected or not asserted_secret:
+            return None
+        if not hmac.compare_digest(asserted_secret, expected):
+            return None
+        if not self.trust_tailscale_identity:
+            return None
+        raw = request.headers.get("Tailscale-User-Login")
+        return raw.strip() if raw else None
+
+    def request_principal(
+        self,
+        request: Request,
+        authorization: str | None,
+        asserted_secret: str | None,
+    ) -> str:
+        """Resolve the authenticated principal for this request.
+
+        Returns ``operator``, ``owner`` (valid session), ``discovery``, or ``none``.
+        """
+        peer = getattr(getattr(request, "client", None), "host", None)
+        if self.api_token and authorization:
+            exact = f"Bearer {self.api_token}"
+            if hmac.compare_digest(authorization.encode("utf-8"), exact.encode("utf-8")):
+                return "operator"
+            # A presented-but-wrong credential is an explicit claim; reject outright.
+            return "none"
+        if not self.api_token and not sessions_enabled() and _peer_is_loopback(peer):
+            return "discovery"
+
+        # A valid owner session is durable proof, independent of how it arrived.
+        claims = verify_session(request.cookies.get(SESSION_COOKIE))
+        if claims is not None:
+            return "owner"
+
+        login = self._ingress_asserted_login(request, asserted_secret)
+        if login is not None and login.lower() in self.trusted_logins:
+            return "owner_ingress"
+        return "none"
+
     # -- request classification ---------------------------------------------
 
     async def access_level(
         self,
         request: Request,
         authorization: str | None,
-        tailscale_login: str | None,
+        asserted_secret: str | None,
     ) -> str:
-        peer = getattr(getattr(request, "client", None), "host", None)
-        login = tailscale_login if self.trust_tailscale_identity else None
-        return resolve_access(
-            authorization=authorization,
-            api_token=self.api_token,
-            tailscale_login=login,
-            trusted_logins=self.trusted_logins,
-            peer_host=peer,
-        )
+        return self.request_principal(request, authorization, asserted_secret)
 
     async def require_access(
         self,
         request: Request,
         authorization: str | None = Header(default=None),
-        tailscale_user_login: str | None = Header(
-            default=None, alias="Tailscale-User-Login"
-        ),
+        ingress_assertion: str | None = Header(default=None, alias="X-AOI-Ingress"),
     ) -> None:
-        """Allow any recognized reader (operator, token, or relay-verified owner)."""
-        if not self.api_token:
+        """Allow any recognized reader: operator, owner session, or verified ingress."""
+        if not self.api_token and not sessions_enabled():
             return
-        level = await self.access_level(request, authorization, tailscale_user_login)
+        level = self.request_principal(request, authorization, ingress_assertion)
         if level == "none":
             raise HTTPException(status_code=401, detail="Unauthorized")
+        if level == "owner_ingress":
+            self._attach_session_cookie(request)
 
     async def require_auth(
         self,
         request: Request,
         authorization: str | None = Header(default=None),
-        tailscale_user_login: str | None = Header(
-            default=None, alias="Tailscale-User-Login"
-        ),
+        ingress_assertion: str | None = Header(default=None, alias="X-AOI-Ingress"),
     ) -> None:
-        """Require an operator or a bearer token; relay recognition is not enough."""
-        if not self.api_token:
+        """Require a proven owner (session or operator token), not bare discovery."""
+        if not self.api_token and not sessions_enabled():
             return
-        level = await self.access_level(request, authorization, tailscale_user_login)
+        level = self.request_principal(request, authorization, ingress_assertion)
         if level in ("none", "discovery"):
             raise HTTPException(status_code=401, detail="Unauthorized")
+        if level == "owner_ingress":
+            self._attach_session_cookie(request)
 
     async def require_private_artifact_auth(
         self,
         request: Request,
         authorization: str | None = Header(default=None),
-        tailscale_user_login: str | None = Header(
-            default=None, alias="Tailscale-User-Login"
-        ),
+        ingress_assertion: str | None = Header(default=None, alias="X-AOI-Ingress"),
     ) -> None:
-        if not self.api_token:
+        """Private artifact bytes: needs a proven owner, and fails closed unconfigured."""
+        if not self.api_token and not sessions_enabled():
             raise HTTPException(
                 status_code=503,
                 detail="FRIDAY_API_TOKEN must be configured for private artifact delivery routes",
             )
-        await self.require_auth(request, authorization, tailscale_user_login)
+        await self.require_auth(request, authorization, ingress_assertion)
+
+    async def require_privileged(
+        self,
+        request: Request,
+        authorization: str | None = Header(default=None),
+    ) -> None:
+        """Consequential side effects that a stolen session must not be able to trigger.
+
+        Sending over Telegram, rotating engine credentials, or bulk deletion can leak
+        data off-device or destroy it, so they stay behind the operator token even when
+        the request carries a perfectly valid owner session.
+
+        Fails closed when no token is configured: without one there is no operator to
+        authorize a privileged action, and allowing the call would silently open it.
+        """
+        if not self.api_token:
+            raise HTTPException(
+                status_code=503,
+                detail="FRIDAY_API_TOKEN must be configured for privileged operations",
+            )
+        exact = f"Bearer {self.api_token}"
+        if not authorization or not hmac.compare_digest(
+            authorization.encode("utf-8"), exact.encode("utf-8")
+        ):
+            raise HTTPException(status_code=401, detail="Unauthorized")
+        _ = request
+
+    def _attach_session_cookie(self, request: Request) -> None:
+        """Mint a session for a just-verified ingress request.
+
+        Done as a side effect of the first verified request so the browser can present
+        a durable credential afterwards. ``Secure`` is only set behind TLS, so a plain
+        loopback request during testing is not silently rejected.
+        """
+        login = self.trusted_login_for(request)
+        if login is None:
+            return
+        token = issue_session(login)
+        state = getattr(request, "state", None)
+        if token and state is not None:
+            state.aoi_session_cookie = token
+
+    def trusted_login_for(self, request: Request) -> str | None:
+        """The verified login for this request, if any (ingress or session)."""
+        claims = verify_session(request.cookies.get(SESSION_COOKIE))
+        if claims is not None:
+            return claims.login
+        asserted = request.headers.get("X-AOI-Ingress")
+        expected = self.ingress_assertion_secret
+        if expected and asserted and hmac.compare_digest(asserted, expected):
+            raw = request.headers.get("Tailscale-User-Login")
+            if raw and raw.strip().lower() in self.trusted_logins:
+                return raw.strip().lower()
+        return None
 
     def pd_headers(self) -> dict[str, str]:
         return {"X-API-Key": self.pocketdock_key} if self.pocketdock_key else {}

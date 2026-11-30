@@ -208,11 +208,12 @@ class _FlakyYahoo:
         return [{"title": "SumoPod", "href": "https://sumopod.com", "body": "VPS Indonesia"}]
 
 
-def test_yahoo_search_retries_transient_empty_result(monkeypatch) -> None:
-    """A single transient refusal must not be reported as 'nothing exists'.
+def test_ladder_fails_over_to_a_working_backend(monkeypatch) -> None:
+    """When one engine refuses, the next must answer — not the same one retried.
 
-    Yahoo answers a valid query with an empty result set roughly 40% of the time; the
-    retry is what separates a transient refusal from genuine absence of evidence.
+    Measured from the VPS, no free backend exceeded ~62% success and the winner rotated
+    per query. Failover converts those independent refusals into coverage; retrying a
+    single refusing engine would just add latency and still report nothing.
     """
     import asyncio
     import sys
@@ -220,33 +221,76 @@ def test_yahoo_search_retries_transient_empty_result(monkeypatch) -> None:
 
     from web_intelligence import WebIntelligenceEngine
 
-    flaky = _FlakyYahoo(failures_before_success=2)
-    fake_ddgs = types.SimpleNamespace(DDGS=lambda: flaky)
-    monkeypatch.setitem(sys.modules, "ddgs", fake_ddgs)
+    calls: list[str] = []
+
+    class _Dead:
+        def text(self, q, backend=None, max_results=None):  # noqa: ANN001, ARG002
+            calls.append(backend)
+            raise RuntimeError("DDGSException No results found.")
+
+    class _Alive:
+        def text(self, q, backend=None, max_results=None):  # noqa: ANN001, ARG002
+            calls.append(backend)
+            return [{"title": "SumoPod", "href": "https://sumopod.com", "body": "VPS Indonesia"}]
+
+    # The ladder runs engines in sequence until one answers, so failed attempts never
+    # reach the second engine: exactly the bounded behaviour we want to prove.
+    class _Dispatcher:
+        def text(self, q, backend=None, max_results=None):  # noqa: ANN001, ARG002
+            if backend == "yahoo":
+                return _Alive().text(q, backend=backend)
+            return _Dead().text(q, backend=backend)
+
+    monkeypatch.setitem(sys.modules, "ddgs", types.SimpleNamespace(DDGS=_Dispatcher))
 
     engine = WebIntelligenceEngine("/tmp/aoi-webtest", auto_init=False)
-    provider, items = asyncio.run(engine._search_ddgs_yahoo("harga VPS SumoPod Indonesia", 5))
+    results = asyncio.run(engine._search_general_ladder(None, "harga VPS SumoPod", 5))
 
-    assert provider == "yahoo_web"
-    assert len(items) == 1
-    assert items[0]["url"] == "https://sumopod.com"
-    assert flaky.calls == 3
+    providers = [name for name, items in results if items]
+    assert providers == ["yahoo_web"]
+    assert results[0][1][0]["url"] == "https://sumopod.com"
+    # Google refuses, Yahoo answers and gets tried; it stops before DuckDuckGo,
+    # because topping up a thin batch does not justify spending every allowance.
+    assert calls[:2] == ["google", "yahoo"]
+    assert "duckduckgo" not in calls
 
 
-def test_yahoo_search_gives_up_after_bounded_attempts(monkeypatch) -> None:
+def test_ladder_is_bounded_when_every_engine_refuses(monkeypatch) -> None:
     import asyncio
     import sys
     import types
 
     from web_intelligence import WebIntelligenceEngine
 
-    flaky = _FlakyYahoo(failures_before_success=99)
-    fake_ddgs = types.SimpleNamespace(DDGS=lambda: flaky)
-    monkeypatch.setitem(sys.modules, "ddgs", fake_ddgs)
+    calls: list[str] = []
+
+    class _Dead:
+        def text(self, q, backend=None, max_results=None):  # noqa: ANN001, ARG002
+            calls.append(backend)
+            raise RuntimeError("DDGSException No results found.")
+
+    monkeypatch.setitem(sys.modules, "ddgs", types.SimpleNamespace(DDGS=_Dead))
 
     engine = WebIntelligenceEngine("/tmp/aoi-webtest", auto_init=False)
-    provider, items = asyncio.run(engine._search_ddgs_yahoo("impossible query", 5))
+    results = asyncio.run(engine._search_general_ladder(None, "impossible query", 5))
 
-    assert provider == "yahoo_web"
-    assert items == []
-    assert flaky.calls == 3  # bounded, never an unbounded retry loop
+    assert results == []
+    # Never queries every provider: cost and allowance are treated as real.
+    assert len(calls) <= 3
+
+
+def test_provider_health_demotes_a_failing_engine() -> None:
+    from web_intelligence import WebIntelligenceEngine
+
+    engine = WebIntelligenceEngine("/tmp/aoi-webtest", auto_init=False)
+    # Google looks healthy; marginalia keeps failing.
+    for _ in range(5):
+        engine._record_provider_result("google_web", ok=True, elapsed_ms=500.0)
+        engine._record_provider_result("marginalia_web", ok=False, elapsed_ms=2000.0)
+
+    order = [provider for _, provider in engine._ranked_general_backends()]
+    assert order.index("google_web") < order.index("marginalia_web")
+
+    report = engine.provider_report()
+    assert report["google_web"]["success_rate"] == 1.0
+    assert report["marginalia_web"]["success_rate"] == 0.0

@@ -1,14 +1,15 @@
-"""Regression tests for the three-tier access model.
+"""Regression tests for the owner trust boundary.
 
-These pin the security properties of the fix for the recurring
-"Bridge Authorization Required" modal:
+These pin the security properties of the fix for two distinct problems:
 
-* a relay-verified owner (``Tailscale-User-Login``) may *read* without a bearer token,
-* that same header may never *write*, and may never be forged to escalate when the
-  request carries an explicit, wrong ``Authorization`` header,
-* ordinary reads are reachable by any recognized caller while mutations stay
-  operator-only,
-* disabling relay trust restores strict token semantics.
+* the recurring "Bridge Authorization Required" modal, and
+* a real privilege-escalation hole, where a bare ``Tailscale-User-Login`` header was
+  accepted as proof of identity even though any caller in front of the process can
+  print that header.
+
+The contract now is: an identity header is only believed when it arrives behind a
+secret the trusted ingress alone knows, and a recognized owner receives a signed
+HttpOnly session so ordinary use needs no credential at all.
 """
 
 from __future__ import annotations
@@ -19,9 +20,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from api.context import resolve_access
+from api.session import SESSION_COOKIE, issue_session, verify_session
 from friday_api import create_app
 
 OWNER = "bleu@example.com"
+INGRESS_SECRET = "ingress-secret-value"
 
 
 def _app(tmp_path: Path, *, token: str = "secret123", trust: bool = True):
@@ -34,65 +37,138 @@ def _app(tmp_path: Path, *, token: str = "secret123", trust: bool = True):
 
 
 @pytest.fixture(autouse=True)
-def _trusted_login(monkeypatch: pytest.MonkeyPatch) -> None:
+def _identity_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("AOI_TRUSTED_TAILSCALE_LOGINS", OWNER)
+    monkeypatch.setenv("AOI_INGRESS_ASSERTION_SECRET", INGRESS_SECRET)
+    monkeypatch.setenv("AOI_SESSION_SIGNING_KEY", "session-key-for-tests")
     monkeypatch.setenv("FRIDAY_DIST_DIR", "")
 
 
-# -- unit level ------------------------------------------------------------
+def _ingress_headers(login: str = OWNER) -> dict[str, str]:
+    return {"Tailscale-User-Login": login, "X-AOI-Ingress": INGRESS_SECRET}
 
 
-def test_owner_bearer_token_is_operator_regardless_of_transport() -> None:
+# -- unit level: pure resolution -------------------------------------------
+
+
+def test_owner_bearer_token_is_operator() -> None:
     level = resolve_access(
         authorization="Bearer secret123",
         api_token="secret123",
-        tailscale_login=None,
+        ingress_login=None,
         trusted_logins=frozenset({OWNER}),
         peer_host="127.0.0.1",
     )
     assert level == "operator"
 
 
-def test_bearer_attempt_that_fails_cannot_fall_back_to_relay_recognition() -> None:
-    # A caller that presents a credential is asserting it *is* the operator. If that
-    # fails, granting the weaker discovery tier would silently reward a brute-force
-    # attempt with read access, so a rejected credential must yield nothing.
+def test_bearer_attempt_that_fails_yields_nothing() -> None:
+    # A caller presenting a credential is asserting it is the operator. Granting a
+    # weaker tier on failure would reward brute force with read access.
     level = resolve_access(
         authorization="Bearer attacker-guess",
         api_token="secret123",
-        tailscale_login=OWNER,
+        ingress_login=OWNER,
         trusted_logins=frozenset({OWNER}),
         peer_host="127.0.0.1",
     )
     assert level == "none"
 
 
-def test_unrecognized_identity_and_no_token_is_none() -> None:
+def test_unrecognized_ingress_login_is_none() -> None:
     level = resolve_access(
         authorization=None,
         api_token="secret123",
-        tailscale_login="stranger@example.com",
+        ingress_login="stranger@example.com",
         trusted_logins=frozenset({OWNER}),
         peer_host="127.0.0.1",
     )
     assert level == "none"
+
+
+def test_recognized_ingress_login_may_mint_a_session() -> None:
+    assert (
+        resolve_access(
+            authorization=None,
+            api_token="secret123",
+            ingress_login=OWNER,
+            trusted_logins=frozenset({OWNER}),
+            peer_host="127.0.0.1",
+        )
+        == "session_source"
+    )
 
 
 def test_tokenless_loopback_is_discovery_but_remote_is_none() -> None:
     common = dict(
         authorization=None,
         api_token="",
-        tailscale_login=None,
+        ingress_login=None,
         trusted_logins=frozenset(),
     )
     assert resolve_access(**common, peer_host="127.0.0.1") == "discovery"
     assert resolve_access(**common, peer_host="203.0.113.9") == "none"
 
 
-# -- HTTP level ------------------------------------------------------------
+# -- unit level: session tokens --------------------------------------------
 
 
-def test_tailscale_owner_reads_chat_stream_without_bearer(tmp_path: Path) -> None:
+def test_issued_session_round_trips() -> None:
+    token = issue_session(OWNER)
+    assert token is not None
+    claims = verify_session(token)
+    assert claims is not None
+    assert claims.login == OWNER
+
+
+def test_tampered_session_is_rejected() -> None:
+    token = issue_session(OWNER)
+    assert token is not None
+    payload, signature = token.split(".", 1)
+    # Extend expiry by swapping in a different payload: the signature must not match.
+    forged = f"{payload[:-2]}AA.{signature}"
+    assert verify_session(forged) is None
+
+
+def test_expired_session_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("AOI_SESSION_TTL_SECONDS", "60")
+    token = issue_session(OWNER, now=1000.0)
+    assert token is not None
+    assert verify_session(token, now=1030.0) is not None
+    assert verify_session(token, now=2000.0) is None
+
+
+def test_session_signed_with_unknown_key_is_rejected() -> None:
+    assert verify_session("eyJzdWIiOiJ4In0.bogus-signature") is None
+
+
+# -- HTTP level: the real trust boundary -----------------------------------
+
+
+def test_bare_identity_header_without_ingress_secret_is_rejected(tmp_path: Path) -> None:
+    """The whole point of the fix: a header alone is a string, not an identity."""
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/chat/stream",
+            json={"messages": [{"role": "user", "content": "hi"}]},
+            headers={"Tailscale-User-Login": OWNER},
+        )
+    assert resp.status_code == 401
+
+
+def test_identity_header_with_wrong_ingress_secret_is_rejected(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/chat/stream",
+            json={"messages": [{"role": "user", "content": "hi"}]},
+            headers={"Tailscale-User-Login": OWNER, "X-AOI-Ingress": "guess"},
+        )
+    assert resp.status_code == 401
+
+
+def test_verified_ingress_owner_reads_and_receives_session(tmp_path: Path) -> None:
     import friday_api
 
     app = _app(tmp_path)
@@ -109,119 +185,115 @@ def test_tailscale_owner_reads_chat_stream_without_bearer(tmp_path: Path) -> Non
             resp = client.post(
                 "/api/chat/stream",
                 json={"messages": [{"role": "user", "content": "hi"}]},
-                headers={"Tailscale-User-Login": OWNER},
+                headers=_ingress_headers(),
             )
     finally:
         friday_api.stream_friday_chat = original
 
     assert resp.status_code == 200
-    # The artifact service is now handed over lazily, so generation works for
-    # a recognized reader without implying the turn is privileged.
+    # The owner is handed a signed session so subsequent requests need no credential.
+    assert SESSION_COOKIE in resp.cookies
+    assert verify_session(resp.cookies[SESSION_COOKIE]) is not None
+    # Artifacts are still passed lazily so generation works for an owner.
     assert callable(seen[0]["artifact_service"])
 
 
-def test_tailscale_owner_cannot_mutate(tmp_path: Path) -> None:
+def test_session_cookie_alone_authorizes_private_artifact_download(tmp_path: Path) -> None:
+    """This is the actual requirement: the owner downloads without any token."""
     app = _app(tmp_path)
+    cookie_value = issue_session(OWNER)
+    assert cookie_value is not None
 
     with TestClient(app) as client:
-        resp = client.post(
-            "/api/protocol",
-            json={"mode": "workshop"},
+        client.cookies.set(SESSION_COOKIE, cookie_value)
+        resp = client.get("/api/artifacts/capabilities")
+
+    # The route is open to the owner; contents depend on configuration, not on 401.
+    assert resp.status_code != 401
+
+
+def test_bare_identity_header_cannot_download_private_artifacts(tmp_path: Path) -> None:
+    app = _app(tmp_path)
+    with TestClient(app) as client:
+        resp = client.get(
+            "/api/artifacts/capabilities",
             headers={"Tailscale-User-Login": OWNER},
         )
-
     assert resp.status_code == 401
 
 
-def test_unknown_identity_is_rejected_for_ordinary_reads(tmp_path: Path) -> None:
+def test_stranger_identity_with_valid_ingress_secret_is_rejected(tmp_path: Path) -> None:
     app = _app(tmp_path)
-
     with TestClient(app) as client:
         resp = client.post(
             "/api/chat/stream",
             json={"messages": [{"role": "user", "content": "hi"}]},
-            headers={"Tailscale-User-Login": "stranger@example.com"},
+            headers=_ingress_headers("stranger@example.com"),
         )
-
     assert resp.status_code == 401
 
 
 def test_forged_header_with_wrong_bearer_is_rejected(tmp_path: Path) -> None:
     app = _app(tmp_path)
-
     with TestClient(app) as client:
         resp = client.post(
             "/api/chat/stream",
             json={"messages": [{"role": "user", "content": "hi"}]},
-            headers={
-                "Tailscale-User-Login": OWNER,
-                "Authorization": "Bearer wrong",
-            },
+            headers={**_ingress_headers(), "Authorization": "Bearer wrong"},
         )
-
     assert resp.status_code == 401
+
+
+def test_owner_session_cannot_use_privileged_routes(tmp_path: Path) -> None:
+    """A stolen browser session must not be able to exfiltrate over Telegram."""
+    app = _app(tmp_path)
+    cookie_value = issue_session(OWNER)
+    assert cookie_value is not None
+    with TestClient(app) as client:
+        client.cookies.set(SESSION_COOKIE, cookie_value)
+        resp = client.post(
+            "/api/ops/telegram/send-document",
+            json={"artifact_id": "A" * 24},
+        )
+    assert resp.status_code in (401, 403)
 
 
 def test_bearer_operator_retains_full_privilege(tmp_path: Path) -> None:
     app = _app(tmp_path)
-
     with TestClient(app) as client:
         resp = client.post(
             "/api/protocol",
             json={"mode": "workshop"},
             headers={"Authorization": "Bearer secret123"},
         )
-
     assert resp.status_code == 200
 
 
-def test_disabling_relay_trust_restores_strict_tokens(tmp_path: Path) -> None:
-    import friday_api
-
-    app = _app(tmp_path, trust=False)
-
-    async def fake_stream(**kwargs):
-        yield "done", {"full_text": "hola", "turn_id": kwargs["turn_id"]}
-
-    original = friday_api.stream_friday_chat
-    friday_api.stream_friday_chat = fake_stream
-    try:
-        with TestClient(app) as client:
-            owner = client.post(
-                "/api/chat/stream",
-                json={"messages": [{"role": "user", "content": "hi"}]},
-                headers={"Tailscale-User-Login": OWNER},
-            )
-    finally:
-        friday_api.stream_friday_chat = original
-
-    assert owner.status_code == 401
-
-
-def test_artifact_downloads_stay_operator_only(tmp_path: Path, monkeypatch) -> None:
-    from artifacts.service import ArtifactService
-    from artifacts.store import ArtifactStore
-
-    monkeypatch.setenv("AOI_ARTIFACT_ROOT", str(tmp_path / "artifacts"))
-    monkeypatch.setenv("AOI_ARTIFACT_DB", str(tmp_path / "artifacts" / "catalogue.sqlite3"))
-    service = ArtifactService(
-        ArtifactStore(tmp_path / "artifacts", tmp_path / "artifacts" / "catalogue.sqlite3")
-    )
-    app = create_app(
-        workspace_dir=tmp_path / "workspace",
-        api_token="secret123",
-        artifact_service=service,
-    )
-
+def test_auth_session_endpoint_reports_state(tmp_path: Path) -> None:
+    app = _app(tmp_path)
     with TestClient(app) as client:
-        as_owner = client.get(
-            "/api/artifacts/capabilities", headers={"Tailscale-User-Login": OWNER}
-        )
-        as_operator = client.get(
-            "/api/artifacts/capabilities", headers={"Authorization": "Bearer secret123"}
-        )
-        anonymous = client.get("/api/artifacts/capabilities")
+        anon = client.get("/api/auth/session")
+        assert anon.json()["authenticated"] is False
+        assert anon.json()["requires_prompt"] is True
 
-    assert as_owner.status_code == 401
-    assert as_operator.status_code == 200
-    assert anonymous.status_code == 401
+        owner = client.get("/api/auth/session", headers=_ingress_headers())
+        assert owner.json()["authenticated"] is True
+        assert owner.json()["level"] == "owner_ingress"
+
+
+def test_disabling_identity_trust_ignores_even_verified_ingress(tmp_path: Path) -> None:
+    app = _app(tmp_path, trust=False)
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/chat/stream",
+            json={"messages": [{"role": "user", "content": "hi"}]},
+            headers=_ingress_headers(),
+        )
+    assert resp.status_code == 401
+
+
+def test_no_signing_key_means_no_sessions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a signing key there is no way to mint or verify a session."""
+    monkeypatch.delenv("AOI_SESSION_SIGNING_KEY", raising=False)
+    assert issue_session(OWNER) is None
+    assert verify_session("anything.at-all") is None

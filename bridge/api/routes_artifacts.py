@@ -66,6 +66,7 @@ def build_router(ctx: AppContext) -> APIRouter:
     personal_os = ctx.personal_os
     web_intel = ctx.web_intel
     require_auth = ctx.require_auth
+    require_privileged = ctx.require_privileged
     require_private_artifact_auth = ctx.require_private_artifact_auth
     _pd_headers = ctx.pd_headers
     _check_pocketdock_reachable = ctx.check_pocketdock_reachable
@@ -193,7 +194,7 @@ def build_router(ctx: AppContext) -> APIRouter:
             raise HTTPException(status_code=404, detail="Artifact not found")
         return _artifact_file(record, disposition="attachment")
 
-    @router.post("/api/ops/telegram/send-document", dependencies=[Depends(require_private_artifact_auth)])
+    @router.post("/api/ops/telegram/send-document", dependencies=[Depends(require_privileged)])
     async def post_ops_telegram_send_document(body: TelegramArtifactSendRequest) -> dict[str, Any]:
         service = _get_artifact_service()
         record = service.get(body.artifact_id)

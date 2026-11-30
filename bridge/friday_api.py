@@ -26,6 +26,7 @@ from api import (
     routes_web,
 )
 from api.context import AppContext, env_bool, sanitize_json_value
+from api.middleware_auth import SessionCookieMiddleware
 from api.schemas import ArtifactRequestSizeLimitMiddleware
 from artifacts.service import ArtifactService
 from brain_notes import SecondBrainStore
@@ -186,6 +187,7 @@ def create_app(
 
     app = FastAPI(title="AOI Bridge", version="0.1.0", lifespan=_lifespan)
     app.add_middleware(ArtifactRequestSizeLimitMiddleware)
+    app.add_middleware(SessionCookieMiddleware)
     app.state.artifact_service = artifact_service
     app.state.ctx = ctx
     ctx._app_state = app.state

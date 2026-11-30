@@ -128,6 +128,7 @@ export async function requestJson<T>(
     ...init,
     method,
     headers,
+    credentials: "same-origin",
   });
   await ensureOk(response);
   return (await response.json()) as T;
@@ -141,6 +142,9 @@ export async function requestArtifactBlob(
     method: "GET",
     headers: buildHeaders("GET", false, true),
     signal,
+    // Private artifact bytes are authorized by the owner session cookie, not by a
+    // bearer token the browser must never hold. This must stay same-origin.
+    credentials: "same-origin",
   });
   await ensureOk(response);
   return response.blob();

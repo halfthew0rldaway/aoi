@@ -1288,8 +1288,9 @@ def test_ops_engine_cloud_sync_drops_kulon_commute_telegram_logs_and_backup(
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123456:fake-test-token")
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "1078610607")
 
-    app = create_app(workspace_dir=ws, live_mode=False)
+    app = create_app(workspace_dir=ws, live_mode=False, api_token="ops-test-token")
     client = TestClient(app)
+    client.headers.update({"Authorization": "Bearer ops-test-token"})
 
     # 1. Chat Thread Cloud Sync (upsert, sync merge, list, delete)
     put_res = client.put(

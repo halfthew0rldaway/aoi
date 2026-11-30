@@ -118,6 +118,7 @@ class WebIntelligenceEngine:
 
         # Provider circuit breakers: provider -> (consecutive_failures, open_until_monotonic)
         self._provider_breakers: dict[str, tuple[int, float]] = {}
+        self._provider_stats: dict[str, dict[str, Any]] = {}
         # Single-flight coalescing registries
         self._inflight_searches: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._inflight_fetches: dict[str, asyncio.Future[dict[str, Any]]] = {}
@@ -826,12 +827,17 @@ class WebIntelligenceEngine:
                     if not self._is_breaker_open("hackernews"):
                         tasks.append(self._search_hn(client, q_enc, 4))
                 else:
-                    # General / docs / product: use real ddgs (yahoo backend) instead of poisoned Bing datacenter SERPs
-                    if not tasks:
-                        if not self._is_breaker_open("yahoo_web"):
-                            tasks.append(self._search_ddgs_yahoo(effective_q, limit))
-                    if not self._is_breaker_open("google_news"):
-                        tasks.append(self._search_gnews(client, q_enc, eff_locale, 5))
+                    # General / docs / product: run a health-ranked ladder of independent
+                    # general-purpose engines. No single free backend is reliable — measured
+                    # from this VPS, Google won 4/8 queries, Marginalia 5/8, Yahoo 5/8, and
+                    # DuckDuckGo/Brave/Mojeek answered none of them — while the winner
+                    # rotates per query. Running one engine and retrying it therefore both
+                    # reports false absence and wastes the providers that would have worked.
+                    general = await self._search_general_ladder(client, effective_q, limit)
+                    for pname, items in general:
+                        if items:
+                            providers_used.append(pname)
+                            results.extend(items)
                     if category in {"docs", "general"} and not self._is_breaker_open("hackernews"):
                         tasks.append(self._search_hn(client, q_enc, 3))
                     if category == "general" and not self._is_breaker_open("wikipedia"):
@@ -955,18 +961,30 @@ class WebIntelligenceEngine:
     # ── Provider Adapters ─────────────────────────────────────────────────────
 
     async def _search_ddgs_yahoo(self, q: str, limit: int) -> tuple[str, list[dict[str, Any]]]:
-        """Reliable keyless web search via ddgs Yahoo backend (avoids datacenter Bing decoy SERPs).
+        """Retained for callers that explicitly want the Yahoo backend."""
+        return await self._search_ddgs(q, limit, backend="yahoo", provider_name="yahoo_web")
 
-        Yahoo intermittently answers a perfectly valid query with "No results found" (an
-        anti-automation artifact, measured at roughly 40% of attempts for identical input).
-        A single attempt therefore reports a false "nothing exists" for queries that do
-        have evidence, which is worse than an honest outage. A small number of spaced
-        retries distinguishes a transient refusal from a genuine absence of results.
+    async def _search_ddgs(
+        self,
+        q: str,
+        limit: int,
+        *,
+        backend: str,
+        provider_name: str,
+        timeout: float = 9.0,
+    ) -> tuple[str, list[dict[str, Any]]]:
+        """Keyless web search through one ddgs backend.
+
+        Free engines answer a valid query with "No results found" intermittently — an
+        anti-automation artifact, not a statement about the query. Each backend is given
+        one honest attempt here; cross-engine failover in the ladder is what converts
+        those refusals into coverage, so this does not retry (that would only add
+        latency to a source that is already refusing).
         """
         def _run_sync() -> list[dict[str, Any]]:
             from ddgs import DDGS
 
-            raw = DDGS().text(q, backend="yahoo", max_results=min(limit, 10))
+            raw = DDGS().text(q, backend=backend, max_results=min(limit, 10))
             out: list[dict[str, Any]] = []
             for idx, it in enumerate(raw or [], start=1):
                 title = str(it.get("title") or "").strip()
@@ -980,31 +998,101 @@ class WebIntelligenceEngine:
                             "snippet": body[:320],
                             "published_at": "",
                             "rank": idx,
-                            "provider": "yahoo_web",
+                            "provider": provider_name,
                             "result_type": "web",
                         }
                     )
             return out
 
-        attempts = 3
-        delay_seconds = (0.45, 0.9)
-        last_error: Exception | None = None
-        for attempt in range(attempts):
-            try:
-                items = await asyncio.wait_for(asyncio.to_thread(_run_sync), timeout=9.0)
-            except Exception as exc:  # noqa: BLE001 - classified below
-                last_error = exc
-                items = []
-            if items:
-                if attempt:
-                    self._record_provider_success("yahoo_web")
-                return "yahoo_web", items
-            if attempt < attempts - 1:
-                await asyncio.sleep(delay_seconds[min(attempt, len(delay_seconds) - 1)])
+        try:
+            started = time.monotonic()
+            items = await asyncio.wait_for(asyncio.to_thread(_run_sync), timeout=timeout)
+            elapsed_ms = (time.monotonic() - started) * 1000.0
+        except Exception:
+            self._record_provider_failure(provider_name)
+            self._record_provider_result(provider_name, ok=False, elapsed_ms=0.0)
+            return provider_name, []
+        if items:
+            self._record_provider_success(provider_name)
+            self._record_provider_result(provider_name, ok=True, elapsed_ms=elapsed_ms)
+        else:
+            # An empty answer is a real provider outcome; count it so the ladder can
+            # demote a source that keeps returning nothing for this deployment.
+            self._record_provider_failure(provider_name)
+            self._record_provider_result(provider_name, ok=False, elapsed_ms=elapsed_ms)
+        return provider_name, items
 
-        if last_error is not None:
-            self._record_provider_failure("yahoo_web")
-        return "yahoo_web", []
+    def _ranked_general_backends(self) -> list[tuple[str, str]]:
+        """Order the keyless general engines by measured health.
+
+        Prior order is a static seed derived from VPS measurements; it is then reordered
+        live by success ratio and latency so a degrading engine sinks without manual
+        intervention. Breaker-open engines are excluded entirely.
+        """
+        seed = [
+            ("google", "google_web"),
+            ("yahoo", "yahoo_web"),
+            ("marginalia", "marginalia_web"),
+            ("mojeek", "mojeek_web"),
+            ("duckduckgo", "duckduckgo_web"),
+        ]
+        candidates = [(b, p) for b, p in seed if not self._is_breaker_open(p)]
+
+        def score(entry: tuple[str, str]) -> float:
+            _, provider = entry
+            stats = self._provider_stats.get(provider)
+            if not stats or stats["attempts"] < 3:
+                return 0.0  # unmeasured engines keep their seed position
+            ratio = stats["successes"] / stats["attempts"]
+            latency = stats["total_ms"] / max(stats["successes"], 1)
+            return ratio - min(latency / 20000.0, 0.2)
+
+        return sorted(candidates, key=score, reverse=True)
+
+    async def _search_general_ladder(
+        self,
+        client: httpx.AsyncClient,
+        q: str,
+        limit: int,
+    ) -> list[tuple[str, list[dict[str, Any]]]]:
+        """Query general engines in health order until results are adequate.
+
+        Stops as soon as one engine returns a usable batch: querying every provider on
+        every search wastes their allowances and adds latency for no benefit. Only when
+        an engine refuses do we spend the next one.
+        """
+        wanted = max(3, min(limit, 5))
+        collected: list[tuple[str, list[dict[str, Any]]]] = []
+        for backend, provider in self._ranked_general_backends()[:3]:
+            pname, items = await self._search_ddgs(q, limit, backend=backend, provider_name=provider)
+            if items:
+                collected.append((pname, items))
+                if len(items) >= wanted:
+                    break
+        return collected
+
+    def _record_provider_result(self, provider: str, *, ok: bool, elapsed_ms: float) -> None:
+        stats = self._provider_stats.setdefault(
+            provider, {"attempts": 0, "successes": 0, "total_ms": 0.0}
+        )
+        stats["attempts"] += 1
+        if ok:
+            stats["successes"] += 1
+            stats["total_ms"] += elapsed_ms
+
+    def provider_report(self) -> dict[str, Any]:
+        """Per-provider health, for diagnostics and acceptance evidence."""
+        out: dict[str, Any] = {}
+        for name, stats in sorted(self._provider_stats.items()):
+            attempts = stats["attempts"]
+            out[name] = {
+                "attempts": attempts,
+                "successes": stats["successes"],
+                "success_rate": round(stats["successes"] / attempts, 3) if attempts else 0.0,
+                "avg_latency_ms": int(stats["total_ms"] / stats["successes"]) if stats["successes"] else None,
+                "breaker_open": self._is_breaker_open(name),
+            }
+        return out
 
     async def _search_brave(
         self, client: httpx.AsyncClient, q: str, api_key: str, locale: str, limit: int

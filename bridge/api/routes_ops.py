@@ -62,6 +62,7 @@ def build_router(ctx: AppContext) -> APIRouter:
     personal_os = ctx.personal_os
     web_intel = ctx.web_intel
     require_auth = ctx.require_auth
+    require_privileged = ctx.require_privileged
     require_private_artifact_auth = ctx.require_private_artifact_auth
     _pd_headers = ctx.pd_headers
     _check_pocketdock_reachable = ctx.check_pocketdock_reachable
@@ -188,7 +189,7 @@ def build_router(ctx: AppContext) -> APIRouter:
     async def get_ops_telegram_status() -> dict[str, Any]:
         return ops_engine.get_telegram_status()
 
-    @router.post("/api/ops/telegram/send", dependencies=[Depends(require_auth)])
+    @router.post("/api/ops/telegram/send", dependencies=[Depends(require_privileged)])
     async def post_ops_telegram_send(body: TelegramSendRequest) -> dict[str, Any]:
         kind = (body.kind or "custom").strip().lower()
         text = (body.text or "").strip()
