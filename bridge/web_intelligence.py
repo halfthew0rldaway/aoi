@@ -103,8 +103,15 @@ def _sha256(text: str) -> str:
 class WebIntelligenceEngine:
     """Unified search, hardened fetch, persistent multi-layer cache, active browsing & research."""
 
-    def __init__(self, workspace_dir: Path | str, auto_init: bool = False) -> None:
+    def __init__(
+        self,
+        workspace_dir: Path | str,
+        auto_init: bool = False,
+        *,
+        resource_coordinator: Any | None = None,
+    ) -> None:
         self.workspace_dir = Path(workspace_dir)
+        self.resource_coordinator = resource_coordinator
         self.db_path = self.workspace_dir / "memory" / "web_cache.db"
         self._lock = threading.RLock()
         self._schema_ready = False
@@ -1711,6 +1718,30 @@ class WebIntelligenceEngine:
         if self._get_today_metrics()["browser_sessions"] >= self.daily_browser_budget:
             return {"ok": False, "url": reason_or_url, "error": f"Daily browser budget reached ({self.daily_browser_budget})"}
 
+        lease = None
+        if self.resource_coordinator is not None and not self.resource_coordinator.has_current_lease():
+            lease = self.resource_coordinator.try_acquire("browser")
+            if lease is None:
+                decision = self.resource_coordinator.last_decision
+                return {
+                    "ok": False,
+                    "url": reason_or_url,
+                    "resource_denied": True,
+                    "error": "resource_admission_denied",
+                    "reason": decision.get("reason"),
+                    "cgroup_observed": decision.get("cgroup_observed", False),
+                }
+        if lease is not None:
+            with lease:
+                return await self._browse_page_admitted(reason_or_url, max_chars, take_screenshot)
+        return await self._browse_page_admitted(reason_or_url, max_chars, take_screenshot)
+
+    async def _browse_page_admitted(
+        self,
+        url: str,
+        max_chars: int,
+        take_screenshot: bool,
+    ) -> dict[str, Any]:
         self._inc_metric("browser_sessions")
         async with self._browser_sem:
             try:
@@ -1735,7 +1766,7 @@ class WebIntelligenceEngine:
                             await route.continue_()
 
                     await page.route("**/*", _guard_route)
-                    await page.goto(reason_or_url, wait_until="domcontentloaded", timeout=15000)
+                    await page.goto(url, wait_until="domcontentloaded", timeout=15000)
                     await page.wait_for_timeout(1200)
                     rendered_html = await page.content()
                     title = await page.title()
@@ -1754,14 +1785,14 @@ class WebIntelligenceEngine:
                 extracted["title"] = title or extracted["title"]
                 return {
                     "ok": True,
-                    "url": reason_or_url,
+                    "url": url,
                     "final_url": final_url,
                     "rendered_with": "playwright_ephemeral",
                     "screenshot_path": screenshot_path,
                     **extracted,
                 }
             except Exception as exc:
-                return {"ok": False, "url": reason_or_url, "error": f"Browser session failed: {exc}"}
+                return {"ok": False, "url": url, "error": f"Browser session failed: {exc}"}
 
     # ── 8. Multi-Step Research Orchestration, Continuity & Assimilation ───────
 

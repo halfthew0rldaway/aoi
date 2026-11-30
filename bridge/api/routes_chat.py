@@ -61,6 +61,7 @@ def build_router(ctx: AppContext) -> APIRouter:
     compute_mesh = ctx.compute_mesh
     personal_os = ctx.personal_os
     web_intel = ctx.web_intel
+    resource_coordinator = ctx.resource_coordinator
     require_auth = ctx.require_auth
     require_private_artifact_auth = ctx.require_private_artifact_auth
     _pd_headers = ctx.pd_headers
@@ -119,7 +120,9 @@ def build_router(ctx: AppContext) -> APIRouter:
                 override_key=x_friday_provider_key,
                 override_model=body.model or x_friday_model,
                 attachments=attachments_payload,
-                vector_engine=vector_engine if resolved_live else None,
+                vector_engine=vector_engine,
+                resource_coordinator=resource_coordinator,
+                web_intel=web_intel,
                 artifact_service=_get_artifact_service if resolved_token else None,
                 conversation_id=conversation_id,
                 turn_id=turn_id,

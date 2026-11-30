@@ -37,6 +37,7 @@ from live_telemetry import LiveTelemetryService
 from ops_engine import OpsEngine
 from personal_os import PersonalOSEngine
 from proactive_engine import ProactiveEngine
+from runtime_resources import ResourceCoordinator
 from snapshot_store import SnapshotStore
 from vector_engine import VectorRecallEngine
 from web_intelligence import WebIntelligenceEngine
@@ -84,6 +85,7 @@ def create_app(
     )
     resolved_token = api_token if api_token is not None else os.getenv("FRIDAY_API_TOKEN", "")
     resolved_dist = _resolve_dist_dir(dist_dir)
+    resource_coordinator = ResourceCoordinator()
 
     ctx = AppContext(
         workspace_dir=resolved_workspace,
@@ -99,10 +101,19 @@ def create_app(
         ops_engine=OpsEngine(workspace_dir=resolved_workspace, auto_init=False),
         proactive_engine=ProactiveEngine(workspace_dir=resolved_workspace, auto_init=False),
         learning_engine=SelfLearningEngine(workspace_dir=resolved_workspace, auto_init=False),
-        vector_engine=VectorRecallEngine(workspace_dir=resolved_workspace, auto_init=False),
+        vector_engine=VectorRecallEngine(
+            workspace_dir=resolved_workspace,
+            resource_coordinator=resource_coordinator,
+            auto_init=False,
+        ),
         compute_mesh=ComputeMeshStore(workspace_dir=resolved_workspace, auto_init=False),
         personal_os=PersonalOSEngine(workspace_dir=resolved_workspace, auto_init=False),
-        web_intel=WebIntelligenceEngine(workspace_dir=resolved_workspace, auto_init=False),
+        web_intel=WebIntelligenceEngine(
+            workspace_dir=resolved_workspace,
+            resource_coordinator=resource_coordinator,
+            auto_init=False,
+        ),
+        resource_coordinator=resource_coordinator,
         artifact_service=artifact_service,
     )
 

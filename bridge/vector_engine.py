@@ -26,6 +26,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -426,6 +427,31 @@ class VectorRecallEngine:
             pass
         return False
 
+    @contextmanager
+    def _resource_admission(self, workload: str):
+        coordinator = self.resource_coordinator
+        if coordinator is None or coordinator.has_current_lease():
+            yield True
+            return
+        lease = coordinator.try_acquire(workload)
+        if lease is None:
+            yield False
+            return
+        with lease:
+            yield True
+
+    def _resource_denied(self, workload: str) -> dict[str, Any]:
+        decision = self.resource_coordinator.last_decision if self.resource_coordinator else {}
+        return {
+            "ok": False,
+            "error": "resource_admission_denied",
+            "resource_denied": True,
+            "workload": workload,
+            "reason": decision.get("reason"),
+            "cgroup_observed": decision.get("cgroup_observed", False),
+            "fallback": "fts5",
+        }
+
     def release_models(self, *, reranker_only: bool = False) -> None:
         """Unload idle ONNX models / terminate isolated worker so OS reclaims native heap."""
         if not reranker_only:
@@ -639,6 +665,28 @@ class VectorRecallEngine:
         meta: dict[str, Any] | None = None,
         force: bool = False,
     ) -> bool:
+        with self._resource_admission("vector_embedding") as admitted:
+            if not admitted:
+                return False
+            return self._upsert_document_admitted(
+                doc_key=doc_key,
+                kind=kind,
+                title=title,
+                text=text,
+                meta=meta,
+                force=force,
+            )
+
+    def _upsert_document_admitted(
+        self,
+        *,
+        doc_key: str,
+        kind: str,
+        title: str,
+        text: str,
+        meta: dict[str, Any] | None = None,
+        force: bool = False,
+    ) -> bool:
         """Chunk, embed, and upsert one logical document into Qdrant (skips if hash unchanged)."""
         if not self.enabled or self._circuit_is_open():
             return False
@@ -826,6 +874,27 @@ class VectorRecallEngine:
         top_k: int = 5,
         use_reranker: bool = True,
     ) -> tuple[list[dict[str, Any]], str]:
+        with self._resource_admission("vector_search") as admitted:
+            if not admitted:
+                fts_hits = reciprocal_rank_fusion([], fts_candidates or [])[:top_k]
+                return fts_hits, "fts5_admission_denied" if fts_hits else "empty_admission_denied"
+            return self._hybrid_search_admitted(
+                query,
+                kinds=kinds,
+                fts_candidates=fts_candidates,
+                top_k=top_k,
+                use_reranker=use_reranker,
+            )
+
+    def _hybrid_search_admitted(
+        self,
+        query: str,
+        *,
+        kinds: list[str] | None = None,
+        fts_candidates: list[dict[str, Any]] | None = None,
+        top_k: int = 5,
+        use_reranker: bool = True,
+    ) -> tuple[list[dict[str, Any]], str]:
         """Full Hybrid Retrieval: Qdrant Semantic + SQLite FTS5 -> RRF -> Cross-Encoder Rerank."""
         fts_list = fts_candidates or []
         sem_list = self.semantic_search(query, kinds=kinds, limit=max(16, top_k * 3))
@@ -853,6 +922,26 @@ class VectorRecallEngine:
     # ── Incremental Multi-Store Sync ──────────────────────────────────────────
 
     def sync_all(
+        self,
+        *,
+        learning_engine: Any | None = None,
+        second_brain: Any | None = None,
+        intel_engine: Any | None = None,
+        store: Any | None = None,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        with self._resource_admission("vector_sync") as admitted:
+            if not admitted:
+                return self._resource_denied("vector_sync")
+            return self._sync_all_admitted(
+                learning_engine=learning_engine,
+                second_brain=second_brain,
+                intel_engine=intel_engine,
+                store=store,
+                force=force,
+            )
+
+    def _sync_all_admitted(
         self,
         *,
         learning_engine: Any | None = None,

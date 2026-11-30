@@ -26,6 +26,7 @@ from live_telemetry import LiveTelemetryService
 from ops_engine import OpsEngine
 from personal_os import PersonalOSEngine
 from proactive_engine import ProactiveEngine
+from runtime_resources import ResourceAdmissionDenied, ResourceCoordinator
 from snapshot_store import SnapshotStore
 from vector_engine import VectorRecallEngine
 from web_intelligence import WebIntelligenceEngine
@@ -74,6 +75,7 @@ class AppContext:
     compute_mesh: ComputeMeshStore
     personal_os: PersonalOSEngine
     web_intel: WebIntelligenceEngine
+    resource_coordinator: ResourceCoordinator = field(default_factory=ResourceCoordinator)
     artifact_service: ArtifactService | None = None
     _app_state: Any = field(default=None, repr=False)
 
@@ -125,10 +127,13 @@ class AppContext:
             self.artifact_service = current
             if self._app_state is not None:
                 self._app_state.artifact_service = current
+        current.resource_coordinator = self.resource_coordinator
         return current
 
     @staticmethod
     def artifact_error(exc: Exception) -> HTTPException:
+        if isinstance(exc, ResourceAdmissionDenied):
+            return HTTPException(status_code=503, detail=exc.as_dict())
         if isinstance(exc, KeyError):
             return HTTPException(status_code=404, detail="Artifact not found")
         if isinstance(exc, ArtifactRendererUnavailable):

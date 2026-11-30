@@ -143,3 +143,79 @@ def test_vector_memory_check_uses_injected_resource_coordinator(tmp_path: Path) 
 
     assert engine._is_memory_tight() is True
     engine.close()
+
+
+def test_shared_coordinator_denies_concurrent_heavy_work(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+
+    from friday_api import create_app
+    import web_intelligence
+    from vector_engine import VectorRecallEngine
+    from web_intelligence import WebIntelligenceEngine
+
+    app = create_app(workspace_dir=tmp_path / "workspace", live_mode=False)
+    context = app.state.ctx
+    coordinator = context.resource_coordinator
+
+    assert context.vector_engine.resource_coordinator is coordinator
+    assert context.web_intel.resource_coordinator is coordinator
+    proc_root, _mountpoint, _service_cgroup = _fake_linux_resources(tmp_path / "linux", memory_current="500")
+    from runtime_resources import CgroupProbe
+
+    coordinator.probe = CgroupProbe(proc_root=proc_root)
+    vector = VectorRecallEngine(tmp_path / "vector", resource_coordinator=coordinator)
+    web = WebIntelligenceEngine(tmp_path / "web", resource_coordinator=coordinator)
+    monkeypatch.setattr(web_intelligence, "validate_public_url", lambda url, **_kwargs: (True, url))
+    monkeypatch.setattr(web, "get_capabilities", lambda: {"browser": {"available": True}})
+
+    async def attempt_concurrent_paths() -> tuple[dict, dict]:
+        start = asyncio.Event()
+
+        async def sync_after_start() -> dict:
+            await start.wait()
+            return await asyncio.to_thread(vector.sync_all)
+
+        async def browse_after_start() -> dict:
+            await start.wait()
+            return await web.browse_page("https://example.test/article")
+
+        sync_task = asyncio.create_task(sync_after_start())
+        browse_task = asyncio.create_task(browse_after_start())
+        lease = coordinator.try_acquire("first-heavy-tool")
+        assert lease is not None
+        with lease:
+            start.set()
+            return await asyncio.gather(sync_task, browse_task)
+
+    sync_result, browse_result = asyncio.run(attempt_concurrent_paths())
+
+    assert sync_result["error"] == "resource_admission_denied"
+    assert sync_result["workload"] == "vector_sync"
+    assert browse_result["error"] == "resource_admission_denied"
+    assert browse_result["resource_denied"] is True
+    vector.close()
+
+
+def test_near_threshold_heavy_work_is_denied() -> None:
+    from runtime_resources import ResourceCoordinator, ResourceSnapshot
+
+    class Probe:
+        def read(self) -> ResourceSnapshot:
+            return ResourceSnapshot(
+                cgroup_path="/sys/fs/cgroup/system.slice/aoi.service",
+                cgroup_status="available",
+                memory_current_bytes=780,
+                memory_high_bytes=1000,
+                memory_max_bytes=2000,
+                memory_events={},
+                host_available_memory_bytes=2_000_000 * 1024,
+                swap_free_bytes=1_000_000 * 1024,
+                memory_pressure_some_avg10=0.0,
+                memory_pressure_full_avg10=0.0,
+                process_rss_bytes=100,
+                sampled_at=0.0,
+            )
+
+    coordinator = ResourceCoordinator(Probe())
+    assert coordinator.try_acquire("near-threshold") is None
+    assert coordinator.last_decision["reason"] == "cgroup_memory_at_threshold"

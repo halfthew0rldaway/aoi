@@ -1964,6 +1964,76 @@ def test_proactive_hub_all_nine_features(tmp_path: Path) -> None:
     assert "AOI Weekly Wrapped" in ww.json()["markdown"]
 
 
+def test_ocr_and_vector_sync_return_denied_without_work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from friday_api import create_app
+    from runtime_resources import ResourceSnapshot
+
+    class HealthyProbe:
+        def read(self) -> ResourceSnapshot:
+            return ResourceSnapshot(
+                cgroup_path="/sys/fs/cgroup/system.slice/aoi.service",
+                cgroup_status="available",
+                memory_current_bytes=500,
+                memory_high_bytes=1000,
+                memory_max_bytes=2000,
+                memory_events={},
+                host_available_memory_bytes=2_000_000 * 1024,
+                swap_free_bytes=1_000_000 * 1024,
+                memory_pressure_some_avg10=0.0,
+                memory_pressure_full_avg10=0.0,
+                process_rss_bytes=100,
+                sampled_at=0.0,
+            )
+
+    app = create_app(workspace_dir=tmp_path / "workspace", api_token="resource-test")
+    context = app.state.ctx
+    context.resource_coordinator.probe = HealthyProbe()
+    lease = context.resource_coordinator.try_acquire("test-heavy-work")
+    assert lease is not None
+
+    def ocr_must_not_run(*_args, **_kwargs):
+        pytest.fail("OCR ran despite an occupied heavy-work lease")
+
+    sync_admissions: list[bool] = []
+
+    def sync_with_route_lease(**_kwargs):
+        assert context.resource_coordinator.has_current_lease()
+        sync_admissions.append(True)
+        return {"ok": True, "borrowed_route_lease": True}
+
+    import ocr_engine
+
+    monkeypatch.setattr(ocr_engine, "ocr_image_bytes", ocr_must_not_run)
+    monkeypatch.setattr(context.vector_engine, "_sync_all_admitted", sync_with_route_lease)
+
+    try:
+        with TestClient(app) as client:
+            headers = {"Authorization": "Bearer resource-test"}
+            ocr = client.post(
+                "/api/ocr/extract",
+                headers=headers,
+                json={"data_base64": "aGVsbG8=", "mime_type": "image/png", "filename": "tiny.png"},
+            )
+            vector_sync = client.post("/api/vector/sync", headers=headers)
+    finally:
+        lease.close()
+
+    assert ocr.status_code == 503
+    assert ocr.json()["error"] == "resource_admission_denied"
+    assert vector_sync.status_code == 503
+    assert vector_sync.json()["error"] == "resource_admission_denied"
+    assert sync_admissions == []
+
+    with TestClient(app) as client:
+        admitted_sync = client.post(
+            "/api/vector/sync",
+            headers={"Authorization": "Bearer resource-test"},
+        )
+    assert admitted_sync.status_code == 200
+    assert admitted_sync.json()["borrowed_route_lease"] is True
+    assert sync_admissions == [True]
+
+
 
 
 

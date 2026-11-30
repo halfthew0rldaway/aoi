@@ -1905,6 +1905,8 @@ async def stream_friday_chat(
     attachments: list[dict[str, Any]] | None = None,
     vector_engine: Any | None = None,
     artifact_service: Any | None = None,
+    resource_coordinator: Any | None = None,
+    web_intel: Any | None = None,
     conversation_id: str | None = None,
     turn_id: str | None = None,
     execution_limits: TurnLimits | None = None,
@@ -2024,6 +2026,9 @@ async def stream_friday_chat(
                     turn_id=turn_id,
                     research_session_id=turn_id,
                     execution_budget=execution_budget,
+                    resource_coordinator=resource_coordinator,
+                    vector_engine=vector_engine,
+                    web_intel=web_intel,
                 ),
                 timeout=remaining,
             )

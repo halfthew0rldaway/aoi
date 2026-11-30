@@ -60,6 +60,7 @@ def build_router(ctx: AppContext) -> APIRouter:
     compute_mesh = ctx.compute_mesh
     personal_os = ctx.personal_os
     web_intel = ctx.web_intel
+    resource_coordinator = ctx.resource_coordinator
     require_auth = ctx.require_auth
     require_private_artifact_auth = ctx.require_private_artifact_auth
     _pd_headers = ctx.pd_headers
@@ -67,6 +68,20 @@ def build_router(ctx: AppContext) -> APIRouter:
     _get_artifact_service = ctx.get_artifact_service
     _artifact_error = ctx.artifact_error
     _artifact_file = ctx.artifact_file
+
+    def _resource_denied(workload: str) -> JSONResponse:
+        decision = resource_coordinator.last_decision
+        return JSONResponse(
+            status_code=503,
+            content={
+                "ok": False,
+                "error": "resource_admission_denied",
+                "resource_denied": True,
+                "workload": workload,
+                "reason": decision.get("reason"),
+                "cgroup_observed": decision.get("cgroup_observed", False),
+            },
+        )
 
     @router.get("/api/health")
     async def get_health() -> dict[str, Any]:
@@ -516,20 +531,28 @@ def build_router(ctx: AppContext) -> APIRouter:
         except Exception as exc:
             raise HTTPException(status_code=422, detail=f"Invalid base64 payload: {exc}") from exc
         is_pdf = body.mime_type.lower() == "application/pdf" or body.filename.lower().endswith(".pdf")
-        if is_pdf:
-            return await asyncio.to_thread(extract_pdf_with_ocr, raw_bytes)
-        return await asyncio.to_thread(ocr_image_bytes, raw_bytes)
+        lease = resource_coordinator.try_acquire("ocr_pdf" if is_pdf else "ocr_image")
+        if lease is None:
+            return _resource_denied("ocr_pdf" if is_pdf else "ocr_image")
+        with lease:
+            if is_pdf:
+                return await asyncio.to_thread(extract_pdf_with_ocr, raw_bytes)
+            return await asyncio.to_thread(ocr_image_bytes, raw_bytes)
 
     @router.post("/api/vector/sync", dependencies=[Depends(require_auth)])
     async def post_vector_sync(force: bool = Query(default=False)) -> dict[str, Any]:
-        return await asyncio.to_thread(
-            vector_engine.sync_all,
-            learning_engine=learning_engine,
-            second_brain=second_brain,
-            intel_engine=intel_engine,
-            store=store,
-            force=force,
-        )
+        lease = resource_coordinator.try_acquire("vector_sync")
+        if lease is None:
+            return _resource_denied("vector_sync")
+        with lease:
+            return await asyncio.to_thread(
+                vector_engine.sync_all,
+                learning_engine=learning_engine,
+                second_brain=second_brain,
+                intel_engine=intel_engine,
+                store=store,
+                force=force,
+            )
 
     @router.get("/api/vector/search")
     async def get_vector_search(

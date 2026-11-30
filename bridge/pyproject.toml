@@ -60,6 +60,7 @@ py-modules = [
   "personal_os",
   "proactive_engine",
   "research_context",
+  "runtime_resources",
   "snapshot_store",
   "vector_engine",
   "vector_worker",

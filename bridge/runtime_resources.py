@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import re
 import threading
 import time
@@ -54,6 +55,22 @@ class ResourceSnapshot:
 
 
 CgroupSnapshot = ResourceSnapshot
+
+
+class ResourceAdmissionDenied(RuntimeError):
+    def __init__(self, workload: str, reason: str | None, *, cgroup_observed: bool = False) -> None:
+        self.workload = workload
+        self.reason = reason or "resource_admission_denied"
+        self.cgroup_observed = bool(cgroup_observed)
+        super().__init__(f"Resource admission denied for {workload}: {self.reason}")
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "error": "resource_admission_denied",
+            "workload": self.workload,
+            "reason": self.reason,
+            "cgroup_observed": self.cgroup_observed,
+        }
 
 
 class CgroupProbe:
@@ -239,6 +256,7 @@ class ResourceLease:
         self._close_record: dict[str, object] = {}
         self._close_lock = threading.Lock()
         self._thread = threading.Thread(target=self._sample_until_closed, name="aoi-resource-sampler", daemon=True)
+        self._context_token: contextvars.Token[ResourceLease | None] | None = None
         self._thread.start()
 
     def close(self) -> dict[str, object]:
@@ -257,10 +275,16 @@ class ResourceLease:
         return record
 
     def __enter__(self) -> ResourceLease:
+        self._context_token = self.coordinator._current_lease.set(self)
         return self
 
     def __exit__(self, _exc_type: object, _exc_value: object, _traceback: object) -> None:
-        self.close()
+        try:
+            self.close()
+        finally:
+            if self._context_token is not None:
+                self.coordinator._current_lease.reset(self._context_token)
+                self._context_token = None
 
     def _sample_until_closed(self) -> None:
         while not self._stop.wait(self._interval):
@@ -304,6 +328,9 @@ class ResourceCoordinator:
         self.sample_interval_seconds = max(0.01, float(sample_interval_seconds))
         self.max_records = max(1, int(max_records))
         self._lock = threading.RLock()
+        self._current_lease: contextvars.ContextVar[ResourceLease | None] = contextvars.ContextVar(
+            f"aoi_resource_lease_{id(self)}", default=None
+        )
         self._active: ResourceLease | None = None
         self._records: list[dict[str, object]] = []
         self._last_decision: dict[str, object] = {"allowed": False, "reason": "not_checked"}
@@ -325,6 +352,9 @@ class ResourceCoordinator:
 
     def snapshot(self) -> ResourceSnapshot:
         return self.probe.read()
+
+    def has_current_lease(self) -> bool:
+        return self._current_lease.get() is not None
 
     def memory_tight(self) -> bool:
         return self._denial_reason(self.snapshot()) is not None
