@@ -33,6 +33,11 @@ artifacts = [
 artifact-html = [
   "WeasyPrint==70.0",
 ]
+browser = [
+  # Pinned: Chromium is downloaded per Playwright release, and an unannounced bump would
+  # swap the browser under a running service.
+  "playwright==1.65.2",
+]
 
 [build-system]
 requires = ["setuptools>=68"]

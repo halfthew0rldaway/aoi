@@ -129,6 +129,9 @@ def create_app(
             auto_init=False,
         ),
         resource_coordinator=resource_coordinator,
+        # Browsing and vector recall both want the box's memory. Letting the browser
+        # reclaim idle ONNX models is cheaper than refusing to render a page.
+        wire_vector_into_web=True,
         artifact_service=artifact_service,
         trust_tailscale_identity=resolved_trust_identity,
     )

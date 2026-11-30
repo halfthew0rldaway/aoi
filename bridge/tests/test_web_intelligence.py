@@ -177,21 +177,76 @@ def test_research_topic_passes_shared_execution_budget_to_nested_synthesis(
     assert captured["execution_budget"] is budget
 
 
-def test_browser_gate_stays_disabled_without_flag(tmp_path: Path, monkeypatch) -> None:
+def test_browser_reports_unavailable_without_lying(tmp_path: Path, monkeypatch) -> None:
+    """When no browser exists, say so — and never claim a render happened.
+
+    The capability report must be derived from a probe, not from an env flag: a flag set
+    on a host without Chromium is how a report drifts away from reality.
+    """
     import asyncio
 
     import web_intelligence
     from web_intelligence import WebIntelligenceEngine
 
-    monkeypatch.delenv("AOI_BROWSER_ENABLED", raising=False)
     monkeypatch.setattr(web_intelligence, "validate_public_url", lambda url, **_kwargs: (True, url))
     engine = WebIntelligenceEngine(tmp_path, auto_init=True)
 
+    class _DeadManager:
+        async def render_once(self, *_a, **_k):  # noqa: ANN002, ANN003
+            raise AssertionError("browser must not be used")
+
+        def status(self):  # noqa: ANN201
+            return {
+                "enabled_by_config": True,
+                "playwright_installed": True,
+                "chromium_installed": False,
+                "available": False,
+                "sandbox_supported": True,
+                "last_error": "chromium missing",
+            }
+
+    monkeypatch.setattr(type(engine), "browser", property(lambda self: _DeadManager()))
+
+    caps = engine.get_capabilities()["browser"]
+    assert caps["available"] is False
+    assert caps["chromium_installed"] is False
+
+
+def test_browse_page_renders_through_browser_first(tmp_path: Path, monkeypatch) -> None:
+    """A user asking to open a page gets a rendered page, not an HTTP shell."""
+    import asyncio
+
+    import web_intelligence
+    from web_intelligence import WebIntelligenceEngine
+
+    monkeypatch.setattr(web_intelligence, "validate_public_url", lambda url, **_kwargs: (True, url))
+    engine = WebIntelligenceEngine(tmp_path, auto_init=True)
+
+    calls: list[str] = []
+
+    class _Manager:
+        async def render_once(self, url, **_k):  # noqa: ANN001, ANN003
+            calls.append(url)
+            return {
+                "ok": True,
+                "url": url,
+                "final_url": url,
+                "title": "Rendered",
+                "text": "x" * 500,
+                "status_code": 200,
+                "links": [],
+                "incomplete": False,
+            }
+
+    monkeypatch.setattr(type(engine), "browser", property(lambda self: _Manager()))
+    monkeypatch.setattr(engine, "_record_browser_render", lambda *_a, **_k: None)
+
     result = asyncio.run(engine.browse_page("https://example.test/article"))
 
-    assert result["ok"] is False
-    assert result["browser_available"] is False
-    assert engine.get_cache_stats()["metrics_today"]["browser_sessions"] == 0
+    assert result["ok"] is True
+    assert result["routing"]["path"] == "browser"
+    assert calls == ["https://example.test/article"]
+    assert engine.get_cache_stats()["metrics_today"]["browser_sessions"] == 1
 
 
 class _FlakyYahoo:

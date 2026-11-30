@@ -46,6 +46,7 @@ from intel.catalog import (  # noqa: F401
     _BULLISH_PRICE_RE,
     _IDR_PRICE_RE,
     _PROMPT_INJECTION_RE,
+    _BROWSER_HEADERS,
     _canonicalize_url,
     _compute_personal_relevance,
     _detect_conflict_note,

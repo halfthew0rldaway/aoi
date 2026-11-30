@@ -647,13 +647,21 @@ FRIDAY_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "function": {
             "name": "browse_page",
             "description": (
-                "Open a public webpage in an isolated, SSRF-protected headless browser when static HTTP fetching "
-                "cannot render JavaScript content. Honestly reports if headless browser is unavailable."
+                "Open a public webpage in a real headless Chromium browser. Use this whenever the user asks to "
+                "open, read, or look at a specific website, or when a page needs JavaScript, logins-free interaction, "
+                "expanded sections, or a screenshot to be understood. The browser renders the page, follows "
+                "read-only controls, and returns the visible text plus links. Use lightweight tools for RSS feeds, "
+                "JSON/APIs and direct PDFs, which do not need rendering. If the browser is unavailable the result "
+                "says so explicitly and falls back to a static fetch."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "url": {"type": "string", "description": "Public http/https URL to render"},
+                    "url": {"type": "string", "description": "Public http/https URL to open"},
+                    "screenshot": {
+                        "type": "boolean",
+                        "description": "Capture a PNG screenshot of the visible viewport",
+                    },
                 },
                 "required": ["url"],
             },

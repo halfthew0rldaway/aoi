@@ -135,6 +135,20 @@ jobs:
             # `reset --hard` would destroy uncommitted investigation on the box.
             sudo -u openclaw bash -lc 'cd /opt/aoi && git fetch -q origin main && git checkout -q --force --detach origin/main'
             sudo -u openclaw bash -lc 'cd /opt/aoi && NODE_OPTIONS=--max-old-space-size=1024 npm run build'
+
+            # The browser extra is a runtime dependency of `browse_page`, but the venv is
+            # not rebuilt by this deploy. Ensure it is present and idempotent, so a
+            # rebuilt venv does not silently take website rendering offline.
+            if ! sudo -u openclaw /opt/aoi/bridge/.venv/bin/python -c 'import playwright' 2>/dev/null; then
+              echo "installing playwright into the service venv"
+              sudo -u openclaw /opt/aoi/bridge/.venv/bin/pip install --quiet 'playwright==1.65.2'
+            fi
+            if ! sudo -u openclaw /opt/aoi/bridge/.venv/bin/python -m playwright install --dry-run chromium >/dev/null 2>&1; then
+              echo "installing chromium for playwright"
+              sudo /opt/aoi/bridge/.venv/bin/python -m playwright install-deps chromium
+              sudo -u openclaw /opt/aoi/bridge/.venv/bin/python -m playwright install chromium
+            fi
+
             sudo systemctl restart aoi
             sudo systemctl is-active --quiet aoi
             curl -sf --retry 15 --retry-delay 1 --retry-connrefused --max-time 5 http://127.0.0.1:18895/api/health > /dev/null

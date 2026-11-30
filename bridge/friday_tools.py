@@ -759,7 +759,16 @@ async def execute_friday_tool(
         if name == "browse_page":
             raw_url = str(args.get("url") or "").strip()
             we = _web_engine()
-            res = await we.browse_page(raw_url, max_chars=7500)
+            res = await we.browse_page(
+                raw_url,
+                max_chars=7500,
+                take_screenshot=bool(args.get("screenshot")),
+            )
+            # Screenshot bytes are not JSON-serialisable, and a model cannot read them from
+            # a text tool result anyway. Report that one was captured; delivery is a
+            # separate artifact concern.
+            if res.pop("screenshot_bytes", None):
+                res["screenshot_captured"] = True
             return json.dumps(res, ensure_ascii=False)
 
         if name == "get_web_cache_stats":

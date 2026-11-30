@@ -168,6 +168,12 @@ class AppContext:
     _app_state: Any = field(default=None, repr=False)
     _trusted_logins: frozenset[str] | None = field(default=None, repr=False)
     trust_tailscale_identity: bool = True
+    #: When set, the web engine may reclaim idle ONNX models before launching Chromium.
+    wire_vector_into_web: bool = False
+
+    def __post_init__(self) -> None:
+        if self.wire_vector_into_web:
+            self.web_intel.attach_vector_engine(self.vector_engine)
 
     # -- trusted identity configuration -------------------------------------
 

@@ -48,6 +48,25 @@ _RESEARCH_SOURCE_MAX_CHARS = 7_500
 _RESEARCH_SOURCE_MAX_PER_SESSION = 20
 _RESEARCH_SOURCE_TEXT_MAX_BYTES = 40 * 1024 * 1024
 
+#: Failure classes distinguished so routing can react instead of blindly retrying.
+#: "challenge" is separated from "blocked" because an anti-bot page is a signal to stop
+#: asking that provider, not to back off and try again.
+_PROVIDER_FAILURE_CATEGORIES = frozenset(
+    {
+        "blocked",
+        "rate_limited",
+        "challenge",
+        "provider_error",
+        "invalid_request",
+        "unexpected_status",
+        "timeout",
+        "network",
+        "parse_error",
+        "empty_results",
+        "unknown",
+    }
+)
+
 _BROWSER_HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -119,6 +138,8 @@ class WebIntelligenceEngine:
         # Provider circuit breakers: provider -> (consecutive_failures, open_until_monotonic)
         self._provider_breakers: dict[str, tuple[int, float]] = {}
         self._provider_stats: dict[str, dict[str, Any]] = {}
+        # Failure categories per provider, so a diagnosis is available, not just a count
+        self._provider_failure_categories: dict[str, dict[str, int]] = {}
         # Single-flight coalescing registries
         self._inflight_searches: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._inflight_fetches: dict[str, asyncio.Future[dict[str, Any]]] = {}
@@ -127,6 +148,11 @@ class WebIntelligenceEngine:
         # Concurrency guard for 4GB VPS
         self._http_sem = asyncio.Semaphore(4)
         self._browser_sem = asyncio.Semaphore(1)
+
+        # The browser owns its own admission and lifecycle; it is constructed lazily so
+        # importing this module never probes the filesystem or launches anything.
+        self._browser_manager: Any | None = None
+        self._browser_manager_lock = threading.Lock()
 
         # Configurable quotas & budgets
         self.max_http_cache_entries = int(os.getenv("AOI_WEB_MAX_CACHE_PAGES", "400"))
@@ -137,6 +163,40 @@ class WebIntelligenceEngine:
 
         if auto_init:
             self.ensure_schema()
+
+    # -- browser lifecycle ----------------------------------------------------
+
+    @property
+    def browser(self) -> Any:
+        """Lazily constructed headless-browser manager.
+
+        Construction is deferred and cached: the manager probes for Playwright and a
+        Chromium build on first use, and probing on every import would make module load
+        depend on the filesystem layout of the host.
+        """
+        manager = self._browser_manager
+        if manager is not None:
+            return manager
+        with self._browser_manager_lock:
+            if self._browser_manager is None:
+                from web_intel.browser import BrowserManager
+
+                self._browser_manager = BrowserManager(
+                    self.workspace_dir,
+                    validator=validate_public_url,
+                    resource_coordinator=self.resource_coordinator,
+                    vector_engine=getattr(self, "vector_engine", None),
+                )
+            return self._browser_manager
+
+    def attach_vector_engine(self, vector_engine: Any) -> None:
+        """Let the browser reclaim ONNX memory before rendering.
+
+        Wired after construction because the vector engine loads its own models lazily and
+        may be created after the web engine.
+        """
+        if self._browser_manager is not None:
+            self._browser_manager.vector_engine = vector_engine
 
     def _connect(self) -> sqlite3.Connection:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -529,7 +589,7 @@ class WebIntelligenceEngine:
         brave_on = bool(os.getenv("BRAVE_SEARCH_API_KEY", "").strip())
         tavily_on = bool(os.getenv("TAVILY_API_KEY", "").strip())
         searx_on = bool(os.getenv("SEARXNG_URL", "").strip())
-        browser_env = os.getenv("AOI_BROWSER_ENABLED", "0").strip().lower() in {"1", "true", "yes"}
+        browser_env = os.getenv("AOI_BROWSER_ENABLED", "1").strip().lower() in {"1", "true", "yes", "on"}
         playwright_installed = False
         try:
             import importlib.util
@@ -538,6 +598,22 @@ class WebIntelligenceEngine:
         except Exception:
             playwright_installed = False
 
+        # Report the browser from its own probe rather than from an env flag. A flag can
+        # say "enabled" on a host where Chromium was never installed, which is precisely
+        # how a capability report drifts away from reality.
+        try:
+            browser_status = self.browser.status()
+        except Exception:  # noqa: BLE001 - reporting must never raise
+            browser_status = {
+                "enabled_by_config": browser_env,
+                "playwright_installed": playwright_installed,
+                "chromium_installed": False,
+                "available": False,
+                "sandbox_supported": False,
+                "last_error": "browser probe failed",
+            }
+
+        provider_results = self.provider_report()
         metrics = self._get_today_metrics()
         return {
             "ok": True,
@@ -554,12 +630,13 @@ class WebIntelligenceEngine:
                 "openalex": {"configured": True, "healthy": not self._is_breaker_open("openalex")},
                 "arxiv": {"configured": True, "healthy": not self._is_breaker_open("arxiv")},
             },
-            "browser": {
-                "enabled_by_config": browser_env,
-                "playwright_installed": playwright_installed,
-                "available": browser_env and playwright_installed,
-                "authenticated_browsing_authorized": False,
+            "search_reliability": {
+                "general_ladder": [name for _, name in self._ranked_general_backends()[:4]],
+                "providers": provider_results,
+                "failures_today": metrics["provider_failures"],
+                "failure_categories": self.provider_failure_breakdown(),
             },
+            "browser": {**browser_status, "authenticated_browsing_authorized": False},
             "pdf_extraction": True,
             "ssrf_protection": "hop_by_hop_ipv4_ipv6_cgnat_metadata",
             "budgets": {
@@ -621,12 +698,47 @@ class WebIntelligenceEngine:
     def _record_provider_success(self, provider: str) -> None:
         self._provider_breakers.pop(provider, None)
 
-    def _record_provider_failure(self, provider: str) -> None:
+    def _record_provider_failure(self, provider: str, category: str = "unknown") -> None:
         fails, _ = self._provider_breakers.get(provider, (0, 0.0))
         fails += 1
         open_until = time.monotonic() + 300.0 if fails >= 3 else 0.0
         self._provider_breakers[provider] = (fails, open_until)
         self._inc_metric("provider_failures")
+        # Classify *why* a provider failed. A flat counter says "41 failures" and nothing
+        # actionable; the category says whether to retry, wait, or stop using it.
+        bucket = self._provider_failure_categories.setdefault(provider, {})
+        safe_category = category if category in _PROVIDER_FAILURE_CATEGORIES else "unknown"
+        bucket[safe_category] = bucket.get(safe_category, 0) + 1
+
+    def provider_failure_breakdown(self) -> dict[str, Any]:
+        """Per-provider failure categories, for diagnosing rather than guessing."""
+        totals: dict[str, int] = {}
+        for bucket in self._provider_failure_categories.values():
+            for category, count in bucket.items():
+                totals[category] = totals.get(category, 0) + count
+        return {
+            "by_provider": {p: dict(sorted(b.items())) for p, b in sorted(self._provider_failure_categories.items())},
+            "totals": dict(sorted(totals.items())),
+        }
+
+    @staticmethod
+    def _classify_http_failure(status_code: int) -> str:
+        """Map an HTTP status onto an actionable failure category.
+
+        The distinction matters: a 429 means back off, a 403 means stop asking, and a 202
+        from DuckDuckGo is an anti-bot challenge, not a transient error to retry.
+        """
+        if status_code in (401, 403):
+            return "blocked"
+        if status_code == 429:
+            return "rate_limited"
+        if status_code == 202:
+            return "challenge"
+        if 500 <= status_code < 600:
+            return "provider_error"
+        if 400 <= status_code < 500:
+            return "invalid_request"
+        return "unexpected_status"
 
     # ── 5. Multi-Provider Web Search with Cache & Coalescing ─────────────────
 
@@ -1008,8 +1120,12 @@ class WebIntelligenceEngine:
             started = time.monotonic()
             items = await asyncio.wait_for(asyncio.to_thread(_run_sync), timeout=timeout)
             elapsed_ms = (time.monotonic() - started) * 1000.0
+        except asyncio.TimeoutError:
+            self._record_provider_failure(provider_name, "timeout")
+            self._record_provider_result(provider_name, ok=False, elapsed_ms=0.0)
+            return provider_name, []
         except Exception:
-            self._record_provider_failure(provider_name)
+            self._record_provider_failure(provider_name, "network")
             self._record_provider_result(provider_name, ok=False, elapsed_ms=0.0)
             return provider_name, []
         if items:
@@ -1018,7 +1134,7 @@ class WebIntelligenceEngine:
         else:
             # An empty answer is a real provider outcome; count it so the ladder can
             # demote a source that keeps returning nothing for this deployment.
-            self._record_provider_failure(provider_name)
+            self._record_provider_failure(provider_name, "empty_results")
             self._record_provider_result(provider_name, ok=False, elapsed_ms=elapsed_ms)
         return provider_name, items
 
@@ -1104,7 +1220,7 @@ class WebIntelligenceEngine:
                 headers={"Accept": "application/json", "X-Subscription-Token": api_key},
             )
             if r.status_code != 200:
-                self._record_provider_failure("brave")
+                self._record_provider_failure("brave", self._classify_http_failure(r.status_code))
                 return "brave", []
             self._record_provider_success("brave")
             out = []
@@ -1122,7 +1238,7 @@ class WebIntelligenceEngine:
                 )
             return "brave", out
         except Exception:
-            self._record_provider_failure("brave")
+            self._record_provider_failure("brave", "network")
             return "brave", []
 
     async def _search_tavily(
@@ -1134,7 +1250,7 @@ class WebIntelligenceEngine:
                 json={"api_key": api_key, "query": q, "max_results": min(limit, 8), "search_depth": "basic"},
             )
             if r.status_code != 200:
-                self._record_provider_failure("tavily")
+                self._record_provider_failure("tavily", self._classify_http_failure(r.status_code))
                 return "tavily", []
             self._record_provider_success("tavily")
             out = []
@@ -1152,7 +1268,7 @@ class WebIntelligenceEngine:
                 )
             return "tavily", out
         except Exception:
-            self._record_provider_failure("tavily")
+            self._record_provider_failure("tavily", "network")
             return "tavily", []
 
     async def _search_searxng(
@@ -1161,7 +1277,7 @@ class WebIntelligenceEngine:
         try:
             r = await client.get(f"{base_url}/search", params={"q": q, "format": "json", "language": locale})
             if r.status_code != 200:
-                self._record_provider_failure("searxng")
+                self._record_provider_failure("searxng", self._classify_http_failure(r.status_code))
                 return "searxng", []
             self._record_provider_success("searxng")
             out = []
@@ -1179,14 +1295,14 @@ class WebIntelligenceEngine:
                 )
             return "searxng", out
         except Exception:
-            self._record_provider_failure("searxng")
+            self._record_provider_failure("searxng", "network")
             return "searxng", []
 
     async def _search_bing(self, client: httpx.AsyncClient, q_enc: str, limit: int) -> tuple[str, list[dict[str, Any]]]:
         try:
             r = await client.get(f"https://www.bing.com/search?q={q_enc}")
             if r.status_code != 200:
-                self._record_provider_failure("bing")
+                self._record_provider_failure("bing", self._classify_http_failure(r.status_code))
                 return "bing", []
             self._record_provider_success("bing")
             matches = re.findall(
@@ -1219,14 +1335,14 @@ class WebIntelligenceEngine:
                     )
             return "bing", out
         except Exception:
-            self._record_provider_failure("bing")
+            self._record_provider_failure("bing", "network")
             return "bing", []
 
     async def _search_ddg(self, client: httpx.AsyncClient, q: str, limit: int) -> tuple[str, list[dict[str, Any]]]:
         try:
             r = await client.post("https://html.duckduckgo.com/html/", data={"q": q})
             if r.status_code != 200:
-                self._record_provider_failure("ddg")
+                self._record_provider_failure("ddg", self._classify_http_failure(r.status_code))
                 return "ddg", []
             self._record_provider_success("ddg")
             links = re.findall(
@@ -1256,7 +1372,7 @@ class WebIntelligenceEngine:
                     )
             return "ddg", out
         except Exception:
-            self._record_provider_failure("ddg")
+            self._record_provider_failure("ddg", "network")
             return "ddg", []
 
     async def _search_gnews(
@@ -1270,7 +1386,7 @@ class WebIntelligenceEngine:
         try:
             r = await client.get(url)
             if r.status_code != 200:
-                self._record_provider_failure("google_news")
+                self._record_provider_failure("google_news", self._classify_http_failure(r.status_code))
                 return "google_news", []
             self._record_provider_success("google_news")
             root = ET.fromstring(r.text)
@@ -1293,14 +1409,14 @@ class WebIntelligenceEngine:
                     )
             return "google_news", out
         except Exception:
-            self._record_provider_failure("google_news")
+            self._record_provider_failure("google_news", "network")
             return "google_news", []
 
     async def _search_hn(self, client: httpx.AsyncClient, q_enc: str, limit: int) -> tuple[str, list[dict[str, Any]]]:
         try:
             r = await client.get(f"https://hn.algolia.com/api/v1/search?query={q_enc}&hitsPerPage={limit}")
             if r.status_code != 200:
-                self._record_provider_failure("hackernews")
+                self._record_provider_failure("hackernews", self._classify_http_failure(r.status_code))
                 return "hackernews", []
             self._record_provider_success("hackernews")
             out = []
@@ -1321,7 +1437,7 @@ class WebIntelligenceEngine:
                     )
             return "hackernews", out
         except Exception:
-            self._record_provider_failure("hackernews")
+            self._record_provider_failure("hackernews", "network")
             return "hackernews", []
 
     async def _search_wikipedia(self, client: httpx.AsyncClient, q: str, locale: str) -> tuple[str, list[dict[str, Any]]]:
@@ -1332,7 +1448,7 @@ class WebIntelligenceEngine:
                 params={"action": "query", "list": "search", "srsearch": q, "srlimit": 2, "format": "json"},
             )
             if r.status_code != 200:
-                self._record_provider_failure("wikipedia")
+                self._record_provider_failure("wikipedia", self._classify_http_failure(r.status_code))
                 return "wikipedia", []
             self._record_provider_success("wikipedia")
             out = []
@@ -1354,7 +1470,7 @@ class WebIntelligenceEngine:
                     )
             return "wikipedia", out
         except Exception:
-            self._record_provider_failure("wikipedia")
+            self._record_provider_failure("wikipedia", "network")
             return "wikipedia", []
 
     async def _search_openalex(self, client: httpx.AsyncClient, q: str, limit: int) -> tuple[str, list[dict[str, Any]]]:
@@ -1364,7 +1480,7 @@ class WebIntelligenceEngine:
                 params={"search": q, "per-page": min(limit, 6), "sort": "cited_by_count:desc"},
             )
             if r.status_code != 200:
-                self._record_provider_failure("openalex")
+                self._record_provider_failure("openalex", self._classify_http_failure(r.status_code))
                 return "openalex", []
             self._record_provider_success("openalex")
             out = []
@@ -1387,7 +1503,7 @@ class WebIntelligenceEngine:
                     )
             return "openalex", out
         except Exception:
-            self._record_provider_failure("openalex")
+            self._record_provider_failure("openalex", "network")
             return "openalex", []
 
     async def _search_arxiv(self, client: httpx.AsyncClient, q: str, limit: int) -> tuple[str, list[dict[str, Any]]]:
@@ -1397,7 +1513,7 @@ class WebIntelligenceEngine:
                 params={"search_query": f"all:{q}", "start": 0, "max_results": min(limit, 6)},
             )
             if r.status_code != 200:
-                self._record_provider_failure("arxiv")
+                self._record_provider_failure("arxiv", self._classify_http_failure(r.status_code))
                 return "arxiv", []
             self._record_provider_success("arxiv")
             ns = {"a": "http://www.w3.org/2005/Atom"}
@@ -1422,7 +1538,7 @@ class WebIntelligenceEngine:
                     )
             return "arxiv", out
         except Exception:
-            self._record_provider_failure("arxiv")
+            self._record_provider_failure("arxiv", "network")
             return "arxiv", []
 
     async def _search_github(self, client: httpx.AsyncClient, q: str, limit: int) -> tuple[str, list[dict[str, Any]]]:
@@ -1437,7 +1553,7 @@ class WebIntelligenceEngine:
                 headers=headers,
             )
             if r.status_code != 200:
-                self._record_provider_failure("github")
+                self._record_provider_failure("github", self._classify_http_failure(r.status_code))
                 return "github", []
             self._record_provider_success("github")
             out = []
@@ -1455,7 +1571,7 @@ class WebIntelligenceEngine:
                 )
             return "github", out
         except Exception:
-            self._record_provider_failure("github")
+            self._record_provider_failure("github", "network")
             return "github", []
 
     # ── 6. Hardened Website Fetch + Conditional ETag/304 Cache + Browser Escalation ──
@@ -1831,7 +1947,7 @@ class WebIntelligenceEngine:
             finally:
                 conn.close()
 
-    # ── 7. Isolated On-Demand Active Browsing (Playwright) ────────────────────
+    # ── 7. Headless browser browsing (browser-first) ──────────────────────────
 
     async def browse_page(
         self,
@@ -1839,102 +1955,159 @@ class WebIntelligenceEngine:
         *,
         max_chars: int = 9000,
         take_screenshot: bool = False,
+        preferred: str = "browser",
     ) -> dict[str, Any]:
-        """Open a JS-rendered public page in an ephemeral, SSRF-blocked Playwright context."""
-        safe, reason_or_url = validate_public_url(url)
+        """Open a public page the way a person would, with rendering by default.
+
+        ``preferred="browser"`` (the default) renders immediately. ``"auto"`` renders only
+        when the page looks JavaScript-dependent, which is what background research uses
+        to avoid paying for a browser on a static article. A failed render degrades to a
+        static fetch instead of returning nothing, and says which path produced the text.
+        """
+        safe, reason = validate_public_url(url)
         if not safe:
             self._inc_metric("ssrf_blocked")
-            return {"ok": False, "url": url, "error": f"SSRF blocked: {reason_or_url}", "blocked": True}
-
-        caps = self.get_capabilities()["browser"]
-        if not caps["available"]:
-            return {
-                "ok": False,
-                "url": reason_or_url,
-                "browser_available": False,
-                "error": (
-                    "Interactive headless browser is disabled or Playwright is not installed on this host "
-                    "(set AOI_BROWSER_ENABLED=1 and install playwright+chromium to enable JS rendering)."
-                ),
-            }
+            return {"ok": False, "url": url, "error": f"SSRF blocked: {reason}", "blocked": True}
 
         if self._get_today_metrics()["browser_sessions"] >= self.daily_browser_budget:
-            return {"ok": False, "url": reason_or_url, "error": f"Daily browser budget reached ({self.daily_browser_budget})"}
+            return {
+                "ok": False,
+                "url": url,
+                "error": f"Daily browser budget reached ({self.daily_browser_budget})",
+                "budget_exhausted": True,
+            }
 
-        lease = None
-        if self.resource_coordinator is not None and not self.resource_coordinator.has_current_lease():
-            lease, decision = self.resource_coordinator.try_acquire_with_decision("browser")
-            if lease is None:
-                return {
-                    "ok": False,
-                    "url": reason_or_url,
-                    "resource_denied": True,
-                    "error": "resource_admission_denied",
-                    "reason": decision.get("reason"),
-                    "cgroup_observed": decision.get("cgroup_observed", False),
-                }
-        if lease is not None:
-            with lease:
-                return await self._browse_page_admitted(reason_or_url, max_chars, take_screenshot)
-        return await self._browse_page_admitted(reason_or_url, max_chars, take_screenshot)
+        if preferred == "auto":
+            decision = await self._should_render(url)
+            if not decision["render"]:
+                fetched = await self.fetch_url(url, max_chars=max_chars, allow_browser_escalation=False)
+                fetched["routing"] = {"path": "http", "reason": decision["reason"]}
+                return fetched
 
-    async def _browse_page_admitted(
-        self,
-        url: str,
-        max_chars: int,
-        take_screenshot: bool,
-    ) -> dict[str, Any]:
         self._inc_metric("browser_sessions")
-        async with self._browser_sem:
-            try:
-                from playwright.async_api import async_playwright
+        result = await self.browser.render_once(
+            url,
+            max_chars=max_chars,
+            screenshot=take_screenshot,
+        )
+        result["routing"] = {"path": "browser", "reason": "rendered"}
 
-                async with async_playwright() as p:
-                    browser = await p.chromium.launch(headless=True)
-                    context = await browser.new_context(
-                        user_agent=_BROWSER_HEADERS["User-Agent"],
-                        java_script_enabled=True,
-                        accept_downloads=False,
-                    )
-                    page = await context.new_page()
+        if result.get("ok"):
+            self._record_browser_render(url, result)
+            result.pop("screenshot_bytes", None)
+            return result
 
-                    # Enforce SSRF protection on ALL subresource requests
-                    async def _guard_route(route: Any) -> None:
-                        req_ok, _ = validate_public_url(route.request.url)
-                        if not req_ok:
-                            self._inc_metric("ssrf_blocked")
-                            await route.abort("blockedbyclient")
-                        else:
-                            await route.continue_()
+        # An admission refusal is about the box, not the page: the browser exists and will
+        # work when there is room. Silently falling back would hide that from the caller
+        # and quietly degrade every browse while the host is busy.
+        if result.get("resource_denied"):
+            return result
 
-                    await page.route("**/*", _guard_route)
-                    await page.goto(url, wait_until="domcontentloaded", timeout=15000)
-                    await page.wait_for_timeout(1200)
-                    rendered_html = await page.content()
-                    title = await page.title()
-                    final_url = page.url
-                    screenshot_path = ""
-                    if take_screenshot:
-                        ss_dir = self.workspace_dir / "memory" / "web_screenshots"
-                        ss_dir.mkdir(parents=True, exist_ok=True)
-                        ss_file = ss_dir / f"snap-{uuid.uuid4().hex[:10]}.png"
-                        await page.screenshot(path=str(ss_file), full_page=False)
-                        screenshot_path = str(ss_file)
-                    await context.close()
-                    await browser.close()
+        # A render that fails is not a dead end: the static path can still answer, and the
+        # caller is told which one worked so evidence provenance stays honest.
+        fallback = await self.fetch_url(url, max_chars=max_chars, allow_browser_escalation=False)
+        fallback["routing"] = {
+            "path": "http_fallback",
+            "reason": result.get("error") or "browser_failed",
+        }
+        fallback["browser_error"] = result.get("error")
+        return fallback
 
-                extracted = extract_structured_html(rendered_html, final_url, max_chars=max_chars)
-                extracted["title"] = title or extracted["title"]
-                return {
-                    "ok": True,
-                    "url": url,
-                    "final_url": final_url,
-                    "rendered_with": "playwright_ephemeral",
-                    "screenshot_path": screenshot_path,
-                    **extracted,
-                }
-            except Exception as exc:
-                return {"ok": False, "url": url, "error": f"Browser session failed: {exc}"}
+    async def _should_render(self, url: str) -> dict[str, Any]:
+        """Decide whether JavaScript rendering would change the answer.
+
+        The signal is the page itself: a document that arrives with meaningful text and
+        little script does not need a browser, and one that arrives as an empty shell
+        does. This is measured rather than guessed from the URL, because the same domain
+        serves both static docs and single-page apps.
+        """
+        try:
+            async with self._http_sem:
+                async with httpx.AsyncClient(
+                    timeout=8.0, follow_redirects=True, headers=_BROWSER_HEADERS
+                ) as client:
+                    resp = await client.get(url)
+            content_type = resp.headers.get("content-type", "")
+            from web_intel.browser import is_browser_worth_it
+
+            if not is_browser_worth_it(url, content_type):
+                return {"render": False, "reason": f"non_html:{content_type.split(';')[0]}"}
+            extracted = extract_structured_html(resp.text, str(resp.url), max_chars=4000)
+            if extracted.get("is_js_shell"):
+                return {"render": True, "reason": "js_shell_detected"}
+            if len(extracted.get("text") or "") < 200:
+                return {"render": True, "reason": "thin_static_content"}
+            return {"render": False, "reason": "static_content_sufficient"}
+        except Exception as exc:  # noqa: BLE001 - a probe failure should not block browsing
+            return {"render": True, "reason": f"probe_failed:{type(exc).__name__}"}
+
+    def _record_browser_render(self, url: str, result: dict[str, Any]) -> None:
+        """Persist a rendered page so a repeat request does not pay for Chromium again.
+
+        Only complete, non-challenge pages are stored. Caching a CAPTCHA or a JavaScript
+        shell as success would make every later lookup confidently wrong, which is worse
+        than incurring the cost of rendering again.
+        """
+        if result.get("incomplete") or result.get("error"):
+            return
+        text = result.get("text") or ""
+        if len(text.strip()) < 120:
+            return
+        try:
+            self._store_http_cache(
+                url=url,
+                final_url=result.get("final_url") or url,
+                status_code=int(result.get("status_code") or 200),
+                content_type="text/html; rendered=browser",
+                body=text,
+                ttl_seconds=self._browser_cache_ttl_seconds(),
+                etag="",
+                last_modified="",
+                cache_control="",
+                extractor="browser_v1",
+            )
+        except Exception:  # noqa: BLE001 - caching is an optimisation, never a failure
+            return
+
+    def _browser_cache_ttl_seconds(self) -> int:
+        """Rendered pages cost real resources, so reuse is a little more generous than
+        plain fetches while still bounded by the same freshness policy."""
+        try:
+            return max(300, int(os.getenv("AOI_WEB_BROWSER_CACHE_TTL", "1800")))
+        except ValueError:
+            return 1800
+
+    async def render_with_task(self, urls: list[str], *, max_chars: int = 6000) -> list[dict[str, Any]]:
+        """Render several pages inside one browser launch.
+
+        Multi-page research is the case where launch cost dominates: five pages through
+        five launches would spend seven seconds purely on process start. One task holds
+        the browser open for the whole sequence and closes it once.
+        """
+        from web_intel.browser import BrowserUnavailable
+
+        results: list[dict[str, Any]] = []
+        try:
+            task = await self.browser.open_task()
+        except BrowserUnavailable as exc:
+            return [{"ok": False, "url": u, "browser_unavailable": True, "error": str(exc)} for u in urls]
+        try:
+            self._inc_metric("browser_sessions")
+            for url in urls:
+                if self._get_today_metrics()["browser_sessions"] > self.daily_browser_budget:
+                    results.append({"ok": False, "url": url, "error": "daily browser budget reached"})
+                    continue
+                page = await task.render(url, max_chars=max_chars)
+                payload = page.as_dict()
+                if page.ok:
+                    extracted = extract_structured_html(page.html, page.final_url or url, max_chars=max_chars)
+                    payload["text"] = extracted.get("text") or page.text
+                    payload["text_chars"] = len(payload["text"])
+                    self._record_browser_render(url, payload)
+                results.append(payload)
+        finally:
+            await self.browser.close_task(task)
+        return results
 
     # ── 8. Multi-Step Research Orchestration, Continuity & Assimilation ───────
 

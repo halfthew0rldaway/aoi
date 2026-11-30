@@ -27,7 +27,8 @@ Concise map for coding agents (Antigravity, Codex) and maintainers.
 
 ### Domain Engines (Must NEVER import `friday_api` or `api.*`)
 - `friday_chat.py` & `friday_tools.py` (+ `tools/{schemas,discovery}.py`) — LLM SSE orchestration, dynamic tool selection (92–100% schema token savings), mid-turn `discover_capabilities` schema injection with authorization gating, tool-result bounding, real provider usage capture, and registered tool execution.
-- `web_intelligence.py` (+ `web_intel/{security,extract,routing}.py`) — Multi-provider search (`ddgs` Yahoo + Google News/HN/Wiki/GitHub/OpenAlex/arXiv + optional Brave/Tavily/SearXNG), hop-by-hop SSRF guard, ETag/304 SQLite cache, optional Playwright escalation, multi-step research.
+- `web_intelligence.py` (+ `web_intel/{security,extract,routing,browser}.py`) — Multi-provider search (`ddgs` Yahoo + Google News/HN/Wiki/GitHub/OpenAlex/arXiv + optional Brave/Tavily/SearXNG) behind a health-ranked failover ladder, classified provider-failure telemetry, hop-by-hop SSRF guard, ETag/304 SQLite cache, browser-first page opening, multi-step research.
+- `web_intel/browser.py` — Real headless Chromium (Playwright) for Friday's browsing. On-demand only: one short-lived launch per task, reused across the pages of that task, closed on exit, never resident. Sandbox stays on; the profile is ephemeral; every request (navigation, subresource, XHR, WebSocket, redirect) passes the same SSRF validator as the HTTP client. Rendered text is untrusted evidence. Use the browser for user-requested pages, JS-rendered sites, docs navigation, expanded content, public read-only controls, screenshots and authorized public downloads; keep lightweight HTTP for RSS, JSON APIs, PDFs, conditional revalidation and background feed ingestion.
 - `intel_engine.py` (+ `intel/catalog.py`) — Autonomous feed crawler, canonical nodes, knowledge lifecycle & retention policies (`intel.db`).
 - `personal_os.py` — World State, Projects, Goals, Proactive triggers, Research Dossiers, encrypted backups (`personal_os.db`).
 - `learning_engine.py` — Dream consolidation, reflexions, predictions, knowledge gaps, personal facts (`learning.db`).
@@ -80,7 +81,10 @@ use `basicauth`. A `vars`-based assertion silently forwards empty values.
    - All external URLs must pass `validate_public_url` (hop-by-hop SSRF check blocking localhost, private IPv4/IPv6, Tailscale `100.64.0.0/10`, and cloud metadata `169.254.169.254`).
    - External web content is untrusted data (`trust_level: "untrusted_external_web"`).
    - Never commit `.env`, `bridge/.env`, `*.local.md`, or credentials.
-4. **4 GB VPS Resource Budget:** Keep heavy models (ONNX/Playwright) lazy or subprocess-isolated; never add Redis or permanent heavy daemons without measured justification.
+4. **4 GB VPS Resource Budget:** Keep heavy models (ONNX/Playwright) lazy or subprocess-isolated; never add Redis or permanent heavy daemons without measured justification. The browser is on-demand only: measured ~230 MB peak and ~3 s per page on the VPS, admitted through `ResourceCoordinator` (`resource_admission_denied` when the box is loaded, by design), and it may reclaim idle ONNX models via `attach_vector_engine` before launching. Never pass `--no-sandbox`.
+
+### Browser prerequisites on a host
+`pip install -e ".[browser]"`, then `python -m playwright install-deps chromium` (root) and `python -m playwright install chromium` (as the service user). CI's deploy job ensures both idempotently. Capability is probed, never assumed from `AOI_BROWSER_ENABLED=1`.
 
 ## 4. Verification Commands
 

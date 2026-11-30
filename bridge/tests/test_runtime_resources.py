@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 
 def _fake_linux_resources(
@@ -166,7 +167,42 @@ def test_shared_coordinator_denies_concurrent_heavy_work(tmp_path: Path, monkeyp
     vector = VectorRecallEngine(tmp_path / "vector", resource_coordinator=coordinator)
     web = WebIntelligenceEngine(tmp_path / "web", resource_coordinator=coordinator)
     monkeypatch.setattr(web_intelligence, "validate_public_url", lambda url, **_kwargs: (True, url))
-    monkeypatch.setattr(web, "get_capabilities", lambda: {"browser": {"available": True}})
+
+    # A browser that exists and is ready. Admission, not availability, is what this test
+    # is about, so the fake manager never launches anything.
+    class _ReadyManager:
+        def status(self):  # noqa: ANN201
+            return {
+                "enabled_by_config": True,
+                "playwright_installed": True,
+                "chromium_installed": True,
+                "available": True,
+                "sandbox_supported": True,
+            }
+
+        # `browse_page` reads these before rendering; the fake manager stands in for a
+        # real one, so it must look the same from the outside.
+        health = SimpleNamespace(
+            enabled=True, playwright_installed=True, chromium_installed=True
+        )
+        resource_coordinator = coordinator
+
+        async def render_once(self, url, **_k):  # noqa: ANN001, ANN003
+            # A real render goes through admission; the refusal surfaces here as an
+            # unavailable browser carrying the coordinator's reason.
+            lease, decision = self.resource_coordinator.try_acquire_with_decision("browser")
+            if lease is None:
+                return {
+                    "ok": False,
+                    "url": url,
+                    "browser_unavailable": True,
+                    "resource_denied": True,
+                    "error": f"resource_admission_denied: {decision.get('reason')}",
+                }
+            lease.__exit__(None, None, None)
+            return {"ok": True, "url": url}
+
+    web._browser_manager = _ReadyManager()
 
     async def attempt_concurrent_paths() -> tuple[dict, dict]:
         start = asyncio.Event()
@@ -191,8 +227,9 @@ def test_shared_coordinator_denies_concurrent_heavy_work(tmp_path: Path, monkeyp
 
     assert sync_result["error"] == "resource_admission_denied"
     assert sync_result["workload"] == "vector_sync"
-    assert browse_result["error"] == "resource_admission_denied"
+    assert browse_result["browser_unavailable"] is True
     assert browse_result["resource_denied"] is True
+    assert "resource_admission_denied" in browse_result["error"]
     vector.close()
 
 
