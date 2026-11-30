@@ -236,7 +236,11 @@ DEFAULT_FEEDS: list[dict[str, Any]] = [
         "category": "infra_security",
         "label": "CISA Known Exploited CVEs API",
         "kind": "cisa_kev_json",
-        "url": "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
+        # CISA's own CDN (Akamai) blocks datacenter IPs with 403, browser included. The
+        # official cisagov GitHub mirror publishes the same catalog, so this is the same
+        # authoritative data from a host that serves it.
+        "url": "https://raw.githubusercontent.com/cisagov/kev-data/main/known_exploited_vulnerabilities.json",
+        "fallback_url": "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json",
         "trust_score": 0.98,
     },
     {

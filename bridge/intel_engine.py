@@ -3165,7 +3165,7 @@ class IntelEngine:
         crawling still uses plain HTTP first, so the browser is never on the hot path and
         a feed that works normally never costs 200 MB of RAM.
         """
-        if kind not in {"rss", "json", "hf_json", "hn_json", "openalex_json"}:
+        if kind not in {"rss", "json", "cisa_kev_json", "hf_json", "hn_json", "openalex_json"}:
             return []
         try:
             from web_intel.browser import BrowserManager
@@ -3218,19 +3218,27 @@ class IntelEngine:
             payload = json.loads(body)
         except ValueError:
             return []
-        if kind != "json" or not isinstance(payload, dict):
+        if kind != "cisa_kev_json":
             return []
         items: list[dict[str, Any]] = []
-        for row in (payload.get("vulnerabilities") or [])[:6]:
-            title = str(row.get("vulnerabilityName") or row.get("cveID") or "").strip()
-            if not title:
+        vulns = sorted(
+            (payload.get("vulnerabilities") or []),
+            key=lambda v: str(v.get("dateAdded") or ""),
+            reverse=True,
+        )[:6]
+        for v in vulns:
+            cve = str(v.get("cveID") or "").strip()
+            if not cve:
                 continue
             items.append(
                 {
-                    "title": title,
-                    "summary": str(row.get("shortDescription") or title)[:360],
-                    "url": "https://www.cisa.gov/known-exploited-vulnerabilities-catalog",
-                    "published_at": str(row.get("dateAdded") or _now_wib_str()),
+                    "title": f"{cve}: {v.get('vendorProject')} {v.get('product')}",
+                    "summary": _strip_html(
+                        f"{v.get('shortDescription', '')} Action: {v.get('requiredAction', '')}",
+                        320,
+                    ),
+                    "url": f"https://nvd.nist.gov/vuln/detail/{cve}",
+                    "published_at": str(v.get("dateAdded") or _now_wib_str()),
                     "category": cat,
                     "trust_score": trust,
                 }
