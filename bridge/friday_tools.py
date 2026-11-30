@@ -338,6 +338,7 @@ async def execute_friday_tool(
     artifact_service: Any | None = None,
     conversation_id: str | None = None,
     turn_id: str | None = None,
+    research_session_id: str | None = None,
 ) -> str:
     """Execute one allowlisted tool cleanly and return compact JSON string."""
     args: dict[str, Any] = {}
@@ -350,6 +351,8 @@ async def execute_friday_tool(
                 args = parsed
         except json.JSONDecodeError:
             args = {}
+
+    research_session_id = str(research_session_id or turn_id or "").strip() or None
 
     try:
         if name in {
@@ -582,7 +585,12 @@ async def execute_friday_tool(
             if _is_test_or_disabled():
                 return json.dumps({"ok": True, "url": info, "simulated": True})
             we = WebIntelligenceEngine(store.workspace_dir, auto_init=False)
-            res = await we.fetch_url(info, allow_browser_escalation=True, max_chars=7500)
+            res = await we.fetch_url(
+                info,
+                allow_browser_escalation=True,
+                max_chars=7500,
+                research_session_id=research_session_id,
+            )
             return json.dumps(res, ensure_ascii=False)
 
         if name == "browse_page":
@@ -601,6 +609,32 @@ async def execute_friday_tool(
                 {"capabilities": we.get_capabilities(), "cache": we.get_cache_stats()},
                 ensure_ascii=False,
             )
+
+        if name == "load_research_source":
+            source_id = str(args.get("source_id") or "").strip()
+            if not source_id:
+                return json.dumps({"ok": False, "error": "source_id_required"})
+            if not research_session_id:
+                return json.dumps({"ok": False, "error": "research_session_unavailable"})
+            from web_intelligence import WebIntelligenceEngine
+
+            we = WebIntelligenceEngine(store.workspace_dir, auto_init=False)
+            source = we.load_research_source(research_session_id, source_id)
+            if source is None:
+                return json.dumps({"ok": False, "error": "source_not_found", "source_id": source_id})
+            if source.get("text_status") != "stored":
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "error": source.get("error") or "source_text_unavailable",
+                        "source_id": source_id,
+                        "title": source.get("title"),
+                        "url": source.get("canonical_url"),
+                        "text_status": source.get("text_status"),
+                    },
+                    ensure_ascii=False,
+                )
+            return json.dumps({"ok": True, **source}, ensure_ascii=False)
 
         if name == "research_grounded":
             query = str(args.get("query") or "").strip()
@@ -1087,6 +1121,7 @@ async def execute_friday_tool(
             pos = PersonalOSEngine(store.workspace_dir, auto_init=False)
             res = await we.research_topic(
                 topic=str(args.get("topic") or "").strip(),
+                research_session_id=research_session_id,
                 second_brain=sb,
                 vector_engine=ve,
                 personal_os=pos,

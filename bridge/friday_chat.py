@@ -1927,6 +1927,7 @@ async def stream_friday_chat(
             artifact_service=artifact_service,
             conversation_id=conversation_id,
             turn_id=turn_id,
+            research_session_id=turn_id,
         )
 
     async def create_deterministic_dummy_label() -> dict[str, Any] | None:

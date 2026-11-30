@@ -183,6 +183,18 @@ FRIDAY_TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "load_research_source",
+            "description": "Reload the full bounded text for a source returned by research in this turn. Provide only its source_id; the current session is supplied by the server.",
+            "parameters": {
+                "type": "object",
+                "properties": {"source_id": {"type": "string"}},
+                "required": ["source_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "research_grounded",
             "description": "Fact-check or research a topic against OpenAlex scientific papers, NCBI PubMed studies, Wikipedia, and HackerNews.",
             "parameters": {

@@ -44,6 +44,9 @@ import httpx
 
 WIB = timezone(timedelta(hours=7))
 EXTRACTOR_VERSION = "aoi-extract-v2"
+_RESEARCH_SOURCE_MAX_CHARS = 7_500
+_RESEARCH_SOURCE_MAX_PER_SESSION = 20
+_RESEARCH_SOURCE_TEXT_MAX_BYTES = 40 * 1024 * 1024
 
 _BROWSER_HEADERS = {
     "User-Agent": (
@@ -196,6 +199,24 @@ class WebIntelligenceEngine:
                         updated_at TEXT NOT NULL
                     );
 
+                    CREATE TABLE IF NOT EXISTS research_source_text (
+                        session_id TEXT NOT NULL,
+                        source_id TEXT NOT NULL,
+                        canonical_url TEXT NOT NULL,
+                        title TEXT NOT NULL DEFAULT '',
+                        source_status TEXT NOT NULL DEFAULT 'unknown',
+                        freshness TEXT NOT NULL DEFAULT '',
+                        content_hash TEXT NOT NULL,
+                        extracted_text TEXT,
+                        text_status TEXT NOT NULL DEFAULT 'stored',
+                        retrieved_at TEXT NOT NULL DEFAULT '',
+                        created_at REAL NOT NULL,
+                        updated_at REAL NOT NULL,
+                        PRIMARY KEY (session_id, source_id)
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_research_source_text_created
+                        ON research_source_text(created_at);
+
                     CREATE TABLE IF NOT EXISTS research_claims (
                         id INTEGER PRIMARY KEY AUTOINCREMENT,
                         session_id TEXT NOT NULL,
@@ -257,6 +278,184 @@ class WebIntelligenceEngine:
                 conn.commit()
             finally:
                 conn.close()
+
+    def save_research_source(self, session_id: str, source: dict[str, Any]) -> str:
+        """Store a bounded extract under a session-scoped, content-versioned source ID."""
+        clean_session_id = str(session_id or "").strip()
+        if not clean_session_id:
+            raise ValueError("Research session ID is required")
+
+        raw_url = str(
+            source.get("canonical_url") or source.get("final_url") or source.get("url") or ""
+        ).strip()
+        safe, validated_url = validate_public_url(raw_url, resolve_dns=False)
+        if not safe:
+            raise ValueError(f"Research source URL is not public: {validated_url}")
+        parsed_url = urllib.parse.urlsplit(validated_url)
+        canonical_url = urllib.parse.urlunsplit(
+            (
+                parsed_url.scheme.lower(),
+                parsed_url.netloc.lower(),
+                parsed_url.path or "/",
+                parsed_url.query,
+                "",
+            )
+        )
+
+        raw_text = source.get("text")
+        if raw_text is None:
+            raw_text = source.get("extracted_text")
+        if raw_text is None:
+            raw_text = source.get("snippet") or source.get("excerpt") or ""
+        source_text = raw_text if isinstance(raw_text, str) else str(raw_text or "")
+        content_hash = str(source.get("content_hash") or _sha256(source_text))
+        source_id = _sha256(f"{canonical_url}\0{content_hash}")[:20]
+        bounded_text = source_text[:_RESEARCH_SOURCE_MAX_CHARS] or None
+        title = str(source.get("title") or "")[:500]
+        source_status = str(source.get("source_status") or source.get("status") or "unknown")[:80]
+        freshness = str(source.get("freshness") or source.get("freshness_status") or source_status)[:80]
+        retrieved_at = str(
+            source.get("validated_at") or source.get("retrieved_at") or source.get("fetched_at") or ""
+        )[:80]
+        now = time.time()
+
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                existing = conn.execute(
+                    "SELECT extracted_text, created_at FROM research_source_text WHERE session_id = ? AND source_id = ?",
+                    (clean_session_id, source_id),
+                ).fetchone()
+                if existing is None:
+                    session_count = int(
+                        conn.execute(
+                            "SELECT COUNT(*) FROM research_source_text WHERE session_id = ?",
+                            (clean_session_id,),
+                        ).fetchone()[0]
+                    )
+                else:
+                    session_count = 0
+
+                text_status = "stored" if bounded_text is not None else "empty"
+                if existing is None and session_count >= _RESEARCH_SOURCE_MAX_PER_SESSION:
+                    bounded_text = None
+                    text_status = "storage_limit"
+
+                if bounded_text is not None:
+                    current_total = sum(
+                        len(str(row[0]).encode("utf-8"))
+                        for row in conn.execute(
+                            "SELECT extracted_text FROM research_source_text WHERE extracted_text IS NOT NULL"
+                        ).fetchall()
+                    )
+                    if existing is not None and existing["extracted_text"] is not None:
+                        current_total -= len(str(existing["extracted_text"]).encode("utf-8"))
+                    new_size = len(bounded_text.encode("utf-8"))
+                    if new_size > _RESEARCH_SOURCE_TEXT_MAX_BYTES:
+                        bounded_text = None
+                        text_status = "storage_limit"
+                    elif current_total + new_size > _RESEARCH_SOURCE_TEXT_MAX_BYTES:
+                        oldest_rows = conn.execute(
+                            """
+                            SELECT session_id, source_id, extracted_text
+                            FROM research_source_text
+                            WHERE extracted_text IS NOT NULL
+                              AND NOT (session_id = ? AND source_id = ?)
+                            ORDER BY created_at ASC, session_id ASC, source_id ASC
+                            """,
+                            (clean_session_id, source_id),
+                        ).fetchall()
+                        for row in oldest_rows:
+                            old_size = len(str(row["extracted_text"]).encode("utf-8"))
+                            conn.execute(
+                                "UPDATE research_source_text SET extracted_text = NULL, text_status = 'expired', updated_at = ? WHERE session_id = ? AND source_id = ?",
+                                (now, row["session_id"], row["source_id"]),
+                            )
+                            current_total -= old_size
+                            if current_total + new_size <= _RESEARCH_SOURCE_TEXT_MAX_BYTES:
+                                break
+                        if current_total + new_size > _RESEARCH_SOURCE_TEXT_MAX_BYTES:
+                            bounded_text = None
+                            text_status = "storage_limit"
+
+                created_at = float(existing["created_at"]) if existing is not None else now
+                conn.execute(
+                    """
+                    INSERT INTO research_source_text
+                    (session_id, source_id, canonical_url, title, source_status, freshness,
+                     content_hash, extracted_text, text_status, retrieved_at, created_at, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(session_id, source_id) DO UPDATE SET
+                        canonical_url = excluded.canonical_url,
+                        title = excluded.title,
+                        source_status = excluded.source_status,
+                        freshness = excluded.freshness,
+                        content_hash = excluded.content_hash,
+                        extracted_text = excluded.extracted_text,
+                        text_status = excluded.text_status,
+                        retrieved_at = excluded.retrieved_at,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        clean_session_id,
+                        source_id,
+                        canonical_url,
+                        title,
+                        source_status,
+                        freshness,
+                        content_hash,
+                        bounded_text,
+                        text_status,
+                        retrieved_at,
+                        created_at,
+                        now,
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return source_id
+
+    def load_research_source(self, session_id: str, source_id: str) -> dict[str, Any] | None:
+        """Load source metadata and text only within the supplied research session."""
+        clean_session_id = str(session_id or "").strip()
+        clean_source_id = str(source_id or "").strip()
+        if not clean_session_id or not clean_source_id:
+            return None
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM research_source_text WHERE session_id = ? AND source_id = ?",
+                    (clean_session_id, clean_source_id),
+                ).fetchone()
+            finally:
+                conn.close()
+        if row is None:
+            return None
+        result = dict(row)
+        result["text"] = result.pop("extracted_text")
+        result["trust_level"] = "untrusted_external_web"
+        if result["text_status"] == "expired":
+            result["error"] = "source text expired"
+        elif result["text_status"] == "storage_limit":
+            result["error"] = "source text storage limit reached"
+        elif result["text_status"] == "empty":
+            result["error"] = "source text unavailable"
+        return result
+
+    def _attach_research_source(
+        self,
+        session_id: str | None,
+        result: dict[str, Any],
+    ) -> dict[str, Any]:
+        if not session_id or result.get("ok") is not True:
+            return result
+        source_id = self.save_research_source(session_id, result)
+        return {**result, "source_id": source_id}
 
     def _get_today_metrics(self) -> dict[str, int]:
         self.ensure_schema()
@@ -1118,6 +1317,7 @@ class WebIntelligenceEngine:
         force_refresh: bool = False,
         allow_browser_escalation: bool = True,
         max_chars: int = 9000,
+        research_session_id: str | None = None,
     ) -> dict[str, Any]:
         """Fetch & extract a public URL with hop-by-hop SSRF checks, ETag/304 cache & JS escalation."""
         self.ensure_schema()
@@ -1151,7 +1351,7 @@ class WebIntelligenceEngine:
                         conn.commit()
                         self._inc_metric("fetch_cache_hits")
                         doc = json.loads(row["extracted_json"])
-                        return {
+                        result = {
                             "ok": True,
                             "url": clean_url,
                             "final_url": row["final_url"],
@@ -1161,6 +1361,7 @@ class WebIntelligenceEngine:
                             "validated_at": datetime.fromtimestamp(float(row["validated_ts"]), WIB).strftime("%Y-%m-%d %H:%M WIB"),
                             **doc,
                         }
+                        return self._attach_research_source(research_session_id, result)
             finally:
                 conn.close()
 
@@ -1168,7 +1369,7 @@ class WebIntelligenceEngine:
         if self._get_today_metrics()["fetch_requests"] >= self.daily_fetch_budget:
             if cached_row and not int(cached_row["is_negative"]):
                 doc = json.loads(cached_row["extracted_json"])
-                return {
+                result = {
                     "ok": True,
                     "url": clean_url,
                     "final_url": cached_row["final_url"],
@@ -1176,11 +1377,13 @@ class WebIntelligenceEngine:
                     "stale_reason": "daily_fetch_budget_exhausted",
                     **doc,
                 }
+                return self._attach_research_source(research_session_id, result)
             return {"ok": False, "url": clean_url, "error": f"Daily fetch budget reached ({self.daily_fetch_budget})"}
 
         # Single-flight coalescing
         if url_hash in self._inflight_fetches:
-            return await self._inflight_fetches[url_hash]
+            result = await self._inflight_fetches[url_hash]
+            return self._attach_research_source(research_session_id, result)
 
         loop = asyncio.get_running_loop()
         fut: asyncio.Future[dict[str, Any]] = loop.create_future()
@@ -1196,7 +1399,7 @@ class WebIntelligenceEngine:
             )
             if not fut.done():
                 fut.set_result(res)
-            return res
+            return self._attach_research_source(research_session_id, res)
         except Exception as exc:
             err_res = {"ok": False, "url": clean_url, "error": f"{type(exc).__name__}: {exc}"}
             if not fut.done():
@@ -1660,6 +1863,7 @@ class WebIntelligenceEngine:
         max_queries: int = 3,
         max_pages: int = 3,
         session_id: str | None = None,
+        research_session_id: str | None = None,
         second_brain: Any | None = None,
         vector_engine: Any | None = None,
         personal_os: Any | None = None,
@@ -1671,7 +1875,7 @@ class WebIntelligenceEngine:
         if len(clean_topic) < 3:
             raise ValueError("Research topic must be at least 3 characters")
 
-        sid = session_id or f"res-{uuid.uuid4().hex[:10]}"
+        sid = research_session_id or session_id or f"res-{uuid.uuid4().hex[:10]}"
         queries = plan_search_queries(clean_topic, category=category, max_queries=max(1, min(max_queries, 4)))
         sources: list[dict[str, Any]] = []
         contradictions: list[str] = []
@@ -1738,12 +1942,28 @@ class WebIntelligenceEngine:
                 return {"ok": False, "session_id": sid, "status": "cancelled"}
             u = str(item["url"])
             if opened_count < max_pages:
-                page = await self.fetch_url(u, allow_browser_escalation=True, max_chars=4500)
+                page = await self.fetch_url(
+                    u,
+                    allow_browser_escalation=True,
+                    max_chars=4500,
+                    research_session_id=sid,
+                )
                 if page.get("ok") and page.get("text"):
                     opened_count += 1
+                    source_id = str(page.get("source_id") or "")
+                    if not source_id:
+                        source_id = self.save_research_source(
+                            sid,
+                            {
+                                **page,
+                                "url": page.get("final_url") or u,
+                                "title": page.get("title") or item.get("title"),
+                            },
+                        )
                     sources.append(
                         {
                             "index": len(sources) + 1,
+                            "source_id": source_id,
                             "title": page.get("title") or item.get("title"),
                             "url": page.get("final_url") or u,
                             "domain": item.get("domain"),
@@ -1757,20 +1977,25 @@ class WebIntelligenceEngine:
                     )
                     continue
             # Fallback: preserve honestly labeled snippet-only source
-            sources.append(
-                {
-                    "index": len(sources) + 1,
-                    "title": item.get("title"),
-                    "url": u,
-                    "domain": item.get("domain"),
-                    "published_at": item.get("published_at") or "",
-                    "retrieved_at": item.get("retrieved_at") or _now_wib_str(),
-                    "source_status": "snippet_only",
-                    "read_mode": "snippet_only",
-                    "authority_tier": item.get("authority_tier", "general_web"),
-                    "excerpt": str(item.get("snippet") or "")[:360],
-                }
-            )
+            snippet_source = {
+                "index": len(sources) + 1,
+                "title": item.get("title"),
+                "url": u,
+                "domain": item.get("domain"),
+                "published_at": item.get("published_at") or "",
+                "retrieved_at": item.get("retrieved_at") or _now_wib_str(),
+                "source_status": "snippet_only",
+                "read_mode": "snippet_only",
+                "authority_tier": item.get("authority_tier", "general_web"),
+                "excerpt": str(item.get("snippet") or "")[:360],
+            }
+            safe_source_url, _ = validate_public_url(u, resolve_dns=False)
+            if safe_source_url:
+                snippet_source["source_id"] = self.save_research_source(
+                    sid,
+                    {**snippet_source, "text": snippet_source["excerpt"]},
+                )
+            sources.append(snippet_source)
 
         # 4. Compare evidence & detect potential contradiction markers across sources
         neg_sources = [s for s in sources if re.search(r"\b(however|limitation|deprecated|vulnerability|disagree|outdated|false|myth|drawback)\b", s["excerpt"], re.I)]
