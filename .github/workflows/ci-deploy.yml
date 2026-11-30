@@ -88,9 +88,10 @@ jobs:
           mkdir -p ~/.ssh
           printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/vps_deploy_key
           chmod 600 ~/.ssh/vps_deploy_key
-          ssh-keyscan -H "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
+          printf '%s %s\n' "$VPS_HOST" 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHa9M+J6Z+F7vg2oxeJWQlnwQnpD8xwIWxavR9TfuGlT' > ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
 
-          ssh -i ~/.ssh/vps_deploy_key -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=15 "${VPS_USER}@${VPS_HOST}" bash -s <<'EOF'
+          ssh -i ~/.ssh/vps_deploy_key -o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15 "${VPS_USER}@${VPS_HOST}" bash -s <<'EOF'
             set -euo pipefail
             sudo -u openclaw bash -lc 'cd /opt/aoi && git fetch origin main && git reset --hard origin/main && npm ci --no-audit --no-fund && NODE_OPTIONS=--max-old-space-size=1024 npm run build'
             sudo systemctl restart aoi
