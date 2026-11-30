@@ -37,6 +37,7 @@ from live_telemetry import LiveTelemetryService
 from ops_engine import OpsEngine
 from personal_os import PersonalOSEngine
 from proactive_engine import ProactiveEngine
+from runtime_resources import ResourceCoordinator
 from snapshot_store import SnapshotStore
 from vector_engine import VectorRecallEngine
 from web_intelligence import WebIntelligenceEngine
@@ -84,6 +85,7 @@ def create_app(
     )
     resolved_token = api_token if api_token is not None else os.getenv("FRIDAY_API_TOKEN", "")
     resolved_dist = _resolve_dist_dir(dist_dir)
+    resource_coordinator = ResourceCoordinator()
 
     ctx = AppContext(
         workspace_dir=resolved_workspace,
@@ -95,14 +97,31 @@ def create_app(
         store=SnapshotStore(workspace_dir=resolved_workspace, live_mode=resolved_live),
         telemetry_service=LiveTelemetryService(workspace_dir=resolved_workspace),
         intel_engine=IntelEngine(workspace_dir=resolved_workspace, auto_init=False),
-        second_brain=SecondBrainStore(workspace_dir=resolved_workspace, auto_init=False),
-        ops_engine=OpsEngine(workspace_dir=resolved_workspace, auto_init=False),
+        second_brain=SecondBrainStore(
+            workspace_dir=resolved_workspace,
+            auto_init=False,
+            resource_coordinator=resource_coordinator,
+        ),
+        ops_engine=OpsEngine(
+            workspace_dir=resolved_workspace,
+            auto_init=False,
+            resource_coordinator=resource_coordinator,
+        ),
         proactive_engine=ProactiveEngine(workspace_dir=resolved_workspace, auto_init=False),
         learning_engine=SelfLearningEngine(workspace_dir=resolved_workspace, auto_init=False),
-        vector_engine=VectorRecallEngine(workspace_dir=resolved_workspace, auto_init=False),
+        vector_engine=VectorRecallEngine(
+            workspace_dir=resolved_workspace,
+            resource_coordinator=resource_coordinator,
+            auto_init=False,
+        ),
         compute_mesh=ComputeMeshStore(workspace_dir=resolved_workspace, auto_init=False),
         personal_os=PersonalOSEngine(workspace_dir=resolved_workspace, auto_init=False),
-        web_intel=WebIntelligenceEngine(workspace_dir=resolved_workspace, auto_init=False),
+        web_intel=WebIntelligenceEngine(
+            workspace_dir=resolved_workspace,
+            resource_coordinator=resource_coordinator,
+            auto_init=False,
+        ),
+        resource_coordinator=resource_coordinator,
         artifact_service=artifact_service,
     )
 

@@ -1,4 +1,5 @@
 import {
+  act,
   cleanup,
   fireEvent,
   render,
@@ -251,6 +252,81 @@ describe("FridayChatView (Main Room, Live Preview, Voice & Fallbacks)", () => {
     expect(saved[0]?.messages[0]?.artifacts?.[0]).not.toHaveProperty("data_base64");
   });
 
+  it("test_stored_artifact_download_uses_blob_bytes_filename_and_revokes_url", async () => {
+    vi.spyOn(nexusApi, "fetchChatStatus").mockResolvedValue(SAMPLE_STATUS);
+    const artifact = makeArtifact();
+    const thread: ChatThread = {
+      id: "thread-restore",
+      title: "Saved artifact",
+      updatedAt: Date.now(),
+      messages: [{
+        id: "assistant-saved",
+        role: "assistant",
+        content: "Your file is ready.",
+        createdAt: Date.now(),
+        status: "done",
+        artifacts: [{
+          id: artifact.id,
+          filename: artifact.filename,
+          format: artifact.format,
+          mime_type: artifact.mime_type,
+          size_bytes: artifact.size_bytes,
+          sha256: artifact.sha256,
+          status: artifact.status,
+          version: artifact.version,
+          turn_id: artifact.turn_id,
+          parent_id: artifact.parent_id,
+        }],
+      }],
+    };
+    const downloadBytes = "%PDF-1.7 stored artifact bytes";
+    const downloadBlob = new Blob([downloadBytes], { type: "application/pdf" });
+    vi.spyOn(nexusApi, "fetchArtifactMetadata").mockResolvedValue(artifact);
+    vi.spyOn(nexusApi, "previewArtifact").mockResolvedValue(new Blob(["%PDF preview"], { type: "application/pdf" }));
+    vi.spyOn(nexusApi, "fetchArtifactCapabilities").mockResolvedValue({
+      formats: { pdf: "available" },
+      operations: { convert: "unavailable" },
+      max_artifact_bytes: 8_000_000,
+    });
+    const downloadSpy = vi.spyOn(nexusApi, "downloadArtifact").mockResolvedValue(downloadBlob);
+    const createObjectURLSpy = vi.spyOn(URL, "createObjectURL")
+      .mockReturnValueOnce("blob:preview")
+      .mockReturnValueOnce("blob:stored-download");
+    const revokeObjectURLSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => undefined);
+    const clickedAnchors: HTMLAnchorElement[] = [];
+    const anchorClickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (this: HTMLAnchorElement) {
+      clickedAnchors.push(this);
+    });
+    saveChatThreads([thread]);
+
+    render(<FridayChatView pulse={SAMPLE_PULSE} onAuthRequired={vi.fn()} />);
+    fireEvent.click(await screen.findByRole("button", { name: /Preview brief\.pdf/i }));
+    expect(await screen.findByTitle("PDF preview: brief.pdf")).toBeInTheDocument();
+
+    let scheduledRevoke: TimerHandler | undefined;
+    const setTimeoutSpy = vi.spyOn(window, "setTimeout").mockImplementation(((callback: TimerHandler) => {
+      scheduledRevoke = callback;
+      return 0;
+    }) as typeof window.setTimeout);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: /Download artifact/i }));
+      await Promise.resolve();
+    });
+
+    expect(anchorClickSpy).toHaveBeenCalledTimes(1);
+    expect(clickedAnchors).toHaveLength(1);
+    const clickedAnchor = clickedAnchors[0];
+    expect(downloadSpy).toHaveBeenCalledWith(artifact.id);
+    expect(createObjectURLSpy).toHaveBeenNthCalledWith(2, downloadBlob);
+    expect(await downloadBlob.text()).toBe(downloadBytes);
+    expect(clickedAnchor?.download).toBe(artifact.filename);
+    expect(clickedAnchor?.href).toBe("blob:stored-download");
+    expect(setTimeoutSpy).toHaveBeenCalledWith(expect.any(Function), 1000);
+    expect(scheduledRevoke).toEqual(expect.any(Function));
+    if (typeof scheduledRevoke === "function") scheduledRevoke();
+    expect(revokeObjectURLSpy).toHaveBeenCalledWith("blob:stored-download");
+  });
+
   it("streams Friday response, auto-opens Live HTML Artifact Preview, and supports clickable links", async () => {
     vi.spyOn(nexusApi, "fetchChatStatus").mockResolvedValue(SAMPLE_STATUS);
     const streamSpy = vi
@@ -390,6 +466,64 @@ describe("FridayChatView (Main Room, Live Preview, Voice & Fallbacks)", () => {
     expect(
       within(engineDialog).getByText(/3\. Local Friday Brain/i),
     ).toBeInTheDocument();
+  });
+
+  it("persists bounded execution limits and sends them on the next chat turn", async () => {
+    vi.spyOn(nexusApi, "fetchChatStatus").mockResolvedValue(SAMPLE_STATUS);
+    const streamSpy = vi
+      .spyOn(nexusApi, "streamChat")
+      .mockImplementation(async (_payload, onEvent) => {
+        onEvent({
+          type: "done",
+          data: {
+            full_text: "Ready.",
+            engine: "local_brain",
+            model: "friday-local-brain",
+            fallback: true,
+            latency_ms: 5,
+          },
+        });
+      });
+
+    render(<FridayChatView pulse={SAMPLE_PULSE} onAuthRequired={vi.fn()} />);
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /Open Friday engine and fallback settings/i,
+      }),
+    );
+    const engineDialog = screen.getByRole("dialog", {
+      name: /Friday Engine and Fallbacks/i,
+    });
+    fireEvent.change(within(engineDialog).getByLabelText("Maximum model calls"), {
+      target: { value: "2" },
+    });
+    fireEvent.change(within(engineDialog).getByLabelText("Maximum output tokens"), {
+      target: { value: "1024" },
+    });
+    fireEvent.change(within(engineDialog).getByLabelText("Maximum turn seconds"), {
+      target: { value: "60" },
+    });
+    fireEvent.click(
+      within(engineDialog).getByRole("button", { name: /Save execution limits/i }),
+    );
+
+    expect(screen.getByRole("status")).toHaveTextContent(/saved on this device/i);
+    expect(JSON.parse(window.localStorage.getItem("nexus_friday_execution_limits_v1") || "{}"))
+      .toEqual({ max_model_calls: 2, max_output_tokens: 1024, max_seconds: 60 });
+    fireEvent.click(within(engineDialog).getByRole("button", { name: /Close engine settings/i }));
+    fireEvent.change(screen.getByLabelText(/Message Friday/i), {
+      target: { value: "Quick status" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Send message to Friday/i }));
+
+    await waitFor(() => expect(streamSpy).toHaveBeenCalledTimes(1));
+    expect(streamSpy.mock.calls[0][0]).toEqual(
+      expect.objectContaining({
+        max_model_calls: 2,
+        max_output_tokens: 1024,
+        max_seconds: 60,
+      }),
+    );
   });
 
   it("supports edge-to-edge layout, neural bridge Speak playback, voice presets, and inline mic dictation", async () => {

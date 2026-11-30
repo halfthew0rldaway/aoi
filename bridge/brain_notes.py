@@ -13,6 +13,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from runtime_resources import ResourceAdmissionDenied, ResourceCoordinator, resource_admission
+
 WIB = timezone(timedelta(hours=7))
 
 _TEXT_EXTS = {
@@ -66,20 +68,27 @@ def _extract_pdf_text_basic(raw_bytes: bytes) -> str:
     return ""
 
 
-def extract_pdf_text(raw_bytes: bytes) -> str:
+def extract_pdf_text(
+    raw_bytes: bytes,
+    *,
+    resource_coordinator: ResourceCoordinator | None = None,
+) -> str:
     """Extract PDF text with automatic PyMuPDF + RapidOCR fallback on scanned pages."""
     if not raw_bytes:
         return ""
-    try:
-        from ocr_engine import extract_pdf_with_ocr
+    with resource_admission(resource_coordinator, "ocr_pdf"):
+        try:
+            from ocr_engine import extract_pdf_with_ocr
 
-        res = extract_pdf_with_ocr(raw_bytes)
-        txt = str(res.get("text") or "").strip()
-        if txt:
-            return txt
-    except Exception:
-        pass
-    return _extract_pdf_text_basic(raw_bytes)
+            res = extract_pdf_with_ocr(raw_bytes, resource_coordinator=resource_coordinator)
+            txt = str(res.get("text") or "").strip()
+            if txt:
+                return txt
+        except ResourceAdmissionDenied:
+            raise
+        except Exception:
+            pass
+        return _extract_pdf_text_basic(raw_bytes)
 
 
 def _extract_title_and_tags(
@@ -131,8 +140,14 @@ def _extract_title_and_tags(
 class SecondBrainStore:
     """SQLite + FTS5 local study notes, Obsidian markdown, and uploaded PDF store."""
 
-    def __init__(self, workspace_dir: Path | str, auto_init: bool = True) -> None:
+    def __init__(
+        self,
+        workspace_dir: Path | str,
+        auto_init: bool = True,
+        resource_coordinator: ResourceCoordinator | None = None,
+    ) -> None:
         self.workspace_dir = Path(workspace_dir)
+        self.resource_coordinator = resource_coordinator
         self.db_path = self.workspace_dir / "memory" / "second_brain.db"
         self.uploads_dir = self.workspace_dir / "memory" / "brain_uploads"
         self._lock = threading.Lock()
@@ -353,7 +368,7 @@ class SecondBrainStore:
         ext = Path(safe_name).suffix.lower()
         is_pdf = ext == ".pdf" or raw_bytes[:5] == b"%PDF-"
         if is_pdf:
-            text = extract_pdf_text(raw_bytes)
+            text = extract_pdf_text(raw_bytes, resource_coordinator=self.resource_coordinator)
             if not text:
                 raise ValueError(f"Could not extract readable text from PDF '{safe_name}'.")
             source_type = "pdf"
@@ -414,7 +429,9 @@ class SecondBrainStore:
                     files_collected += 1
                     try:
                         if ext == ".pdf":
-                            text = extract_pdf_text(fpath.read_bytes())
+                            text = extract_pdf_text(
+                                fpath.read_bytes(), resource_coordinator=self.resource_coordinator
+                            )
                             stype = "pdf"
                         else:
                             text = fpath.read_text(encoding="utf-8", errors="replace")

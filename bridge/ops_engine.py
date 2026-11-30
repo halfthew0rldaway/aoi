@@ -22,6 +22,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
+from runtime_resources import ResourceAdmissionDenied, ResourceCoordinator
 
 WIB = timezone(timedelta(hours=7))
 TELEGRAM_DOCUMENT_MAX_BYTES = 50 * 1024 * 1024
@@ -202,8 +203,14 @@ def _parse_ics_schedule(ics_path: Path, now: datetime | None = None) -> list[dic
 class OpsEngine:
     """Unified AOI ops store: Cloud Chat Sync, Quick Drop, Kulon Studio, Commute Radar, Telegram, Automations & Backups."""
 
-    def __init__(self, workspace_dir: Path | str, auto_init: bool = True) -> None:
+    def __init__(
+        self,
+        workspace_dir: Path | str,
+        auto_init: bool = True,
+        resource_coordinator: ResourceCoordinator | None = None,
+    ) -> None:
         self.workspace_dir = Path(workspace_dir)
+        self.resource_coordinator = resource_coordinator
         self.db_path = self.workspace_dir / "memory" / "aoi_ops.db"
         self.drops_dir = self.workspace_dir / "memory" / "quick_drops"
         self.kulon_dir = self.workspace_dir / "kulon_drafts"
@@ -538,8 +545,23 @@ class OpsEngine:
             raw_bytes = base64.b64decode(raw_b64)
             if len(raw_bytes) > 6 * 1024 * 1024:
                 raise ValueError("Drop file exceeds 6MB limit")
-            self.drops_dir.mkdir(parents=True, exist_ok=True)
             safe_fn = _safe_filename(file_name or f"drop_{drop_id}.bin", default_ext=".bin")
+            ocr_txt = ""
+            if mime_type and mime_type.startswith("image/"):
+                try:
+                    from ocr_engine import ocr_image_bytes
+
+                    ocr_res = ocr_image_bytes(
+                        raw_bytes,
+                        resource_coordinator=self.resource_coordinator,
+                    )
+                    ocr_txt = str(ocr_res.get("text") or "").strip()
+                except ResourceAdmissionDenied:
+                    raise
+                except Exception:
+                    pass
+
+            self.drops_dir.mkdir(parents=True, exist_ok=True)
             dest = self.drops_dir / f"{drop_id}_{safe_fn}"
             dest.write_bytes(raw_bytes)
             saved_path = str(dest)
@@ -561,20 +583,12 @@ class OpsEngine:
                         preview_url = f"data:image/jpeg;base64,{thumb_b64}"
                     except Exception:
                         pass
-            if mime_type and mime_type.startswith("image/"):
-                try:
-                    from ocr_engine import ocr_image_bytes
-
-                    ocr_res = ocr_image_bytes(raw_bytes)
-                    ocr_txt = str(ocr_res.get("text") or "").strip()
-                    if ocr_txt:
-                        clean_content = (
-                            f"{clean_content}\n\n[OCR Text]\n{ocr_txt}".strip()
-                            if clean_content
-                            else f"Image OCR ({safe_fn}):\n{ocr_txt}"
-                        )
-                except Exception:
-                    pass
+            if ocr_txt:
+                clean_content = (
+                    f"{clean_content}\n\n[OCR Text]\n{ocr_txt}".strip()
+                    if clean_content
+                    else f"Image OCR ({safe_fn}):\n{ocr_txt}"
+                )
             if not clean_content:
                 clean_content = f"Uploaded file: {safe_fn} ({len(raw_bytes)} bytes)"
 
@@ -1369,6 +1383,7 @@ class OpsEngine:
         """Conflict-free Telegram inbound sync: mirrors OpenClaw inbound media/brain-dump + optional dedicated bot poll."""
         self.ensure_schema()
         ingested: list[dict[str, Any]] = []
+        resource_denials: list[dict[str, Any]] = []
         skipped = 0
 
         def _is_seen(key: str) -> bool:
@@ -1459,16 +1474,24 @@ class OpsEngine:
                     elif ext == ".pdf":
                         from brain_notes import extract_pdf_text
 
-                        body = extract_pdf_text(path.read_bytes()) or f"PDF forwarded via Telegram: {path.name}"
+                        body = extract_pdf_text(
+                            path.read_bytes(),
+                            resource_coordinator=self.resource_coordinator,
+                        ) or f"PDF forwarded via Telegram: {path.name}"
                     else:
                         mtime_s = datetime.fromtimestamp(stat.st_mtime, tz=WIB).strftime("%Y-%m-%d %H:%M WIB")
                         ocr_block = ""
                         try:
                             from ocr_engine import ocr_image_bytes
 
-                            ocr_res = ocr_image_bytes(path.read_bytes())
+                            ocr_res = ocr_image_bytes(
+                                path.read_bytes(),
+                                resource_coordinator=self.resource_coordinator,
+                            )
                             if ocr_res.get("ok") and ocr_res.get("text"):
                                 ocr_block = f"\n\n## Extracted OCR Text ({ocr_res.get('engine', 'rapidocr')})\n{ocr_res['text']}"
+                        except ResourceAdmissionDenied:
+                            raise
                         except Exception:
                             pass
                         body = (
@@ -1490,6 +1513,9 @@ class OpsEngine:
                         )
                         _mark_seen(key, "openclaw_media")
                         ingested.append({"source": "openclaw_media", "title": path.name})
+                except ResourceAdmissionDenied as exc:
+                    resource_denials.append({"source": path.name, **exc.as_dict()})
+                    continue
                 except Exception:
                     continue
 
@@ -1576,6 +1602,8 @@ class OpsEngine:
             "ingested_count": len(ingested),
             "skipped_count": skipped,
             "ingested": ingested,
+            "resource_denied": bool(resource_denials),
+            "denied": resource_denials,
             "checked_at": _now_wib_str(),
         }
 

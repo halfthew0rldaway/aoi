@@ -38,6 +38,7 @@ from cli_runner import (
 from friday_chat import get_chat_status, stream_friday_chat
 from intel_engine import check_resource_guard
 from live_telemetry import _now_wib_iso, _run_cli_path, probe_tailscale_nodes
+from runtime_resources import ResourceAdmissionDenied
 from voice_engine import VOICE_CATALOG, synthesize_speech_with_meta, transcribe_audio
 from web_intelligence import route_research_mode
 
@@ -60,6 +61,7 @@ def build_router(ctx: AppContext) -> APIRouter:
     compute_mesh = ctx.compute_mesh
     personal_os = ctx.personal_os
     web_intel = ctx.web_intel
+    resource_coordinator = ctx.resource_coordinator
     require_auth = ctx.require_auth
     require_private_artifact_auth = ctx.require_private_artifact_auth
     _pd_headers = ctx.pd_headers
@@ -78,6 +80,10 @@ def build_router(ctx: AppContext) -> APIRouter:
             "pocketdock_reachable": await _check_pocketdock_reachable(),
             "auth_required": bool(resolved_token),
         }
+
+    @router.get("/api/resources/admission", dependencies=[Depends(require_auth)])
+    async def get_resource_admission_stats() -> dict[str, Any]:
+        return {"ok": True, **resource_coordinator.get_stats()}
 
     @router.get("/api/pulse")
     async def get_pulse() -> dict[str, Any]:
@@ -200,14 +206,19 @@ def build_router(ctx: AppContext) -> APIRouter:
         return second_brain.get_status()
 
     @router.post("/api/brain/sync", dependencies=[Depends(require_auth)])
-    async def post_brain_sync() -> dict[str, Any]:
-        res = second_brain.sync_folders()
+    async def post_brain_sync():
+        try:
+            res = second_brain.sync_folders()
+        except ResourceAdmissionDenied as exc:
+            return JSONResponse(status_code=503, content={"ok": False, "detail": exc.as_dict()})
         return {"ok": True, **res, **second_brain.get_status()}
 
     @router.post("/api/brain/folders", dependencies=[Depends(require_auth)])
-    async def post_brain_folder(body: BrainFolderRequest) -> dict[str, Any]:
+    async def post_brain_folder(body: BrainFolderRequest):
         try:
             res = second_brain.add_folder(body.path, label=body.label)
+        except ResourceAdmissionDenied as exc:
+            return JSONResponse(status_code=503, content={"ok": False, "detail": exc.as_dict()})
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {**res, **second_brain.get_status()}
@@ -232,6 +243,8 @@ def build_router(ctx: AppContext) -> APIRouter:
                 folder_label=body.folder_label,
                 extra_tags=body.tags,
             )
+        except ResourceAdmissionDenied as exc:
+            return JSONResponse(status_code=503, content={"ok": False, "detail": exc.as_dict()})
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True, "note": note}
@@ -516,13 +529,24 @@ def build_router(ctx: AppContext) -> APIRouter:
         except Exception as exc:
             raise HTTPException(status_code=422, detail=f"Invalid base64 payload: {exc}") from exc
         is_pdf = body.mime_type.lower() == "application/pdf" or body.filename.lower().endswith(".pdf")
-        if is_pdf:
-            return await asyncio.to_thread(extract_pdf_with_ocr, raw_bytes)
-        return await asyncio.to_thread(ocr_image_bytes, raw_bytes)
+        try:
+            if is_pdf:
+                return await asyncio.to_thread(
+                    extract_pdf_with_ocr,
+                    raw_bytes,
+                    resource_coordinator=resource_coordinator,
+                )
+            return await asyncio.to_thread(
+                ocr_image_bytes,
+                raw_bytes,
+                resource_coordinator=resource_coordinator,
+            )
+        except ResourceAdmissionDenied as exc:
+            return JSONResponse(status_code=503, content={"ok": False, **exc.as_dict()})
 
     @router.post("/api/vector/sync", dependencies=[Depends(require_auth)])
     async def post_vector_sync(force: bool = Query(default=False)) -> dict[str, Any]:
-        return await asyncio.to_thread(
+        result = await asyncio.to_thread(
             vector_engine.sync_all,
             learning_engine=learning_engine,
             second_brain=second_brain,
@@ -530,6 +554,9 @@ def build_router(ctx: AppContext) -> APIRouter:
             store=store,
             force=force,
         )
+        if result.get("resource_denied"):
+            return JSONResponse(status_code=503, content=result)
+        return result
 
     @router.get("/api/vector/search")
     async def get_vector_search(

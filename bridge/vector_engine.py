@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 import re
+import selectors
 import sqlite3
 import subprocess
 import sys
@@ -26,6 +27,7 @@ import threading
 import time
 import uuid
 from collections import OrderedDict
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
@@ -61,6 +63,7 @@ class _SubprocessInferenceClient:
         self.cache_dir = cache_dir
         self._lock = threading.Lock()
         self._proc: subprocess.Popen[str] | None = None
+        self._stdout_buffer = bytearray()
         self._worker_path = Path(__file__).resolve().parent / "vector_worker.py"
 
     def _ensure_proc(self) -> subprocess.Popen[str] | None:
@@ -83,27 +86,91 @@ class _SubprocessInferenceClient:
         return self._proc
 
     def call(self, payload: dict[str, Any], timeout: float = 45.0) -> dict[str, Any] | None:
-        with self._lock:
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        lock_wait = max(0.0, deadline - time.monotonic())
+        if not self._lock.acquire(timeout=lock_wait):
+            return None
+        try:
+            request = (json.dumps(payload) + "\n").encode("utf-8")
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Vector worker request preparation timed out")
             for attempt in range(2):
                 proc = self._ensure_proc()
                 if proc is None or proc.stdin is None or proc.stdout is None:
                     return None
                 try:
-                    proc.stdin.write(json.dumps(payload) + "\n")
-                    proc.stdin.flush()
-                    line = proc.stdout.readline()
+                    self._write_with_timeout(proc, request, deadline)
+                    line = self._readline_with_timeout(proc, deadline)
                     if not line:
                         self.terminate()
+                        if time.monotonic() >= deadline:
+                            return None
                         continue
                     data = json.loads(line)
                     if isinstance(data, dict) and data.get("ok"):
                         return data
                     return None
+                except TimeoutError:
+                    self.terminate()
+                    return None
                 except Exception:
                     self.terminate()
-                    if attempt == 1:
+                    if attempt == 1 or time.monotonic() >= deadline:
                         return None
             return None
+        except TimeoutError:
+            self.terminate()
+            return None
+        except Exception:
+            self.terminate()
+            return None
+        finally:
+            self._lock.release()
+
+    @staticmethod
+    def _write_with_timeout(proc: subprocess.Popen[str], payload: bytes, deadline: float) -> None:
+        if proc.stdin is None:
+            raise BrokenPipeError("Vector worker stdin is unavailable")
+        fd = proc.stdin.fileno()
+        os.set_blocking(fd, False)
+        offset = 0
+        while offset < len(payload):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Vector worker request write timed out")
+            try:
+                offset += os.write(fd, payload[offset : offset + 64 * 1024])
+            except BlockingIOError:
+                with selectors.DefaultSelector() as selector:
+                    selector.register(fd, selectors.EVENT_WRITE)
+                    if not selector.select(remaining):
+                        raise TimeoutError("Vector worker request write timed out")
+
+    def _readline_with_timeout(self, proc: subprocess.Popen[str], deadline: float) -> str | None:
+        if proc.stdout is None:
+            return None
+        while True:
+            newline = self._stdout_buffer.find(b"\n")
+            if newline >= 0:
+                line = bytes(self._stdout_buffer[:newline])
+                del self._stdout_buffer[: newline + 1]
+                return line.decode("utf-8")
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Vector worker response timed out")
+            with selectors.DefaultSelector() as selector:
+                selector.register(proc.stdout.fileno(), selectors.EVENT_READ)
+                if not selector.select(remaining):
+                    raise TimeoutError("Vector worker response timed out")
+            chunk = os.read(proc.stdout.fileno(), 4096)
+            if not chunk:
+                if not self._stdout_buffer:
+                    return None
+                line = bytes(self._stdout_buffer)
+                self._stdout_buffer.clear()
+                return line.decode("utf-8")
+            self._stdout_buffer.extend(chunk)
 
     def is_alive(self) -> bool:
         return self._proc is not None and self._proc.poll() is None
@@ -111,16 +178,30 @@ class _SubprocessInferenceClient:
     def terminate(self) -> None:
         proc = self._proc
         self._proc = None
+        self._stdout_buffer.clear()
         if proc is not None:
             try:
                 if proc.poll() is None:
                     proc.terminate()
+                try:
                     proc.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+                    proc.wait()
             except Exception:
                 try:
-                    proc.kill()
+                    if proc.poll() is None:
+                        proc.kill()
+                    proc.wait()
                 except Exception:
                     pass
+            finally:
+                for stream in (proc.stdin, proc.stdout):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except Exception:
+                            pass
 
 
 def _now_wib_str() -> str:
@@ -230,6 +311,7 @@ class VectorRecallEngine:
         rerank_model: str | None = None,
         embed_fn: Callable[[list[str], bool], list[list[float]]] | None = None,
         rerank_fn: Callable[[str, list[dict[str, Any]]], list[dict[str, Any]]] | None = None,
+        resource_coordinator: Any | None = None,
         auto_init: bool = False,
     ) -> None:
         self.workspace_dir = Path(workspace_dir)
@@ -247,6 +329,7 @@ class VectorRecallEngine:
 
         self._custom_embed_fn = embed_fn
         self._custom_rerank_fn = rerank_fn
+        self.resource_coordinator = resource_coordinator
         self._embedder: Any = None
         self._embedder_error: str | None = None
         self._reranker: Any = None
@@ -397,6 +480,11 @@ class VectorRecallEngine:
     # ── Lazy ONNX Embedder & Reranker with Cgroup Memory Guard ────────────────
 
     def _is_memory_tight(self) -> bool:
+        if self.resource_coordinator is not None:
+            try:
+                return bool(self.resource_coordinator.memory_tight())
+            except Exception:
+                return True
         try:
             meminfo = Path("/proc/meminfo")
             if meminfo.is_file():
@@ -418,6 +506,31 @@ class VectorRecallEngine:
         except Exception:
             pass
         return False
+
+    @contextmanager
+    def _resource_admission(self, workload: str):
+        coordinator = self.resource_coordinator
+        if coordinator is None or coordinator.has_current_lease():
+            yield True, {}
+            return
+        lease, decision = coordinator.try_acquire_with_decision(workload)
+        if lease is None:
+            yield False, decision
+            return
+        with lease:
+            yield True, decision
+
+    def _resource_denied(self, workload: str, decision: dict[str, Any] | None = None) -> dict[str, Any]:
+        decision = decision or {}
+        return {
+            "ok": False,
+            "error": "resource_admission_denied",
+            "resource_denied": True,
+            "workload": workload,
+            "reason": decision.get("reason"),
+            "cgroup_observed": decision.get("cgroup_observed", False),
+            "fallback": "fts5",
+        }
 
     def release_models(self, *, reranker_only: bool = False) -> None:
         """Unload idle ONNX models / terminate isolated worker so OS reclaims native heap."""
@@ -632,6 +745,28 @@ class VectorRecallEngine:
         meta: dict[str, Any] | None = None,
         force: bool = False,
     ) -> bool:
+        with self._resource_admission("vector_embedding") as (admitted, _decision):
+            if not admitted:
+                return False
+            return self._upsert_document_admitted(
+                doc_key=doc_key,
+                kind=kind,
+                title=title,
+                text=text,
+                meta=meta,
+                force=force,
+            )
+
+    def _upsert_document_admitted(
+        self,
+        *,
+        doc_key: str,
+        kind: str,
+        title: str,
+        text: str,
+        meta: dict[str, Any] | None = None,
+        force: bool = False,
+    ) -> bool:
         """Chunk, embed, and upsert one logical document into Qdrant (skips if hash unchanged)."""
         if not self.enabled or self._circuit_is_open():
             return False
@@ -819,6 +954,27 @@ class VectorRecallEngine:
         top_k: int = 5,
         use_reranker: bool = True,
     ) -> tuple[list[dict[str, Any]], str]:
+        with self._resource_admission("vector_search") as (admitted, _decision):
+            if not admitted:
+                fts_hits = reciprocal_rank_fusion([], fts_candidates or [])[:top_k]
+                return fts_hits, "fts5_admission_denied" if fts_hits else "empty_admission_denied"
+            return self._hybrid_search_admitted(
+                query,
+                kinds=kinds,
+                fts_candidates=fts_candidates,
+                top_k=top_k,
+                use_reranker=use_reranker,
+            )
+
+    def _hybrid_search_admitted(
+        self,
+        query: str,
+        *,
+        kinds: list[str] | None = None,
+        fts_candidates: list[dict[str, Any]] | None = None,
+        top_k: int = 5,
+        use_reranker: bool = True,
+    ) -> tuple[list[dict[str, Any]], str]:
         """Full Hybrid Retrieval: Qdrant Semantic + SQLite FTS5 -> RRF -> Cross-Encoder Rerank."""
         fts_list = fts_candidates or []
         sem_list = self.semantic_search(query, kinds=kinds, limit=max(16, top_k * 3))
@@ -846,6 +1002,26 @@ class VectorRecallEngine:
     # ── Incremental Multi-Store Sync ──────────────────────────────────────────
 
     def sync_all(
+        self,
+        *,
+        learning_engine: Any | None = None,
+        second_brain: Any | None = None,
+        intel_engine: Any | None = None,
+        store: Any | None = None,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        with self._resource_admission("vector_sync") as (admitted, decision):
+            if not admitted:
+                return self._resource_denied("vector_sync", decision)
+            return self._sync_all_admitted(
+                learning_engine=learning_engine,
+                second_brain=second_brain,
+                intel_engine=intel_engine,
+                store=store,
+                force=force,
+            )
+
+    def _sync_all_admitted(
         self,
         *,
         learning_engine: Any | None = None,

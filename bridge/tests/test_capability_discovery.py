@@ -50,6 +50,18 @@ def test_dynamic_capability_discovery_respects_authorization_boundaries() -> Non
     id_names = {(s.get("function") or {}).get("name") for s in schemas_id}
     assert "get_campus_schedule" in id_names
 
+    # Research status is a poll of server-injected turn state; the model supplies no ID.
+    payload_research, schemas_research = discover_tools(
+        FRIDAY_TOOL_SCHEMAS,
+        query="check the current research session status",
+        domain="research",
+    )
+    research_names = {(s.get("function") or {}).get("name") for s in schemas_research}
+    assert "get_research_session" in research_names
+    research_schema = next(s for s in schemas_research if (s.get("function") or {}).get("name") == "get_research_session")
+    assert research_schema["function"]["parameters"]["properties"] == {}
+    assert payload_research["newly_loaded_count"] == len(schemas_research)
+
 
 def test_bound_tool_result_preserves_valid_json_under_budget() -> None:
     from tools.discovery import bound_tool_result

@@ -6,6 +6,7 @@ import io
 import json
 import os
 import tempfile
+from contextlib import contextmanager
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -14,6 +15,7 @@ from .models import ArtifactCapabilities, ArtifactFormat, ArtifactRecord, Artifa
 from .renderers import ArtifactRenderError, ArtifactRendererUnavailable, render_artifact
 from .store import ArtifactStore
 from .validation import validate_artifact
+from runtime_resources import ResourceAdmissionDenied
 
 _RENDERER_MODULES: dict[ArtifactFormat, tuple[str, ...]] = {
     ArtifactFormat.PDF: ("reportlab", "pypdf", "barcode"),
@@ -58,6 +60,23 @@ class ArtifactService:
 
     def __init__(self, store: ArtifactStore) -> None:
         self.store = store
+        self.resource_coordinator = None
+
+    @contextmanager
+    def _resource_admission(self, workload: str):
+        coordinator = self.resource_coordinator
+        if coordinator is None or coordinator.has_current_lease():
+            yield
+            return
+        lease, decision = coordinator.try_acquire_with_decision(workload)
+        if lease is None:
+            raise ResourceAdmissionDenied(
+                workload,
+                str(decision.get("reason") or "resource_admission_denied"),
+                cgroup_observed=bool(decision.get("cgroup_observed")),
+            )
+        with lease:
+            yield
 
     def capabilities(self) -> ArtifactCapabilities:
         formats = {
@@ -81,6 +100,24 @@ class ArtifactService:
         return ArtifactCapabilities(formats=formats, operations=operations, max_artifact_bytes=self.store.max_artifact_bytes)
 
     def create(
+        self,
+        spec: ArtifactSpec,
+        *,
+        conversation_id: str,
+        turn_id: str,
+        parent_id: str | None = None,
+        validation_metadata: dict[str, object] | None = None,
+    ) -> ArtifactRecord:
+        with self._resource_admission("artifact_render"):
+            return self._create_admitted(
+                spec,
+                conversation_id=conversation_id,
+                turn_id=turn_id,
+                parent_id=parent_id,
+                validation_metadata=validation_metadata,
+            )
+
+    def _create_admitted(
         self,
         spec: ArtifactSpec,
         *,
@@ -138,6 +175,10 @@ class ArtifactService:
         )
 
     def convert(self, artifact_id: str, target_format: str, *, turn_id: str) -> ArtifactRecord:
+        with self._resource_admission("artifact_convert"):
+            return self._convert_admitted(artifact_id, target_format, turn_id=turn_id)
+
+    def _convert_admitted(self, artifact_id: str, target_format: str, *, turn_id: str) -> ArtifactRecord:
         source = self.store.get(artifact_id)
         source_path = self.store.resolve_path(artifact_id)
         if source is None or source_path is None:

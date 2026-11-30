@@ -1,12 +1,19 @@
 import type {
   ArtifactRecord,
   ChatArtifactMeta,
+  ChatExecutionLimits,
   ChatProviderOverride,
   ChatThread,
 } from "@/types/nexus";
 
 const THREADS_KEY = "nexus_friday_threads_v1";
 const PROVIDER_KEY = "nexus_friday_provider_v1";
+const EXECUTION_LIMITS_KEY = "nexus_friday_execution_limits_v1";
+export const DEFAULT_CHAT_EXECUTION_LIMITS: ChatExecutionLimits = {
+  max_model_calls: 5,
+  max_output_tokens: 8192,
+  max_seconds: 180,
+};
 
 export type PreviewArtifactKind = "html" | "svg" | "json" | "csv" | "markdown" | "url";
 
@@ -128,6 +135,71 @@ export function saveProviderOverride(override: ChatProviderOverride): void {
     }
   } catch {
     // ignore storage errors
+  }
+}
+
+export function loadChatExecutionLimits(): ChatExecutionLimits {
+  if (typeof window === "undefined" || !window.localStorage) {
+    return { ...DEFAULT_CHAT_EXECUTION_LIMITS };
+  }
+  try {
+    const raw = window.localStorage.getItem(EXECUTION_LIMITS_KEY);
+    if (!raw) return { ...DEFAULT_CHAT_EXECUTION_LIMITS };
+    const parsed = JSON.parse(raw) as Partial<ChatExecutionLimits>;
+    const validInteger = (
+      value: unknown,
+      min: number,
+      max: number,
+      fallback: number,
+    ) =>
+      typeof value === "number" &&
+      Number.isInteger(value) &&
+      value >= min &&
+      value <= max
+        ? value
+        : fallback;
+    return {
+      max_model_calls: validInteger(
+        parsed.max_model_calls,
+        1,
+        5,
+        DEFAULT_CHAT_EXECUTION_LIMITS.max_model_calls,
+      ),
+      max_output_tokens: validInteger(
+        parsed.max_output_tokens,
+        256,
+        8192,
+        DEFAULT_CHAT_EXECUTION_LIMITS.max_output_tokens,
+      ),
+      max_seconds: validInteger(
+        parsed.max_seconds,
+        15,
+        180,
+        DEFAULT_CHAT_EXECUTION_LIMITS.max_seconds,
+      ),
+    };
+  } catch {
+    return { ...DEFAULT_CHAT_EXECUTION_LIMITS };
+  }
+}
+
+export function saveChatExecutionLimits(limits: ChatExecutionLimits): void {
+  if (typeof window === "undefined" || !window.localStorage) return;
+  const valid =
+    Number.isInteger(limits.max_model_calls) &&
+    limits.max_model_calls >= 1 &&
+    limits.max_model_calls <= 5 &&
+    Number.isInteger(limits.max_output_tokens) &&
+    limits.max_output_tokens >= 256 &&
+    limits.max_output_tokens <= 8192 &&
+    Number.isInteger(limits.max_seconds) &&
+    limits.max_seconds >= 15 &&
+    limits.max_seconds <= 180;
+  if (!valid) return;
+  try {
+    window.localStorage.setItem(EXECUTION_LIMITS_KEY, JSON.stringify(limits));
+  } catch {
+    // Ignore browser storage errors; server-side limits remain enforced.
   }
 }
 

@@ -14,6 +14,25 @@ from fastapi.testclient import TestClient
 from artifacts.service import ArtifactService
 from artifacts.store import ArtifactStore
 from friday_api import create_app
+from runtime_resources import ResourceSnapshot
+
+
+class _HealthyResourceProbe:
+    def read(self) -> ResourceSnapshot:
+        return ResourceSnapshot(
+            cgroup_path="/sys/fs/cgroup/system.slice/aoi.service",
+            cgroup_status="available",
+            memory_current_bytes=500,
+            memory_high_bytes=1_000,
+            memory_max_bytes=2_000,
+            memory_events={},
+            host_available_memory_bytes=2_000_000 * 1024,
+            swap_free_bytes=1_000_000 * 1024,
+            memory_pressure_some_avg10=0.0,
+            memory_pressure_full_avg10=0.0,
+            process_rss_bytes=100,
+            sampled_at=0.0,
+        )
 
 
 def _client(tmp_path: Path, monkeypatch, *, share: bool = False) -> TestClient:
@@ -25,6 +44,7 @@ def _client(tmp_path: Path, monkeypatch, *, share: bool = False) -> TestClient:
     store = ArtifactStore(tmp_path / "artifacts", tmp_path / "artifacts" / "catalogue.sqlite3")
     service = ArtifactService(store)
     app = create_app(workspace_dir=tmp_path / "workspace", api_token="api-secret", artifact_service=service)
+    app.state.ctx.resource_coordinator.probe = _HealthyResourceProbe()
     return TestClient(app)
 
 
@@ -86,6 +106,7 @@ def test_tokenless_chat_does_not_receive_artifact_service(tmp_path: Path, monkey
     monkeypatch.setenv("AOI_ARTIFACT_DB", str(tmp_path / "artifacts" / "catalogue.sqlite3"))
     service = ArtifactService(ArtifactStore(tmp_path / "artifacts", tmp_path / "artifacts" / "catalogue.sqlite3"))
     app = create_app(workspace_dir=tmp_path / "workspace", api_token="", artifact_service=service)
+    context = app.state.ctx
     seen: list[dict] = []
 
     async def fake_stream(**kwargs):
@@ -104,6 +125,9 @@ def test_tokenless_chat_does_not_receive_artifact_service(tmp_path: Path, monkey
     assert response.status_code == 200
     assert len(seen) == 1
     assert seen[0]["artifact_service"] is None
+    assert seen[0]["resource_coordinator"] is context.resource_coordinator
+    assert seen[0]["vector_engine"] is context.vector_engine
+    assert seen[0]["web_intel"] is context.web_intel
 
 
 def test_artifact_create_body_is_bounded(tmp_path: Path, monkeypatch) -> None:
@@ -482,3 +506,59 @@ def test_chat_stream_creates_restores_and_downloads_the_real_dummy_pdf(
         import asyncio
 
         asyncio.run(provider_client.aclose())
+
+
+def test_artifact_generation_returns_denied_without_renderer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from runtime_resources import ResourceSnapshot
+    import artifacts.service as artifact_service_module
+
+    client = _client(tmp_path, monkeypatch)
+    context = client.app.state.ctx
+
+    class HealthyProbe:
+        def read(self) -> ResourceSnapshot:
+            return ResourceSnapshot(
+                cgroup_path="/sys/fs/cgroup/system.slice/aoi.service",
+                cgroup_status="available",
+                memory_current_bytes=500,
+                memory_high_bytes=1000,
+                memory_max_bytes=2000,
+                memory_events={},
+                host_available_memory_bytes=2_000_000 * 1024,
+                swap_free_bytes=1_000_000 * 1024,
+                memory_pressure_some_avg10=0.0,
+                memory_pressure_full_avg10=0.0,
+                process_rss_bytes=100,
+                sampled_at=0.0,
+            )
+
+    context.resource_coordinator.probe = HealthyProbe()
+    lease = context.resource_coordinator.try_acquire("test-heavy-work")
+    assert lease is not None
+
+    def renderer_must_not_run(*_args, **_kwargs):
+        pytest.fail("artifact renderer ran despite an occupied heavy-work lease")
+
+    monkeypatch.setattr(artifact_service_module, "render_artifact", renderer_must_not_run)
+    try:
+        with client:
+            response = client.post(
+                "/api/artifacts",
+                headers={"Authorization": "Bearer api-secret"},
+                json={
+                    "conversation_id": "resource-test",
+                    "turn_id": "resource-test-turn",
+                    "spec": {
+                        "format": "txt",
+                        "title": "Resource admission test",
+                        "content": [{"type": "paragraph", "text": "A small document."}],
+                    },
+                },
+            )
+    finally:
+        lease.close()
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["error"] == "resource_admission_denied"

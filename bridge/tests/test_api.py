@@ -643,6 +643,60 @@ def test_chat_status_and_stream_local_brain_fallback(
     assert "```html" in raw_text
 
 
+def test_chat_stream_rejects_limits_above_server_ceiling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import friday_api
+    from friday_api import create_app
+
+    async def empty_stream(**_kwargs):
+        if False:
+            yield "done", {}
+
+    monkeypatch.setattr(friday_api, "stream_friday_chat", empty_stream)
+    app = create_app(workspace_dir=tmp_path / "limits", live_mode=False)
+    client = TestClient(app)
+    base_payload = {"messages": [{"role": "user", "content": "Check the execution limits"}]}
+
+    for field, value in (
+        ("max_model_calls", 6),
+        ("max_output_tokens", 8193),
+        ("max_seconds", 181),
+    ):
+        response = client.post("/api/chat/stream", json={**base_payload, field: value})
+        assert response.status_code == 422, f"Expected {field}={value} to be rejected"
+
+
+def test_chat_stream_passes_valid_execution_limits_to_turn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import friday_api
+    from friday_api import create_app
+
+    captured: dict[str, object] = {}
+
+    async def fake_stream(**kwargs):
+        captured.update(kwargs)
+        yield "done", {"full_text": "Ready."}
+
+    monkeypatch.setattr(friday_api, "stream_friday_chat", fake_stream)
+    app = create_app(workspace_dir=tmp_path / "limits", live_mode=False)
+    client = TestClient(app)
+    response = client.post(
+        "/api/chat/stream",
+        json={
+            "messages": [{"role": "user", "content": "Check the execution limits"}],
+            "max_model_calls": 3,
+            "max_output_tokens": 2048,
+            "max_seconds": 60,
+        },
+    )
+
+    assert response.status_code == 200
+    limits = captured["execution_limits"]
+    assert limits.max_model_calls == 3
+    assert limits.max_output_tokens == 2048
+    assert limits.max_seconds == 60
+
+
 def test_chat_provider_defaults_to_ariaseta_fastest_deepseek(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1700,6 +1754,24 @@ def test_ocr_engine_line_grouping_api_and_fallback(tmp_path: Path) -> None:
     import base64 as _b64
     from friday_api import create_app
     from ocr_engine import _group_boxes_into_lines
+    from runtime_resources import ResourceSnapshot
+
+    class HealthyProbe:
+        def read(self) -> ResourceSnapshot:
+            return ResourceSnapshot(
+                cgroup_path="/sys/fs/cgroup/system.slice/aoi.service",
+                cgroup_status="available",
+                memory_current_bytes=500,
+                memory_high_bytes=1_000,
+                memory_max_bytes=2_000,
+                memory_events={},
+                host_available_memory_bytes=2_000_000 * 1024,
+                swap_free_bytes=1_000_000 * 1024,
+                memory_pressure_some_avg10=0.0,
+                memory_pressure_full_avg10=0.0,
+                process_rss_bytes=100,
+                sampled_at=0.0,
+            )
 
     # 1. Reading-order box grouping (top-to-bottom, left-to-right, low-conf filtered)
     raw_boxes = [
@@ -1716,6 +1788,7 @@ def test_ocr_engine_line_grouping_api_and_fallback(tmp_path: Path) -> None:
     # 2. REST API /api/ocr/status and /api/ocr/extract
     ws = _seed_workspace(tmp_path)
     app = create_app(workspace_dir=ws, live_mode=False)
+    app.state.ctx.resource_coordinator.probe = HealthyProbe()
     client = TestClient(app)
 
     st = client.get("/api/ocr/status")
@@ -1908,6 +1981,502 @@ def test_proactive_hub_all_nine_features(tmp_path: Path) -> None:
     ww = client.post("/api/ops/wrapped/weekly", json={"send_to_telegram": False})
     assert ww.status_code == 200 and ww.json()["ok"] is True
     assert "AOI Weekly Wrapped" in ww.json()["markdown"]
+
+
+def test_ocr_and_vector_sync_return_denied_without_work(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from friday_api import create_app
+    from runtime_resources import ResourceSnapshot
+
+    class HealthyProbe:
+        def read(self) -> ResourceSnapshot:
+            return ResourceSnapshot(
+                cgroup_path="/sys/fs/cgroup/system.slice/aoi.service",
+                cgroup_status="available",
+                memory_current_bytes=500,
+                memory_high_bytes=1000,
+                memory_max_bytes=2000,
+                memory_events={},
+                host_available_memory_bytes=2_000_000 * 1024,
+                swap_free_bytes=1_000_000 * 1024,
+                memory_pressure_some_avg10=0.0,
+                memory_pressure_full_avg10=0.0,
+                process_rss_bytes=100,
+                sampled_at=0.0,
+            )
+
+    app = create_app(workspace_dir=tmp_path / "workspace", api_token="resource-test")
+    context = app.state.ctx
+    context.resource_coordinator.probe = HealthyProbe()
+    lease = context.resource_coordinator.try_acquire("test-heavy-work")
+    assert lease is not None
+
+    def ocr_must_not_run(*_args, **_kwargs):
+        pytest.fail("OCR ran despite an occupied heavy-work lease")
+
+    sync_admissions: list[bool] = []
+
+    def sync_with_route_lease(**_kwargs):
+        assert context.resource_coordinator.has_current_lease()
+        sync_admissions.append(True)
+        return {"ok": True, "borrowed_route_lease": True}
+
+    import ocr_engine
+
+    monkeypatch.setattr(ocr_engine, "_ocr_image_bytes_admitted", ocr_must_not_run)
+    monkeypatch.setattr(context.vector_engine, "_sync_all_admitted", sync_with_route_lease)
+
+    try:
+        with TestClient(app) as client:
+            headers = {"Authorization": "Bearer resource-test"}
+            ocr = client.post(
+                "/api/ocr/extract",
+                headers=headers,
+                json={"data_base64": "aGVsbG8=", "mime_type": "image/png", "filename": "tiny.png"},
+            )
+            vector_sync = client.post("/api/vector/sync", headers=headers)
+    finally:
+        lease.close()
+
+    assert ocr.status_code == 503
+    assert ocr.json()["error"] == "resource_admission_denied"
+    assert vector_sync.status_code == 503
+    assert vector_sync.json()["error"] == "resource_admission_denied"
+    assert sync_admissions == []
+
+    with TestClient(app) as client:
+        admitted_sync = client.post(
+            "/api/vector/sync",
+            headers={"Authorization": "Bearer resource-test"},
+        )
+    assert admitted_sync.status_code == 200
+    assert admitted_sync.json()["borrowed_route_lease"] is True
+    assert sync_admissions == [True]
+
+
+def test_brain_pdf_upload_is_denied_before_conversion(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from friday_api import create_app
+    from runtime_resources import ResourceSnapshot
+    import brain_notes
+
+    class HealthyProbe:
+        def read(self) -> ResourceSnapshot:
+            return ResourceSnapshot(
+                cgroup_path="/sys/fs/cgroup/system.slice/aoi.service",
+                cgroup_status="available",
+                memory_current_bytes=500,
+                memory_high_bytes=1000,
+                memory_max_bytes=2000,
+                memory_events={},
+                host_available_memory_bytes=2_000_000 * 1024,
+                swap_free_bytes=1_000_000 * 1024,
+                memory_pressure_some_avg10=0.0,
+                memory_pressure_full_avg10=0.0,
+                process_rss_bytes=100,
+                sampled_at=0.0,
+            )
+
+    app = create_app(workspace_dir=tmp_path / "workspace", api_token="resource-test")
+    context = app.state.ctx
+    context.resource_coordinator.probe = HealthyProbe()
+    active = context.resource_coordinator.try_acquire("vector_sync")
+    assert active is not None
+
+    conversions: list[bool] = []
+
+    def record_conversion(*_args, **_kwargs):
+        conversions.append(True)
+        return "Extracted PDF text"
+
+    monkeypatch.setattr(brain_notes, "_extract_pdf_text_basic", record_conversion)
+    try:
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/brain/notes/upload",
+                headers={"Authorization": "Bearer resource-test"},
+                json={"filename": "upload.pdf", "data_base64": "JVBERi0xLjQ="},
+            )
+    finally:
+        active.close()
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["error"] == "resource_admission_denied"
+    assert conversions == []
+
+
+def test_brain_folder_pdf_scan_returns_structured_admission_denial(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from friday_api import create_app
+    from runtime_resources import ResourceSnapshot
+    import brain_notes
+
+    class HealthyProbe:
+        def read(self) -> ResourceSnapshot:
+            return ResourceSnapshot(
+                cgroup_path="/sys/fs/cgroup/system.slice/aoi.service",
+                cgroup_status="available",
+                memory_current_bytes=500,
+                memory_high_bytes=1000,
+                memory_max_bytes=2000,
+                memory_events={},
+                host_available_memory_bytes=2_000_000 * 1024,
+                swap_free_bytes=1_000_000 * 1024,
+                memory_pressure_some_avg10=0.0,
+                memory_pressure_full_avg10=0.0,
+                process_rss_bytes=100,
+                sampled_at=0.0,
+            )
+
+    workspace = tmp_path / "workspace"
+    notes = workspace / "notes"
+    notes.mkdir(parents=True)
+    (notes / "scan.pdf").write_bytes(b"%PDF-test")
+    app = create_app(workspace_dir=workspace, api_token="resource-test")
+    coordinator = app.state.ctx.resource_coordinator
+    coordinator.probe = HealthyProbe()
+    active = coordinator.try_acquire("vector_sync")
+    assert active is not None
+
+    conversions: list[bool] = []
+
+    def record_conversion(*_args, **_kwargs):
+        conversions.append(True)
+        return "should not run"
+
+    monkeypatch.setattr(brain_notes, "_extract_pdf_text_basic", record_conversion)
+    try:
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/brain/sync",
+                headers={"Authorization": "Bearer resource-test"},
+            )
+    finally:
+        active.close()
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["error"] == "resource_admission_denied"
+    assert conversions == []
+
+
+def test_quick_drop_image_is_not_saved_when_ocr_is_denied(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from friday_api import create_app
+    from runtime_resources import ResourceSnapshot
+    import ocr_engine
+
+    class HealthyProbe:
+        def read(self) -> ResourceSnapshot:
+            return ResourceSnapshot(
+                cgroup_path="/sys/fs/cgroup/system.slice/aoi.service",
+                cgroup_status="available",
+                memory_current_bytes=500,
+                memory_high_bytes=1000,
+                memory_max_bytes=2000,
+                memory_events={},
+                host_available_memory_bytes=2_000_000 * 1024,
+                swap_free_bytes=1_000_000 * 1024,
+                memory_pressure_some_avg10=0.0,
+                memory_pressure_full_avg10=0.0,
+                process_rss_bytes=100,
+                sampled_at=0.0,
+            )
+
+    app = create_app(workspace_dir=tmp_path / "workspace", api_token="resource-test")
+    context = app.state.ctx
+    context.resource_coordinator.probe = HealthyProbe()
+    active = context.resource_coordinator.try_acquire("vector_sync")
+    assert active is not None
+
+    def ocr_must_not_run(*_args, **_kwargs):
+        pytest.fail("Quick Drop image OCR ran despite occupied shared admission")
+
+    monkeypatch.setattr(ocr_engine, "_ocr_image_bytes_admitted", ocr_must_not_run)
+    try:
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/ops/drops",
+                headers={"Authorization": "Bearer resource-test"},
+                json={
+                    "file_name": "photo.png",
+                    "mime_type": "image/png",
+                    "data_base64": "aGVsbG8=",
+                },
+            )
+    finally:
+        active.close()
+
+    assert response.status_code == 503
+    assert response.json()["detail"]["error"] == "resource_admission_denied"
+    assert context.ops_engine.list_drops() == []
+    assert not context.ops_engine.drops_dir.exists()
+
+
+def test_telegram_image_denial_is_reported_and_left_unseen(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from friday_api import create_app
+    from runtime_resources import ResourceSnapshot
+    import ocr_engine
+
+    class HealthyProbe:
+        def read(self) -> ResourceSnapshot:
+            return ResourceSnapshot(
+                cgroup_path="/sys/fs/cgroup/system.slice/aoi.service",
+                cgroup_status="available",
+                memory_current_bytes=500,
+                memory_high_bytes=1000,
+                memory_max_bytes=2000,
+                memory_events={},
+                host_available_memory_bytes=2_000_000 * 1024,
+                swap_free_bytes=1_000_000 * 1024,
+                memory_pressure_some_avg10=0.0,
+                memory_pressure_full_avg10=0.0,
+                process_rss_bytes=100,
+                sampled_at=0.0,
+            )
+
+    app = create_app(workspace_dir=tmp_path / "workspace", api_token="resource-test")
+    context = app.state.ctx
+    context.resource_coordinator.probe = HealthyProbe()
+    active = context.resource_coordinator.try_acquire("vector_sync")
+    assert active is not None
+    inbound = context.workspace_dir / "media" / "inbound"
+    inbound.mkdir(parents=True)
+    photo = inbound / "photo.png"
+    photo.write_bytes(b"image payload")
+
+    def ocr_must_not_run(*_args, **_kwargs):
+        pytest.fail("Telegram image OCR ran despite occupied shared admission")
+
+    monkeypatch.setattr(ocr_engine, "_ocr_image_bytes_admitted", ocr_must_not_run)
+    try:
+        with TestClient(app) as client:
+            response = client.post(
+                "/api/ops/telegram/sync-inbound",
+                headers={"Authorization": "Bearer resource-test"},
+            )
+    finally:
+        active.close()
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["resource_denied"] is True
+    assert payload["ingested_count"] == 0
+    assert payload["denied"][0]["source"] == "photo.png"
+    conn = context.ops_engine._connect()
+    try:
+        seen = conn.execute(
+            "SELECT COUNT(*) FROM telegram_inbound_seen WHERE source = 'openclaw_media'"
+        ).fetchone()[0]
+    finally:
+        conn.close()
+    assert seen == 0
+
+
+def test_cancelled_ocr_request_keeps_lease_until_worker_finishes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    import httpx
+    import ocr_engine
+    from friday_api import create_app
+    from runtime_resources import ResourceCoordinator, ResourceSnapshot
+
+    class HealthyProbe:
+        def read(self) -> ResourceSnapshot:
+            return ResourceSnapshot(
+                cgroup_path="/sys/fs/cgroup/system.slice/aoi.service",
+                cgroup_status="available",
+                memory_current_bytes=500,
+                memory_high_bytes=1000,
+                memory_max_bytes=2000,
+                memory_events={},
+                host_available_memory_bytes=2_000_000 * 1024,
+                swap_free_bytes=1_000_000 * 1024,
+                memory_pressure_some_avg10=0.0,
+                memory_pressure_full_avg10=0.0,
+                process_rss_bytes=100,
+                sampled_at=0.0,
+            )
+
+    async def exercise_cancellation() -> None:
+        started = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+
+        def slow_ocr(*_args, **_kwargs):
+            started.set()
+            assert release.wait(timeout=5)
+            finished.set()
+            return {"ok": True, "text": "done"}
+
+        monkeypatch.setattr(ocr_engine, "_ocr_image_bytes_admitted", slow_ocr)
+        app = create_app(workspace_dir=tmp_path / "workspace", live_mode=False)
+        app.state.ctx.resource_coordinator.probe = HealthyProbe()
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            request = asyncio.create_task(
+                client.post(
+                    "/api/ocr/extract",
+                    json={
+                        "data_base64": "aGVsbG8=",
+                        "mime_type": "image/png",
+                        "filename": "tiny.png",
+                    },
+                )
+            )
+            try:
+                assert await asyncio.to_thread(started.wait, 2)
+                request.cancel()
+                try:
+                    await request
+                except asyncio.CancelledError:
+                    pass
+
+                coordinator: ResourceCoordinator = app.state.ctx.resource_coordinator
+                assert coordinator.try_acquire("second_heavy_work") is None
+                release.set()
+                assert await asyncio.to_thread(finished.wait, 2)
+
+                admitted = None
+                for _ in range(100):
+                    admitted = coordinator.try_acquire("after_worker_finished")
+                    if admitted is not None:
+                        break
+                    await asyncio.sleep(0.01)
+                assert admitted is not None
+                admitted.close()
+            finally:
+                release.set()
+                if not request.done():
+                    request.cancel()
+
+    asyncio.run(exercise_cancellation())
+
+
+def test_cancelled_vector_sync_request_keeps_lease_until_worker_finishes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import threading
+
+    import httpx
+    from friday_api import create_app
+    from runtime_resources import ResourceCoordinator, ResourceSnapshot
+
+    class HealthyProbe:
+        def read(self) -> ResourceSnapshot:
+            return ResourceSnapshot(
+                cgroup_path="/sys/fs/cgroup/system.slice/aoi.service",
+                cgroup_status="available",
+                memory_current_bytes=500,
+                memory_high_bytes=1000,
+                memory_max_bytes=2000,
+                memory_events={},
+                host_available_memory_bytes=2_000_000 * 1024,
+                swap_free_bytes=1_000_000 * 1024,
+                memory_pressure_some_avg10=0.0,
+                memory_pressure_full_avg10=0.0,
+                process_rss_bytes=100,
+                sampled_at=0.0,
+            )
+
+    async def exercise_cancellation() -> None:
+        started = threading.Event()
+        release = threading.Event()
+        finished = threading.Event()
+
+        def slow_sync(**_kwargs):
+            started.set()
+            assert release.wait(timeout=5)
+            finished.set()
+            return {"ok": True}
+
+        app = create_app(workspace_dir=tmp_path / "workspace", live_mode=False)
+        app.state.ctx.resource_coordinator.probe = HealthyProbe()
+        monkeypatch.setattr(app.state.ctx.vector_engine, "_sync_all_admitted", slow_sync)
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            request = asyncio.create_task(client.post("/api/vector/sync"))
+            try:
+                assert await asyncio.to_thread(started.wait, 2)
+                request.cancel()
+                try:
+                    await request
+                except asyncio.CancelledError:
+                    pass
+
+                coordinator: ResourceCoordinator = app.state.ctx.resource_coordinator
+                assert coordinator.try_acquire("second_heavy_work") is None
+                release.set()
+                assert await asyncio.to_thread(finished.wait, 2)
+
+                admitted = None
+                for _ in range(100):
+                    admitted = coordinator.try_acquire("after_worker_finished")
+                    if admitted is not None:
+                        break
+                    await asyncio.sleep(0.01)
+                assert admitted is not None
+                admitted.close()
+            finally:
+                release.set()
+                if not request.done():
+                    request.cancel()
+
+    asyncio.run(exercise_cancellation())
+
+
+def test_resource_admission_stats_are_authenticated_and_include_denials(tmp_path: Path) -> None:
+    from friday_api import create_app
+    from runtime_resources import ResourceSnapshot
+
+    class HealthyProbe:
+        def read(self) -> ResourceSnapshot:
+            return ResourceSnapshot(
+                cgroup_path="/sys/fs/cgroup/system.slice/aoi.service",
+                cgroup_status="available",
+                memory_current_bytes=500,
+                memory_high_bytes=1000,
+                memory_max_bytes=2000,
+                memory_events={},
+                host_available_memory_bytes=2_000_000 * 1024,
+                swap_free_bytes=1_000_000 * 1024,
+                memory_pressure_some_avg10=0.0,
+                memory_pressure_full_avg10=0.0,
+                process_rss_bytes=100,
+                sampled_at=0.0,
+            )
+
+    app = create_app(workspace_dir=tmp_path / "workspace", live_mode=False, api_token="resource-test")
+    coordinator = app.state.ctx.resource_coordinator
+    coordinator.probe = HealthyProbe()
+    active = coordinator.try_acquire("vector_sync")
+    assert active is not None
+    denied, decision = coordinator.try_acquire_with_decision("browser")
+    assert denied is None
+
+    try:
+        with TestClient(app) as client:
+            assert client.get("/api/resources/admission").status_code == 401
+            response = client.get(
+                "/api/resources/admission",
+                headers={"Authorization": "Bearer resource-test"},
+            )
+    finally:
+        active.close()
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["active_workload"] == "vector_sync"
+    assert body["denials"][-1]["workload"] == "browser"
+    assert body["denials"][-1]["reason"] == decision["reason"]
 
 
 

@@ -53,6 +53,7 @@ async def _call_ariaseta_llm(
     *,
     max_tokens: int = 1200,
     temperature: float = 0.35,
+    execution_budget: Any | None = None,
 ) -> str:
     """Call the primary Ariaseta DeepSeek router cleanly (never touches GEMINI_API_KEY)."""
     if os.getenv("PYTEST_CURRENT_TEST"):
@@ -74,30 +75,95 @@ async def _call_ariaseta_llm(
         "User-Agent": "aoi/1.0",
     }
     try:
-        async with httpx.AsyncClient(timeout=35.0) as client:
+        timeout = 35.0
+        if execution_budget is not None:
+            timeout = min(timeout, execution_budget.remaining_seconds())
+            if timeout <= 0:
+                return ""
+        async with httpx.AsyncClient(timeout=timeout) as client:
             for model_id in models[:4]:
                 try:
+                    request_max_tokens = max_tokens
+                    if execution_budget is not None:
+                        if not execution_budget.reserve_call("tool"):
+                            break
+                        request_max_tokens = execution_budget.reserve_output_tokens(model_id, max_tokens)
+                        if request_max_tokens <= 0:
+                            break
+                        timeout = min(35.0, execution_budget.remaining_seconds())
+                        if timeout <= 0:
+                            break
+                    request_kwargs: dict[str, Any] = {}
+                    if execution_budget is not None:
+                        request_kwargs["timeout"] = timeout
                     resp = await client.post(
                         f"{base_url}/chat/completions",
                         headers=headers,
                         json={
                             "model": model_id,
                             "temperature": temperature,
-                            "max_tokens": max_tokens,
+                            "max_tokens": request_max_tokens,
                             "messages": [
                                 {"role": "system", "content": system_prompt},
                                 {"role": "user", "content": user_prompt},
                             ],
                         },
+                        **request_kwargs,
                     )
+                    try:
+                        payload = resp.json()
+                    except ValueError:
+                        payload = {}
+                    usage = payload.get("usage") if isinstance(payload, dict) else None
+                    choices = payload.get("choices") or [] if isinstance(payload, dict) else []
+                    txt = str((choices[0].get("message") or {}).get("content") or "").strip() if choices else ""
+                    if execution_budget is not None and isinstance(usage, dict):
+                        execution_budget.observe_usage(
+                            model_id,
+                            {
+                                **usage,
+                                "phase": "tool",
+                                "call_kind": "nested_tool",
+                                "status": "success" if resp.status_code == 200 and txt else "failed_candidate",
+                            },
+                        )
                     if resp.status_code != 200:
+                        if execution_budget is not None and not execution_budget.should_continue(
+                            task_complete=False,
+                            unresolved=True,
+                            evidence_gap=True,
+                            progress_signature=None,
+                            error=True,
+                        ):
+                            break
                         continue
-                    choices = resp.json().get("choices") or []
-                    if choices:
-                        txt = str((choices[0].get("message") or {}).get("content") or "").strip()
-                        if txt:
-                            return txt
+                    if txt:
+                        if execution_budget is not None:
+                            execution_budget.should_continue(
+                                task_complete=False,
+                                unresolved=True,
+                                evidence_gap=True,
+                                progress_signature=hashlib.sha256(txt.encode("utf-8")).hexdigest(),
+                                error=False,
+                            )
+                        return txt
+                    if execution_budget is not None and not execution_budget.should_continue(
+                        task_complete=False,
+                        unresolved=True,
+                        evidence_gap=True,
+                        progress_signature=None,
+                        error=True,
+                    ):
+                        break
                 except (httpx.RequestError, ValueError):
+                    if execution_budget is not None and not execution_budget.should_continue(
+                        task_complete=False,
+                        unresolved=True,
+                        evidence_gap=True,
+                        progress_signature=None,
+                        error=True,
+                    ):
+                        break
                     continue
     except Exception:
         return ""
@@ -821,24 +887,49 @@ class ProactiveEngine:
         self,
         *,
         url: str,
+        web_intel: Any | None = None,
         second_brain: Any | None = None,
         vector_engine: Any | None = None,
         ops_engine: Any | None = None,
         send_to_telegram: bool = False,
+        execution_budget: Any | None = None,
     ) -> dict[str, Any]:
         """Fetch YouTube/TikTok/article URL, distill 5-bullet TL;DR via Ariaseta, save to Second Brain + Qdrant."""
         clean_url = url.strip()
         if not clean_url.startswith(("http://", "https://")):
             raise ValueError("URL must start with http:// or https://")
+        from web_intelligence import validate_public_url
+
+        safe, validated_url = validate_public_url(clean_url, resolve_dns=False)
+        if not safe:
+            return {"ok": False, "url": clean_url, "error": f"SSRF blocked: {validated_url}", "blocked": True}
+        clean_url = validated_url
 
         from media_engine import analyze_media
 
-        is_media = any(d in clean_url.lower() for d in ("youtube.com", "youtu.be", "tiktok.com", "spotify.com", "vimeo.com"))
+        host = (urllib.parse.urlsplit(clean_url).hostname or "").lower().rstrip(".")
+        is_media = any(
+            host == domain or host.endswith("." + domain)
+            for domain in ("youtube.com", "youtu.be", "tiktok.com", "spotify.com", "vimeo.com")
+        )
         title = clean_url
         raw_text = ""
 
         if is_media:
-            meta = await analyze_media(clean_url, "Extract key takeaways and main points.")
+            media_safe, media_url = validate_public_url(clean_url)
+            if not media_safe:
+                return {"ok": False, "url": clean_url, "error": f"SSRF blocked: {media_url}", "blocked": True}
+            clean_url = media_url
+            if execution_budget is not None:
+                remaining = execution_budget.remaining_seconds()
+                if remaining <= 0:
+                    return {"ok": False, "url": clean_url, "error": "execution time limit reached"}
+                meta = await asyncio.wait_for(
+                    analyze_media(clean_url, "Extract key takeaways and main points."),
+                    timeout=remaining,
+                )
+            else:
+                meta = await analyze_media(clean_url, "Extract key takeaways and main points.")
             title = str(meta.get("title") or clean_url)
             raw_text = (
                 f"Title: {title}\nCreator: {meta.get('creator')}\nUploaded: {meta.get('upload_date')}\n"
@@ -850,15 +941,34 @@ class ProactiveEngine:
                 raw_text = "Sample article content about distributed systems and Qdrant hybrid search."
             else:
                 try:
-                    async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
-                        resp = await client.get(clean_url, headers={"User-Agent": "Mozilla/5.0 AOI-Digest/1.0"})
-                    html_txt = resp.text[:180_000]
-                    tm = re.search(r"<title[^>]*>([^<]{1,200})</title>", html_txt, re.I)
-                    if tm:
-                        title = html_lib.unescape(tm.group(1)).strip()
-                    stripped = re.sub(r"<(script|style|noscript)[^>]*>[\s\S]*?</\1>", " ", html_txt, flags=re.I)
-                    stripped = re.sub(r"<[^>]+>", " ", stripped)
-                    raw_text = re.sub(r"\s+", " ", html_lib.unescape(stripped)).strip()[:9000]
+                    fetcher = web_intel
+                    if fetcher is None:
+                        from web_intelligence import WebIntelligenceEngine
+
+                        fetcher = WebIntelligenceEngine(self.workspace_dir, auto_init=False)
+                    fetch = fetcher.fetch_url(
+                        clean_url,
+                        allow_browser_escalation=False,
+                        max_chars=9000,
+                    )
+                    if execution_budget is not None:
+                        timeout = execution_budget.remaining_seconds()
+                        if timeout <= 0:
+                            return {"ok": False, "url": clean_url, "error": "execution time limit reached"}
+                        fetched = await asyncio.wait_for(fetch, timeout=timeout)
+                    else:
+                        fetched = await fetch
+                    if not fetched.get("ok"):
+                        return {
+                            "ok": False,
+                            "url": clean_url,
+                            "error": str(fetched.get("error") or "Failed to retrieve page"),
+                            "blocked": bool(fetched.get("blocked")),
+                        }
+                    title = str(fetched.get("title") or clean_url)
+                    raw_text = str(fetched.get("text") or "")[:9000]
+                    if not raw_text.strip():
+                        return {"ok": False, "url": clean_url, "error": "No readable article text was extracted"}
                 except Exception as exc:
                     return {"ok": False, "url": clean_url, "error": f"Failed to fetch URL: {exc}"}
 
@@ -867,6 +977,7 @@ class ProactiveEngine:
             "plus 1 'Why It Matters' takeaway in clean Indonesian/English. No fluff, no emojis.",
             f"URL: {clean_url}\nSource Content:\n{raw_text[:7000]}",
             max_tokens=700,
+            execution_budget=execution_budget,
         )
         if not tldr:
             tldr = raw_text[:800] or f"Saved bookmark: {title} ({clean_url})"

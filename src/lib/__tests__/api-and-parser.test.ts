@@ -149,8 +149,12 @@ describe("nexusApi native artifacts", () => {
       .mockResolvedValueOnce(new Response("%PDF download", { status: 200, headers: { "Content-Type": "application/pdf" } }));
 
     await expect(nexusApi.fetchArtifactMetadata(record.id)).resolves.toEqual(record);
-    await expect(nexusApi.previewArtifact(record.id)).resolves.toBeInstanceOf(Blob);
-    await expect(nexusApi.downloadArtifact(record.id)).resolves.toBeInstanceOf(Blob);
+    const preview = await nexusApi.previewArtifact(record.id);
+    const download = await nexusApi.downloadArtifact(record.id);
+    expect(preview.type).toBe("application/pdf");
+    expect(await preview.text()).toBe("%PDF preview");
+    expect(download.type).toBe("application/pdf");
+    expect(await download.text()).toBe("%PDF download");
 
     expect(fetchSpy.mock.calls.map(([url, init]) => [url, init?.method ?? "GET"])).toEqual([
       [`/api/artifacts/${record.id}`, "GET"],

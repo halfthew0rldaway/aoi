@@ -16,6 +16,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from runtime_resources import ResourceAdmissionDenied
 
 import httpx
 
@@ -338,6 +339,11 @@ async def execute_friday_tool(
     artifact_service: Any | None = None,
     conversation_id: str | None = None,
     turn_id: str | None = None,
+    research_session_id: str | None = None,
+    execution_budget: Any | None = None,
+    resource_coordinator: Any | None = None,
+    vector_engine: Any | None = None,
+    web_intel: Any | None = None,
 ) -> str:
     """Execute one allowlisted tool cleanly and return compact JSON string."""
     args: dict[str, Any] = {}
@@ -350,6 +356,30 @@ async def execute_friday_tool(
                 args = parsed
         except json.JSONDecodeError:
             args = {}
+
+    research_session_id = str(research_session_id or turn_id or "").strip() or None
+
+    def _web_engine() -> Any:
+        if web_intel is not None:
+            return web_intel
+        from web_intelligence import WebIntelligenceEngine
+
+        return WebIntelligenceEngine(
+            store.workspace_dir,
+            auto_init=False,
+            resource_coordinator=resource_coordinator,
+        )
+
+    def _vector_recall_engine() -> Any:
+        if vector_engine is not None:
+            return vector_engine
+        from vector_engine import VectorRecallEngine
+
+        return VectorRecallEngine(
+            store.workspace_dir,
+            auto_init=False,
+            resource_coordinator=resource_coordinator,
+        )
 
     try:
         if name in {
@@ -565,9 +595,7 @@ async def execute_friday_tool(
                 return json.dumps({"error": "query is required"})
             if _is_test_or_disabled():
                 return json.dumps({"query": query, "web_results": [], "news_results": [], "simulated": True})
-            from web_intelligence import WebIntelligenceEngine
-
-            we = WebIntelligenceEngine(store.workspace_dir, auto_init=False)
+            we = _web_engine()
             cat_map = {"general": "general", "news": "news", "tech": "docs"}
             res = await we.search(query, category=cat_map.get(focus, "general"), limit=8)
             return json.dumps(res, ensure_ascii=False)
@@ -581,26 +609,64 @@ async def execute_friday_tool(
                 return json.dumps({"ok": False, "error": info, "blocked": True})
             if _is_test_or_disabled():
                 return json.dumps({"ok": True, "url": info, "simulated": True})
-            we = WebIntelligenceEngine(store.workspace_dir, auto_init=False)
-            res = await we.fetch_url(info, allow_browser_escalation=True, max_chars=7500)
+            we = _web_engine()
+            res = await we.fetch_url(
+                info,
+                force_refresh=bool(args.get("force_refresh")),
+                allow_browser_escalation=True,
+                max_chars=7500,
+                research_session_id=research_session_id,
+            )
             return json.dumps(res, ensure_ascii=False)
+
+        if name == "get_research_session":
+            if not research_session_id:
+                return json.dumps({"ok": False, "error": "research_session_unavailable"})
+            we = _web_engine()
+            session = we.get_research_session(research_session_id)
+            if session is None:
+                return json.dumps(
+                    {"ok": False, "error": "research_session_not_found", "session_id": research_session_id},
+                    ensure_ascii=False,
+                )
+            return json.dumps({"ok": True, "session": session}, ensure_ascii=False)
 
         if name == "browse_page":
             raw_url = str(args.get("url") or "").strip()
-            from web_intelligence import WebIntelligenceEngine
-
-            we = WebIntelligenceEngine(store.workspace_dir, auto_init=False)
+            we = _web_engine()
             res = await we.browse_page(raw_url, max_chars=7500)
             return json.dumps(res, ensure_ascii=False)
 
         if name == "get_web_cache_stats":
-            from web_intelligence import WebIntelligenceEngine
-
-            we = WebIntelligenceEngine(store.workspace_dir, auto_init=False)
+            we = _web_engine()
             return json.dumps(
                 {"capabilities": we.get_capabilities(), "cache": we.get_cache_stats()},
                 ensure_ascii=False,
             )
+
+        if name == "load_research_source":
+            source_id = str(args.get("source_id") or "").strip()
+            if not source_id:
+                return json.dumps({"ok": False, "error": "source_id_required"})
+            if not research_session_id:
+                return json.dumps({"ok": False, "error": "research_session_unavailable"})
+            we = _web_engine()
+            source = we.load_research_source(research_session_id, source_id)
+            if source is None:
+                return json.dumps({"ok": False, "error": "source_not_found", "source_id": source_id})
+            if source.get("text_status") != "stored":
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "error": source.get("error") or "source_text_unavailable",
+                        "source_id": source_id,
+                        "title": source.get("title"),
+                        "url": source.get("canonical_url"),
+                        "text_status": source.get("text_status"),
+                    },
+                    ensure_ascii=False,
+                )
+            return json.dumps({"ok": True, **source}, ensure_ascii=False)
 
         if name == "research_grounded":
             query = str(args.get("query") or "").strip()
@@ -1078,15 +1144,14 @@ async def execute_friday_tool(
         if name == "run_deep_research":
             from brain_notes import SecondBrainStore
             from personal_os import PersonalOSEngine
-            from vector_engine import VectorRecallEngine
-            from web_intelligence import WebIntelligenceEngine
-
-            we = WebIntelligenceEngine(store.workspace_dir, auto_init=False)
+            we = _web_engine()
             sb = SecondBrainStore(store.workspace_dir, auto_init=False)
-            ve = VectorRecallEngine(store.workspace_dir, auto_init=False)
+            ve = _vector_recall_engine()
             pos = PersonalOSEngine(store.workspace_dir, auto_init=False)
             res = await we.research_topic(
                 topic=str(args.get("topic") or "").strip(),
+                research_session_id=research_session_id,
+                execution_budget=execution_budget,
                 second_brain=sb,
                 vector_engine=ve,
                 personal_os=pos,
@@ -1096,18 +1161,24 @@ async def execute_friday_tool(
         if name == "digest_url":
             from brain_notes import SecondBrainStore
             from proactive_engine import ProactiveEngine
-            from vector_engine import VectorRecallEngine
-
+            we = _web_engine()
             pe = ProactiveEngine(store.workspace_dir, auto_init=False)
             sb = SecondBrainStore(store.workspace_dir, auto_init=False)
-            ve = VectorRecallEngine(store.workspace_dir, auto_init=False)
+            ve = _vector_recall_engine()
             res = await pe.digest_url(
                 url=str(args.get("url") or "").strip(),
+                web_intel=we,
                 second_brain=sb,
                 vector_engine=ve,
+                execution_budget=execution_budget,
             )
             return json.dumps(res, ensure_ascii=False)
 
         return json.dumps({"error": f"Unknown tool '{name}'"})
+    except ResourceAdmissionDenied as exc:
+        return json.dumps(
+            {"ok": False, "resource_denied": True, **exc.as_dict()},
+            ensure_ascii=False,
+        )
     except Exception as exc:
         return json.dumps({"error": f"{type(exc).__name__}: {exc}"})

@@ -801,6 +801,44 @@ export type ChatArtifactMeta = Pick<
   | "status"
 >;
 
+export type ChatExecutionLimits = {
+  max_model_calls: number;
+  max_output_tokens: number;
+  max_seconds: number;
+};
+
+export type ChatExecutionUsage = {
+  model_calls: number;
+  max_model_calls: number;
+  max_output_tokens: number;
+  output_tokens_remaining: number;
+  max_seconds: number;
+  seconds_remaining: number;
+  per_round: Array<{
+    model: string;
+    provider?: string;
+    phase?: "tool" | "synthesis";
+    call_kind?: string;
+    status?: string;
+    prompt_tokens?: number;
+    completion_tokens?: number;
+    total_tokens?: number;
+    cached_tokens?: number;
+    uncached_prompt_tokens?: number;
+  }>;
+  prompt_tokens?: number;
+  completion_tokens?: number;
+  total_tokens?: number;
+  cached_tokens?: number;
+  uncached_prompt_tokens?: number;
+  output_tokens_used?: number;
+  cost_usd: number | null;
+  cost_status: "unavailable";
+  message_chars: number;
+  tool_result_chars: number;
+  repeated_source_count: number;
+};
+
 export type ChatStreamEvent =
   | {
       type: "meta";
@@ -838,6 +876,7 @@ export type ChatStreamEvent =
         fallback: boolean;
         mutated?: boolean;
         latency_ms: number;
+        usage?: ChatExecutionUsage;
       };
     };
 

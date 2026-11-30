@@ -123,3 +123,72 @@ def test_router_cache_reuse_revalidation_and_research_api(tmp_path: Path) -> Non
     assert stats.json()["http_cache_entries"] >= 1
     assert stats.json()["today_search_hit_rate_pct"] > 0
     assert stats.json()["today_fetch_hit_rate_pct"] > 0
+
+
+def test_research_topic_passes_shared_execution_budget_to_nested_synthesis(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import asyncio
+    import time
+
+    import proactive_engine
+    import web_intelligence
+    from chat_execution import ExecutionBudget, TurnLimits
+    from web_intelligence import WebIntelligenceEngine
+
+    monkeypatch.setattr(web_intelligence, "validate_public_url", lambda url, **_kwargs: (True, url))
+    engine = WebIntelligenceEngine(tmp_path, auto_init=True)
+    captured: dict[str, object] = {}
+
+    async def search_result(*_args, **_kwargs):
+        return {
+            "results": [
+                {
+                    "title": "Example guide",
+                    "url": "https://example.com/guide",
+                    "domain": "example.com",
+                    "snippet": "A concise guide.",
+                    "rank": 1,
+                    "authority_score": 0.9,
+                }
+            ]
+        }
+
+    async def synthesize(_system_prompt: str, _user_prompt: str, **kwargs):
+        captured.update(kwargs)
+        return "# Research Report\n\nVerified summary."
+
+    monkeypatch.setattr(engine, "search", search_result)
+    monkeypatch.setattr(proactive_engine, "_call_ariaseta_llm", synthesize)
+    budget = ExecutionBudget(limits=TurnLimits(), started_at=time.monotonic())
+
+    result = asyncio.run(
+        engine.research_topic(
+            topic="example guide",
+            max_queries=1,
+            max_pages=1,
+            research_session_id="turn-budget",
+            execution_budget=budget,
+            assimilate=False,
+        )
+    )
+
+    assert result["ok"] is True
+    assert captured["execution_budget"] is budget
+
+
+def test_browser_gate_stays_disabled_without_flag(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+
+    import web_intelligence
+    from web_intelligence import WebIntelligenceEngine
+
+    monkeypatch.delenv("AOI_BROWSER_ENABLED", raising=False)
+    monkeypatch.setattr(web_intelligence, "validate_public_url", lambda url, **_kwargs: (True, url))
+    engine = WebIntelligenceEngine(tmp_path, auto_init=True)
+
+    result = asyncio.run(engine.browse_page("https://example.test/article"))
+
+    assert result["ok"] is False
+    assert result["browser_available"] is False
+    assert engine.get_cache_stats()["metrics_today"]["browser_sessions"] == 0

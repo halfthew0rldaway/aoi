@@ -122,6 +122,9 @@ export type ChatStreamRequestPayload = {
   include_graph?: boolean;
   include_tasks?: boolean;
   voice_mode?: boolean;
+  max_model_calls?: number;
+  max_output_tokens?: number;
+  max_seconds?: number;
   session_id?: string;
   model?: string;
 };
