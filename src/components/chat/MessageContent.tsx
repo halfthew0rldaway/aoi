@@ -202,6 +202,10 @@ export const MessageContent = React.memo(function MessageContent({
     <div className="min-w-0 space-y-2.5 text-[14px] leading-relaxed text-[var(--text-primary)]">
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
+        // Model and tool output is untrusted: never let it contribute raw HTML nodes.
+        // There is no rehype-raw in the pipeline, and this keeps that invariant explicit
+        // so a future plugin change cannot quietly turn prompt injection into markup.
+        skipHtml
         components={{
           h1: ({ children }) => (
             <h1 className="pt-1 text-base font-semibold tracking-tight text-[var(--text-primary)]">

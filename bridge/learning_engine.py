@@ -1647,9 +1647,21 @@ class SelfLearningEngine:
         dkey = hashlib.sha256(f"{today_wib}:{clean_q.lower()}".encode("utf-8")).hexdigest()[:24]
         note_key = f"weblearn:{dkey}"
         src_lines = "\n".join(f"- [{s['title']}]({s['url']})" for s in sources[:6])
+        # Provenance is recorded, not implied. A research answer is an assistant
+        # synthesis over external sources: it may be quoted and cited, but it must never
+        # be recalled later as if it were the user's own statement, an observed tool
+        # result, or independently corroborated fact. Without these markers a prior
+        # answer could silently re-enter the prompt as established knowledge and
+        # reinforce its own errors.
+        provenance = (
+            f"> provenance: assistant_synthesis\n"
+            f"> grounded_in: {len(sources)} external source(s)\n"
+            f"> authority: unverified_summary (do not treat as confirmed fact)\n"
+            f"> captured: {_now_wib_str()}\n\n"
+        )
         note_md = (
             f"# {clean_q}\n\n"
-            f"_Learned from live web research on {_now_wib_str()}_\n\n"
+            f"{provenance}"
             f"{sanitize_stored_answer(clean_a)[:4000]}\n"
             + (f"\n## Sources\n{src_lines}\n" if src_lines else "")
         )
@@ -1689,7 +1701,14 @@ class SelfLearningEngine:
                 row = conn.execute("SELECT * FROM web_learnings WHERE dedup_key = ?", (dkey,)).fetchone()
             finally:
                 conn.close()
-        return dict(row) if row else None
+        if row:
+            # Tag the returned record so downstream recall can rank it as a synthesis.
+            record = dict(row)
+            record["provenance"] = "assistant_synthesis"
+            record["authority"] = "unverified_summary"
+            record["source_count"] = len(sources)
+            return record
+        return None
 
     def get_next_open_gap(self) -> dict[str, Any] | None:
         self.ensure_schema()

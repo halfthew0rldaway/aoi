@@ -630,13 +630,15 @@ function StoredArtifactPreviewDrawer({
       link.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
     } catch (error) {
-      setActionError(
-        error instanceof ApiAuthError
-          ? "This file is private. Open AOI over its authorized private link to download it."
-          : error instanceof Error
-            ? error.message
-            : "Download failed",
-      );
+      if (error instanceof ApiAuthError) {
+        // Without a verified operator session the private route is closed by design.
+        // Explain it instead of asking for a backend credential the panel user has no
+        // reason to know; the file itself already exists and is simply not being
+        // exposed to an unverified caller.
+        setActionError("This file is private and isn't downloadable from this session.");
+      } else {
+        setActionError(error instanceof Error ? error.message : "Download failed");
+      }
     } finally {
       setIsDownloading(false);
     }

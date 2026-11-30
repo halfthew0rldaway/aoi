@@ -67,6 +67,40 @@ def _campus_cache(workspace: Path) -> None:
     )
 
 
+def test_persisted_web_learning_carries_provenance(tmp_path: Path) -> None:
+    """A research answer must never re-enter memory looking like confirmed fact.
+
+    Without this marker a prior assistant synthesis is indistinguishable from the
+    user's own statements or from observed tool output, which is how an earlier
+    wrong answer becomes its own corroboration.
+    """
+    from brain_notes import SecondBrainStore
+    from learning_engine import SelfLearningEngine
+
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    engine = SelfLearningEngine(workspace, auto_init=True)
+    brain = SecondBrainStore(workspace, auto_init=True)
+
+    record = engine.persist_live_web_learning(
+        query="sumopod pricing plans",
+        answer="SumoPod offers several VPS tiers priced per month in IDR.",
+        tool_outputs=[{"results": [{"title": "SumoPod", "url": "https://sumopod.com"}]}],
+        second_brain=brain,
+    )
+
+    assert record is not None
+    assert record["provenance"] == "assistant_synthesis"
+    assert record["authority"] == "unverified_summary"
+
+    notes = brain.list_notes(limit=10) if hasattr(brain, "list_notes") else []
+    stored = [n for n in notes if str(n.get("note_key", "")).startswith("weblearn:")]
+    assert stored, "expected the web learning note to be stored"
+    content = stored[0].get("content", "")
+    assert "provenance: assistant_synthesis" in content
+    assert "do not treat as confirmed fact" in content
+
+
 def test_campus_schedule_reports_freshness_metadata(tmp_path: Path, monkeypatch) -> None:
     from friday_tools import execute_friday_tool
     from snapshot_store import SnapshotStore
