@@ -238,6 +238,59 @@ def test_rejected_required_weather_read_never_retries_as_unverified_text(tmp_pat
     assert done["usage"]["incomplete_read_tools"] == ["check_commute_weather"]
 
 
+def test_past_weather_window_stops_before_provider_execution(tmp_path, monkeypatch) -> None:
+    calls: list[dict[str, Any]] = []
+    executed: list[str] = []
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        calls.append(payload)
+        call = {
+            "index": 0,
+            "id": "call_weather",
+            "function": {
+                "name": "check_commute_weather",
+                "arguments": json.dumps({"location": "Pekayon", "window_start": "2026-12-01T17:00:00+07:00"}),
+            },
+        }
+        body = "data: " + json.dumps({"choices": [{"delta": {"tool_calls": [call]}}]}) + "\n\ndata: [DONE]\n\n"
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(provider))
+    friday_chat, friday_tools, store = _configure_chat_runtime(tmp_path, monkeypatch, client)
+    monkeypatch.setattr(
+        friday_chat,
+        "_weather_window_refusal",
+        lambda *_args, **_kwargs: "The requested forecast window has already passed.",
+    )
+
+    async def fake_execute(name: str, *_args, **_kwargs) -> str:
+        executed.append(name)
+        return json.dumps({"ok": True, "status": "ok"})
+
+    monkeypatch.setattr(friday_tools, "execute_friday_tool", fake_execute)
+
+    async def run() -> list[tuple[str, dict[str, Any]]]:
+        events: list[tuple[str, dict[str, Any]]] = []
+        async for name, payload in friday_chat.stream_friday_chat(
+            store=store,
+            messages=[{"role": "user", "content": "Cuaca Pekayon sekarang gimana?"}],
+            conversation_id="past-weather-window",
+            session_id="past-weather-window",
+        ):
+            events.append((name, payload))
+        await client.aclose()
+        return events
+
+    events = asyncio.run(run())
+    done = next(payload for name, payload in events if name == "done")
+
+    assert len(calls) == 1
+    assert executed == []
+    assert "already passed" in done["full_text"].casefold()
+    assert done["usage"]["incomplete_read_tools"] == ["check_commute_weather"]
+
+
 @pytest.mark.parametrize(
     ("weather_available", "reject_synthesis"),
     [(True, True), (False, True), (False, False)],

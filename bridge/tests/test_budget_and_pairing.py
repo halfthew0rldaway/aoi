@@ -299,6 +299,39 @@ def test_weather_tool_accepts_user_stated_departure_and_arrival_times() -> None:
     assert safe_arguments["arrival_time"] == arguments["arrival_time"]
 
 
+def test_weather_tool_rejects_a_forecast_window_that_has_passed() -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from friday_chat import _weather_window_refusal
+
+    wib = timezone(timedelta(hours=7))
+    now = datetime(2026, 12, 1, 20, 26, tzinfo=wib)
+
+    assert _weather_window_refusal(
+        "Gw pulang dari Pekayon ke Cikarang jam 5 sore, kira-kira bakal kehujanan nggak?",
+        {"departure_time": "2026-12-01T17:00:00+07:00"},
+        now=now,
+    )
+    assert _weather_window_refusal(
+        "Nanti sore di Pekayon hujan nggak?",
+        {},
+        now=now,
+    )
+    assert _weather_window_refusal(
+        "Besok sore di Pekayon hujan nggak?",
+        {"departure_time": "2026-12-02T17:00:00+07:00"},
+        now=now,
+    ) is None
+    assert _weather_window_refusal(
+        "Besok malam berangkat jam 11 dan tiba jam 2 pagi.",
+        {
+            "departure_time": "2026-12-02T23:00:00+07:00",
+            "arrival_time": "2026-12-03T02:00:00+07:00",
+        },
+        now=now,
+    ) is None
+
+
 def test_fallback_read_evidence_marks_failed_and_missing_reads_incomplete() -> None:
     from friday_chat import _attach_requested_read_results, _requested_read_results_prompt
 

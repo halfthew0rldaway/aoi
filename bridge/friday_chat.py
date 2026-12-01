@@ -928,6 +928,58 @@ def _weather_tool_arguments(user_message: str, arguments: dict[str, Any]) -> dic
     return result
 
 
+def _weather_window_refusal(
+    user_message: str,
+    arguments: dict[str, Any],
+    *,
+    now: datetime | None = None,
+) -> str | None:
+    """Keep a forecast for an elapsed WIB window from being presented as upcoming weather."""
+    if arguments.get("metadata_only"):
+        return None
+
+    raw = str(user_message or "").casefold()
+    wib = timezone(timedelta(hours=7))
+    current = now or datetime.now(wib)
+    current = current.replace(tzinfo=wib) if current.tzinfo is None else current.astimezone(wib)
+    if _contains_phrase(raw, ("lusa", "day after tomorrow")):
+        future_days = 2
+    elif _contains_phrase(raw, ("besok", "tomorrow")):
+        future_days = 1
+    else:
+        future_days = 0
+    expected_date = current.date() + timedelta(days=future_days) if future_days else None
+
+    for key in ("departure_time", "arrival_time", "window_start", "window_end"):
+        value = str(arguments.get(key) or "").strip()
+        if not value:
+            continue
+        if value.endswith("Z"):
+            value = value[:-1] + "+00:00"
+        try:
+            requested = datetime.fromisoformat(value)
+        except ValueError:
+            continue
+        requested = requested.replace(tzinfo=wib) if requested.tzinfo is None else requested.astimezone(wib)
+        if expected_date and key in {"departure_time", "window_start"} and requested.date() != expected_date:
+            return "The selected forecast window does not match the future date you requested, so I can't use it as evidence."
+        if requested.date() == current.date() and requested < current:
+            return "The requested local forecast window has already passed; forecast data can't verify actual past conditions."
+
+    if not future_days:
+        elapsed_dayparts = (
+            (("nanti pagi", "pagi ini", "later this morning", "this morning"), 12),
+            (("nanti siang", "siang ini"), 16),
+            (("nanti sore", "sore nanti", "sore ini", "later this afternoon", "this afternoon"), 19),
+        )
+        if any(
+            current.hour >= cutoff and _contains_phrase(raw, phrases)
+            for phrases, cutoff in elapsed_dayparts
+        ):
+            return "That local forecast period has already passed; forecast data can't verify actual past conditions."
+    return None
+
+
 def _weather_safe_text(value: Any, *, limit: int = 180) -> str:
     text = re.sub(r"[\x00-\x1f<>`\[\]()!]", " ", str(value or ""))
     return " ".join(text.split())[:limit]
@@ -2823,6 +2875,12 @@ async def stream_friday_chat(
             else:
                 weather_arguments = {}
             arguments = _weather_tool_arguments(last_user_msg, weather_arguments)
+            past_window_error = _weather_window_refusal(last_user_msg, arguments)
+            if past_window_error:
+                return json.dumps(
+                    {"ok": False, "status": "past_window", "error": past_window_error},
+                    ensure_ascii=False,
+                )
 
         if name == "create_artifact" and _is_dummy_shipping_label_request(last_user_msg):
             parsed_arguments: dict[str, Any] = {}
