@@ -19,6 +19,7 @@ import {
   Trash2,
 } from "lucide-react";
 
+import { KnowledgeReviewPanel } from "@/components/intel/KnowledgeReviewPanel";
 import { IntelOperationsPanel } from "@/components/situation/IntelOperationsPanel";
 import { Badge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -35,7 +36,7 @@ export interface IntelFeedViewProps {
   onAskFriday?: (prompt: string) => void;
 }
 
-type FeedTab = "briefings" | "bom" | "ops";
+type FeedTab = "briefings" | "bom" | "review" | "ops";
 
 const CATEGORY_OPTIONS: readonly { key: string; label: string }[] = [
   { key: "all", label: "All Topics" },
@@ -116,6 +117,20 @@ export function IntelFeedView({
   const [linkedIds, setLinkedIds] = React.useState<Record<number, boolean>>({});
   const [markets, setMarkets] = React.useState<LiveMarketsResponse | null>(null);
   const [marketsLoading, setMarketsLoading] = React.useState(false);
+  const [pendingReviewCount, setPendingReviewCount] = React.useState(0);
+
+  React.useEffect(() => {
+    let active = true;
+    nexusApi
+      .getKnowledgeCurationInventory()
+      .then((inv) => {
+        if (active) setPendingReviewCount(inv.review_queue.pending_total);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const loadMarkets = React.useCallback(async (force = false) => {
     setMarketsLoading(true);
@@ -664,6 +679,7 @@ export function IntelFeedView({
               [
                 { id: "briefings", label: "Briefings & News", count: filteredNodes.length },
                 { id: "bom", label: "Upgrade BOM & Alerts", count: bomTargets.length },
+                { id: "review", label: "Knowledge Review", count: pendingReviewCount },
                 { id: "ops", label: "Operations & CLIs", count: feeds.length },
               ] as const
             ).map((tab) => {
@@ -1189,7 +1205,12 @@ export function IntelFeedView({
         </div>
       )}
 
-      {/* Tab 3: Full Operations, CLI Runners, Breakers, Watchlists & Batch Rollback */}
+      {/* Tab 3: Knowledge Curation & Human-Approved Review Queue */}
+      {activeTab === "review" && (
+        <KnowledgeReviewPanel onPendingCountChange={setPendingReviewCount} />
+      )}
+
+      {/* Tab 4: Full Operations, CLI Runners, Breakers, Watchlists & Batch Rollback */}
       {activeTab === "ops" && (
         <div className="space-y-2">
           <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)]">

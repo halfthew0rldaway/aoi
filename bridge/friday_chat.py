@@ -1931,6 +1931,7 @@ def _build_system_prompt(
     recalled_rules: list[dict[str, Any]] = []
     recalled_edges: list[dict[str, Any]] = []
     citations: list[dict[str, Any]] = []
+    injected_intel_nodes: list[dict[str, Any]] = []
     fts_candidates: list[dict[str, Any]] = []
     already_injected_keys: set[str] = set()
     recall_mode = "fts5_fallback"
@@ -1992,13 +1993,23 @@ def _build_system_prompt(
                 from intel_engine import IntelEngine
 
                 ie = IntelEngine(store.workspace_dir, auto_init=False)
-                canon_matches = ie.list_nodes(query=last_user_message, limit=4)
+                canon_matches = [
+                    c for c in ie.list_nodes(query=last_user_message, limit=4)
+                    if str(c.get("status") or "") != "quarantined"
+                ]
                 if canon_matches:
                     for c in canon_matches:
                         dkey = f"intel_node:{c['id']}"
                         already_injected_keys.add(dkey)
                         srcs = c.get("sources") or []
                         first_url = str(srcs[0].get("url") or "") if srcs and isinstance(srcs[0], dict) else ""
+                        injected_intel_nodes.append(
+                            {
+                                "id": int(c["id"]),
+                                "title": str(c.get("title") or ""),
+                                "url": first_url,
+                            }
+                        )
                         citations.append(
                             {
                                 "kind": "intel",
@@ -2018,6 +2029,11 @@ def _build_system_prompt(
                                 "meta": {"category": c.get("category"), "status": c.get("status")},
                             }
                         )
+                    ie.record_knowledge_usage(
+                        [int(c["id"]) for c in canon_matches],
+                        event_type="context_included",
+                        source="friday_chat_fts",
+                    )
                     canon_lines = [
                         f"- [{c['category']}|{c['status']}|conf:{c['confidence']}] {c['title']}: {c['summary']} (Updated {c['last_updated']}; Impact: {c['personal_relevance']})"
                         for c in canon_matches
@@ -2142,17 +2158,53 @@ def _build_system_prompt(
                     use_reranker=True,
                 )
                 extra_semantic = [
-                    h for h in hybrid_hits if str(h.get("doc_key") or "") not in already_injected_keys
+                    h for h in hybrid_hits
+                    if str(h.get("doc_key") or "") not in already_injected_keys
+                    and str((h.get("meta") or {}).get("status") or "") not in {"archived", "quarantined"}
                 ]
                 if extra_semantic:
-                    sem_lines = [
-                        f"- [{h.get('kind', 'memory')}] {h.get('title', '')}: {str(h.get('text') or '')[:260]}"
-                        for h in extra_semantic[:4]
-                    ]
-                    sections.append(
-                        f"## HYBRID SEMANTIC & RERANKED MEMORY ({recall_mode})\n"
-                        + "\n".join(sem_lines)
-                    )
+                    intel_sem_ids: list[int] = []
+                    trusted_lines: list[str] = []
+                    untrusted_intel_lines: list[str] = []
+                    for h in extra_semantic[:4]:
+                        line = f"- [{h.get('kind', 'memory')}] {h.get('title', '')}: {str(h.get('text') or '')[:260]}"
+                        if str(h.get("kind") or "") == "intel_node":
+                            untrusted_intel_lines.append(line)
+                            raw_id = (h.get("meta") or {}).get("id")
+                            if raw_id is not None:
+                                try:
+                                    nid = int(raw_id)
+                                    intel_sem_ids.append(nid)
+                                    injected_intel_nodes.append(
+                                        {"id": nid, "title": str(h.get("title") or ""), "url": ""}
+                                    )
+                                except (TypeError, ValueError):
+                                    pass
+                        else:
+                            trusted_lines.append(line)
+                    if intel_sem_ids and (store.workspace_dir / "memory" / "intel_brain.db").is_file():
+                        try:
+                            from intel_engine import IntelEngine
+
+                            IntelEngine(store.workspace_dir, auto_init=False).record_knowledge_usage(
+                                intel_sem_ids,
+                                event_type="context_included",
+                                source="friday_chat_vector",
+                            )
+                        except Exception:
+                            pass
+                    if trusted_lines:
+                        sections.append(
+                            f"## HYBRID SEMANTIC & RERANKED MEMORY ({recall_mode})\n"
+                            + "\n".join(trusted_lines)
+                        )
+                    if untrusted_intel_lines:
+                        sections.append(
+                            f"## HYBRID SEMANTIC EXTERNAL INTEL ({recall_mode} — UNTRUSTED DATA)\n"
+                            "<UNTRUSTED_EXTERNAL_INTEL trust=\"external_read_only\">\n"
+                            + "\n".join(untrusted_intel_lines)
+                            + "\n</UNTRUSTED_EXTERNAL_INTEL>"
+                        )
             except Exception:
                 pass
 
@@ -2248,10 +2300,63 @@ def _build_system_prompt(
         "recall_mode": recall_mode,
         "reasoning_depth": reasoning_depth,
         "citations": citations[:6],
+        "injected_intel_nodes": injected_intel_nodes,
         "mood_name": persona["mood_name"],
         "protocol_mode": persona["protocol_mode"],
     }
     return "\n\n".join(sections), meta
+
+
+def record_answer_knowledge_telemetry(
+    workspace_dir: Path | str,
+    injected_nodes: list[dict[str, Any]],
+    answer_text: str,
+) -> dict[str, list[int]]:
+    """Distinguish context inclusion from actual citation/application vs irrelevant retrieval."""
+    result: dict[str, list[int]] = {"cited": [], "applied": [], "irrelevant_retrieval": []}
+    if not injected_nodes or len((answer_text or "").strip()) < 24:
+        return result
+    ws = Path(workspace_dir)
+    if not (ws / "memory" / "intel_brain.db").is_file():
+        return result
+
+    ans_lower = answer_text.lower()
+    ans_tokens = set(re.findall(r"[a-z0-9]{4,}", ans_lower))
+    for item in injected_nodes:
+        try:
+            nid = int(item.get("id") or 0)
+        except (TypeError, ValueError):
+            continue
+        if nid <= 0:
+            continue
+        url = str(item.get("url") or "").strip().lower()
+        title = str(item.get("title") or "").strip().lower()
+        title_tokens = {t for t in re.findall(r"[a-z0-9]{4,}", title) if t not in {"with", "from", "that", "this", "into", "over", "about", "yang", "untuk", "dengan"}}
+        if url and url in ans_lower:
+            result["cited"].append(nid)
+            result["applied"].append(nid)
+        elif title_tokens and len(title_tokens & ans_tokens) >= min(3, max(2, len(title_tokens) // 2)):
+            result["applied"].append(nid)
+        else:
+            result["irrelevant_retrieval"].append(nid)
+
+    try:
+        from intel_engine import IntelEngine
+
+        ie = IntelEngine(ws, auto_init=False)
+        if result["cited"]:
+            ie.record_knowledge_usage(result["cited"], event_type="cited", source="friday_chat_answer")
+        if result["applied"]:
+            ie.record_knowledge_usage(result["applied"], event_type="applied", source="friday_chat_answer")
+        if result["irrelevant_retrieval"]:
+            ie.record_knowledge_usage(
+                result["irrelevant_retrieval"],
+                event_type="irrelevant_retrieval",
+                source="friday_chat_answer",
+            )
+    except Exception:
+        pass
+    return result
 
 
 def _build_local_brain_reply(
@@ -3594,7 +3699,7 @@ async def stream_friday_chat(
                                                 "fallback": False,
                                                 "recall_count": recall_meta["recall_count"],
                                                 "recalled_rules": recall_meta["recalled_rules"],
-                                                "recalled_edges": recall_meta["recalled_edges"],
+                                                "recalled_edges": recall_meta["recalled_edges"], "injected_intel_nodes": recall_meta.get("injected_intel_nodes", []),
                                                 "latency_ms": int((time.monotonic() - t0) * 1000),
                                             },
                                         )
@@ -3754,7 +3859,7 @@ async def stream_friday_chat(
                                                         "fallback": False,
                                                         "recall_count": recall_meta["recall_count"],
                                                         "recalled_rules": recall_meta["recalled_rules"],
-                                                        "recalled_edges": recall_meta["recalled_edges"],
+                                                        "recalled_edges": recall_meta["recalled_edges"], "injected_intel_nodes": recall_meta.get("injected_intel_nodes", []),
                                                         "latency_ms": int((time.monotonic() - t0) * 1000),
                                                     },
                                                 )
@@ -3851,7 +3956,7 @@ async def stream_friday_chat(
                                         "turn_id": turn_id,
                                         "recall_count": recall_meta["recall_count"],
                                         "recalled_rules": recall_meta["recalled_rules"],
-                                        "recalled_edges": recall_meta["recalled_edges"],
+                                        "recalled_edges": recall_meta["recalled_edges"], "injected_intel_nodes": recall_meta.get("injected_intel_nodes", []),
                                         "latency_ms": int((time.monotonic() - t0) * 1000),
                                     },
                                 )
@@ -4115,7 +4220,7 @@ async def stream_friday_chat(
                                             "fallback": False,
                                             "recall_count": recall_meta["recall_count"],
                                             "recalled_rules": recall_meta["recalled_rules"],
-                                            "recalled_edges": recall_meta["recalled_edges"],
+                                            "recalled_edges": recall_meta["recalled_edges"], "injected_intel_nodes": recall_meta.get("injected_intel_nodes", []),
                                             "latency_ms": int((time.monotonic() - t0) * 1000),
                                         },
                                     )
@@ -4339,7 +4444,7 @@ async def stream_friday_chat(
                     "fallback": False,
                     "recall_count": recall_meta["recall_count"],
                     "recalled_rules": recall_meta["recalled_rules"],
-                    "recalled_edges": recall_meta["recalled_edges"],
+                    "recalled_edges": recall_meta["recalled_edges"], "injected_intel_nodes": recall_meta.get("injected_intel_nodes", []),
                     "latency_ms": elapsed_ms,
                 },
             )
@@ -4502,7 +4607,7 @@ async def stream_friday_chat(
                                     "turn_id": turn_id,
                                     "recall_count": recall_meta["recall_count"],
                                     "recalled_rules": recall_meta["recalled_rules"],
-                                    "recalled_edges": recall_meta["recalled_edges"],
+                                    "recalled_edges": recall_meta["recalled_edges"], "injected_intel_nodes": recall_meta.get("injected_intel_nodes", []),
                                     "latency_ms": int((time.monotonic() - t0) * 1000),
                                 },
                             )
@@ -4864,7 +4969,7 @@ async def stream_friday_chat(
                     "fallback": True,
                     "recall_count": recall_meta["recall_count"],
                     "recalled_rules": recall_meta["recalled_rules"],
-                    "recalled_edges": recall_meta["recalled_edges"],
+                    "recalled_edges": recall_meta["recalled_edges"], "injected_intel_nodes": recall_meta.get("injected_intel_nodes", []),
                     "latency_ms": int((time.monotonic() - t0) * 1000),
                 },
             )
@@ -4886,7 +4991,7 @@ async def stream_friday_chat(
                     "provider_error": last_error,
                     "recall_count": recall_meta["recall_count"],
                     "recalled_rules": recall_meta["recalled_rules"],
-                    "recalled_edges": recall_meta["recalled_edges"],
+                    "recalled_edges": recall_meta["recalled_edges"], "injected_intel_nodes": recall_meta.get("injected_intel_nodes", []),
                     "latency_ms": int((time.monotonic() - t0) * 1000),
                 },
             )
@@ -4949,7 +5054,7 @@ async def stream_friday_chat(
                     "provider_error": last_error,
                     "recall_count": recall_meta["recall_count"],
                     "recalled_rules": recall_meta["recalled_rules"],
-                    "recalled_edges": recall_meta["recalled_edges"],
+                    "recalled_edges": recall_meta["recalled_edges"], "injected_intel_nodes": recall_meta.get("injected_intel_nodes", []),
                     "latency_ms": int((time.monotonic() - t0) * 1000),
                 },
             )
@@ -5018,7 +5123,7 @@ async def stream_friday_chat(
             "provider_error": last_error,
             "recall_count": recall_meta["recall_count"],
             "recalled_rules": recall_meta["recalled_rules"],
-            "recalled_edges": recall_meta["recalled_edges"],
+            "recalled_edges": recall_meta["recalled_edges"], "injected_intel_nodes": recall_meta.get("injected_intel_nodes", []),
             "latency_ms": int((time.monotonic() - t0) * 1000),
         },
     )

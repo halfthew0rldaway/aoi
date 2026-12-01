@@ -276,7 +276,24 @@ def build_router(ctx: AppContext) -> APIRouter:
 
     @router.delete("/api/brain/notes/{note_id}", dependencies=[Depends(require_auth)])
     async def delete_brain_note(note_id: int) -> dict[str, Any]:
-        return {"ok": second_brain.delete_note(note_id)}
+        note_key = None
+        try:
+            conn = second_brain._connect()
+            try:
+                row = conn.execute("SELECT note_key FROM notes WHERE id = ?", (int(note_id),)).fetchone()
+                if row:
+                    note_key = str(row["note_key"])
+            finally:
+                conn.close()
+        except Exception:
+            pass
+        ok = second_brain.delete_note(note_id)
+        if ok and note_key:
+            try:
+                await asyncio.to_thread(vector_engine.delete_document, f"brain_note:{note_key}")
+            except Exception:
+                pass
+        return {"ok": ok}
 
     @router.post("/api/memory/forget", dependencies=[Depends(require_auth)])
     async def post_memory_forget(body: ForgetRequest) -> dict[str, Any]:

@@ -1592,3 +1592,128 @@ export type WebCacheStatsResponse = {
   today_fetch_hit_rate_pct: number;
   checked_at: string;
 };
+
+export type CurationRecommendation =
+  | "RETAIN"
+  | "REFRESH"
+  | "VERIFY"
+  | "MERGE"
+  | "CONSOLIDATE"
+  | "ARCHIVE"
+  | "QUARANTINE"
+  | "PROTECT"
+  | "REMOVE_CANDIDATE";
+
+export type KnowledgeCurationInventory = {
+  checked_at: string;
+  raw_feed_items_scanned: number;
+  crawl_batches: number;
+  unique_articles: number;
+  articles_by_status: Record<string, number>;
+  canonical_nodes: {
+    total: number;
+    verified: number;
+    unverified: number;
+    active: number;
+    stale: number;
+    expired: number;
+    archived: number;
+    quarantined: number;
+    protected: number;
+    superseded: number;
+    duplicate_title_groups: number;
+    duplicate_extra_nodes: number;
+    by_status: Record<string, number>;
+    by_category: Record<string, number>;
+    by_lifecycle_class: Record<string, number>;
+  };
+  indexing: {
+    fts_indexed: number;
+    vector_indexed: number;
+    vector_unindexed: number;
+    vector_index_eligible: number;
+    vector_index_ineligible: number;
+    vector_sync_ledger_known: boolean;
+    qdrant_reachable: boolean | null;
+    qdrant_points_count: number | null;
+  };
+  review_queue: {
+    pending_total: number;
+    pending_removal_candidates: number;
+    by_recommendation: Record<string, number>;
+  };
+  tombstones: {
+    total: number;
+    partial_reconciliation: number;
+  };
+  usage_telemetry: Record<string, { count: number; distinct_nodes: number }>;
+};
+
+export type KnowledgeCurationQueueItem = {
+  queue_id: number;
+  node_id: number;
+  node_exists: boolean;
+  title: string;
+  content_preview: string;
+  category: string;
+  node_status: string;
+  sources: Array<{ url?: string; domain?: string; trust_score?: number; title?: string }>;
+  age_days: number;
+  first_seen?: string | null;
+  last_updated?: string | null;
+  ttl_expires_at?: string | null;
+  freshness: "fresh" | "expired" | "no_ttl";
+  is_pinned: boolean;
+  is_protected: boolean;
+  lifecycle_class: string;
+  usage_history: Record<string, number>;
+  recommendation: CurationRecommendation;
+  decision_status: string;
+  reason: string;
+  evidence: string[];
+  stage_a: Record<string, unknown>;
+  stage_b: Record<string, unknown>;
+  conflicting_node_ids: number[];
+  superseding_node_id?: number | null;
+  superseding_node?: {
+    id: number;
+    title: string;
+    category: string;
+    status: string;
+    corroboration_count: number;
+  } | null;
+  dependencies: Record<string, unknown>;
+  estimated_impact: string;
+  evaluated_at: string;
+  reviewed_at?: string | null;
+  reviewed_by?: string | null;
+  review_note?: string;
+  override_action?: string | null;
+  is_irreversible: boolean;
+};
+
+export type KnowledgeCurationQueueResponse = {
+  pending_total: number;
+  pending_by_recommendation: Record<string, number>;
+  total: number;
+  limit: number;
+  offset: number;
+  items: KnowledgeCurationQueueItem[];
+  checked_at: string;
+};
+
+export type KnowledgeCurationRunResult = {
+  ok: boolean;
+  run_id: string;
+  mode: string;
+  dry_run: boolean;
+  started_at: string;
+  finished_at: string;
+  nodes_scanned: number;
+  stage_b_evaluated: number;
+  llm_calls: number;
+  counts: Record<string, number>;
+  summary: string;
+  permanent_deletions_executed: number;
+  flagged_count: number;
+};

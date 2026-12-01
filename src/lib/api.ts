@@ -26,6 +26,9 @@ import type {
   IntelResourceGuard,
   IntelStatusResponse,
   IntelWatchlist,
+  KnowledgeCurationInventory,
+  KnowledgeCurationQueueResponse,
+  KnowledgeCurationRunResult,
   KulonStudioResponse,
   LearningStatusResponse,
   LiveMarketsResponse,
@@ -362,6 +365,88 @@ export const nexusApi = {
     return requestJson<{ ok: boolean; node: CanonicalIntelNode; reindex_required: boolean }>(`/api/intel/nodes/${nodeId}/restore`, {
       method: "POST",
     });
+  },
+
+  getKnowledgeCurationInventory(): Promise<KnowledgeCurationInventory> {
+    return requestJson<KnowledgeCurationInventory>("/api/intel/curation/inventory");
+  },
+
+  getKnowledgeCurationQueue(params?: {
+    category?: string;
+    recommendation?: string;
+    decision_status?: string;
+    freshness?: string;
+    reason?: string;
+    q?: string;
+    sort?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<KnowledgeCurationQueueResponse> {
+    const search = new URLSearchParams();
+    if (params?.category && params.category !== "all") search.set("category", params.category);
+    if (params?.recommendation && params.recommendation !== "all") search.set("recommendation", params.recommendation);
+    if (params?.decision_status) search.set("decision_status", params.decision_status);
+    if (params?.freshness && params.freshness !== "all") search.set("freshness", params.freshness);
+    if (params?.reason) search.set("reason", params.reason);
+    if (params?.q) search.set("q", params.q);
+    if (params?.sort) search.set("sort", params.sort);
+    if (params?.limit) search.set("limit", String(params.limit));
+    if (params?.offset) search.set("offset", String(params.offset));
+    const qs = search.toString();
+    return requestJson<KnowledgeCurationQueueResponse>(`/api/intel/curation/queue${qs ? `?${qs}` : ""}`);
+  },
+
+  runKnowledgeCuration(payload?: {
+    mode?: string;
+    dry_run?: boolean;
+    use_stage_b?: boolean;
+    use_llm?: boolean;
+    force_reevaluate?: boolean;
+    limit?: number;
+  }): Promise<KnowledgeCurationRunResult> {
+    return requestJson<KnowledgeCurationRunResult>("/api/intel/curation/run", {
+      method: "POST",
+      body: JSON.stringify(payload ?? { mode: "on_demand", dry_run: false, use_stage_b: true, use_llm: false }),
+    });
+  },
+
+  decideKnowledgeCurationItem(
+    queueId: number,
+    payload: {
+      decision: "approve" | "reject" | "defer" | "change_action" | "request_verification";
+      override_action?: string;
+      note?: string;
+      confirm_permanent_removal?: boolean;
+    },
+  ): Promise<Record<string, unknown>> {
+    return requestJson<Record<string, unknown>>(`/api/intel/curation/queue/${queueId}/decide`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  bulkDecideKnowledgeCuration(payload: {
+    queue_ids?: number[];
+    approve_all_reviewed?: boolean;
+    decision?: "approve" | "reject" | "defer" | "change_action";
+    override_action?: string;
+    note?: string;
+    confirm_permanent_removal?: boolean;
+  }): Promise<{ ok: boolean; processed: number; succeeded: number; failed: number }> {
+    return requestJson<{ ok: boolean; processed: number; succeeded: number; failed: number }>(
+      "/api/intel/curation/queue/bulk-decide",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    );
+  },
+
+  reconcileKnowledgeTombstones(): Promise<{ ok: boolean; checked: number; reconciled: number; still_partial: number }> {
+    return requestJson<{ ok: boolean; checked: number; reconciled: number; still_partial: number }>(
+      "/api/intel/curation/reconcile",
+      { method: "POST" },
+    );
   },
 
   toggleIntelScheduler(enabled: boolean): Promise<{ ok: boolean; auto_scheduler: boolean }> {

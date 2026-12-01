@@ -104,6 +104,7 @@ def build_router(ctx: AppContext) -> APIRouter:
 
             _fa = _sys.modules.get("friday_api")
             _stream_fn = getattr(_fa, "stream_friday_chat", stream_friday_chat) if _fa is not None else stream_friday_chat
+            injected_nodes: list[dict[str, Any]] = []
             async for event_name, payload in _stream_fn(
                 store=store,
                 messages=serialized,
@@ -129,6 +130,20 @@ def build_router(ctx: AppContext) -> APIRouter:
                 conversation_id=conversation_id,
                 turn_id=turn_id,
             ):
+                if event_name == "meta" and isinstance(payload.get("injected_intel_nodes"), list):
+                    injected_nodes = payload["injected_intel_nodes"]
+                elif event_name == "done" and injected_nodes and payload.get("full_text"):
+                    try:
+                        from friday_chat import record_answer_knowledge_telemetry
+
+                        await asyncio.to_thread(
+                            record_answer_knowledge_telemetry,
+                            resolved_workspace,
+                            injected_nodes,
+                            str(payload.get("full_text") or ""),
+                        )
+                    except Exception:
+                        pass
                 payload.setdefault("turn_id", turn_id)
                 yield _sse_event(event_name, payload)
 

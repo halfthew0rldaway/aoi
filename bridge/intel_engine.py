@@ -69,6 +69,11 @@ from intel.catalog import (  # noqa: F401
     validate_candidate_extraction,
     validate_external_url,
 )
+from intel.curation import (
+    CurationEngine,
+    compute_node_content_hash,
+    ensure_curation_schema,
+)
 
 class IntelEngine:
     """Self-learning canonical knowledge graph, guarded crawler, episodic tracker & CLI monitor."""
@@ -102,8 +107,15 @@ class IntelEngine:
             "auto_scheduler": False,
         }
         self._schema_ready = False
+        self._curation_engine: CurationEngine | None = None
         if auto_init:
             self._ensure_schema()
+
+    @property
+    def curation(self) -> CurationEngine:
+        if self._curation_engine is None:
+            self._curation_engine = CurationEngine(self)
+        return self._curation_engine
 
     @contextmanager
     def _file_lock(self) -> Iterator[None]:
@@ -369,6 +381,7 @@ class IntelEngine:
                 conn.execute(
                     "CREATE INDEX IF NOT EXISTS idx_knowledge_usage_node_time ON knowledge_usage_events(node_id, created_ts DESC)"
                 )
+                ensure_curation_schema(conn)
                 for ddl in (
                     "ALTER TABLE alerts_log ADD COLUMN acknowledged INTEGER NOT NULL DEFAULT 0",
                     "ALTER TABLE hardware_targets ADD COLUMN target_price_idr INTEGER",
@@ -1029,9 +1042,24 @@ class IntelEngine:
         rel_note = _compute_personal_relevance(clean_cat, f"{safe_title} {safe_summary}")
         incoming_tokens = _tokenize(f"{safe_title} {safe_summary}")
         canon_url = _canonicalize_url(str(source.get("url") or ""))
-        content_hash = hashlib.sha256(
-            f"{safe_title.lower()}|{safe_summary.lower()}".encode("utf-8", errors="ignore")
-        ).hexdigest()[:20]
+        content_hash = compute_node_content_hash(safe_title, safe_summary, safe_facts)
+
+        # Prevent silent resurrection of permanently removed/rejected knowledge
+        tomb = self.curation.is_tombstoned(
+            topic_key=norm_key,
+            title=safe_title,
+            content_hash=content_hash,
+            source_urls=[canon_url] if canon_url else [],
+        )
+        if tomb is not None:
+            return "tombstoned", {
+                "id": 0,
+                "tombstoned": True,
+                "tombstone_id": int(tomb["id"]),
+                "topic_key": norm_key,
+                "title": safe_title,
+                "reason": str(tomb.get("reason") or "Previously removed"),
+            }
 
         with self._file_lock():
             conn = self._connect()
@@ -1041,10 +1069,22 @@ class IntelEngine:
                     (norm_key,),
                 ).fetchone()
 
+                if existing is None and content_hash:
+                    existing = conn.execute(
+                        "SELECT * FROM canonical_nodes WHERE content_hash = ? AND status != 'archived' LIMIT 1",
+                        (content_hash,),
+                    ).fetchone()
+
+                if existing is None and safe_title:
+                    existing = conn.execute(
+                        "SELECT * FROM canonical_nodes WHERE LOWER(TRIM(title)) = LOWER(TRIM(?)) AND status != 'archived' LIMIT 1",
+                        (safe_title,),
+                    ).fetchone()
+
                 if existing is None:
                     # Cross-category URL, content-hash, and semantic Jaccard merge check
                     candidates = conn.execute(
-                        "SELECT * FROM canonical_nodes WHERE status != 'archived' ORDER BY updated_ts DESC LIMIT 80"
+                        "SELECT * FROM canonical_nodes WHERE status != 'archived' ORDER BY updated_ts DESC LIMIT 120"
                     ).fetchall()
                     best_score = 0.0
                     for cand in candidates:
@@ -1111,13 +1151,14 @@ class IntelEngine:
                         next_status = "verified"
 
                     merged_summary = safe_summary if len(safe_summary) > len(existing["summary"]) else existing["summary"]
+                    merged_hash = compute_node_content_hash(str(existing["title"] or safe_title), merged_summary, old_facts)
                     conn.execute(
                         """
                         UPDATE canonical_nodes
                         SET summary = ?, key_facts_json = ?, metrics_json = ?, sources_json = ?,
                             related_entities_json = ?, personal_relevance = ?, status = ?,
                             confidence = ?, corroboration_count = ?, last_updated = ?,
-                            ttl_expires_at = ?, updated_ts = ?
+                            ttl_expires_at = ?, updated_ts = ?, content_hash = ?
                         WHERE id = ?
                         """,
                         (
@@ -1133,6 +1174,7 @@ class IntelEngine:
                             now_str,
                             ttl_str,
                             now_ts,
+                            merged_hash,
                             existing["id"],
                         ),
                     )
@@ -1155,8 +1197,8 @@ class IntelEngine:
                         topic_key, category, title, summary, key_facts_json, metrics_json,
                         sources_json, related_entities_json, personal_relevance, status,
                         confidence, corroboration_count, batch_id, first_seen, last_updated,
-                        ttl_expires_at, created_ts, updated_ts
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        ttl_expires_at, created_ts, updated_ts, content_hash
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         norm_key,
@@ -1177,6 +1219,7 @@ class IntelEngine:
                         ttl_str,
                         now_ts,
                         now_ts,
+                        content_hash,
                     ),
                 )
                 nid = int(cur.lastrowid)
@@ -1188,10 +1231,12 @@ class IntelEngine:
                 conn.close()
 
     def set_node_status(self, node_id: int, status: str) -> dict[str, Any] | None:
-        if status not in {"candidate", "verified", "contested", "archived"}:
+        if status not in {"candidate", "verified", "contested", "archived", "quarantined"}:
             raise ValueError("Invalid node status")
         if status == "archived":
             return self.archive_node(node_id)
+        if status == "quarantined":
+            return self.quarantine_node(node_id)
         with self._file_lock():
             conn = self._connect()
             try:
@@ -1226,6 +1271,29 @@ class IntelEngine:
                     )
                 conn.commit()
                 updated = conn.execute("SELECT * FROM canonical_nodes WHERE id = ?", (node_id,)).fetchone()
+                return self._row_to_node(updated) if updated else None
+            finally:
+                conn.close()
+
+    def quarantine_node(self, node_id: int, reason: str = "") -> dict[str, Any] | None:
+        """Mark a conflicting or unreliable node as quarantined (excluded from active recall, reversible)."""
+        with self._file_lock():
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT * FROM canonical_nodes WHERE id = ?", (int(node_id),)).fetchone()
+                if not row:
+                    return None
+                now_str = _now_wib_str()
+                conn.execute(
+                    """
+                    UPDATE canonical_nodes
+                    SET status = 'quarantined', quarantine_reason = ?, last_updated = ?, updated_ts = ?
+                    WHERE id = ?
+                    """,
+                    (str(reason or "")[:240], now_str, time.time(), int(node_id)),
+                )
+                conn.commit()
+                updated = conn.execute("SELECT * FROM canonical_nodes WHERE id = ?", (int(node_id),)).fetchone()
                 return self._row_to_node(updated) if updated else None
             finally:
                 conn.close()
@@ -1748,7 +1816,15 @@ class IntelEngine:
         event_type: str = "retrieved",
         source: str = "friday_tool",
     ) -> None:
-        if event_type not in {"retrieved", "context_included", "cited", "applied", "helpful_feedback"}:
+        if event_type not in {
+            "retrieved",
+            "context_included",
+            "cited",
+            "applied",
+            "helpful_feedback",
+            "task_success",
+            "irrelevant_retrieval",
+        }:
             raise ValueError("Invalid observed knowledge usage event")
         ids = list(dict.fromkeys(int(value) for value in node_ids if int(value) > 0))[:100]
         if not ids:
@@ -1793,7 +1869,10 @@ class IntelEngine:
                     }
                     for row in rows
                 },
-                "event_meaning": "Retrieved is the only event automatically recorded by tools; it does not mean cited or applied.",
+                "event_meaning": (
+                    "Distinguishes retrieved (returned by search/tools), context_included (injected into prompt), "
+                    "cited/applied (referenced in assistant answer), task_success, and irrelevant_retrieval."
+                ),
                 "checked_at": _now_wib_str(),
             }
         finally:
@@ -3611,6 +3690,9 @@ class IntelEngine:
                 if source_url:
                     failed_source_urls.add(source_url)
                 continue
+            if op == "tombstoned":
+                rejected_count += 1
+                continue
             if op == "merged":
                 merged_count += 1
             else:
@@ -3700,7 +3782,7 @@ class IntelEngine:
             try:
                 from brain_notes import SecondBrainStore
                 from learning_engine import SelfLearningEngine
-                from vector_engine import VectorEngine
+                from vector_engine import VectorRecallEngine
 
                 learner = SelfLearningEngine(self.workspace_dir, auto_init=False)
                 learner.digest_intel_nodes(nodes=touched_nodes, intel_engine=self)
@@ -3725,14 +3807,18 @@ class IntelEngine:
                 except Exception:
                     pass
                 sb = SecondBrainStore(self.workspace_dir, auto_init=False)
-                ve = VectorEngine(self.workspace_dir)
-                await asyncio.to_thread(
-                    ve.sync_all,
-                    learning_engine=learner,
-                    second_brain=sb,
-                    intel_engine=self,
-                    force=False,
-                )
+                ve = VectorRecallEngine(self.workspace_dir)
+                try:
+                    await asyncio.to_thread(
+                        ve.sync_all,
+                        learning_engine=learner,
+                        second_brain=sb,
+                        intel_engine=self,
+                        force=False,
+                    )
+                finally:
+                    ve.release_models()
+                    ve.close()
             except Exception:
                 pass
 
@@ -3803,6 +3889,28 @@ class IntelEngine:
                                     learner.mark_interest_crawled(top_interest)
                                 if (now_wib.hour % 6) == 0 and now_wib.minute < 35:
                                     learner.run_dream_consolidation(second_brain=sb, intel_engine=self)
+                                # Daily incremental knowledge curation (03:00 WIB) & weekly deeper assessment (Sunday 04:00 WIB)
+                                # Never permanently deletes durable knowledge; queues candidates for human approval.
+                                if now_wib.hour == 3 and now_wib.minute < 35:
+                                    await asyncio.to_thread(
+                                        self.curation.run_curation_cycle,
+                                        mode="daily",
+                                        dry_run=False,
+                                        use_stage_b=True,
+                                        use_llm=False,
+                                        limit=250,
+                                    )
+                                    await asyncio.to_thread(self.curation.reconcile_tombstones, learning_engine=learner)
+                                elif now_wib.weekday() == 6 and now_wib.hour == 4 and now_wib.minute < 35:
+                                    await asyncio.to_thread(
+                                        self.curation.run_curation_cycle,
+                                        mode="weekly",
+                                        dry_run=False,
+                                        use_stage_b=True,
+                                        use_llm=False,
+                                        force_reevaluate=True,
+                                        limit=800,
+                                    )
                             except Exception:
                                 pass
                             self.live_progress["last_summary"] = (

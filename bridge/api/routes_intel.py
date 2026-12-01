@@ -195,6 +195,123 @@ def build_router(ctx: AppContext) -> APIRouter:
     async def get_intel_retention_candidates(limit: int = Query(default=50, ge=1, le=100)) -> dict[str, Any]:
         return intel_engine.review_retention_candidates(limit=limit)
 
+    @router.get("/api/intel/curation/inventory")
+    async def get_intel_curation_inventory() -> dict[str, Any]:
+        return await asyncio.to_thread(
+            intel_engine.curation.get_accurate_inventory,
+            vector_engine=vector_engine,
+        )
+
+    @router.get("/api/intel/curation/queue", dependencies=[Depends(require_auth)])
+    async def get_intel_curation_queue(
+        category: str | None = Query(default=None, max_length=80),
+        recommendation: str | None = Query(default=None, max_length=32),
+        decision_status: str | None = Query(default="pending", max_length=24),
+        freshness: str | None = Query(default=None, max_length=24),
+        reason: str | None = Query(default=None, max_length=120),
+        q: str | None = Query(default=None, max_length=160),
+        sort: str = Query(default="priority", max_length=24),
+        limit: int = Query(default=50, ge=1, le=100),
+        offset: int = Query(default=0, ge=0),
+    ) -> dict[str, Any]:
+        return intel_engine.curation.list_review_queue(
+            category=category,
+            recommendation=recommendation,
+            decision_status=decision_status,
+            freshness=freshness,
+            reason=reason,
+            query=q,
+            sort=sort,
+            limit=limit,
+            offset=offset,
+        )
+
+    @router.get("/api/intel/curation/runs", dependencies=[Depends(require_auth)])
+    async def get_intel_curation_runs(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+        return {
+            "runs": intel_engine.curation.get_runs(limit=limit),
+            "schedule": {
+                "daily": "03:00 WIB incremental evaluation (Stage A + bounded Stage B, review queue only)",
+                "weekly": "Sunday 04:00 WIB deeper retention & utility assessment (review queue only)",
+                "permanent_deletion_auto": False,
+            },
+        }
+
+    @router.post("/api/intel/curation/run", dependencies=[Depends(require_auth)])
+    async def post_intel_curation_run(body: IntelCurationRunRequest | None = None) -> dict[str, Any]:
+        req = body or IntelCurationRunRequest()
+        return await asyncio.to_thread(
+            intel_engine.curation.run_curation_cycle,
+            mode=req.mode,
+            dry_run=req.dry_run,
+            use_stage_b=req.use_stage_b,
+            use_llm=req.use_llm,
+            limit=req.limit,
+            force_reevaluate=req.force_reevaluate,
+            vector_engine=vector_engine,
+        )
+
+    @router.post("/api/intel/curation/queue/{queue_id}/decide", dependencies=[Depends(require_auth)])
+    async def post_intel_curation_decide(
+        queue_id: int,
+        body: IntelCurationDecisionRequest,
+        request: Request,
+        authorization: str | None = Header(default=None),
+        ingress_assertion: str | None = Header(default=None, alias="X-AOI-Ingress"),
+    ) -> dict[str, Any]:
+        actor = ctx.request_principal(request, authorization, ingress_assertion)
+        try:
+            return await asyncio.to_thread(
+                intel_engine.curation.decide_queue_item,
+                queue_id,
+                decision=body.decision,
+                actor=actor,
+                override_action=body.override_action,
+                note=body.note,
+                confirm_permanent_removal=body.confirm_permanent_removal,
+                vector_engine=vector_engine,
+                learning_engine=learning_engine,
+                store=store,
+            )
+        except LookupError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.post("/api/intel/curation/queue/bulk-decide", dependencies=[Depends(require_auth)])
+    async def post_intel_curation_bulk_decide(
+        body: IntelCurationBulkDecisionRequest,
+        request: Request,
+        authorization: str | None = Header(default=None),
+        ingress_assertion: str | None = Header(default=None, alias="X-AOI-Ingress"),
+    ) -> dict[str, Any]:
+        actor = ctx.request_principal(request, authorization, ingress_assertion)
+        return await asyncio.to_thread(
+            intel_engine.curation.bulk_decide_queue,
+            queue_ids=body.queue_ids,
+            approve_all_reviewed=body.approve_all_reviewed,
+            decision=body.decision,
+            override_action=body.override_action,
+            note=body.note,
+            confirm_permanent_removal=body.confirm_permanent_removal,
+            actor=actor,
+            vector_engine=vector_engine,
+            learning_engine=learning_engine,
+            store=store,
+        )
+
+    @router.post("/api/intel/curation/reconcile", dependencies=[Depends(require_auth)])
+    async def post_intel_curation_reconcile() -> dict[str, Any]:
+        return await asyncio.to_thread(
+            intel_engine.curation.reconcile_tombstones,
+            vector_engine=vector_engine,
+            learning_engine=learning_engine,
+        )
+
+    @router.get("/api/intel/curation/audit", dependencies=[Depends(require_auth)])
+    async def get_intel_curation_audit(limit: int = Query(default=50, ge=1, le=200)) -> dict[str, Any]:
+        return intel_engine.curation.get_audit_history(limit=limit)
+
     @router.get("/api/intel/markets")
     async def get_intel_markets(force: bool = Query(default=False)) -> dict[str, Any]:
         return await intel_engine.get_live_markets(force=force)
@@ -236,6 +353,10 @@ def build_router(ctx: AppContext) -> APIRouter:
         updated = intel_engine.archive_node(node_id)
         if updated is None:
             raise HTTPException(status_code=404, detail="Canonical node not found")
+        try:
+            await asyncio.to_thread(vector_engine.delete_document, f"intel_node:{node_id}")
+        except Exception:
+            pass
         return {"ok": True, "node": updated, "permanent_deletion": False}
 
     @router.post("/api/intel/nodes/{node_id}/restore", dependencies=[Depends(require_auth)])

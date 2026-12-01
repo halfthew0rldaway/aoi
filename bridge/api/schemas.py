@@ -111,6 +111,31 @@ class IntelSystemdTimerRequest(BaseModel):
     enabled: bool
 
 
+class IntelCurationRunRequest(BaseModel):
+    mode: str = Field(default="on_demand", max_length=24)
+    dry_run: bool = True
+    use_stage_b: bool = True
+    use_llm: bool = False
+    force_reevaluate: bool = False
+    limit: int | None = Field(default=None, ge=1, le=5000)
+
+
+class IntelCurationDecisionRequest(BaseModel):
+    decision: str = Field(min_length=1, max_length=32)
+    override_action: str | None = Field(default=None, max_length=32)
+    note: str = Field(default="", max_length=300)
+    confirm_permanent_removal: bool = False
+
+
+class IntelCurationBulkDecisionRequest(BaseModel):
+    queue_ids: list[int] = Field(default_factory=list, max_length=200)
+    approve_all_reviewed: bool = False
+    decision: str = Field(default="approve", max_length=32)
+    override_action: str | None = Field(default=None, max_length=32)
+    note: str = Field(default="", max_length=300)
+    confirm_permanent_removal: bool = False
+
+
 class VoiceTtsRequest(BaseModel):
     text: str = Field(min_length=1, max_length=3000)
     lang: str = "auto"

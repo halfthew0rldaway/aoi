@@ -173,6 +173,13 @@ def create_app(
                         )
                         await ctx.personal_os.deliver_proactive_to_telegram(ctx.ops_engine, limit=2)
                         await asyncio.to_thread(ctx.learning_engine.run_cognitive_cycle)
+                        await asyncio.to_thread(
+                            ctx.learning_engine.run_cognitive_cycle,
+                            ops_engine=ctx.ops_engine,
+                            second_brain=ctx.second_brain,
+                            intel_engine=ctx.intel_engine,
+                            vector_engine=ctx.vector_engine,
+                        )
                     except Exception:
                         pass
                     await asyncio.sleep(900)

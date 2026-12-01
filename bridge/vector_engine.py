@@ -1261,10 +1261,12 @@ class VectorRecallEngine:
                         after_id=after_id,
                         limit=100,
                         include_archived=False,
-                        include_expired=True,
+                        include_expired=False,
                     )
                     nodes = page["items"]
                     for node in nodes:
+                        if str(node.get("status") or "") == "quarantined":
+                            continue
                         queue_doc(
                             {
                                 "doc_key": f"intel_node:{node['id']}",
