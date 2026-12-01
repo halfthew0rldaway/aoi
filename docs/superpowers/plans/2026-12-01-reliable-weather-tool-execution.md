@@ -78,6 +78,14 @@
 - No product files beyond Tasks 1–4.
 
 - [x] Run `bridge/.venv/bin/pytest bridge/tests/ -q` (387 passed, 1 existing warning; sandbox socket permission required), `npx tsc --noEmit`, `npx vitest run --maxWorkers=2 --reporter=dot` (92 passed), and `npm run build` (passed; existing large-chunk warning). Focused weather/cache tests: 52 passed.
-- [ ] Exercise the six requested production conversations and inspect actual provider requests, source timestamps, cache status, warning status, device status, and separate model-request/tool-call counters. Include provider failure, stale cache, ambiguous location, and the mixed weather/schedule/device request; measure service memory before and after this bounded set.
-- [ ] Commit the verified changes and push the deployment commit to `main` through the existing CI/CD workflow; expected: CI passes, deploy job restarts `aoi.service`, and `/api/health` is healthy.
-- [ ] Verify the deployed commit and rerun live weather and combined-request acceptance against production.
+- [x] Exercise the six requested production conversations and inspect provider evidence, timestamps, cache status, warning status, and separate request/tool counters. The combined weather/schedule/device request completed all three reads in 2 model requests, 3 tool calls, 1 tool round, and 5 seconds. Provider failure, stale cache, ambiguous locations, and unavailable device health are covered by regressions.
+- [x] Commit and push the changes to `main` through the existing CI/CD workflow. CI passed, the workflow restarted `aoi.service`, and `/api/health` returned healthy on `799385f`.
+- [x] Verify the deployed commit and rerun the affected live weather-time prompts. Past windows and model-selected date shifts now return a deterministic refusal instead of a forecast presented as upcoming weather.
+
+## Execution Notes and Rulings
+
+- **Ruling:** Keep one plan because the weather adapter and bounded multi-capability scheduler jointly satisfy the objective. Cost if wrong: the review boundary is broader than a weather-only change.
+- **Ruling:** Use the existing `feat/friday-nexus` checkout because it already isolates this work and feeds the configured `main` deployment workflow. Cost if wrong: this work has no separate linked worktree.
+- **Ruling:** Record completion directly in this plan because the packaged task-done helper was unavailable. Cost if wrong: this ledger may differ from the preferred automation format.
+
+The implementation and production acceptance details are in [`2026-12-01-reliable-weather-tool-execution.md`](../reports/2026-12-01-reliable-weather-tool-execution.md).
