@@ -432,7 +432,10 @@ def _weather_tool_evidence(result: dict[str, Any]) -> dict[str, Any]:
             payload["locations_truncated_from"] = len(locations)
     if isinstance(result.get("route"), dict):
         payload["route"] = result["route"]
-        payload["window"] = result.get("window")
+        window = result.get("window") if isinstance(result.get("window"), dict) else {}
+        payload["window"] = window
+        requested_hour_count = len(window.get("hourly_valid_times") or [])
+        row_limit = min(max(3, requested_hour_count), 12)
         payload["weather_risk"] = result.get("weather_risk")
         payload["traffic_status"] = result.get("traffic_status", "unavailable")
         stops = result.get("stops") or []
@@ -453,11 +456,16 @@ def _weather_tool_evidence(result: dict[str, Any]) -> dict[str, Any]:
                         if field in location
                     },
                     "providers": {
-                        name: _weather_provider_evidence(name, provider, max_hours=3, max_forecasts=3)
+                        name: _weather_provider_evidence(name, provider, max_hours=row_limit, max_forecasts=row_limit)
                         for name, provider in providers.items()
                         if isinstance(provider, dict)
                     },
                     "error": stop.get("error"),
+                    **{
+                        field: stop[field]
+                        for field in ("provider_comparison", "provider_disagreement", "candidates")
+                        if field in stop
+                    },
                 }
             )
         payload["stops"] = compact_stops

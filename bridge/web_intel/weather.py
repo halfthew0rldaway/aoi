@@ -480,9 +480,27 @@ class WeatherIntelligence:
                     continue
                 alerts.extend(parsed_alerts)
 
+        superseded: set[tuple[str, str]] = set()
+        for alert in alerts:
+            if alert.get("msg_type") not in {"Update", "Cancel"}:
+                continue
+            for reference in alert.get("references") or []:
+                if isinstance(reference, dict) and reference.get("identifier"):
+                    superseded.add((
+                        str(reference.get("sender") or "").casefold(),
+                        str(reference["identifier"]).casefold(),
+                    ))
+
         now = datetime.now(timezone.utc)
         active: list[dict[str, Any]] = []
         for alert in alerts:
+            if alert.get("msg_type") == "Cancel":
+                continue
+            if (
+                str(alert.get("sender") or "").casefold(),
+                str(alert.get("identifier") or "").casefold(),
+            ) in superseded:
+                continue
             start = _parse_datetime(alert.get("effective"))
             end = _parse_datetime(alert.get("expires"))
             if start and start.astimezone(timezone.utc) > now:
@@ -539,9 +557,12 @@ class WeatherIntelligence:
                 result for result in results
                 if not geocode_params.get("countryCode") or str(result.get("country_code") or "").upper() == "ID"
             ]
-            exact_name = point.get("name", requested).casefold()
-            exact = [candidate for candidate in candidates if str(candidate.get("name") or "").casefold() == exact_name]
-            if not known and len(exact) > 1:
+            exact_names = {
+                str(point.get("name") or requested).casefold(),
+                query_name.split(",", 1)[0].strip().casefold(),
+            }
+            exact = [candidate for candidate in candidates if str(candidate.get("name") or "").casefold() in exact_names]
+            if len(exact) > 1:
                 admins = {
                     (
                         str(item.get("admin1") or "").casefold(),
@@ -550,15 +571,43 @@ class WeatherIntelligence:
                     )
                     for item in exact
                 }
-                if len(admins) > 1:
+                coordinates = {
+                    (_as_number(item.get("latitude")), _as_number(item.get("longitude")))
+                    for item in exact
+                    if item.get("latitude") is not None and item.get("longitude") is not None
+                }
+                distinct_points = len(coordinates) > 1 or len(coordinates) != len(exact)
+                if len(admins) > 1 or distinct_points:
                     return {
                         "status": "ambiguous",
                         "candidates": [
-                            {"label": ", ".join(str(v) for v in (item.get("name"), item.get("admin2"), item.get("admin1")) if v)}
+                            {
+                                "label": ", ".join(
+                                    str(v) for v in (item.get("name"), item.get("admin2"), item.get("admin1")) if v
+                                ),
+                                **(
+                                    {"note": "More than one exact-name geocoder point matched; specify a district or neighborhood."}
+                                    if distinct_points
+                                    else {}
+                                ),
+                            }
                             for item in exact[:5]
                         ],
                     }
-            selected = exact[0] if exact else (candidates[0] if candidates else None)
+            if not exact and candidates:
+                return {
+                    "status": "ambiguous",
+                    "candidates": [
+                        {
+                            "label": ", ".join(
+                                str(v) for v in (item.get("name"), item.get("admin2"), item.get("admin1")) if v
+                            ),
+                            "note": "Closest geocoder candidate; exact place-name match required before checking weather.",
+                        }
+                        for item in candidates[:5]
+                    ],
+                }
+            selected = exact[0] if exact else None
             if selected:
                 point.update(
                     {
@@ -841,19 +890,16 @@ class WeatherIntelligence:
 
     @staticmethod
     def _corridor_points(origin: str, destination: str) -> list[str]:
-        origin_norm = origin.casefold()
-        destination_norm = destination.casefold()
+        origin_norm = " ".join(origin.casefold().split())
+        destination_norm = " ".join(destination.casefold().split())
         if "lemahabang" in origin_norm or "lemahabang" in destination_norm:
             return [origin, destination]
-        pekayon = "pekayon" in origin_norm
-        cikarang = any(part in destination_norm for part in ("cikarang", "waluya", "lemahabang"))
-        reverse_corridor = "pekayon" in destination_norm and any(
-            part in origin_norm for part in ("cikarang", "waluya")
-        )
-        if pekayon and cikarang:
-            endpoint = "Waluya" if "cikarang" in destination_norm else destination
+        origin_key = _ALIAS_TO_KEY.get(origin_norm)
+        destination_key = _ALIAS_TO_KEY.get(destination_norm)
+        if origin_key == "pekayon" and destination_key == "waluya":
+            endpoint = "Waluya" if destination_norm in {"cikarang", "cikarang utara"} else destination
             return [origin, "Simpangan", endpoint]
-        if reverse_corridor:
+        if origin_key == "waluya" and destination_key == "pekayon":
             return [origin, "Simpangan", destination]
         return [origin, destination]
 
@@ -944,6 +990,13 @@ class WeatherIntelligence:
             choices = jabodetabek if key == "jabodetabek" else aliases.get(key, {key})
             if any(re.search(rf"(?<![a-z]){re.escape(choice)}(?![a-z])", text) for choice in choices):
                 return 2
+        if any(target.casefold().strip() == "jabodetabek" for target in targets) and re.search(
+            r"(?<![a-z])(?:jawa barat|jabar|banten)(?![a-z])", text
+        ):
+            # CAP areaDesc may identify the specific city even when its RSS title
+            # gives only the containing province. Fetch these candidates, then
+            # filter against CAP's authoritative area descriptions below.
+            return 1
         # Some RSS items omit their target area in the title/summary. Keep those as
         # candidates, but exclude items explicitly scoped to an unrelated region.
         if any(re.search(rf"(?<![a-z]){re.escape(region)}(?![a-z])", text) for region in recognized_regions):
@@ -966,16 +1019,34 @@ class WeatherIntelligence:
         if top_fields.get("status") != "Actual" or top_fields.get("scope") != "Public":
             return None
         msg_type = top_fields.get("msgType")
-        if msg_type == "Cancel":
-            return []
         if (
-            msg_type not in {"Alert", "Update", "Test"}
+            msg_type not in {"Alert", "Update", "Cancel", "Test"}
             or not top_fields.get("sent")
             or _parse_datetime(top_fields.get("sent")) is None
         ):
             return None
         if msg_type == "Test":
             return []
+        identifier = next(((child.text or "").strip() for child in root if _local_name(child.tag) == "identifier"), None)
+        sender = next(((child.text or "").strip() for child in root if _local_name(child.tag) == "sender"), None)
+        if not identifier or not sender:
+            return None
+        references_text = next(((child.text or "").strip() for child in root if _local_name(child.tag) == "references"), "")
+        references: list[dict[str, str]] = []
+        for reference_text in references_text.split():
+            parts = [part.strip() for part in reference_text.split(",", 2)]
+            if len(parts) != 3 or not all(parts) or _parse_datetime(parts[2]) is None:
+                return None
+            references.append({"sender": parts[0], "identifier": parts[1], "sent": parts[2]})
+        if msg_type in {"Update", "Cancel"} and not references:
+            return None
+        if msg_type == "Cancel":
+            return [{
+                "msg_type": "Cancel",
+                "identifier": identifier,
+                "sender": sender,
+                "references": references,
+            }]
         alerts: list[dict[str, Any]] = []
         for info in (node for node in root if _local_name(node.tag) == "info"):
             fields = { _local_name(child.tag): (child.text or "").strip() for child in info }
@@ -990,8 +1061,10 @@ class WeatherIntelligence:
                 areas.extend((child.text or "").strip() for child in area if _local_name(child.tag) == "areaDesc" and child.text)
             alerts.append(
                 {
-                    "identifier": next(((child.text or "").strip() for child in root if _local_name(child.tag) == "identifier"), None),
-                    "sender": next(((child.text or "").strip() for child in root if _local_name(child.tag) == "sender"), None),
+                    "msg_type": msg_type,
+                    "references": references,
+                    "identifier": identifier,
+                    "sender": sender,
                     "sent": top_fields.get("sent"),
                     "event": fields.get("event"),
                     "headline": fields.get("headline"),

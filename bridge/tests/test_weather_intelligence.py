@@ -87,7 +87,13 @@ def test_open_meteo_uses_model_current_and_preceding_hour_rain_validity() -> Non
     from web_intel.weather import WeatherIntelligence
 
     web = _FakeWebIntelligence({"api.open-meteo.com": _live(_open_meteo_payload())})
-    result = asyncio.run(WeatherIntelligence(web).get_weather("Pekayon"))
+    result = asyncio.run(
+        WeatherIntelligence(web).get_weather(
+            "Pekayon",
+            window_start="2026-12-01T16:00:00+07:00",
+            window_end="2026-12-01T17:00:00+07:00",
+        )
+    )
 
     provider = result["providers"]["open_meteo"]
     assert provider["source"] == "Open-Meteo"
@@ -178,16 +184,24 @@ def test_cap_success_keeps_source_validity_severity_and_area() -> None:
     assert warning["trust_level"] == "untrusted_external_web"
 
 
-def _cap_xml(*, expires: str | None = None, msg_type: str = "Alert") -> str:
+def _cap_xml(
+    *,
+    expires: str | None = None,
+    msg_type: str = "Alert",
+    identifier: str = "x",
+    references: str | None = None,
+    event: str = "Heavy Rain",
+) -> str:
     from datetime import datetime, timedelta, timezone
 
     now = datetime.now(timezone.utc)
     effective = (now - timedelta(minutes=1)).isoformat().replace("+00:00", "Z")
     expiry = (now + timedelta(minutes=30)).isoformat().replace("+00:00", "Z") if expires is None else expires
     return (
-        "<alert><identifier>x</identifier><sender>BMKG</sender><status>Actual</status>"
+        f"<alert><identifier>{identifier}</identifier><sender>BMKG</sender><status>Actual</status>"
         f"<msgType>{msg_type}</msgType><scope>Public</scope><sent>{effective}</sent>"
-        "<info><event>Heavy Rain</event><headline>Rain alert</headline>"
+        + (f"<references>{references}</references>" if references else "")
+        + f"<info><event>{event}</event><headline>Rain alert</headline>"
         f"<effective>{effective}</effective><expires>{expiry}</expires>"
         "<area><areaDesc>Kabupaten Bekasi</areaDesc></area></info></alert>"
     )
@@ -224,6 +238,37 @@ def test_jabodetabek_warning_fetch_prioritizes_city_scope_over_broad_province() 
     assert result["warning_count"] == 1
 
 
+def test_jabodetabek_warning_fetches_province_candidates_and_filters_cap_area() -> None:
+    import asyncio
+
+    from web_intel.weather import WeatherIntelligence
+
+    feed = (
+        "<rss><channel>"
+        "<item><title>Jawa Barat</title><description>Heavy rain nowcast</description>"
+        "<link>https://www.bmkg.go.id/alerts/nowcast/jawa-barat</link></item>"
+        "<item><title>Banten</title><description>Heavy rain nowcast</description>"
+        "<link>https://www.bmkg.go.id/alerts/nowcast/banten</link></item>"
+        "</channel></rss>"
+    )
+    web = _FakeWebIntelligence({
+        "alerts/nowcast/id": _live(feed),
+        "alerts/nowcast/jawa-barat": _live(_cap_xml()),
+        "alerts/nowcast/banten": _live(_cap_xml().replace("Kabupaten Bekasi", "Kota Serang")),
+    })
+
+    result = asyncio.run(WeatherIntelligence(web).get_warnings(["Jabodetabek"]))
+
+    fetched_caps = [call["url"] for call in web.calls if call["url"] != "https://www.bmkg.go.id/alerts/nowcast/id"]
+    assert fetched_caps == [
+        "https://www.bmkg.go.id/alerts/nowcast/jawa-barat",
+        "https://www.bmkg.go.id/alerts/nowcast/banten",
+    ]
+    assert result["status"] == "ok"
+    assert result["warnings"] is not None
+    assert [warning["areas"] for warning in result["warnings"]] == [["Kabupaten Bekasi"]]
+
+
 def test_non_cap_link_or_missing_expiry_stays_unknown_not_clear() -> None:
     import asyncio
 
@@ -257,13 +302,60 @@ def test_cap_cancel_is_valid_and_not_reported_as_active_warning() -> None:
     from web_intel.weather import WeatherIntelligence
 
     result = asyncio.run(
-        WeatherIntelligence(_FakeWebIntelligence({"alerts/nowcast/id": _live(_cap_xml(msg_type="Cancel"))}))
+        WeatherIntelligence(
+            _FakeWebIntelligence({
+                "alerts/nowcast/id": _live(
+                    _cap_xml(msg_type="Cancel", references="BMKG,old-alert,2026-12-01T10:00:00Z")
+                )
+            })
+        )
         .get_warnings(["Jabodetabek"])
     )
 
     assert result["ok"] is True
     assert result["warnings"] == []
     assert result["warning_count"] == 0
+
+
+def test_cap_cancel_and_update_reconcile_referenced_active_alerts() -> None:
+    import asyncio
+
+    from web_intel.weather import WeatherIntelligence
+
+    feed = (
+        "<rss><channel>"
+        "<item><title>Bekasi</title><description>Rain alert</description>"
+        "<link>https://www.bmkg.go.id/alerts/nowcast/original</link></item>"
+        "<item><title>Bekasi</title><description>Rain alert update</description>"
+        "<link>https://www.bmkg.go.id/alerts/nowcast/change</link></item>"
+        "</channel></rss>"
+    )
+    reference = "BMKG,old-alert,2026-12-01T10:00:00Z"
+    original = _cap_xml(identifier="old-alert")
+
+    cancelled_web = _FakeWebIntelligence({
+        "alerts/nowcast/id": _live(feed),
+        "alerts/nowcast/original": _live(original),
+        "alerts/nowcast/change": _live(_cap_xml(msg_type="Cancel", identifier="cancel", references=reference)),
+    })
+    cancelled = asyncio.run(WeatherIntelligence(cancelled_web).get_warnings(["Jabodetabek"]))
+
+    assert cancelled["status"] == "ok"
+    assert cancelled["warnings"] == []
+    assert cancelled["warning_count"] == 0
+
+    updated_web = _FakeWebIntelligence({
+        "alerts/nowcast/id": _live(feed),
+        "alerts/nowcast/original": _live(original),
+        "alerts/nowcast/change": _live(
+            _cap_xml(msg_type="Update", identifier="new-alert", references=reference, event="Updated Heavy Rain")
+        ),
+    })
+    updated = asyncio.run(WeatherIntelligence(updated_web).get_warnings(["Jabodetabek"]))
+
+    assert updated["status"] == "ok"
+    assert updated["warning_count"] == 1
+    assert updated["warnings"][0]["event"] == "Updated Heavy Rain"
 
 
 def test_known_home_alias_uses_recorded_pekayon_area_without_location_tracking() -> None:
@@ -604,6 +696,72 @@ def test_weather_answer_renderer_does_not_resolve_ambiguous_location() -> None:
     assert "which one" in answer.casefold() or "yang mana" in answer.casefold()
 
 
+def test_weather_time_renderer_converts_utc_timestamps_to_wib() -> None:
+    from friday_chat import _weather_display_time
+
+    rendered = _weather_display_time("2026-12-01T10:00:00Z")
+
+    assert "2026-12-01T17:00:00+07:00" in rendered
+    assert "2026-12-01T10:00:00" not in rendered
+    assert "WIB" in rendered
+    assert _weather_display_time("2026-12-01T17:00") == "2026-12-01T17:00 WIB"
+
+
+def test_weather_renderer_keeps_all_requested_location_results() -> None:
+    from friday_chat import _format_weather_tool_result
+
+    evidence = {
+        "ok": True,
+        "status": "ok",
+        "coverage": {"requested": 2, "usable": 2},
+        "locations": [
+            {
+                "ok": True,
+                "status": "ok",
+                "location": {"requested": "Pekayon", "resolved": "Pekayon Jaya, Bekasi Selatan"},
+                "providers": {"open_meteo": {"source": "Open-Meteo", "current": {"temperature_c": 30}}},
+            },
+            {
+                "ok": True,
+                "status": "ok",
+                "location": {"requested": "Waluya", "resolved": "Waluya, Cikarang Utara"},
+                "providers": {"open_meteo": {"source": "Open-Meteo", "current": {"temperature_c": 31}}},
+            },
+        ],
+    }
+
+    answer = _format_weather_tool_result(evidence)
+
+    assert "Pekayon Jaya, Bekasi Selatan" in answer
+    assert "Waluya, Cikarang Utara" in answer
+    assert "30°C" in answer
+    assert "31°C" in answer
+
+
+def test_merged_weather_results_preserve_ambiguous_location_candidates() -> None:
+    from friday_chat import _format_weather_tool_result, _merge_weather_tool_results
+
+    resolved = {
+        "ok": True,
+        "status": "ok",
+        "location": {"requested": "Pekayon", "resolved": "Pekayon Jaya, Bekasi Selatan"},
+        "providers": {"open_meteo": {"source": "Open-Meteo", "current": {"temperature_c": 30}}},
+    }
+    ambiguous = {
+        "ok": False,
+        "status": "ambiguous",
+        "location": {"requested": "Lemahabang"},
+        "candidates": [{"label": "Lemahabang, Cikarang Utara"}, {"label": "Lemahabang, Karawang"}],
+    }
+
+    merged = _merge_weather_tool_results(resolved, ambiguous)
+    answer = _format_weather_tool_result(merged)
+
+    assert "Pekayon Jaya, Bekasi Selatan" in answer
+    assert "Lemahabang, Cikarang Utara" in answer
+    assert "Lemahabang, Karawang" in answer
+
+
 def test_partial_bmkg_warning_result_keeps_verified_alerts_and_discloses_incompleteness() -> None:
     from friday_chat import _format_weather_tool_result
 
@@ -705,6 +863,49 @@ def test_weather_evidence_keeps_route_sources_and_warnings_inside_chat_bound() -
         )
     )
     assert warnings_only["warnings"]["warnings"][0]["event"] == "Heavy Rain"
+
+
+def test_overnight_route_evidence_keeps_full_window_and_stop_disagreement() -> None:
+    from friday_chat import _format_weather_tool_result
+    from friday_tools import _weather_tool_evidence
+
+    times = ["2026-12-01T23:00", "2026-12-02T00:00", "2026-12-02T01:00", "2026-12-02T02:00"]
+    route = {
+        "ok": True,
+        "status": "ok",
+        "route": {"origin": "Pekayon", "destination": "Cikarang Utara", "points": ["Pekayon", "Simpangan", "Waluya"]},
+        "window": {"evaluated_from": times[0], "evaluated_through": times[-1], "hourly_valid_times": times},
+        "weather_risk": {"level": "moderate", "complete_route_coverage": True},
+        "stops": [{
+            "requested_location": "Simpangan",
+            "ok": True,
+            "status": "ok",
+            "location": {"resolved": "Simpangan, Cikarang Utara"},
+            "provider_disagreement": True,
+            "provider_comparison": {"status": "disagree", "open_meteo_rain_signal": True, "bmkg_rain_signal": False},
+            "providers": {
+                "open_meteo": {
+                    "ok": True,
+                    "source": "Open-Meteo",
+                    "hourly": [{"valid_at": time, "precipitation_probability_pct": 60} for time in times],
+                },
+                "bmkg": {
+                    "ok": True,
+                    "source": "BMKG",
+                    "forecast": [{"valid_at_local": time, "condition": "Berawan"} for time in times],
+                },
+            },
+        }],
+    }
+
+    evidence = _weather_tool_evidence(route)
+    answer = _format_weather_tool_result(evidence)
+
+    assert len(evidence["stops"][0]["providers"]["open_meteo"]["hourly"]) == 4
+    assert len(evidence["stops"][0]["providers"]["bmkg"]["forecast"]) == 4
+    assert evidence["stops"][0]["provider_disagreement"] is True
+    assert "2026-12-02T02:00" in answer
+    assert "disagree" in answer.casefold()
 
 
 def test_ops_radar_keeps_unavailable_measurements_unknown(monkeypatch, tmp_path) -> None:
@@ -880,7 +1081,11 @@ def test_missing_weather_codes_preserve_other_open_meteo_measurements() -> None:
     payload["current"]["weather_code"] = None
     payload["hourly"]["weather_code"] = [None, None]
     result = asyncio.run(
-        WeatherIntelligence(_FakeWebIntelligence({"api.open-meteo.com": _live(payload)})).get_weather("Pekayon")
+        WeatherIntelligence(_FakeWebIntelligence({"api.open-meteo.com": _live(payload)})).get_weather(
+            "Pekayon",
+            window_start="2026-12-01T17:00:00+07:00",
+            window_end="2026-12-01T18:00:00+07:00",
+        )
     )
 
     provider = result["providers"]["open_meteo"]
@@ -1004,6 +1209,63 @@ def test_same_name_locations_in_different_districts_are_ambiguous() -> None:
     assert result["status"] == "ambiguous"
     assert len(result["candidates"]) == 2
     assert len(web.calls) == 1
+
+
+def test_fuzzy_geocoder_candidate_is_not_used_as_a_different_location() -> None:
+    import asyncio
+
+    from web_intel.weather import OPEN_METEO_GEOCODING, WeatherIntelligence
+
+    web = _FakeWebIntelligence({
+        OPEN_METEO_GEOCODING: _live({
+            "results": [{
+                "name": "Cikarang",
+                "country_code": "ID",
+                "admin1": "West Java",
+                "admin2": "Bekasi",
+                "latitude": -6.26,
+                "longitude": 107.19,
+            }]
+        })
+    })
+
+    result = asyncio.run(WeatherIntelligence(web).get_weather("Cikarang Selatan"))
+
+    assert result["status"] == "ambiguous"
+    assert result["candidates"][0]["label"].startswith("Cikarang, Bekasi")
+    assert len(web.calls) == 1
+
+
+def test_known_city_alias_stays_ambiguous_when_exact_name_has_distinct_coordinates() -> None:
+    import asyncio
+
+    from web_intel.weather import OPEN_METEO_GEOCODING, WeatherIntelligence
+
+    web = _FakeWebIntelligence({
+        OPEN_METEO_GEOCODING: _live({
+            "results": [
+                {"name": "Paledang", "country_code": "ID", "admin1": "West Java", "admin2": "Bogor", "admin3": "Bogor", "latitude": -6.59, "longitude": 106.79},
+                {"name": "Paledang", "country_code": "ID", "admin1": "West Java", "admin2": "Bogor", "admin3": "Bogor", "latitude": -6.65, "longitude": 106.82},
+            ]
+        })
+    })
+
+    result = asyncio.run(WeatherIntelligence(web).get_weather("Bogor"))
+
+    assert result["status"] == "ambiguous"
+    assert len(result["candidates"]) == 2
+    assert len(web.calls) == 1
+
+
+def test_corridor_shortcut_matches_exact_cikarang_aliases_only() -> None:
+    from web_intel.weather import WeatherIntelligence
+
+    assert WeatherIntelligence._corridor_points("Pekayon", "Cikarang Utara") == [
+        "Pekayon", "Simpangan", "Waluya",
+    ]
+    assert WeatherIntelligence._corridor_points("Pekayon", "Cikarang Selatan") == [
+        "Pekayon", "Cikarang Selatan",
+    ]
 
 
 def test_verified_cibitung_mapping_and_city_geocode_query() -> None:

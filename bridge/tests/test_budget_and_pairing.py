@@ -165,7 +165,188 @@ def test_weather_intent_uses_word_boundaries() -> None:
     assert _requested_independent_reads(query) == set()
 
 
-def _run_mixed_read_turn(tmp_path, monkeypatch, tool_batches, *, failed_tools=(), user_message=None):
+def test_conceptual_rain_question_does_not_schedule_live_weather() -> None:
+    from friday_tools import FRIDAY_TOOL_SCHEMAS
+
+    query = "What does rain mean?"
+    selected = _select_tools_for_message(FRIDAY_TOOL_SCHEMAS, query, False)
+
+    assert "check_commute_weather" not in {schema["function"]["name"] for schema in selected}
+    assert _requested_independent_reads(query) == set()
+
+
+def test_weather_forecast_pdf_keeps_artifact_intent_and_disables_weather_shortcut() -> None:
+    from friday_chat import _is_weather_only_fast_path
+    from friday_tools import FRIDAY_TOOL_SCHEMAS
+
+    query = "Create a PDF with the weather forecast for Pekayon."
+    selected = _select_tools_for_message(FRIDAY_TOOL_SCHEMAS, query, False)
+    names = {schema["function"]["name"] for schema in selected}
+
+    assert "check_commute_weather" in names
+    assert "create_artifact" in names
+    assert _is_weather_only_fast_path(_requested_independent_reads(query), selected) is False
+
+
+def test_simple_weather_query_uses_deterministic_weather_only_path() -> None:
+    from friday_chat import _is_weather_only_fast_path
+    from friday_tools import FRIDAY_TOOL_SCHEMAS
+
+    query = "Cuaca Cikarang sekarang gimana?"
+    selected = _select_tools_for_message(FRIDAY_TOOL_SCHEMAS, query, False)
+
+    assert _is_weather_only_fast_path(_requested_independent_reads(query), selected) is True
+
+
+def test_multiple_weather_tool_results_are_retained_for_final_report() -> None:
+    from friday_chat import _format_weather_tool_result, _merge_weather_tool_results
+
+    first = {
+        "ok": True,
+        "status": "ok",
+        "location": {"requested": "Pekayon", "resolved": "Pekayon Jaya, Bekasi Selatan"},
+        "providers": {"open_meteo": {"source": "Open-Meteo", "current": {"temperature_c": 30}}},
+    }
+    second = {
+        "ok": True,
+        "status": "ok",
+        "location": {"requested": "Waluya", "resolved": "Waluya, Cikarang Utara"},
+        "providers": {"open_meteo": {"source": "Open-Meteo", "current": {"temperature_c": 31}}},
+    }
+
+    merged = _merge_weather_tool_results(first, second)
+    answer = _format_weather_tool_result(merged)
+
+    assert merged["coverage"] == {"requested": 2, "usable": 2}
+    assert "Pekayon Jaya, Bekasi Selatan" in answer
+    assert "Waluya, Cikarang Utara" in answer
+    assert "30°C" in answer and "31°C" in answer
+
+
+def test_fallback_evidence_merges_repeated_weather_location_results() -> None:
+    import json
+
+    from friday_chat import _format_weather_tool_result, _merge_requested_read_result, _requested_read_results_prompt
+
+    first = json.dumps({
+        "ok": True,
+        "status": "ok",
+        "location": {"requested": "Pekayon", "resolved": "Pekayon Jaya, Bekasi Selatan"},
+        "providers": {"open_meteo": {"source": "Open-Meteo", "current": {"temperature_c": 30}}},
+    })
+    second = json.dumps({
+        "ok": True,
+        "status": "ok",
+        "location": {"requested": "Waluya", "resolved": "Waluya, Cikarang Utara"},
+        "providers": {"open_meteo": {"source": "Open-Meteo", "current": {"temperature_c": 31}}},
+    })
+
+    merged = json.loads(_merge_requested_read_result(first, "check_commute_weather", second))
+    answer = _format_weather_tool_result(merged)
+    prompt = _requested_read_results_prompt(
+        {"check_commute_weather": json.dumps(merged)},
+        {"check_commute_weather"},
+    )
+
+    assert len(merged["locations"]) == 2
+    assert "Pekayon Jaya, Bekasi Selatan" in answer
+    assert "Waluya, Cikarang Utara" in answer
+    assert "Pekayon Jaya, Bekasi Selatan" in prompt
+    assert "Waluya, Cikarang Utara" in prompt
+
+
+def test_weather_tool_discards_model_invented_arrival_time() -> None:
+    from friday_chat import _weather_tool_arguments
+
+    user_message = "Gw pulang dari Pekayon ke Cikarang jam 5 sore, kira-kira bakal kehujanan nggak?"
+    arguments = {
+        "origin": "Pekayon",
+        "destination": "Cikarang",
+        "departure_time": "2026-12-01T17:00:00+07:00",
+        "arrival_time": "2026-12-01T18:00:00+07:00",
+    }
+
+    safe_arguments = _weather_tool_arguments(user_message, arguments)
+
+    assert safe_arguments["departure_time"] == "2026-12-01T17:00:00+07:00"
+    assert "arrival_time" not in safe_arguments
+
+
+def test_weather_tool_accepts_user_stated_departure_and_arrival_times() -> None:
+    from friday_chat import _weather_tool_arguments
+
+    user_message = "Leave Pekayon at 5 pm and arrive in Cikarang at 6:30 pm."
+    arguments = {
+        "departure_time": "2026-12-01T17:00:00+07:00",
+        "arrival_time": "2026-12-01T18:30:00+07:00",
+    }
+
+    safe_arguments = _weather_tool_arguments(user_message, arguments)
+
+    assert safe_arguments["departure_time"] == arguments["departure_time"]
+    assert safe_arguments["arrival_time"] == arguments["arrival_time"]
+
+
+def test_fallback_read_evidence_marks_failed_and_missing_reads_incomplete() -> None:
+    from friday_chat import _attach_requested_read_results, _requested_read_results_prompt
+
+    prompt = _requested_read_results_prompt(
+        {
+            "check_commute_weather": (
+                '{"ok":true,"status":"ok","location":{"requested":"Pekayon",'
+                '"resolved":"Pekayon Jaya, Bekasi Selatan"},"providers":{"open_meteo":'
+                '{"ok":true,"source":"Open-Meteo","current":{"temperature_c":30}}}}'
+            ),
+            "get_campus_schedule": '{"ok":false,"error":"schedule unavailable"}',
+        },
+        {"check_commute_weather", "get_campus_schedule", "check_all_devices_health"},
+    )
+
+    assert "Pekayon" in prompt
+    assert "schedule unavailable" in prompt
+    assert "check_commute_weather" in prompt
+    assert "get_campus_schedule" in prompt
+    assert "check_all_devices_health" in prompt
+    assert "incomplete" in prompt.casefold()
+    assert "untrusted" in prompt.casefold()
+
+    messages = [{"role": "system", "content": "system"}, {"role": "user", "content": "original request"}]
+    _attach_requested_read_results(
+        messages,
+        {
+            "check_commute_weather": (
+                '{"ok":true,"status":"ok","location":{"requested":"Pekayon",'
+                '"resolved":"Pekayon Jaya"},"providers":{"open_meteo":{"ok":true}}}'
+            )
+        },
+        {"check_commute_weather", "check_all_devices_health"},
+    )
+    attached = [message for message in messages if "CURRENT TURN READ RESULTS" in message.get("content", "")]
+    assert len(attached) == 1
+    assert "check_all_devices_health" in attached[0]["content"]
+    _attach_requested_read_results(
+        messages,
+        {
+            "check_commute_weather": (
+                '{"ok":true,"status":"ok","location":{"requested":"Pekayon",'
+                '"resolved":"Pekayon Jaya"},"providers":{"open_meteo":{"ok":true}}}'
+            )
+        },
+        {"check_commute_weather", "check_all_devices_health"},
+    )
+    assert len([message for message in messages if "CURRENT TURN READ RESULTS" in message.get("content", "")]) == 1
+
+
+def _run_mixed_read_turn(
+    tmp_path,
+    monkeypatch,
+    tool_batches,
+    *,
+    failed_tools=(),
+    user_message=None,
+    model_candidates=None,
+    failed_requests=(),
+):
     import asyncio
     import json
 
@@ -205,6 +386,8 @@ def _run_mixed_read_turn(tmp_path, monkeypatch, tool_batches, *, failed_tools=()
         payload = json.loads(request.content)
         requests.append(payload)
         request_index = len(requests) - 1
+        if request_index in failed_requests:
+            return httpx.Response(503, json={"error": "simulated provider failure"})
         if request_index < len(tool_batches):
             body = response_for_batch(tool_batches[request_index])
         else:
@@ -230,7 +413,8 @@ def _run_mixed_read_turn(tmp_path, monkeypatch, tool_batches, *, failed_tools=()
 
     monkeypatch.setattr(friday_tools, "execute_friday_tool", fake_execute)
     monkeypatch.setattr(friday_chat, "_get_pooled_llm_client", lambda: client)
-    monkeypatch.setattr(friday_chat, "_prioritize_models", lambda *_args, **_kwargs: ["test-model"])
+    models = model_candidates or ["test-model"]
+    monkeypatch.setattr(friday_chat, "_prioritize_models", lambda *_args, **_kwargs: list(models))
     monkeypatch.setattr(
         friday_chat,
         "_build_system_prompt",
@@ -244,7 +428,7 @@ def _run_mixed_read_turn(tmp_path, monkeypatch, tool_batches, *, failed_tools=()
             "source": "test",
             "base_url": "https://provider.test/v1",
             "api_key": "test-key",
-            "models": ["test-model"],
+            "models": list(models),
         },
     )
     monkeypatch.setattr(friday_chat, "probe_openclaw_gateway", lambda: asyncio.sleep(0, result=(False, "", None)))
@@ -342,6 +526,26 @@ def test_failed_schedule_does_not_block_weather_and_device_reads(tmp_path, monke
     assert executed == ["get_campus_schedule", "check_commute_weather", "check_all_devices_health"]
     assert len(requests) == 3
     assert done["usage"]["model_requests"] == 3
+    assert done["usage"]["completed_read_tools"] == ["check_all_devices_health", "check_commute_weather"]
+    assert done["usage"]["incomplete_read_tools"] == ["get_campus_schedule"]
+
+
+def test_model_candidate_failover_receives_completed_read_results(tmp_path, monkeypatch) -> None:
+    requested = ["check_commute_weather", "get_campus_schedule", "check_all_devices_health"]
+    requests, executed, _peak_active, done, _arguments = _run_mixed_read_turn(
+        tmp_path,
+        monkeypatch,
+        [requested],
+        model_candidates=["primary-model", "backup-model"],
+        failed_requests={1},
+    )
+
+    assert executed == requested
+    assert done["model"] == "backup-model"
+    backup_request = next(payload for payload in requests if payload["model"] == "backup-model")
+    read_context = "\n".join(str(message.get("content") or "") for message in backup_request["messages"])
+    assert "CURRENT TURN READ RESULTS" in read_context
+    assert all(name in read_context for name in requested)
     assert done["usage"]["incomplete_read_tools"] == []
 
 
