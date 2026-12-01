@@ -72,6 +72,9 @@ TOOL_DOMAIN_MAP: dict[str, str] = {
     "convert_artifact": "artifacts",
     "deliver_artifact": "artifacts",
     "get_artifact_capabilities": "artifacts",
+    "list_openclaw_capabilities": "openclaw",
+    "read_openclaw_skill": "skills",
+    "delegate_openclaw_agent": "openclaw",
 }
 
 DISCOVER_CAPABILITIES_SCHEMA: dict[str, Any] = {
@@ -79,16 +82,17 @@ DISCOVER_CAPABILITIES_SCHEMA: dict[str, Any] = {
     "function": {
         "name": "discover_capabilities",
         "description": (
-            "Discover and dynamically load additional authorized AOI tools not in your initial tool set "
-            "(e.g., artifacts/PDF/DOCX/PPTX, deep research, campus schedule, device controls, knowledge inventory, "
-            "memory, or cognitive simulation). Discovered tools become immediately callable on your next step."
+            "Discover and dynamically load additional authorized AOI and OpenClaw Gateway tools not in your initial tool set "
+            "(e.g., artifacts/PDF/DOCX/PPTX, OpenClaw plugins like workboard/wiki/marketplace extensions, workspace skills, "
+            "deep research, campus schedule, device controls, knowledge inventory, memory, or cognitive simulation). "
+            "Discovered tools become immediately callable on your next step."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "query": {
                     "type": "string",
-                    "description": "What capability you need (e.g. 'generate pdf report', 'campus schedule', 'device health')",
+                    "description": "What capability you need (e.g. 'workboard', 'wiki', 'openclaw plugin', 'generate pdf report', 'campus schedule')",
                 },
                 "domain": {
                     "type": "string",
@@ -104,6 +108,8 @@ DISCOVER_CAPABILITIES_SCHEMA: dict[str, Any] = {
                         "operations",
                         "cognitive",
                         "media",
+                        "openclaw",
+                        "skills",
                     ],
                     "description": "Optional domain filter",
                 },
@@ -121,24 +127,29 @@ def discover_tools(
     domain: str | None = None,
     artifact_enabled: bool = False,
     already_loaded: set[str] | None = None,
+    external_schemas: list[dict[str, Any]] | None = None,
     max_results: int = 6,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
-    """Match authorized tools by domain + token score without bypassing permission gates."""
+    """Match authorized AOI and OpenClaw tools by domain + token score without bypassing permission gates."""
     loaded = set(already_loaded or ())
     q_tokens = set(re.findall(r"[a-z0-9]{2,}", (query or "").lower()))
     clean_domain = (domain or "").strip().lower()
 
-    scored: list[tuple[int, dict[str, Any], str]] = []
+    scored: list[tuple[int, dict[str, Any], str, str, bool]] = []
     unavailable: list[dict[str, str]] = []
+    combined_schemas = list(all_schemas) + list(external_schemas or [])
 
-    for schema in all_schemas:
+    for schema in combined_schemas:
         fn = schema.get("function") or {}
         name = str(fn.get("name") or "")
         if not name or name == "discover_capabilities":
             continue
-        t_domain = TOOL_DOMAIN_MAP.get(name, "operations")
+        meta = schema.get("_aoi_meta") if isinstance(schema.get("_aoi_meta"), dict) else {}
+        provider = str(meta.get("provider") or "aoi_native")
+        t_domain = str(meta.get("domain") or TOOL_DOMAIN_MAP.get(name, "operations"))
+        is_mutating = bool(meta.get("mutating")) if "mutating" in meta else (name in MUTATING_TOOLS)
         desc = str(fn.get("description") or "").lower()
-        haystack = f"{name.replace('_', ' ')} {t_domain} {desc}"
+        haystack = f"{name.replace('_', ' ')} {t_domain} {provider} {desc}"
 
         score = 0
         if clean_domain and t_domain == clean_domain:
@@ -155,6 +166,10 @@ def discover_tools(
             score += 4
         if any(w in q_tokens for w in ("search", "google", "web", "url", "browse", "cari")) and t_domain in {"web", "research"}:
             score += 3
+        if any(w in q_tokens for w in ("openclaw", "plugin", "plugins", "extension", "workboard", "wiki", "marketplace")) and t_domain == "openclaw":
+            score += 4
+        if any(w in q_tokens for w in ("skill", "skills", "panduan", "workflow")) and t_domain == "skills":
+            score += 4
 
         if score <= 0:
             continue
@@ -170,13 +185,14 @@ def discover_tools(
             )
             continue
 
-        scored.append((score, schema, t_domain))
+        clean_schema = {k: v for k, v in schema.items() if k != "_aoi_meta"}
+        scored.append((score, clean_schema, t_domain, provider, is_mutating))
 
-    scored.sort(key=lambda x: (-x[0], str((x[1].get("function") or {}).get("name") or "")))
+    scored.sort(key=lambda x: (-x[0], x[4], str((x[1].get("function") or {}).get("name") or "")))
     selected_schemas: list[dict[str, Any]] = []
     discovered_meta: list[dict[str, Any]] = []
 
-    for _score, schema, t_domain in scored[:max_results]:
+    for _score, schema, t_domain, provider, is_mutating in scored[:max_results]:
         name = str((schema.get("function") or {}).get("name") or "")
         if name not in loaded:
             selected_schemas.append(schema)
@@ -185,7 +201,8 @@ def discover_tools(
             {
                 "name": name,
                 "domain": t_domain,
-                "mutating": name in MUTATING_TOOLS,
+                "provider": provider,
+                "mutating": is_mutating,
                 "newly_loaded": any((s.get("function") or {}).get("name") == name for s in selected_schemas),
             }
         )

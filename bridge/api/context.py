@@ -66,6 +66,7 @@ from compute_mesh import ComputeMeshStore
 from intel_engine import IntelEngine
 from learning_engine import SelfLearningEngine
 from live_telemetry import LiveTelemetryService
+from openclaw_bridge import OpenClawBridge
 from ops_engine import OpsEngine
 from personal_os import PersonalOSEngine
 from proactive_engine import ProactiveEngine
@@ -164,6 +165,7 @@ class AppContext:
     compute_mesh: ComputeMeshStore
     personal_os: PersonalOSEngine
     web_intel: WebIntelligenceEngine
+    openclaw_bridge: OpenClawBridge | None = None
     resource_coordinator: ResourceCoordinator = field(default_factory=ResourceCoordinator)
     artifact_service: ArtifactService | None = None
     _app_state: Any = field(default=None, repr=False)
@@ -173,6 +175,8 @@ class AppContext:
     wire_vector_into_web: bool = False
 
     def __post_init__(self) -> None:
+        if self.openclaw_bridge is None:
+            self.openclaw_bridge = OpenClawBridge(self.workspace_dir)
         self.ops_engine.attach_weather_intelligence(WeatherIntelligence(self.web_intel))
         if self.wire_vector_into_web:
             self.web_intel.attach_vector_engine(self.vector_engine)

@@ -136,6 +136,13 @@ class IntelCurationBulkDecisionRequest(BaseModel):
     confirm_permanent_removal: bool = False
 
 
+class OpenClawToolInvokeRequest(BaseModel):
+    tool: str = Field(min_length=1, max_length=120)
+    args: dict[str, Any] = Field(default_factory=dict)
+    session_key: str = Field(default="main", max_length=80)
+    allow_mutating: bool = False
+
+
 class VoiceTtsRequest(BaseModel):
     text: str = Field(min_length=1, max_length=3000)
     lang: str = "auto"

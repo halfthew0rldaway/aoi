@@ -741,6 +741,10 @@ def _select_tools_for_message(
         wanted.update({"run_domino_sim", "run_adversarial_council"})
     if any(w in raw for w in ("task", "todo", "pocketdock", "remind")):
         wanted.add("manage_pocketdock_tasks")
+    if any(w in raw for w in ("openclaw", "plugin", "plugins", "workboard", "wiki", "marketplace", "extension")):
+        wanted.update({"list_openclaw_capabilities", "delegate_openclaw_agent"})
+    if any(w in raw for w in ("skill", "skills", "skill.md")):
+        wanted.update({"list_openclaw_capabilities", "read_openclaw_skill"})
 
     if not wanted:
         if voice_mode:
@@ -2876,6 +2880,7 @@ async def stream_friday_chat(
     artifact_service: Any | None = None,
     resource_coordinator: Any | None = None,
     web_intel: Any | None = None,
+    openclaw_bridge: Any | None = None,
     conversation_id: str | None = None,
     turn_id: str | None = None,
     execution_limits: TurnLimits | None = None,
@@ -3029,6 +3034,9 @@ async def stream_friday_chat(
                     resource_coordinator=resource_coordinator,
                     vector_engine=vector_engine,
                     web_intel=web_intel,
+                    openclaw_bridge=openclaw_bridge,
+                    correlation_id=turn_id,
+                    delegation_depth=0,
                 ),
                 timeout=remaining,
             )
@@ -3392,6 +3400,30 @@ async def stream_friday_chat(
                 selected_names.add(tool_name)
         weather_only_fast_path = _is_weather_only_fast_path(required_read_tools, selected_tools)
         from tools.discovery import DISCOVER_CAPABILITIES_SCHEMA, bound_tool_result, discover_tools
+
+        if any(w in last_user_msg.casefold() for w in ("workboard", "wiki", "openclaw", "plugin", "marketplace")):
+            try:
+                _oc_b_init = openclaw_bridge
+                if _oc_b_init is None:
+                    from openclaw_bridge import OpenClawBridge
+
+                    _oc_b_init = OpenClawBridge(store.workspace_dir)
+                _oc_init_schemas = await asyncio.to_thread(_oc_b_init.get_callable_schemas)
+                _, _matched_oc = discover_tools(
+                    [],
+                    query=last_user_msg,
+                    domain="openclaw",
+                    already_loaded=selected_names,
+                    external_schemas=_oc_init_schemas,
+                    max_results=4,
+                )
+                for _os in _matched_oc:
+                    _oname = str((_os.get("function") or {}).get("name") or "")
+                    if _oname and _oname not in selected_names:
+                        selected_tools.append(_os)
+                        selected_names.add(_oname)
+            except Exception:
+                pass
 
         model_candidates = _prioritize_models(
             provider["models"],
@@ -3998,12 +4030,23 @@ async def stream_friday_chat(
                                         str((s.get("function") or {}).get("name") or "")
                                         for s in active_tools
                                     }
+                                    oc_external_schemas: list[dict[str, Any]] = []
+                                    try:
+                                        _oc_b = openclaw_bridge
+                                        if _oc_b is None:
+                                            from openclaw_bridge import OpenClawBridge
+
+                                            _oc_b = OpenClawBridge(store.workspace_dir)
+                                        oc_external_schemas = await asyncio.to_thread(_oc_b.get_callable_schemas)
+                                    except Exception:
+                                        oc_external_schemas = []
                                     payload_d, new_schemas = discover_tools(
                                         FRIDAY_TOOL_SCHEMAS,
                                         query=str(parsed_a.get("query") or ""),
                                         domain=parsed_a.get("domain"),
                                         artifact_enabled=artifact_service is not None,
                                         already_loaded=loaded_names,
+                                        external_schemas=oc_external_schemas,
                                     )
                                     for ns in new_schemas:
                                         active_tools.append(ns)

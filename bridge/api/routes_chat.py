@@ -126,6 +126,7 @@ def build_router(ctx: AppContext) -> APIRouter:
                 vector_engine=vector_engine,
                 resource_coordinator=resource_coordinator,
                 web_intel=web_intel,
+                openclaw_bridge=ctx.openclaw_bridge,
                 artifact_service=_get_artifact_service_factory(),
                 conversation_id=conversation_id,
                 turn_id=turn_id,

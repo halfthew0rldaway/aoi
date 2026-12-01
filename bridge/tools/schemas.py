@@ -754,6 +754,70 @@ FRIDAY_TOOL_SCHEMAS.extend(
             {},
             [],
         ),
+        {
+            "type": "function",
+            "function": {
+                "name": "list_openclaw_capabilities",
+                "description": (
+                    "List live OpenClaw Gateway plugins, directly callable plugin tools (e.g. workboard, wiki, marketplace plugins), "
+                    "workspace SKILL.md skills, and the AOI vs OpenClaw capability ownership matrix."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "refresh": {
+                            "type": "boolean",
+                            "description": "Set true to refresh the live OpenClaw catalog after plugin changes.",
+                        }
+                    },
+                    "required": [],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "read_openclaw_skill",
+                "description": (
+                    "Read a specific OpenClaw workspace SKILL.md instruction guide on demand by slug "
+                    "(e.g. 'deep-research', 'beszel', 'undira-copilot', 'commute')."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "slug": {
+                            "type": "string",
+                            "description": "Skill folder slug under workspace/skills/",
+                        }
+                    },
+                    "required": ["slug"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "delegate_openclaw_agent",
+                "description": (
+                    "Bounded OpenClaw agent delegation. Use ONLY when a capability genuinely requires OpenClaw's "
+                    "agent runtime, non-tool hooks, or multi-step skill execution rather than a direct tool call."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "task": {
+                            "type": "string",
+                            "description": "Concise bounded sub-task for OpenClaw agent execution.",
+                        },
+                        "skill_hint": {
+                            "type": "string",
+                            "description": "Optional OpenClaw skill or plugin hint.",
+                        },
+                    },
+                    "required": ["task"],
+                },
+            },
+        },
     ]
 )
 

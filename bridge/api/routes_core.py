@@ -681,4 +681,39 @@ def build_router(ctx: AppContext) -> APIRouter:
             return JSONResponse(status_code=422, content=result)
         return result
 
+    @router.get("/api/openclaw/capabilities")
+    async def get_openclaw_capabilities(refresh: bool = Query(default=False)) -> dict[str, Any]:
+        assert ctx.openclaw_bridge is not None
+        return await asyncio.to_thread(ctx.openclaw_bridge.discover_capabilities, force=refresh)
+
+    @router.post("/api/openclaw/refresh", dependencies=[Depends(require_auth)])
+    async def post_openclaw_refresh() -> dict[str, Any]:
+        assert ctx.openclaw_bridge is not None
+        return await asyncio.to_thread(ctx.openclaw_bridge.refresh)
+
+    @router.post("/api/openclaw/invoke", dependencies=[Depends(require_auth)])
+    async def post_openclaw_invoke(
+        body: OpenClawToolInvokeRequest,
+        x_aoi_correlation_id: str | None = Header(default=None),
+        x_aoi_delegation_depth: str | None = Header(default=None),
+    ) -> JSONResponse:
+        assert ctx.openclaw_bridge is not None
+        try:
+            depth = int(x_aoi_delegation_depth or "0")
+        except ValueError:
+            depth = 0
+        result = await ctx.openclaw_bridge.invoke_openclaw_tool(
+            body.tool,
+            body.args,
+            session_key=body.session_key,
+            correlation_id=x_aoi_correlation_id,
+            delegation_depth=depth,
+            allow_mutating=body.allow_mutating,
+        )
+        if not result.get("ok"):
+            err = str(result.get("error") or "")
+            status_code = 403 if err in {"unauthorized_openclaw_tool", "mutating_tool_requires_authorization", "circular_delegation_prevented"} else 422
+            return JSONResponse(status_code=status_code, content=result)
+        return JSONResponse(status_code=200, content=result)
+
     return router

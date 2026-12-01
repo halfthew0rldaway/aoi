@@ -15,6 +15,7 @@ DOMAIN_ENGINES = [
     "compute_mesh.py",
     "intel_engine.py",
     "learning_engine.py",
+    "openclaw_bridge.py",
     "ops_engine.py",
     "personal_os.py",
     "proactive_engine.py",
@@ -52,6 +53,9 @@ REQUIRED_API_CONTRACTS: set[tuple[str, str]] = {
     ("/api/web/research", "POST"),
     ("/api/os/world-state", "GET"),
     ("/api/os/health", "GET"),
+    ("/api/openclaw/capabilities", "GET"),
+    ("/api/openclaw/refresh", "POST"),
+    ("/api/openclaw/invoke", "POST"),
 }
 
 

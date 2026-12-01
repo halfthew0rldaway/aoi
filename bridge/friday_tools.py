@@ -528,6 +528,9 @@ async def execute_friday_tool(
     resource_coordinator: Any | None = None,
     vector_engine: Any | None = None,
     web_intel: Any | None = None,
+    openclaw_bridge: Any | None = None,
+    correlation_id: str | None = None,
+    delegation_depth: int = 0,
 ) -> str:
     """Execute one allowlisted tool cleanly and return compact JSON string."""
     args: dict[str, Any] = {}
@@ -1445,6 +1448,70 @@ async def execute_friday_tool(
                 second_brain=sb,
                 vector_engine=ve,
                 execution_budget=execution_budget,
+            )
+            return json.dumps(res, ensure_ascii=False)
+
+        def _oc_bridge() -> Any:
+            if openclaw_bridge is not None:
+                return openclaw_bridge
+            from openclaw_bridge import OpenClawBridge
+
+            return OpenClawBridge(store.workspace_dir)
+
+        if name == "list_openclaw_capabilities":
+            br = _oc_bridge()
+            snap = await asyncio.to_thread(br.discover_capabilities, force=bool(args.get("refresh")))
+            compact = {
+                "ok": True,
+                "gateway_reachable": snap.get("gateway_reachable"),
+                "callable_count": snap.get("callable_count"),
+                "enabled_plugins": [
+                    {
+                        "id": p["id"],
+                        "origin": p["origin"],
+                        "classification": p["classification"],
+                        "tool_names": p["tool_names"],
+                    }
+                    for p in (snap.get("enabled_plugins") or [])
+                ],
+                "callable_tools": [
+                    {
+                        "name": c["capability_id"],
+                        "plugin_id": c["plugin_id"],
+                        "mutating": c["mutating"],
+                        "description": c["description"][:140],
+                    }
+                    for c in (snap.get("capabilities") or [])
+                    if c.get("authorized_direct")
+                ][:20],
+                "workspace_skills": [s["slug"] for s in (snap.get("workspace_skills") or [])],
+            }
+            return json.dumps(compact, ensure_ascii=False)
+
+        if name == "read_openclaw_skill":
+            br = _oc_bridge()
+            res = await asyncio.to_thread(br.read_workspace_skill, str(args.get("slug") or ""))
+            return json.dumps(res, ensure_ascii=False)
+
+        if name == "delegate_openclaw_agent":
+            br = _oc_bridge()
+            res = await br.delegate_agent_task(
+                task=str(args.get("task") or "").strip(),
+                session_id=str(conversation_id or "aoi-delegated"),
+                skill_hint=str(args.get("skill_hint") or "").strip() or None,
+                correlation_id=correlation_id or turn_id,
+                delegation_depth=delegation_depth,
+            )
+            return json.dumps(res, ensure_ascii=False)
+
+        if name.startswith("openclaw__"):
+            br = _oc_bridge()
+            res = await br.invoke_openclaw_tool(
+                name,
+                args,
+                correlation_id=correlation_id or turn_id,
+                delegation_depth=delegation_depth,
+                allow_mutating=False,
             )
             return json.dumps(res, ensure_ascii=False)
 

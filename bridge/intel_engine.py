@@ -3889,9 +3889,9 @@ class IntelEngine:
                                     learner.mark_interest_crawled(top_interest)
                                 if (now_wib.hour % 6) == 0 and now_wib.minute < 35:
                                     learner.run_dream_consolidation(second_brain=sb, intel_engine=self)
-                                # Daily incremental knowledge curation (03:00 WIB) & weekly deeper assessment (Sunday 04:00 WIB)
-                                # Never permanently deletes durable knowledge; queues candidates for human approval.
-                                if now_wib.hour == 3 and now_wib.minute < 35:
+                                # Daily incremental knowledge curation (03:30 WIB, offset from OpenClaw 03:00 memory-dreaming)
+                                # & weekly deeper assessment (Sunday 04:00 WIB). Never auto-deletes durable knowledge.
+                                if now_wib.hour == 3 and 25 <= now_wib.minute < 58:
                                     await asyncio.to_thread(
                                         self.curation.run_curation_cycle,
                                         mode="daily",
