@@ -44,6 +44,7 @@ import httpx
 
 WIB = timezone(timedelta(hours=7))
 EXTRACTOR_VERSION = "aoi-extract-v2"
+STRUCTURED_CACHE_VERSION = "aoi-structured-v1"
 _RESEARCH_SOURCE_MAX_CHARS = 7_500
 _RESEARCH_SOURCE_MAX_PER_SESSION = 20
 _RESEARCH_SOURCE_TEXT_MAX_BYTES = 40 * 1024 * 1024
@@ -143,6 +144,7 @@ class WebIntelligenceEngine:
         # Single-flight coalescing registries
         self._inflight_searches: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._inflight_fetches: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self._inflight_structured_fetches: dict[str, asyncio.Future[dict[str, Any]]] = {}
         # Active cancellation flags for research sessions
         self._cancelled_sessions: set[str] = set()
         # Concurrency guard for 4GB VPS
@@ -1575,6 +1577,438 @@ class WebIntelligenceEngine:
             return "github", []
 
     # ── 6. Hardened Website Fetch + Conditional ETag/304 Cache + Browser Escalation ──
+
+    async def fetch_structured(
+        self,
+        url: str,
+        *,
+        response_format: str,
+        ttl_seconds: int,
+        stale_max_age_seconds: int,
+        force_refresh: bool = False,
+    ) -> dict[str, Any]:
+        """Fetch a small JSON/XML resource with the shared SQLite cache and SSRF checks.
+
+        Structured provider payloads live in ``http_cache`` but use a format-versioned
+        key so the HTML extractor can never overwrite or misread them. ``retrieved_at``
+        records when the payload last changed; ``validated_at`` records the latest
+        successful upstream validation, including a 304 response.
+        """
+        self.ensure_schema()
+        normalized_format = str(response_format or "").strip().lower()
+        if normalized_format not in {"json", "xml", "text"}:
+            return {"ok": False, "url": url, "source_status": "unavailable", "error": "response_format must be json, xml, or text"}
+        ttl = max(1, min(int(ttl_seconds), 7 * 86400))
+        stale_limit = max(0, int(stale_max_age_seconds))
+
+        # Cache reads need only syntactic/IP-literal validation. Resolve DNS immediately
+        # before network I/O so a resolver outage cannot make fresh/stale local data vanish.
+        safe, reason_or_url = validate_public_url(url, resolve_dns=False)
+        if not safe:
+            self._inc_metric("ssrf_blocked")
+            return {
+                "ok": False,
+                "url": url,
+                "source_status": "unavailable",
+                "error": f"SSRF blocked: {reason_or_url}",
+                "blocked": True,
+            }
+
+        clean_url = reason_or_url
+        cache_key = _sha256(f"{STRUCTURED_CACHE_VERSION}:{normalized_format}:{clean_url}")
+        format_version = f"{STRUCTURED_CACHE_VERSION}:{normalized_format}"
+        now_ts = time.time()
+        cached_row: dict[str, Any] | None = None
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT * FROM http_cache WHERE url_hash = ?", (cache_key,)).fetchone()
+                if row and row["extractor_version"] == format_version and not int(row["is_negative"]):
+                    cached_row = dict(row)
+                    cache_age = max(0.0, now_ts - float(row["fetched_ts"]))
+                    if not force_refresh and float(row["expires_ts"]) > now_ts:
+                        conn.execute(
+                            "UPDATE http_cache SET hit_count = hit_count + 1, last_accessed_ts = ? WHERE url_hash = ?",
+                            (now_ts, cache_key),
+                        )
+                        conn.commit()
+                        self._inc_metric("fetch_cache_hits")
+                        return self._structured_cache_result(
+                            cached_row,
+                            clean_url,
+                            cache_age=cache_age,
+                            source_status="cached",
+                            validated_ts=float(row["validated_ts"]),
+                        )
+            finally:
+                conn.close()
+
+        # One network request per exact URL/format, shared by simultaneous tool calls.
+        flight_key = cache_key
+        existing = self._inflight_structured_fetches.get(flight_key)
+        if existing is not None:
+            try:
+                shared = await asyncio.shield(existing)
+            except Exception as exc:
+                return self._structured_failure(clean_url, exc, cached_row, stale_limit, now_ts)
+            if shared.get("ok"):
+                return {**shared, "source_status": "coalesced"}
+            return shared
+
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[dict[str, Any]] = loop.create_future()
+        self._inflight_structured_fetches[flight_key] = future
+        try:
+            if self._get_today_metrics()["fetch_requests"] >= self.daily_fetch_budget:
+                result = self._structured_failure(
+                    clean_url,
+                    RuntimeError("daily_fetch_budget_exhausted"),
+                    cached_row,
+                    stale_limit,
+                    now_ts,
+                )
+            else:
+                result = await self._execute_structured_fetch(
+                    clean_url=clean_url,
+                    cache_key=cache_key,
+                    format_version=format_version,
+                    response_format=normalized_format,
+                    ttl_seconds=ttl,
+                    stale_max_age_seconds=stale_limit,
+                    cached_row=cached_row,
+                    force_refresh=force_refresh,
+                )
+            if not future.done():
+                future.set_result(result)
+            return result
+        except Exception as exc:
+            result = self._structured_failure(clean_url, exc, cached_row, stale_limit, time.time())
+            if not future.done():
+                future.set_result(result)
+            return result
+        except asyncio.CancelledError:
+            if not future.done():
+                future.set_result(
+                    self._structured_failure(
+                        clean_url,
+                        RuntimeError("structured fetch leader cancelled"),
+                        cached_row,
+                        stale_limit,
+                        time.time(),
+                    )
+                )
+            raise
+        finally:
+            if not future.done():
+                future.set_result(
+                    self._structured_failure(
+                        clean_url,
+                        RuntimeError("structured fetch stopped before completion"),
+                        cached_row,
+                        stale_limit,
+                        time.time(),
+                    )
+                )
+            if self._inflight_structured_fetches.get(flight_key) is future:
+                self._inflight_structured_fetches.pop(flight_key, None)
+
+    def get_structured_cache_metadata(self, *, limit: int = 1000) -> dict[str, Any]:
+        """Read weather cache provenance without resolving DNS or refreshing providers."""
+        self.ensure_schema()
+        now_ts = time.time()
+        url_prefixes = (
+            "https://api.open-meteo.com/v1/forecast%",
+            "https://api.bmkg.go.id/publik/prakiraan-cuaca%",
+            "https://www.bmkg.go.id/alerts/nowcast%",
+        )
+        clauses = " OR ".join("url LIKE ?" for _ in url_prefixes)
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    f"""SELECT url, final_url, status_code, fetched_ts, validated_ts, expires_ts
+                        FROM http_cache
+                        WHERE extractor_version LIKE ? AND is_negative = 0 AND ({clauses})
+                        ORDER BY fetched_ts DESC
+                        LIMIT ?""",
+                    (f"{STRUCTURED_CACHE_VERSION}:%", *url_prefixes, max(1, min(int(limit), 5000))),
+                ).fetchall()
+            finally:
+                conn.close()
+        latest_by_source: dict[str, tuple[dict[str, Any], int]] = {}
+        for row in rows:
+            url = str(row["url"])
+            if url.startswith("https://api.open-meteo.com/"):
+                source = "Open-Meteo"
+            elif "/alerts/nowcast" in url:
+                source = "BMKG CAP Nowcast"
+            else:
+                source = "BMKG"
+            if source in latest_by_source:
+                latest_row, count = latest_by_source[source]
+                latest_by_source[source] = (latest_row, count + 1)
+            else:
+                latest_by_source[source] = (dict(row), 1)
+
+        sources: list[dict[str, Any]] = []
+        for source, (row, cache_entries) in latest_by_source.items():
+            url = str(row["url"]).split("?", 1)[0]
+            retrieved_ts = float(row["fetched_ts"])
+            validated_ts = float(row["validated_ts"])
+            cache_age = max(0, int(now_ts - retrieved_ts))
+            fresh = float(row["expires_ts"]) > now_ts
+            sources.append(
+                {
+                    "source": source,
+                    "source_url": url,
+                    "cache_entries": cache_entries,
+                    "source_status": "cached_metadata" if fresh else "stale_cache_metadata",
+                    "status_code": int(row["status_code"]),
+                    "retrieved_at": datetime.fromtimestamp(retrieved_ts, WIB).isoformat(timespec="seconds"),
+                    "validated_at": datetime.fromtimestamp(validated_ts, WIB).isoformat(timespec="seconds"),
+                    "cache_age_seconds": cache_age,
+                    "freshness": "fresh" if fresh else "stale",
+                }
+            )
+        sources.sort(key=lambda source: source["retrieved_at"], reverse=True)
+        return {
+            "ok": bool(sources),
+            "status": "ok" if sources else "unavailable",
+            "sources": sources,
+            "newest_retrieved_at": sources[0]["retrieved_at"] if sources else None,
+            "network_requested": False,
+        }
+
+    async def _execute_structured_fetch(
+        self,
+        *,
+        clean_url: str,
+        cache_key: str,
+        format_version: str,
+        response_format: str,
+        ttl_seconds: int,
+        stale_max_age_seconds: int,
+        cached_row: dict[str, Any] | None,
+        force_refresh: bool,
+    ) -> dict[str, Any]:
+        self._inc_metric("fetch_requests")
+        now_ts = time.time()
+        headers = {"Accept": {"json": "application/json", "xml": "application/xml,text/xml", "text": "text/plain"}[response_format]}
+        if cached_row:
+            if cached_row.get("etag"):
+                headers["If-None-Match"] = str(cached_row["etag"])
+            if cached_row.get("last_modified"):
+                headers["If-Modified-Since"] = str(cached_row["last_modified"])
+
+        current_url = clean_url
+        status_code = 0
+        response_headers: dict[str, str] = {}
+        body = b""
+        try:
+            safe, reason_or_url = validate_public_url(current_url)
+            if not safe:
+                if "DNS resolution failed" in reason_or_url or "DNS returned no records" in reason_or_url:
+                    return self._structured_failure(
+                        clean_url,
+                        RuntimeError(reason_or_url),
+                        cached_row,
+                        stale_max_age_seconds,
+                        time.time(),
+                    )
+                self._inc_metric("ssrf_blocked")
+                return {
+                    "ok": False,
+                    "url": clean_url,
+                    "source_status": "unavailable",
+                    "error": f"SSRF blocked: {reason_or_url}",
+                    "blocked": True,
+                }
+            current_url = reason_or_url
+            async with self._http_sem:
+                async with httpx.AsyncClient(timeout=12.0, follow_redirects=False) as client:
+                    for _hop in range(5):
+                        async with client.stream("GET", current_url, headers=headers) as response:
+                            status_code = response.status_code
+                            response_headers = {key.lower(): value for key, value in response.headers.items()}
+                            if status_code in {301, 302, 303, 307, 308} and response_headers.get("location"):
+                                next_url = urllib.parse.urljoin(current_url, response_headers["location"])
+                                hop_ok, hop_value = validate_public_url(next_url)
+                                if not hop_ok:
+                                    self._inc_metric("ssrf_blocked")
+                                    return {
+                                        "ok": False,
+                                        "url": clean_url,
+                                        "source_status": "unavailable",
+                                        "error": f"SSRF blocked on redirect hop: {hop_value}",
+                                        "blocked": True,
+                                    }
+                                current_url = hop_value
+                                continue
+                            if status_code != 304:
+                                max_bytes = 2 * 1024 * 1024
+                                chunks = bytearray()
+                                async for chunk in response.aiter_bytes():
+                                    chunks.extend(chunk)
+                                    if len(chunks) > max_bytes:
+                                        return {
+                                            "ok": False,
+                                            "url": clean_url,
+                                            "source_status": "unavailable",
+                                            "error": "structured response exceeded 2 MiB limit",
+                                        }
+                                body = bytes(chunks)
+                            break
+                    else:
+                        return {"ok": False, "url": clean_url, "source_status": "unavailable", "error": "too many redirects"}
+
+            if status_code == 304 and cached_row:
+                validated_ts = time.time()
+                with self._lock:
+                    conn = self._connect()
+                    try:
+                        conn.execute(
+                            "UPDATE http_cache SET validated_ts = ?, expires_ts = ?, hit_count = hit_count + 1, last_accessed_ts = ? WHERE url_hash = ?",
+                            (validated_ts, validated_ts + ttl_seconds, validated_ts, cache_key),
+                        )
+                        conn.commit()
+                    finally:
+                        conn.close()
+                self._inc_metric("fetch_revalidated_304")
+                return self._structured_cache_result(
+                    cached_row,
+                    clean_url,
+                    cache_age=max(0.0, validated_ts - float(cached_row["fetched_ts"])),
+                    source_status="revalidated_304",
+                    validated_ts=validated_ts,
+                )
+
+            if status_code < 200 or status_code >= 300:
+                return self._structured_failure(
+                    clean_url,
+                    RuntimeError(f"upstream_http_{status_code}"),
+                    cached_row,
+                    stale_max_age_seconds,
+                    time.time(),
+                    status_code=status_code,
+                )
+
+            try:
+                decoded = body.decode("utf-8-sig")
+                if response_format == "json":
+                    data = json.loads(decoded)
+                elif response_format == "xml":
+                    ET.fromstring(decoded)  # Reject truncated or malformed XML.
+                    data = decoded
+                else:
+                    data = decoded
+            except (UnicodeDecodeError, json.JSONDecodeError, ET.ParseError) as exc:
+                return self._structured_failure(clean_url, exc, cached_row, stale_max_age_seconds, time.time(), status_code=status_code)
+
+            retrieved_ts = time.time()
+            cache_control = response_headers.get("cache-control", "")
+            if "no-store" not in cache_control.lower() and "private" not in cache_control.lower():
+                self._store_http_cache(
+                    url_hash=cache_key,
+                    url=clean_url,
+                    final_url=current_url,
+                    status_code=status_code,
+                    etag=response_headers.get("etag", "")[:160],
+                    last_modified=response_headers.get("last-modified", "")[:120],
+                    cache_control=cache_control[:180],
+                    content_type=response_headers.get("content-type", "")[:100],
+                    content_hash=_sha256(json.dumps(data, ensure_ascii=False) if response_format == "json" else str(data)),
+                    extracted={"data": data, "extractor_version": format_version},
+                    size_bytes=len(body),
+                    ttl_sec=ttl_seconds,
+                )
+            self._inc_metric("fetch_success")
+            return {
+                "ok": True,
+                "url": clean_url,
+                "final_url": current_url,
+                "status_code": status_code,
+                "data": data,
+                "source_status": "live",
+                "retrieved_at": datetime.fromtimestamp(retrieved_ts, WIB).isoformat(timespec="seconds"),
+                "validated_at": datetime.fromtimestamp(retrieved_ts, WIB).isoformat(timespec="seconds"),
+                "cache_age_seconds": 0,
+                "freshness": "fresh",
+            }
+        except Exception as exc:
+            return self._structured_failure(
+                clean_url,
+                exc,
+                cached_row,
+                stale_max_age_seconds,
+                time.time(),
+                status_code=status_code or None,
+            )
+
+    @staticmethod
+    def _structured_cache_result(
+        row: dict[str, Any],
+        url: str,
+        *,
+        cache_age: float,
+        source_status: str,
+        validated_ts: float,
+        stale: bool = False,
+        stale_reason: str | None = None,
+    ) -> dict[str, Any]:
+        payload = json.loads(row["extracted_json"])
+        retrieved_ts = float(row["fetched_ts"])
+        result = {
+            "ok": True,
+            "url": url,
+            "final_url": row["final_url"],
+            "status_code": int(row["status_code"]),
+            "data": payload.get("data"),
+            "source_status": source_status,
+            "retrieved_at": datetime.fromtimestamp(retrieved_ts, WIB).isoformat(timespec="seconds"),
+            "validated_at": datetime.fromtimestamp(validated_ts, WIB).isoformat(timespec="seconds"),
+            "cache_age_seconds": max(0, int(cache_age)),
+            "freshness": "stale" if stale else "fresh",
+        }
+        if stale_reason:
+            result["stale_reason"] = stale_reason
+        return result
+
+    @classmethod
+    def _structured_failure(
+        cls,
+        url: str,
+        error: Exception,
+        cached_row: dict[str, Any] | None,
+        stale_max_age_seconds: int,
+        now_ts: float,
+        *,
+        status_code: int | None = None,
+    ) -> dict[str, Any]:
+        error_text = str(error)
+        can_use_stale = bool(
+            cached_row
+            and not int(cached_row.get("is_negative", 0))
+            and (status_code is None or status_code >= 500 or status_code in {408, 429})
+            and max(0.0, now_ts - float(cached_row["fetched_ts"])) <= stale_max_age_seconds
+        )
+        if can_use_stale:
+            return cls._structured_cache_result(
+                cached_row,
+                url,
+                cache_age=max(0.0, now_ts - float(cached_row["fetched_ts"])),
+                source_status="stale_fallback",
+                validated_ts=float(cached_row["validated_ts"]),
+                stale=True,
+                stale_reason=error_text,
+            )
+        return {
+            "ok": False,
+            "url": url,
+            "source_status": "unavailable",
+            "freshness": "unavailable",
+            "error": error_text or "structured provider unavailable",
+            **({"status_code": status_code} if status_code is not None else {}),
+        }
 
     async def fetch_url(
         self,

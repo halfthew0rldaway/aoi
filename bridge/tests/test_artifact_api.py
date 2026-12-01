@@ -317,7 +317,14 @@ def test_chat_stream_creates_restores_and_downloads_the_real_dummy_pdf(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import friday_chat
+    from runtime_resources import ResourceCoordinator
 
+    # The test exercises rendering, while resource guard denials are covered separately.
+    monkeypatch.setattr(
+        ResourceCoordinator,
+        "_denial_reason",
+        staticmethod(lambda _snapshot: None),
+    )
     user_request = "Buatkan PDF resi pengiriman dummy yang rapi dan realistis, siap cetak."
     provider_requests: list[dict] = []
     tool_arguments = json.dumps(
@@ -413,7 +420,9 @@ def test_chat_stream_creates_restores_and_downloads_the_real_dummy_pdf(
                 event_data = json.loads(next(line[6:] for line in lines if line.startswith("data: ")))
                 events.append((event_name, event_data))
 
-            artifact_event = next(data for name, data in events if name == "artifact")
+            artifact_events = [data for name, data in events if name == "artifact"]
+            assert artifact_events, f"chat completed without an artifact event: {events}"
+            artifact_event = artifact_events[0]
             final_reply = next(data["full_text"] for name, data in events if name == "done")
             streamed_reply = "".join(data["text"] for name, data in events if name == "delta")
             artifact = artifact_event["artifact"]

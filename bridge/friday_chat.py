@@ -632,6 +632,15 @@ def _artifact_delivery_failure_text(artifact_confirmation: str | None) -> str:
     return "I couldn't confirm Telegram delivery of the requested artifact."
 
 
+def _contains_phrase(text: str, phrases: tuple[str, ...] | list[str]) -> bool:
+    """Match intent words at boundaries so `rain` does not match `brain`."""
+    for phrase in phrases:
+        pattern = r"(?<![a-z0-9])" + r"\s+".join(re.escape(part) for part in phrase.casefold().split()) + r"(?![a-z0-9])"
+        if re.search(pattern, text):
+            return True
+    return False
+
+
 def _select_tools_for_message(
     all_schemas: list[dict[str, Any]],
     user_message: str,
@@ -646,12 +655,23 @@ def _select_tools_for_message(
         return []
 
     wanted: set[str] = _explicit_artifact_tools(raw)
-    if any(w in raw for w in ("kuliah", "kelas", "kampus", "kulon", "jadwal", "besok", "hari ini", "forum", "tugas", "meeting", "dosen")):
-        wanted.update({"get_campus_schedule", "manage_pocketdock_tasks", "manage_friday_memory", "search_second_brain"})
+    if any(w in raw for w in ("kuliah", "kelas", "kampus", "kulon", "jadwal", "class schedule", "college schedule")):
+        wanted.add("get_campus_schedule")
+    if any(w in raw for w in ("tugas", "assignment", "todo", "to-do", "pocketdock")):
+        wanted.add("manage_pocketdock_tasks")
+    if any(w in raw for w in ("ingat", "remember", "lupa", "forget", "memory", "memori", "catatan pribadi", "personal fact")):
+        wanted.add("manage_friday_memory")
     if any(w in raw for w in ("catatan", "note", "notes", "obsidian", "pdf", "materi", "rangkuman", "modul", "slide", "second brain")):
         wanted.add("search_second_brain")
-    if any(w in raw for w in ("cuaca", "weather", "hujan", "suhu", "komuter", "commute", "pekayon", "cikarang", "jogja", "macet")):
-        wanted.update({"check_commute_weather", "web_search"})
+    weather_terms = (
+        "cuaca", "weather", "hujan", "rain", "rainfall", "rain probability", "suhu", "temperature",
+        "kelembapan", "humidity", "angin", "wind", "forecast", "prakiraan", "komuter", "commute",
+        "pekayon", "cikarang", "jogja", "peringatan cuaca", "weather warning", "bmkg",
+        "home weather", "weather at home", "cuaca rumah", "rumah hujan", "weather at work", "workplace weather",
+        "cuaca kantor", "kantor hujan", "at my workplace",
+    )
+    if _contains_phrase(raw, weather_terms):
+        wanted.add("check_commute_weather")
     if any(w in raw for w in ("berita", "news", "cari", "search", "web", "link", "url", "http", "terbaru", "harga", "rilis", "research", "riset", "internet", "paper", "arxiv", "deep dive", "dossier", "digest", "rangkum", "simpan link", "browse", "buka web", "cache")):
         wanted.update({"web_search", "fetch_webpage", "browse_page", "get_web_cache_stats", "research_grounded", "query_intel_nodes", "analyze_media", "run_deep_research", "digest_url"})
     if any(
@@ -711,12 +731,23 @@ def _select_tools_for_message(
         wanted.add("get_gaming_deals")
     if any(w in raw for w in ("github", "repo", "trending", "open source")):
         wanted.add("get_github_trending")
-    if any(w in raw for w in ("vps", "server", "ram", "cpu", "disk", "fedora", "desktop", "pc", "glass", "tailscale", "health", "doctor", "sentinel", "protocol", "workshop", "lockdown")):
-        wanted.update({"check_all_devices_health", "control_fedora", "control_desktop_pc", "set_tactical_protocol", "run_friday_doctor", "run_sentinel_scan"})
+    if _contains_phrase(raw, (
+        "device", "devices", "perangkat", "gadget", "health", "status vps", "status server", "status perangkat",
+        "kondisi sistem", "ram usage", "cpu usage", "disk usage", "tailscale status",
+    )):
+        wanted.add("check_all_devices_health")
+    if any(w in raw for w in ("doctor", "diagnose server", "diagnosis server", "friday doctor")):
+        wanted.add("run_friday_doctor")
+    if any(w in raw for w in ("sentinel", "security scan", "scan keamanan")):
+        wanted.add("run_sentinel_scan")
+    if any(w in raw for w in ("set protocol", "tactical protocol", "lockdown", "workshop mode")):
+        wanted.add("set_tactical_protocol")
+    if any(w in raw for w in ("control fedora", "restart fedora", "open on fedora", "launch on fedora", "control desktop", "restart pc", "open on desktop")):
+        wanted.update({"control_fedora", "control_desktop_pc"})
     if any(w in raw for w in ("sim", "domino", "kausal", "causal", "council", "debate", "debat")):
         wanted.update({"run_domino_sim", "run_adversarial_council"})
-    if any(w in raw for w in ("ingat", "remember", "lupa", "forget", "memory", "memori", "task", "todo", "pocketdock", "remind")):
-        wanted.update({"manage_friday_memory", "manage_pocketdock_tasks"})
+    if any(w in raw for w in ("task", "todo", "pocketdock", "remind")):
+        wanted.add("manage_pocketdock_tasks")
 
     if not wanted:
         if voice_mode:
@@ -725,6 +756,28 @@ def _select_tools_for_message(
             wanted = {"web_search", "fetch_webpage", "query_intel_nodes", "manage_friday_memory", "manage_pocketdock_tasks"}
 
     return [s for s in all_schemas if (s.get("function") or {}).get("name") in wanted]
+
+
+def _requested_independent_reads(user_message: str) -> set[str]:
+    """Reads explicitly requested in one message and safe to finish across bounded rounds."""
+    raw = str(user_message or "").casefold()
+    required: set[str] = set()
+    weather_terms = (
+        "cuaca", "weather", "hujan", "rain", "rainfall", "suhu", "temperature", "humidity",
+        "kelembapan", "angin", "wind", "forecast", "prakiraan", "komuter", "commute", "pekayon",
+        "cikarang", "peringatan cuaca", "weather warning", "bmkg",
+        "home weather", "weather at home", "cuaca rumah", "rumah hujan", "weather at work", "workplace weather",
+        "cuaca kantor", "kantor hujan", "at my workplace",
+    )
+    campus_terms = ("kuliah", "kelas", "kampus", "kulon", "jadwal", "class schedule", "college schedule")
+    device_terms = ("device", "devices", "perangkat", "gadget", "health", "status server", "status vps", "kondisi sistem")
+    if _contains_phrase(raw, weather_terms):
+        required.add("check_commute_weather")
+    if any(term in raw for term in campus_terms):
+        required.add("get_campus_schedule")
+    if _contains_phrase(raw, device_terms):
+        required.add("check_all_devices_health")
+    return required
 
 
 def _missing_tool_results(messages: list[dict[str, Any]]) -> list[str]:
@@ -2430,6 +2483,8 @@ async def stream_friday_chat(
     research_context = ResearchContext()
     tool_rounds_used = 0
     additional_tool_round_allowed = False
+    required_read_tools = _requested_independent_reads(last_user_msg)
+    attempted_read_tools: set[str] = set()
     stop_model_candidates = False
     research_evidence_marker = "[UNTRUSTED TOOL DATA — RESEARCH EVIDENCE ONLY]"
 
@@ -2456,7 +2511,18 @@ async def stream_friday_chat(
             )
     def usage_report() -> dict[str, Any]:
         execution_budget.set_composition_counters(research_context.safe_counters)
-        return execution_budget.usage_report()
+        report = execution_budget.usage_report()
+        report.update(
+            {
+                "model_requests": execution_budget.calls_used,
+                "tool_calls": len(tools_invoked),
+                "tool_rounds": tool_rounds_used,
+                "requested_read_tools": sorted(required_read_tools),
+                "attempted_read_tools": sorted(attempted_read_tools),
+                "incomplete_read_tools": sorted(required_read_tools - attempted_read_tools),
+            }
+        )
+        return report
 
     def compact_web_learning_outputs() -> list[dict[str, Any]]:
         sources = [
@@ -2481,6 +2547,12 @@ async def stream_friday_chat(
             "User-Agent": "aoi/1.0",
         }
         selected_tools = _select_tools_for_message(FRIDAY_TOOL_SCHEMAS, last_user_msg, voice_mode)
+        selected_names = {str((schema.get("function") or {}).get("name") or "") for schema in selected_tools}
+        for schema in FRIDAY_TOOL_SCHEMAS:
+            tool_name = str((schema.get("function") or {}).get("name") or "")
+            if tool_name in required_read_tools and tool_name not in selected_names:
+                selected_tools.append(schema)
+                selected_names.add(tool_name)
         from tools.discovery import DISCOVER_CAPABILITIES_SCHEMA, bound_tool_result, discover_tools
 
         model_candidates = _prioritize_models(
@@ -2521,8 +2593,25 @@ async def stream_friday_chat(
                     retry_usage_observed = True
                     for round_idx in range(5):
                         attach_research_evidence(working_messages)
-                        can_offer_tools = used_tools and tool_rounds_used < 1 + int(additional_tool_round_allowed)
-                        round_tools = active_tools if can_offer_tools else None
+                        remaining_requested_reads = required_read_tools - attempted_read_tools
+                        if remaining_requested_reads and (tool_rounds_used > 0 or round_idx > 0):
+                            candidate_tools = [
+                                schema
+                                for schema in active_tools
+                                if str((schema.get("function") or {}).get("name") or "") in remaining_requested_reads
+                            ]
+                            can_offer_tools = bool(candidate_tools) and execution_budget.refusal_reason("tool") is None
+                        elif tool_rounds_used == 0:
+                            candidate_tools = active_tools
+                            can_offer_tools = used_tools
+                        else:
+                            candidate_tools = active_tools
+                            can_offer_tools = (
+                                used_tools
+                                and additional_tool_round_allowed
+                                and execution_budget.refusal_reason("tool") is None
+                            )
+                        round_tools = candidate_tools if can_offer_tools else None
                         request_phase = "tool" if round_tools else "synthesis"
                         budget_exhausted_tools = False
                         if not execution_budget.reserve_call(request_phase):
@@ -2576,6 +2665,17 @@ async def stream_friday_chat(
                                 f"before an answer could be written ({model_id})"
                             )
                             break
+                        if remaining_requested_reads and not round_tools:
+                            working_messages.append(
+                                {
+                                    "role": "system",
+                                    "content": (
+                                        "The tool budget does not allow these requested reads: "
+                                        + ", ".join(sorted(remaining_requested_reads))
+                                        + ". Tell Bleu that they were not checked; do not imply they were completed."
+                                    ),
+                                }
+                            )
                         round_request_id = execution_budget.current_request_id
                         output_limit = execution_budget.reserve_output_tokens(
                             model_id,
@@ -2739,6 +2839,8 @@ async def stream_friday_chat(
 
                                     if not sent_meta:
                                         pending_buf += token
+                                        if required_read_tools - attempted_read_tools and round_tools:
+                                            continue
                                         # Hold up to ~24 chars on tool-enabled turns to avoid flickering "I'll check..." preambles before tool_calls
                                         if round_tools and not tool_acc and len(pending_buf) < 24:
                                             continue
@@ -2763,7 +2865,9 @@ async def stream_friday_chat(
                                                 yield ("delta", {"text": emit_chunk})
                                     else:
                                         full_parts.append(token)
-                                        if not explicit_artifact_request:
+                                        if not explicit_artifact_request and not (
+                                            required_read_tools - attempted_read_tools and round_tools
+                                        ):
                                             yield ("delta", {"text": token})
 
                         if round_usage:
@@ -2983,8 +3087,14 @@ async def stream_friday_chat(
                                 str((tc.get("function") or {}).get("name") or "")
                                 for tc in ordered_tools
                             ]
-                            tools_invoked.extend(t for t in tool_names if t)
-                            if any(tname in MUTATING_TOOLS for tname in tool_names):
+                            offered_tool_names = {
+                                str((schema.get("function") or {}).get("name") or "")
+                                for schema in (round_tools or [])
+                            }
+                            dispatched_names = [name for name in tool_names if name in offered_tool_names]
+                            tools_invoked.extend(t for t in dispatched_names if t)
+                            attempted_read_tools.update(required_read_tools.intersection(dispatched_names))
+                            if any(tname in MUTATING_TOOLS for tname in dispatched_names):
                                 mutated_state = True
                             working_messages.append(
                                 {
@@ -2997,6 +3107,10 @@ async def stream_friday_chat(
                             async def _exec_or_discover(tc_item: dict[str, Any]) -> str:
                                 tname_i = str((tc_item.get("function") or {}).get("name") or "")
                                 raw_args_i = (tc_item.get("function") or {}).get("arguments")
+                                if tname_i not in offered_tool_names:
+                                    return json.dumps(
+                                        {"ok": False, "error": "tool_not_offered", "detail": "No action was run."}
+                                    )
                                 if tname_i == "discover_capabilities":
                                     try:
                                         parsed_a = json.loads(raw_args_i) if isinstance(raw_args_i, str) and raw_args_i.strip() else (raw_args_i if isinstance(raw_args_i, dict) else {})
@@ -3092,17 +3206,34 @@ async def stream_friday_chat(
                                 row.get("task_complete") is True for row in result_payloads
                                 )
                             )
-                            continue_allowed = execution_budget.should_continue(
-                                task_complete=task_complete,
-                                unresolved=unresolved,
-                                evidence_gap=research_context.has_evidence,
-                                progress_signature=progress_signature,
-                                error=round_had_error,
-                                resource_denied=resource_denied,
-                            )
-                            additional_tool_round_allowed = (
-                                tool_rounds_used < 2 and not round_had_error and continue_allowed
-                            )
+                            remaining_requested_reads = required_read_tools - attempted_read_tools
+                            if remaining_requested_reads:
+                                continue_allowed = execution_budget.should_continue(
+                                    task_complete=False,
+                                    unresolved=True,
+                                    evidence_gap=research_context.has_evidence,
+                                    progress_signature=progress_signature,
+                                    error=False,
+                                    resource_denied=resource_denied,
+                                )
+                                additional_tool_round_allowed = (
+                                    continue_allowed and execution_budget.refusal_reason("tool") is None
+                                )
+                            else:
+                                continue_allowed = execution_budget.should_continue(
+                                    task_complete=task_complete,
+                                    unresolved=unresolved,
+                                    evidence_gap=research_context.has_evidence,
+                                    progress_signature=progress_signature,
+                                    error=round_had_error,
+                                    resource_denied=resource_denied,
+                                )
+                                additional_tool_round_allowed = (
+                                    tool_rounds_used < 2
+                                    and not round_had_error
+                                    and continue_allowed
+                                    and execution_budget.refusal_reason("tool") is None
+                                )
                             # The tool loop is capped, so after the last round the model must be
                             # told plainly to answer from what it already collected. Otherwise it
                             # tries to call tools again, emits only DSML markup, and the user is
@@ -3123,11 +3254,43 @@ async def stream_friday_chat(
                                         "content": (
                                             "TOOL BUDGET REACHED: No further tool calls are available in this turn. "
                                             "Answer now using only the evidence already gathered above. Do not emit "
-                                            "tool-call markup, XML, or DSML tags. Cite the sources you used."
+                                            "tool-call markup, XML, or DSML tags. Cite the sources you used. "
+                                            + (
+                                                "These requested reads were not attempted: "
+                                                + ", ".join(sorted(remaining_requested_reads))
+                                                + ". State that they are incomplete without guessing their results."
+                                                if remaining_requested_reads
+                                                else ""
+                                            )
                                         ),
                                     },
                                 )
                             continue
+
+                        remaining_requested_reads = required_read_tools - attempted_read_tools
+                        if remaining_requested_reads and round_tools:
+                            early_text = _strip_dsml_markup("".join(full_parts) + pending_buf)
+                            if round_idx < 4:
+                                if early_text:
+                                    working_messages.append({"role": "assistant", "content": early_text})
+                                working_messages.append(
+                                    {
+                                        "role": "system",
+                                        "content": (
+                                            "Do not answer the user yet. Your previous response did not run all requested reads. "
+                                            "Call each still-offered requested read now: "
+                                            + ", ".join(sorted(remaining_requested_reads))
+                                            + ". If a requested read is impossible, say it was not completed; do not imply it was checked."
+                                        ),
+                                    }
+                                )
+                                continue
+                            full_parts = [
+                                "I couldn't complete the requested checks for "
+                                + ", ".join(sorted(remaining_requested_reads))
+                                + ". I can't verify those results from this turn."
+                            ]
+                            pending_buf = ""
 
                         if pending_buf:
                             clean_tail = _strip_dsml_markup(pending_buf)
@@ -3393,6 +3556,12 @@ async def stream_friday_chat(
         ollama_base = os.getenv("FRIDAY_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
         chosen_model = override_model if override_model in ollama_models else ollama_models[0]
         selected_tools = _select_tools_for_message(FRIDAY_TOOL_SCHEMAS, last_user_msg, voice_mode)
+        selected_names = {str((schema.get("function") or {}).get("name") or "") for schema in selected_tools}
+        for schema in FRIDAY_TOOL_SCHEMAS:
+            tool_name = str((schema.get("function") or {}).get("name") or "")
+            if tool_name in required_read_tools and tool_name not in selected_names:
+                selected_tools.append(schema)
+                selected_names.add(tool_name)
         working_messages = [dict(message) for message in chat_messages]
         mutated_state = False
         request_phase = "synthesis"
@@ -3403,14 +3572,42 @@ async def stream_friday_chat(
                 for round_idx in range(4):
                     attach_research_evidence(working_messages)
                     research_context.observe_messages(working_messages)
-                    can_offer_tools = bool(selected_tools) and tool_rounds_used < 1 + int(additional_tool_round_allowed)
-                    round_tools = selected_tools if can_offer_tools else None
+                    remaining_requested_reads = required_read_tools - attempted_read_tools
+                    if remaining_requested_reads and (tool_rounds_used > 0 or round_idx > 0):
+                        candidate_tools = [
+                            schema
+                            for schema in selected_tools
+                            if str((schema.get("function") or {}).get("name") or "") in remaining_requested_reads
+                        ]
+                        can_offer_tools = bool(candidate_tools) and execution_budget.refusal_reason("tool") is None
+                    elif tool_rounds_used == 0:
+                        candidate_tools = selected_tools
+                        can_offer_tools = bool(selected_tools)
+                    else:
+                        candidate_tools = selected_tools
+                        can_offer_tools = (
+                            bool(selected_tools)
+                            and additional_tool_round_allowed
+                            and execution_budget.refusal_reason("tool") is None
+                        )
+                    round_tools = candidate_tools if can_offer_tools else None
                     request_phase = "tool" if round_tools else "synthesis"
                     if not execution_budget.reserve_call(request_phase):
                         if not round_tools or not execution_budget.reserve_call("synthesis"):
                             break
                         round_tools = None
                         request_phase = "synthesis"
+                    if remaining_requested_reads and not round_tools:
+                        working_messages.append(
+                            {
+                                "role": "system",
+                                "content": (
+                                    "The tool budget does not allow these requested reads: "
+                                    + ", ".join(sorted(remaining_requested_reads))
+                                    + ". Tell Bleu that they were not checked; do not imply they were completed."
+                                ),
+                            }
+                        )
                     ollama_request_id = execution_budget.current_request_id
                     output_limit = execution_budget.reserve_output_tokens(
                         chosen_model,
@@ -3508,7 +3705,9 @@ async def stream_friday_chat(
                             token = message.get("content")
                             if isinstance(token, str) and token:
                                 full_parts.append(token)
-                                if not explicit_artifact_request:
+                                if not explicit_artifact_request and not (
+                                    required_read_tools - attempted_read_tools and round_tools
+                                ):
                                     yield ("delta", {"text": token})
                             if chunk.get("done"):
                                 break
@@ -3546,7 +3745,14 @@ async def stream_friday_chat(
                     if tool_acc:
                         ordered_tools = [tool_acc[index] for index in sorted(tool_acc)]
                         tool_names = [str((call.get("function") or {}).get("name") or "") for call in ordered_tools]
-                        mutated_state = mutated_state or any(name in MUTATING_TOOLS for name in tool_names)
+                        offered_tool_names = {
+                            str((schema.get("function") or {}).get("name") or "")
+                            for schema in (round_tools or [])
+                        }
+                        dispatched_names = [name for name in tool_names if name in offered_tool_names]
+                        tools_invoked.extend(name for name in dispatched_names if name)
+                        attempted_read_tools.update(required_read_tools.intersection(dispatched_names))
+                        mutated_state = mutated_state or any(name in MUTATING_TOOLS for name in dispatched_names)
                         working_messages.append(
                             {
                                 "role": "assistant",
@@ -3562,6 +3768,13 @@ async def stream_friday_chat(
                                 execute_current_turn_tool(
                                     str((call.get("function") or {}).get("name") or ""),
                                     (call.get("function") or {}).get("arguments"),
+                                )
+                                if str((call.get("function") or {}).get("name") or "") in offered_tool_names
+                                else asyncio.sleep(
+                                    0,
+                                    result=json.dumps(
+                                        {"ok": False, "error": "tool_not_offered", "detail": "No action was run."}
+                                    ),
                                 )
                                 for call in ordered_tools
                             )
@@ -3622,20 +3835,59 @@ async def stream_friday_chat(
                             row.get("task_complete") is True for row in result_payloads
                             )
                         )
-                        continue_allowed = execution_budget.should_continue(
-                            task_complete=task_complete,
-                            unresolved=unresolved,
-                            evidence_gap=research_context.has_evidence,
-                            progress_signature=progress_signature,
-                            error=round_had_error,
-                            resource_denied=resource_denied,
-                        )
-                        additional_tool_round_allowed = (
-                            tool_rounds_used < 2 and not round_had_error and continue_allowed
-                        )
+                        remaining_requested_reads = required_read_tools - attempted_read_tools
+                        if remaining_requested_reads:
+                            continue_allowed = execution_budget.should_continue(
+                                task_complete=False,
+                                unresolved=True,
+                                evidence_gap=research_context.has_evidence,
+                                progress_signature=progress_signature,
+                                error=False,
+                                resource_denied=resource_denied,
+                            )
+                            additional_tool_round_allowed = (
+                                continue_allowed and execution_budget.refusal_reason("tool") is None
+                            )
+                        else:
+                            continue_allowed = execution_budget.should_continue(
+                                task_complete=task_complete,
+                                unresolved=unresolved,
+                                evidence_gap=research_context.has_evidence,
+                                progress_signature=progress_signature,
+                                error=round_had_error,
+                                resource_denied=resource_denied,
+                            )
+                            additional_tool_round_allowed = (
+                                tool_rounds_used < 2
+                                and not round_had_error
+                                and continue_allowed
+                                and execution_budget.refusal_reason("tool") is None
+                            )
                         continue
 
                     full_text = "".join(full_parts)
+                    remaining_requested_reads = required_read_tools - attempted_read_tools
+                    if remaining_requested_reads and round_tools:
+                        if round_idx < 3:
+                            if full_text.strip():
+                                working_messages.append({"role": "assistant", "content": full_text})
+                            working_messages.append(
+                                {
+                                    "role": "system",
+                                    "content": (
+                                        "Do not answer the user yet. Your previous response did not run all requested reads. "
+                                        "Call each still-offered requested read now: "
+                                        + ", ".join(sorted(remaining_requested_reads))
+                                        + ". If a requested read is impossible, say it was not completed; do not imply it was checked."
+                                    ),
+                                }
+                            )
+                            continue
+                        full_text = (
+                            "I couldn't complete the requested checks for "
+                            + ", ".join(sorted(remaining_requested_reads))
+                            + ". I can't verify those results from this turn."
+                        )
                     if not full_text.strip():
                         last_error = "Ollama returned an empty completion"
                         execution_budget.should_continue(

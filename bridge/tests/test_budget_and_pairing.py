@@ -16,7 +16,12 @@ from __future__ import annotations
 import pytest
 
 from chat_execution import ExecutionBudget, TurnLimits
-from friday_chat import _drop_unanswered_tool_calls, _missing_tool_results
+from friday_chat import (
+    _drop_unanswered_tool_calls,
+    _missing_tool_results,
+    _requested_independent_reads,
+    _select_tools_for_message,
+)
 
 
 def _assistant(*call_ids: str) -> dict:
@@ -95,6 +100,217 @@ def test_refusal_reports_no_reason_when_a_call_is_available() -> None:
     budget = ExecutionBudget(limits=TurnLimits())
     assert budget.refusal_reason("synthesis") is None
     assert budget.reserve_call("synthesis") is True
+
+
+def test_weather_today_selects_only_weather_tool() -> None:
+    from friday_tools import FRIDAY_TOOL_SCHEMAS
+
+    selected = _select_tools_for_message(FRIDAY_TOOL_SCHEMAS, "Cuaca hari ini di Cikarang", False)
+    names = {(schema.get("function") or {}).get("name") for schema in selected}
+
+    assert names == {"check_commute_weather"}
+    assert _requested_independent_reads("Cuaca hari ini di Cikarang") == {"check_commute_weather"}
+
+
+def test_mixed_language_request_selects_weather_schedule_and_device_health() -> None:
+    from friday_tools import FRIDAY_TOOL_SCHEMAS
+
+    query = "Cek cuaca, jadwal kuliah hari ini, sama kondisi semua device gw."
+    selected = _select_tools_for_message(FRIDAY_TOOL_SCHEMAS, query, False)
+    names = {(schema.get("function") or {}).get("name") for schema in selected}
+
+    assert names == {"check_commute_weather", "get_campus_schedule", "check_all_devices_health"}
+    assert _requested_independent_reads(query) == names
+
+
+def test_weather_intent_uses_word_boundaries() -> None:
+    from friday_tools import FRIDAY_TOOL_SCHEMAS
+
+    query = "My brain on Windows is ready."
+    selected = _select_tools_for_message(FRIDAY_TOOL_SCHEMAS, query, False)
+    names = {(schema.get("function") or {}).get("name") for schema in selected}
+
+    assert "check_commute_weather" not in names
+    assert "check_all_devices_health" not in names
+    assert _requested_independent_reads(query) == set()
+
+
+def _run_mixed_read_turn(tmp_path, monkeypatch, tool_batches, *, failed_tools=()):
+    import asyncio
+    import json
+
+    import httpx
+    import friday_chat
+    import friday_tools
+    from chat_execution import TurnLimits
+    from snapshot_store import SnapshotStore
+
+    requests: list[dict] = []
+    executed: list[str] = []
+    active = 0
+    peak_active = 0
+
+    def response_for_batch(batch: list[str] | None) -> str:
+        if batch is None:
+            return (
+                'data: {"choices":[{"delta":{"content":"Premature answer before reads."}}]}\n\n'
+                "data: [DONE]\n\n"
+            )
+        deltas = []
+        for index, name in enumerate(batch):
+            arguments = {"date_query": "hari ini"} if name == "get_campus_schedule" else {}
+            deltas.append(
+                {
+                    "index": index,
+                    "id": f"call-{index}-{name}",
+                    "type": "function",
+                    "function": {"name": name, "arguments": json.dumps(arguments)},
+                }
+            )
+        event = {"choices": [{"delta": {"tool_calls": deltas}}]}
+        return "data: " + json.dumps(event) + "\n\ndata: [DONE]\n\n"
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        requests.append(payload)
+        request_index = len(requests) - 1
+        if request_index < len(tool_batches):
+            body = response_for_batch(tool_batches[request_index])
+        else:
+            body = (
+                'data: {"choices":[{"delta":{"content":"I checked the requested sources."}}]}\n\n'
+                "data: [DONE]\n\n"
+            )
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(provider))
+
+    async def fake_execute(name, *_args, **_kwargs):
+        nonlocal active, peak_active
+        executed.append(name)
+        active += 1
+        peak_active = max(peak_active, active)
+        await asyncio.sleep(0.01)
+        active -= 1
+        if name in failed_tools:
+            return json.dumps({"ok": False, "error": f"{name} unavailable"})
+        return json.dumps({"ok": True, "data": name})
+
+    monkeypatch.setattr(friday_tools, "execute_friday_tool", fake_execute)
+    monkeypatch.setattr(friday_chat, "_get_pooled_llm_client", lambda: client)
+    monkeypatch.setattr(friday_chat, "_prioritize_models", lambda *_args, **_kwargs: ["test-model"])
+    monkeypatch.setattr(
+        friday_chat,
+        "_build_system_prompt",
+        lambda **_kwargs: ("system", {"recall_count": 0, "recalled_rules": [], "recalled_edges": []}),
+    )
+    monkeypatch.setattr(
+        friday_chat,
+        "resolve_provider_config",
+        lambda *_args, **_kwargs: {
+            "configured": True,
+            "source": "test",
+            "base_url": "https://provider.test/v1",
+            "api_key": "test-key",
+            "models": ["test-model"],
+        },
+    )
+    monkeypatch.setattr(friday_chat, "probe_openclaw_gateway", lambda: asyncio.sleep(0, result=(False, "", None)))
+    monkeypatch.setattr(friday_chat, "probe_ollama", lambda: asyncio.sleep(0, result=(False, [])))
+    monkeypatch.setattr(friday_chat, "_record_turn_learning", lambda **_kwargs: None)
+
+    async def collect():
+        return [
+            event
+            async for event in friday_chat.stream_friday_chat(
+                SnapshotStore(workspace_dir=tmp_path, live_mode=False),
+                [{"role": "user", "content": "Cek cuaca, jadwal kuliah hari ini, sama kondisi semua device gw."}],
+                include_memory=False,
+                include_pulse=False,
+                include_graph=False,
+                include_tasks=False,
+                execution_limits=TurnLimits(max_model_calls=5, max_output_tokens=2048, max_seconds=30),
+            )
+        ]
+
+    try:
+        events = asyncio.run(collect())
+    finally:
+        asyncio.run(client.aclose())
+    if any(batch is None for batch in tool_batches):
+        visible_text = "".join(
+            str(payload.get("text") or "") for name, payload in events if name == "delta"
+        )
+        assert "Premature answer before reads." not in visible_text
+    done = next(payload for name, payload in events if name == "done")
+    return requests, executed, peak_active, done
+
+
+def test_parallel_requested_reads_finish_with_two_model_requests(tmp_path, monkeypatch) -> None:
+    names = ["check_commute_weather", "get_campus_schedule", "check_all_devices_health"]
+    requests, executed, peak_active, done = _run_mixed_read_turn(tmp_path, monkeypatch, [names])
+
+    assert executed == names
+    assert peak_active == 3
+    assert len(requests) == 2
+    assert done["usage"]["model_requests"] == 2
+    assert done["usage"]["tool_calls"] == 3
+    assert done["usage"]["tool_rounds"] == 1
+    assert done["usage"]["incomplete_read_tools"] == []
+
+
+def test_sequential_requested_reads_finish_before_synthesis_reserve(tmp_path, monkeypatch) -> None:
+    batches = [["check_commute_weather"], ["get_campus_schedule"], ["check_all_devices_health"]]
+    requests, executed, _peak_active, done = _run_mixed_read_turn(tmp_path, monkeypatch, batches)
+
+    assert executed == [name for batch in batches for name in batch]
+    assert len(requests) == 4
+    assert done["usage"]["model_calls"] == 4
+    assert done["usage"]["model_requests"] == 4
+    assert done["usage"]["tool_calls"] == 3
+    assert done["usage"]["tool_rounds"] == 3
+    assert done["usage"]["incomplete_read_tools"] == []
+    second_round_tools = {
+        (schema.get("function") or {}).get("name") for schema in requests[1].get("tools", [])
+    }
+    assert second_round_tools == {"get_campus_schedule", "check_all_devices_health"}
+
+
+def test_early_prose_does_not_skip_remaining_requested_reads(tmp_path, monkeypatch) -> None:
+    batches = [["get_campus_schedule"], None, ["check_commute_weather", "check_all_devices_health"]]
+    requests, executed, _peak_active, done = _run_mixed_read_turn(tmp_path, monkeypatch, batches)
+
+    assert executed == ["get_campus_schedule", "check_commute_weather", "check_all_devices_health"]
+    assert len(requests) == 4
+    remaining_tools = {
+        (schema.get("function") or {}).get("name") for schema in requests[2].get("tools", [])
+    }
+    assert remaining_tools == {"check_commute_weather", "check_all_devices_health"}
+    assert done["usage"]["incomplete_read_tools"] == []
+
+
+def test_model_cannot_dispatch_a_mutation_without_an_offered_schema(tmp_path, monkeypatch) -> None:
+    batches = [["control_fedora"], ["get_campus_schedule", "check_commute_weather", "check_all_devices_health"]]
+    _requests, executed, _peak_active, done = _run_mixed_read_turn(tmp_path, monkeypatch, batches)
+
+    assert "control_fedora" not in executed
+    assert set(executed) == {"get_campus_schedule", "check_commute_weather", "check_all_devices_health"}
+    assert done["usage"]["incomplete_read_tools"] == []
+
+
+def test_failed_schedule_does_not_block_weather_and_device_reads(tmp_path, monkeypatch) -> None:
+    batches = [["get_campus_schedule"], ["check_commute_weather", "check_all_devices_health"]]
+    requests, executed, _peak_active, done = _run_mixed_read_turn(
+        tmp_path,
+        monkeypatch,
+        batches,
+        failed_tools={"get_campus_schedule"},
+    )
+
+    assert executed == ["get_campus_schedule", "check_commute_weather", "check_all_devices_health"]
+    assert len(requests) == 3
+    assert done["usage"]["model_requests"] == 3
+    assert done["usage"]["incomplete_read_tools"] == []
 
 
 def test_a_skipped_tier_does_not_report_a_failure(tmp_path, monkeypatch) -> None:

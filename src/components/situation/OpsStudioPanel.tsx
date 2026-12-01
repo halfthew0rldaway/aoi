@@ -557,19 +557,34 @@ export function OpsStudioPanel({
                       ? "danger"
                       : commute?.overall_risk === "moderate"
                         ? "warning"
-                        : "success"
+                        : commute?.overall_risk === "low"
+                          ? "success"
+                          : "neutral"
                   }
                 >
                   {commute?.overall_risk === "high"
                     ? "High Rain Risk"
                     : commute?.overall_risk === "moderate"
                       ? "Bring Raincoat"
-                      : "Clear Corridor"}
+                      : commute?.overall_risk === "low"
+                        ? "Lower Rain Signal"
+                        : "Weather Unknown"}
                 </Badge>
                 <span className="text-xs text-[var(--text-primary)]">
                   {commute?.advisory ||
-                    "Click Refresh to probe Pekayon ↔ Cikarang ↔ UNDIRA hourly rain radar."}
+                    "Click Refresh to check weather across Pekayon ↔ Cikarang Utara."}
                 </span>
+                {commute?.providers && commute.providers.length > 0 && (
+                  <span className="text-[10px] text-[var(--text-muted)]">
+                    Sources: {commute.providers.join(" + ")}
+                    {commute.provider_retrieved_at ? ` · data retrieved ${commute.provider_retrieved_at}` : ""}
+                  </span>
+                )}
+                {commute?.risk_source && (
+                  <span className="text-[10px] text-[var(--text-muted)]">
+                    Risk uses {commute.risk_source}
+                  </span>
+                )}
                 {commute?.stale && (
                   <Badge variant="neutral">Cached Fallback</Badge>
                 )}
@@ -602,19 +617,56 @@ export function OpsStudioPanel({
                             ? "danger"
                             : stop.risk === "moderate"
                               ? "warning"
-                              : "success"
+                              : stop.risk === "low"
+                                ? "success"
+                                : "neutral"
                         }
                       >
-                        {stop.max_rain_prob_6h}% max
+                        {stop.max_rain_prob_6h === null
+                          ? "Rain chance unknown"
+                          : `${stop.max_rain_prob_6h}% max`}
                       </Badge>
                     </div>
                     <div className="mt-1.5 flex items-baseline gap-3 font-mono-tabular text-xs text-[var(--text-secondary)]">
                       <span className="text-base font-semibold text-[var(--text-primary)]">
-                        {stop.current_temp_c.toFixed(1)}°C
+                        {stop.current_temp_c === null ? "—" : stop.current_temp_c.toFixed(1)}°C
                       </span>
-                      <span>Rain {stop.current_rain_mm} mm</span>
-                      <span>Wind {stop.wind_kmh} km/h</span>
+                      <span>Rain {stop.current_rain_mm === null ? "—" : `${stop.current_rain_mm} mm`}</span>
+                      <span>Wind {stop.wind_kmh === null ? "—" : `${stop.wind_kmh} km/h`}</span>
                     </div>
+                    {stop.current_valid_at && (
+                      <div className="mt-1 text-[10px] text-[var(--text-muted)]">
+                        Model current valid {stop.current_valid_at}
+                        {stop.current_rain_validity ? ` · rain covers ${stop.current_rain_validity.replaceAll("_", " ")}` : ""}
+                      </div>
+                    )}
+                    {stop.providers && (
+                      <div className="mt-1 text-[10px] leading-relaxed text-[var(--text-muted)]">
+                        {Object.values(stop.providers).map((provider) => (
+                          <div key={`${provider.source}-${provider.retrieved_at}`}>
+                            {provider.source_url ? (
+                              <a
+                                href={provider.source_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="underline decoration-[var(--border-default)] underline-offset-2"
+                              >
+                                {provider.source}
+                              </a>
+                            ) : provider.source}
+                            : {provider.freshness || provider.source_status || "status unknown"}
+                            {provider.retrieved_at ? ` · retrieved ${provider.retrieved_at}` : ""}
+                            {provider.cache_age_seconds !== null && provider.cache_age_seconds !== undefined
+                              ? ` · cache ${provider.cache_age_seconds}s`
+                              : ""}
+                            {provider.current?.valid_at ? ` · model current valid ${provider.current.valid_at}` : ""}
+                            {provider.forecast?.[0]
+                              ? ` · BMKG ${provider.forecast[0].condition || "forecast"} at ${provider.forecast[0].valid_at_local || "unknown time"}`
+                              : ""}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     {stop.hourly.length > 0 && (
                       <div className="mt-3 grid grid-cols-6 gap-1 text-center">
                         {stop.hourly.map((slot) => (
@@ -628,14 +680,16 @@ export function OpsStudioPanel({
                             <div
                               className={cn(
                                 "mt-0.5 font-mono-tabular text-[11px] font-medium",
-                                slot.rain_prob >= 70
+                                slot.rain_prob === null
+                                  ? "text-[var(--text-muted)]"
+                                  : slot.rain_prob >= 70
                                   ? "text-[#f87171]"
                                   : slot.rain_prob >= 40
                                     ? "text-[#facc15]"
                                     : "text-[var(--accent-soft)]",
                               )}
                             >
-                              {slot.rain_prob}%
+                              {slot.rain_prob === null ? "—" : `${slot.rain_prob}%`}
                             </div>
                           </div>
                         ))}
@@ -649,9 +703,25 @@ export function OpsStudioPanel({
                 compact
                 icon={<CloudRain className="size-4" />}
                 title="Commute weather standby"
-                description="Probes Open-Meteo hourly rain probability across Pekayon, Cikarang, and UNDIRA with disk-cache fallback."
+                description="Uses cached Open-Meteo model data and BMKG forecasts across Pekayon, Simpangan, and Waluya."
                 action={{ label: "Probe Corridor Now", onClick: () => void loadCommute(true) }}
               />
+            )}
+            {commute?.campus_weather && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/50 px-3 py-2 text-[10px] text-[var(--text-muted)]">
+                <span className="font-medium text-[var(--text-secondary)]">UNDIRA campus weather · separate from corridor risk</span>
+                <span>
+                  {commute.campus_weather.temperature_c === null
+                    ? "—"
+                    : `${commute.campus_weather.temperature_c.toFixed(1)}°C`}
+                  {commute.campus_weather.rain_mm === null ? " · rain —" : ` · rain ${commute.campus_weather.rain_mm} mm`}
+                </span>
+                <span>
+                  {commute.campus_weather.provider || "Provider unavailable"}
+                  {commute.campus_weather.freshness ? ` · ${commute.campus_weather.freshness}` : ""}
+                  {commute.campus_weather.retrieved_at ? ` · retrieved ${commute.campus_weather.retrieved_at}` : ""}
+                </span>
+              </div>
             )}
           </div>
         )}

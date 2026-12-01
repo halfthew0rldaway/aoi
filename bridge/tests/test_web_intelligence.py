@@ -212,6 +212,393 @@ def test_browser_reports_unavailable_without_lying(tmp_path: Path, monkeypatch) 
     assert caps["chromium_installed"] is False
 
 
+def _structured_engine(tmp_path: Path, monkeypatch, transport):
+    import httpx
+
+    import web_intelligence
+    from web_intelligence import WebIntelligenceEngine
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        web_intelligence,
+        "validate_public_url",
+        lambda url, **_kwargs: (not url.startswith("http://127.0.0.1"), "loopback blocked" if url.startswith("http://127.0.0.1") else url),
+    )
+    monkeypatch.setattr(
+        web_intelligence.httpx,
+        "AsyncClient",
+        lambda *args, **kwargs: real_client(*args, transport=transport, **kwargs),
+    )
+    return WebIntelligenceEngine(tmp_path, auto_init=True)
+
+
+def test_fetch_structured_json_reuses_fresh_cache(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+
+    import httpx
+
+    requests: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(str(request.url))
+        return httpx.Response(200, json={"value": 7}, headers={"etag": '"weather-v1"'})
+
+    engine = _structured_engine(tmp_path, monkeypatch, httpx.MockTransport(respond))
+
+    async def scenario() -> tuple[dict, dict]:
+        first = await engine.fetch_structured(
+            "https://weather.example/forecast",
+            response_format="json",
+            ttl_seconds=60,
+            stale_max_age_seconds=600,
+        )
+        second = await engine.fetch_structured(
+            "https://weather.example/forecast",
+            response_format="json",
+            ttl_seconds=60,
+            stale_max_age_seconds=600,
+        )
+        return first, second
+
+    first, second = asyncio.run(scenario())
+
+    assert first["data"] == {"value": 7}
+    assert first["source_status"] == "live"
+    assert second["data"] == {"value": 7}
+    assert second["source_status"] == "cached"
+    assert second["freshness"] == "fresh"
+    assert second["cache_age_seconds"] >= 0
+    assert len(requests) == 1
+
+
+def test_fetch_structured_refresh_preserves_data_retrieval_time(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+
+    import httpx
+
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(200, json={"value": 9}, headers={"etag": '"weather-v2"'})
+        assert request.headers["if-none-match"] == '"weather-v2"'
+        return httpx.Response(304)
+
+    engine = _structured_engine(tmp_path, monkeypatch, httpx.MockTransport(respond))
+
+    async def scenario() -> tuple[dict, dict]:
+        first = await engine.fetch_structured(
+            "https://weather.example/forecast",
+            response_format="json",
+            ttl_seconds=60,
+            stale_max_age_seconds=600,
+        )
+        second = await engine.fetch_structured(
+            "https://weather.example/forecast",
+            response_format="json",
+            ttl_seconds=60,
+            stale_max_age_seconds=600,
+            force_refresh=True,
+        )
+        return first, second
+
+    first, second = asyncio.run(scenario())
+
+    assert second["data"] == {"value": 9}
+    assert second["source_status"] == "revalidated_304"
+    assert second["retrieved_at"] == first["retrieved_at"]
+    assert second["validated_at"] >= first["validated_at"]
+    assert len(requests) == 2
+
+
+def test_fetch_structured_request_error_uses_only_bounded_stale_cache(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+
+    import httpx
+
+    import web_intelligence
+
+    clock = [1_000.0]
+    monkeypatch.setattr(web_intelligence.time, "time", lambda: clock[0])
+    requests = 0
+
+    def respond(_request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        requests += 1
+        if requests == 1:
+            return httpx.Response(200, json={"value": "last-known"})
+        raise httpx.ConnectError("upstream unavailable")
+
+    engine = _structured_engine(tmp_path, monkeypatch, httpx.MockTransport(respond))
+
+    async def fetch() -> dict:
+        return await engine.fetch_structured(
+            "https://weather.example/forecast",
+            response_format="json",
+            ttl_seconds=1,
+            stale_max_age_seconds=5,
+        )
+
+    first = asyncio.run(fetch())
+    clock[0] = 1_002.0
+    stale = asyncio.run(fetch())
+    clock[0] = 1_006.0
+    expired = asyncio.run(fetch())
+
+    assert first["source_status"] == "live"
+    assert stale["data"] == {"value": "last-known"}
+    assert stale["source_status"] == "stale_fallback"
+    assert stale["freshness"] == "stale"
+    assert expired["ok"] is False
+    assert "data" not in expired
+    assert expired["source_status"] == "unavailable"
+    assert requests == 3
+
+
+def test_fetch_structured_rejects_unsafe_redirect(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+
+    import httpx
+
+    requests: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(str(request.url))
+        return httpx.Response(302, headers={"location": "http://127.0.0.1:18895/api/health"})
+
+    engine = _structured_engine(tmp_path, monkeypatch, httpx.MockTransport(respond))
+    result = asyncio.run(
+        engine.fetch_structured(
+            "https://weather.example/redirect",
+            response_format="json",
+            ttl_seconds=60,
+            stale_max_age_seconds=600,
+        )
+    )
+
+    assert result["ok"] is False
+    assert result["blocked"] is True
+    assert len(requests) == 1
+    assert requests[0] == "https://weather.example/redirect"
+
+
+def test_fetch_structured_returns_xml_without_html_extraction(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+
+    import httpx
+
+    engine = _structured_engine(
+        tmp_path,
+        monkeypatch,
+        httpx.MockTransport(lambda _request: httpx.Response(200, text="<alert><event>Rain</event></alert>")),
+    )
+    result = asyncio.run(
+        engine.fetch_structured(
+            "https://weather.example/alert.xml",
+            response_format="xml",
+            ttl_seconds=60,
+            stale_max_age_seconds=600,
+        )
+    )
+
+    assert result["data"] == "<alert><event>Rain</event></alert>"
+    assert result["source_status"] == "live"
+
+
+def test_fetch_structured_coalesces_concurrent_identical_requests(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+
+    import httpx
+
+    calls = 0
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class SlowTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            nonlocal calls
+            calls += 1
+            started.set()
+            await release.wait()
+            return httpx.Response(200, json={"value": "shared"}, request=request)
+
+    engine = _structured_engine(tmp_path, monkeypatch, SlowTransport())
+
+    async def scenario() -> tuple[dict, dict]:
+        first = asyncio.create_task(
+            engine.fetch_structured(
+                "https://weather.example/forecast",
+                response_format="json",
+                ttl_seconds=60,
+                stale_max_age_seconds=600,
+            )
+        )
+        await started.wait()
+        second = asyncio.create_task(
+            engine.fetch_structured(
+                "https://weather.example/forecast",
+                response_format="json",
+                ttl_seconds=60,
+                stale_max_age_seconds=600,
+            )
+        )
+        await asyncio.sleep(0)
+        release.set()
+        return await asyncio.gather(first, second)
+
+    first, second = asyncio.run(scenario())
+
+    assert first["data"] == second["data"] == {"value": "shared"}
+    assert calls == 1
+
+
+def test_fetch_structured_cancellation_settles_singleflight_waiters(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+
+    import httpx
+
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class SlowTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            started.set()
+            await release.wait()
+            return httpx.Response(200, json={"value": "shared"}, request=request)
+
+    engine = _structured_engine(tmp_path, monkeypatch, SlowTransport())
+
+    async def fetch() -> dict:
+        return await engine.fetch_structured(
+            "https://weather.example/forecast",
+            response_format="json",
+            ttl_seconds=60,
+            stale_max_age_seconds=600,
+        )
+
+    async def scenario() -> dict:
+        leader = asyncio.create_task(fetch())
+        await started.wait()
+        follower = asyncio.create_task(fetch())
+        await asyncio.sleep(0)
+        leader.cancel()
+        try:
+            await leader
+        except asyncio.CancelledError:
+            pass
+        return await asyncio.wait_for(follower, timeout=0.25)
+
+    follower_result = asyncio.run(scenario())
+
+    assert follower_result["ok"] is False
+    assert follower_result["source_status"] == "unavailable"
+
+
+def test_fresh_structured_cache_does_not_require_dns_resolution(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+
+    import httpx
+    import web_intelligence
+
+    requests = 0
+    validation_calls: list[bool] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        requests += 1
+        return httpx.Response(200, json={"value": "cached"}, request=request)
+
+    engine = _structured_engine(tmp_path, monkeypatch, httpx.MockTransport(respond))
+
+    def validate(url: str, *, resolve_dns: bool = True):
+        validation_calls.append(resolve_dns)
+        return True, url
+
+    monkeypatch.setattr(web_intelligence, "validate_public_url", validate)
+
+    async def scenario():
+        first = await engine.fetch_structured("https://weather.example/forecast", response_format="json", ttl_seconds=60, stale_max_age_seconds=600)
+        second = await engine.fetch_structured("https://weather.example/forecast", response_format="json", ttl_seconds=60, stale_max_age_seconds=600)
+        return first, second
+
+    first, second = asyncio.run(scenario())
+
+    assert first["ok"] is True and second["source_status"] == "cached"
+    assert requests == 1
+    assert validation_calls.count(True) == 1
+    assert validation_calls.count(False) == 2
+
+
+def test_structured_stale_cache_survives_dns_resolution_failure(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+
+    import httpx
+    import web_intelligence
+
+    clock = [1_000.0]
+    dns_down = [False]
+    monkeypatch.setattr(web_intelligence.time, "time", lambda: clock[0])
+    engine = _structured_engine(
+        tmp_path,
+        monkeypatch,
+        httpx.MockTransport(lambda request: httpx.Response(200, json={"value": "last-known"}, request=request)),
+    )
+
+    def validate(url: str, *, resolve_dns: bool = True):
+        if resolve_dns and dns_down[0]:
+            return False, "DNS resolution failed for 'weather.example'"
+        return True, url
+
+    monkeypatch.setattr(web_intelligence, "validate_public_url", validate)
+
+    async def fetch():
+        return await engine.fetch_structured(
+            "https://weather.example/forecast",
+            response_format="json",
+            ttl_seconds=1,
+            stale_max_age_seconds=5,
+        )
+
+    first = asyncio.run(fetch())
+    clock[0] = 1_002.0
+    dns_down[0] = True
+    stale = asyncio.run(fetch())
+
+    assert first["source_status"] == "live"
+    assert stale["data"] == {"value": "last-known"}
+    assert stale["source_status"] == "stale_fallback"
+    assert "DNS resolution failed" in stale["stale_reason"]
+
+
+def test_structured_cache_metadata_is_read_without_network(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+
+    import httpx
+
+    requests = 0
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        nonlocal requests
+        requests += 1
+        return httpx.Response(200, json={"value": "cached"}, request=request)
+
+    engine = _structured_engine(tmp_path, monkeypatch, httpx.MockTransport(respond))
+
+    async def scenario():
+        await engine.fetch_structured("https://api.open-meteo.com/v1/forecast?latitude=-6", response_format="json", ttl_seconds=60, stale_max_age_seconds=600)
+        return engine.get_structured_cache_metadata()
+
+    metadata = asyncio.run(scenario())
+
+    assert requests == 1
+    assert metadata["ok"] is True
+    assert metadata["sources"][0]["source"] == "Open-Meteo"
+    assert metadata["sources"][0]["retrieved_at"]
+    assert metadata["sources"][0]["cache_entries"] == 1
+    assert "?" not in metadata["sources"][0]["source_url"]
+
+
 def test_browse_page_renders_through_browser_first(tmp_path: Path, monkeypatch) -> None:
     """A user asking to open a page gets a rendered page, not an HTTP shell."""
     import asyncio

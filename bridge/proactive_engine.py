@@ -455,9 +455,15 @@ class ProactiveEngine:
                 val = abs(raw_chg)
                 detail = f"{tgt} 24h move is {raw_chg:+.2f}% (threshold >= {thr:.1f}%)"
             elif kind == "commute_rain" and commute_data:
-                probs = [float(s.get("rain_prob_pct") or 0.0) for s in (commute_data.get("stops") or [])]
-                val = max(probs) if probs else 0.0
-                detail = f"Max corridor rain probability is {val:.0f}% — {commute_data.get('advisory', '')}"
+                probs = [
+                    float(value)
+                    for stop in (commute_data.get("stops") or [])
+                    if (value := stop.get("max_rain_prob_6h")) is not None
+                ]
+                if probs:
+                    val = max(probs)
+                    stale_note = " (using bounded stale provider data)" if commute_data.get("stale") else ""
+                    detail = f"Max corridor rain probability is {val:.0f}%{stale_note} — {commute_data.get('advisory', '')}"
 
             if val is None:
                 continue
@@ -821,10 +827,17 @@ class ProactiveEngine:
         else:
             campus_line = "Tidak ada kelas terjadwal hari ini."
 
+        weather_freshness_line = ""
+        if commute.get("stale"):
+            weather_freshness_line = " Data cuaca memakai cache provider yang sudah stale."
+        if commute.get("provider_retrieved_at"):
+            weather_freshness_line += f" Data provider terakhir diterima {commute['provider_retrieved_at']}."
+
         script = (
             f"Selamat pagi Bleu. Briefing AOI tanggal {campus_brief.get('today_label')}. "
             f"{campus_line} "
-            f"Cuaca koridor Pekayon Cikarang UNDIRA: {commute.get('advisory', 'kondisi normal')}. "
+            f"Cuaca koridor Pekayon–Cikarang Utara: {commute.get('advisory', 'belum bisa diverifikasi')}."
+            f"{weather_freshness_line} "
             f"{markets_line} "
             "Semoga harimu lancar dan produktif."
         )

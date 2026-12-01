@@ -27,12 +27,6 @@ from runtime_resources import ResourceAdmissionDenied, ResourceCoordinator
 WIB = timezone(timedelta(hours=7))
 TELEGRAM_DOCUMENT_MAX_BYTES = 50 * 1024 * 1024
 
-CORRIDOR_STOPS: tuple[dict[str, Any], ...] = (
-    {"id": "pekayon", "label": "Pekayon (Bekasi)", "lat": -6.265, "lon": 106.979},
-    {"id": "cikarang", "label": "Cikarang (Work)", "lat": -6.292, "lon": 107.147},
-    {"id": "undira", "label": "UNDIRA (Tanjung Duren)", "lat": -6.174, "lon": 106.789},
-)
-
 ALLOWLISTED_SERVICES: dict[str, dict[str, Any]] = {
     "aoi": {"label": "AOI Bridge", "unit": "aoi.service", "kind": "systemd"},
     "aoi-tunnel": {"label": "Cloudflare Tunnel", "unit": "aoi-tunnel.service", "kind": "systemd"},
@@ -214,13 +208,17 @@ class OpsEngine:
         self.db_path = self.workspace_dir / "memory" / "aoi_ops.db"
         self.drops_dir = self.workspace_dir / "memory" / "quick_drops"
         self.kulon_dir = self.workspace_dir / "kulon_drafts"
-        self.commute_cache_path = self.workspace_dir / "memory" / "commute_cache.json"
         self._lock = threading.Lock()
         self._schema_ready = False
         self._commute_mem_cache: dict[str, Any] | None = None
         self._commute_mem_ts: float = 0.0
+        self._weather_intelligence: Any | None = None
         if auto_init:
             self.ensure_schema()
+
+    def attach_weather_intelligence(self, weather_intelligence: Any) -> None:
+        """Use the app's shared weather adapter and Web Intelligence cache."""
+        self._weather_intelligence = weather_intelligence
 
     def _connect(self) -> sqlite3.Connection:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -885,152 +883,246 @@ class OpsEngine:
         target.unlink()
         return True
 
-    # ── 4. Live Commute Radar (Pekayon ↔ Cikarang ↔ UNDIRA) ───────────────────
-
-    def _read_commute_disk_cache(self) -> dict[str, Any] | None:
-        if not self.commute_cache_path.is_file():
-            return None
-        try:
-            data = json.loads(self.commute_cache_path.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else None
-        except (OSError, json.JSONDecodeError):
-            return None
-
-    def _write_commute_disk_cache(self, payload: dict[str, Any]) -> None:
-        try:
-            self.commute_cache_path.parent.mkdir(parents=True, exist_ok=True)
-            self.commute_cache_path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        except OSError:
-            pass
+    # ── 4. Live Commute Radar (Pekayon ↔ Cikarang Utara) ──────────────────────
 
     @staticmethod
-    def _classify_rain_risk(max_prob: float, max_rain_mm: float) -> tuple[str, str]:
-        if max_rain_mm >= 2.0 or max_prob >= 70:
-            return "high", "Heavy rain likely — bring raincoat & add 20–30 min buffer"
-        if max_rain_mm >= 0.3 or max_prob >= 40:
-            return "moderate", "Scattered showers possible — pack raincoat before departing"
-        return "clear", "Corridor mostly dry for the next 6 hours — clear to ride"
+    def _classify_rain_risk(max_prob: float | None, max_rain_mm: float | None) -> tuple[str, str]:
+        if max_prob is None and max_rain_mm is None:
+            return "unknown", "Weather risk could not be assessed because forecast measurements are unavailable."
+        if (max_rain_mm is not None and max_rain_mm >= 2.0) or (max_prob is not None and max_prob >= 70):
+            return "high", "Elevated rain risk in the available forecast; bring rain protection."
+        if (max_rain_mm is not None and max_rain_mm >= 0.3) or (max_prob is not None and max_prob >= 40):
+            return "moderate", "Rain is possible in the available forecast; carry rain protection."
+        return "low", "Lower rain signal in the available forecast window."
 
     async def get_commute_radar(self, force: bool = False) -> dict[str, Any]:
         now_ts = time.monotonic()
         if not force and self._commute_mem_cache and (now_ts - self._commute_mem_ts) < 900:
             return dict(self._commute_mem_cache)
 
-        if os.getenv("PYTEST_CURRENT_TEST") or os.getenv("FRIDAY_DISABLE_LIVE_PROBES") == "1":
-            cached = self._read_commute_disk_cache()
-            if cached:
-                return {**cached, "source": "cache"}
+        def unavailable(error: str) -> dict[str, Any]:
+            stops = [
+                {
+                    "id": key,
+                    "label": label,
+                    "current_temp_c": None,
+                    "current_rain_mm": None,
+                    "current_valid_at": None,
+                    "current_rain_validity": None,
+                    "wind_kmh": None,
+                    "max_rain_prob_6h": None,
+                    "risk": "unknown",
+                    "risk_source": None,
+                    "risk_basis": None,
+                    "hourly": [],
+                    "providers": {},
+                    "error": error,
+                }
+                for key, label in (
+                    ("pekayon", "Pekayon Jaya, Bekasi Selatan"),
+                    ("simpangan", "Simpangan, Cikarang Utara"),
+                    ("waluya", "Waluya, Cikarang Utara"),
+                )
+            ]
             return {
-                "ok": True,
-                "source": "fallback",
-                "stale": True,
-                "corridor": "Pekayon ↔ Cikarang ↔ UNDIRA",
-                "overall_risk": "clear",
-                "advisory": "Live weather probe paused in test/offline mode — fallback standby active.",
-                "stops": [
-                    {
-                        "id": s["id"],
-                        "label": s["label"],
-                        "current_temp_c": 29.0,
-                        "current_rain_mm": 0.0,
-                        "wind_kmh": 8.0,
-                        "max_rain_prob_6h": 15,
-                        "risk": "clear",
-                        "hourly": [],
-                    }
-                    for s in CORRIDOR_STOPS
-                ],
+                "ok": False,
+                "source": "unavailable",
+                "stale": False,
+                "corridor": "Pekayon ↔ Cikarang Utara",
+                "overall_risk": "unknown",
+                "advisory": "Weather conditions could not be verified.",
+                "traffic_status": "unavailable",
+                "campus_weather": {
+                    "ok": False,
+                    "location": "UNDIRA, Tanjung Duren",
+                    "temperature_c": None,
+                    "rain_mm": None,
+                    "valid_at": None,
+                    "provider": None,
+                    "freshness": "unavailable",
+                },
+                "error": error,
+                "stops": stops,
                 "checked_at": _now_wib_str(),
             }
 
-        async def _probe_stop(client: httpx.AsyncClient, stop: dict[str, Any]) -> dict[str, Any]:
-            url = (
-                "https://api.open-meteo.com/v1/forecast"
-                f"?latitude={stop['lat']}&longitude={stop['lon']}"
-                "&current=temperature_2m,rain,wind_speed_10m"
-                "&hourly=temperature_2m,precipitation_probability,rain"
-                "&timezone=Asia%2FJakarta&forecast_days=1"
-            )
-            resp = await client.get(url)
-            resp.raise_for_status()
-            data = resp.json()
-            cur = data.get("current") or {}
-            hourly = data.get("hourly") or {}
-            times = hourly.get("time") or []
-            probs = hourly.get("precipitation_probability") or []
-            rains = hourly.get("rain") or []
-            temps = hourly.get("temperature_2m") or []
+        if os.getenv("PYTEST_CURRENT_TEST") or os.getenv("FRIDAY_DISABLE_LIVE_PROBES") == "1":
+            return unavailable("Live weather probe disabled in test/offline mode.")
+        weather = self._weather_intelligence
+        if weather is None:
+            return unavailable("Shared weather provider adapter is not attached.")
 
-            cur_hour_prefix = _now_wib().strftime("%Y-%m-%dT%H")
-            start_idx = 0
-            for i, t in enumerate(times):
-                if str(t).startswith(cur_hour_prefix):
-                    start_idx = i
-                    break
-
-            slots: list[dict[str, Any]] = []
-            for i in range(start_idx, min(start_idx + 6, len(times))):
-                slots.append(
+        try:
+            route = await weather.get_commute_weather("Pekayon", "Cikarang Utara", refresh=force)
+            route_window = route.get("window") or {}
+            try:
+                campus_result = await weather.get_weather(
+                    "UNDIRA",
+                    window_start=route_window.get("evaluated_from"),
+                    window_end=route_window.get("evaluated_through"),
+                    refresh=force,
+                )
+            except Exception as campus_exc:
+                campus_result = {"ok": False, "error": f"{type(campus_exc).__name__}: {str(campus_exc)[:120]}", "providers": {}}
+            stops: list[dict[str, Any]] = []
+            for index, item in enumerate(route.get("stops") or []):
+                location = item.get("location") or {}
+                providers = item.get("providers") or {}
+                open_meteo = providers.get("open_meteo") or {}
+                current = open_meteo.get("current") or {}
+                forecast_hours = open_meteo.get("hourly") or []
+                rain_values = [
+                    h.get("precipitation_probability_pct")
+                    for h in forecast_hours
+                    if isinstance(h.get("precipitation_probability_pct"), (float, int))
+                ]
+                rain_mm_values = [
+                    h.get("rain_mm")
+                    for h in forecast_hours
+                    if isinstance(h.get("rain_mm"), (float, int))
+                ]
+                max_probability = max(rain_values) if rain_values else None
+                max_rain_mm = max(rain_mm_values) if rain_mm_values else None
+                risk, _ = self._classify_rain_risk(max_probability, max_rain_mm)
+                requested = str(item.get("requested_location") or location.get("name") or f"stop-{index + 1}")
+                stops.append(
                     {
-                        "hour": str(times[i])[11:16],
-                        "temp_c": float(temps[i]) if i < len(temps) and temps[i] is not None else 0.0,
-                        "rain_prob": int(probs[i]) if i < len(probs) and probs[i] is not None else 0,
-                        "rain_mm": float(rains[i]) if i < len(rains) and rains[i] is not None else 0.0,
+                        "id": re.sub(r"[^a-z0-9]+", "-", requested.casefold()).strip("-"),
+                        "label": location.get("resolved") or requested,
+                        "current_temp_c": current.get("temperature_c"),
+                        "current_rain_mm": current.get("rain_mm"),
+                        "current_valid_at": current.get("valid_at"),
+                        "current_rain_validity": current.get("precipitation_validity"),
+                        "wind_kmh": current.get("wind_speed_kmh"),
+                        "max_rain_prob_6h": max_probability,
+                        "risk": risk,
+                        "risk_source": "Open-Meteo" if open_meteo.get("ok") else None,
+                        "risk_basis": "Open-Meteo hourly precipitation probability and rain amount in the requested window",
+                        "hourly": [
+                            {
+                                "hour": str(hour.get("valid_at") or "")[11:16] or "—",
+                                "valid_at": hour.get("valid_at"),
+                                "temp_c": hour.get("temperature_c"),
+                                "rain_prob": hour.get("precipitation_probability_pct"),
+                                "rain_mm": hour.get("rain_mm"),
+                            }
+                            for hour in forecast_hours[:6]
+                        ],
+                        "providers": {
+                            key: {
+                                field: provider.get(field)
+                                for field in ("source", "source_url", "source_status", "retrieved_at", "validated_at", "cache_age_seconds", "freshness")
+                            }
+                            | (
+                                {
+                                    "current": {
+                                        field: current[field]
+                                        for field in (
+                                            "valid_at", "temperature_c", "apparent_temperature_c", "precipitation_mm",
+                                            "precipitation_validity", "rain_mm", "rain_validity", "wind_speed_kmh",
+                                        )
+                                        if field in current and current[field] is not None
+                                    }
+                                }
+                                if key == "open_meteo"
+                                else {
+                                    "forecast": [
+                                        {
+                                            field: row[field]
+                                            for field in (
+                                                "analysis_at", "valid_at_local", "temperature_c", "condition",
+                                                "wind_speed_kmh", "wind_direction",
+                                            )
+                                            if field in row and row[field] is not None
+                                        }
+                                        for row in (provider.get("forecast") or [])[:3]
+                                    ]
+                                }
+                            )
+                            for key, provider in providers.items()
+                        },
+                        "error": item.get("error"),
                     }
                 )
 
-            max_prob = max((s["rain_prob"] for s in slots), default=0)
-            max_mm = max((s["rain_mm"] for s in slots), default=float(cur.get("rain") or 0.0))
-            risk, _ = self._classify_rain_risk(max_prob, max_mm)
-            return {
-                "id": stop["id"],
-                "label": stop["label"],
-                "current_temp_c": float(cur.get("temperature_2m") or 0.0),
-                "current_rain_mm": float(cur.get("rain") or 0.0),
-                "wind_kmh": float(cur.get("wind_speed_10m") or 0.0),
-                "max_rain_prob_6h": max_prob,
-                "risk": risk,
-                "hourly": slots,
-            }
-
-        try:
-            async with httpx.AsyncClient(timeout=6.0, headers={"User-Agent": "aoi/1.0"}) as client:
-                stops_res = await asyncio.gather(*(_probe_stop(client, s) for s in CORRIDOR_STOPS))
-            max_prob_all = max((s["max_rain_prob_6h"] for s in stops_res), default=0)
-            max_mm_all = max(
-                (max((h["rain_mm"] for h in s["hourly"]), default=s["current_rain_mm"]) for s in stops_res),
-                default=0.0,
+            probabilities = [s["max_rain_prob_6h"] for s in stops if s["max_rain_prob_6h"] is not None]
+            rain_amounts = [
+                hour["rain_mm"] for stop in stops for hour in stop["hourly"]
+                if hour["rain_mm"] is not None
+            ]
+            if any(stop["risk"] == "unknown" for stop in stops):
+                overall_risk = "unknown"
+                advisory = "Weather could not be verified at every route point; check the per-stop readings."
+            else:
+                overall_risk, advisory = self._classify_rain_risk(
+                    max(probabilities) if probabilities else None,
+                    max(rain_amounts) if rain_amounts else None,
+                )
+            source_names = sorted(
+                {
+                    str(provider.get("source"))
+                    for stop in stops
+                    for provider in (stop.get("providers") or {}).values()
+                    if provider.get("source_status") not in {"unavailable", None}
+                    if provider.get("source")
+                }
             )
-            overall_risk, advisory = self._classify_rain_risk(max_prob_all, max_mm_all)
+            provider_freshness = [
+                str(provider.get("freshness"))
+                for stop in stops
+                for provider in (stop.get("providers") or {}).values()
+                if provider.get("source_status") not in {"unavailable", None}
+            ]
+            campus_providers = campus_result.get("providers") or {}
+            campus_open = campus_providers.get("open_meteo") or {}
+            campus_current = campus_open.get("current") or {}
+            if campus_open.get("source_status") not in {"unavailable", None}:
+                provider_freshness.append(str(campus_open.get("freshness") or "unknown"))
+            retrieved_times = [
+                    str(provider.get("retrieved_at"))
+                    for stop in stops
+                    for provider in (stop.get("providers") or {}).values()
+                    if provider.get("retrieved_at")
+            ]
+            if campus_open.get("retrieved_at"):
+                retrieved_times.append(str(campus_open["retrieved_at"]))
+            provider_retrieved_at = max(retrieved_times, default=None)
+            campus_weather = {
+                "ok": bool(campus_result.get("ok") and campus_open.get("ok")),
+                "location": (campus_result.get("location") or {}).get("resolved") or "UNDIRA, Tanjung Duren",
+                "temperature_c": campus_current.get("temperature_c"),
+                "rain_mm": campus_current.get("rain_mm"),
+                "rain_validity": campus_current.get("precipitation_validity"),
+                "valid_at": campus_current.get("valid_at"),
+                "provider": campus_open.get("source"),
+                "retrieved_at": campus_open.get("retrieved_at"),
+                "freshness": campus_open.get("freshness", "unavailable"),
+                "error": campus_result.get("error"),
+            }
             payload = {
-                "ok": True,
-                "source": "open-meteo",
-                "stale": False,
-                "corridor": "Pekayon ↔ Cikarang ↔ UNDIRA",
+                "ok": bool(route.get("ok")),
+                "source": " + ".join(source_names) if source_names else "unavailable",
+                "stale": any(value in {"stale", "stale_fallback"} for value in provider_freshness),
+                "corridor": "Pekayon ↔ Cikarang Utara",
                 "overall_risk": overall_risk,
                 "advisory": advisory,
-                "stops": stops_res,
+                "traffic_status": "unavailable",
+                "risk_source": "Open-Meteo hourly forecast only",
+                "risk_basis": "Maximum Open-Meteo hourly precipitation probability and rain amount across route points; unknown when data is missing",
+                "providers": source_names,
+                "weather_window": route.get("window"),
+                "provider_retrieved_at": provider_retrieved_at,
+                "campus_weather": campus_weather,
+                "errors": [stop["error"] for stop in stops if stop.get("error")],
+                "stops": stops,
                 "checked_at": _now_wib_str(),
+                "trust_level": "untrusted_external_web",
             }
             self._commute_mem_cache = payload
             self._commute_mem_ts = now_ts
-            self._write_commute_disk_cache(payload)
             return payload
         except Exception as exc:
-            cached = self._read_commute_disk_cache()
-            if cached:
-                return {**cached, "source": "disk_cache_fallback", "stale": True, "error": str(exc)[:140]}
-            return {
-                "ok": False,
-                "source": "offline_fallback",
-                "stale": True,
-                "corridor": "Pekayon ↔ Cikarang ↔ UNDIRA",
-                "overall_risk": "clear",
-                "advisory": "Weather API unreachable right now — check BMKG before leaving.",
-                "error": str(exc)[:140],
-                "stops": [],
-                "checked_at": _now_wib_str(),
-            }
+            return unavailable(f"{type(exc).__name__}: {str(exc)[:140]}")
 
     # ── 5. Telegram Two-Way Sync (Zero-Conflict with OpenClaw) ────────────────
 
@@ -1697,8 +1789,8 @@ class OpsEngine:
             },
             {
                 "id": "commute_refresh",
-                "label": "Pekayon–Cikarang–UNDIRA Commute Radar",
-                "schedule": "On-demand · 15m cache (Open-Meteo)",
+                "label": "Pekayon–Cikarang Utara Commute Radar",
+                "schedule": "On-demand · 15m Open-Meteo / 3h BMKG cache",
                 "enabled": True,
                 "last_run": last_by_job.get("commute_refresh"),
             },
@@ -1886,9 +1978,18 @@ class OpsEngine:
                     lines.append(f"<b>PC Build BOM Signals:</b> {html_lib.escape(sig_txt)}")
         if commute and commute.get("advisory"):
             lines.append(
-                f"<b>Commute ({html_lib.escape(str(commute.get('overall_risk', 'clear')).upper())}):</b> "
+                f"<b>Commute ({html_lib.escape(str(commute.get('overall_risk') or 'unknown').upper())}):</b> "
                 f"{html_lib.escape(str(commute.get('advisory')))}"
             )
+            sources = commute.get("providers") or []
+            if sources:
+                lines.append(f"<b>Weather sources:</b> {html_lib.escape(' + '.join(str(source) for source in sources))}")
+            if commute.get("stale"):
+                lines.append("<b>Weather freshness:</b> using bounded stale provider data")
+            if commute.get("provider_retrieved_at"):
+                lines.append(
+                    f"<b>Weather data retrieved:</b> {html_lib.escape(str(commute['provider_retrieved_at']))}"
+                )
         if kulon:
             classes = kulon.get("upcoming_classes") or []
             if classes:

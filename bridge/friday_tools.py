@@ -42,38 +42,6 @@ from tools.schemas import (  # noqa: F401
     MUTATING_TOOLS,
 )
 
-_CITY_ALIASES: dict[str, str] = {
-    "jogja": "Yogyakarta",
-    "yogya": "Yogyakarta",
-    "diy": "Yogyakarta",
-    "jkt": "Jakarta",
-    "bdg": "Bandung",
-    "sby": "Surabaya",
-    "smg": "Semarang",
-    "solo": "Surakarta",
-}
-
-_WMO_CODES: dict[int, str] = {
-    0: "Clear sky",
-    1: "Mainly clear",
-    2: "Partly cloudy",
-    3: "Overcast",
-    45: "Fog",
-    48: "Rime fog",
-    51: "Light drizzle",
-    53: "Moderate drizzle",
-    55: "Dense drizzle",
-    61: "Slight rain",
-    63: "Moderate rain",
-    65: "Heavy rain",
-    80: "Slight rain showers",
-    81: "Moderate rain showers",
-    82: "Violent rain showers",
-    95: "Thunderstorm",
-    96: "Thunderstorm with hail",
-    99: "Severe thunderstorm with hail",
-}
-
 _BROWSER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     "Accept-Language": "en-US,en;q=0.9,id;q=0.8",
@@ -122,83 +90,6 @@ def _decode_bing_url(href: str) -> str:
     except Exception:
         pass
     return unescaped
-
-
-def _clean_html_text(raw: str, max_chars: int = 5500) -> tuple[str, str]:
-    title_m = re.search(r"<title[^>]*>(.*?)</title>", raw, flags=re.I | re.S)
-    title = re.sub(r"\s+", " ", html_lib.unescape(title_m.group(1))).strip() if title_m else ""
-    stripped = re.sub(r"<(script|style|noscript|svg)[^>]*>.*?</\1>", " ", raw, flags=re.I | re.S)
-    stripped = re.sub(r"<[^>]+>", " ", stripped)
-    cleaned = re.sub(r"\s+", " ", html_lib.unescape(stripped)).strip()
-    return title, cleaned[:max_chars]
-
-
-async def _fetch_weather_city(client: httpx.AsyncClient, raw_city: str) -> dict[str, Any]:
-    norm = raw_city.strip()
-    canonical = _CITY_ALIASES.get(norm.lower(), norm)
-    # 1. Primary: Open-Meteo Geocoding + Forecast (fast, worldwide, keyless)
-    try:
-        geo = await client.get(
-            "https://geocoding-api.open-meteo.com/v1/search",
-            params={"name": canonical, "count": 1, "format": "json"},
-        )
-        if geo.status_code == 200:
-            results = (geo.json() or {}).get("results") or []
-            if results:
-                loc = results[0]
-                lat, lon = loc["latitude"], loc["longitude"]
-                fc = await client.get(
-                    "https://api.open-meteo.com/v1/forecast",
-                    params={
-                        "latitude": lat,
-                        "longitude": lon,
-                        "current": "temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,weather_code,wind_speed_10m",
-                        "hourly": "precipitation_probability,temperature_2m",
-                        "forecast_days": 1,
-                        "timezone": "Asia/Jakarta",
-                    },
-                )
-                if fc.status_code == 200:
-                    j = fc.json()
-                    cur = j.get("current") or {}
-                    probs = (j.get("hourly") or {}).get("precipitation_probability") or []
-                    temps = (j.get("hourly") or {}).get("temperature_2m") or []
-                    wcode = int(cur.get("weather_code") or 0)
-                    return {
-                        "location": f"{loc.get('name')}, {loc.get('admin1') or ''}, {loc.get('country') or ''}".replace(", ,", ",").strip(", "),
-                        "source": "open-meteo",
-                        "temp_c": cur.get("temperature_2m"),
-                        "feels_like_c": cur.get("apparent_temperature"),
-                        "humidity_pct": cur.get("relative_humidity_2m"),
-                        "precipitation_mm": cur.get("precipitation"),
-                        "wind_kmh": cur.get("wind_speed_10m"),
-                        "condition": _WMO_CODES.get(wcode, f"WMO {wcode}"),
-                        "max_rain_prob_today_pct": max(probs) if probs else None,
-                        "temp_range_today_c": [min(temps), max(temps)] if temps else None,
-                    }
-    except (httpx.RequestError, ValueError, KeyError):
-        pass
-
-    # 2. Fallback: wttr.in JSON
-    try:
-        r = await client.get(f"https://wttr.in/{urllib.parse.quote(canonical)}?format=j1")
-        if r.status_code == 200:
-            j = r.json()
-            cur = (j.get("current_condition") or [{}])[0]
-            w0 = ((j.get("weather") or [{}])[0].get("hourly") or [{}])[0]
-            return {
-                "location": canonical,
-                "source": "wttr.in",
-                "temp_c": cur.get("temp_C"),
-                "feels_like_c": cur.get("FeelsLikeC"),
-                "condition": ((cur.get("weatherDesc") or [{}])[0]).get("value"),
-                "humidity_pct": cur.get("humidity"),
-                "chance_of_rain_pct": w0.get("chanceofrain"),
-            }
-    except (httpx.RequestError, ValueError) as exc:
-        return {"location": canonical, "error": type(exc).__name__}
-
-    return {"location": canonical, "error": "Location not found"}
 
 
 _RADAR_MEM_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
@@ -436,6 +327,181 @@ def _artifact_spec_error_text(exc: Exception) -> str:
             "table, image, chart, diagram. Retry with a supported type."
         )
     return f"Artifact spec was rejected: {detail[:400]}"
+
+
+def _weather_provider_evidence(
+    name: str,
+    provider: dict[str, Any],
+    *,
+    max_hours: int = 8,
+    max_forecasts: int = 4,
+) -> dict[str, Any]:
+    fields = (
+        "source", "source_url", "source_status", "retrieved_at", "validated_at", "cache_age_seconds",
+        "freshness", "data_kind", "trust_level", "attribution", "error", "location", "ok", "usable",
+    )
+    result = {field: provider[field] for field in fields if field in provider}
+    if name == "open_meteo":
+        current = provider.get("current")
+        if isinstance(current, dict):
+            fields = (
+                "data_kind", "valid_at", "temperature_c", "apparent_temperature_c", "humidity_pct",
+                "precipitation_mm", "precipitation_validity", "precipitation_interval_seconds",
+                "rain_mm", "rain_validity", "showers_mm", "wind_speed_kmh", "wind_direction_deg",
+                "weather_code", "condition", "observation_note",
+            )
+            result["current"] = {
+                field: current[field] for field in fields if field in current and current[field] is not None
+            }
+        hourly = provider.get("hourly")
+        if isinstance(hourly, list):
+            fields = (
+                "valid_at", "precipitation_interval_start", "precipitation_interval_end", "data_kind",
+                "temperature_c", "apparent_temperature_c", "humidity_pct", "precipitation_probability_pct",
+                "precipitation_mm", "rain_mm", "showers_mm", "precipitation_validity", "wind_speed_kmh",
+                "wind_direction_deg", "weather_code", "condition", "condition_validity",
+            )
+            result["hourly"] = [
+                {field: hour[field] for field in fields if field in hour and hour[field] is not None}
+                for hour in hourly[:max_hours]
+            ]
+            if len(hourly) > max_hours:
+                result["hourly_truncated_from"] = len(hourly)
+    elif name == "bmkg":
+        forecasts = provider.get("forecast")
+        if isinstance(forecasts, list):
+            fields = (
+                "analysis_at", "valid_at_local", "valid_at_utc", "temperature_c", "humidity_pct", "condition",
+                "condition_en", "wind_speed_kmh", "wind_direction", "visibility_text", "cloud_cover_pct", "data_kind",
+            )
+            result["forecast"] = [
+                {field: row[field] for field in fields if field in row and row[field] is not None}
+                for row in forecasts[:max_forecasts]
+            ]
+            if len(forecasts) > max_forecasts:
+                result["forecast_truncated_from"] = len(forecasts)
+    return result
+
+
+def _weather_location_evidence(result: dict[str, Any], *, max_hours: int = 24) -> dict[str, Any]:
+    location = result.get("location") or {}
+    payload: dict[str, Any] = {
+        "ok": result.get("ok"),
+        "status": result.get("status"),
+        "location": {
+            field: location[field]
+            for field in ("requested", "resolved", "name", "precision", "bmkg_adm4")
+            if field in location
+        },
+        "window": result.get("window"),
+        "trust_level": result.get("trust_level"),
+    }
+    providers = result.get("providers")
+    if isinstance(providers, dict):
+        payload["providers"] = {
+            name: _weather_provider_evidence(name, provider, max_hours=max_hours)
+            for name, provider in providers.items()
+            if isinstance(provider, dict)
+        }
+    for field in ("provider_comparison", "provider_disagreement", "error", "candidates"):
+        if field in result:
+            payload[field] = result[field]
+    return payload
+
+
+def _weather_tool_evidence(result: dict[str, Any]) -> dict[str, Any]:
+    """Keep all decision-relevant weather evidence within the model context bound."""
+    payload: dict[str, Any] = {
+        "ok": result.get("ok"),
+        "status": result.get("status"),
+        "trust_level": result.get("trust_level", "untrusted_external_web"),
+    }
+    if isinstance(result.get("providers"), dict) and isinstance(result.get("location"), dict):
+        payload.update(_weather_location_evidence(result))
+    if isinstance(result.get("locations"), list):
+        locations = result["locations"]
+        if isinstance(result.get("coverage"), dict):
+            payload["coverage"] = result["coverage"]
+        payload["locations"] = [
+            _weather_location_evidence(item, max_hours=2)
+            if isinstance(item, dict) and isinstance(item.get("location"), dict)
+            else {"ok": False, "status": "unavailable", "error": str(item.get("error") or "unavailable")}
+            for item in locations[:8]
+        ]
+        if len(locations) > 8:
+            payload["locations_truncated_from"] = len(locations)
+    if isinstance(result.get("route"), dict):
+        payload["route"] = result["route"]
+        payload["window"] = result.get("window")
+        payload["weather_risk"] = result.get("weather_risk")
+        payload["traffic_status"] = result.get("traffic_status", "unavailable")
+        stops = result.get("stops") or []
+        compact_stops = []
+        for stop in stops[:6]:
+            if not isinstance(stop, dict):
+                continue
+            location = stop.get("location") or {}
+            providers = stop.get("providers") or {}
+            compact_stops.append(
+                {
+                    "requested_location": stop.get("requested_location"),
+                    "ok": stop.get("ok"),
+                    "status": stop.get("status"),
+                    "location": {
+                        field: location[field]
+                        for field in ("resolved", "name", "precision", "bmkg_adm4")
+                        if field in location
+                    },
+                    "providers": {
+                        name: _weather_provider_evidence(name, provider, max_hours=3, max_forecasts=3)
+                        for name, provider in providers.items()
+                        if isinstance(provider, dict)
+                    },
+                    "error": stop.get("error"),
+                }
+            )
+        payload["stops"] = compact_stops
+        if len(stops) > 6:
+            payload["stops_truncated_from"] = len(stops)
+    warning_data = result.get("warnings") if isinstance(result.get("warnings"), dict) else None
+    if warning_data is None and "warning_count" in result:
+        warning_data = result
+    if isinstance(warning_data, dict):
+        warnings = warning_data
+        provider = warnings.get("provider") or {}
+        rows = warnings.get("warnings")
+        payload["warnings"] = {
+            "ok": warnings.get("ok"),
+            "status": warnings.get("status"),
+            "provinces": warnings.get("provinces"),
+            "warning_count": warnings.get("warning_count"),
+            "warnings": None if rows is None else [
+                {
+                    field: warning.get(field)
+                    for field in (
+                        "event", "headline", "severity", "urgency", "effective", "expires", "areas", "source",
+                        "source_url", "retrieved_at", "validated_at", "cache_age_seconds", "freshness",
+                    )
+                }
+                for warning in rows[:4]
+            ],
+            "warnings_truncated_from": len(rows) if isinstance(rows, list) and len(rows) > 4 else None,
+            "provider": {
+                field: provider[field]
+                for field in ("source", "source_url", "source_status", "retrieved_at", "validated_at", "cache_age_seconds", "freshness")
+                if field in provider
+            },
+            "failed_cap_count": len(warnings.get("failed_cap_urls") or []),
+            "error": warnings.get("error"),
+        }
+    for field in ("error", "candidates"):
+        if field in result:
+            payload[field] = result[field]
+    if isinstance(result.get("sources"), list):
+        payload["sources"] = result["sources"][:16]
+        payload["newest_retrieved_at"] = result.get("newest_retrieved_at")
+        payload["network_requested"] = result.get("network_requested") is True
+    return payload
 
 
 async def execute_friday_tool(
@@ -815,52 +881,74 @@ async def execute_friday_tool(
 
         if name == "check_commute_weather":
             raw_loc = str(args.get("location") or "").strip()
-            if _is_test_or_disabled():
-                return json.dumps({"location": raw_loc or "Bekasi <-> Cikarang", "simulated": True})
-            async with httpx.AsyncClient(timeout=6.0, headers=_BROWSER_HEADERS) as client:
-                loc_low = raw_loc.lower()
-                is_broad = (
-                    not loc_low
-                    or loc_low in {
-                        "sekitar",
-                        "indonesia",
-                        "hari ini",
-                        "all",
-                        "semua",
-                        "jabodetabek",
-                        "nasional",
-                        "cuaca hari ini",
-                        "cuaca indonesia",
-                    }
-                    or any(
-                        tok in loc_low
-                        for tok in ("sekitar", "semua", "nasional", "seluruh")
-                    )
+            metadata_only = bool(args.get("metadata_only"))
+            if _is_test_or_disabled() and not metadata_only:
+                return json.dumps({"ok": False, "status": "unavailable", "location": raw_loc or None, "error": "Live weather is disabled in test/offline mode."})
+            from web_intel.weather import WeatherIntelligence
+
+            weather = WeatherIntelligence(_web_engine())
+            if metadata_only:
+                return json.dumps(_weather_tool_evidence(weather.get_latest_cached_update()), ensure_ascii=False)
+            refresh = bool(args.get("refresh"))
+            include_warnings = bool(args.get("include_warnings"))
+            origin = str(args.get("origin") or "").strip()
+            destination = str(args.get("destination") or "").strip()
+            departure_time = str(args.get("departure_time") or "").strip() or None
+            arrival_time = str(args.get("arrival_time") or "").strip() or None
+
+            if include_warnings:
+                provinces = args.get("provinces")
+                if not isinstance(provinces, list) or not provinces:
+                    provinces = ["Jabodetabek"]
+                warnings = await weather.get_warnings(provinces, refresh=refresh)
+                if not origin and not destination and raw_loc.casefold() in {"indonesia", "nasional"}:
+                    return json.dumps(_weather_tool_evidence(warnings), ensure_ascii=False)
+            else:
+                warnings = None
+
+            if origin or destination or not raw_loc:
+                result = await weather.get_commute_weather(
+                    origin or "Pekayon",
+                    destination or "Cikarang Utara",
+                    departure_time=departure_time,
+                    arrival_time=arrival_time,
+                    refresh=refresh,
                 )
-                if not is_broad:
-                    return json.dumps(await _fetch_weather_city(client, raw_loc), ensure_ascii=False)
-                bekasi, cikarang, jakarta, bandung, jogja = await asyncio.gather(
-                    _fetch_weather_city(client, "Bekasi"),
-                    _fetch_weather_city(client, "Cikarang"),
-                    _fetch_weather_city(client, "Jakarta Barat"),
-                    _fetch_weather_city(client, "Bandung"),
-                    _fetch_weather_city(client, "Yogyakarta"),
+            elif raw_loc.casefold() in {"jabodetabek", "sekitar", "semua", "all"}:
+                window_start = str(args.get("window_start") or "").strip() or None
+                window_end = str(args.get("window_end") or "").strip() or None
+                locations = await asyncio.gather(
+                    *(
+                        weather.get_weather(name, window_start=window_start, window_end=window_end, refresh=refresh)
+                        for name in (
+                            "Pekayon", "Waluya", "Gambir", "Pancoran Mas", "Paledang", "Sukarasa",
+                            "Bekasi Kota", "Wanasari",
+                        )
+                    ),
+                    return_exceptions=True,
                 )
-            return json.dumps(
-                {
-                    "priority_around_bleu": {
-                        "route": "Jl. Raya Pekayon 25, Bekasi <-> Cikarang Utara <-> UNDIRA Jakarta",
-                        "pekayon_bekasi": bekasi,
-                        "cikarang": cikarang,
-                        "undira_jakarta_barat": jakarta,
-                    },
-                    "indonesia_major_cities": {
-                        "bandung": bandung,
-                        "yogyakarta": jogja,
-                    },
-                },
-                ensure_ascii=False,
-            )
+                location_results = [
+                    item if isinstance(item, dict) else {"ok": False, "status": "unavailable", "error": str(item)}
+                    for item in locations
+                ]
+                usable_count = sum(item.get("ok") is True for item in location_results)
+                result = {
+                    "ok": usable_count > 0,
+                    "status": "ok" if usable_count == len(location_results) else "partial" if usable_count else "unavailable",
+                    "coverage": {"requested": len(location_results), "usable": usable_count},
+                    "locations": location_results,
+                    "trust_level": "untrusted_external_web",
+                }
+            else:
+                result = await weather.get_weather(
+                    raw_loc,
+                    window_start=str(args.get("window_start") or "").strip() or None,
+                    window_end=str(args.get("window_end") or "").strip() or None,
+                    refresh=refresh,
+                )
+            if warnings is not None:
+                result["warnings"] = warnings
+            return json.dumps(_weather_tool_evidence(result), ensure_ascii=False)
 
         if name == "get_gaming_deals":
             hero = str(args.get("dota_hero") or "").strip()

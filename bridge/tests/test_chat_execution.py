@@ -104,6 +104,48 @@ def test_tool_result_ledger_reuses_success_and_coalesces_inflight() -> None:
     asyncio.run(scenario())
 
 
+def test_weather_read_result_ledger_reuses_results_and_respects_refresh() -> None:
+    from chat_execution import ToolResultLedger, tool_policy_for
+
+    async def scenario() -> None:
+        ledger = ToolResultLedger()
+        calls = 0
+
+        async def fails_once() -> str:
+            nonlocal calls
+            calls += 1
+            return json.dumps({"ok": False, "status": "unavailable"})
+
+        arguments = {"location": "Pekayon"}
+        policy = tool_policy_for("check_commute_weather", arguments)
+        assert policy.cache_success is True
+        assert policy.refresh_argument == "refresh"
+        first = await ledger.run("check_commute_weather", arguments, fails_once, policy)
+        duplicate = await ledger.run("check_commute_weather", arguments, fails_once, policy)
+        assert json.loads(first)["ok"] is False
+        assert duplicate == first
+        assert calls == 1
+
+        success_calls = 0
+
+        async def succeeds() -> str:
+            nonlocal success_calls
+            success_calls += 1
+            return json.dumps({"ok": True, "status": "ok"})
+
+        await ledger.run("check_commute_weather", {"location": "Waluya"}, succeeds, policy)
+        await ledger.run("check_commute_weather", {"location": "Waluya"}, succeeds, policy)
+        assert success_calls == 1
+
+        forced_arguments = {"location": "Pekayon", "refresh": True}
+        forced_policy = tool_policy_for("check_commute_weather", forced_arguments)
+        await ledger.run("check_commute_weather", forced_arguments, succeeds, forced_policy)
+        await ledger.run("check_commute_weather", forced_arguments, succeeds, forced_policy)
+        assert success_calls == 3
+
+    asyncio.run(scenario())
+
+
 def test_tool_result_ledger_retries_only_retryable_read_once() -> None:
     from chat_execution import ToolPolicy, ToolResultLedger
 

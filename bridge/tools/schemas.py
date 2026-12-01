@@ -275,16 +275,29 @@ FRIDAY_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "function": {
             "name": "check_commute_weather",
             "description": (
-                "Check live real-time weather and hourly rain probability for ANY city/location worldwide (e.g. 'Jogja', 'Yogyakarta', 'Jakarta', 'Tokyo'), "
-                "or omit location to check Bleu's daily Bekasi/Pekayon <-> Cikarang Utara commute weather."
+                "Check structured live/model-current weather and hourly forecasts for a named location, including BMKG forecasts where an Indonesian ADM4 area is known. "
+                "Use origin and destination for commute weather; use departure_time/arrival_time only when supplied or explicitly requested. "
+                "For official BMKG severe-weather warnings, set include_warnings=true; omit provinces for Jabodetabek, or pass explicit provinces. "
+                "Omit location to check the Pekayon–Cikarang corridor. Set metadata_only=true to answer when weather data was last retrieved without network access. "
+                "Results preserve provider disagreement, source timestamps, validity times, cache age, and unknown values."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "location": {
                         "type": "string",
-                        "description": "City or region name (e.g. 'Jogja', 'Yogyakarta', 'Bandung'). Leave empty for Bekasi <-> Cikarang commute.",
-                    }
+                        "description": "City, neighborhood, or region (for example 'Cikarang Utara', 'Waluya', 'Pekayon', 'Jakarta', 'Tokyo', or 'home'). Home/work map to the known Pekayon/Cikarang commute points. Ask for clarification when ambiguous; never infer 'here' without device location.",
+                    },
+                    "origin": {"type": "string", "description": "Commute origin, e.g. Pekayon."},
+                    "destination": {"type": "string", "description": "Commute destination, e.g. Cikarang Utara."},
+                    "departure_time": {"type": "string", "description": "Requested departure time in ISO 8601 with WIB offset."},
+                    "arrival_time": {"type": "string", "description": "Requested arrival time in ISO 8601 with WIB offset; omit if unknown."},
+                    "window_start": {"type": "string", "description": "Optional forecast window start in ISO 8601 with WIB offset."},
+                    "window_end": {"type": "string", "description": "Optional forecast window end in ISO 8601 with WIB offset."},
+                    "refresh": {"type": "boolean", "description": "Force provider revalidation when Bleu explicitly asks for a refresh/current verification."},
+                    "include_warnings": {"type": "boolean", "description": "Retrieve official BMKG CAP nowcast warnings."},
+                    "provinces": {"type": "array", "items": {"type": "string"}, "description": "Warning scope: Jabodetabek for the metro area, or explicit provinces such as DKI Jakarta, Jawa Barat, Banten."},
+                    "metadata_only": {"type": "boolean", "description": "Read local structured weather-cache retrieval timestamps only; never contact weather providers."}
                 },
                 "required": [],
             },

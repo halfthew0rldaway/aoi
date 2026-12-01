@@ -73,6 +73,7 @@ from runtime_resources import ResourceAdmissionDenied, ResourceCoordinator
 from snapshot_store import SnapshotStore
 from vector_engine import VectorRecallEngine
 from web_intelligence import WebIntelligenceEngine
+from web_intel.weather import WeatherIntelligence
 
 
 def sse_event(event: str, payload: dict[str, Any]) -> str:
@@ -172,6 +173,7 @@ class AppContext:
     wire_vector_into_web: bool = False
 
     def __post_init__(self) -> None:
+        self.ops_engine.attach_weather_intelligence(WeatherIntelligence(self.web_intel))
         if self.wire_vector_into_web:
             self.web_intel.attach_vector_engine(self.vector_engine)
 

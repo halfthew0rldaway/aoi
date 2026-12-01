@@ -296,7 +296,15 @@ class ToolPolicy:
 
 
 _CACHEABLE_READ_TOOLS = frozenset(
-    {"web_search", "fetch_webpage", "research_grounded", "load_research_source"}
+    {
+        "web_search",
+        "fetch_webpage",
+        "research_grounded",
+        "load_research_source",
+        "check_commute_weather",
+        "get_campus_schedule",
+        "check_all_devices_health",
+    }
 )
 _MUTATION_TOOLS = frozenset({"run_deep_research", "digest_url"})
 
@@ -308,7 +316,11 @@ def tool_policy_for(tool_name: str, arguments: dict[str, Any] | None = None) -> 
         return ToolPolicy(False, False, True, None, False, False)
 
     if tool_name in _CACHEABLE_READ_TOOLS:
-        refresh_argument = "force_refresh" if tool_name == "fetch_webpage" else None
+        refresh_argument = (
+            "force_refresh"
+            if tool_name == "fetch_webpage"
+            else "refresh" if tool_name in {"check_commute_weather", "get_campus_schedule"} else None
+        )
         forced_refresh = bool(args.get(refresh_argument)) if refresh_argument else False
         return ToolPolicy(not forced_refresh, True, False, refresh_argument, False, True)
 

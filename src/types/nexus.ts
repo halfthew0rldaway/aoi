@@ -1017,20 +1017,54 @@ export type KulonStudioResponse = {
 
 export type CommuteHourlySlot = {
   hour: string;
-  temp_c: number;
-  rain_prob: number;
-  rain_mm: number;
+  valid_at?: string | null;
+  temp_c: number | null;
+  rain_prob: number | null;
+  rain_mm: number | null;
+};
+
+export type CommuteProviderStatus = {
+  source?: string;
+  source_url?: string;
+  source_status?: string;
+  retrieved_at?: string | null;
+  validated_at?: string | null;
+  cache_age_seconds?: number | null;
+  freshness?: string;
+  current?: {
+    valid_at?: string;
+    temperature_c?: number;
+    precipitation_mm?: number;
+    precipitation_validity?: string;
+    rain_mm?: number;
+    rain_validity?: string;
+    wind_speed_kmh?: number;
+  };
+  forecast?: Array<{
+    analysis_at?: string;
+    valid_at_local?: string;
+    temperature_c?: number;
+    condition?: string;
+    wind_speed_kmh?: number;
+    wind_direction?: string;
+  }>;
 };
 
 export type CommuteStopForecast = {
   id: string;
   label: string;
-  current_temp_c: number;
-  current_rain_mm: number;
-  wind_kmh: number;
-  max_rain_prob_6h: number;
-  risk: "clear" | "moderate" | "high";
+  current_temp_c: number | null;
+  current_rain_mm: number | null;
+  current_valid_at?: string | null;
+  current_rain_validity?: string | null;
+  wind_kmh: number | null;
+  max_rain_prob_6h: number | null;
+  risk: "low" | "moderate" | "high" | "unknown";
+  risk_source?: string | null;
+  risk_basis?: string | null;
   hourly: CommuteHourlySlot[];
+  providers?: Record<string, CommuteProviderStatus>;
+  error?: string | null;
 };
 
 export type CommuteRadarResponse = {
@@ -1038,9 +1072,27 @@ export type CommuteRadarResponse = {
   source: string;
   stale: boolean;
   corridor: string;
-  overall_risk: "clear" | "moderate" | "high";
+  overall_risk: "low" | "moderate" | "high" | "unknown";
   advisory: string;
   error?: string;
+  errors?: string[];
+  providers?: string[];
+  risk_source?: string;
+  risk_basis?: string;
+  provider_retrieved_at?: string | null;
+  campus_weather?: {
+    ok: boolean;
+    location: string;
+    temperature_c: number | null;
+    rain_mm: number | null;
+    rain_validity?: string | null;
+    valid_at?: string | null;
+    provider?: string | null;
+    retrieved_at?: string | null;
+    freshness?: string;
+    error?: string | null;
+  };
+  traffic_status?: "unavailable";
   stops: CommuteStopForecast[];
   checked_at: string;
 };
