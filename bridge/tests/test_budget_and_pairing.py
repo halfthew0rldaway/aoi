@@ -142,6 +142,18 @@ def test_weather_warning_query_forces_bmkg_read_before_answer(tmp_path, monkeypa
     assert done["usage"]["incomplete_read_tools"] == []
 
 
+def test_bmkg_warning_question_does_not_trigger_memory_from_substring() -> None:
+    from friday_chat import _is_weather_only_fast_path
+    from friday_tools import FRIDAY_TOOL_SCHEMAS
+
+    query = "Ada peringatan cuaca ekstrem BMKG di Jabodetabek hari ini?"
+    selected = _select_tools_for_message(FRIDAY_TOOL_SCHEMAS, query, False)
+    names = {schema["function"]["name"] for schema in selected}
+
+    assert names == {"check_commute_weather"}
+    assert _is_weather_only_fast_path(_requested_independent_reads(query), selected) is True
+
+
 def test_mixed_language_request_selects_weather_schedule_and_device_health() -> None:
     from friday_tools import FRIDAY_TOOL_SCHEMAS
 

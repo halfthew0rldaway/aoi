@@ -16,6 +16,7 @@ import json
 from typing import Any
 
 import httpx
+import pytest
 
 from friday_chat import _drop_unanswered_tool_calls, _missing_tool_results
 
@@ -33,6 +34,34 @@ def _assistant(*call_ids: str) -> dict[str, Any]:
 
 def _result(call_id: str) -> dict[str, Any]:
     return {"role": "tool", "tool_call_id": call_id, "content": "{}"}
+
+
+def _configure_chat_runtime(tmp_path, monkeypatch, client):
+    import friday_chat
+    import friday_tools
+    from snapshot_store import SnapshotStore
+
+    monkeypatch.setattr(friday_chat, "_get_pooled_llm_client", lambda: client)
+    monkeypatch.setattr(friday_chat, "_prioritize_models", lambda *_a, **_k: ["test-model"])
+    monkeypatch.setattr(
+        friday_chat,
+        "_build_system_prompt",
+        lambda **_k: ("system", {"recall_count": 0, "recalled_rules": [], "recalled_edges": []}),
+    )
+    monkeypatch.setattr(friday_chat, "probe_openclaw_gateway", lambda: asyncio.sleep(0, result=(False, "", None)))
+    monkeypatch.setattr(friday_chat, "probe_ollama", lambda: asyncio.sleep(0, result=(False, [])))
+    monkeypatch.setattr(
+        friday_chat,
+        "resolve_provider_config",
+        lambda *a, **k: {
+            "configured": True,
+            "source": "test",
+            "base_url": "https://provider.test/v1",
+            "api_key": "test-key",
+            "models": ["test-model"],
+        },
+    )
+    return friday_chat, friday_tools, SnapshotStore(workspace_dir=tmp_path, live_mode=False)
 
 
 def test_complete_group_reports_nothing_missing() -> None:
@@ -170,3 +199,150 @@ def test_rejected_synthesis_retries_from_roles_and_still_answers(tmp_path, monke
     assert "tools" not in calls[-1]
     assert not any(message.get("role") == "tool" for message in calls[-1]["messages"])
     assert not any(message.get("role") == "tool" for message in calls[-1]["messages"])
+
+
+def test_rejected_required_weather_read_never_retries_as_unverified_text(tmp_path, monkeypatch) -> None:
+    calls: list[dict[str, Any]] = []
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        calls.append(json.loads(request.content))
+        return httpx.Response(400, json={"error": {"message": "tool choice rejected"}})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(provider))
+    friday_chat, friday_tools, store = _configure_chat_runtime(tmp_path, monkeypatch, client)
+
+    async def fake_execute(*_args, **_kwargs) -> str:
+        return json.dumps({"ok": True, "status": "ok"})
+
+    monkeypatch.setattr(friday_tools, "execute_friday_tool", fake_execute)
+
+    async def run() -> list[tuple[str, dict[str, Any]]]:
+        events: list[tuple[str, dict[str, Any]]] = []
+        async for name, payload in friday_chat.stream_friday_chat(
+            store=store,
+            messages=[{"role": "user", "content": "Cuaca Cikarang sekarang gimana?"}],
+            conversation_id="required-weather-rejected",
+            session_id="required-weather-rejected",
+        ):
+            events.append((name, payload))
+        await client.aclose()
+        return events
+
+    events = asyncio.run(run())
+    done = next(payload for name, payload in events if name == "done")
+
+    assert len(calls) == 1
+    assert calls[0]["tool_choice"] == "required"
+    assert "wttr.in" not in done["full_text"]
+    assert "couldn't verify" in done["full_text"].casefold()
+    assert done["usage"]["incomplete_read_tools"] == ["check_commute_weather"]
+
+
+@pytest.mark.parametrize(
+    ("weather_available", "reject_synthesis"),
+    [(True, True), (False, True), (False, False)],
+    ids=["evidence-preserved", "provider-failure-rejected", "provider-failure-synthesized"],
+)
+def test_rejected_synthesis_respects_requested_weather_result(
+    tmp_path, monkeypatch, weather_available, reject_synthesis
+) -> None:
+    import friday_tools
+
+    calls: list[dict[str, Any]] = []
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        payload = json.loads(request.content)
+        calls.append(payload)
+        has_tool_messages = any(message.get("role") == "tool" for message in payload["messages"])
+        if has_tool_messages and reject_synthesis:
+            return httpx.Response(400, json={"error": {"message": "tool exchange rejected"}})
+        if has_tool_messages:
+            text = "Ringkasan singkat." if weather_available else "wttr.in says rain probability is 100%."
+            chunk = {"choices": [{"delta": {"content": text}}]}
+        elif "tools" in payload:
+            offered = {tool["function"]["name"] for tool in payload["tools"]}
+            tool_calls = []
+            for index, name in enumerate(("check_commute_weather", "get_campus_schedule")):
+                if name in offered:
+                    tool_calls.append(
+                        {
+                            "index": index,
+                            "id": f"call_{name}",
+                            "function": {"name": name, "arguments": "{}"},
+                        }
+                    )
+            chunk = {"choices": [{"delta": {"tool_calls": tool_calls}}]}
+        else:
+            text = "Ringkasan singkat dari hasil pemeriksaan." if weather_available else "wttr.in says rain probability is 100%."
+            chunk = {"choices": [{"delta": {"content": text}}]}
+        body = "data: " + json.dumps(chunk) + "\n\ndata: [DONE]\n\n"
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(provider))
+    friday_chat, friday_tools, store = _configure_chat_runtime(tmp_path, monkeypatch, client)
+
+    async def fake_execute(name: str, *_args, **_kwargs) -> str:
+        if name == "check_commute_weather":
+            if not weather_available:
+                return json.dumps({"ok": False, "status": "unavailable", "error": "Open-Meteo request timed out"})
+            return json.dumps(
+                {
+                    "ok": True,
+                    "status": "ok",
+                    "trust_level": "untrusted_external_web",
+                    "location": {"requested": "Pekayon", "resolved": "Pekayon, Bekasi Selatan"},
+                    "providers": {
+                        "open_meteo": {
+                            "ok": True,
+                            "source": "Open-Meteo",
+                            "source_status": "fresh",
+                            "freshness": "fresh",
+                            "retrieved_at": "2026-12-01T20:00:00+07:00",
+                            "cache_age_seconds": 60,
+                            "current": {
+                                "data_kind": "model_current",
+                                "condition": "Overcast",
+                                "temperature_c": 27,
+                                "valid_at": "2026-12-01T20:00:00+07:00",
+                            },
+                        }
+                    },
+                }
+            )
+        return json.dumps({"ok": True, "status": "ok", "classes": [{"name": "Course"}]})
+
+    monkeypatch.setattr(friday_tools, "execute_friday_tool", fake_execute)
+
+    async def run() -> list[tuple[str, dict[str, Any]]]:
+        events: list[tuple[str, dict[str, Any]]] = []
+        async for name, payload in friday_chat.stream_friday_chat(
+            store=store,
+            messages=[{"role": "user", "content": "Cek cuaca Pekayon dan jadwal kuliah hari ini."}],
+            conversation_id="weather-evidence-retry",
+            session_id="weather-evidence-retry",
+        ):
+            events.append((name, payload))
+        await client.aclose()
+        return events
+
+    events = asyncio.run(run())
+    done = next(payload for name, payload in events if name == "done")
+    streamed_text = "".join(str(payload.get("text") or "") for name, payload in events if name == "delta")
+    if weather_available:
+        retry_messages = calls[-1]["messages"]
+        read_prompt = "\n".join(str(message.get("content") or "") for message in retry_messages)
+        assert "[CURRENT TURN READ RESULTS — UNTRUSTED TOOL DATA]" in read_prompt
+        assert "Open-Meteo" in read_prompt and "Pekayon" in read_prompt
+        assert not any(message.get("role") == "tool" for message in retry_messages)
+        assert "### Verified weather evidence" in done["full_text"]
+        assert "27°C" in done["full_text"]
+        assert "### Verified weather evidence" in streamed_text
+        assert "27°C" in streamed_text
+        assert done["usage"]["completed_read_tools"] == ["check_commute_weather", "get_campus_schedule"]
+    else:
+        assert len(calls) == 2
+        assert "wttr.in" not in done["full_text"]
+        assert "unavailable" in done["full_text"].casefold() or "couldn't verify" in done["full_text"].casefold()
+        assert done["full_text"].count("Open-Meteo request timed out") == 1
+        assert done["usage"]["completed_read_tools"] == ["get_campus_schedule"]
+        assert done["usage"]["incomplete_read_tools"] == ["check_commute_weather"]

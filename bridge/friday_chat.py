@@ -659,7 +659,7 @@ def _select_tools_for_message(
         wanted.add("get_campus_schedule")
     if any(w in raw for w in ("tugas", "assignment", "todo", "to-do", "pocketdock")):
         wanted.add("manage_pocketdock_tasks")
-    if any(w in raw for w in ("ingat", "remember", "lupa", "forget", "memory", "memori", "catatan pribadi", "personal fact")):
+    if _contains_phrase(raw, ("ingat", "remember", "lupa", "forget", "memory", "memori", "catatan pribadi", "personal fact")):
         wanted.add("manage_friday_memory")
     if any(w in raw for w in ("catatan", "note", "notes", "obsidian", "pdf", "materi", "rangkuman", "modul", "slide", "second brain")):
         wanted.add("search_second_brain")
@@ -3100,6 +3100,7 @@ async def stream_friday_chat(
             weather_tool_result is None
             or "check_commute_weather" not in attempted_read_tools
             or weather_only_fast_path
+            or required_read_tools - completed_requested_reads()
         ):
             return answer
         report = _format_weather_tool_result(weather_tool_result, last_user_msg)
@@ -3128,12 +3129,48 @@ async def stream_friday_chat(
                     ),
                 }
             )
+    def completed_requested_reads() -> set[str]:
+        return {
+            name for name, result in read_result_evidence.items()
+            if _read_result_is_complete(result)
+        }
+
+    def requested_read_fallback_text() -> str:
+        completed = completed_requested_reads()
+        incomplete = required_read_tools - completed
+        sections: list[str] = []
+        if "check_commute_weather" in required_read_tools:
+            if weather_tool_result is not None:
+                sections.append(_format_weather_tool_result(weather_tool_result, last_user_msg))
+            elif "check_commute_weather" in incomplete:
+                sections.append("I couldn't verify live weather because the required weather lookup did not complete.")
+
+        label_by_tool = {
+            "get_campus_schedule": "campus schedule",
+            "check_all_devices_health": "device health",
+        }
+        incomplete_other = [
+            label_by_tool.get(name, name.replace("_", " "))
+            for name in sorted(incomplete - {"check_commute_weather"})
+        ]
+        if incomplete_other:
+            sections.append("I couldn't complete the requested " + " and ".join(incomplete_other) + " checks.")
+
+        completed_other = [
+            label_by_tool.get(name, name.replace("_", " "))
+            for name in sorted(completed - {"check_commute_weather"})
+        ]
+        if completed_other:
+            sections.append(
+                "I retrieved the requested " + " and ".join(completed_other)
+                + " data, but couldn't produce a grounded summary for it."
+            )
+        return "\n\n".join(sections) or "I couldn't complete the requested live checks in this turn."
+
     def usage_report() -> dict[str, Any]:
         execution_budget.set_composition_counters(research_context.safe_counters)
         report = execution_budget.usage_report()
-        completed_read_tools = {
-            name for name, result in read_result_evidence.items() if _read_result_is_complete(result)
-        }
+        completed_read_tools = completed_requested_reads()
         report.update(
             {
                 "model_requests": execution_budget.calls_used,
@@ -3384,8 +3421,13 @@ async def stream_friday_chat(
                             ),
                         ) as resp:
                             if resp.status_code in (400, 422) and round_tools and round_idx == 0:
-                                used_tools = False
-                                retry_without_tools = True
+                                remaining_requested_reads = required_read_tools - attempted_read_tools
+                                if remaining_requested_reads:
+                                    last_error = f"HTTP {resp.status_code} ({model_id}); required read tool was rejected"
+                                    round_failed = True
+                                else:
+                                    used_tools = False
+                                    retry_without_tools = True
                                 try:
                                     error_body = await asyncio.wait_for(
                                         resp.aread(),
@@ -3480,7 +3522,7 @@ async def stream_friday_chat(
 
                                     if not sent_meta:
                                         pending_buf += token
-                                        if required_read_tools - attempted_read_tools and round_tools:
+                                        if required_read_tools - completed_requested_reads():
                                             continue
                                         # Hold up to ~24 chars on tool-enabled turns to avoid flickering "I'll check..." preambles before tool_calls
                                         if round_tools and not tool_acc and len(pending_buf) < 24:
@@ -3507,7 +3549,7 @@ async def stream_friday_chat(
                                     else:
                                         full_parts.append(token)
                                         if not explicit_artifact_request and not (
-                                            required_read_tools - attempted_read_tools and round_tools
+                                            required_read_tools - completed_requested_reads()
                                         ):
                                             yield ("delta", {"text": token})
 
@@ -3540,8 +3582,27 @@ async def stream_friday_chat(
                                     yield ("delta", {"text": flushed_dsml_tail})
 
                         if retry_without_tools:
+                            incomplete_requested_reads = required_read_tools - completed_requested_reads()
+                            if required_read_tools and incomplete_requested_reads:
+                                full_text = requested_read_fallback_text()
+                                yield ("delta", {"text": full_text})
+                                yield (
+                                    "done",
+                                    {
+                                        "full_text": full_text,
+                                        "engine": "evidence_summary",
+                                        "model": "collected-sources",
+                                        "fallback": False,
+                                        "turn_id": turn_id,
+                                        "latency_ms": int((time.monotonic() - t0) * 1000),
+                                        "tools_invoked": tools_invoked,
+                                        "usage": usage_report(),
+                                    },
+                                )
+                                return
+
                             # Re-run this round without tools. A later round also sheds the tool
-                            # exchange itself, because that conversation is what was rejected.
+                            # exchange itself, then restores the bounded results of required reads.
                             req_payload.pop("tools", None)
                             req_payload.pop("tool_choice", None)
                             if round_idx > 0:
@@ -3550,6 +3611,9 @@ async def stream_friday_chat(
                                     for message in working_messages
                                     if message.get("role") in {"system", "user"}
                                 ]
+                                _attach_requested_read_results(
+                                    req_payload["messages"], read_result_evidence, required_read_tools
+                                )
                             if not execution_budget.reserve_call("synthesis"):
                                 break
                             retry_request_id = execution_budget.current_request_id
@@ -3659,6 +3723,15 @@ async def stream_friday_chat(
                                     yield ("delta", {"text": retry_tail})
                             full_text = _strip_dsml_markup("".join(full_parts))
                             if full_text:
+                                before_weather_evidence = full_text
+                                if weather_only_fast_path and weather_tool_result is not None:
+                                    full_text = _format_weather_tool_result(weather_tool_result, last_user_msg)
+                                else:
+                                    full_text = append_weather_evidence(full_text)
+                                if full_text != before_weather_evidence:
+                                    prior = before_weather_evidence.rstrip()
+                                    weather_suffix = full_text[len(prior):].lstrip() if prior else full_text
+                                    yield ("delta", {"text": "\n\n" + weather_suffix})
                                 mark_unconfirmed_delivery()
                                 if explicit_artifact_request and not artifact_request_complete() and not artifact_records and not artifact_operation_succeeded:
                                     offline_record, offline_reason = await create_deterministic_dummy_label()
@@ -3685,6 +3758,7 @@ async def stream_friday_chat(
                                         "mutated": mutated_state,
                                         "turn_id": turn_id,
                                         "latency_ms": int((time.monotonic() - t0) * 1000),
+                                        "tools_invoked": tools_invoked,
                                         "usage": usage_report(),
                                     },
                                 )
@@ -4001,6 +4075,8 @@ async def stream_friday_chat(
                                 if remaining_reads
                                 else "I retrieved the requested data, but couldn't write a complete summary."
                             )
+                        if required_read_tools - completed_requested_reads():
+                            full_text = requested_read_fallback_text()
                         if not full_text.strip() and captured_web_outputs:
                             # Model emitted only DSML on final round after collecting web evidence; synthesize cleanly
                             evidence_lines = _evidence_fallback_lines(captured_web_outputs)
@@ -4130,7 +4206,14 @@ async def stream_friday_chat(
         if execution_budget.remaining_seconds() >= 1.5
         else (False, "", None)
     )
-    if gw_ok and oc_bin and last_user_msg.strip() and not explicit_artifact_request and not stop_model_candidates:
+    if (
+        gw_ok
+        and oc_bin
+        and last_user_msg.strip()
+        and not explicit_artifact_request
+        and not stop_model_candidates
+        and not (required_read_tools - completed_requested_reads())
+    ):
         turn_message = (
             "[Current confirmed user preference: Bleu is the confirmed owner name. Use the name only when it sounds natural or needed for clarity; otherwise omit it. Older assistant wording and nickname records are history, not active preferences.]\n\n"
             + last_user_msg.strip()
@@ -4405,7 +4488,7 @@ async def stream_friday_chat(
                             if isinstance(token, str) and token:
                                 full_parts.append(token)
                                 if not explicit_artifact_request and not (
-                                    required_read_tools - attempted_read_tools and round_tools
+                                    required_read_tools - completed_requested_reads()
                                 ):
                                     yield ("delta", {"text": token})
                             if chunk.get("done"):
@@ -4610,6 +4693,8 @@ async def stream_friday_chat(
                             if remaining_reads
                             else "I retrieved the requested data, but couldn't write a complete summary."
                         )
+                    if required_read_tools - completed_requested_reads():
+                        full_text = requested_read_fallback_text()
                     remaining_requested_reads = required_read_tools - attempted_read_tools
                     if remaining_requested_reads and round_tools:
                         if round_idx < 3:
@@ -4825,6 +4910,38 @@ async def stream_friday_chat(
                 },
             )
             return
+
+    if required_read_tools:
+        completed = completed_requested_reads()
+        reply_text = requested_read_fallback_text()
+        fallback = not bool(completed)
+        engine_name = "local_brain" if fallback else "evidence_summary"
+        model_name = "friday-local-brain" if fallback else "collected-sources"
+        yield (
+            "meta",
+            {
+                "engine": engine_name,
+                "model": model_name,
+                "fallback": fallback,
+                "provider_error": last_error,
+                "latency_ms": int((time.monotonic() - t0) * 1000),
+            },
+        )
+        yield ("delta", {"text": reply_text})
+        yield (
+            "done",
+            {
+                "full_text": reply_text,
+                "engine": engine_name,
+                "model": model_name,
+                "fallback": fallback,
+                "turn_id": turn_id,
+                "latency_ms": int((time.monotonic() - t0) * 1000),
+                "tools_invoked": tools_invoked,
+                "usage": usage_report(),
+            },
+        )
+        return
 
     # Tier 4: Humanized Local Friday Brain (always succeeds offline)
     reply_text = _build_local_brain_reply(
