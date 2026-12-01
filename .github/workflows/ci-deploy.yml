@@ -134,6 +134,10 @@ jobs:
             # Reversible deploy: check out the commit without rewriting any local branch.
             # `reset --hard` would destroy uncommitted investigation on the box.
             sudo -u openclaw bash -lc 'cd /opt/aoi && git fetch -q origin main && git checkout -q --force --detach origin/main'
+            # Previous root-run builds can leave files that Vite cannot remove as openclaw.
+            if [ -d /opt/aoi/dist ]; then
+              sudo chown -hR openclaw:openclaw /opt/aoi/dist
+            fi
             sudo -u openclaw bash -lc 'cd /opt/aoi && NODE_OPTIONS=--max-old-space-size=1024 npm run build'
 
             # The browser extra is a runtime dependency of `browse_page`, but the venv is
