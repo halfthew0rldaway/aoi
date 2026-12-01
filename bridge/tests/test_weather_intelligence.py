@@ -492,6 +492,143 @@ def test_weather_metadata_tool_reads_cache_without_provider_call(tmp_path) -> No
     assert payload["network_requested"] is False
 
 
+def test_unavailable_bmkg_warning_tool_result_keeps_failure_provenance() -> None:
+    from friday_chat import _format_weather_tool_result
+    from friday_tools import _weather_tool_evidence
+
+    payload = _weather_tool_evidence(
+        {
+            "ok": False,
+            "status": "unavailable",
+            "provider": {
+                "source": "BMKG CAP Nowcast",
+                "source_status": "stale",
+                "retrieved_at": "2026-12-01T14:20:00+07:00",
+                "freshness": "stale",
+                "cache_age_seconds": 1200,
+            },
+            "provinces": ["Jabodetabek"],
+            "warnings": None,
+            "error": "BMKG alert feed unavailable",
+        }
+    )
+
+    answer = _format_weather_tool_result(payload)
+
+    assert "BMKG CAP warning check (Jabodetabek)" in answer
+    assert "2026-12-01T14:20:00+07:00" in answer
+    assert "stale" in answer
+    assert "can't confirm an all-clear" in answer
+
+
+def test_weather_answer_renderer_preserves_providers_and_never_invents_route_delays() -> None:
+    from friday_chat import _format_weather_tool_result
+
+    evidence = {
+        "ok": True,
+        "status": "ok",
+        "location": {"requested": "Cikarang", "resolved": "Waluya, Cikarang Utara, Kabupaten Bekasi", "precision": "representative_area"},
+        "providers": {
+            "open_meteo": {
+                "ok": True,
+                "source": "Open-Meteo",
+                "source_status": "live",
+                "retrieved_at": "2026-12-01T14:34:00+07:00",
+                "freshness": "fresh",
+                "current": {
+                    "data_kind": "model_current",
+                    "valid_at": "2026-12-01T14:00",
+                    "condition": "Slight rain",
+                    "temperature_c": 28.3,
+                    "apparent_temperature_c": 33.6,
+                    "humidity_pct": 79,
+                    "precipitation_mm": 0.6,
+                    "precipitation_validity": "preceding_900_seconds",
+                    "observation_note": "Model-derived; not a station observation.",
+                },
+                "hourly": [{
+                    "valid_at": "2026-12-01T17:00",
+                    "precipitation_probability_pct": 70,
+                    "precipitation_mm": 1.2,
+                    "precipitation_validity": "preceding_hour",
+                }],
+            },
+            "bmkg": {
+                "ok": True,
+                "source": "BMKG",
+                "source_status": "cached",
+                "retrieved_at": "2026-12-01T14:20:00+07:00",
+                "freshness": "fresh",
+                "forecast": [{
+                    "valid_at_local": "2026-12-01 15:00:00",
+                    "temperature_c": 29,
+                    "condition": "Hujan Ringan",
+                    "data_kind": "official_forecast",
+                }],
+            },
+        },
+    }
+
+    answer = _format_weather_tool_result(evidence, "Cuaca Cikarang sekarang gimana?")
+
+    assert "Waluya, Cikarang Utara" in answer
+    assert "Open-Meteo" in answer and "BMKG" in answer
+    assert "2026-12-01T14:34:00+07:00" in answer
+    assert "2026-12-01T14:00" in answer
+    assert "28.3" in answer and "70%" in answer
+    assert "precipitation 0.6 mm over preceding 900 seconds" in answer
+    assert "wttr.in" not in answer
+    assert "delay" not in answer.casefold()
+    assert "ETA" not in answer
+
+
+def test_weather_answer_renderer_does_not_resolve_ambiguous_location() -> None:
+    from friday_chat import _format_weather_tool_result
+
+    answer = _format_weather_tool_result(
+        {
+            "ok": False,
+            "status": "ambiguous",
+            "location": {"requested": "Lemahabang"},
+            "candidates": [
+                {"label": "Lemahabang, Cikarang Utara", "note": "Nearby representative point: Simpangan."},
+                {"label": "Lemahabang, Karawang", "note": "Separate administrative area."},
+            ],
+        },
+        "Cuaca di Lemahabang sekarang gimana?",
+    )
+
+    assert "Lemahabang, Cikarang Utara" in answer
+    assert "Lemahabang, Karawang" in answer
+    assert "31°C" not in answer
+    assert "which one" in answer.casefold() or "yang mana" in answer.casefold()
+
+
+def test_partial_bmkg_warning_result_keeps_verified_alerts_and_discloses_incompleteness() -> None:
+    from friday_chat import _format_weather_tool_result
+
+    answer = _format_weather_tool_result(
+        {
+            "ok": False,
+            "status": "partial",
+            "warnings": {
+                "ok": False,
+                "status": "partial",
+                "provinces": ["Jabodetabek"],
+                "warning_count": 1,
+                "warnings": [{"event": "Heavy Rain", "severity": "Severe", "areas": ["Bekasi"]}],
+                "provider": {"source": "BMKG CAP Nowcast", "retrieved_at": "2026-12-01T14:20:00+07:00"},
+            },
+        }
+    )
+
+    assert "Heavy Rain" in answer
+    assert "Bekasi" in answer
+    assert "incomplete or unavailable" in answer
+    assert "no active warnings" not in answer
+    assert "can't confirm an all-clear" in answer
+
+
 def test_weather_evidence_keeps_route_sources_and_warnings_inside_chat_bound() -> None:
     import json
 

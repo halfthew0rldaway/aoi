@@ -112,6 +112,36 @@ def test_weather_today_selects_only_weather_tool() -> None:
     assert _requested_independent_reads("Cuaca hari ini di Cikarang") == {"check_commute_weather"}
 
 
+def test_weather_last_update_selects_required_cache_metadata_read() -> None:
+    from friday_chat import _is_weather_metadata_query
+    from friday_tools import FRIDAY_TOOL_SCHEMAS
+
+    query = "Kapan terakhir lu update data cuaca?"
+    selected = _select_tools_for_message(FRIDAY_TOOL_SCHEMAS, query, False)
+
+    assert [schema["function"]["name"] for schema in selected] == ["check_commute_weather"]
+    assert _is_weather_metadata_query(query)
+    assert _requested_independent_reads(query) == {"check_commute_weather"}
+
+
+def test_weather_warning_query_forces_bmkg_read_before_answer(tmp_path, monkeypatch) -> None:
+    query = "Ada peringatan cuaca ekstrem BMKG di Jabodetabek hari ini?"
+    requests, executed, _peak_active, done, arguments = _run_mixed_read_turn(
+        tmp_path,
+        monkeypatch,
+        [["check_commute_weather"]],
+        user_message=query,
+    )
+
+    assert requests[0].get("tool_choice") == "required"
+    assert {schema["function"]["name"] for schema in requests[0]["tools"]} == {"check_commute_weather"}
+    assert executed == ["check_commute_weather"]
+    assert arguments == [
+        ("check_commute_weather", {"include_warnings": True, "location": "Indonesia", "provinces": ["Jabodetabek"]})
+    ]
+    assert done["usage"]["incomplete_read_tools"] == []
+
+
 def test_mixed_language_request_selects_weather_schedule_and_device_health() -> None:
     from friday_tools import FRIDAY_TOOL_SCHEMAS
 
@@ -135,7 +165,7 @@ def test_weather_intent_uses_word_boundaries() -> None:
     assert _requested_independent_reads(query) == set()
 
 
-def _run_mixed_read_turn(tmp_path, monkeypatch, tool_batches, *, failed_tools=()):
+def _run_mixed_read_turn(tmp_path, monkeypatch, tool_batches, *, failed_tools=(), user_message=None):
     import asyncio
     import json
 
@@ -147,6 +177,7 @@ def _run_mixed_read_turn(tmp_path, monkeypatch, tool_batches, *, failed_tools=()
 
     requests: list[dict] = []
     executed: list[str] = []
+    executed_arguments: list[tuple[str, object]] = []
     active = 0
     peak_active = 0
 
@@ -188,6 +219,7 @@ def _run_mixed_read_turn(tmp_path, monkeypatch, tool_batches, *, failed_tools=()
     async def fake_execute(name, *_args, **_kwargs):
         nonlocal active, peak_active
         executed.append(name)
+        executed_arguments.append((name, _args[0] if _args else None))
         active += 1
         peak_active = max(peak_active, active)
         await asyncio.sleep(0.01)
@@ -224,7 +256,7 @@ def _run_mixed_read_turn(tmp_path, monkeypatch, tool_batches, *, failed_tools=()
             event
             async for event in friday_chat.stream_friday_chat(
                 SnapshotStore(workspace_dir=tmp_path, live_mode=False),
-                [{"role": "user", "content": "Cek cuaca, jadwal kuliah hari ini, sama kondisi semua device gw."}],
+                [{"role": "user", "content": user_message or "Cek cuaca, jadwal kuliah hari ini, sama kondisi semua device gw."}],
                 include_memory=False,
                 include_pulse=False,
                 include_graph=False,
@@ -243,12 +275,12 @@ def _run_mixed_read_turn(tmp_path, monkeypatch, tool_batches, *, failed_tools=()
         )
         assert "Premature answer before reads." not in visible_text
     done = next(payload for name, payload in events if name == "done")
-    return requests, executed, peak_active, done
+    return requests, executed, peak_active, done, executed_arguments
 
 
 def test_parallel_requested_reads_finish_with_two_model_requests(tmp_path, monkeypatch) -> None:
     names = ["check_commute_weather", "get_campus_schedule", "check_all_devices_health"]
-    requests, executed, peak_active, done = _run_mixed_read_turn(tmp_path, monkeypatch, [names])
+    requests, executed, peak_active, done, _arguments = _run_mixed_read_turn(tmp_path, monkeypatch, [names])
 
     assert executed == names
     assert peak_active == 3
@@ -261,7 +293,7 @@ def test_parallel_requested_reads_finish_with_two_model_requests(tmp_path, monke
 
 def test_sequential_requested_reads_finish_before_synthesis_reserve(tmp_path, monkeypatch) -> None:
     batches = [["check_commute_weather"], ["get_campus_schedule"], ["check_all_devices_health"]]
-    requests, executed, _peak_active, done = _run_mixed_read_turn(tmp_path, monkeypatch, batches)
+    requests, executed, _peak_active, done, _arguments = _run_mixed_read_turn(tmp_path, monkeypatch, batches)
 
     assert executed == [name for batch in batches for name in batch]
     assert len(requests) == 4
@@ -278,7 +310,7 @@ def test_sequential_requested_reads_finish_before_synthesis_reserve(tmp_path, mo
 
 def test_early_prose_does_not_skip_remaining_requested_reads(tmp_path, monkeypatch) -> None:
     batches = [["get_campus_schedule"], None, ["check_commute_weather", "check_all_devices_health"]]
-    requests, executed, _peak_active, done = _run_mixed_read_turn(tmp_path, monkeypatch, batches)
+    requests, executed, _peak_active, done, _arguments = _run_mixed_read_turn(tmp_path, monkeypatch, batches)
 
     assert executed == ["get_campus_schedule", "check_commute_weather", "check_all_devices_health"]
     assert len(requests) == 4
@@ -291,7 +323,7 @@ def test_early_prose_does_not_skip_remaining_requested_reads(tmp_path, monkeypat
 
 def test_model_cannot_dispatch_a_mutation_without_an_offered_schema(tmp_path, monkeypatch) -> None:
     batches = [["control_fedora"], ["get_campus_schedule", "check_commute_weather", "check_all_devices_health"]]
-    _requests, executed, _peak_active, done = _run_mixed_read_turn(tmp_path, monkeypatch, batches)
+    _requests, executed, _peak_active, done, _arguments = _run_mixed_read_turn(tmp_path, monkeypatch, batches)
 
     assert "control_fedora" not in executed
     assert set(executed) == {"get_campus_schedule", "check_commute_weather", "check_all_devices_health"}
@@ -300,7 +332,7 @@ def test_model_cannot_dispatch_a_mutation_without_an_offered_schema(tmp_path, mo
 
 def test_failed_schedule_does_not_block_weather_and_device_reads(tmp_path, monkeypatch) -> None:
     batches = [["get_campus_schedule"], ["check_commute_weather", "check_all_devices_health"]]
-    requests, executed, _peak_active, done = _run_mixed_read_turn(
+    requests, executed, _peak_active, done, _arguments = _run_mixed_read_turn(
         tmp_path,
         monkeypatch,
         batches,
@@ -311,6 +343,32 @@ def test_failed_schedule_does_not_block_weather_and_device_reads(tmp_path, monke
     assert len(requests) == 3
     assert done["usage"]["model_requests"] == 3
     assert done["usage"]["incomplete_read_tools"] == []
+
+
+def test_weather_metadata_read_is_forced_and_uses_cache_only_args(tmp_path, monkeypatch) -> None:
+    requests, executed, _peak_active, done, arguments = _run_mixed_read_turn(
+        tmp_path,
+        monkeypatch,
+        [None, ["check_commute_weather"]],
+        user_message="Kapan terakhir lu update data cuaca?",
+    )
+
+    assert executed == ["check_commute_weather"]
+    assert requests[0].get("tool_choice") == "required"
+    assert {schema["function"]["name"] for schema in requests[0]["tools"]} == {"check_commute_weather"}
+    assert arguments[0] == ("check_commute_weather", {"metadata_only": True})
+    assert done["usage"]["incomplete_read_tools"] == []
+
+
+def test_warning_query_forces_bmkg_jabodetabek_scope() -> None:
+    from friday_chat import _weather_tool_arguments
+
+    args = _weather_tool_arguments(
+        "Ada peringatan cuaca ekstrem BMKG di Jabodetabek hari ini?",
+        {"location": "Jabodetabek", "provinces": ["Jabodetabek"]},
+    )
+
+    assert args == {"include_warnings": True, "location": "Indonesia", "provinces": ["Jabodetabek"]}
 
 
 def test_a_skipped_tier_does_not_report_a_failure(tmp_path, monkeypatch) -> None:

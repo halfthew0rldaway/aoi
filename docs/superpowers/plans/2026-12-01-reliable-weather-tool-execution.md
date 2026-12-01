@@ -77,7 +77,7 @@
 **Files:**
 - No product files beyond Tasks 1–4.
 
-- [x] Run `bridge/.venv/bin/pytest bridge/tests/ -q` (379 passed), `npx tsc --noEmit`, `npx vitest run --maxWorkers=2 --reporter=dot` (92 passed), and `npm run build` (passed; existing large-chunk warning). Focused weather/cache tests: 48 passed.
+- [x] Run `bridge/.venv/bin/pytest bridge/tests/ -q` (387 passed, 1 existing warning; sandbox socket permission required), `npx tsc --noEmit`, `npx vitest run --maxWorkers=2 --reporter=dot` (92 passed), and `npm run build` (passed; existing large-chunk warning). Focused weather/cache tests: 52 passed.
 - [ ] Exercise the six requested production conversations and inspect actual provider requests, source timestamps, cache status, warning status, device status, and separate model-request/tool-call counters. Include provider failure, stale cache, ambiguous location, and the mixed weather/schedule/device request; measure service memory before and after this bounded set.
 - [ ] Commit the verified changes and push the deployment commit to `main` through the existing CI/CD workflow; expected: CI passes, deploy job restarts `aoi.service`, and `/api/health` is healthy.
 - [ ] Verify the deployed commit and rerun live weather and combined-request acceptance against production.

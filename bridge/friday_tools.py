@@ -464,7 +464,10 @@ def _weather_tool_evidence(result: dict[str, Any]) -> dict[str, Any]:
         if len(stops) > 6:
             payload["stops_truncated_from"] = len(stops)
     warning_data = result.get("warnings") if isinstance(result.get("warnings"), dict) else None
-    if warning_data is None and "warning_count" in result:
+    if warning_data is None and (
+        "warning_count" in result
+        or ("provider" in result and "provinces" in result and "warnings" in result)
+    ):
         warning_data = result
     if isinstance(warning_data, dict):
         warnings = warning_data
