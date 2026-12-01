@@ -948,7 +948,7 @@ def _weather_window_refusal(
         future_days = 1
     else:
         future_days = 0
-    expected_date = current.date() + timedelta(days=future_days) if future_days else None
+    expected_date = current.date() + timedelta(days=future_days)
 
     for key in ("departure_time", "arrival_time", "window_start", "window_end"):
         value = str(arguments.get(key) or "").strip()
@@ -961,8 +961,8 @@ def _weather_window_refusal(
         except ValueError:
             continue
         requested = requested.replace(tzinfo=wib) if requested.tzinfo is None else requested.astimezone(wib)
-        if expected_date and key in {"departure_time", "window_start"} and requested.date() != expected_date:
-            return "The selected forecast window does not match the future date you requested, so I can't use it as evidence."
+        if key in {"departure_time", "window_start"} and requested.date() != expected_date:
+            return "The weather lookup selected a different day than the request specifies; I can't assume that date was intended."
         if requested.date() == current.date() and requested < current:
             return "The requested local forecast window has already passed; forecast data can't verify actual past conditions."
 

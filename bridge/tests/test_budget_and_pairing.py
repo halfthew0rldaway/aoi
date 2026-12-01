@@ -313,6 +313,11 @@ def test_weather_tool_rejects_a_forecast_window_that_has_passed() -> None:
         now=now,
     )
     assert _weather_window_refusal(
+        "Gw pulang dari Pekayon ke Cikarang jam 5 sore, kira-kira bakal kehujanan nggak?",
+        {"departure_time": "2026-12-02T17:00:00+07:00"},
+        now=now,
+    )
+    assert _weather_window_refusal(
         "Nanti sore di Pekayon hujan nggak?",
         {},
         now=now,
