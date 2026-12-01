@@ -1970,10 +1970,20 @@ class WebIntelligenceEngine:
             return {"ok": False, "url": url, "error": f"SSRF blocked: {reason}", "blocked": True}
 
         if self._get_today_metrics()["browser_sessions"] >= self.daily_browser_budget:
+            # The browser budget is a resource guard, not a reason to leave the user empty
+            # handed. Fall back to the lightweight HTTP path and say which one served it.
+            fetched = await self.fetch_url(
+                url,
+                max_chars=max_chars,
+                allow_browser_escalation=False,
+            )
+            if fetched.get("ok"):
+                fetched["routing"] = {"path": "http", "reason": "browser_budget_exhausted"}
+                return fetched
             return {
                 "ok": False,
                 "url": url,
-                "error": f"Daily browser budget reached ({self.daily_browser_budget})",
+                "error": f"Daily browser budget reached ({self.daily_browser_budget}) and the static fetch also failed",
                 "budget_exhausted": True,
             }
 

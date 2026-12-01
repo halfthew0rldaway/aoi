@@ -349,3 +349,62 @@ def test_provider_health_demotes_a_failing_engine() -> None:
     report = engine.provider_report()
     assert report["google_web"]["success_rate"] == 1.0
     assert report["marginalia_web"]["success_rate"] == 0.0
+
+
+def test_browser_budget_degrades_to_http_instead_of_giving_up(tmp_path: Path, monkeypatch) -> None:
+    """A spent browser budget is a resource stop, not an empty result.
+
+    The budget guards a 4 GB host, so the browser must not run. Leaving the caller with
+    ``ok: False`` because of it threw away a page that plain HTTP could still serve, and
+    the chat tier above turned that into "no backend is reachable".
+    """
+    import asyncio
+
+    import web_intelligence
+    from web_intelligence import WebIntelligenceEngine
+
+    monkeypatch.setattr(web_intelligence, "validate_public_url", lambda url, **_kwargs: (True, url))
+    engine = WebIntelligenceEngine(tmp_path, auto_init=True)
+    engine.daily_browser_budget = 0
+
+    rendered: list[str] = []
+
+    class _Manager:
+        async def render_once(self, url, **_k):  # noqa: ANN001, ANN003
+            rendered.append(url)
+            raise AssertionError("the browser must not launch once its budget is spent")
+
+    async def fake_fetch(url, **_kwargs):  # noqa: ANN001, ANN003
+        return {"ok": True, "url": url, "title": "Static", "text": "harga mulai 10rb", "status_code": 200}
+
+    monkeypatch.setattr(type(engine), "browser", property(lambda self: _Manager()))
+    monkeypatch.setattr(engine, "fetch_url", fake_fetch)
+
+    result = asyncio.run(engine.browse_page("https://example.test/pricing"))
+
+    assert result["ok"] is True
+    assert result["text"] == "harga mulai 10rb"
+    assert result["routing"] == {"path": "http", "reason": "browser_budget_exhausted"}
+    assert rendered == []
+
+
+def test_browser_budget_reports_the_real_cause_only_when_http_also_fails(tmp_path: Path, monkeypatch) -> None:
+    import asyncio
+
+    import web_intelligence
+    from web_intelligence import WebIntelligenceEngine
+
+    monkeypatch.setattr(web_intelligence, "validate_public_url", lambda url, **_kwargs: (True, url))
+    engine = WebIntelligenceEngine(tmp_path, auto_init=True)
+    engine.daily_browser_budget = 0
+
+    async def dead_fetch(url, **_kwargs):  # noqa: ANN001, ANN003
+        return {"ok": False, "url": url, "error": "connection reset"}
+
+    monkeypatch.setattr(engine, "fetch_url", dead_fetch)
+
+    result = asyncio.run(engine.browse_page("https://example.test/pricing"))
+
+    assert result["ok"] is False
+    assert result["budget_exhausted"] is True
+    assert "static fetch also failed" in result["error"]

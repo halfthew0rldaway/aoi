@@ -747,8 +747,11 @@ def _drop_unanswered_tool_calls(messages: list[dict[str, Any]]) -> list[str]:
 
     OpenAI-compatible upstreams reject the whole request when an assistant turn declares
     more tool calls than there are results, so a half-answered group must never be sent.
-    The sweep is idempotent: it pairs a group's calls with the results that follow it,
-    retires the unpaired ones, then walks again in case removing a call merged groups.
+
+    The match is made over the window that follows an assistant turn, up to the next
+    assistant or user message. Results can be separated from their calls by an inserted
+    notice, and treating only strictly adjacent results as answers silently retired real
+    tool calls and left their results stranded.
     """
     dropped: list[str] = []
     for _ in range(4):
@@ -761,8 +764,9 @@ def _drop_unanswered_tool_calls(messages: list[dict[str, Any]]) -> list[str]:
                 continue
             answered: set[str] = set()
             cursor = index + 1
-            while cursor < len(messages) and messages[cursor].get("role") == "tool":
-                answered.add(str(messages[cursor].get("tool_call_id") or ""))
+            while cursor < len(messages) and messages[cursor].get("role") not in {"assistant", "user"}:
+                if messages[cursor].get("role") == "tool":
+                    answered.add(str(messages[cursor].get("tool_call_id") or ""))
                 cursor += 1
             calls = message["tool_calls"]
             kept = [call for call in calls if str(call.get("id") or "") in answered]
@@ -786,6 +790,26 @@ def _drop_unanswered_tool_calls(messages: list[dict[str, Any]]) -> list[str]:
         if not changed:
             break
     return dropped
+
+
+def _evidence_fallback_lines(captured_web_outputs: list[dict[str, Any]]) -> list[str]:
+    """Render collected source summaries as a plain, cited answer.
+
+    Used when the turn cannot afford another model call but real evidence was gathered:
+    an honest summary of what was retrieved beats an apology about a provider.
+    """
+    lines: list[str] = []
+    for item in captured_web_outputs[:3]:
+        for entry in (item.get("results") or [])[:3]:
+            title = str(entry.get("title") or "").strip()
+            url = str(entry.get("url") or "").strip()
+            snippet = str(entry.get("snippet") or "").strip()
+            if title or snippet:
+                lines.append(f"- **{title or 'Sumber'}**: {snippet[:220]} ({url})")
+        if item.get("excerpt") and item.get("url"):
+            label = item.get("title") or item.get("url")
+            lines.append(f"- **{label}**: {str(item.get('excerpt'))[:240]} ({item.get('url')})")
+    return lines
 
 
 def _prioritize_models(
@@ -2400,6 +2424,9 @@ async def stream_friday_chat(
 
     provider = resolve_provider_config(override_url, override_key, override_model)
     last_error: str | None = None
+    captured_web_outputs: list[dict[str, Any]] = []
+    tools_invoked: list[str] = []
+    tools_discovered: list[str] = []
     research_context = ResearchContext()
     tool_rounds_used = 0
     additional_tool_round_allowed = False
@@ -2487,8 +2514,6 @@ async def stream_friday_chat(
                     used_tools = bool(active_tools)
                     mutated_state = False
                     captured_web_outputs = compact_web_learning_outputs()
-                    tools_invoked: list[str] = []
-                    tools_discovered: list[str] = []
                     request_phase = "synthesis"
                     round_usage: dict[str, Any] = {}
                     round_usage_observed = True
@@ -2501,16 +2526,55 @@ async def stream_friday_chat(
                         request_phase = "tool" if round_tools else "synthesis"
                         budget_exhausted_tools = False
                         if not execution_budget.reserve_call(request_phase):
-                            if not round_tools or not execution_budget.reserve_call("synthesis"):
-                                if round_tools and tools_invoked:
-                                    # Tools ran but the synthesis call cannot be paid for.
-                                    # Ending here answers nothing, so stop the loop cleanly and
-                                    # let the evidence-backed fallback speak.
-                                    budget_exhausted_tools = True
+                            if round_tools and execution_budget.reserve_call("synthesis"):
+                                round_tools = None
+                                request_phase = "synthesis"
+                            elif round_tools and tools_invoked:
+                                # Tools ran but the synthesis call cannot be paid for.
+                                budget_exhausted_tools = True
+                            else:
                                 break
-                            round_tools = None
-                            request_phase = "synthesis"
                         if budget_exhausted_tools:
+                            # Tools ran but no synthesis call can be afforded. Answer from
+                            # the evidence actually gathered instead of apologising for a
+                            # provider that was never at fault.
+                            logger.warning(
+                                "turn budget ended before synthesis: %s",
+                                execution_budget.refusal_reason("synthesis") or "no budget remained",
+                            )
+                            evidence_lines = _evidence_fallback_lines(captured_web_outputs)
+                            if evidence_lines:
+                                full_text = _strip_dsml_markup(
+                                    "\n".join(
+                                        [
+                                            "Gw udah ambil sumbernya, tapi jatah panggilan model buat turn ini habis "
+                                            "sebelum gw bisa nulis rangkuman penuh. Ini bukti mentah yang keburu kekumpul:",
+                                            *evidence_lines,
+                                        ]
+                                    )
+                                )
+                                if not explicit_artifact_request:
+                                    yield ("delta", {"text": full_text})
+                                yield (
+                                    "done",
+                                    {
+                                        "full_text": full_text,
+                                        "engine": "remote_llm",
+                                        "model": model_id,
+                                        "fallback": False,
+                                        "mutated": mutated_state,
+                                        "turn_id": turn_id,
+                                        "latency_ms": int((time.monotonic() - t0) * 1000),
+                                        "tools_invoked": tools_invoked,
+                                        "tools_discovered": tools_discovered,
+                                        "usage": usage_report(),
+                                    },
+                                )
+                                return
+                            last_error = (
+                                f"Turn budget ended after {len(tools_invoked)} tool call(s) "
+                                f"before an answer could be written ({model_id})"
+                            )
                             break
                         round_request_id = execution_budget.current_request_id
                         output_limit = execution_budget.reserve_output_tokens(
@@ -3089,16 +3153,8 @@ async def stream_friday_chat(
                         full_text = _strip_dsml_markup("".join(full_parts))
                         if not full_text.strip() and captured_web_outputs:
                             # Model emitted only DSML on final round after collecting web evidence; synthesize cleanly
-                            fallback_lines = ["Berikut ringkasan singkat dari sumber yang berhasil diambil:"]
-                            for item in captured_web_outputs[:3]:
-                                for r in (item.get("results") or [])[:3]:
-                                    title = str(r.get("title") or "").strip()
-                                    url_r = str(r.get("url") or "").strip()
-                                    snip = str(r.get("snippet") or "").strip()
-                                    if title or snip:
-                                        fallback_lines.append(f"- **{title or 'Sumber'}**: {snip[:220]} ({url_r})")
-                                if item.get("excerpt") and item.get("url"):
-                                    fallback_lines.append(f"- **{item.get('title') or item.get('url')}**: {str(item.get('excerpt'))[:240]} ({item.get('url')})")
+                            evidence_lines = _evidence_fallback_lines(captured_web_outputs)
+                            fallback_lines = ["Berikut ringkasan singkat dari sumber yang berhasil diambil:", *evidence_lines]
                             full_text = "\n".join(fallback_lines)
                             if not explicit_artifact_request:
                                 yield ("delta", {"text": full_text})
@@ -3246,9 +3302,16 @@ async def stream_friday_chat(
                     timeout=openclaw_timeout,
                 )
             else:
-                ok, payload_or_err = False, "OpenClaw execution budget exhausted"
+                skip_reason = execution_budget.refusal_reason("synthesis") or "no budget remained"
+                ok, payload_or_err = False, None
+                logger.warning("openclaw skipped after a successful reserve: %s", skip_reason)
         else:
-            ok, payload_or_err = False, "OpenClaw model-call limit reached"
+            # A tier that was never attempted must not report a failure. Blaming this one
+            # sent the user to the wrong provider while the real budget stop happened in
+            # the direct tier; keep whatever that tier actually said.
+            skip_reason = execution_budget.refusal_reason("synthesis") or "no budget remained"
+            ok, payload_or_err = False, None
+            logger.warning("openclaw skipped: %s", skip_reason)
         if ok and isinstance(payload_or_err, dict):
             # Strip emojis server-side so display, copy, PocketDock and TTS all stay clean
             reply_text = re.sub(r"[ \t]{2,}", " ", _strip_emojis(str(payload_or_err["text"])))
@@ -3307,7 +3370,8 @@ async def stream_friday_chat(
                 },
             )
             return
-        last_error = str(payload_or_err)
+        if payload_or_err:
+            last_error = str(payload_or_err)
         if openclaw_allowed and not execution_budget.should_continue(
             task_complete=False,
             unresolved=True,
@@ -3716,6 +3780,50 @@ async def stream_friday_chat(
         )
         return
 
+    if captured_web_outputs:
+        # Every live tier is now unavailable, but this turn did real research. Answering
+        # from the evidence that was actually collected is honest and useful; claiming no
+        # backend exists while holding its results is not.
+        evidence_lines = _evidence_fallback_lines(captured_web_outputs)
+        if evidence_lines:
+            summary = _strip_dsml_markup(
+                "\n".join(
+                    [
+                        "Gw udah ngumpulin sumbernya, tapi turn ini kehabisan jatah model sebelum rangkumannya jadi. "
+                        "Ini bukti yang sempat kekumpul:",
+                        *evidence_lines,
+                    ]
+                )
+            )
+            yield (
+                "meta",
+                {
+                    "engine": "evidence_summary",
+                    "model": "collected-sources",
+                    "fallback": False,
+                    "provider_error": last_error,
+                    "recall_count": recall_meta["recall_count"],
+                    "recalled_rules": recall_meta["recalled_rules"],
+                    "recalled_edges": recall_meta["recalled_edges"],
+                    "latency_ms": int((time.monotonic() - t0) * 1000),
+                },
+            )
+            yield ("delta", {"text": summary})
+            yield (
+                "done",
+                {
+                    "full_text": summary,
+                    "engine": "evidence_summary",
+                    "model": "collected-sources",
+                    "fallback": False,
+                    "turn_id": turn_id,
+                    "latency_ms": int((time.monotonic() - t0) * 1000),
+                    "tools_invoked": tools_invoked,
+                    "usage": usage_report(),
+                },
+            )
+            return
+
     # Tier 4: Humanized Local Friday Brain (always succeeds offline)
     reply_text = _build_local_brain_reply(
         store=store,
@@ -3751,7 +3859,9 @@ async def stream_friday_chat(
             "engine": "local_brain",
             "model": "friday-local-brain",
             "fallback": True,
+            "turn_id": turn_id,
             "latency_ms": int((time.monotonic() - t0) * 1000),
+            "tools_invoked": tools_invoked,
             "usage": usage_report(),
         },
     )

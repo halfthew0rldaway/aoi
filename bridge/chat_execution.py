@@ -59,19 +59,35 @@ class ExecutionBudget:
     def reserve_call(self, phase: Literal["tool", "synthesis"]) -> bool:
         if phase not in {"tool", "synthesis"}:
             raise ValueError("phase must be 'tool' or 'synthesis'")
-        if (
-            self.remaining_seconds() <= 0
-            or self.remaining_output_tokens() <= 0
-            or self._consecutive_errors >= 2
-            or self._resource_denied
-        ):
-            return False
-        calls_left = self.limits.max_model_calls - self._calls_reserved
-        if calls_left <= 0 or (phase == "tool" and calls_left <= 1):
+        if self.refusal_reason(phase) is not None:
             return False
         self._calls_reserved += 1
         self.new_request_id()
         return True
+
+    def refusal_reason(self, phase: Literal["tool", "synthesis"]) -> str | None:
+        """Say why a call cannot be reserved, so the caller never has to guess.
+
+        Every refusal used to surface as "model-call limit reached", which was wrong for
+        time, token, error and resource stops, and it blamed whichever tier happened to
+        ask next rather than the one that actually ran out.
+        """
+        if phase not in {"tool", "synthesis"}:
+            raise ValueError("phase must be 'tool' or 'synthesis'")
+        if self.remaining_seconds() <= 0:
+            return "the turn ran out of time"
+        if self.remaining_output_tokens() <= 0:
+            return "the turn ran out of output budget"
+        if self._resource_denied:
+            return "the host denied resources for this turn"
+        if self._consecutive_errors >= 2:
+            return "the provider failed twice in a row"
+        calls_left = self.limits.max_model_calls - self._calls_reserved
+        if calls_left <= 0:
+            return "all model calls for this turn were used"
+        if phase == "tool" and calls_left <= 1:
+            return "only the final answer call remained"
+        return None
 
     def new_request_id(self) -> str:
         self._request_sequence += 1
