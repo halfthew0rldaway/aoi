@@ -216,7 +216,7 @@ export function CouncilView({
           <button
             type="submit"
             disabled={isStreaming || topic.trim().length === 0}
-            className="inline-flex h-9 items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-2)] px-4 text-[13px] font-medium text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--border-strong)] hover:bg-[var(--surface-3)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="inline-flex h-9 items-center gap-2 rounded-lg border border-transparent bg-[var(--text-primary)] px-4 text-[13px] font-medium text-[var(--bg-base)] transition-all duration-150 hover:bg-white active:scale-[0.98] disabled:cursor-not-allowed disabled:border-[var(--border-subtle)] disabled:bg-[var(--surface-2)] disabled:text-[var(--text-muted)] disabled:active:scale-100"
           >
             <Play className="size-3.5" strokeWidth={1.5} />
             <span>{isStreaming ? "Convening..." : "Convene Council"}</span>

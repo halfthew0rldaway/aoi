@@ -356,13 +356,20 @@ export const ChatComposer = React.memo(function ChatComposer({
               aria-pressed={pill.active}
               onClick={pill.toggle}
               className={cn(
-                "rounded-md border px-2 py-0.5 text-xs font-medium transition-colors duration-150",
+                "inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[11px] font-medium transition-colors duration-150",
                 pill.active
-                  ? "border-[var(--accent-signal)]/45 bg-[var(--accent-muted)] text-[var(--text-primary)]"
-                  : "border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-muted)] hover:text-[var(--text-secondary)]",
+                  ? "border-[var(--border-default)] bg-[var(--surface-2)] text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                  : "border-transparent bg-transparent text-[var(--text-muted)] hover:border-[var(--border-subtle)] hover:bg-[var(--surface-1)] hover:text-[var(--text-secondary)]",
               )}
             >
-              {pill.label}
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "size-1.5 rounded-full transition-colors",
+                  pill.active ? "bg-[var(--accent-signal)]" : "bg-[var(--text-muted)]/40",
+                )}
+              />
+              <span>{pill.label}</span>
             </button>
           ))}
         </div>
@@ -516,8 +523,8 @@ export const ChatComposer = React.memo(function ChatComposer({
             onPaste={handlePaste}
             placeholder={
               isStreaming
-                ? "Friday is replying — keep typing your next message..."
-                : "Ask Friday, Ctrl+V a screenshot, drop PDF/code, or tap Voice..."
+                ? "Friday is replying — type your next message..."
+                : "Ask Friday, paste media, or tap Voice..."
             }
             aria-label="Message Friday"
             className="max-h-36 min-h-[38px] min-w-0 flex-1 resize-none bg-transparent px-2 py-2 text-[14px] leading-snug text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
@@ -558,7 +565,7 @@ export const ChatComposer = React.memo(function ChatComposer({
               type="submit"
               disabled={draft.trim().length === 0 && attachments.length === 0}
               aria-label="Send message to Friday"
-              className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg bg-[var(--text-primary)] px-3.5 text-[13px] font-medium text-[var(--bg-base)] transition-colors duration-150 hover:bg-white disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border border-transparent bg-[var(--text-primary)] px-3.5 text-[13px] font-medium text-[var(--bg-base)] transition-all duration-150 hover:bg-white active:scale-[0.98] disabled:cursor-not-allowed disabled:border-[var(--border-subtle)] disabled:bg-[var(--surface-2)] disabled:text-[var(--text-muted)] disabled:active:scale-100"
             >
               <Send className="size-3.5" strokeWidth={1.5} />
               <span className="hidden sm:inline">Send</span>

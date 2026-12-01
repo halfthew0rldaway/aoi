@@ -13,7 +13,6 @@ import {
   Shield,
   Wrench,
 } from "lucide-react";
-import { Cell, Pie, PieChart } from "recharts";
 
 import {
   countCacheItems,
@@ -78,11 +77,10 @@ function RadialGauge({
   animate,
 }: RadialGaugeProps) {
   const safeMax = max > 0 ? max : 1;
-  const clamped = Math.max(0, Math.min(safeMax, value));
-  const data = [
-    { name: "filled", value: clamped },
-    { name: "rest", value: Math.max(0, safeMax - clamped) },
-  ];
+  const ratio = Math.max(0, Math.min(1, value / safeMax));
+  const radius = 19;
+  const circumference = 2 * Math.PI * radius;
+  const dashOffset = circumference * (1 - ratio);
 
   return (
     <div
@@ -90,25 +88,36 @@ function RadialGauge({
       aria-label={label}
       className="relative hidden size-12 shrink-0 items-center justify-center @[210px]/kpi:flex"
     >
-      <PieChart width={48} height={48}>
-        <Pie
-          data={data}
-          dataKey="value"
-          cx="50%"
-          cy="50%"
-          innerRadius={16}
-          outerRadius={22}
-          startAngle={90}
-          endAngle={-270}
-          stroke="none"
-          isAnimationActive={animate}
-          animationDuration={650}
-          animationEasing="ease-out"
-        >
-          <Cell fill={color} />
-          <Cell fill="rgba(255, 255, 255, 0.08)" />
-        </Pie>
-      </PieChart>
+      <svg
+        width="48"
+        height="48"
+        viewBox="0 0 48 48"
+        className="-rotate-90"
+        aria-hidden="true"
+      >
+        <circle
+          cx="24"
+          cy="24"
+          r={radius}
+          fill="none"
+          stroke="rgba(255, 255, 255, 0.1)"
+          strokeWidth="3.5"
+        />
+        <circle
+          cx="24"
+          cy="24"
+          r={radius}
+          fill="none"
+          stroke={color}
+          strokeWidth="3.5"
+          strokeLinecap="round"
+          strokeDasharray={circumference}
+          strokeDashoffset={dashOffset}
+          style={{
+            transition: animate ? "stroke-dashoffset 450ms ease-out" : undefined,
+          }}
+        />
+      </svg>
       <span className="pointer-events-none absolute inset-0 flex items-center justify-center font-mono-tabular text-[11px] font-medium text-[var(--text-primary)]">
         {centerText}
       </span>
@@ -345,7 +354,7 @@ export function TelemetryStrip({
               type="button"
               onClick={onSyncRadar}
               disabled={radarSyncing}
-              className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)] disabled:opacity-50"
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)] disabled:opacity-50"
             >
               <RefreshCw
                 className={radarSyncing ? "size-3 animate-spin" : "size-3"}

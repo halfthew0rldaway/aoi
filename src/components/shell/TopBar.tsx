@@ -98,6 +98,14 @@ const SURFACE_TITLES: Record<ActiveSurface, string> = {
   council: "Council War Room",
 };
 
+const SURFACE_SHORT_TITLES: Record<ActiveSurface, string> = {
+  chat: "Friday",
+  situation: "Situation",
+  intel: "Intel Feed",
+  graph: "Neural Graph",
+  council: "Council",
+};
+
 const FILTER_LABELS: Record<KnowledgeFilter, string> = {
   all: "All Memory",
   rules: "Hermes Rules",
@@ -170,6 +178,7 @@ export function TopBar({
   const currentMeta = PROTOCOL_META[protocol.mode] ?? PROTOCOL_META.normal;
   const ActiveProtocolIcon = PROTOCOL_ICONS[protocol.mode] ?? Shield;
   const surfaceTitle = SURFACE_TITLES[activeSurface];
+  const surfaceShortTitle = SURFACE_SHORT_TITLES[activeSurface];
   const showFilterCrumb =
     activeSurface === "graph" &&
     knowledgeFilter !== "all";
@@ -209,7 +218,10 @@ export function TopBar({
           aria-label="Breadcrumb"
           className="flex min-w-0 items-center gap-2 text-sm"
         >
-          <span className="truncate font-medium text-[var(--text-primary)]">
+          <span className="truncate font-medium text-[var(--text-primary)] sm:hidden">
+            {surfaceShortTitle}
+          </span>
+          <span className="hidden truncate font-medium text-[var(--text-primary)] sm:inline">
             {surfaceTitle}
           </span>
           {showFilterCrumb && (

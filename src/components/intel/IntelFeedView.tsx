@@ -2,13 +2,14 @@ import * as React from "react";
 import { motion } from "motion/react";
 import {
   Activity,
+  Archive,
   BellRing,
   Check,
+  ChevronDown,
   Clock,
   Cpu,
   ExternalLink,
   GitCommitHorizontal,
-  Layers,
   MessageSquare,
   Network,
   Newspaper,
@@ -16,7 +17,6 @@ import {
   Search,
   ShieldAlert,
   Sparkles,
-  Trash2,
 } from "lucide-react";
 
 import { KnowledgeReviewPanel } from "@/components/intel/KnowledgeReviewPanel";
@@ -112,6 +112,7 @@ export function IntelFeedView({
   >("all");
   const [todayOnly, setTodayOnly] = React.useState(false);
   const [showDigest, setShowDigest] = React.useState(false);
+  const [showPipeline, setShowPipeline] = React.useState(false);
   const [customTopic, setCustomTopic] = React.useState("");
   const [page, setPage] = React.useState(1);
   const [linkedIds, setLinkedIds] = React.useState<Record<number, boolean>>({});
@@ -278,9 +279,9 @@ export function IntelFeedView({
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-5 p-4 sm:p-6">
+    <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-4 p-4 sm:p-6">
       {/* Header + Action Toolbar */}
-      <div className="flex flex-wrap items-start justify-between gap-4">
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2.5">
             <Newspaper
@@ -313,25 +314,25 @@ export function IntelFeedView({
               {isLearning
                 ? `Learning Now (${progress?.percent ?? 0}%)`
                 : progress?.auto_scheduler
-                  ? "Auto-Learning Active (30m)"
+                  ? "Auto 30m: Active"
                   : "Standby · Ready"}
             </Badge>
           </div>
-          <p className="text-[13px] text-[var(--text-secondary)]">
-            Grounded Indonesia politics, crypto, gold XAU/IDR, silicon, AI, UNDIRA campus, and commute briefings with citations and rollback.
+          <p className="max-w-2xl text-[13px] text-[var(--text-secondary)]">
+            Grounded briefings, hardware radar, knowledge curation, and crawler operations with citations and rollback.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() =>
               void toggleScheduler(!(progress?.auto_scheduler ?? false))
             }
             className={cn(
-              "inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors",
+              "inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-all duration-150 active:scale-[0.98]",
               progress?.auto_scheduler
-                ? "border-[var(--accent-signal)] bg-[var(--accent-signal)]/15 text-[var(--text-primary)]"
+                ? "border-[var(--accent-signal)]/60 bg-[var(--accent-signal)]/15 text-[var(--text-primary)]"
                 : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]",
             )}
           >
@@ -349,7 +350,7 @@ export function IntelFeedView({
               )
             }
             disabled={isLearning || guard?.allow_crawl === false}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--accent-signal)]/50 bg-[var(--accent-signal)]/15 px-3.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--accent-signal)]/25 disabled:opacity-45"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--accent-signal)]/55 bg-[var(--accent-signal)]/18 px-3.5 text-xs font-medium text-[var(--text-primary)] transition-all duration-150 hover:bg-[var(--accent-signal)]/28 active:scale-[0.98] disabled:opacity-45"
           >
             <RefreshCw
               className={isLearning ? "size-3.5 animate-spin" : "size-3.5"}
@@ -361,7 +362,7 @@ export function IntelFeedView({
           <button
             type="button"
             onClick={onOpenGraph}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 text-xs text-[var(--text-secondary)] transition-all duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)] active:scale-[0.98]"
           >
             <Network className="size-3.5" strokeWidth={1.5} />
             <span>View Neural Graph</span>
@@ -369,250 +370,173 @@ export function IntelFeedView({
         </div>
       </div>
 
-      {/* Live Crypto, Gold Spot (XAU/IDR) & USD/IDR Markets Strip */}
-      {markets && markets.assets.length > 0 && (
-        <section
-          aria-label="Live Crypto and Gold Markets"
-          className="surface-card flex flex-col gap-2.5 p-3.5"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-medium text-[var(--text-primary)]">
-                Live Crypto &amp; Gold Markets
-              </span>
-              <Badge variant="neutral">
-                USD/IDR Rp {Math.round(markets.usd_idr).toLocaleString("id-ID")}
-              </Badge>
-              {markets.stale && <Badge variant="warning">Cached</Badge>}
-            </div>
-            <div className="flex items-center gap-2">
-              <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
-                {markets.source} · {markets.checked_at}
-              </span>
-              <button
-                type="button"
-                onClick={() => void loadMarkets(true)}
-                disabled={marketsLoading}
-                className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-45"
-              >
-                <RefreshCw className={marketsLoading ? "size-3 animate-spin" : "size-3"} />
-                <span>Refresh</span>
-              </button>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
-            {markets.assets.map((asset) => {
-              const up = asset.change_24h >= 0;
-              return (
-                <button
-                  key={asset.symbol}
-                  type="button"
-                  onClick={() =>
-                    setCategoryFilter(asset.kind === "gold" ? "gold_markets" : "crypto")
-                  }
-                  className="flex flex-col gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/60 p-2.5 text-left transition-colors hover:border-[var(--border-default)]"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-xs font-semibold text-[var(--text-primary)]">
-                      {asset.symbol}{" "}
-                      <span className="font-sans font-normal text-[var(--text-muted)]">
-                        {asset.name}
-                      </span>
-                    </span>
-                    <span
-                      className={cn(
-                        "rounded px-1.5 py-0.5 font-mono-tabular text-[10px] font-medium",
-                        up
-                          ? "bg-[var(--status-success-bg)] text-[#86efac]"
-                          : "bg-[var(--status-danger-bg)] text-[#fca5a5]",
-                      )}
-                    >
-                      {up ? "+" : ""}
-                      {asset.change_24h.toFixed(2)}%
-                    </span>
-                  </div>
-                  <div className="font-mono-tabular text-sm font-semibold text-[var(--text-primary)]">
-                    ${asset.price_usd.toLocaleString("en-US", { maximumFractionDigits: 2 })}
-                    {asset.kind === "gold" ? (
-                      <span className="ml-1 text-[10px] font-normal text-[var(--text-muted)]">
-                        /oz
-                      </span>
-                    ) : null}
-                  </div>
-                  <div className="font-mono-tabular text-[11px] text-[var(--text-secondary)]">
-                    Rp {asset.price_idr.toLocaleString("id-ID")}
-                    {asset.unit_idr || ""}
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-        </section>
-      )}
-
-      {/* Always-Visible Autonomous Learning Pipeline & Live Progress */}
+      {/* Compact Editorial Telemetry & Pipeline Ribbon (expands automatically while crawling) */}
       <section
         aria-label="Live Learning Status"
-        className="surface-card space-y-3 p-4"
+        className="surface-card overflow-hidden"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex flex-wrap items-center gap-2">
+        <div className="grid grid-cols-2 divide-y divide-[var(--border-subtle)] sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+          <div className="flex flex-col justify-between px-3.5 py-2.5">
+            <span className="text-[11px] text-[var(--text-muted)]">Knowledge Nodes</span>
+            <div className="mt-0.5 flex items-baseline justify-between gap-2">
+              <span className="font-mono-tabular text-base font-semibold text-[var(--text-primary)]">
+                {nodes.length}
+              </span>
+              <span className="font-mono-tabular text-[11px] text-[#86efac]">
+                {nodes.filter((n) => n.status === "verified").length} verified
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-col justify-between px-3.5 py-2.5">
+            <span className="text-[11px] text-[var(--text-muted)]">Crawler Feeds</span>
+            <div className="mt-0.5 flex items-baseline justify-between gap-2">
+              <span className="font-mono-tabular text-base font-semibold text-[var(--text-primary)]">
+                {healthyFeedCount}/{feeds.length}
+              </span>
+              <span className="truncate font-mono-tabular text-[11px] text-[var(--text-secondary)]">
+                {latestBatch ? `${latestBatch.created_count + latestBatch.merged_count} last batch` : "Standby"}
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-col justify-between px-3.5 py-2.5">
+            <span className="text-[11px] text-[var(--text-muted)]">Resource Guard</span>
+            <div className="mt-0.5 flex items-baseline justify-between gap-2">
+              <span
+                className={cn(
+                  "font-mono-tabular text-base font-semibold capitalize",
+                  guard?.level === "critical"
+                    ? "text-[var(--status-danger)]"
+                    : guard?.level === "caution"
+                      ? "text-[#fcd34d]"
+                      : "text-[#86efac]",
+                )}
+              >
+                {guard?.level ?? "nominal"}
+              </span>
+              <span className="font-mono-tabular text-[11px] text-[var(--text-secondary)]">
+                {guard ? `${guard.disk_free_gb} GB free` : "—"}
+              </span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowDigest((prev) => !prev)}
+            aria-expanded={showDigest}
+            className="flex flex-col justify-between px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--surface-2)]/60"
+          >
+            <span className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+              <span>Morning Brief</span>
+              <Sparkles className="size-3 text-[var(--accent-soft)]" />
+            </span>
+            <div className="mt-0.5 flex items-baseline justify-between gap-2">
+              <span className="font-mono-tabular text-base font-semibold text-[var(--text-primary)]">
+                {digest?.total_updated_today ?? 0} today
+              </span>
+              <span className="text-[11px] font-medium text-[var(--accent-soft)]">
+                {showDigest ? "Hide" : "Open"}
+              </span>
+            </div>
+          </button>
+        </div>
+
+        {/* Sleek 1-Line Pipeline Status Footer (auto-expands 4-stage pipeline during crawl or on click) */}
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-base)]/40 px-3.5 py-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-2 text-[var(--text-secondary)]">
             <span className="font-medium text-[var(--text-primary)]">
               {progress?.stage || "Standby"}
-              {progress?.active_feed ? ` · Feed: ${progress.active_feed}` : ""}
-              {progress?.active_cli ? ` · CLI: ${progress.active_cli}` : ""}
+              {progress?.active_feed ? ` · ${progress.active_feed}` : ""}
             </span>
+            {guard && guard.reasons.length > 0 && (
+              <span className="text-[#fcd34d]">· {guard.reasons[0]}</span>
+            )}
             {progress?.next_run_at && !isLearning && (
-              <span className="rounded bg-[var(--surface-2)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
-                Next Auto: {progress.next_run_at}
+              <span className="font-mono-tabular text-[var(--text-muted)]">
+                · Next {progress.next_run_at}
               </span>
             )}
           </div>
-          <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
-            {isLearning ? `${progress?.percent ?? 0}% · ` : ""}
-            scanned {progress?.scanned ?? 0} · new {progress?.created ?? 0} · merged{" "}
-            {progress?.merged ?? 0} · rejected {progress?.rejected ?? 0}
-          </span>
-        </div>
-
-        {/* 4-Stage Learning Process Bar */}
-        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
-          {(
-            [
-              { id: "preflight", label: "1. Guard & Preflight" },
-              { id: "crawling", label: "2. Crawl Feeds & Web" },
-              { id: "synthesizing", label: "3. LLM Synthesize" },
-              { id: "consolidating", label: "4. Merge & Verify" },
-            ] as const
-          ).map((step) => {
-            const active = progress?.state === step.id;
-            return (
-              <div
-                key={step.id}
-                className={cn(
-                  "rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition-colors",
-                  active
-                    ? "border-[var(--accent-signal)] bg-[var(--accent-signal)]/15 text-[var(--text-primary)]"
-                    : "border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-muted)]",
-                )}
-              >
-                {step.label}
-              </div>
-            );
-          })}
-        </div>
-
-        <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
-          <motion.div
-            initial={false}
-            animate={{
-              width: isLearning
-                ? `${Math.max(8, progress?.percent ?? 0)}%`
-                : progress?.state === "idle" && progress?.finished_at
-                  ? "100%"
-                  : "0%",
-            }}
-            transition={{ duration: 0.3, ease: "easeOut" }}
-            className={cn(
-              "h-full rounded-full",
-              isLearning
-                ? "bg-[var(--accent-signal)]"
-                : "bg-[var(--status-success)]/70",
+          <div className="flex items-center gap-3">
+            {guard && (
+              <span className="hidden font-mono-tabular text-[var(--text-muted)] md:inline">
+                RAM {guard.mem_available_mb ?? "?"} MB · Swap {guard.swap_pct ?? "?"}%
+              </span>
             )}
-          />
+            <button
+              type="button"
+              onClick={() => setShowPipeline((prev) => !prev)}
+              aria-expanded={isLearning || showPipeline}
+              className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
+            >
+              <span>{isLearning || showPipeline ? "Hide Pipeline" : "Pipeline"}</span>
+              <ChevronDown className={cn("size-3 transition-transform", (isLearning || showPipeline) && "rotate-180")} />
+            </button>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]">
-          <span>
-            {progress?.last_summary
-              ? `Last cycle (${progress.finished_at ?? "completed"}): ${progress.last_summary}`
-              : progress?.auto_scheduler
-                ? "Auto-learning scheduler is active — first cycle runs automatically when host resources are nominal."
-                : "Click 'Learn / Crawl Now' or enable Auto 30m to start autonomous learning."}
-          </span>
-          {guard && (
-            <span className="font-mono-tabular text-[var(--text-muted)]">
-              Disk {guard.disk_free_gb ?? "?"} GB free ({guard.disk_pct ?? "?"}%) · RAM{" "}
-              {guard.mem_available_mb ?? "?"} MB free · Swap {guard.swap_pct ?? "?"}%
-            </span>
-          )}
-        </div>
-
-        {guard && guard.reasons.length > 0 && (
-          <p className="text-[11px] text-[#fcd34d]">
-            Resource Guard ({guard.level}): {guard.reasons.join(" · ")}
-          </p>
+        {(isLearning || showPipeline) && (
+          <div className="space-y-2.5 border-t border-[var(--border-subtle)] p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 font-mono-tabular text-[11px] text-[var(--text-muted)]">
+              <span>
+                {progress?.last_summary
+                  ? `Last cycle (${progress.finished_at ?? "completed"}): ${progress.last_summary}`
+                  : "Click 'Learn / Crawl Now' or enable Auto 30m to start autonomous learning."}
+              </span>
+              <span>
+                {isLearning ? `${progress?.percent ?? 0}% · ` : ""}
+                scanned {progress?.scanned ?? 0} · new {progress?.created ?? 0} · merged{" "}
+                {progress?.merged ?? 0} · rejected {progress?.rejected ?? 0}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+              {(
+                [
+                  { id: "preflight", label: "1. Guard & Preflight" },
+                  { id: "crawling", label: "2. Crawl Feeds & Web" },
+                  { id: "synthesizing", label: "3. LLM Synthesize" },
+                  { id: "consolidating", label: "4. Merge & Verify" },
+                ] as const
+              ).map((step) => {
+                const active = progress?.state === step.id;
+                return (
+                  <div
+                    key={step.id}
+                    className={cn(
+                      "rounded-md border px-2.5 py-1.5 text-[11px] font-medium transition-colors",
+                      active
+                        ? "border-[var(--accent-signal)] bg-[var(--accent-signal)]/15 text-[var(--text-primary)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-muted)]",
+                    )}
+                  >
+                    {step.label}
+                  </div>
+                );
+              })}
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+              <motion.div
+                initial={false}
+                animate={{
+                  width: isLearning
+                    ? `${Math.max(8, progress?.percent ?? 0)}%`
+                    : progress?.state === "idle" && progress?.finished_at
+                      ? "100%"
+                      : "0%",
+                }}
+                transition={{ duration: 0.3, ease: "easeOut" }}
+                className={cn(
+                  "h-full rounded-full",
+                  isLearning
+                    ? "bg-[var(--accent-signal)]"
+                    : "bg-[var(--status-success)]/70",
+                )}
+              />
+            </div>
+          </div>
         )}
       </section>
-
-      {/* Uniform 4-Column Summary Strip + On-Demand Custom Topic Bar */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <div className="surface-card flex flex-col justify-between p-3.5">
-          <span className="text-xs text-[var(--text-muted)]">Knowledge Nodes</span>
-          <div className="mt-1 flex items-baseline justify-between">
-            <span className="font-mono-tabular text-lg font-medium text-[var(--text-primary)]">
-              {nodes.length}
-            </span>
-            <span className="font-mono-tabular text-[11px] text-[#86efac]">
-              {nodes.filter((n) => n.status === "verified").length} verified
-            </span>
-          </div>
-        </div>
-
-        <div className="surface-card flex flex-col justify-between p-3.5">
-          <span className="text-xs text-[var(--text-muted)]">Crawler Feeds</span>
-          <div className="mt-1 flex items-baseline justify-between">
-            <span className="font-mono-tabular text-lg font-medium text-[var(--text-primary)]">
-              {healthyFeedCount}/{feeds.length}
-            </span>
-            <span className="font-mono-tabular text-[11px] text-[var(--text-secondary)]">
-              {latestBatch ? `${latestBatch.created_count + latestBatch.merged_count} last batch` : "Standby"}
-            </span>
-          </div>
-        </div>
-
-        <div className="surface-card flex flex-col justify-between p-3.5">
-          <span className="text-xs text-[var(--text-muted)]">Resource Guard</span>
-          <div className="mt-1 flex items-baseline justify-between">
-            <span
-              className={cn(
-                "font-mono-tabular text-lg font-medium capitalize",
-                guard?.level === "critical"
-                  ? "text-[var(--status-danger)]"
-                  : guard?.level === "caution"
-                    ? "text-[#fcd34d]"
-                    : "text-[#86efac]",
-              )}
-            >
-              {guard?.level ?? "nominal"}
-            </span>
-            <span className="font-mono-tabular text-[11px] text-[var(--text-secondary)]">
-              {guard ? `${guard.disk_free_gb} GB free` : "—"}
-            </span>
-          </div>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => setShowDigest((prev) => !prev)}
-          aria-expanded={showDigest}
-          className="surface-card flex flex-col justify-between p-3.5 text-left transition-colors hover:border-[var(--border-default)]"
-        >
-          <span className="flex items-center justify-between text-xs text-[var(--text-muted)]">
-            <span>Morning Brief</span>
-            <Sparkles className="size-3.5 text-[var(--accent-soft)]" />
-          </span>
-          <div className="mt-1 flex items-baseline justify-between">
-            <span className="font-mono-tabular text-lg font-medium text-[var(--text-primary)]">
-              {digest?.total_updated_today ?? 0} today
-            </span>
-            <span className="text-[11px] font-medium text-[var(--accent-soft)]">
-              {showDigest ? "Hide Brief" : "Open Brief"}
-            </span>
-          </div>
-        </button>
-      </div>
 
       {/* Collapsible 06:00 WIB Morning Brief Panel */}
       {showDigest && digest && (
@@ -699,7 +623,14 @@ export function IntelFeedView({
                   )}
                 >
                   <span>{tab.label}</span>
-                  <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                  <span
+                    className={cn(
+                      "rounded px-1.5 py-0.5 font-mono-tabular text-[11px]",
+                      tab.id === "review" && tab.count > 0
+                        ? "bg-amber-500/15 text-amber-300"
+                        : "text-[var(--text-muted)]",
+                    )}
+                  >
                     {tab.count}
                   </span>
                 </button>
@@ -819,9 +750,89 @@ export function IntelFeedView({
         )}
       </div>
 
-      {/* Tab 1: Paginated Balanced 2-Column News & Knowledge Cards */}
+      {/* Tab 1: Live Markets + Paginated Balanced 2-Column News & Knowledge Cards */}
       {activeTab === "briefings" && (
         <div className="space-y-4">
+          {markets && markets.assets.length > 0 && (
+            <section
+              aria-label="Live Crypto and Gold Markets"
+              className="surface-card flex flex-col gap-2.5 p-3.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium text-[var(--text-primary)]">
+                    Live Crypto &amp; Gold Markets
+                  </span>
+                  <Badge variant="neutral">
+                    USD/IDR Rp {Math.round(markets.usd_idr).toLocaleString("id-ID")}
+                  </Badge>
+                  {markets.stale && <Badge variant="warning">Cached</Badge>}
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="hidden font-mono-tabular text-[11px] text-[var(--text-muted)] sm:inline">
+                    {markets.source} · {markets.checked_at}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void loadMarkets(true)}
+                    disabled={marketsLoading}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)] disabled:opacity-45"
+                  >
+                    <RefreshCw className={marketsLoading ? "size-3 animate-spin" : "size-3"} />
+                    <span>Refresh</span>
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+                {markets.assets.map((asset) => {
+                  const up = asset.change_24h >= 0;
+                  return (
+                    <button
+                      key={asset.symbol}
+                      type="button"
+                      onClick={() =>
+                        setCategoryFilter(asset.kind === "gold" ? "gold_markets" : "crypto")
+                      }
+                      className="flex flex-col gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/60 p-2.5 text-left transition-colors hover:border-[var(--border-default)]"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-mono text-xs font-semibold text-[var(--text-primary)]">
+                          {asset.symbol}{" "}
+                          <span className="font-sans font-normal text-[var(--text-muted)]">
+                            {asset.name}
+                          </span>
+                        </span>
+                        <span
+                          className={cn(
+                            "rounded px-1.5 py-0.5 font-mono-tabular text-[10px] font-medium",
+                            up
+                              ? "bg-[var(--status-success-bg)] text-[#86efac]"
+                              : "bg-[var(--status-danger-bg)] text-[#fca5a5]",
+                          )}
+                        >
+                          {up ? "+" : ""}
+                          {asset.change_24h.toFixed(2)}%
+                        </span>
+                      </div>
+                      <div className="font-mono-tabular text-sm font-semibold text-[var(--text-primary)]">
+                        ${asset.price_usd.toLocaleString("en-US", { maximumFractionDigits: 2 })}
+                        {asset.kind === "gold" ? (
+                          <span className="ml-1 text-[10px] font-normal text-[var(--text-muted)]">
+                            /oz
+                          </span>
+                        ) : null}
+                      </div>
+                      <div className="font-mono-tabular text-[11px] text-[var(--text-secondary)]">
+                        Rp {asset.price_idr.toLocaleString("id-ID")}
+                        {asset.unit_idr || ""}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          )}
           {pagedNodes.length === 0 ? (
             <div className="surface-card p-8">
               <EmptyState
@@ -899,8 +910,9 @@ export function IntelFeedView({
                         )}
 
                         {node.personal_relevance && (
-                          <div className="rounded-md bg-[var(--accent-signal)]/10 px-2.5 py-1.5 text-xs text-[var(--accent-soft)]">
-                            Personal Impact: {node.personal_relevance}
+                          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/55 px-2.5 py-1.5 text-xs text-[var(--text-secondary)]">
+                            <span className="font-medium text-[var(--text-primary)]">Personal impact:</span>{" "}
+                            {node.personal_relevance}
                           </div>
                         )}
 
@@ -944,7 +956,7 @@ export function IntelFeedView({
                           <button
                             type="button"
                             onClick={() => void updateNodeStatus(node.id, "verified")}
-                            className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-[11px] text-[#86efac] hover:border-[var(--status-success)]"
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 text-[11px] font-medium text-[#86efac] transition-colors hover:border-[var(--status-success)]/60"
                           >
                             <Check className="size-3" />
                             <span>Verify</span>
@@ -952,7 +964,7 @@ export function IntelFeedView({
                           <button
                             type="button"
                             onClick={() => void updateNodeStatus(node.id, "contested")}
-                            className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-[11px] text-[#fcd34d] hover:border-[var(--status-warning)]"
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 text-[11px] font-medium text-[#fcd34d] transition-colors hover:border-[var(--status-warning)]/60"
                           >
                             <ShieldAlert className="size-3" />
                             <span>Contest</span>
@@ -963,7 +975,7 @@ export function IntelFeedView({
                               setLinkedIds((prev) => ({ ...prev, [node.id]: true }));
                               void linkNodeEdge(node.id);
                             }}
-                            className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-[11px] text-[var(--text-secondary)] hover:border-[var(--accent-signal)] hover:text-[var(--text-primary)]"
+                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-signal)] hover:text-[var(--text-primary)]"
                           >
                             <GitCommitHorizontal className="size-3" />
                             <span>{isLinked ? "Linked" : "Link Edge"}</span>
@@ -979,7 +991,7 @@ export function IntelFeedView({
                                   `Analyze this crawled briefing and what it means for my setup:\nTitle: ${node.title}\nSummary: ${node.summary}\nPersonal impact: ${node.personal_relevance}`,
                                 )
                               }
-                              className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--accent-signal)]/40 bg-[var(--accent-signal)]/10 px-2.5 text-[11px] font-medium text-[var(--accent-soft)] hover:bg-[var(--accent-signal)]/20"
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--accent-signal)]/40 bg-[var(--accent-signal)]/12 px-2.5 text-[11px] font-medium text-[var(--accent-soft)] transition-colors hover:bg-[var(--accent-signal)]/22"
                             >
                               <MessageSquare className="size-3" />
                               <span>Ask Friday</span>
@@ -988,10 +1000,11 @@ export function IntelFeedView({
                           <button
                             type="button"
                             onClick={() => void updateNodeStatus(node.id, "archived")}
+                            title="Archive (reversible)"
                             aria-label={`Archive ${node.title}`}
-                            className="inline-flex size-7 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-muted)] hover:border-[var(--status-danger)] hover:text-[var(--status-danger)]"
+                            className="inline-flex size-8 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-muted)] transition-colors hover:border-amber-500/50 hover:text-amber-300"
                           >
-                            <Trash2 className="size-3" />
+                            <Archive className="size-3.5" />
                           </button>
                         </div>
                       </div>
@@ -1212,13 +1225,9 @@ export function IntelFeedView({
 
       {/* Tab 4: Full Operations, CLI Runners, Breakers, Watchlists & Batch Rollback */}
       {activeTab === "ops" && (
-        <div className="space-y-2">
-          <div className="flex items-center gap-2 text-xs font-medium text-[var(--text-secondary)]">
-            <Layers className="size-3.5" />
-            <span>Crawler Engine, CLI Status, Feed Breakers, Watchlists &amp; Rollback</span>
-          </div>
-          <IntelOperationsPanel
-            intel={intelStatus}
+        <IntelOperationsPanel
+          embedded
+          intel={intelStatus}
             crawling={intelCrawling}
             onTriggerCrawl={(cats) => void triggerCrawl(cats)}
             onUpdateNodeStatus={(id, st) => void updateNodeStatus(id, st)}
@@ -1244,7 +1253,6 @@ export function IntelFeedView({
             runningCli={runningCli}
             cliOutput={cliOutput}
           />
-        </div>
       )}
     </div>
   );

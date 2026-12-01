@@ -649,7 +649,7 @@ export function TelemetryChartsGrid({
                 System Diagnostics
               </h2>
               <p className="truncate text-[11px] text-[var(--text-muted)]">
-                friday-doctor health checks
+                friday-doctor
               </p>
             </div>
           </div>
@@ -658,7 +658,7 @@ export function TelemetryChartsGrid({
             type="button"
             onClick={onHealDoctor}
             disabled={healingDoctor}
-            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--surface-2)] px-2 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-3)] disabled:opacity-50"
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-3)] disabled:opacity-50"
           >
             <Wrench
               className={healingDoctor ? "size-3 animate-spin" : "size-3"}
@@ -726,14 +726,16 @@ export function TelemetryChartsGrid({
 
           <div className="mt-2 flex items-center justify-between border-t border-[var(--border-subtle)] pt-2 text-[11px] text-[var(--text-muted)]">
             <span>{doctor?.timestamp || "Awaiting sync"}</span>
-            <button
-              type="button"
-              onClick={onSyncRadar}
-              disabled={radarSyncing}
-              className="font-medium text-[var(--accent-soft)] hover:text-[var(--text-primary)] disabled:opacity-50"
-            >
-              {radarSyncing ? "Syncing..." : "Sync All"}
-            </button>
+            {doctor && doctor.checks.length > 0 && (
+              <button
+                type="button"
+                onClick={onSyncRadar}
+                disabled={radarSyncing}
+                className="font-medium text-[var(--accent-soft)] hover:text-[var(--text-primary)] disabled:opacity-50"
+              >
+                {radarSyncing ? "Syncing..." : "Sync All"}
+              </button>
+            )}
           </div>
         </div>
       </motion.article>

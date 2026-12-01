@@ -48,6 +48,7 @@ import type {
 
 export interface IntelOperationsPanelProps {
   intel: IntelStatusResponse | null;
+  embedded?: boolean;
   crawling: boolean;
   onTriggerCrawl: (categories?: string[]) => void;
   onUpdateNodeStatus: (
@@ -157,6 +158,7 @@ function InventoryMetric({
 
 export function IntelOperationsPanel({
   intel,
+  embedded = false,
   crawling,
   onTriggerCrawl,
   onUpdateNodeStatus,
@@ -421,38 +423,42 @@ export function IntelOperationsPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() =>
-              onToggleScheduler(!(progress?.auto_scheduler ?? false))
-            }
-            className={cn(
-              "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors",
-              progress?.auto_scheduler
-                ? "border-[var(--accent-signal)] bg-[var(--accent-signal)]/15 text-[var(--text-primary)]"
-                : "border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]",
-            )}
-          >
-            <Activity className="size-3.5" strokeWidth={1.5} />
-            <span>{progress?.auto_scheduler ? "Auto 30m: On" : "Auto 30m: Off"}</span>
-          </button>
+          {!embedded && (
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  onToggleScheduler(!(progress?.auto_scheduler ?? false))
+                }
+                className={cn(
+                  "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors",
+                  progress?.auto_scheduler
+                    ? "border-[var(--accent-signal)] bg-[var(--accent-signal)]/15 text-[var(--text-primary)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]",
+                )}
+              >
+                <Activity className="size-3.5" strokeWidth={1.5} />
+                <span>{progress?.auto_scheduler ? "Auto 30m: On" : "Auto 30m: Off"}</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() =>
-              onTriggerCrawl(
-                selectedCategory === "all" ? undefined : [selectedCategory],
-              )
-            }
-            disabled={isWorking || guard?.allow_crawl === false}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-2)] px-3 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-3)] disabled:opacity-45"
-          >
-            <RefreshCw
-              className={isWorking ? "size-3.5 animate-spin" : "size-3.5"}
-              strokeWidth={1.5}
-            />
-            <span>{isWorking ? "Crawling..." : "Crawl Now"}</span>
-          </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onTriggerCrawl(
+                    selectedCategory === "all" ? undefined : [selectedCategory],
+                  )
+                }
+                disabled={isWorking || guard?.allow_crawl === false}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-2)] px-3 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--surface-3)] disabled:opacity-45"
+              >
+                <RefreshCw
+                  className={isWorking ? "size-3.5 animate-spin" : "size-3.5"}
+                  strokeWidth={1.5}
+                />
+                <span>{isWorking ? "Crawling..." : "Crawl Now"}</span>
+              </button>
+            </>
+          )}
 
           <button
             type="button"

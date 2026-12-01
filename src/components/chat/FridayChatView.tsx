@@ -998,7 +998,7 @@ export function FridayChatView({
               </span>
               <span
                 title={`Active AI: ${activeModelTitle} (${engineLabel}) · Active Voice: ${voice.activeVoiceLabel} [${voice.ttsBackend.toUpperCase()}]${voice.openclawSynced ? " · Synced with OpenClaw" : ""}`}
-                className="inline-flex max-w-[260px] items-center gap-1.5 truncate rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)]"
+                className="inline-flex max-w-[420px] items-center gap-1.5 truncate rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 py-0.5 text-[11px] text-[var(--text-secondary)] xl:max-w-[520px]"
               >
                 <span className="font-mono text-[10px] text-[var(--accent-soft)]">
                   ACTIVE
