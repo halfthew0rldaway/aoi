@@ -580,6 +580,22 @@ def test_failed_schedule_does_not_block_weather_and_device_reads(tmp_path, monke
     assert done["usage"]["incomplete_read_tools"] == ["get_campus_schedule"]
 
 
+def test_unavailable_device_health_is_reported_incomplete(tmp_path, monkeypatch) -> None:
+    names = ["check_commute_weather", "get_campus_schedule", "check_all_devices_health"]
+    _requests, executed, _peak_active, done, _arguments = _run_mixed_read_turn(
+        tmp_path,
+        monkeypatch,
+        [names],
+        failed_tools={"check_all_devices_health"},
+    )
+
+    assert set(executed) == set(names)
+    assert done["usage"]["completed_read_tools"] == ["check_commute_weather", "get_campus_schedule"]
+    assert done["usage"]["incomplete_read_tools"] == ["check_all_devices_health"]
+    assert "couldn't complete the requested device health checks" in done["full_text"].casefold()
+    assert "all devices are healthy" not in done["full_text"].casefold()
+
+
 def test_model_candidate_failover_receives_completed_read_results(tmp_path, monkeypatch) -> None:
     requested = ["check_commute_weather", "get_campus_schedule", "check_all_devices_health"]
     requests, executed, _peak_active, done, _arguments = _run_mixed_read_turn(
