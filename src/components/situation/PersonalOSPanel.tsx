@@ -2,6 +2,7 @@ import * as React from "react";
 import { Bell, Compass, Inbox, Layers, Plus, RefreshCw, ShieldCheck, Target } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
+import { PaginationControls } from "@/components/ui/pagination-controls";
 import { ApiAuthError, nexusApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type {
@@ -34,6 +35,10 @@ export function PersonalOSPanel({ onAuthRequired }: PersonalOSPanelProps) {
   const [inboxText, setInboxText] = React.useState("");
   const [inboxStatus, setInboxStatus] = React.useState<string | null>(null);
   const [ambientOn, setAmbientOn] = React.useState(false);
+  const [goalsPage, setGoalsPage] = React.useState(1);
+  const [projectsPage, setProjectsPage] = React.useState(1);
+  const [noticesPage, setNoticesPage] = React.useState(1);
+  const [rulesPage, setRulesPage] = React.useState(1);
 
   const loadAll = React.useCallback(async (refreshWorld = false) => {
     if (IS_JSDOM) return;
@@ -214,8 +219,8 @@ export function PersonalOSPanel({ onAuthRequired }: PersonalOSPanelProps) {
 
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             <div className="space-y-2">
-              <div className="text-xs font-medium text-[var(--text-secondary)]">Active Goals</div>
-              {goals.slice(0, 5).map((g) => (
+              <div className="text-xs font-medium text-[var(--text-secondary)]">Active Goals ({goals.length})</div>
+              {goals.slice((goalsPage - 1) * 5, goalsPage * 5).map((g) => (
                 <div key={g.id} className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5 text-xs">
                   <div className="flex items-center justify-between">
                     <span className="font-medium text-[var(--text-primary)]">{g.title}</span>
@@ -223,10 +228,11 @@ export function PersonalOSPanel({ onAuthRequired }: PersonalOSPanelProps) {
                   </div>
                 </div>
               ))}
+              <PaginationControls page={goalsPage} pageSize={5} totalItems={goals.length} onPageChange={setGoalsPage} itemLabel="goals" />
             </div>
             <div className="space-y-2">
-              <div className="text-xs font-medium text-[var(--text-secondary)]">Tracked Projects</div>
-              {projects.slice(0, 5).map((p) => (
+              <div className="text-xs font-medium text-[var(--text-secondary)]">Tracked Projects ({projects.length})</div>
+              {projects.slice((projectsPage - 1) * 5, projectsPage * 5).map((p) => (
                 <div key={p.id} className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5 text-xs">
                   <div className="flex items-center justify-between">
                     <span className="font-medium text-[var(--text-primary)]">{p.name}</span>
@@ -235,6 +241,7 @@ export function PersonalOSPanel({ onAuthRequired }: PersonalOSPanelProps) {
                   {p.summary && <p className="mt-1 text-[11px] text-[var(--text-muted)]">{p.summary}</p>}
                 </div>
               ))}
+              <PaginationControls page={projectsPage} pageSize={5} totalItems={projects.length} onPageChange={setProjectsPage} itemLabel="projects" />
             </div>
           </div>
         </div>
@@ -244,7 +251,7 @@ export function PersonalOSPanel({ onAuthRequired }: PersonalOSPanelProps) {
         <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[var(--text-secondary)]">Proactive Feed</span>
+              <span className="text-xs font-medium text-[var(--text-secondary)]">Proactive Feed ({notices.length})</span>
               <button
                 type="button"
                 onClick={() => void nexusApi.evaluateProactive().then(() => loadAll(false))}
@@ -253,7 +260,7 @@ export function PersonalOSPanel({ onAuthRequired }: PersonalOSPanelProps) {
                 Evaluate Now
               </button>
             </div>
-            {notices.slice(0, 4).map((n) => (
+            {notices.slice((noticesPage - 1) * 4, noticesPage * 4).map((n) => (
               <div key={n.id} className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5 text-xs">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium text-[var(--text-primary)]">{n.title}</span>
@@ -267,10 +274,11 @@ export function PersonalOSPanel({ onAuthRequired }: PersonalOSPanelProps) {
                 </div>
               </div>
             ))}
+            <PaginationControls page={noticesPage} pageSize={4} totalItems={notices.length} onPageChange={setNoticesPage} itemLabel="notices" />
           </div>
           <div className="space-y-2">
-            <div className="text-xs font-medium text-[var(--text-secondary)]">Event-Driven Automation Rules</div>
-            {rules.slice(0, 5).map((r) => (
+            <div className="text-xs font-medium text-[var(--text-secondary)]">Event-Driven Automation Rules ({rules.length})</div>
+            {rules.slice((rulesPage - 1) * 5, rulesPage * 5).map((r) => (
               <div key={r.id} className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5 text-xs">
                 <div className="flex items-center justify-between">
                   <span className="font-medium text-[var(--text-primary)]">{r.name}</span>
@@ -281,6 +289,7 @@ export function PersonalOSPanel({ onAuthRequired }: PersonalOSPanelProps) {
                 </div>
               </div>
             ))}
+            <PaginationControls page={rulesPage} pageSize={5} totalItems={rules.length} onPageChange={setRulesPage} itemLabel="rules" />
           </div>
         </div>
       )}

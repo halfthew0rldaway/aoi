@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { PaginationControls } from "@/components/ui/pagination-controls";
 import { Skeleton } from "@/components/ui/skeleton";
 import { nexusApi, requiresCredentialPrompt } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -92,6 +93,10 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
   // College Workspace state
   const [collegeData, setCollegeData] = React.useState<GoogleCollegeOverviewResponse | null>(null);
   const [collegeLoading, setCollegeLoading] = React.useState(false);
+  const [indexedPage, setIndexedPage] = React.useState(1);
+  const [collegeEventsPage, setCollegeEventsPage] = React.useState(1);
+  const [collegeAssignmentsPage, setCollegeAssignmentsPage] = React.useState(1);
+  const [collegeEmailsPage, setCollegeEmailsPage] = React.useState(1);
 
   const loadAccounts = React.useCallback(async () => {
     setLoading(true);
@@ -997,40 +1002,51 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
                 No documents indexed locally for this account yet. Select folders or files in Drive Explorer and run Sync Selected.
               </div>
             ) : (
-              <div className="divide-y divide-[var(--border-subtle)]">
-                {indexedDocs.map((doc) => (
-                  <div key={doc.doc_key} className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs">
-                    <div className="min-w-0">
-                      <div className="truncate font-medium text-[var(--text-primary)]">{doc.file_name}</div>
-                      <div className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
-                        {doc.doc_path} · {doc.chunk_count} sections · indexed {doc.indexed_at.slice(0, 16).replace("T", " ")}
+              <>
+                <div className="divide-y divide-[var(--border-subtle)]">
+                  {indexedDocs.slice((indexedPage - 1) * 8, indexedPage * 8).map((doc) => (
+                    <div key={doc.doc_key} className="flex items-center justify-between gap-3 px-4 py-2.5 text-xs">
+                      <div className="min-w-0">
+                        <div className="truncate font-medium text-[var(--text-primary)]">{doc.file_name}</div>
+                        <div className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                          {doc.doc_path} · {doc.chunk_count} sections · indexed {doc.indexed_at.slice(0, 16).replace("T", " ")}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <a
+                          href={doc.source_url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="text-[11px] text-[var(--accent-soft)] hover:underline"
+                        >
+                          Open
+                        </a>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={async () => {
+                            await nexusApi.removeGoogleIndexedDoc(doc.account_key, doc.file_id);
+                            await loadIndex(activeAccount.account_key);
+                            await loadAccounts();
+                          }}
+                        >
+                          <Trash2 className="size-3.5" />
+                          <span>Remove Index</span>
+                        </Button>
                       </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-2">
-                      <a
-                        href={doc.source_url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-[11px] text-[var(--accent-soft)] hover:underline"
-                      >
-                        Open
-                      </a>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={async () => {
-                          await nexusApi.removeGoogleIndexedDoc(doc.account_key, doc.file_id);
-                          await loadIndex(activeAccount.account_key);
-                          await loadAccounts();
-                        }}
-                      >
-                        <Trash2 className="size-3.5" />
-                        <span>Remove Index</span>
-                      </Button>
-                    </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+                <div className="px-4 pb-3">
+                  <PaginationControls
+                    page={indexedPage}
+                    pageSize={8}
+                    totalItems={indexedDocs.length}
+                    onPageChange={setIndexedPage}
+                    itemLabel="indexed documents"
+                  />
+                </div>
+              </>
             )}
           </section>
         </div>
@@ -1081,23 +1097,32 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
                 {(collegeData?.events ?? []).length === 0 ? (
                   <p className="text-[var(--text-muted)]">No upcoming events retrieved.</p>
                 ) : (
-                  (collegeData?.events ?? []).map((ev) => (
-                    <div key={ev.id} className="border-b border-[var(--border-subtle)] pb-2">
-                      <div className="font-medium text-[var(--text-primary)]">{ev.summary}</div>
-                      <div className="font-mono-tabular text-[11px] text-[var(--text-muted)]">{ev.start}</div>
-                      {ev.meet_link && (
-                        <a
-                          href={ev.meet_link}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="mt-1 inline-flex items-center gap-1 text-[11px] text-emerald-300 hover:underline"
-                        >
-                          <Video className="size-3" />
-                          <span>Join Google Meet</span>
-                        </a>
-                      )}
-                    </div>
-                  ))
+                  <>
+                    {(collegeData?.events ?? []).slice((collegeEventsPage - 1) * 5, collegeEventsPage * 5).map((ev) => (
+                      <div key={ev.id} className="border-b border-[var(--border-subtle)] pb-2">
+                        <div className="font-medium text-[var(--text-primary)]">{ev.summary}</div>
+                        <div className="font-mono-tabular text-[11px] text-[var(--text-muted)]">{ev.start}</div>
+                        {ev.meet_link && (
+                          <a
+                            href={ev.meet_link}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="mt-1 inline-flex items-center gap-1 text-[11px] text-emerald-300 hover:underline"
+                          >
+                            <Video className="size-3" />
+                            <span>Join Google Meet</span>
+                          </a>
+                        )}
+                      </div>
+                    ))}
+                    <PaginationControls
+                      page={collegeEventsPage}
+                      pageSize={5}
+                      totalItems={(collegeData?.events ?? []).length}
+                      onPageChange={setCollegeEventsPage}
+                      itemLabel="events"
+                    />
+                  </>
                 )}
               </section>
 
@@ -1109,14 +1134,23 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
                 {(collegeData?.assignments ?? []).length === 0 ? (
                   <p className="text-[var(--text-muted)]">No active Classroom assignments retrieved.</p>
                 ) : (
-                  (collegeData?.assignments ?? []).map((a) => (
-                    <div key={a.id} className="border-b border-[var(--border-subtle)] pb-2">
-                      <div className="font-medium text-[var(--text-primary)]">{a.title}</div>
-                      <div className="text-[11px] text-[var(--text-muted)]">
-                        {a.course} · Due: {a.due_date || "No due date"}
+                  <>
+                    {(collegeData?.assignments ?? []).slice((collegeAssignmentsPage - 1) * 5, collegeAssignmentsPage * 5).map((a) => (
+                      <div key={a.id} className="border-b border-[var(--border-subtle)] pb-2">
+                        <div className="font-medium text-[var(--text-primary)]">{a.title}</div>
+                        <div className="text-[11px] text-[var(--text-muted)]">
+                          {a.course} · Due: {a.due_date || "No due date"}
+                        </div>
                       </div>
-                    </div>
-                  ))
+                    ))}
+                    <PaginationControls
+                      page={collegeAssignmentsPage}
+                      pageSize={5}
+                      totalItems={(collegeData?.assignments ?? []).length}
+                      onPageChange={setCollegeAssignmentsPage}
+                      itemLabel="deadlines"
+                    />
+                  </>
                 )}
               </section>
 
@@ -1128,19 +1162,28 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
                 {(collegeData?.emails ?? []).length === 0 ? (
                   <p className="text-[var(--text-muted)]">No recent emails retrieved.</p>
                 ) : (
-                  (collegeData?.emails ?? []).map((em) => (
-                    <div key={em.id} className="border-b border-[var(--border-subtle)] pb-2">
-                      <a
-                        href={em.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="font-medium text-[var(--text-primary)] hover:text-[var(--accent-soft)]"
-                      >
-                        {em.subject}
-                      </a>
-                      <div className="truncate text-[11px] text-[var(--text-muted)]">{em.from}</div>
-                    </div>
-                  ))
+                  <>
+                    {(collegeData?.emails ?? []).slice((collegeEmailsPage - 1) * 5, collegeEmailsPage * 5).map((em) => (
+                      <div key={em.id} className="border-b border-[var(--border-subtle)] pb-2">
+                        <a
+                          href={em.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="font-medium text-[var(--text-primary)] hover:text-[var(--accent-soft)]"
+                        >
+                          {em.subject}
+                        </a>
+                        <div className="truncate text-[11px] text-[var(--text-muted)]">{em.from}</div>
+                      </div>
+                    ))}
+                    <PaginationControls
+                      page={collegeEmailsPage}
+                      pageSize={5}
+                      totalItems={(collegeData?.emails ?? []).length}
+                      onPageChange={setCollegeEmailsPage}
+                      itemLabel="emails"
+                    />
+                  </>
                 )}
               </section>
             </div>

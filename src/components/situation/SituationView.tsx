@@ -1,5 +1,5 @@
 import * as React from "react";
-import { ArrowUpRight, Layers, Radar, RefreshCw } from "lucide-react";
+import { Activity, ArrowUpRight, Calendar, Layers, Radar, RefreshCw } from "lucide-react";
 
 import { CampusCommutePanel } from "@/components/situation/CampusCommutePanel";
 import { NodeInspectorDrawer } from "@/components/situation/NodeInspectorDrawer";
@@ -9,6 +9,11 @@ import { PersonalOSPanel } from "@/components/situation/PersonalOSPanel";
 import { PocketDockPanel } from "@/components/situation/PocketDockPanel";
 import { TelemetryChartsGrid } from "@/components/situation/TelemetryChartsGrid";
 import { TelemetryStrip } from "@/components/situation/TelemetryStrip";
+import { WorkerActivityPanel } from "@/components/situation/WorkerActivityPanel";
+
+const LazyAdvancedCalendarView = React.lazy(
+  () => import("@/components/situation/AdvancedCalendarView"),
+);
 import { Badge } from "@/components/ui/badge";
 import {
   useIntelOperations,
@@ -73,7 +78,26 @@ export function SituationView({
   );
   const [radarSyncing, setRadarSyncing] = React.useState(false);
   const [healingDoctor, setHealingDoctor] = React.useState(false);
+  const [commandTab, setCommandTab] = React.useState<"workers" | "calendar">("workers");
+  const [runningWorkerJobId, setRunningWorkerJobId] = React.useState<string | null>(null);
   const autoSyncedRef = React.useRef(false);
+
+  const handleRunWorkerJob = React.useCallback(
+    async (jobId: string) => {
+      setRunningWorkerJobId(jobId);
+      try {
+        await nexusApi.runAutomation(jobId);
+        onRefreshAll();
+      } catch (error) {
+        if (error instanceof ApiAuthError) {
+          onAuthRequired();
+        }
+      } finally {
+        setRunningWorkerJobId(null);
+      }
+    },
+    [onAuthRequired, onRefreshAll],
+  );
 
   const fallbackIntelOps = useIntelOperations({
     enabled: !intelOps,
@@ -266,6 +290,65 @@ export function SituationView({
         onSelectNode={onSelectNode}
         onSyncRadar={() => void handleSyncRadar()}
       />
+
+      {/* Promoted Living Command Center: Activity City + Workers + Workflow + Interactive Calendar */}
+      <section aria-label="Living Workers and Calendar" className="surface-card space-y-4 p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
+          <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-1" role="tablist" aria-label="Dashboard command center">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={commandTab === "workers"}
+              onClick={() => setCommandTab("workers")}
+              className={`inline-flex min-h-8 items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors ${
+                commandTab === "workers"
+                  ? "bg-[var(--surface-3)] text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Activity className="size-3.5 text-emerald-300" aria-hidden="true" />
+              <span>Activity City &amp; Workers</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={commandTab === "calendar"}
+              onClick={() => setCommandTab("calendar")}
+              className={`inline-flex min-h-8 items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors ${
+                commandTab === "calendar"
+                  ? "bg-[var(--surface-3)] text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Calendar className="size-3.5 text-[var(--accent-soft)]" aria-hidden="true" />
+              <span>Interactive Calendar</span>
+            </button>
+          </div>
+          <span className="text-xs text-[var(--text-muted)]">
+            {commandTab === "workers"
+              ? "Live background workers, isometric skyline & workflow graph"
+              : "FullCalendar · PocketDock tasks · Google Calendar sync"}
+          </span>
+        </div>
+
+        {commandTab === "workers" ? (
+          <WorkerActivityPanel
+            onAuthRequired={onAuthRequired}
+            onRunAutomation={(jobId) => void handleRunWorkerJob(jobId)}
+            runningJobId={runningWorkerJobId}
+          />
+        ) : (
+          <React.Suspense
+            fallback={
+              <div className="flex min-h-64 items-center justify-center text-xs text-[var(--text-muted)]">
+                Loading interactive calendar…
+              </div>
+            }
+          >
+            <LazyAdvancedCalendarView onAuthRequired={onAuthRequired} />
+          </React.Suspense>
+        )}
+      </section>
 
       <TelemetryChartsGrid
         liveTelemetry={liveTelemetry}

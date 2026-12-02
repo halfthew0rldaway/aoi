@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { PaginationControls } from "@/components/ui/pagination-controls";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ApiAuthError, nexusApi, requiresCredentialPrompt } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -134,6 +135,15 @@ export function CapabilitiesManagerView({
   const [kindFilter, setKindFilter] = React.useState<KindFilter>("all");
   const [statusFilter, setStatusFilter] = React.useState<StatusFilter>("all");
   const [expandedIds, setExpandedIds] = React.useState<Set<string>>(() => new Set());
+  const [aoiPage, setAoiPage] = React.useState(1);
+  const [pluginsPage, setPluginsPage] = React.useState(1);
+  const [skillsPage, setSkillsPage] = React.useState(1);
+
+  React.useEffect(() => {
+    setAoiPage(1);
+    setPluginsPage(1);
+    setSkillsPage(1);
+  }, [query, kindFilter, statusFilter, activeTab]);
 
   const loadRegistry = React.useCallback(async (forceRefresh = false) => {
     if (forceRefresh) {
@@ -571,8 +581,9 @@ export function CapabilitiesManagerView({
               No AOI capabilities match the current filter.
             </div>
           ) : (
-            <div className="divide-y divide-[var(--border-subtle)]">
-              {filteredAoi.map((cap: AoiNativeCapability) => {
+            <>
+              <div className="divide-y divide-[var(--border-subtle)]">
+                {filteredAoi.slice((aoiPage - 1) * 8, aoiPage * 8).map((cap: AoiNativeCapability) => {
                 const expanded = expandedIds.has(cap.id);
                 return (
                   <div key={cap.id} className="px-4 py-3.5">
@@ -693,7 +704,17 @@ export function CapabilitiesManagerView({
                   </div>
                 );
               })}
-            </div>
+              </div>
+              <div className="px-4 pb-3">
+                <PaginationControls
+                  page={aoiPage}
+                  pageSize={8}
+                  totalItems={filteredAoi.length}
+                  onPageChange={setAoiPage}
+                  itemLabel="capabilities"
+                />
+              </div>
+            </>
           )}
         </section>
       )}
@@ -718,8 +739,9 @@ export function CapabilitiesManagerView({
               No OpenClaw plugins match the current filter.
             </div>
           ) : (
-            <div className="divide-y divide-[var(--border-subtle)]">
-              {filteredPlugins.map((plugin: OpenClawPluginRecord) => {
+            <>
+              <div className="divide-y divide-[var(--border-subtle)]">
+                {filteredPlugins.slice((pluginsPage - 1) * 8, pluginsPage * 8).map((plugin: OpenClawPluginRecord) => {
                 const expanded = expandedIds.has(`oc:${plugin.id}`);
                 const st = resolvePluginStatus(plugin);
                 const firstReadOnlyTool = plugin.tools.find(
@@ -948,7 +970,17 @@ export function CapabilitiesManagerView({
                   </div>
                 );
               })}
-            </div>
+              </div>
+              <div className="px-4 pb-3">
+                <PaginationControls
+                  page={pluginsPage}
+                  pageSize={8}
+                  totalItems={filteredPlugins.length}
+                  onPageChange={setPluginsPage}
+                  itemLabel="plugins"
+                />
+              </div>
+            </>
           )}
         </section>
       )}
@@ -969,7 +1001,7 @@ export function CapabilitiesManagerView({
           </div>
 
           <div className="divide-y divide-[var(--border-subtle)]">
-            {filteredSkills.map((skill) => (
+            {filteredSkills.slice((skillsPage - 1) * 10, skillsPage * 10).map((skill) => (
               <div
                 key={skill.slug}
                 className="flex flex-col gap-2 px-4 py-3 sm:flex-row sm:items-center sm:justify-between"
@@ -1004,6 +1036,15 @@ export function CapabilitiesManagerView({
                 )}
               </div>
             ))}
+          </div>
+          <div className="px-4 pb-3">
+            <PaginationControls
+              page={skillsPage}
+              pageSize={10}
+              totalItems={filteredSkills.length}
+              onPageChange={setSkillsPage}
+              itemLabel="skills"
+            />
           </div>
         </section>
       )}
