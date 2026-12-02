@@ -221,6 +221,19 @@ class GoogleDriveMoveRequest(BaseModel):
     target_folder_id: str = Field(min_length=1, max_length=160)
 
 
+class GoogleDriveStarRequest(BaseModel):
+    starred: bool = True
+
+
+class GoogleDriveCopyRequest(BaseModel):
+    name: str | None = Field(default=None, max_length=160)
+    parent_id: str | None = Field(default=None, max_length=160)
+
+
+class GoogleDriveTrashRequest(BaseModel):
+    trashed: bool = True
+
+
 class GoogleDriveUploadFileRequest(BaseModel):
     file_name: str = Field(min_length=1, max_length=160)
     mime_type: str = Field(default="application/octet-stream", max_length=120)

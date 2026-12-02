@@ -377,3 +377,83 @@ def test_friday_dynamic_discovery_selects_google_tools() -> None:
     assert payload["ok"] is True
     assert "google_drive_action" in names
     assert "search_google_drive_knowledge" in names
+
+
+def test_universal_rich_preview_and_folder_stats_and_star_copy_trash(tmp_path: Path) -> None:
+    import io
+    import zipfile
+
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w") as zf:
+        zf.writestr("src/app.py", "print('hello')")
+    zip_bytes = zip_buf.getvalue()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if "/drive/v3/files/img-1" in url:
+            return httpx.Response(200, json={"id": "img-1", "name": "photo.png", "mimeType": "image/png", "size": "2048"})
+        if "/drive/v3/files/vid-1" in url:
+            return httpx.Response(200, json={"id": "vid-1", "name": "lecture.mp4", "mimeType": "video/mp4", "size": "500000000"})
+        if "/drive/v3/files/csv-1" in url and "alt=media" in url:
+            return httpx.Response(200, content=b"Name,Score\nBleu,98\nAlex,92\n")
+        if "/drive/v3/files/csv-1" in url:
+            return httpx.Response(200, json={"id": "csv-1", "name": "grades.csv", "mimeType": "text/csv", "size": "40"})
+        if "/drive/v3/files/zip-1" in url and "alt=media" in url:
+            return httpx.Response(200, content=zip_bytes)
+        if "/drive/v3/files/zip-1" in url:
+            return httpx.Response(200, json={"id": "zip-1", "name": "code.zip", "mimeType": "application/zip", "size": str(len(zip_bytes))})
+        if "/drive/v3/files/py-1" in url and "alt=media" in url:
+            return httpx.Response(200, content=b"def hi():\n    return 42\n")
+        if "/drive/v3/files/py-1" in url:
+            return httpx.Response(200, json={"id": "py-1", "name": "main.py", "mimeType": "text/x-python", "size": "24"})
+        if "/drive/v3/files/f-act/copy" in url and request.method == "POST":
+            return httpx.Response(200, json={"id": "f-copy", "name": "Copy of doc"})
+        if "/drive/v3/files/f-act" in url and request.method == "PATCH":
+            return httpx.Response(200, json={"id": "f-act", "starred": True, "trashed": True})
+        if "/drive/v3/files" in url and "in+parents" in url:
+            return httpx.Response(
+                200,
+                json={
+                    "files": [
+                        {"id": "c1", "mimeType": "application/pdf", "size": "1000"},
+                        {"id": "c2", "mimeType": "application/vnd.google-apps.document"},
+                        {"id": "c3", "mimeType": "application/vnd.google-apps.folder"},
+                    ]
+                },
+            )
+        return httpx.Response(200, json={})
+
+    engine = GoogleWorkspaceEngine(tmp_path, http_transport=httpx.MockTransport(handler))
+    _seed_connected_account(
+        engine,
+        "personal_drive",
+        google_sub="sub-p",
+        email="bleu@gmail.com",
+        scopes=[SCOPE_DRIVE_READONLY, SCOPE_DRIVE_FILE],
+    )
+
+    async def _run() -> None:
+        img = await engine.preview_drive_file_rich("personal_drive", "img-1")
+        assert img["ok"] and img["kind"] == "image" and img["stream_url"].endswith("/stream")
+
+        vid = await engine.preview_drive_file_rich("personal_drive", "vid-1")
+        assert vid["ok"] and vid["kind"] == "video"
+
+        csv_p = await engine.preview_drive_file_rich("personal_drive", "csv-1")
+        assert csv_p["ok"] and csv_p["kind"] == "spreadsheet" and csv_p["sheets"][0]["total_rows"] == 2
+
+        zip_p = await engine.preview_drive_file_rich("personal_drive", "zip-1")
+        assert zip_p["ok"] and zip_p["kind"] == "archive" and zip_p["entries"][0]["name"] == "src/app.py"
+
+        py_p = await engine.preview_drive_file_rich("personal_drive", "py-1")
+        assert py_p["ok"] and py_p["kind"] == "code" and py_p["language"] == "py"
+
+        stats = await engine.get_folder_stats("personal_drive", "folder-1", recursive=False)
+        assert stats["ok"] and stats["immediate_files"] == 2 and stats["immediate_folders"] == 1 and stats["immediate_size_bytes"] == 1000
+
+        assert (await engine.star_drive_file("personal_drive", "f-act", starred=True))["ok"] is True
+        assert (await engine.copy_drive_file("personal_drive", "f-act"))["ok"] is True
+        tr = await engine.trash_drive_file("personal_drive", "f-act", trashed=True)
+        assert tr["ok"] is True and tr["reversible"] is True
+
+    asyncio.run(_run())

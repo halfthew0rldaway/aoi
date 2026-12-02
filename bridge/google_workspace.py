@@ -212,6 +212,7 @@ class GoogleWorkspaceEngine:
         self._schema_ready = False
         self._pending_oauth_states: dict[str, dict[str, Any]] = {}
         self._active_syncs: set[str] = set()
+        self._folder_stats_cache: dict[str, tuple[float, dict[str, Any]]] = {}
         if auto_init:
             self.ensure_schema()
 
@@ -1573,6 +1574,7 @@ class GoogleWorkspaceEngine:
         query: str | None = None,
         recent: bool = False,
         shared_with_me: bool = False,
+        starred: bool = False,
         mime_filter: str | None = None,
         page_token: str | None = None,
         page_size: int = 30,
@@ -1587,6 +1589,8 @@ class GoogleWorkspaceEngine:
         if query and query.strip():
             safe_q = query.strip().replace("\\", "\\\\").replace("'", "\\'")
             q_parts.append(f"name contains '{safe_q}'")
+        elif starred:
+            q_parts.append("starred = true")
         elif shared_with_me:
             q_parts.append("sharedWithMe = true")
         elif not recent:
@@ -1601,15 +1605,23 @@ class GoogleWorkspaceEngine:
         elif mf == "pdf":
             q_parts.append("mimeType = 'application/pdf'")
         elif mf == "sheets":
-            q_parts.append(f"mimeType = '{GOOGLE_SHEET_MIME}'")
+            q_parts.append(f"(mimeType = '{GOOGLE_SHEET_MIME}' or mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' or mimeType = 'text/csv')")
         elif mf == "slides":
-            q_parts.append(f"mimeType = '{GOOGLE_SLIDE_MIME}'")
+            q_parts.append(f"(mimeType = '{GOOGLE_SLIDE_MIME}' or mimeType = 'application/vnd.openxmlformats-officedocument.presentationml.presentation')")
+        elif mf == "images":
+            q_parts.append("mimeType contains 'image/'")
+        elif mf == "media":
+            q_parts.append("(mimeType contains 'video/' or mimeType contains 'audio/')")
 
         params: dict[str, Any] = {
             "q": " and ".join(q_parts),
             "pageSize": max(1, min(100, int(page_size))),
-            "orderBy": "modifiedTime desc" if (recent or shared_with_me) else order_by,
-            "fields": "nextPageToken,files(id,name,mimeType,size,modifiedTime,webViewLink,iconLink,parents,capabilities(canEdit,canDownload))",
+            "orderBy": "modifiedTime desc" if (recent or shared_with_me or starred) else order_by,
+            "fields": (
+                "nextPageToken,files(id,name,mimeType,fileExtension,size,createdTime,modifiedTime,"
+                "webViewLink,thumbnailLink,iconLink,parents,starred,shared,"
+                "owners(displayName,emailAddress),capabilities(canEdit,canDownload,canTrash))"
+            ),
             "supportsAllDrives": "true",
             "includeItemsFromAllDrives": "true",
         }
@@ -1634,16 +1646,28 @@ class GoogleWorkspaceEngine:
         for f in data.get("files") or []:
             fid = str(f.get("id") or "")
             mime = str(f.get("mimeType") or "")
+            owners = f.get("owners") or []
+            primary_owner = owners[0] if owners and isinstance(owners[0], dict) else {}
+            caps = f.get("capabilities") if isinstance(f.get("capabilities"), dict) else {}
             files.append(
                 {
                     "id": fid,
                     "name": str(f.get("name") or ""),
                     "mime_type": mime,
+                    "extension": str(f.get("fileExtension") or "").lower() or None,
                     "is_folder": mime == GOOGLE_FOLDER_MIME,
                     "size_bytes": int(f["size"]) if f.get("size") is not None else None,
+                    "created_time": f.get("createdTime"),
                     "modified_time": f.get("modifiedTime"),
                     "web_view_link": f.get("webViewLink"),
+                    "thumbnail_link": f.get("thumbnailLink"),
                     "parents": f.get("parents") or [],
+                    "starred": bool(f.get("starred")),
+                    "shared": bool(f.get("shared")),
+                    "owner_name": primary_owner.get("displayName") or primary_owner.get("emailAddress"),
+                    "owner_email": primary_owner.get("emailAddress"),
+                    "can_edit": bool(caps.get("canEdit")),
+                    "can_trash": bool(caps.get("canTrash")),
                     "indexable": mime in SUPPORTED_INDEX_MIMES or mime == GOOGLE_FOLDER_MIME,
                     "selected_for_index": fid in selected_ids,
                     "indexed": fid in indexed_ids,
@@ -1695,6 +1719,465 @@ class GoogleWorkspaceEngine:
                 "truncated": len(text) > max_chars,
                 "preview": text[:max_chars],
             }
+
+    async def preview_drive_file_rich(
+        self,
+        account_key: str,
+        file_id: str,
+        *,
+        max_chars: int = 40_000,
+    ) -> dict[str, Any]:
+        """Universal structured preview classifier & parser (never executes files or extracts archives to disk)."""
+        import csv as _csv
+        import zipfile as _zipfile
+
+        token, err = await self._get_valid_access_token(account_key)
+        if err or not token:
+            return {"ok": False, "error": err or "account_not_connected"}
+
+        async with self._http_client(timeout=25.0) as client:
+            meta_r = await client.get(
+                f"{GOOGLE_DRIVE_API}/files/{urllib.parse.quote(file_id)}",
+                params={
+                    "fields": (
+                        "id,name,mimeType,fileExtension,size,createdTime,modifiedTime,"
+                        "webViewLink,thumbnailLink,starred,shared,owners(displayName,emailAddress)"
+                    )
+                },
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            if meta_r.status_code == 401:
+                self._mark_account_error(account_key, "unauthorized_or_revoked", status="expired")
+                return {"ok": False, "error": "reauthorization_required"}
+            if meta_r.status_code != 200:
+                return {"ok": False, "error": f"drive_meta_http_{meta_r.status_code}"}
+            meta = meta_r.json() or {}
+
+            name = str(meta.get("name") or file_id)
+            mime = str(meta.get("mimeType") or "")
+            ext = str(meta.get("fileExtension") or Path(name).suffix.lstrip(".")).lower()
+            size = int(meta["size"]) if meta.get("size") is not None else None
+            owners = meta.get("owners") or []
+            primary_owner = owners[0] if owners and isinstance(owners[0], dict) else {}
+            stream_url = f"/api/google/drive/{urllib.parse.quote(account_key)}/files/{urllib.parse.quote(file_id)}/stream"
+            download_url = f"/api/google/drive/{urllib.parse.quote(account_key)}/files/{urllib.parse.quote(file_id)}/download"
+
+            base: dict[str, Any] = {
+                "ok": True,
+                "account_key": account_key,
+                "file_id": file_id,
+                "name": name,
+                "mime_type": mime,
+                "extension": ext or None,
+                "size_bytes": size,
+                "created_time": meta.get("createdTime"),
+                "modified_time": meta.get("modifiedTime"),
+                "web_view_link": meta.get("webViewLink"),
+                "thumbnail_link": meta.get("thumbnailLink"),
+                "starred": bool(meta.get("starred")),
+                "shared": bool(meta.get("shared")),
+                "owner_name": primary_owner.get("displayName") or primary_owner.get("emailAddress"),
+                "stream_url": stream_url,
+                "download_url": download_url,
+                "trust_level": "untrusted_private_document",
+            }
+
+            # 1. Images (streamed via authenticated proxy; SVG rendered safely via <img>)
+            if mime.startswith("image/") and ext not in {"heic", "heif", "tiff", "tif"}:
+                return {**base, "kind": "image"}
+
+            # 2. Video & Audio (Range-streamed directly via /stream, never buffered in VPS RAM)
+            if mime.startswith("video/") or ext in {"mp4", "webm", "mov"}:
+                return {**base, "kind": "video"}
+            if mime.startswith("audio/") or ext in {"mp3", "wav", "ogg", "flac", "m4a"}:
+                return {**base, "kind": "audio"}
+
+            # 3. PDF & Google Slides (native browser PDF viewer via inline /stream)
+            if mime == "application/pdf" or mime == GOOGLE_SLIDE_MIME:
+                return {**base, "kind": "pdf"}
+
+            # 4. Google Docs (structured Docs API text + inline PDF stream option)
+            if mime == GOOGLE_DOC_MIME:
+                doc_res = await self.read_google_doc(account_key, file_id, max_chars=max_chars)
+                if doc_res.get("ok"):
+                    return {
+                        **base,
+                        "kind": "markdown",
+                        "content": doc_res.get("content", ""),
+                        "headings": doc_res.get("headings", []),
+                        "truncated": bool(doc_res.get("truncated")),
+                        "pdf_stream_url": stream_url,
+                    }
+                return {**base, "kind": "pdf"}
+
+            # 5. Spreadsheets: Google Sheets, XLSX, CSV, TSV
+            is_xlsx = mime == "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" or ext == "xlsx"
+            is_csv = mime in {"text/csv", "text/tab-separated-values"} or ext in {"csv", "tsv"}
+            if mime == GOOGLE_SHEET_MIME or is_xlsx or is_csv:
+                if size is not None and size > 15 * 1024 * 1024:
+                    return {**base, "kind": "unsupported", "reason": "Spreadsheet exceeds 15 MB inline preview limit."}
+                if mime == GOOGLE_SHEET_MIME:
+                    r = await client.get(
+                        f"{GOOGLE_DRIVE_API}/files/{urllib.parse.quote(file_id)}/export",
+                        params={"mimeType": "text/csv"},
+                        headers={"Authorization": f"Bearer {token}"},
+                    )
+                    if r.status_code != 200:
+                        return {**base, "kind": "unsupported", "reason": f"Sheet export HTTP {r.status_code}"}
+                    raw_csv = r.content.decode("utf-8", errors="replace")
+                    reader = list(_csv.reader(io.StringIO(raw_csv)))
+                    headers = reader[0][:30] if reader else []
+                    rows = [row[:30] for row in reader[1:251]]
+                    return {
+                        **base,
+                        "kind": "spreadsheet",
+                        "sheets": [{"name": name[:40], "headers": headers, "rows": rows, "total_rows": max(0, len(reader) - 1), "truncated": len(reader) > 251}],
+                    }
+                r = await client.get(
+                    f"{GOOGLE_DRIVE_API}/files/{urllib.parse.quote(file_id)}",
+                    params={"alt": "media"},
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                if r.status_code != 200:
+                    return {**base, "kind": "unsupported", "reason": f"Download HTTP {r.status_code}"}
+                if is_xlsx:
+                    import openpyxl
+
+                    wb = openpyxl.load_workbook(io.BytesIO(r.content), read_only=True, data_only=True)
+                    sheets_out = []
+                    for sname in wb.sheetnames[:8]:
+                        ws = wb[sname]
+                        all_rows = []
+                        total_r = 0
+                        for row in ws.iter_rows(values_only=True):
+                            total_r += 1
+                            if len(all_rows) < 251:
+                                all_rows.append(["" if v is None else str(v)[:200] for v in row[:30]])
+                        headers = all_rows[0] if all_rows else []
+                        sheets_out.append({
+                            "name": sname,
+                            "headers": headers,
+                            "rows": all_rows[1:],
+                            "total_rows": max(0, total_r - 1),
+                            "truncated": total_r > 251,
+                        })
+                    wb.close()
+                    return {**base, "kind": "spreadsheet", "sheets": sheets_out}
+                delim = "\t" if (ext == "tsv" or mime == "text/tab-separated-values") else ","
+                raw_csv = r.content.decode("utf-8", errors="replace")
+                reader = list(_csv.reader(io.StringIO(raw_csv), delimiter=delim))
+                headers = reader[0][:30] if reader else []
+                rows = [row[:30] for row in reader[1:251]]
+                return {
+                    **base,
+                    "kind": "spreadsheet",
+                    "sheets": [{"name": name[:40], "headers": headers, "rows": rows, "total_rows": max(0, len(reader) - 1), "truncated": len(reader) > 251}],
+                }
+
+            # 6. PowerPoint PPTX (slide-by-slide via python-pptx)
+            if mime == "application/vnd.openxmlformats-officedocument.presentationml.presentation" or ext == "pptx":
+                if size is not None and size > 20 * 1024 * 1024:
+                    return {**base, "kind": "unsupported", "reason": "Presentation exceeds 20 MB inline preview limit."}
+                r = await client.get(
+                    f"{GOOGLE_DRIVE_API}/files/{urllib.parse.quote(file_id)}",
+                    params={"alt": "media"},
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                if r.status_code != 200:
+                    return {**base, "kind": "unsupported", "reason": f"Download HTTP {r.status_code}"}
+                from pptx import Presentation
+
+                prs = Presentation(io.BytesIO(r.content))
+                slides_out = []
+                for idx, slide in enumerate(prs.slides, start=1):
+                    if idx > 80:
+                        break
+                    title_text = ""
+                    bullets: list[str] = []
+                    for shape in slide.shapes:
+                        if not shape.has_text_frame:
+                            continue
+                        txt = shape.text_frame.text.strip()
+                        if not txt:
+                            continue
+                        if shape == slide.shapes.title and not title_text:
+                            title_text = txt[:160]
+                        else:
+                            for line in txt.splitlines():
+                                clean_line = line.strip()
+                                if clean_line:
+                                    bullets.append(clean_line[:300])
+                    notes_text = ""
+                    try:
+                        if slide.has_notes_slide and slide.notes_slide.notes_text_frame:
+                            notes_text = slide.notes_slide.notes_text_frame.text.strip()[:600]
+                    except Exception:
+                        pass
+                    slides_out.append({
+                        "index": idx,
+                        "title": title_text or f"Slide {idx}",
+                        "bullets": bullets[:25],
+                        "notes": notes_text,
+                    })
+                return {**base, "kind": "presentation", "slides": slides_out, "total_slides": len(prs.slides)}
+
+            # 7. DOCX
+            if mime == "application/vnd.openxmlformats-officedocument.wordprocessingml.document" or ext == "docx":
+                if size is not None and size > MAX_INDEX_FILE_BYTES:
+                    return {**base, "kind": "unsupported", "reason": "DOCX exceeds 10 MB inline preview limit."}
+                r = await client.get(
+                    f"{GOOGLE_DRIVE_API}/files/{urllib.parse.quote(file_id)}",
+                    params={"alt": "media"},
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                if r.status_code != 200:
+                    return {**base, "kind": "unsupported", "reason": f"Download HTTP {r.status_code}"}
+                text = _sanitize_doc_text(_extract_bytes_text(mime, r.content))
+                return {**base, "kind": "text", "content": text[:max_chars], "truncated": len(text) > max_chars}
+
+            # 8. ZIP Archives (read-only central directory listing; NEVER extracts to disk)
+            if mime in {"application/zip", "application/x-zip-compressed"} or ext == "zip":
+                if size is not None and size > 25 * 1024 * 1024:
+                    return {**base, "kind": "unsupported", "reason": "Archive exceeds 25 MB inspection limit. Download or open in Drive."}
+                r = await client.get(
+                    f"{GOOGLE_DRIVE_API}/files/{urllib.parse.quote(file_id)}",
+                    params={"alt": "media"},
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                if r.status_code != 200:
+                    return {**base, "kind": "unsupported", "reason": f"Download HTTP {r.status_code}"}
+                try:
+                    with _zipfile.ZipFile(io.BytesIO(r.content), "r") as zf:
+                        infos = zf.infolist()
+                        entries = [
+                            {
+                                "name": info.filename[:240],
+                                "size_bytes": info.file_size,
+                                "compressed_bytes": info.compress_size,
+                                "is_dir": info.is_dir(),
+                            }
+                            for info in infos[:300]
+                        ]
+                        return {**base, "kind": "archive", "entries": entries, "total_entries": len(infos), "truncated": len(infos) > 300}
+                except Exception:
+                    return {**base, "kind": "unsupported", "reason": "Archive could not be inspected safely."}
+
+            # 9. Markdown, Code & Plain-Text Development Files
+            code_exts = {
+                "json", "xml", "html", "htm", "css", "scss", "js", "jsx", "mjs", "cjs",
+                "ts", "tsx", "py", "php", "sql", "yaml", "yml", "toml", "ini", "conf",
+                "cfg", "sh", "bash", "zsh", "log", "env", "c", "h", "cpp", "hpp", "go",
+                "rs", "java", "kt", "dart", "rb", "dockerfile", "gitignore",
+            }
+            is_md = mime == "text/markdown" or ext in {"md", "markdown"}
+            is_code = ext in code_exts or mime in {"application/json", "application/xml", "text/html", "text/css", "text/javascript", "application/javascript", "text/x-python"}
+            is_plain = mime.startswith("text/") or ext in {"txt", "rtf"}
+            if is_md or is_code or is_plain:
+                if size is not None and size > 5 * 1024 * 1024:
+                    return {**base, "kind": "unsupported", "reason": "Text/code file exceeds 5 MB inline preview limit."}
+                r = await client.get(
+                    f"{GOOGLE_DRIVE_API}/files/{urllib.parse.quote(file_id)}",
+                    params={"alt": "media"},
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                if r.status_code != 200:
+                    return {**base, "kind": "unsupported", "reason": f"Download HTTP {r.status_code}"}
+                raw_text = r.content.decode("utf-8", errors="replace")
+                if is_md:
+                    return {**base, "kind": "markdown", "content": raw_text[:max_chars], "truncated": len(raw_text) > max_chars}
+                if is_code:
+                    return {
+                        **base,
+                        "kind": "code",
+                        "language": ext or "text",
+                        "content": raw_text[:max_chars],
+                        "line_count": raw_text.count("\n") + 1,
+                        "truncated": len(raw_text) > max_chars,
+                    }
+                return {**base, "kind": "text", "content": raw_text[:max_chars], "truncated": len(raw_text) > max_chars}
+
+            return {
+                **base,
+                "kind": "unsupported",
+                "reason": f"No inline preview renderer for {mime or ext or 'this file type'}. Use Download or Open in Google Drive.",
+            }
+
+    async def get_folder_stats(
+        self,
+        account_key: str,
+        folder_id: str,
+        *,
+        recursive: bool = False,
+        max_nodes: int = 400,
+    ) -> dict[str, Any]:
+        """On-demand folder child counts & size aggregation with 5-minute TTL cache."""
+        cache_key = f"{account_key}:{folder_id}:{1 if recursive else 0}"
+        now = time.time()
+        with self._lock:
+            cached = self._folder_stats_cache.get(cache_key)
+            if cached and (now - cached[0]) < 300:
+                return {**cached[1], "cached": True}
+
+        token, err = await self._get_valid_access_token(account_key)
+        if err or not token:
+            return {"ok": False, "error": err or "account_not_connected"}
+
+        immediate_files = 0
+        immediate_folders = 0
+        immediate_size = 0
+        total_files = 0
+        total_folders = 0
+        total_size = 0
+        workspace_docs = 0
+        truncated = False
+        scanned = 0
+
+        async with self._http_client(timeout=20.0) as client:
+            queue: list[tuple[str, int]] = [(folder_id or "root", 0)]
+            visited: set[str] = set()
+            while queue:
+                fid, depth = queue.pop(0)
+                if fid in visited:
+                    continue
+                visited.add(fid)
+                safe_fid = fid.replace("'", "")
+                page_tok: str | None = None
+                while True:
+                    params: dict[str, Any] = {
+                        "q": f"'{safe_fid}' in parents and trashed = false",
+                        "pageSize": 100,
+                        "fields": "nextPageToken,files(id,mimeType,size)",
+                        "supportsAllDrives": "true",
+                        "includeItemsFromAllDrives": "true",
+                    }
+                    if page_tok:
+                        params["pageToken"] = page_tok
+                    r = await client.get(
+                        f"{GOOGLE_DRIVE_API}/files",
+                        params=params,
+                        headers={"Authorization": f"Bearer {token}"},
+                    )
+                    if r.status_code != 200:
+                        break
+                    payload = r.json() or {}
+                    for item in payload.get("files") or []:
+                        scanned += 1
+                        mime = str(item.get("mimeType") or "")
+                        sz = int(item["size"]) if item.get("size") is not None else None
+                        if mime == GOOGLE_FOLDER_MIME:
+                            total_folders += 1
+                            if depth == 0:
+                                immediate_folders += 1
+                            if recursive and scanned < max_nodes:
+                                queue.append((str(item["id"]), depth + 1))
+                        else:
+                            total_files += 1
+                            if depth == 0:
+                                immediate_files += 1
+                            if sz is not None:
+                                total_size += sz
+                                if depth == 0:
+                                    immediate_size += sz
+                            elif mime.startswith("application/vnd.google-apps."):
+                                workspace_docs += 1
+                        if scanned >= max_nodes:
+                            truncated = True
+                            break
+                    if truncated:
+                        break
+                    page_tok = payload.get("nextPageToken")
+                    if not page_tok:
+                        break
+                if truncated or not recursive:
+                    break
+
+        result = {
+            "ok": True,
+            "account_key": account_key,
+            "folder_id": folder_id,
+            "recursive": recursive,
+            "immediate_files": immediate_files,
+            "immediate_folders": immediate_folders,
+            "immediate_size_bytes": immediate_size,
+            "total_files": total_files,
+            "total_folders": total_folders,
+            "total_size_bytes": total_size,
+            "workspace_native_docs": workspace_docs,
+            "truncated": truncated,
+            "calculated_at": _utc_now_iso(),
+            "cached": False,
+        }
+        with self._lock:
+            self._folder_stats_cache[cache_key] = (now, result)
+        return result
+
+    async def star_drive_file(self, account_key: str, file_id: str, *, starred: bool) -> dict[str, Any]:
+        """Star or unstar a Drive file/folder (requires drive.file write scope)."""
+        if not self._account_has_write_scope(account_key):
+            return {"ok": False, "error": "write_scope_required", "detail": "Grant incremental drive.file write permission first."}
+        token, err = await self._get_valid_access_token(account_key)
+        if err or not token:
+            return {"ok": False, "error": err or "account_not_connected"}
+        async with self._http_client(timeout=15.0) as client:
+            r = await client.patch(
+                f"{GOOGLE_DRIVE_API}/files/{urllib.parse.quote(file_id)}",
+                params={"fields": "id,name,starred"},
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                json={"starred": bool(starred)},
+            )
+            if r.status_code not in {200, 201}:
+                return {"ok": False, "error": f"star_http_{r.status_code}"}
+            return {"ok": True, "file": r.json()}
+
+    async def copy_drive_file(
+        self,
+        account_key: str,
+        file_id: str,
+        *,
+        new_name: str | None = None,
+        parent_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Copy a Drive file within the same account (requires drive.file write scope)."""
+        if not self._account_has_write_scope(account_key):
+            return {"ok": False, "error": "write_scope_required", "detail": "Grant incremental drive.file write permission first."}
+        token, err = await self._get_valid_access_token(account_key)
+        if err or not token:
+            return {"ok": False, "error": err or "account_not_connected"}
+        body: dict[str, Any] = {}
+        if new_name and new_name.strip():
+            body["name"] = new_name.strip()[:160]
+        if parent_id and parent_id.strip():
+            body["parents"] = [parent_id.strip()]
+        async with self._http_client(timeout=20.0) as client:
+            r = await client.post(
+                f"{GOOGLE_DRIVE_API}/files/{urllib.parse.quote(file_id)}/copy",
+                params={"fields": "id,name,mimeType,modifiedTime,webViewLink"},
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                json=body,
+            )
+            if r.status_code not in {200, 201}:
+                return {"ok": False, "error": f"copy_http_{r.status_code}"}
+            return {"ok": True, "file": r.json()}
+
+    async def trash_drive_file(self, account_key: str, file_id: str, *, trashed: bool = True) -> dict[str, Any]:
+        """Reversibly move a Drive file/folder to Trash (or restore it); never permanently deletes."""
+        if not self._account_has_write_scope(account_key):
+            return {"ok": False, "error": "write_scope_required", "detail": "Grant incremental drive.file write permission first."}
+        token, err = await self._get_valid_access_token(account_key)
+        if err or not token:
+            return {"ok": False, "error": err or "account_not_connected"}
+        async with self._http_client(timeout=15.0) as client:
+            r = await client.patch(
+                f"{GOOGLE_DRIVE_API}/files/{urllib.parse.quote(file_id)}",
+                params={"fields": "id,name,trashed"},
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                json={"trashed": bool(trashed)},
+            )
+            if r.status_code not in {200, 201}:
+                return {"ok": False, "error": f"trash_http_{r.status_code}"}
+            if trashed:
+                self.remove_indexed_document(account_key, file_id)
+            return {"ok": True, "file": r.json(), "reversible": True}
 
     async def download_drive_file(self, account_key: str, file_id: str) -> tuple[bytes | None, str, str, str | None]:
         """Return (bytes, filename, media_type, error) for authenticated AOI downloads."""

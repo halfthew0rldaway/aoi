@@ -1603,8 +1603,10 @@ export const nexusApi = {
       q?: string;
       recent?: boolean;
       shared_with_me?: boolean;
+      starred?: boolean;
       mime_filter?: string;
       page_token?: string;
+      page_size?: number;
       order_by?: string;
     },
   ): Promise<{ ok: boolean; files: import("@/types/nexus").GoogleDriveFileItem[]; next_page_token?: string | null; error?: string }> {
@@ -1613,8 +1615,10 @@ export const nexusApi = {
     if (params?.q) sp.set("q", params.q);
     if (params?.recent) sp.set("recent", "true");
     if (params?.shared_with_me) sp.set("shared_with_me", "true");
+    if (params?.starred) sp.set("starred", "true");
     if (params?.mime_filter) sp.set("mime_filter", params.mime_filter);
     if (params?.page_token) sp.set("page_token", params.page_token);
+    if (params?.page_size) sp.set("page_size", String(params.page_size));
     if (params?.order_by) sp.set("order_by", params.order_by);
     const qs = sp.toString();
     return requestJson(`/api/google/drive/${encodeURIComponent(accountKey)}/files${qs ? `?${qs}` : ""}`);
@@ -1627,6 +1631,58 @@ export const nexusApi = {
     return requestJson(
       `/api/google/drive/${encodeURIComponent(accountKey)}/files/${encodeURIComponent(fileId)}/preview`,
     );
+  },
+
+  previewGoogleDriveFileRich(
+    accountKey: string,
+    fileId: string,
+  ): Promise<import("@/types/nexus").GoogleRichPreviewResponse> {
+    return requestJson(
+      `/api/google/drive/${encodeURIComponent(accountKey)}/files/${encodeURIComponent(fileId)}/preview-rich`,
+    );
+  },
+
+  fetchGoogleFolderStats(
+    accountKey: string,
+    folderId: string,
+    recursive = false,
+  ): Promise<import("@/types/nexus").GoogleFolderStatsResponse> {
+    return requestJson(
+      `/api/google/drive/${encodeURIComponent(accountKey)}/folders/${encodeURIComponent(folderId)}/stats?recursive=${recursive ? "true" : "false"}`,
+    );
+  },
+
+  starGoogleDriveFile(
+    accountKey: string,
+    fileId: string,
+    starred: boolean,
+  ): Promise<{ ok: boolean; error?: string; detail?: string }> {
+    return requestJson(`/api/google/drive/${encodeURIComponent(accountKey)}/files/${encodeURIComponent(fileId)}/star`, {
+      method: "PATCH",
+      body: JSON.stringify({ starred }),
+    });
+  },
+
+  copyGoogleDriveFile(
+    accountKey: string,
+    fileId: string,
+    payload?: { name?: string; parent_id?: string },
+  ): Promise<{ ok: boolean; error?: string; detail?: string }> {
+    return requestJson(`/api/google/drive/${encodeURIComponent(accountKey)}/files/${encodeURIComponent(fileId)}/copy`, {
+      method: "POST",
+      body: JSON.stringify(payload ?? {}),
+    });
+  },
+
+  trashGoogleDriveFile(
+    accountKey: string,
+    fileId: string,
+    trashed = true,
+  ): Promise<{ ok: boolean; reversible?: boolean; error?: string; detail?: string }> {
+    return requestJson(`/api/google/drive/${encodeURIComponent(accountKey)}/files/${encodeURIComponent(fileId)}/trash`, {
+      method: "PATCH",
+      body: JSON.stringify({ trashed }),
+    });
   },
 
   readGoogleDoc(

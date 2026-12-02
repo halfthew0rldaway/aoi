@@ -2213,14 +2213,90 @@ export type GoogleDriveFileItem = {
   id: string;
   name: string;
   mime_type: string;
+  extension?: string | null;
   is_folder: boolean;
   size_bytes?: number | null;
+  created_time?: string | null;
   modified_time?: string | null;
   web_view_link?: string | null;
+  thumbnail_link?: string | null;
   parents: string[];
+  starred?: boolean;
+  shared?: boolean;
+  owner_name?: string | null;
+  owner_email?: string | null;
+  can_edit?: boolean;
+  can_trash?: boolean;
   indexable: boolean;
   selected_for_index: boolean;
   indexed: boolean;
+};
+
+export type GoogleRichPreviewResponse = {
+  ok: boolean;
+  error?: string;
+  account_key?: string;
+  file_id?: string;
+  name?: string;
+  mime_type?: string;
+  extension?: string | null;
+  size_bytes?: number | null;
+  created_time?: string | null;
+  modified_time?: string | null;
+  web_view_link?: string | null;
+  thumbnail_link?: string | null;
+  starred?: boolean;
+  shared?: boolean;
+  owner_name?: string | null;
+  stream_url?: string;
+  pdf_stream_url?: string;
+  download_url?: string;
+  kind?: "image" | "pdf" | "video" | "audio" | "spreadsheet" | "presentation" | "markdown" | "code" | "text" | "archive" | "unsupported";
+  content?: string;
+  headings?: string[];
+  language?: string;
+  line_count?: number;
+  truncated?: boolean;
+  reason?: string;
+  sheets?: Array<{
+    name: string;
+    headers: string[];
+    rows: string[][];
+    total_rows: number;
+    truncated?: boolean;
+  }>;
+  slides?: Array<{
+    index: number;
+    title: string;
+    bullets: string[];
+    notes?: string;
+  }>;
+  total_slides?: number;
+  entries?: Array<{
+    name: string;
+    size_bytes: number;
+    compressed_bytes: number;
+    is_dir: boolean;
+  }>;
+  total_entries?: number;
+};
+
+export type GoogleFolderStatsResponse = {
+  ok: boolean;
+  error?: string;
+  account_key?: string;
+  folder_id?: string;
+  recursive?: boolean;
+  immediate_files: number;
+  immediate_folders: number;
+  immediate_size_bytes: number;
+  total_files: number;
+  total_folders: number;
+  total_size_bytes: number;
+  workspace_native_docs: number;
+  truncated?: boolean;
+  calculated_at?: string;
+  cached?: boolean;
 };
 
 export type GoogleIndexedDocItem = {

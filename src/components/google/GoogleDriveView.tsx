@@ -4,6 +4,7 @@ import {
   BookOpen,
   Calendar,
   CheckCircle2,
+  Copy,
   Database,
   Download,
   ExternalLink,
@@ -14,7 +15,10 @@ import {
   FolderPlus,
   GraduationCap,
   HardDrive,
+  Info,
+  LayoutGrid,
   Link2,
+  List as ListIcon,
   Mail,
   Pause,
   Pencil,
@@ -22,6 +26,7 @@ import {
   RefreshCw,
   Search,
   Shield,
+  Star,
   Trash2,
   Unlink,
   Upload,
@@ -38,8 +43,13 @@ import type {
   GoogleAccountsResponse,
   GoogleCollegeOverviewResponse,
   GoogleDriveFileItem,
+  GoogleFolderStatsResponse,
   GoogleIndexedDocItem,
 } from "@/types/nexus";
+
+const LazyGoogleDrivePreviewModal = React.lazy(
+  () => import("@/components/google/GoogleDrivePreviewModal"),
+);
 
 export interface GoogleDriveViewProps {
   onAuthRequired: () => void;
@@ -70,20 +80,21 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
     { id: "root", name: "My Drive" },
   ]);
   const [searchQuery, setSearchQuery] = React.useState("");
-  const [recentOnly, setRecentOnly] = React.useState(false);
-  const [sharedOnly, setSharedOnly] = React.useState(false);
+  const [driveSection, setDriveSection] = React.useState<"my_drive" | "recent" | "shared" | "starred">("my_drive");
+  const [viewMode, setViewMode] = React.useState<"list" | "grid">("list");
   const [mimeFilter, setMimeFilter] = React.useState<string>("");
   const [orderBy, setOrderBy] = React.useState<string>("folder,modifiedTime desc");
   const [filesPage, setFilesPage] = React.useState(1);
+  const [filesPageSize, setFilesPageSize] = React.useState(12);
   const [nextPageToken, setNextPageToken] = React.useState<string | null>(null);
   const [files, setFiles] = React.useState<GoogleDriveFileItem[]>([]);
   const [filesLoading, setFilesLoading] = React.useState(false);
-  const [previewDoc, setPreviewDoc] = React.useState<{
-    name: string;
-    preview: string;
-    truncated?: boolean;
-    web_view_link?: string;
-  } | null>(null);
+  const [previewFile, setPreviewFile] = React.useState<GoogleDriveFileItem | null>(null);
+  const [detailItem, setDetailItem] = React.useState<GoogleDriveFileItem | null>(null);
+  const [folderStats, setFolderStats] = React.useState<GoogleFolderStatsResponse | null>(null);
+  const [statsLoading, setStatsLoading] = React.useState(false);
+  const [selectedIds, setSelectedIds] = React.useState<Set<string>>(() => new Set());
+  const [dragActive, setDragActive] = React.useState(false);
   const [newFolderName, setNewFolderName] = React.useState("");
   const [showNewDocForm, setShowNewDocForm] = React.useState(false);
   const [newDocTitle, setNewDocTitle] = React.useState("");
@@ -158,8 +169,7 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
       akey: string,
       folderId: string,
       q: string,
-      recent: boolean,
-      shared = false,
+      section: "my_drive" | "recent" | "shared" | "starred",
       mime = "",
       pageToken?: string | null,
       order = "folder,modifiedTime desc",
@@ -169,15 +179,20 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
         const res = await nexusApi.fetchGoogleDriveFiles(akey, {
           folder_id: folderId,
           q: q.trim() || undefined,
-          recent,
-          shared_with_me: shared,
+          recent: section === "recent",
+          shared_with_me: section === "shared",
+          starred: section === "starred",
           mime_filter: mime || undefined,
           page_token: pageToken || undefined,
+          page_size: 50,
           order_by: order,
         });
         if (res.ok) {
           setFiles((prev) => (pageToken ? [...prev, ...res.files] : res.files));
-          if (!pageToken) setFilesPage(1);
+          if (!pageToken) {
+            setFilesPage(1);
+            setSelectedIds(new Set());
+          }
           setNextPageToken(res.next_page_token ?? null);
         } else {
           if (!pageToken) setFiles([]);
@@ -193,6 +208,11 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
     },
     [onAuthRequired],
   );
+
+  const reloadCurrentFiles = React.useCallback(async () => {
+    if (!activeAccount?.connected) return;
+    await loadFiles(activeAccount.account_key, currentFolderId, searchQuery, driveSection, mimeFilter, null, orderBy);
+  }, [activeAccount, currentFolderId, searchQuery, driveSection, mimeFilter, orderBy, loadFiles]);
 
   React.useEffect(() => {
     void loadAccounts();
@@ -211,14 +231,15 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
 
   React.useEffect(() => {
     if (!activeAccount) return;
+    setFolderStats(null);
     void loadIndex(activeAccount.account_key);
     if (activeAccount.connected) {
-      void loadFiles(activeAccount.account_key, currentFolderId, searchQuery, recentOnly, sharedOnly, mimeFilter, null, orderBy);
+      void loadFiles(activeAccount.account_key, currentFolderId, searchQuery, driveSection, mimeFilter, null, orderBy);
     } else {
       setFiles([]);
       setNextPageToken(null);
     }
-  }, [activeAccount?.account_key, activeAccount?.connected, currentFolderId, searchQuery, recentOnly, sharedOnly, mimeFilter, orderBy, loadFiles, loadIndex]);
+  }, [activeAccount?.account_key, activeAccount?.connected, currentFolderId, searchQuery, driveSection, mimeFilter, orderBy, loadFiles, loadIndex]);
 
   const handleConnect = async (
     includeWrite = false,
@@ -256,7 +277,8 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
           ok: true,
           text: `Disconnected ${activeAccount.label} and purged ${res.purged_indexed_docs ?? 0} locally indexed docs.`,
         });
-        setPreviewDoc(null);
+        setPreviewFile(null);
+        setDetailItem(null);
         await loadAccounts();
       }
     } catch (err) {
@@ -279,7 +301,7 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
         enabled: !item.selected_for_index,
       });
       await loadIndex(activeAccount.account_key);
-      await loadFiles(activeAccount.account_key, currentFolderId, searchQuery, recentOnly);
+      await reloadCurrentFiles();
     } catch (err) {
       if (requiresCredentialPrompt(err)) onAuthRequired();
     } finally {
@@ -310,38 +332,13 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
     }
   };
 
-  const handlePreview = async (item: GoogleDriveFileItem) => {
-    if (!activeAccount) return;
-    setBusy(`prev:${item.id}`);
-    try {
-      if (item.mime_type === "application/vnd.google-apps.document") {
-        const docRes = await nexusApi.readGoogleDoc(activeAccount.account_key, item.id);
-        if (docRes.ok && docRes.content != null) {
-          setPreviewDoc({
-            name: docRes.title || item.name,
-            preview: docRes.content,
-            truncated: docRes.truncated,
-            web_view_link: docRes.web_view_link,
-          });
-          return;
-        }
-      }
-      const res = await nexusApi.previewGoogleDriveFile(activeAccount.account_key, item.id);
-      if (res.ok && res.preview != null) {
-        setPreviewDoc({
-          name: res.name || item.name,
-          preview: res.preview,
-          truncated: res.truncated,
-          web_view_link: res.web_view_link,
-        });
-      } else {
-        setBanner({ ok: false, text: res.error || "Preview unsupported for this file type." });
-      }
-    } catch (err) {
-      if (requiresCredentialPrompt(err)) onAuthRequired();
-    } finally {
-      setBusy(null);
+  const handlePreview = (item: GoogleDriveFileItem) => {
+    if (item.is_folder) {
+      setDriveSection("my_drive");
+      setBreadcrumbs((prev) => [...prev, { id: item.id, name: item.name }]);
+      return;
     }
+    setPreviewFile(item);
   };
 
   const handleCreateFolder = async (e: React.FormEvent) => {
@@ -357,7 +354,7 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
       if (res.ok) {
         setNewFolderName("");
         setBanner({ ok: true, text: "Folder created." });
-        await loadFiles(activeAccount.account_key, currentFolderId, searchQuery, recentOnly, sharedOnly, mimeFilter, null, orderBy);
+        await reloadCurrentFiles();
       } else {
         setBanner({ ok: false, text: res.detail || res.error || "Failed to create folder." });
       }
@@ -368,21 +365,29 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
     }
   };
 
-  const handleUploadFile = async (file: File) => {
+  const handleUploadFiles = async (fileList: FileList | File[]) => {
     if (!activeAccount) return;
-    if (file.size > 25 * 1024 * 1024) {
-      setBanner({ ok: false, text: "File exceeds 25 MB upload safety limit." });
-      return;
-    }
+    const items = Array.from(fileList);
+    if (!items.length) return;
     setBusy("upload");
     setBanner(null);
+    let uploaded = 0;
+    const errs: string[] = [];
     try {
-      const res = await nexusApi.uploadGoogleDriveFile(activeAccount.account_key, file, currentFolderId, false);
-      if (res.ok) {
-        setBanner({ ok: true, text: `Uploaded "${res.file?.name || file.name}" to Google Drive.` });
-        await loadFiles(activeAccount.account_key, currentFolderId, searchQuery, recentOnly, sharedOnly, mimeFilter, null, orderBy);
+      for (const file of items) {
+        if (file.size > 25 * 1024 * 1024) {
+          errs.push(`${file.name}: exceeds 25 MB limit`);
+          continue;
+        }
+        const res = await nexusApi.uploadGoogleDriveFile(activeAccount.account_key, file, currentFolderId, false);
+        if (res.ok) uploaded += 1;
+        else errs.push(`${file.name}: ${res.detail || res.error || "failed"}`);
+      }
+      if (uploaded > 0) await reloadCurrentFiles();
+      if (errs.length === 0) {
+        setBanner({ ok: true, text: `Uploaded ${uploaded} file${uploaded === 1 ? "" : "s"} to Google Drive.` });
       } else {
-        setBanner({ ok: false, text: res.detail || res.error || "Upload failed." });
+        setBanner({ ok: uploaded > 0, text: `Uploaded ${uploaded}/${items.length}. Issues: ${errs.slice(0, 2).join("; ")}` });
       }
     } catch (err) {
       if (requiresCredentialPrompt(err)) onAuthRequired();
@@ -408,7 +413,7 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
         setNewDocContent("");
         setShowNewDocForm(false);
         setBanner({ ok: true, text: `Created Google Doc "${res.file?.name || newDocTitle.trim()}".` });
-        await loadFiles(activeAccount.account_key, currentFolderId, searchQuery, recentOnly, sharedOnly, mimeFilter, null, orderBy);
+        await reloadCurrentFiles();
       } else {
         setBanner({ ok: false, text: res.detail || res.error || "Failed to create Google Doc." });
       }
@@ -429,12 +434,124 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
       const res = await nexusApi.renameGoogleDriveFile(activeAccount.account_key, item.id, nextName.trim());
       if (res.ok) {
         setBanner({ ok: true, text: `Renamed to "${nextName.trim()}".` });
-        await loadFiles(activeAccount.account_key, currentFolderId, searchQuery, recentOnly, sharedOnly, mimeFilter, null, orderBy);
+        await reloadCurrentFiles();
       } else {
         setBanner({ ok: false, text: res.detail || res.error || "Rename failed." });
       }
     } catch (err) {
       if (requiresCredentialPrompt(err)) onAuthRequired();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleStarItem = async (item: GoogleDriveFileItem) => {
+    if (!activeAccount) return;
+    setBusy(`star:${item.id}`);
+    try {
+      const res = await nexusApi.starGoogleDriveFile(activeAccount.account_key, item.id, !item.starred);
+      if (res.ok) {
+        await reloadCurrentFiles();
+      } else {
+        setBanner({ ok: false, text: res.detail || res.error || "Star update requires drive.file permission." });
+      }
+    } catch (err) {
+      if (requiresCredentialPrompt(err)) onAuthRequired();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleCopyItem = async (item: GoogleDriveFileItem) => {
+    if (!activeAccount || item.is_folder) return;
+    setBusy(`copy:${item.id}`);
+    try {
+      const res = await nexusApi.copyGoogleDriveFile(activeAccount.account_key, item.id, {
+        name: `Copy of ${item.name}`,
+        parent_id: currentFolderId,
+      });
+      if (res.ok) {
+        setBanner({ ok: true, text: `Created copy of "${item.name}".` });
+        await reloadCurrentFiles();
+      } else {
+        setBanner({ ok: false, text: res.detail || res.error || "Copy failed." });
+      }
+    } catch (err) {
+      if (requiresCredentialPrompt(err)) onAuthRequired();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleTrashItem = async (item: GoogleDriveFileItem) => {
+    if (!activeAccount) return;
+    if (!window.confirm(`Move "${item.name}" to Google Drive Trash? (Reversible from Google Drive Trash.)`)) return;
+    setBusy(`trash:${item.id}`);
+    try {
+      const res = await nexusApi.trashGoogleDriveFile(activeAccount.account_key, item.id, true);
+      if (res.ok) {
+        setBanner({ ok: true, text: `Moved "${item.name}" to Google Drive Trash.` });
+        if (detailItem?.id === item.id) setDetailItem(null);
+        await reloadCurrentFiles();
+      } else {
+        setBanner({ ok: false, text: res.detail || res.error || "Trash failed." });
+      }
+    } catch (err) {
+      if (requiresCredentialPrompt(err)) onAuthRequired();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleFetchFolderStats = async (folderId: string, recursive = false) => {
+    if (!activeAccount) return;
+    setStatsLoading(true);
+    try {
+      const res = await nexusApi.fetchGoogleFolderStats(activeAccount.account_key, folderId, recursive);
+      if (res.ok) setFolderStats(res);
+    } finally {
+      setStatsLoading(false);
+    }
+  };
+
+  const handleBulkIndex = async () => {
+    if (!activeAccount || selectedIds.size === 0) return;
+    setBusy("bulk-index");
+    try {
+      const targets = files.filter((f) => selectedIds.has(f.id) && f.indexable);
+      for (const item of targets) {
+        await nexusApi.setGoogleIndexSelection({
+          account_key: activeAccount.account_key,
+          target_id: item.id,
+          target_kind: item.is_folder ? "folder" : "file",
+          name: item.name,
+          include_subfolders: true,
+          enabled: true,
+        });
+      }
+      setBanner({ ok: true, text: `Selected ${targets.length} item(s) for Friday knowledge indexing.` });
+      setSelectedIds(new Set());
+      await loadIndex(activeAccount.account_key);
+      await reloadCurrentFiles();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleBulkTrash = async () => {
+    if (!activeAccount || selectedIds.size === 0) return;
+    const targets = files.filter((f) => selectedIds.has(f.id));
+    if (!window.confirm(`Move ${targets.length} selected item(s) to Google Drive Trash?`)) return;
+    setBusy("bulk-trash");
+    let moved = 0;
+    try {
+      for (const item of targets) {
+        const res = await nexusApi.trashGoogleDriveFile(activeAccount.account_key, item.id, true);
+        if (res.ok) moved += 1;
+      }
+      setBanner({ ok: moved > 0, text: `Moved ${moved}/${targets.length} item(s) to Google Drive Trash.` });
+      setSelectedIds(new Set());
+      await reloadCurrentFiles();
     } finally {
       setBusy(null);
     }
@@ -553,7 +670,10 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
                 onClick={() => {
                   setSelectedKey(acct.account_key);
                   setBreadcrumbs([{ id: "root", name: "My Drive" }]);
-                  setPreviewDoc(null);
+                  setDriveSection("my_drive");
+                  setPreviewFile(null);
+                  setDetailItem(null);
+                  setSelectedIds(new Set());
                   setSubTab("explorer");
                 }}
                 className={cn(
@@ -854,106 +974,73 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
         </div>
       )}
 
-      {/* Sub-Tab 1: Drive Explorer */}
+      {/* Sub-Tab 1: Premium Drive Explorer */}
       {activeAccount && subTab === "explorer" && (
-        <section className="surface-card overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3">
-            <nav aria-label="Folder breadcrumbs" className="flex flex-wrap items-center gap-1 text-xs">
-              {breadcrumbs.map((bc, idx) => (
-                <React.Fragment key={bc.id}>
-                  {idx > 0 && <span className="text-[var(--text-muted)]">/</span>}
-                  <button
-                    type="button"
-                    onClick={() => setBreadcrumbs((prev) => prev.slice(0, idx + 1))}
-                    className={cn(
-                      "rounded px-1.5 py-0.5 hover:bg-[var(--surface-2)]",
-                      idx === breadcrumbs.length - 1
-                        ? "font-medium text-[var(--text-primary)]"
-                        : "text-[var(--text-secondary)]",
-                    )}
-                  >
-                    {bc.name}
-                  </button>
-                </React.Fragment>
+        <section
+          className={cn(
+            "surface-card overflow-hidden transition-colors",
+            dragActive && "ring-2 ring-emerald-400/70",
+          )}
+          onDragOver={(e) => {
+            if (!activeAccount.connected || !activeAccount.has_write_scope) return;
+            e.preventDefault();
+            setDragActive(true);
+          }}
+          onDragLeave={() => setDragActive(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setDragActive(false);
+            if (!activeAccount.connected || !activeAccount.has_write_scope) return;
+            if (e.dataTransfer?.files?.length) void handleUploadFiles(e.dataTransfer.files);
+          }}
+        >
+          {/* Row 1: Navigation Sections + Primary Actions (Upload / New Doc / New Folder) */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-base)]/40 px-4 py-3">
+            <div className="inline-flex flex-wrap items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-0.5" role="group" aria-label="Drive section">
+              {(
+                [
+                  ["my_drive", "My Drive"],
+                  ["recent", "Recent"],
+                  ["shared", "Shared with me"],
+                  ["starred", "Starred"],
+                ] as const
+              ).map(([secId, label]) => (
+                <button
+                  key={secId}
+                  type="button"
+                  disabled={!activeAccount.connected}
+                  onClick={() => {
+                    setDriveSection(secId);
+                    if (secId === "my_drive") setBreadcrumbs([{ id: "root", name: "My Drive" }]);
+                  }}
+                  className={cn(
+                    "min-h-7 rounded-md px-2.5 text-xs font-medium transition-colors disabled:opacity-45",
+                    driveSection === secId
+                      ? "bg-[var(--surface-3)] text-[var(--text-primary)]"
+                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                  )}
+                >
+                  {label}
+                </button>
               ))}
-            </nav>
+            </div>
 
             <div className="flex flex-wrap items-center gap-2">
-              <div className="relative">
-                <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
-                <input
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search Drive files..."
-                  disabled={!activeAccount.connected}
-                  className="h-7 w-44 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] pl-8 pr-2 text-xs text-[var(--text-primary)] disabled:opacity-50"
-                />
-              </div>
-              <label className="inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
-                <input
-                  type="checkbox"
-                  checked={recentOnly}
-                  disabled={!activeAccount.connected}
-                  onChange={(e) => {
-                    setRecentOnly(e.target.checked);
-                    if (e.target.checked) setSharedOnly(false);
-                  }}
-                />
-                <span>Recent</span>
-              </label>
-              <label className="inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
-                <input
-                  type="checkbox"
-                  checked={sharedOnly}
-                  disabled={!activeAccount.connected}
-                  onChange={(e) => {
-                    setSharedOnly(e.target.checked);
-                    if (e.target.checked) setRecentOnly(false);
-                  }}
-                />
-                <span>Shared</span>
-              </label>
-              <select
-                aria-label="Filter file type"
-                value={mimeFilter}
-                disabled={!activeAccount.connected}
-                onChange={(e) => setMimeFilter(e.target.value)}
-                className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-xs text-[var(--text-primary)] disabled:opacity-50"
-              >
-                <option value="">All types</option>
-                <option value="folders">Folders</option>
-                <option value="docs">Docs</option>
-                <option value="pdf">PDF</option>
-                <option value="sheets">Sheets</option>
-                <option value="slides">Slides</option>
-              </select>
-              <select
-                aria-label="Sort files"
-                value={orderBy}
-                disabled={!activeAccount.connected}
-                onChange={(e) => setOrderBy(e.target.value)}
-                className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-xs text-[var(--text-primary)] disabled:opacity-50"
-              >
-                <option value="folder,modifiedTime desc">Modified (newest)</option>
-                <option value="folder,name">Name (A–Z)</option>
-                <option value="quotaBytesUsed desc">Size (largest)</option>
-              </select>
               {activeAccount.connected && activeAccount.has_write_scope && (
                 <>
                   <input
                     ref={uploadInputRef}
                     type="file"
+                    multiple
                     className="hidden"
                     onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) void handleUploadFile(f);
+                      if (e.target.files?.length) void handleUploadFiles(e.target.files);
                       e.target.value = "";
                     }}
                   />
                   <Button
                     type="button"
-                    variant="secondary"
+                    variant="primary"
                     size="sm"
                     disabled={busy === "upload"}
                     onClick={() => uploadInputRef.current?.click()}
@@ -976,7 +1063,7 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
                       value={newFolderName}
                       onChange={(e) => setNewFolderName(e.target.value)}
                       placeholder="New folder..."
-                      className="h-7 w-28 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-xs text-[var(--text-primary)]"
+                      className="h-8 w-32 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-xs text-[var(--text-primary)]"
                     />
                     <Button type="submit" variant="secondary" size="sm" disabled={busy === "mkdir"} aria-label="Create folder">
                       <FolderPlus className="size-3.5" />
@@ -986,6 +1073,145 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
               )}
             </div>
           </div>
+
+          {/* Row 2: Breadcrumbs + Folder Stats + Search / Filter / Sort / Grid-List */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <nav aria-label="Folder breadcrumbs" className="flex flex-wrap items-center gap-1 text-xs">
+                {breadcrumbs.map((bc, idx) => (
+                  <React.Fragment key={bc.id}>
+                    {idx > 0 && <span className="text-[var(--text-muted)]">/</span>}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDriveSection("my_drive");
+                        setBreadcrumbs((prev) => prev.slice(0, idx + 1));
+                      }}
+                      className={cn(
+                        "rounded px-1.5 py-0.5 hover:bg-[var(--surface-2)]",
+                        idx === breadcrumbs.length - 1
+                          ? "font-medium text-[var(--text-primary)]"
+                          : "text-[var(--text-secondary)]",
+                      )}
+                    >
+                      {bc.name}
+                    </button>
+                  </React.Fragment>
+                ))}
+              </nav>
+              {activeAccount.connected && driveSection === "my_drive" && (
+                <button
+                  type="button"
+                  disabled={statsLoading}
+                  onClick={() => void handleFetchFolderStats(currentFolderId, Boolean(folderStats && !folderStats.recursive))}
+                  className="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 font-mono-tabular text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                >
+                  {statsLoading
+                    ? "Calculating..."
+                    : folderStats
+                      ? `${folderStats.recursive ? "Total" : "Direct"}: ${folderStats.total_files} files, ${folderStats.total_folders} folders (${fmtBytes(folderStats.total_size_bytes)})`
+                      : "Folder stats"}
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                <input
+                  type="search"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search Drive files..."
+                  disabled={!activeAccount.connected}
+                  className="h-7 w-44 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] pl-8 pr-2 text-xs text-[var(--text-primary)] disabled:opacity-50"
+                />
+              </div>
+              <select
+                aria-label="Filter file type"
+                value={mimeFilter}
+                disabled={!activeAccount.connected}
+                onChange={(e) => setMimeFilter(e.target.value)}
+                className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-xs text-[var(--text-primary)] disabled:opacity-50"
+              >
+                <option value="">All types</option>
+                <option value="folders">Folders</option>
+                <option value="docs">Docs</option>
+                <option value="pdf">PDF</option>
+                <option value="sheets">Sheets</option>
+                <option value="slides">Slides</option>
+                <option value="images">Images</option>
+                <option value="media">Video &amp; Audio</option>
+              </select>
+              <select
+                aria-label="Sort files"
+                value={orderBy}
+                disabled={!activeAccount.connected}
+                onChange={(e) => setOrderBy(e.target.value)}
+                className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-xs text-[var(--text-primary)] disabled:opacity-50"
+              >
+                <option value="folder,modifiedTime desc">Modified (newest)</option>
+                <option value="folder,name">Name (A–Z)</option>
+                <option value="quotaBytesUsed desc">Size (largest)</option>
+              </select>
+              <select
+                aria-label="Items per page"
+                value={filesPageSize}
+                disabled={!activeAccount.connected}
+                onChange={(e) => {
+                  setFilesPageSize(Number(e.target.value));
+                  setFilesPage(1);
+                }}
+                className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-xs text-[var(--text-primary)] disabled:opacity-50"
+              >
+                <option value={12}>12 / page</option>
+                <option value={24}>24 / page</option>
+                <option value={50}>50 / page</option>
+              </select>
+              <div className="inline-flex rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] p-0.5" role="group" aria-label="View layout">
+                <button
+                  type="button"
+                  aria-label="List view"
+                  aria-pressed={viewMode === "list"}
+                  onClick={() => setViewMode("list")}
+                  className={cn("inline-flex h-6 w-6 items-center justify-center rounded", viewMode === "list" ? "bg-[var(--surface-3)] text-[var(--text-primary)]" : "text-[var(--text-muted)]")}
+                >
+                  <ListIcon className="size-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Grid view"
+                  aria-pressed={viewMode === "grid"}
+                  onClick={() => setViewMode("grid")}
+                  className={cn("inline-flex h-6 w-6 items-center justify-center rounded", viewMode === "grid" ? "bg-[var(--surface-3)] text-[var(--text-primary)]" : "text-[var(--text-muted)]")}
+                >
+                  <LayoutGrid className="size-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Contextual Bulk Selection Toolbar */}
+          {selectedIds.size > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-emerald-500/10 px-4 py-2 text-xs">
+              <span className="font-medium text-emerald-200">{selectedIds.size} item(s) selected</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button variant="secondary" size="sm" disabled={busy === "bulk-index"} onClick={() => void handleBulkIndex()}>
+                  <Database className="size-3.5" />
+                  <span>Add Selected to Knowledge</span>
+                </Button>
+                {activeAccount.has_write_scope && (
+                  <Button variant="ghost" size="sm" disabled={busy === "bulk-trash"} onClick={() => void handleBulkTrash()}>
+                    <Trash2 className="size-3.5 text-rose-300" />
+                    <span className="text-rose-200">Move to Trash</span>
+                  </Button>
+                )}
+                <button type="button" onClick={() => setSelectedIds(new Set())} className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+                  Clear
+                </button>
+              </div>
+            </div>
+          )}
 
           {showNewDocForm && activeAccount.connected && activeAccount.has_write_scope && (
             <form
@@ -1036,152 +1262,396 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
               No files found in this view.
             </div>
           ) : (
-            <div className="divide-y divide-[var(--border-subtle)]">
-              {files.slice((filesPage - 1) * 12, filesPage * 12).map((item) => (
-                <div
-                  key={item.id}
-                  className="flex flex-col gap-2 px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    {item.is_folder ? (
-                      <Folder className="size-4 shrink-0 text-[var(--accent-soft)]" strokeWidth={1.5} />
-                    ) : (
-                      <FileText className="size-4 shrink-0 text-[var(--text-muted)]" strokeWidth={1.5} />
-                    )}
-                    <div className="min-w-0">
-                      {item.is_folder ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setBreadcrumbs((prev) => [...prev, { id: item.id, name: item.name }])
-                          }
-                          className="truncate text-left text-xs font-medium text-[var(--text-primary)] hover:text-[var(--accent-soft)]"
+            <div className="flex flex-col lg:flex-row">
+              <div className="min-w-0 flex-1">
+                {viewMode === "grid" ? (
+                  <div className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 md:grid-cols-3 xl:grid-cols-4">
+                    {files.slice((filesPage - 1) * filesPageSize, filesPage * filesPageSize).map((item) => {
+                      const checked = selectedIds.has(item.id);
+                      return (
+                        <div
+                          key={item.id}
+                          className={cn(
+                            "flex flex-col justify-between rounded-lg border bg-[var(--bg-base)]/75 p-3 transition-colors hover:border-[var(--border-default)]",
+                            checked ? "border-emerald-400/60" : "border-[var(--border-subtle)]",
+                          )}
                         >
-                          {item.name}
-                        </button>
-                      ) : (
-                        <div className="truncate text-xs font-medium text-[var(--text-primary)]">
-                          {item.name}
-                        </div>
-                      )}
-                      <div className="flex flex-wrap items-center gap-2 font-mono-tabular text-[11px] text-[var(--text-muted)]">
-                        {item.size_bytes != null && <span>{fmtBytes(item.size_bytes)}</span>}
-                        {item.modified_time && <span>{item.modified_time.slice(0, 10)}</span>}
-                        {item.indexed && <span className="text-emerald-300">Indexed</span>}
-                      </div>
-                    </div>
-                  </div>
+                          <div>
+                            <div className="mb-2 flex items-center justify-between gap-1">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                aria-label={`Select ${item.name}`}
+                                onChange={(e) => {
+                                  setSelectedIds((prev) => {
+                                    const next = new Set(prev);
+                                    if (e.target.checked) next.add(item.id);
+                                    else next.delete(item.id);
+                                    return next;
+                                  });
+                                }}
+                              />
+                              <div className="flex items-center gap-1">
+                                {activeAccount.has_write_scope && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleStarItem(item)}
+                                    aria-label={item.starred ? "Unstar" : "Star"}
+                                    className="rounded p-1 text-[var(--text-muted)] hover:text-amber-300"
+                                  >
+                                    <Star className={cn("size-3.5", item.starred && "fill-amber-300 text-amber-300")} />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setDetailItem(item)}
+                                  aria-label={`Details for ${item.name}`}
+                                  className="rounded p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                >
+                                  <Info className="size-3.5" />
+                                </button>
+                              </div>
+                            </div>
 
-                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                    {item.indexable && (
-                      <Button
-                        variant={item.selected_for_index ? "primary" : "secondary"}
-                        size="sm"
-                        disabled={busy === `sel:${item.id}`}
-                        onClick={() => void handleToggleSelection(item)}
-                      >
-                        <Database className="size-3" />
-                        <span>{item.selected_for_index ? "Selected" : "Index"}</span>
+                            <button
+                              type="button"
+                              onClick={() => handlePreview(item)}
+                              className="flex h-24 w-full items-center justify-center overflow-hidden rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] transition-colors hover:border-[var(--accent-soft)]/50"
+                            >
+                              {item.is_folder ? (
+                                <Folder className="size-9 text-[var(--accent-soft)]" strokeWidth={1.4} />
+                              ) : item.mime_type.startsWith("image/") ? (
+                                <img
+                                  src={`/api/google/drive/${encodeURIComponent(activeAccount.account_key)}/files/${encodeURIComponent(item.id)}/stream`}
+                                  alt={item.name}
+                                  loading="lazy"
+                                  className="h-full w-full object-cover"
+                                />
+                              ) : (
+                                <FileText className="size-8 text-[var(--text-muted)]" strokeWidth={1.4} />
+                              )}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handlePreview(item)}
+                              title={item.name}
+                              className="mt-2.5 block w-full truncate text-left text-xs font-medium text-[var(--text-primary)] hover:text-[var(--accent-soft)]"
+                            >
+                              {item.name}
+                            </button>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                              <span>{item.is_folder ? "Folder" : fmtBytes(item.size_bytes)}</span>
+                              {item.modified_time && <span>· {item.modified_time.slice(0, 10)}</span>}
+                              {item.indexed && <span className="text-emerald-300">· Indexed</span>}
+                            </div>
+                          </div>
+
+                          <div className="mt-3 flex items-center justify-between gap-1 border-t border-[var(--border-subtle)] pt-2">
+                            {!item.is_folder ? (
+                              <Button variant="ghost" size="sm" onClick={() => handlePreview(item)}>
+                                <Eye className="size-3.5" />
+                                <span>Preview</span>
+                              </Button>
+                            ) : (
+                              <Button variant="ghost" size="sm" onClick={() => handlePreview(item)}>
+                                <Folder className="size-3.5" />
+                                <span>Open</span>
+                              </Button>
+                            )}
+                            <div className="flex items-center gap-1">
+                              {!item.is_folder && (
+                                <a
+                                  href={`/api/google/drive/${encodeURIComponent(activeAccount.account_key)}/files/${encodeURIComponent(item.id)}/download`}
+                                  aria-label={`Download ${item.name}`}
+                                  className="inline-flex h-7 w-7 items-center justify-center rounded text-[var(--text-secondary)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
+                                >
+                                  <Download className="size-3.5" />
+                                </a>
+                              )}
+                              {item.web_view_link && (
+                                <a
+                                  href={item.web_view_link}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  aria-label={`Open ${item.name} in Google Drive`}
+                                  className="inline-flex h-7 w-7 items-center justify-center rounded text-[var(--text-secondary)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
+                                >
+                                  <ExternalLink className="size-3.5" />
+                                </a>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[var(--border-subtle)]">
+                    {files.slice((filesPage - 1) * filesPageSize, filesPage * filesPageSize).map((item) => {
+                      const checked = selectedIds.has(item.id);
+                      return (
+                        <div
+                          key={item.id}
+                          className={cn(
+                            "flex flex-col gap-2 px-4 py-2.5 transition-colors hover:bg-[var(--surface-2)]/35 sm:flex-row sm:items-center sm:justify-between",
+                            checked && "bg-emerald-500/8",
+                          )}
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              aria-label={`Select ${item.name}`}
+                              onChange={(e) => {
+                                setSelectedIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (e.target.checked) next.add(item.id);
+                                  else next.delete(item.id);
+                                  return next;
+                                });
+                              }}
+                            />
+                            {item.is_folder ? (
+                              <Folder className="size-4 shrink-0 text-[var(--accent-soft)]" strokeWidth={1.5} />
+                            ) : (
+                              <FileText className="size-4 shrink-0 text-[var(--text-muted)]" strokeWidth={1.5} />
+                            )}
+                            <div className="min-w-0">
+                              <button
+                                type="button"
+                                onClick={() => handlePreview(item)}
+                                title={item.name}
+                                className="block max-w-full truncate text-left text-xs font-medium text-[var(--text-primary)] hover:text-[var(--accent-soft)]"
+                              >
+                                {item.name}
+                              </button>
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                                <span>{item.is_folder ? "Folder" : fmtBytes(item.size_bytes)}</span>
+                                {item.modified_time && <span>· {item.modified_time.slice(0, 10)}</span>}
+                                {item.owner_name && <span className="hidden sm:inline">· {item.owner_name}</span>}
+                                {item.shared && <span>· Shared</span>}
+                                {item.indexed && <span className="text-emerald-300">· Indexed</span>}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex shrink-0 flex-wrap items-center gap-1">
+                            {activeAccount.has_write_scope && (
+                              <button
+                                type="button"
+                                disabled={busy === `star:${item.id}`}
+                                onClick={() => void handleStarItem(item)}
+                                aria-label={item.starred ? "Unstar" : "Star"}
+                                className="inline-flex h-7 w-7 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-amber-300"
+                              >
+                                <Star className={cn("size-3.5", item.starred && "fill-amber-300 text-amber-300")} />
+                              </button>
+                            )}
+                            {item.indexable && (
+                              <Button
+                                variant={item.selected_for_index ? "primary" : "secondary"}
+                                size="sm"
+                                disabled={busy === `sel:${item.id}`}
+                                onClick={() => void handleToggleSelection(item)}
+                              >
+                                <Database className="size-3" />
+                                <span>{item.selected_for_index ? "Selected" : "Index"}</span>
+                              </Button>
+                            )}
+                            {!item.is_folder && (
+                              <Button variant="ghost" size="sm" onClick={() => handlePreview(item)}>
+                                <Eye className="size-3.5" />
+                                <span>Preview</span>
+                              </Button>
+                            )}
+                            {!item.is_folder && (
+                              <a
+                                href={`/api/google/drive/${encodeURIComponent(activeAccount.account_key)}/files/${encodeURIComponent(item.id)}/download`}
+                                className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
+                              >
+                                <Download className="size-3" />
+                                <span>Download</span>
+                              </a>
+                            )}
+                            {activeAccount.has_write_scope && (
+                              <>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  disabled={busy === `ren:${item.id}`}
+                                  onClick={() => void handleRenameItem(item)}
+                                >
+                                  <Pencil className="size-3" />
+                                  <span className="hidden xl:inline">Rename</span>
+                                </Button>
+                                {!item.is_folder && (
+                                  <button
+                                    type="button"
+                                    disabled={busy === `copy:${item.id}`}
+                                    onClick={() => void handleCopyItem(item)}
+                                    aria-label={`Copy ${item.name}`}
+                                    className="inline-flex h-7 w-7 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
+                                  >
+                                    <Copy className="size-3.5" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={busy === `trash:${item.id}`}
+                                  onClick={() => void handleTrashItem(item)}
+                                  aria-label={`Move ${item.name} to Trash`}
+                                  className="inline-flex h-7 w-7 items-center justify-center rounded text-[var(--text-muted)] hover:bg-rose-500/15 hover:text-rose-300"
+                                >
+                                  <Trash2 className="size-3.5" />
+                                </button>
+                              </>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setDetailItem(item)}
+                              aria-label={`Details for ${item.name}`}
+                              className="inline-flex h-7 w-7 items-center justify-center rounded text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
+                            >
+                              <Info className="size-3.5" />
+                            </button>
+                            {item.web_view_link && (
+                              <a
+                                href={item.web_view_link}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
+                              >
+                                <ExternalLink className="size-3" />
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] px-4 py-3">
+                  <PaginationControls
+                    page={filesPage}
+                    pageSize={filesPageSize}
+                    totalItems={files.length}
+                    onPageChange={setFilesPage}
+                    itemLabel="loaded items"
+                    className="flex-1 border-t-0 pt-0"
+                  />
+                  {nextPageToken && (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={filesLoading}
+                      onClick={() =>
+                        void loadFiles(
+                          activeAccount.account_key,
+                          currentFolderId,
+                          searchQuery,
+                          driveSection,
+                          mimeFilter,
+                          nextPageToken,
+                          orderBy,
+                        )
+                      }
+                    >
+                      <span>{filesLoading ? "Loading..." : "Load more from Drive"}</span>
+                    </Button>
+                  )}
+                </div>
+              </div>
+
+              {/* Optional Selected File / Folder Details Panel */}
+              {detailItem && (
+                <aside className="w-full shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-base)]/60 p-4 text-xs lg:w-72 lg:border-l lg:border-t-0">
+                  <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2">
+                    <span className="truncate font-semibold text-[var(--text-primary)]" title={detailItem.name}>
+                      {detailItem.name}
+                    </span>
+                    <button type="button" onClick={() => setDetailItem(null)} className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+                      Close
+                    </button>
+                  </div>
+                  <dl className="mt-3 space-y-2 text-[11px]">
+                    <div>
+                      <dt className="text-[var(--text-muted)]">Type</dt>
+                      <dd className="mt-0.5 break-all text-[var(--text-secondary)]">{detailItem.mime_type}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-[var(--text-muted)]">Size</dt>
+                      <dd className="mt-0.5 font-mono-tabular text-[var(--text-secondary)]">
+                        {detailItem.is_folder ? "Folder (calculate on demand)" : detailItem.size_bytes != null ? fmtBytes(detailItem.size_bytes) : "Native Google Workspace doc"}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-[var(--text-muted)]">Owner</dt>
+                      <dd className="mt-0.5 text-[var(--text-secondary)]">{detailItem.owner_name || "—"}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-[var(--text-muted)]">Created / Modified</dt>
+                      <dd className="mt-0.5 font-mono-tabular text-[var(--text-secondary)]">
+                        {detailItem.created_time?.slice(0, 10) || "—"} / {detailItem.modified_time?.slice(0, 10) || "—"}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt className="text-[var(--text-muted)]">Knowledge Index</dt>
+                      <dd className="mt-0.5 text-[var(--text-secondary)]">
+                        {detailItem.indexed ? "Indexed in Friday RAG" : detailItem.selected_for_index ? "Selected for next sync" : "Not indexed"}
+                      </dd>
+                    </div>
+                  </dl>
+                  <div className="mt-4 flex flex-col gap-1.5">
+                    {detailItem.is_folder && (
+                      <Button variant="secondary" size="sm" disabled={statsLoading} onClick={() => void handleFetchFolderStats(detailItem.id, true)}>
+                        <span>{statsLoading ? "Calculating..." : "Calculate Recursive Size"}</span>
                       </Button>
                     )}
-                    {!item.is_folder && item.indexable && (
+                    {onAskFriday && !detailItem.is_folder && (
                       <Button
-                        variant="ghost"
+                        variant="secondary"
                         size="sm"
-                        disabled={busy === `prev:${item.id}`}
-                        onClick={() => void handlePreview(item)}
+                        onClick={() =>
+                          onAskFriday(`Summarize and extract key info from Google Drive file "${detailItem.name}" (account: ${activeAccount.account_key}, file_id: ${detailItem.id}).`)
+                        }
                       >
-                        <Eye className="size-3.5" />
-                        <span>Preview</span>
+                        <span>Ask Friday about this file</span>
                       </Button>
                     )}
-                    {!item.is_folder && (
+                    {detailItem.web_view_link && (
                       <a
-                        href={`/api/google/drive/${encodeURIComponent(activeAccount.account_key)}/files/${encodeURIComponent(item.id)}/download`}
-                        className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
-                      >
-                        <Download className="size-3" />
-                        <span>Download</span>
-                      </a>
-                    )}
-                    {activeAccount.has_write_scope && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={busy === `ren:${item.id}`}
-                        onClick={() => void handleRenameItem(item)}
-                      >
-                        <Pencil className="size-3" />
-                        <span>Rename</span>
-                      </Button>
-                    )}
-                    {item.web_view_link && (
-                      <a
-                        href={item.web_view_link}
+                        href={detailItem.web_view_link}
                         target="_blank"
                         rel="noreferrer"
-                        className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
+                        className="inline-flex h-8 items-center justify-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                       >
-                        <span>Open</span>
-                        <ExternalLink className="size-3" />
+                        <ExternalLink className="size-3.5" />
+                        <span>Open in Google Drive</span>
                       </a>
                     )}
                   </div>
-                </div>
-              ))}
-              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
-                <PaginationControls
-                  page={filesPage}
-                  pageSize={12}
-                  totalItems={files.length}
-                  onPageChange={setFilesPage}
-                  itemLabel="files"
-                  className="flex-1 border-t-0 pt-0"
-                />
-                {nextPageToken && (
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={filesLoading}
-                    onClick={() =>
-                      void loadFiles(
-                        activeAccount.account_key,
-                        currentFolderId,
-                        searchQuery,
-                        recentOnly,
-                        sharedOnly,
-                        mimeFilter,
-                        nextPageToken,
-                        orderBy,
-                      )
-                    }
-                  >
-                    <span>{filesLoading ? "Loading..." : "Load more from Drive"}</span>
-                  </Button>
-                )}
-              </div>
+                </aside>
+              )}
             </div>
           )}
 
-          {previewDoc && (
-            <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-base)]/80 p-4 text-xs">
-              <div className="mb-2 flex items-center justify-between gap-2">
-                <span className="font-semibold text-[var(--text-primary)]">
-                  Preview: {previewDoc.name}{" "}
-                  <span className="font-normal text-[var(--text-muted)]">(untrusted document excerpt)</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setPreviewDoc(null)}
-                  className="text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                >
-                  Close
-                </button>
-              </div>
-              <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] p-3 font-mono text-[11px] text-[var(--text-secondary)]">
-                {previewDoc.preview}
-              </pre>
-            </div>
+          {/* Floating Universal File Preview Workspace */}
+          {previewFile && (
+            <React.Suspense fallback={null}>
+              <LazyGoogleDrivePreviewModal
+                accountKey={activeAccount.account_key}
+                accountLabel={activeAccount.label}
+                file={previewFile}
+                files={files}
+                onSelectFile={(next) => setPreviewFile(next)}
+                onClose={() => setPreviewFile(null)}
+                onToggleIndex={(item) => void handleToggleSelection(item)}
+                onAskFriday={onAskFriday}
+                onAuthRequired={onAuthRequired}
+              />
+            </React.Suspense>
           )}
         </section>
       )}
