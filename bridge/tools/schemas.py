@@ -898,6 +898,110 @@ FRIDAY_TOOL_SCHEMAS.extend(
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "google_workspace_status",
+                "description": (
+                    "Inspect connected Google accounts (college_workspace vs personal_drive), token health, "
+                    "authorized services (Drive, Docs, Gmail, Calendar, write permissions), and live storage quota."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "refresh_quota": {"type": "boolean", "description": "Refresh live storage quota from Drive API"},
+                    },
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "google_drive_action",
+                "description": (
+                    "Interact with Bleu's authorized Google Drive & Google Docs: list/search/recent/shared files, "
+                    "read structured Google Docs or preview PDFs/DOCX, check 5 TB storage quota, create folders, "
+                    "rename/move files, create native Google Docs, or upload a Friday-generated artifact to Drive. "
+                    "Write actions require explicit drive.file permission and never silently overwrite existing files."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": [
+                                "list",
+                                "search",
+                                "recent",
+                                "shared",
+                                "preview",
+                                "read_doc",
+                                "storage_quota",
+                                "create_folder",
+                                "rename",
+                                "move",
+                                "create_doc",
+                                "upload_artifact",
+                            ],
+                        },
+                        "account_key": {"type": "string", "enum": ["personal_drive", "college_workspace"]},
+                        "query": {"type": "string", "description": "File name search query or folder hint"},
+                        "folder_id": {"type": "string", "description": "Folder ID (default root)"},
+                        "file_id": {"type": "string", "description": "Drive file or Google Doc ID"},
+                        "name": {"type": "string", "description": "New folder/file/doc title or upload filename"},
+                        "content": {"type": "string", "description": "Text content for create_doc"},
+                        "artifact_id": {"type": "string", "description": "AOI artifact ID for upload_artifact"},
+                        "mime_filter": {"type": "string", "enum": ["folders", "docs", "pdf", "sheets", "slides"]},
+                        "overwrite": {"type": "boolean", "description": "Explicitly overwrite existing file (default false)"},
+                    },
+                    "required": ["action"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "google_gmail_search",
+                "description": (
+                    "Search or read authorized College Workspace Gmail messages (strictly read-only). "
+                    "Use for course announcements, lecturer emails, deadlines, and Google Meet links."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["search", "read"], "description": "Default search"},
+                        "query": {"type": "string", "description": "Gmail search query (default newer_than:14d)"},
+                        "message_id": {"type": "string", "description": "Gmail message ID when action=read"},
+                        "limit": {"type": "integer", "description": "Max messages (default 8)"},
+                    },
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "google_calendar_manage",
+                "description": (
+                    "Sync selected Google Calendars or (when explicit calendar.events write scope is granted) "
+                    "create, update, or delete an event on Google Calendar. Uses Asia/Jakarta by default."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {"type": "string", "enum": ["sync", "create", "update", "delete"]},
+                        "account_key": {"type": "string", "enum": ["college_workspace", "personal_drive"]},
+                        "calendar_id": {"type": "string", "description": "Calendar ID (default primary)"},
+                        "event_id": {"type": "string", "description": "Event ID for update/delete"},
+                        "summary": {"type": "string", "description": "Event title"},
+                        "start_iso": {"type": "string", "description": "ISO start timestamp"},
+                        "end_iso": {"type": "string", "description": "ISO end timestamp"},
+                        "description": {"type": "string", "description": "Optional description"},
+                        "all_day": {"type": "boolean"},
+                    },
+                    "required": ["action"],
+                },
+            },
+        },
     ]
 )
 

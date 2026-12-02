@@ -1732,6 +1732,153 @@ async def _execute_friday_tool_body(
             )
             return json.dumps(res, ensure_ascii=False)
 
+        if name == "google_workspace_status":
+            from google_workspace import GoogleWorkspaceEngine
+
+            gw = GoogleWorkspaceEngine(store.workspace_dir, auto_init=True, resource_coordinator=resource_coordinator)
+            status_data = gw.list_accounts()
+            if args.get("refresh_quota"):
+                for acct in status_data.get("accounts") or []:
+                    if acct.get("connected"):
+                        await gw.refresh_storage_quota(str(acct["account_key"]))
+                status_data = gw.list_accounts()
+            return json.dumps(status_data, ensure_ascii=False)
+
+        if name == "google_drive_action":
+            from google_workspace import GoogleWorkspaceEngine
+
+            gw = GoogleWorkspaceEngine(store.workspace_dir, auto_init=True, resource_coordinator=resource_coordinator)
+            action = str(args.get("action") or "list").strip().lower()
+            req_acct = str(args.get("account_key") or "").strip() or None
+            hint = f"{args.get('query') or ''} {args.get('name') or ''}".strip()
+            acct_key, err_obj = gw.resolve_account_for_task(req_acct, task_hint=hint)
+            if err_obj or not acct_key:
+                return json.dumps(err_obj or {"ok": False, "error": "no_google_account_connected"}, ensure_ascii=False)
+
+            if action == "list":
+                res = await gw.list_drive_files(
+                    acct_key,
+                    folder_id=str(args.get("folder_id") or "root"),
+                    mime_filter=str(args.get("mime_filter") or "") or None,
+                )
+            elif action == "search":
+                res = await gw.list_drive_files(
+                    acct_key,
+                    query=str(args.get("query") or ""),
+                    mime_filter=str(args.get("mime_filter") or "") or None,
+                )
+            elif action == "recent":
+                res = await gw.list_drive_files(
+                    acct_key,
+                    recent=True,
+                    mime_filter=str(args.get("mime_filter") or "") or None,
+                )
+            elif action == "shared":
+                res = await gw.list_drive_files(
+                    acct_key,
+                    shared_with_me=True,
+                    mime_filter=str(args.get("mime_filter") or "") or None,
+                )
+            elif action == "preview":
+                res = await gw.preview_drive_file(acct_key, str(args.get("file_id") or ""))
+            elif action == "read_doc":
+                res = await gw.read_google_doc(acct_key, str(args.get("file_id") or ""))
+            elif action == "storage_quota":
+                res = await gw.refresh_storage_quota(acct_key)
+            elif action == "create_folder":
+                res = await gw.create_drive_folder(
+                    acct_key,
+                    str(args.get("name") or ""),
+                    parent_id=str(args.get("folder_id") or "root"),
+                )
+            elif action == "rename":
+                res = await gw.rename_drive_file(acct_key, str(args.get("file_id") or ""), str(args.get("name") or ""))
+            elif action == "move":
+                res = await gw.move_drive_file(acct_key, str(args.get("file_id") or ""), str(args.get("folder_id") or "root"))
+            elif action == "create_doc":
+                res = await gw.create_google_doc(
+                    acct_key,
+                    title=str(args.get("name") or "Untitled Document"),
+                    content=str(args.get("content") or ""),
+                    folder_id=str(args.get("folder_id") or "root"),
+                    overwrite=bool(args.get("overwrite", False)),
+                )
+            elif action == "upload_artifact":
+                art_id = str(args.get("artifact_id") or "").strip()
+                if artifact_service is None or not art_id:
+                    res = {"ok": False, "error": "artifact_not_available", "detail": "Provide a valid artifact_id generated in this session."}
+                else:
+                    art = artifact_service.get_artifact(art_id)
+                    fpath = artifact_service.resolve_artifact_file(art_id) if art else None
+                    if not art or fpath is None or not fpath.is_file():
+                        res = {"ok": False, "error": "artifact_not_found"}
+                    else:
+                        res = await gw.upload_file_to_drive(
+                            acct_key,
+                            file_name=str(args.get("name") or art.get("filename") or fpath.name),
+                            content_bytes=fpath.read_bytes(),
+                            mime_type=str(art.get("mime_type") or "application/octet-stream"),
+                            folder_id=str(args.get("folder_id") or "root"),
+                            overwrite=bool(args.get("overwrite", False)),
+                        )
+            else:
+                res = {"ok": False, "error": f"unsupported_action:{action}"}
+            return json.dumps(res, ensure_ascii=False)
+
+        if name == "google_gmail_search":
+            from google_workspace import GoogleWorkspaceEngine
+
+            gw = GoogleWorkspaceEngine(store.workspace_dir, auto_init=True, resource_coordinator=resource_coordinator)
+            action = str(args.get("action") or "search").strip().lower()
+            if action == "read":
+                res = await gw.read_gmail_message(
+                    "college_workspace",
+                    message_id=str(args.get("message_id") or ""),
+                )
+            else:
+                res = await gw.search_gmail_messages(
+                    "college_workspace",
+                    query=str(args.get("query") or "newer_than:14d"),
+                    limit=int(args.get("limit") or 8),
+                )
+            return json.dumps(res, ensure_ascii=False)
+
+        if name == "google_calendar_manage":
+            from google_workspace import GoogleWorkspaceEngine
+
+            gw = GoogleWorkspaceEngine(store.workspace_dir, auto_init=True, resource_coordinator=resource_coordinator)
+            action = str(args.get("action") or "sync").strip().lower()
+            acct_key = str(args.get("account_key") or "college_workspace").strip()
+            cal_id = str(args.get("calendar_id") or "primary").strip()
+            if action == "sync":
+                res = await gw.sync_selected_calendars(acct_key)
+            elif action == "create":
+                res = await gw.create_google_calendar_event(
+                    acct_key,
+                    summary=str(args.get("summary") or ""),
+                    start_iso=str(args.get("start_iso") or ""),
+                    end_iso=str(args.get("end_iso") or ""),
+                    calendar_id=cal_id,
+                    description=str(args.get("description") or ""),
+                    all_day=bool(args.get("all_day", False)),
+                )
+            elif action == "update":
+                res = await gw.update_google_calendar_event(
+                    acct_key,
+                    cal_id,
+                    str(args.get("event_id") or ""),
+                    summary=str(args["summary"]) if "summary" in args else None,
+                    start_iso=str(args["start_iso"]) if "start_iso" in args else None,
+                    end_iso=str(args["end_iso"]) if "end_iso" in args else None,
+                    description=str(args["description"]) if "description" in args else None,
+                    all_day=bool(args.get("all_day", False)),
+                )
+            elif action == "delete":
+                res = await gw.delete_google_calendar_event(acct_key, cal_id, str(args.get("event_id") or ""))
+            else:
+                res = {"ok": False, "error": f"unsupported_calendar_action:{action}"}
+            return json.dumps(res, ensure_ascii=False)
+
         if name.startswith("openclaw__"):
             br = _oc_bridge()
             res = await br.invoke_openclaw_tool(

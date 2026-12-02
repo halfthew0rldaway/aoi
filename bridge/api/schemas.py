@@ -163,6 +163,9 @@ class CapabilityVerifyRequest(BaseModel):
 class GoogleOAuthStartRequest(BaseModel):
     account_key: str = Field(min_length=1, max_length=60)
     include_write_scope: bool = False
+    include_calendar_scope: bool = False
+    include_calendar_write_scope: bool = False
+    include_classroom_scope: bool = False
 
 
 class GoogleAccountSettingsRequest(BaseModel):
@@ -176,6 +179,25 @@ class GoogleCalendarSelectionRequest(BaseModel):
     calendar_ids: list[str] = Field(default_factory=list, max_length=100)
 
 
+class GoogleCalendarEventWriteRequest(BaseModel):
+    summary: str = Field(min_length=1, max_length=160)
+    start_iso: str = Field(min_length=8, max_length=40)
+    end_iso: str = Field(min_length=8, max_length=40)
+    calendar_id: str = Field(default="primary", max_length=160)
+    description: str = Field(default="", max_length=500)
+    timezone: str = Field(default="Asia/Jakarta", max_length=80)
+    all_day: bool = False
+
+
+class GoogleCalendarEventPatchRequest(BaseModel):
+    summary: str | None = Field(default=None, min_length=1, max_length=160)
+    start_iso: str | None = Field(default=None, min_length=8, max_length=40)
+    end_iso: str | None = Field(default=None, min_length=8, max_length=40)
+    description: str | None = Field(default=None, max_length=500)
+    timezone: str = Field(default="Asia/Jakarta", max_length=80)
+    all_day: bool = False
+
+
 class GoogleIndexSelectionRequest(BaseModel):
     account_key: str = Field(min_length=1, max_length=60)
     target_id: str = Field(min_length=1, max_length=160)
@@ -183,11 +205,34 @@ class GoogleIndexSelectionRequest(BaseModel):
     name: str = Field(min_length=1, max_length=180)
     include_subfolders: bool = True
     enabled: bool = True
+    excluded: bool = False
 
 
 class GoogleDriveFolderCreateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     parent_id: str = Field(default="root", max_length=160)
+
+
+class GoogleDriveRenameRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+
+
+class GoogleDriveMoveRequest(BaseModel):
+    target_folder_id: str = Field(min_length=1, max_length=160)
+
+
+class GoogleDriveUploadArtifactRequest(BaseModel):
+    artifact_id: str = Field(min_length=1, max_length=120)
+    folder_id: str = Field(default="root", max_length=160)
+    file_name: str | None = Field(default=None, max_length=160)
+    overwrite: bool = False
+
+
+class GoogleDocCreateRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=160)
+    content: str = Field(default="", max_length=100_000)
+    folder_id: str = Field(default="root", max_length=160)
+    overwrite: bool = False
 
 
 class VoiceTtsRequest(BaseModel):

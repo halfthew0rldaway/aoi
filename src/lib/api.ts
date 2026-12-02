@@ -1560,10 +1560,23 @@ export const nexusApi = {
   startGoogleOAuth(
     accountKey: string,
     includeWriteScope = false,
+    options?: { includeCalendarScope?: boolean; includeCalendarWriteScope?: boolean; includeClassroomScope?: boolean },
   ): Promise<{ ok: boolean; authorization_url?: string; error?: string; detail?: string; setup_steps?: string[] }> {
     return requestJson("/api/google/oauth/start", {
       method: "POST",
-      body: JSON.stringify({ account_key: accountKey, include_write_scope: includeWriteScope }),
+      body: JSON.stringify({
+        account_key: accountKey,
+        include_write_scope: includeWriteScope,
+        include_calendar_scope: Boolean(options?.includeCalendarScope),
+        include_calendar_write_scope: Boolean(options?.includeCalendarWriteScope),
+        include_classroom_scope: Boolean(options?.includeClassroomScope),
+      }),
+    });
+  },
+
+  refreshGoogleQuota(accountKey: string): Promise<{ ok: boolean; storage_used_bytes?: number | null; storage_limit_bytes?: number | null; error?: string }> {
+    return requestJson(`/api/google/accounts/${encodeURIComponent(accountKey)}/refresh-quota`, {
+      method: "POST",
     });
   },
 
@@ -1585,12 +1598,22 @@ export const nexusApi = {
 
   fetchGoogleDriveFiles(
     accountKey: string,
-    params?: { folder_id?: string; q?: string; recent?: boolean; page_token?: string; order_by?: string },
+    params?: {
+      folder_id?: string;
+      q?: string;
+      recent?: boolean;
+      shared_with_me?: boolean;
+      mime_filter?: string;
+      page_token?: string;
+      order_by?: string;
+    },
   ): Promise<{ ok: boolean; files: import("@/types/nexus").GoogleDriveFileItem[]; next_page_token?: string | null; error?: string }> {
     const sp = new URLSearchParams();
     if (params?.folder_id) sp.set("folder_id", params.folder_id);
     if (params?.q) sp.set("q", params.q);
     if (params?.recent) sp.set("recent", "true");
+    if (params?.shared_with_me) sp.set("shared_with_me", "true");
+    if (params?.mime_filter) sp.set("mime_filter", params.mime_filter);
     if (params?.page_token) sp.set("page_token", params.page_token);
     if (params?.order_by) sp.set("order_by", params.order_by);
     const qs = sp.toString();
@@ -1606,6 +1629,29 @@ export const nexusApi = {
     );
   },
 
+  readGoogleDoc(
+    accountKey: string,
+    documentId: string,
+  ): Promise<{ ok: boolean; title?: string; content?: string; headings?: string[]; truncated?: boolean; web_view_link?: string; error?: string }> {
+    return requestJson(`/api/google/docs/${encodeURIComponent(accountKey)}/${encodeURIComponent(documentId)}`);
+  },
+
+  searchGoogleGmail(
+    accountKey: string,
+    q = "newer_than:14d",
+    limit = 10,
+  ): Promise<{ ok: boolean; messages: Array<{ id: string; subject: string; from: string; date: string; snippet: string; url: string }>; error?: string }> {
+    const sp = new URLSearchParams({ q, limit: String(limit) });
+    return requestJson(`/api/google/gmail/${encodeURIComponent(accountKey)}/messages?${sp.toString()}`);
+  },
+
+  readGoogleGmailMessage(
+    accountKey: string,
+    messageId: string,
+  ): Promise<{ ok: boolean; subject?: string; from?: string; date?: string; body?: string; meet_links?: string[]; attachments?: string[]; url?: string; error?: string }> {
+    return requestJson(`/api/google/gmail/${encodeURIComponent(accountKey)}/messages/${encodeURIComponent(messageId)}`);
+  },
+
   createGoogleDriveFolder(
     accountKey: string,
     name: string,
@@ -1614,6 +1660,17 @@ export const nexusApi = {
     return requestJson(`/api/google/drive/${encodeURIComponent(accountKey)}/folders`, {
       method: "POST",
       body: JSON.stringify({ name, parent_id: parentId }),
+    });
+  },
+
+  renameGoogleDriveFile(
+    accountKey: string,
+    fileId: string,
+    name: string,
+  ): Promise<{ ok: boolean; error?: string; detail?: string }> {
+    return requestJson(`/api/google/drive/${encodeURIComponent(accountKey)}/files/${encodeURIComponent(fileId)}/rename`, {
+      method: "PATCH",
+      body: JSON.stringify({ name }),
     });
   },
 

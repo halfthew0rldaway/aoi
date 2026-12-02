@@ -11,11 +11,23 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from api.context import AppContext
 from api.schemas import (
     GoogleAccountSettingsRequest,
+    GoogleCalendarEventPatchRequest,
+    GoogleCalendarEventWriteRequest,
     GoogleCalendarSelectionRequest,
+    GoogleDocCreateRequest,
     GoogleDriveFolderCreateRequest,
+    GoogleDriveMoveRequest,
+    GoogleDriveRenameRequest,
+    GoogleDriveUploadArtifactRequest,
     GoogleIndexSelectionRequest,
     GoogleOAuthStartRequest,
 )
+
+
+def _resolve_request_origin(request: Request) -> str:
+    proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip()
+    host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc).split(",")[0].strip()
+    return f"{proto}://{host}"
 
 
 def build_router(ctx: AppContext) -> APIRouter:
@@ -26,8 +38,14 @@ def build_router(ctx: AppContext) -> APIRouter:
     @router.get("/api/google/accounts")
     async def get_google_accounts(request: Request) -> dict[str, Any]:
         assert ctx.google_workspace is not None
-        origin = f"{request.url.scheme}://{request.url.netloc}"
+        origin = _resolve_request_origin(request)
         return await asyncio.to_thread(ctx.google_workspace.list_accounts, request_origin=origin)
+
+    @router.post("/api/google/accounts/{account_key}/refresh-quota", dependencies=[Depends(require_auth)])
+    async def post_google_refresh_quota(account_key: str) -> JSONResponse:
+        assert ctx.google_workspace is not None
+        res = await ctx.google_workspace.refresh_storage_quota(account_key)
+        return JSONResponse(status_code=200 if res.get("ok") else 422, content=res)
 
     @router.post("/api/google/accounts/{account_key}/settings", dependencies=[Depends(require_auth)])
     async def post_google_account_settings(
@@ -51,11 +69,14 @@ def build_router(ctx: AppContext) -> APIRouter:
         request: Request,
     ) -> JSONResponse:
         assert ctx.google_workspace is not None
-        origin = f"{request.url.scheme}://{request.url.netloc}"
+        origin = _resolve_request_origin(request)
         res = await asyncio.to_thread(
             ctx.google_workspace.start_oauth_flow,
             body.account_key,
             include_write_scope=body.include_write_scope,
+            include_calendar_scope=body.include_calendar_scope,
+            include_calendar_write_scope=body.include_calendar_write_scope,
+            include_classroom_scope=body.include_classroom_scope,
             request_origin=origin,
         )
         return JSONResponse(status_code=200 if res.get("ok") else 422, content=res)
@@ -129,6 +150,8 @@ def build_router(ctx: AppContext) -> APIRouter:
         folder_id: str = Query(default="root"),
         q: str | None = Query(default=None),
         recent: bool = Query(default=False),
+        shared_with_me: bool = Query(default=False),
+        mime_filter: str | None = Query(default=None),
         page_token: str | None = Query(default=None),
         order_by: str = Query(default="folder,modifiedTime desc"),
     ) -> JSONResponse:
@@ -138,6 +161,8 @@ def build_router(ctx: AppContext) -> APIRouter:
             folder_id=folder_id,
             query=q,
             recent=recent,
+            shared_with_me=shared_with_me,
+            mime_filter=mime_filter,
             page_token=page_token,
             order_by=order_by,
         )
@@ -175,6 +200,141 @@ def build_router(ctx: AppContext) -> APIRouter:
         code = 200 if res.get("ok") else (403 if res.get("error") == "write_scope_required" else 422)
         return JSONResponse(status_code=code, content=res)
 
+    @router.patch("/api/google/drive/{account_key}/files/{file_id}/rename", dependencies=[Depends(require_auth)])
+    async def patch_google_drive_rename(
+        account_key: str,
+        file_id: str,
+        body: GoogleDriveRenameRequest,
+    ) -> JSONResponse:
+        assert ctx.google_workspace is not None
+        res = await ctx.google_workspace.rename_drive_file(account_key, file_id, body.name)
+        code = 200 if res.get("ok") else (403 if res.get("error") == "write_scope_required" else 422)
+        return JSONResponse(status_code=code, content=res)
+
+    @router.patch("/api/google/drive/{account_key}/files/{file_id}/move", dependencies=[Depends(require_auth)])
+    async def patch_google_drive_move(
+        account_key: str,
+        file_id: str,
+        body: GoogleDriveMoveRequest,
+    ) -> JSONResponse:
+        assert ctx.google_workspace is not None
+        res = await ctx.google_workspace.move_drive_file(account_key, file_id, body.target_folder_id)
+        code = 200 if res.get("ok") else (403 if res.get("error") == "write_scope_required" else 422)
+        return JSONResponse(status_code=code, content=res)
+
+    @router.post("/api/google/drive/{account_key}/upload-artifact", dependencies=[Depends(require_auth)])
+    async def post_google_drive_upload_artifact(
+        account_key: str,
+        body: GoogleDriveUploadArtifactRequest,
+    ) -> JSONResponse:
+        assert ctx.google_workspace is not None
+        art = ctx.artifact_service.get_artifact(body.artifact_id)
+        if not art:
+            return JSONResponse(status_code=404, content={"ok": False, "error": "artifact_not_found"})
+        fpath = ctx.artifact_service.resolve_artifact_file(body.artifact_id)
+        if fpath is None or not fpath.is_file():
+            return JSONResponse(status_code=404, content={"ok": False, "error": "artifact_file_missing"})
+        raw_bytes = await asyncio.to_thread(fpath.read_bytes)
+        res = await ctx.google_workspace.upload_file_to_drive(
+            account_key,
+            file_name=body.file_name or art.get("filename") or fpath.name,
+            content_bytes=raw_bytes,
+            mime_type=str(art.get("mime_type") or "application/octet-stream"),
+            folder_id=body.folder_id,
+            overwrite=body.overwrite,
+        )
+        code = 200 if res.get("ok") else (403 if res.get("error") == "write_scope_required" else (409 if res.get("error") == "file_already_exists" else 422))
+        return JSONResponse(status_code=code, content=res)
+
+    @router.get("/api/google/docs/{account_key}/{document_id}", dependencies=[Depends(require_access)])
+    async def get_google_doc(account_key: str, document_id: str) -> JSONResponse:
+        assert ctx.google_workspace is not None
+        res = await ctx.google_workspace.read_google_doc(account_key, document_id)
+        return JSONResponse(status_code=200 if res.get("ok") else 422, content=res)
+
+    @router.post("/api/google/docs/{account_key}", dependencies=[Depends(require_auth)])
+    async def post_google_doc(account_key: str, body: GoogleDocCreateRequest) -> JSONResponse:
+        assert ctx.google_workspace is not None
+        res = await ctx.google_workspace.create_google_doc(
+            account_key,
+            title=body.title,
+            content=body.content,
+            folder_id=body.folder_id,
+            overwrite=body.overwrite,
+        )
+        code = 200 if res.get("ok") else (403 if res.get("error") == "write_scope_required" else (409 if res.get("error") == "file_already_exists" else 422))
+        return JSONResponse(status_code=code, content=res)
+
+    @router.get("/api/google/gmail/{account_key}/messages", dependencies=[Depends(require_access)])
+    async def get_google_gmail_messages(
+        account_key: str,
+        q: str = Query(default="newer_than:14d", max_length=200),
+        limit: int = Query(default=10, ge=1, le=20),
+    ) -> JSONResponse:
+        assert ctx.google_workspace is not None
+        res = await ctx.google_workspace.search_gmail_messages(account_key, query=q, limit=limit)
+        code = 200 if res.get("ok") else (403 if res.get("error") == "gmail_scope_required" else 422)
+        return JSONResponse(status_code=code, content=res)
+
+    @router.get("/api/google/gmail/{account_key}/messages/{message_id}", dependencies=[Depends(require_access)])
+    async def get_google_gmail_message_detail(account_key: str, message_id: str) -> JSONResponse:
+        assert ctx.google_workspace is not None
+        res = await ctx.google_workspace.read_gmail_message(account_key, message_id=message_id)
+        code = 200 if res.get("ok") else (403 if res.get("error") == "gmail_scope_required" else 422)
+        return JSONResponse(status_code=code, content=res)
+
+    @router.post("/api/google/calendar/{account_key}/events", dependencies=[Depends(require_auth)])
+    async def post_google_calendar_event(
+        account_key: str,
+        body: GoogleCalendarEventWriteRequest,
+    ) -> JSONResponse:
+        assert ctx.google_workspace is not None
+        res = await ctx.google_workspace.create_google_calendar_event(
+            account_key,
+            summary=body.summary,
+            start_iso=body.start_iso,
+            end_iso=body.end_iso,
+            calendar_id=body.calendar_id,
+            description=body.description,
+            timezone_name=body.timezone,
+            all_day=body.all_day,
+        )
+        code = 200 if res.get("ok") else (403 if res.get("error") == "calendar_write_scope_required" else 422)
+        return JSONResponse(status_code=code, content=res)
+
+    @router.patch("/api/google/calendar/{account_key}/events/{calendar_id}/{event_id}", dependencies=[Depends(require_auth)])
+    async def patch_google_calendar_event(
+        account_key: str,
+        calendar_id: str,
+        event_id: str,
+        body: GoogleCalendarEventPatchRequest,
+    ) -> JSONResponse:
+        assert ctx.google_workspace is not None
+        res = await ctx.google_workspace.update_google_calendar_event(
+            account_key,
+            calendar_id,
+            event_id,
+            summary=body.summary,
+            start_iso=body.start_iso,
+            end_iso=body.end_iso,
+            description=body.description,
+            timezone_name=body.timezone,
+            all_day=body.all_day,
+        )
+        code = 200 if res.get("ok") else (403 if res.get("error") == "calendar_write_scope_required" else 422)
+        return JSONResponse(status_code=code, content=res)
+
+    @router.delete("/api/google/calendar/{account_key}/events/{calendar_id}/{event_id}", dependencies=[Depends(require_auth)])
+    async def delete_google_calendar_event(
+        account_key: str,
+        calendar_id: str,
+        event_id: str,
+    ) -> JSONResponse:
+        assert ctx.google_workspace is not None
+        res = await ctx.google_workspace.delete_google_calendar_event(account_key, calendar_id, event_id)
+        code = 200 if res.get("ok") else (403 if res.get("error") == "calendar_write_scope_required" else 422)
+        return JSONResponse(status_code=code, content=res)
+
     @router.get("/api/google/index", dependencies=[Depends(require_access)])
     async def get_google_index(account_key: str | None = Query(default=None)) -> dict[str, Any]:
         assert ctx.google_workspace is not None
@@ -191,6 +351,7 @@ def build_router(ctx: AppContext) -> APIRouter:
             name=body.name,
             include_subfolders=body.include_subfolders,
             enabled=body.enabled,
+            excluded=body.excluded,
         )
         return JSONResponse(status_code=200 if res.get("ok") else 422, content=res)
 

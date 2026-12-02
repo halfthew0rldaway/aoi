@@ -79,6 +79,10 @@ TOOL_DOMAIN_MAP: dict[str, str] = {
     "query_ai_leaderboard": "knowledge",
     "search_google_drive_knowledge": "personal_os",
     "get_college_workspace_updates": "campus",
+    "google_workspace_status": "personal_os",
+    "google_drive_action": "personal_os",
+    "google_gmail_search": "campus",
+    "google_calendar_manage": "personal_os",
 }
 
 DISCOVER_CAPABILITIES_SCHEMA: dict[str, Any] = {
@@ -166,8 +170,10 @@ def discover_tools(
         # Common synonyms for Indonesian/English cross-domain requests
         if any(w in q_tokens for w in ("pdf", "docx", "xlsx", "pptx", "file", "report", "chart", "qr", "artifact")) and t_domain == "artifacts":
             score += 4
-        if any(w in q_tokens for w in ("kuliah", "kulon", "jadwal", "campus", "kelas", "tugas")) and t_domain == "campus":
+        if any(w in q_tokens for w in ("kuliah", "kulon", "jadwal", "campus", "kelas", "tugas", "dosen", "gmail", "email")) and t_domain == "campus":
             score += 4
+        if any(w in q_tokens for w in ("drive", "dokumen", "document", "folder", "storage", "docs", "capstone", "simpan", "upload")) and "google" in name.lower():
+            score += 5
         if any(w in q_tokens for w in ("schedule", "calendar", "agenda", "deadline", "jadwal", "besok", "minggu")) and t_domain == "personal_os":
             score += 4
         if any(w in q_tokens for w in ("search", "google", "web", "url", "browse", "cari")) and t_domain in {"web", "research"}:

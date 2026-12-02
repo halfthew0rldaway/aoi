@@ -66,6 +66,9 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
   ]);
   const [searchQuery, setSearchQuery] = React.useState("");
   const [recentOnly, setRecentOnly] = React.useState(false);
+  const [sharedOnly, setSharedOnly] = React.useState(false);
+  const [mimeFilter, setMimeFilter] = React.useState<string>("");
+  const [nextPageToken, setNextPageToken] = React.useState<string | null>(null);
   const [files, setFiles] = React.useState<GoogleDriveFileItem[]>([]);
   const [filesLoading, setFilesLoading] = React.useState(false);
   const [previewDoc, setPreviewDoc] = React.useState<{
@@ -121,19 +124,36 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
   const currentFolderId = breadcrumbs[breadcrumbs.length - 1]?.id ?? "root";
 
   const loadFiles = React.useCallback(
-    async (akey: string, folderId: string, q: string, recent: boolean) => {
+    async (
+      akey: string,
+      folderId: string,
+      q: string,
+      recent: boolean,
+      shared = false,
+      mime = "",
+      pageToken?: string | null,
+    ) => {
       setFilesLoading(true);
       try {
         const res = await nexusApi.fetchGoogleDriveFiles(akey, {
           folder_id: folderId,
           q: q.trim() || undefined,
           recent,
+          shared_with_me: shared,
+          mime_filter: mime || undefined,
+          page_token: pageToken || undefined,
         });
-        if (res.ok) setFiles(res.files);
-        else setFiles([]);
+        if (res.ok) {
+          setFiles((prev) => (pageToken ? [...prev, ...res.files] : res.files));
+          setNextPageToken(res.next_page_token ?? null);
+        } else {
+          if (!pageToken) setFiles([]);
+          setNextPageToken(null);
+        }
       } catch (err) {
         if (requiresCredentialPrompt(err)) onAuthRequired();
-        setFiles([]);
+        if (!pageToken) setFiles([]);
+        setNextPageToken(null);
       } finally {
         setFilesLoading(false);
       }
@@ -160,18 +180,22 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
     if (!activeAccount) return;
     void loadIndex(activeAccount.account_key);
     if (activeAccount.connected) {
-      void loadFiles(activeAccount.account_key, currentFolderId, searchQuery, recentOnly);
+      void loadFiles(activeAccount.account_key, currentFolderId, searchQuery, recentOnly, sharedOnly, mimeFilter);
     } else {
       setFiles([]);
+      setNextPageToken(null);
     }
-  }, [activeAccount?.account_key, activeAccount?.connected, currentFolderId, searchQuery, recentOnly, loadFiles, loadIndex]);
+  }, [activeAccount?.account_key, activeAccount?.connected, currentFolderId, searchQuery, recentOnly, sharedOnly, mimeFilter, loadFiles, loadIndex]);
 
-  const handleConnect = async (includeWrite = false) => {
+  const handleConnect = async (
+    includeWrite = false,
+    options?: { includeCalendarScope?: boolean; includeCalendarWriteScope?: boolean; includeClassroomScope?: boolean },
+  ) => {
     if (!activeAccount) return;
     setBusy("oauth");
     setBanner(null);
     try {
-      const res = await nexusApi.startGoogleOAuth(activeAccount.account_key, includeWrite);
+      const res = await nexusApi.startGoogleOAuth(activeAccount.account_key, includeWrite, options);
       if (res.ok && res.authorization_url) {
         window.open(res.authorization_url, "_blank", "noopener,noreferrer,width=560,height=680");
         setBanner({ ok: true, text: "Opened Google OAuth consent window. Complete sign-in there to connect." });
@@ -257,6 +281,18 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
     if (!activeAccount) return;
     setBusy(`prev:${item.id}`);
     try {
+      if (item.mime_type === "application/vnd.google-apps.document") {
+        const docRes = await nexusApi.readGoogleDoc(activeAccount.account_key, item.id);
+        if (docRes.ok && docRes.content != null) {
+          setPreviewDoc({
+            name: docRes.title || item.name,
+            preview: docRes.content,
+            truncated: docRes.truncated,
+            web_view_link: docRes.web_view_link,
+          });
+          return;
+        }
+      }
       const res = await nexusApi.previewGoogleDriveFile(activeAccount.account_key, item.id);
       if (res.ok && res.preview != null) {
         setPreviewDoc({
@@ -392,16 +428,34 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
                   <span
                     className={cn(
                       "inline-flex items-center gap-1.5 text-xs font-medium",
-                      acct.connected ? "text-emerald-300" : "text-[var(--text-muted)]",
+                      acct.token_health === "reauthorization_required"
+                        ? "text-rose-300"
+                        : acct.token_health === "testing_expiring_soon"
+                          ? "text-amber-300"
+                          : acct.connected
+                            ? "text-emerald-300"
+                            : "text-[var(--text-muted)]",
                     )}
                   >
                     <span
                       className={cn(
                         "size-1.5 rounded-full",
-                        acct.connected ? "bg-emerald-400" : "bg-[var(--text-muted)]",
+                        acct.token_health === "reauthorization_required"
+                          ? "bg-rose-400"
+                          : acct.token_health === "testing_expiring_soon"
+                            ? "bg-amber-400"
+                            : acct.connected
+                              ? "bg-emerald-400"
+                              : "bg-[var(--text-muted)]",
                       )}
                     />
-                    {acct.connected ? acct.email || "Connected" : "Disconnected"}
+                    {acct.token_health === "reauthorization_required"
+                      ? "Reauth required"
+                      : acct.token_health === "testing_expiring_soon"
+                        ? `${acct.email || "Connected"} (expiring soon)`
+                        : acct.connected
+                          ? acct.email || "Connected"
+                          : "Disconnected"}
                   </span>
                 </div>
                 <p className="text-xs text-[var(--text-secondary)]">{acct.description}</p>
@@ -488,10 +542,24 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
                 onClick={() => void handleConnect(false)}
               >
                 <Link2 className="size-3.5" />
-                <span>Connect {activeAccount.label} (Read-Only)</span>
+                <span>
+                  {activeAccount.token_health === "reauthorization_required"
+                    ? `Reconnect ${activeAccount.label}`
+                    : `Connect ${activeAccount.label} (Read-Only)`}
+                </span>
               </Button>
             ) : (
               <>
+                {activeAccount.token_health === "testing_expiring_soon" && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    disabled={busy === "oauth"}
+                    onClick={() => void handleConnect(activeAccount.has_write_scope)}
+                  >
+                    <span>Reconnect (Testing 7d)</span>
+                  </Button>
+                )}
                 {!activeAccount.has_write_scope && (
                   <Button
                     variant="secondary"
@@ -502,6 +570,50 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
                     <span>Grant Write (drive.file)</span>
                   </Button>
                 )}
+                {activeAccount.account_key === "personal_drive" && !activeAccount.calendar_access && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={busy === "oauth"}
+                    onClick={() => void handleConnect(activeAccount.has_write_scope, { includeCalendarScope: true })}
+                  >
+                    <Calendar className="size-3.5" />
+                    <span>Enable Calendar</span>
+                  </Button>
+                )}
+                {activeAccount.calendar_access && !activeAccount.calendar_write_access && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    disabled={busy === "oauth"}
+                    onClick={() =>
+                      void handleConnect(activeAccount.has_write_scope, {
+                        includeCalendarScope: true,
+                        includeCalendarWriteScope: true,
+                      })
+                    }
+                  >
+                    <Calendar className="size-3.5" />
+                    <span>Enable Calendar Write</span>
+                  </Button>
+                )}
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={busy === "quota"}
+                  onClick={async () => {
+                    setBusy("quota");
+                    try {
+                      const res = await nexusApi.refreshGoogleQuota(activeAccount.account_key);
+                      if (res.ok) await loadAccounts();
+                    } finally {
+                      setBusy(null);
+                    }
+                  }}
+                >
+                  <HardDrive className="size-3.5" />
+                  <span>Quota</span>
+                </Button>
                 <Button
                   variant="secondary"
                   size="sm"
@@ -636,10 +748,39 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
                   type="checkbox"
                   checked={recentOnly}
                   disabled={!activeAccount.connected}
-                  onChange={(e) => setRecentOnly(e.target.checked)}
+                  onChange={(e) => {
+                    setRecentOnly(e.target.checked);
+                    if (e.target.checked) setSharedOnly(false);
+                  }}
                 />
                 <span>Recent</span>
               </label>
+              <label className="inline-flex items-center gap-1.5 text-xs text-[var(--text-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={sharedOnly}
+                  disabled={!activeAccount.connected}
+                  onChange={(e) => {
+                    setSharedOnly(e.target.checked);
+                    if (e.target.checked) setRecentOnly(false);
+                  }}
+                />
+                <span>Shared</span>
+              </label>
+              <select
+                aria-label="Filter file type"
+                value={mimeFilter}
+                disabled={!activeAccount.connected}
+                onChange={(e) => setMimeFilter(e.target.value)}
+                className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-xs text-[var(--text-primary)] disabled:opacity-50"
+              >
+                <option value="">All types</option>
+                <option value="folders">Folders</option>
+                <option value="docs">Docs</option>
+                <option value="pdf">PDF</option>
+                <option value="sheets">Sheets</option>
+                <option value="slides">Slides</option>
+              </select>
               {activeAccount.connected && activeAccount.has_write_scope && (
                 <form onSubmit={(e) => void handleCreateFolder(e)} className="flex items-center gap-1">
                   <input
@@ -744,6 +885,28 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
                   </div>
                 </div>
               ))}
+              {nextPageToken && (
+                <div className="flex justify-center px-4 py-3">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={filesLoading}
+                    onClick={() =>
+                      void loadFiles(
+                        activeAccount.account_key,
+                        currentFolderId,
+                        searchQuery,
+                        recentOnly,
+                        sharedOnly,
+                        mimeFilter,
+                        nextPageToken,
+                      )
+                    }
+                  >
+                    <span>{filesLoading ? "Loading..." : "Load more files"}</span>
+                  </Button>
+                </div>
+              )}
             </div>
           )}
 

@@ -2163,10 +2163,15 @@ export type GoogleAccountRecord = {
   email?: string | null;
   display_name?: string | null;
   status: "disconnected" | "connected" | "expired" | string;
+  token_health?: "healthy" | "testing_expiring_soon" | "reauthorization_required" | "disconnected" | string;
   connected: boolean;
   calendar_access?: boolean;
+  calendar_write_access?: boolean;
+  gmail_access?: boolean;
+  docs_access?: boolean;
   scopes: string[];
   has_write_scope: boolean;
+  missing_optional_scopes?: string[];
   indexing_enabled: boolean;
   auto_sync_enabled: boolean;
   indexing_paused: boolean;
@@ -2177,6 +2182,19 @@ export type GoogleAccountRecord = {
   connected_at?: string | null;
   last_sync_at?: string | null;
   last_error?: string | null;
+  last_sync_run?: {
+    id: number;
+    kind: string;
+    status: string;
+    started_at: string;
+    finished_at?: string | null;
+    discovered_count: number;
+    processed_count: number;
+    indexed_count: number;
+    skipped_count: number;
+    error_count: number;
+    detail: string;
+  } | null;
 };
 
 export type GoogleAccountsResponse = {

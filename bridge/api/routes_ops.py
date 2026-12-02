@@ -254,10 +254,19 @@ def build_router(ctx: AppContext) -> APIRouter:
 
     @router.get("/api/ops/workers", dependencies=[Depends(require_auth)])
     async def get_ops_workers() -> dict[str, Any]:
-        return ops_engine.get_worker_activity(
+        payload = ops_engine.get_worker_activity(
             intel_engine=intel_engine,
             web_intel=web_intel,
         )
+        if ctx.google_workspace is not None:
+            try:
+                gw_snap = ctx.google_workspace.get_worker_activity_snapshot()
+                workers = payload.get("workers")
+                if isinstance(workers, list) and isinstance(gw_snap.get("worker"), dict):
+                    workers.append(gw_snap["worker"])
+            except Exception:
+                pass
+        return payload
 
     @router.post("/api/ops/automations/{job_id}/run", dependencies=[Depends(require_auth)])
     async def post_ops_automation_run(job_id: str, request: Request) -> dict[str, Any]:
