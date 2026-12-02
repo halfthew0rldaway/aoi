@@ -2868,42 +2868,56 @@ class GoogleWorkspaceEngine:
 
         worker_status = "idle"
         stage = "ready"
-        summary = "No Google accounts connected yet."
-        progress: dict[str, Any] = {"kind": "indeterminate", "current": None, "total": None, "unit": "files"}
+        activity = "No Google accounts connected yet."
+        progress_pct: float | None = None
+        completed_units: dict[str, int] = {}
+        recent_errors: list[dict[str, Any]] = []
 
         if active:
             worker_status = "running"
             stage = "indexing"
             active_run = next((dict(r) for r in recent_runs if r["status"] == "running"), latest)
             if active_run and active_run.get("discovered_count"):
-                progress = {
-                    "kind": "determinate",
-                    "current": int(active_run.get("processed_count") or 0),
-                    "total": int(active_run.get("discovered_count") or 0),
-                    "unit": "files",
-                }
-            summary = f"Syncing {', '.join(sorted(active))}..."
+                total = max(1, int(active_run.get("discovered_count") or 0))
+                proc = int(active_run.get("processed_count") or 0)
+                progress_pct = round(min(99.0, (proc / total) * 100.0), 1)
+                completed_units = {"files_processed": proc, "files_discovered": total}
+            activity = f"Syncing {', '.join(sorted(active))}..."
         elif expired_accts:
             worker_status = "failed"
             stage = "reauthorization_required"
-            summary = f"Reauthorization required for {', '.join(a['label'] for a in expired_accts)}."
+            activity = f"Reauthorization required for {', '.join(a['label'] for a in expired_accts)}."
+            recent_errors = [
+                {"at": a["last_sync_at"], "summary": a["last_error"] or "Reauthorization required"}
+                for a in expired_accts
+            ]
         elif connected_accts:
             if latest:
-                summary = latest.get("detail") or f"Last sync: {latest.get('status')}"
+                activity = latest.get("detail") or f"Last sync: {latest.get('status')}"
+                if latest.get("indexed_count") or latest.get("skipped_count"):
+                    completed_units = {
+                        "indexed": int(latest.get("indexed_count") or 0),
+                        "skipped": int(latest.get("skipped_count") or 0),
+                    }
             else:
-                summary = f"{len(connected_accts)} Google account(s) connected; ready for selective sync."
+                activity = f"{len(connected_accts)} Google account(s) connected; ready for selective sync."
 
         return {
             "worker": {
                 "id": "google_workspace_sync",
                 "name": "Google Workspace & Drive Sync",
-                "kind": "google_sync",
+                "purpose": "Selective incremental Drive indexing and read-only Workspace synchronization.",
                 "status": worker_status,
+                "activity": activity,
+                "progress": progress_pct,
+                "completed_units": completed_units,
                 "stage": stage,
-                "summary": summary,
-                "progress": progress,
-                "last_run_at": latest.get("started_at") if latest else None,
-                "last_finished_at": latest.get("finished_at") if latest else None,
+                "elapsed_ms": None,
+                "last_success": latest.get("finished_at") if (latest and latest.get("status") == "ok") else None,
+                "schedule": "On-demand & selective sync",
+                "recent_errors": recent_errors,
+                "resource_deferral": None,
+                "batch_id": str(latest.get("id")) if latest else None,
             },
             "recent_runs": [dict(r) for r in recent_runs],
         }

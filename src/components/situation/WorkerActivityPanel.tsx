@@ -501,6 +501,8 @@ function WorkerRow({
   const units = unitSummary(worker.completed_units);
   const elapsed = formatElapsed(worker.elapsed_ms);
   const activelyRunning = worker.status === "running";
+  const recentErrors = Array.isArray(worker.recent_errors) ? worker.recent_errors : [];
+  const numericProgress = typeof worker.progress === "number" && Number.isFinite(worker.progress) ? worker.progress : null;
   return (
     <li className="py-3 first:pt-0 last:pb-0">
       <div className="flex items-start gap-2.5">
@@ -520,7 +522,7 @@ function WorkerRow({
             <p className="mt-0.5 text-[11px] text-[var(--status-warning)]">{worker.resource_deferral}</p>
           ) : null}
           {activelyRunning ? (
-            worker.progress === null ? (
+            numericProgress === null ? (
               <div className="mt-2 flex items-center gap-2" aria-label="Progress not measurable">
                 <span className="relative block h-1 w-20 overflow-hidden rounded-full bg-[var(--surface-3)]">
                   <span className="absolute inset-y-0 left-0 w-1/3 animate-[worker-travel_1.8s_ease-in-out_infinite] rounded-full bg-[var(--accent-soft)] motion-reduce:animate-none" />
@@ -530,9 +532,9 @@ function WorkerRow({
             ) : (
               <div className="mt-2 flex items-center gap-2">
                 <span className="h-1 w-20 overflow-hidden rounded-full bg-[var(--surface-3)]">
-                  <span className="block h-full bg-[var(--accent-soft)]" style={{ width: `${Math.min(100, Math.max(0, worker.progress))}%` }} />
+                  <span className="block h-full bg-[var(--accent-soft)]" style={{ width: `${Math.min(100, Math.max(0, numericProgress))}%` }} />
                 </span>
-                <span className="text-[11px] tabular-nums text-[var(--text-secondary)]">{Math.round(worker.progress)}%</span>
+                <span className="text-[11px] tabular-nums text-[var(--text-secondary)]">{Math.round(numericProgress)}%</span>
               </div>
             )
           ) : null}
@@ -543,13 +545,13 @@ function WorkerRow({
             {worker.last_success ? <span>Last success {formatTime(worker.last_success)}</span> : null}
             {worker.batch_id ? <span>Batch {worker.batch_id}</span> : null}
           </div>
-          {worker.recent_errors.length ? (
+          {recentErrors.length ? (
             <details className="mt-2 text-xs">
               <summary className="w-fit cursor-pointer text-[var(--status-danger)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent-soft)]">
-                {worker.recent_errors.length} recent error{worker.recent_errors.length === 1 ? "" : "s"}
+                {recentErrors.length} recent error{recentErrors.length === 1 ? "" : "s"}
               </summary>
               <ul className="mt-1 space-y-1 text-[var(--text-secondary)]">
-                {worker.recent_errors.map((error, index) => (
+                {recentErrors.map((error, index) => (
                   <li key={`${error.at ?? "error"}-${index}`}>{error.summary} · {formatTime(error.at)}</li>
                 ))}
               </ul>
@@ -631,11 +633,13 @@ function SnapshotContents({
   const [showWorkflow, setShowWorkflow] = React.useState(false);
   const [workerPage, setWorkerPage] = React.useState(1);
   const workerPageSize = 5;
-  const workers = [...snapshot.workers].sort((a, b) => {
+  const workers = [...(Array.isArray(snapshot.workers) ? snapshot.workers : [])].sort((a, b) => {
     const priority = (status: WorkerActivityStatus) =>
       status === "running" ? 0 : status === "waiting_resources" ? 1 : status === "failed" ? 2 : 3;
     return priority(a.status) - priority(b.status) || a.name.localeCompare(b.name);
   });
+  const activityDays = Array.isArray(snapshot.activity_days) ? snapshot.activity_days : [];
+  const recentRuns = Array.isArray(snapshot.recent_runs) ? snapshot.recent_runs : [];
   const pagedWorkers = workers.slice((workerPage - 1) * workerPageSize, workerPage * workerPageSize);
   const activeCount = workers.filter((worker) => worker.status === "running").length;
   const waitingCount = workers.filter((worker) => worker.status.startsWith("waiting_")).length;
@@ -644,7 +648,7 @@ function SnapshotContents({
   return (
     <>
       <div className="grid min-w-0 gap-3 lg:grid-cols-[minmax(0,1.25fr)_minmax(290px,0.75fr)]">
-        <ActivityCity days={snapshot.activity_days} />
+        <ActivityCity days={activityDays} />
 
         <section className="min-w-0 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-4" aria-labelledby="workers-title">
           <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
@@ -680,7 +684,7 @@ function SnapshotContents({
           ) : (
             <p className="py-6 text-center text-xs text-[var(--text-secondary)]">No workers are registered.</p>
           )}
-          <RunHistory runs={snapshot.recent_runs} />
+          <RunHistory runs={recentRuns} />
         </section>
       </div>
 
