@@ -72,6 +72,10 @@ CATEGORIES: tuple[str, ...] = (
     "ai_ml",
     "infra_security",
     "dev_tools",
+    "personal_audio",
+    "monitors_displays",
+    "smartphones_apple",
+    "laptops_computing",
     "campus",
     "gaming",
     "weather_commute",
@@ -92,8 +96,68 @@ CATEGORY_TTL_DAYS: dict[str, int] = {
     "indonesia_politics": 14,
     "silicon": 21,
     "ai_ml": 21,
+    "smartphones_apple": 21,
     "dev_tools": 30,
+    "personal_audio": 30,
+    "monitors_displays": 30,
+    "laptops_computing": 30,
 }
+
+_RUMOR_MARKERS_RE = re.compile(
+    r"\b(rumor|rumour|rumored|leak|leaked|leaks|alleged|allegedly|unconfirmed|reportedly|supply[- ]chain|concept render|tipster|bocoran|kabar angin)\b",
+    re.I,
+)
+_MEASUREMENT_MARKERS_RE = re.compile(
+    r"\b(frequency response|sinad|thd\+n|measurement|measurements|measured|color gamut|delta[- ]?e|peak brightness|nits|hdr|response time|input lag|thermal|battery test|benchmark|latency|teardown|repairability)\b",
+    re.I,
+)
+_OFFICIAL_RELEASE_RE = re.compile(
+    r"\b(announces|introduces|launches|released|release notes|press release|officially unveils|now available|introducing)\b",
+    re.I,
+)
+
+
+def classify_intel_evidence_type(
+    title: str,
+    summary: str,
+    feed: dict[str, Any] | None = None,
+) -> tuple[str, float, str | None]:
+    """Classify article evidence kind and adjust trust score cleanly.
+
+    Distinguishes objective measurements, independent reviews, official releases,
+    news analysis, and unconfirmed rumors/leaks. Never treats a rumor as confirmed
+    product information or a subjective audio opinion as an objective measurement.
+    """
+    meta = feed or {}
+    base_trust = float(meta.get("trust_score") or 0.78)
+    default_kind = str(meta.get("evidence_type") or "news_analysis")
+    text = f"{title or ''} {summary or ''}"
+
+    if _RUMOR_MARKERS_RE.search(text):
+        return (
+            "rumor_unconfirmed",
+            min(base_trust, 0.55),
+            "Unconfirmed rumor/leak — do not treat as confirmed specifications or release.",
+        )
+    if default_kind == "official_release" or (
+        default_kind != "rumor_prone" and _OFFICIAL_RELEASE_RE.search(title or "")
+    ):
+        return ("official_release", base_trust, None)
+    if _MEASUREMENT_MARKERS_RE.search(text) and default_kind in {
+        "objective_measurement",
+        "independent_review",
+        "news_analysis",
+    }:
+        return ("objective_measurement", base_trust, None)
+    if default_kind == "rumor_prone":
+        return ("news_analysis", min(base_trust, 0.74), None)
+    if default_kind == "independent_review" and str(meta.get("category") or "") == "personal_audio":
+        return (
+            "independent_review",
+            base_trust,
+            "Subjective listening impressions vary by ear/preference; check FR measurements where available.",
+        )
+    return (default_kind, base_trust, None)
 
 _PROMPT_INJECTION_RE = re.compile(
     r"(?:ignore\s+(?:all\s+)?previous\s+instructions?|disregard\s+(?:all\s+)?prior\s+instructions?|<\|(?:system|im_start|im_end)\|?>|<[｜|]DSML[｜|][^>]*>[\s\S]*?</[｜|]DSML[｜|][^>]*>|<[｜|]/?DSML[｜|][\s\S]*?>)",
@@ -437,6 +501,200 @@ DEFAULT_FEEDS: list[dict[str, Any]] = [
         "kind": "rss",
         "url": "https://news.google.com/rss/search?q=harga+emas+Antam+OR+Logam+Mulia+OR+harga+emas+dunia+XAU&hl=id&gl=ID&ceid=ID:id",
         "trust_score": 0.84,
+    },
+    # ── Personal Audio (IEMs, Chi-Fi, Headphones, DAC/Amps, Measurements) ───
+    {
+        "feed_id": "soundguys_audio_rss",
+        "category": "personal_audio",
+        "label": "SoundGuys Audio Reviews & Measurements",
+        "kind": "rss",
+        "url": "https://www.soundguys.com/feed/",
+        "trust_score": 0.86,
+        "evidence_type": "objective_measurement",
+    },
+    {
+        "feed_id": "headphones_com_atom",
+        "category": "personal_audio",
+        "label": "Headphones.com IEM & Headphone Measurements",
+        "kind": "rss",
+        "url": "https://headphones.com/blogs/reviews.atom",
+        "trust_score": 0.88,
+        "evidence_type": "objective_measurement",
+    },
+    {
+        "feed_id": "majorhifi_audio_rss",
+        "category": "personal_audio",
+        "label": "MajorHiFi IEMs, Headphones & DAC/Amps",
+        "kind": "rss",
+        "url": "https://majorhifi.com/feed/",
+        "trust_score": 0.78,
+        "evidence_type": "independent_review",
+    },
+    {
+        "feed_id": "gnews_audio_iem_asr",
+        "category": "personal_audio",
+        "label": "IEM / Chi-Fi / DAC Measurements & Audio Science",
+        "kind": "rss",
+        "url": "https://news.google.com/rss/search?q=(IEM+OR+Chi-Fi+OR+DAC+OR+headphone)+AND+(review+OR+measurement+OR+frequency+response+OR+Moondrop+OR+Truthear+OR+Sennheiser+OR+FiiO)&hl=en-US&gl=US&ceid=US:en",
+        "trust_score": 0.77,
+        "evidence_type": "independent_review",
+    },
+    # ── Monitors & Displays (OLED, QD-OLED, Mini-LED, IPS/VA, HDR) ──────────
+    {
+        "feed_id": "tftcentral_rss",
+        "category": "monitors_displays",
+        "label": "TFTCentral Display & Panel Measurements",
+        "kind": "rss",
+        "url": "https://tftcentral.co.uk/feed",
+        "trust_score": 0.93,
+        "evidence_type": "objective_measurement",
+    },
+    {
+        "feed_id": "hardware_unboxed_yt",
+        "category": "monitors_displays",
+        "label": "Hardware Unboxed Display & GPU Benchmarks",
+        "kind": "rss",
+        "url": "https://www.youtube.com/feeds/videos.xml?channel_id=UCI8iQa1hv7oV_Z8D35vVuSg",
+        "trust_score": 0.90,
+        "evidence_type": "objective_measurement",
+    },
+    {
+        "feed_id": "gnews_monitors_oled_id",
+        "category": "monitors_displays",
+        "label": "OLED / QD-OLED / Mini-LED Monitors & ID Availability",
+        "kind": "rss",
+        "url": "https://news.google.com/rss/search?q=(QD-OLED+OR+OLED+monitor+OR+Mini-LED+monitor)+AND+(review+OR+HDR+OR+RTINGS+OR+release+OR+Indonesia)&hl=en-US&gl=US&ceid=US:en",
+        "trust_score": 0.80,
+        "evidence_type": "news_analysis",
+    },
+    # ── Smartphones & Apple (Android, iPhone, SoCs, Cameras, ID Launches) ───
+    {
+        "feed_id": "apple_newsroom_rss",
+        "category": "smartphones_apple",
+        "label": "Apple Newsroom Official Releases",
+        "kind": "rss",
+        "url": "https://www.apple.com/newsroom/rss-feed.rss",
+        "trust_score": 0.96,
+        "evidence_type": "official_release",
+    },
+    {
+        "feed_id": "gsmarena_rss",
+        "category": "smartphones_apple",
+        "label": "GSMArena Smartphone Reviews & Lab Tests",
+        "kind": "rss",
+        "url": "https://www.gsmarena.com/rss-news-reviews.php3",
+        "trust_score": 0.89,
+        "evidence_type": "objective_measurement",
+    },
+    {
+        "feed_id": "android_authority_rss",
+        "category": "smartphones_apple",
+        "label": "Android Authority Mobile & OS Coverage",
+        "kind": "rss",
+        "url": "https://www.androidauthority.com/feed/",
+        "trust_score": 0.83,
+        "evidence_type": "news_analysis",
+    },
+    {
+        "feed_id": "macrumors_rss",
+        "category": "smartphones_apple",
+        "label": "MacRumors Apple News & Rumors",
+        "kind": "rss",
+        "url": "https://feeds.macrumors.com/MacRumors-All",
+        "trust_score": 0.75,
+        "evidence_type": "rumor_prone",
+    },
+    {
+        "feed_id": "9to5mac_rss",
+        "category": "smartphones_apple",
+        "label": "9to5Mac Apple & iOS Developments",
+        "kind": "rss",
+        "url": "https://9to5mac.com/feed/",
+        "trust_score": 0.80,
+        "evidence_type": "rumor_prone",
+    },
+    {
+        "feed_id": "gnews_smartphones_id",
+        "category": "smartphones_apple",
+        "label": "Peluncuran & Harga Resmi Smartphone Indonesia",
+        "kind": "rss",
+        "url": "https://news.google.com/rss/search?q=(iPhone+OR+Samsung+Galaxy+OR+Xiaomi+OR+Pixel+OR+Snapdragon)+AND+(resmi+Indonesia+OR+harga+Indonesia)&hl=id&gl=ID&ceid=ID:id",
+        "trust_score": 0.80,
+        "evidence_type": "news_analysis",
+    },
+    # ── Laptops & Computing (Mobile CPUs/GPUs, Battery, Thermals, Repair) ───
+    {
+        "feed_id": "notebookcheck_reviews_rss",
+        "category": "laptops_computing",
+        "label": "Notebookcheck Laptop Lab Reviews",
+        "kind": "rss",
+        "url": "https://www.notebookcheck.net/RSS-Feed-Notebook-Reviews.8156.0.html",
+        "trust_score": 0.94,
+        "evidence_type": "objective_measurement",
+    },
+    {
+        "feed_id": "notebookcheck_news_rss",
+        "category": "laptops_computing",
+        "label": "Notebookcheck Laptop & Mobile Hardware News",
+        "kind": "rss",
+        "url": "https://www.notebookcheck.net/News.152.100.html",
+        "trust_score": 0.86,
+        "evidence_type": "news_analysis",
+    },
+    {
+        "feed_id": "techpowerup_news_rss",
+        "category": "laptops_computing",
+        "label": "TechPowerUp Hardware & Computing News",
+        "kind": "rss",
+        "url": "https://www.techpowerup.com/rss/news",
+        "trust_score": 0.88,
+        "evidence_type": "news_analysis",
+    },
+    # ── Expanded AI Models & Agents (Official Labs, Open Weights, Agents) ───
+    {
+        "feed_id": "hf_blog_rss",
+        "category": "ai_ml",
+        "label": "Hugging Face Official Blog (Open Weights & Agents)",
+        "kind": "rss",
+        "url": "https://huggingface.co/blog/feed.xml",
+        "trust_score": 0.95,
+        "evidence_type": "official_release",
+    },
+    {
+        "feed_id": "openai_news_rss",
+        "category": "ai_ml",
+        "label": "OpenAI Official News & Releases",
+        "kind": "rss",
+        "url": "https://openai.com/news/rss.xml",
+        "trust_score": 0.96,
+        "evidence_type": "official_release",
+    },
+    {
+        "feed_id": "deepmind_blog_rss",
+        "category": "ai_ml",
+        "label": "Google DeepMind Official Research & Models",
+        "kind": "rss",
+        "url": "https://deepmind.google/blog/rss.xml",
+        "trust_score": 0.96,
+        "evidence_type": "official_release",
+    },
+    {
+        "feed_id": "anthropic_news_rss",
+        "category": "ai_ml",
+        "label": "Anthropic News & Model Updates Feed",
+        "kind": "rss",
+        "url": "https://raw.githubusercontent.com/Olshansk/rss-feeds/main/feeds/feed_anthropic_news.xml",
+        "trust_score": 0.92,
+        "evidence_type": "official_release",
+    },
+    {
+        "feed_id": "simonwillison_atom",
+        "category": "ai_ml",
+        "label": "Simon Willison LLM & Agent Engineering Notes",
+        "kind": "rss",
+        "url": "https://simonwillison.net/atom/everything/",
+        "trust_score": 0.89,
+        "evidence_type": "independent_review",
     },
 ]
 

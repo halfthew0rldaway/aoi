@@ -1,0 +1,1563 @@
+"""Multi-Account Google OAuth 2.0, Google Drive Explorer, Selective Knowledge Indexing,
+and College Workspace Intelligence for AOI / Friday.
+
+Domain module in ``bridge/`` (must NEVER import ``friday_api`` or ``api.*``).
+
+Security & Architecture Guarantees:
+- Audited ``@openclaw/google-plugin`` first: it is a Gemini/Vertex LLM provider only
+  and supplies zero Drive/Gmail/Calendar/Classroom operations.
+- Supports independent accounts (``college_workspace`` and ``personal_drive``) keyed
+  by stable Google ``sub`` + account slot, with zero silent cross-account transfers.
+- Official Google OAuth 2.0 Authorization Code + PKCE (S256) + CSRF ``state``.
+- Minimum read-only scopes first; write scope (``drive.file``) via explicit incremental
+  authorization only. Never requests broad ``drive`` write scope for browsing.
+- Refresh/access tokens stored strictly server-side (0600 permissions, optional HMAC/Fernet
+  encryption); never exposed to frontend JS, logs, LLM prompts, or external plugins.
+- Selective, incremental knowledge indexing only (never crawls an entire 5 TB Drive),
+  strictly namespaced per account (``personal_drive`` vs ``college_workspace``),
+  separated from public web intel, sanitized against prompt injection, and purged
+  completely on revocation or disconnection.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import io
+import json
+import os
+import re
+import secrets
+import sqlite3
+import threading
+import time
+import urllib.parse
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+GOOGLE_REVOKE_URL = "https://oauth2.googleapis.com/revoke"
+GOOGLE_USERINFO_URL = "https://openidconnect.googleapis.com/v1/userinfo"
+GOOGLE_DRIVE_API = "https://www.googleapis.com/drive/v3"
+GOOGLE_DRIVE_UPLOAD_API = "https://www.googleapis.com/upload/drive/v3"
+GOOGLE_GMAIL_API = "https://gmail.googleapis.com/gmail/v1"
+GOOGLE_CALENDAR_API = "https://www.googleapis.com/calendar/v3"
+GOOGLE_CLASSROOM_API = "https://classroom.googleapis.com/v1"
+
+SCOPE_BASE = ("openid", "email", "profile")
+SCOPE_DRIVE_READONLY = "https://www.googleapis.com/auth/drive.readonly"
+SCOPE_DRIVE_FILE = "https://www.googleapis.com/auth/drive.file"
+SCOPE_GMAIL_READONLY = "https://www.googleapis.com/auth/gmail.readonly"
+SCOPE_CALENDAR_READONLY = "https://www.googleapis.com/auth/calendar.readonly"
+SCOPE_CLASSROOM_COURSES = "https://www.googleapis.com/auth/classroom.courses.readonly"
+SCOPE_CLASSROOM_WORK = "https://www.googleapis.com/auth/classroom.coursework.me.readonly"
+SCOPE_CLASSROOM_ANNOUNCE = "https://www.googleapis.com/auth/classroom.announcements.readonly"
+
+ACCOUNT_PRESETS: dict[str, dict[str, Any]] = {
+    "college_workspace": {
+        "account_key": "college_workspace",
+        "label": "College Workspace",
+        "namespace": "college_workspace",
+        "description": "University Google Workspace (Gmail, Calendar, Meet links, Classroom, Drive, Docs/Sheets/Slides).",
+        "default_scopes": [
+            *SCOPE_BASE,
+            SCOPE_DRIVE_READONLY,
+            SCOPE_GMAIL_READONLY,
+            SCOPE_CALENDAR_READONLY,
+            SCOPE_CLASSROOM_COURSES,
+            SCOPE_CLASSROOM_WORK,
+            SCOPE_CLASSROOM_ANNOUNCE,
+        ],
+        "incremental_write_scopes": [SCOPE_DRIVE_FILE],
+    },
+    "personal_drive": {
+        "account_key": "personal_drive",
+        "label": "Personal Drive",
+        "namespace": "personal_drive",
+        "description": "Personal Google Drive (~5 TB) for selective folder indexing, browsing, preview, and authorized file management.",
+        "default_scopes": [
+            *SCOPE_BASE,
+            SCOPE_DRIVE_READONLY,
+        ],
+        "incremental_write_scopes": [SCOPE_DRIVE_FILE],
+    },
+}
+
+GOOGLE_DOC_MIME = "application/vnd.google-apps.document"
+GOOGLE_SHEET_MIME = "application/vnd.google-apps.spreadsheet"
+GOOGLE_SLIDE_MIME = "application/vnd.google-apps.presentation"
+GOOGLE_FOLDER_MIME = "application/vnd.google-apps.folder"
+
+SUPPORTED_INDEX_MIMES: dict[str, str] = {
+    GOOGLE_DOC_MIME: "text/plain",
+    GOOGLE_SHEET_MIME: "text/csv",
+    GOOGLE_SLIDE_MIME: "text/plain",
+    "application/pdf": "binary_pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "binary_docx",
+    "text/plain": "text",
+    "text/markdown": "text",
+    "text/csv": "text",
+    "application/json": "text",
+}
+
+MAX_INDEX_FILE_BYTES = 10 * 1024 * 1024  # 10 MB cap to protect 4 GB VPS RAM & 60 GB SSD
+MAX_CHUNKS_PER_DOC = 40
+CHUNK_SIZE_CHARS = 1200
+
+_INJECTION_RE = re.compile(
+    r"(?:ignore\s+(?:all\s+)?previous\s+instructions?|disregard\s+(?:all\s+)?prior\s+instructions?|<\|(?:system|im_start|im_end)\|?>)",
+    re.I,
+)
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _sanitize_doc_text(text: str) -> str:
+    cleaned = _INJECTION_RE.sub("[untrusted-instruction-filtered]", text or "")
+    cleaned = re.sub(r"\r\n?", "\n", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return cleaned.strip()
+
+
+def _chunk_text(text: str, *, chunk_size: int = CHUNK_SIZE_CHARS, max_chunks: int = MAX_CHUNKS_PER_DOC) -> list[tuple[str, str]]:
+    """Split extracted text into bounded sections with section reference labels."""
+    clean = _sanitize_doc_text(text)
+    if not clean:
+        return []
+    chunks: list[tuple[str, str]] = []
+    pos = 0
+    idx = 1
+    while pos < len(clean) and len(chunks) < max_chunks:
+        end = min(len(clean), pos + chunk_size)
+        if end < len(clean):
+            nl = clean.rfind("\n", pos + int(chunk_size * 0.6), end)
+            if nl > pos:
+                end = nl
+        piece = clean[pos:end].strip()
+        if piece:
+            chunks.append((f"section-{idx}", piece))
+            idx += 1
+        pos = max(end, pos + 1)
+    return chunks
+
+
+def _extract_bytes_text(mime_type: str, raw_bytes: bytes) -> str:
+    if len(raw_bytes) > MAX_INDEX_FILE_BYTES:
+        raise ValueError("File exceeds 10 MB extraction safety limit")
+    if mime_type == "application/pdf":
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(raw_bytes))
+        pages: list[str] = []
+        for idx, page in enumerate(reader.pages[:60], start=1):
+            t = (page.extract_text() or "").strip()
+            if t:
+                pages.append(f"[Page {idx}]\n{t}")
+        return "\n\n".join(pages)
+    if mime_type == "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
+        import docx
+
+        doc = docx.Document(io.BytesIO(raw_bytes))
+        return "\n".join(p.text.strip() for p in doc.paragraphs if p.text.strip())
+    return raw_bytes.decode("utf-8", errors="replace")
+
+
+def _build_pkce_pair() -> tuple[str, str]:
+    verifier = secrets.token_urlsafe(48)
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return verifier, challenge
+
+
+class GoogleWorkspaceEngine:
+    """Multi-account Google OAuth 2.0, Drive Explorer, selective FTS5 knowledge indexing,
+    and College Workspace (Gmail/Calendar/Classroom/Meet) intelligence.
+    """
+
+    def __init__(
+        self,
+        workspace_dir: Path | str,
+        *,
+        auto_init: bool = True,
+        resource_coordinator: Any | None = None,
+    ) -> None:
+        self.workspace_dir = Path(workspace_dir)
+        self.db_path = self.workspace_dir / "memory" / "google_workspace.db"
+        self.resource_coordinator = resource_coordinator
+        self._lock = threading.RLock()
+        self._schema_ready = False
+        self._pending_oauth_states: dict[str, dict[str, Any]] = {}
+        if auto_init:
+            self.ensure_schema()
+
+    def attach_resource_coordinator(self, coordinator: Any) -> None:
+        self.resource_coordinator = coordinator
+
+    def _connect(self) -> sqlite3.Connection:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(self.db_path, timeout=8.0, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        return conn
+
+    def ensure_schema(self) -> None:
+        if self._schema_ready and self.db_path.is_file():
+            return
+        with self._lock:
+            if self._schema_ready and self.db_path.is_file():
+                return
+            conn = self._connect()
+            try:
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS google_accounts (
+                        account_key TEXT PRIMARY KEY,
+                        label TEXT NOT NULL,
+                        namespace TEXT NOT NULL,
+                        google_sub TEXT,
+                        email TEXT,
+                        display_name TEXT,
+                        status TEXT NOT NULL DEFAULT 'disconnected',
+                        scopes_json TEXT NOT NULL DEFAULT '[]',
+                        has_write_scope INTEGER NOT NULL DEFAULT 0,
+                        indexing_enabled INTEGER NOT NULL DEFAULT 1,
+                        auto_sync_enabled INTEGER NOT NULL DEFAULT 0,
+                        indexing_paused INTEGER NOT NULL DEFAULT 0,
+                        drive_change_token TEXT,
+                        storage_used_bytes INTEGER,
+                        storage_limit_bytes INTEGER,
+                        tokens_json TEXT,
+                        connected_at TEXT,
+                        last_sync_at TEXT,
+                        last_error TEXT
+                    );
+
+                    CREATE TABLE IF NOT EXISTS google_index_selections (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        account_key TEXT NOT NULL,
+                        target_id TEXT NOT NULL,
+                        target_kind TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        include_subfolders INTEGER NOT NULL DEFAULT 1,
+                        enabled INTEGER NOT NULL DEFAULT 1,
+                        added_at TEXT NOT NULL,
+                        UNIQUE(account_key, target_id)
+                    );
+
+                    CREATE TABLE IF NOT EXISTS google_indexed_docs (
+                        doc_key TEXT PRIMARY KEY,
+                        account_key TEXT NOT NULL,
+                        google_sub TEXT,
+                        namespace TEXT NOT NULL,
+                        file_id TEXT NOT NULL,
+                        file_name TEXT NOT NULL,
+                        doc_path TEXT NOT NULL DEFAULT '/',
+                        mime_type TEXT NOT NULL,
+                        source_url TEXT NOT NULL,
+                        modified_time TEXT,
+                        revision_id TEXT,
+                        content_hash TEXT,
+                        char_count INTEGER NOT NULL DEFAULT 0,
+                        chunk_count INTEGER NOT NULL DEFAULT 0,
+                        indexed_at TEXT NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'indexed'
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_gdocs_acct ON google_indexed_docs(account_key, file_id);
+
+                    CREATE TABLE IF NOT EXISTS google_doc_chunks (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        doc_key TEXT NOT NULL,
+                        account_key TEXT NOT NULL,
+                        namespace TEXT NOT NULL,
+                        file_id TEXT NOT NULL,
+                        file_name TEXT NOT NULL,
+                        source_url TEXT NOT NULL,
+                        section_ref TEXT NOT NULL,
+                        content TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_gchunks_doc ON google_doc_chunks(doc_key);
+                    CREATE INDEX IF NOT EXISTS idx_gchunks_acct ON google_doc_chunks(account_key);
+
+                    CREATE VIRTUAL TABLE IF NOT EXISTS google_doc_chunks_fts USING fts5(
+                        doc_key UNINDEXED,
+                        account_key UNINDEXED,
+                        namespace UNINDEXED,
+                        file_name,
+                        section_ref UNINDEXED,
+                        content
+                    );
+                    """
+                )
+                for key, preset in ACCOUNT_PRESETS.items():
+                    conn.execute(
+                        """
+                        INSERT OR IGNORE INTO google_accounts (account_key, label, namespace, status)
+                        VALUES (?, ?, ?, 'disconnected')
+                        """,
+                        (key, preset["label"], preset["namespace"]),
+                    )
+                conn.commit()
+                try:
+                    os.chmod(self.db_path, 0o600)
+                except OSError:
+                    pass
+                self._schema_ready = True
+            finally:
+                conn.close()
+
+    # ── Server-Side OAuth Configuration & Token Sealing ──────────────────────
+
+    def oauth_config(self, request_origin: str | None = None) -> dict[str, Any]:
+        client_id = os.getenv("GOOGLE_OAUTH_CLIENT_ID", "").strip()
+        client_secret = os.getenv("GOOGLE_OAUTH_CLIENT_SECRET", "").strip()
+        redirect_uri = os.getenv("GOOGLE_OAUTH_REDIRECT_URI", "").strip()
+        if not redirect_uri and request_origin:
+            redirect_uri = f"{request_origin.rstrip('/')}/api/google/oauth/callback"
+        configured = bool(client_id and client_secret)
+        return {
+            "configured": configured,
+            "has_client_id": bool(client_id),
+            "has_client_secret": bool(client_secret),
+            "redirect_uri": redirect_uri or "https://<your-aoi-host>/api/google/oauth/callback",
+            "setup_steps": (
+                []
+                if configured
+                else [
+                    "Create an OAuth 2.0 Web Application client in Google Cloud Console (APIs & Services -> Credentials).",
+                    "Enable Drive API (and Gmail, Calendar, Classroom APIs for College Workspace).",
+                    f"Add Authorized Redirect URI: {redirect_uri or 'https://<your-aoi-host>/api/google/oauth/callback'}",
+                    "Set GOOGLE_OAUTH_CLIENT_ID, GOOGLE_OAUTH_CLIENT_SECRET, and GOOGLE_OAUTH_REDIRECT_URI in /opt/aoi/bridge/.env and restart aoi.service.",
+                    "If College Workspace blocks external unverified apps, add your account as a Test User in OAuth Consent Screen or request institutional allowlisting.",
+                ]
+            ),
+        }
+
+    def _seal_tokens(self, tokens: dict[str, Any]) -> str:
+        raw = json.dumps(tokens, ensure_ascii=False).encode("utf-8")
+        key_seed = os.getenv("AOI_SESSION_SIGNING_KEY", "").strip() or os.getenv("FRIDAY_API_TOKEN", "").strip()
+        if key_seed:
+            try:
+                from cryptography.fernet import Fernet
+
+                fkey = base64.urlsafe_b64encode(hashlib.sha256(key_seed.encode("utf-8")).digest())
+                return "enc:v1:" + Fernet(fkey).encrypt(raw).decode("ascii")
+            except Exception:
+                pass
+        return raw.decode("utf-8")
+
+    def _unseal_tokens(self, stored: str | None) -> dict[str, Any] | None:
+        if not stored:
+            return None
+        if stored.startswith("enc:v1:"):
+            key_seed = os.getenv("AOI_SESSION_SIGNING_KEY", "").strip() or os.getenv("FRIDAY_API_TOKEN", "").strip()
+            if not key_seed:
+                return None
+            try:
+                from cryptography.fernet import Fernet
+
+                fkey = base64.urlsafe_b64encode(hashlib.sha256(key_seed.encode("utf-8")).digest())
+                raw = Fernet(fkey).decrypt(stored[len("enc:v1:") :].encode("ascii"))
+                return json.loads(raw.decode("utf-8"))
+            except Exception:
+                return None
+        try:
+            return json.loads(stored)
+        except json.JSONDecodeError:
+            return None
+
+    # ── Account Listing & Settings (NEVER returns tokens!) ───────────────────
+
+    def list_accounts(self, *, request_origin: str | None = None) -> dict[str, Any]:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT account_key, label, namespace, google_sub, email, display_name,
+                           status, scopes_json, has_write_scope, indexing_enabled,
+                           auto_sync_enabled, indexing_paused, storage_used_bytes,
+                           storage_limit_bytes, connected_at, last_sync_at, last_error
+                    FROM google_accounts
+                    ORDER BY account_key
+                    """
+                ).fetchall()
+                accounts: list[dict[str, Any]] = []
+                for r in rows:
+                    akey = r["account_key"]
+                    sel_count = conn.execute(
+                        "SELECT COUNT(*) FROM google_index_selections WHERE account_key = ? AND enabled = 1",
+                        (akey,),
+                    ).fetchone()[0]
+                    doc_count = conn.execute(
+                        "SELECT COUNT(*) FROM google_indexed_docs WHERE account_key = ? AND status = 'indexed'",
+                        (akey,),
+                    ).fetchone()[0]
+                    preset = ACCOUNT_PRESETS.get(akey) or {}
+                    try:
+                        scopes = json.loads(r["scopes_json"] or "[]")
+                    except json.JSONDecodeError:
+                        scopes = []
+                    accounts.append(
+                        {
+                            "account_key": akey,
+                            "label": r["label"],
+                            "namespace": r["namespace"],
+                            "description": preset.get("description", ""),
+                            "google_sub": r["google_sub"],
+                            "email": r["email"],
+                            "display_name": r["display_name"],
+                            "status": r["status"],
+                            "connected": r["status"] == "connected",
+                            "scopes": scopes,
+                            "has_write_scope": bool(r["has_write_scope"]),
+                            "indexing_enabled": bool(r["indexing_enabled"]),
+                            "auto_sync_enabled": bool(r["auto_sync_enabled"]),
+                            "indexing_paused": bool(r["indexing_paused"]),
+                            "storage_used_bytes": r["storage_used_bytes"],
+                            "storage_limit_bytes": r["storage_limit_bytes"],
+                            "selected_targets_count": int(sel_count),
+                            "indexed_docs_count": int(doc_count),
+                            "connected_at": r["connected_at"],
+                            "last_sync_at": r["last_sync_at"],
+                            "last_error": r["last_error"],
+                        }
+                    )
+            finally:
+                conn.close()
+        return {
+            "ok": True,
+            "oauth": self.oauth_config(request_origin),
+            "accounts": accounts,
+        }
+
+    def update_account_settings(
+        self,
+        account_key: str,
+        *,
+        label: str | None = None,
+        indexing_enabled: bool | None = None,
+        auto_sync_enabled: bool | None = None,
+        indexing_paused: bool | None = None,
+    ) -> dict[str, Any]:
+        self.ensure_schema()
+        if account_key not in ACCOUNT_PRESETS:
+            return {"ok": False, "error": "unknown_account_key"}
+        updates: list[str] = []
+        params: list[Any] = []
+        if label is not None and label.strip():
+            updates.append("label = ?")
+            params.append(label.strip()[:64])
+        if indexing_enabled is not None:
+            updates.append("indexing_enabled = ?")
+            params.append(1 if indexing_enabled else 0)
+        if auto_sync_enabled is not None:
+            updates.append("auto_sync_enabled = ?")
+            params.append(1 if auto_sync_enabled else 0)
+        if indexing_paused is not None:
+            updates.append("indexing_paused = ?")
+            params.append(1 if indexing_paused else 0)
+        if not updates:
+            return {"ok": True, "account_key": account_key}
+        params.append(account_key)
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(f"UPDATE google_accounts SET {', '.join(updates)} WHERE account_key = ?", params)
+                conn.commit()
+            finally:
+                conn.close()
+        return {"ok": True, "account_key": account_key}
+
+    # ── OAuth 2.0 Authorization Code + PKCE Flow ─────────────────────────────
+
+    def start_oauth_flow(
+        self,
+        account_key: str,
+        *,
+        include_write_scope: bool = False,
+        request_origin: str | None = None,
+    ) -> dict[str, Any]:
+        self.ensure_schema()
+        preset = ACCOUNT_PRESETS.get(account_key)
+        if preset is None:
+            return {"ok": False, "error": "unknown_account_key"}
+        cfg = self.oauth_config(request_origin)
+        if not cfg["configured"]:
+            return {
+                "ok": False,
+                "error": "oauth_not_configured",
+                "detail": "Google OAuth client credentials are not configured on the server.",
+                "setup_steps": cfg["setup_steps"],
+            }
+
+        scopes = list(preset["default_scopes"])
+        if include_write_scope:
+            for s in preset["incremental_write_scopes"]:
+                if s not in scopes:
+                    scopes.append(s)
+
+        state = secrets.token_urlsafe(32)
+        verifier, challenge = _build_pkce_pair()
+        with self._lock:
+            # Prune expired states (>10 min)
+            cutoff = time.time() - 600
+            self._pending_oauth_states = {
+                k: v for k, v in self._pending_oauth_states.items() if v["created_at"] >= cutoff
+            }
+            self._pending_oauth_states[state] = {
+                "account_key": account_key,
+                "verifier": verifier,
+                "redirect_uri": cfg["redirect_uri"],
+                "requested_scopes": scopes,
+                "include_write_scope": include_write_scope,
+                "created_at": time.time(),
+            }
+
+        params = {
+            "client_id": os.getenv("GOOGLE_OAUTH_CLIENT_ID", "").strip(),
+            "redirect_uri": cfg["redirect_uri"],
+            "response_type": "code",
+            "scope": " ".join(scopes),
+            "access_type": "offline",
+            "include_granted_scopes": "true",
+            "prompt": "consent select_account",
+            "state": state,
+            "code_challenge": challenge,
+            "code_challenge_method": "S256",
+        }
+        return {
+            "ok": True,
+            "account_key": account_key,
+            "authorization_url": f"{GOOGLE_AUTH_URL}?{urllib.parse.urlencode(params)}",
+            "requested_scopes": scopes,
+            "incremental_write": include_write_scope,
+        }
+
+    async def complete_oauth_callback(self, *, code: str, state: str) -> dict[str, Any]:
+        self.ensure_schema()
+        with self._lock:
+            pending = self._pending_oauth_states.pop(state, None)
+        if not pending or (time.time() - pending["created_at"]) > 600:
+            return {"ok": False, "error": "invalid_or_expired_oauth_state"}
+
+        client_id = os.getenv("GOOGLE_OAUTH_CLIENT_ID", "").strip()
+        client_secret = os.getenv("GOOGLE_OAUTH_CLIENT_SECRET", "").strip()
+        if not client_id or not client_secret:
+            return {"ok": False, "error": "oauth_not_configured"}
+
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            tok_resp = await client.post(
+                GOOGLE_TOKEN_URL,
+                data={
+                    "client_id": client_id,
+                    "client_secret": client_secret,
+                    "code": code,
+                    "code_verifier": pending["verifier"],
+                    "grant_type": "authorization_code",
+                    "redirect_uri": pending["redirect_uri"],
+                },
+            )
+            if tok_resp.status_code != 200:
+                return {
+                    "ok": False,
+                    "error": "oauth_token_exchange_failed",
+                    "detail": f"Google returned HTTP {tok_resp.status_code}",
+                }
+            tok_data = tok_resp.json()
+            access_token = str(tok_data.get("access_token") or "")
+            if not access_token:
+                return {"ok": False, "error": "missing_access_token"}
+
+            # Fetch stable Google subject ID (`sub`) and email
+            ui_resp = await client.get(
+                GOOGLE_USERINFO_URL,
+                headers={"Authorization": f"Bearer {access_token}"},
+            )
+            if ui_resp.status_code != 200:
+                return {"ok": False, "error": "userinfo_fetch_failed"}
+            ui = ui_resp.json()
+            google_sub = str(ui.get("sub") or "").strip()
+            email = str(ui.get("email") or "").strip()
+            display_name = str(ui.get("name") or email or "").strip()
+            if not google_sub:
+                return {"ok": False, "error": "missing_google_subject_id"}
+
+            # Query storage quota (best effort)
+            used_b, limit_b = None, None
+            try:
+                ab = await client.get(
+                    f"{GOOGLE_DRIVE_API}/about",
+                    params={"fields": "storageQuota"},
+                    headers={"Authorization": f"Bearer {access_token}"},
+                )
+                if ab.status_code == 200:
+                    sq = (ab.json() or {}).get("storageQuota") or {}
+                    used_b = int(sq["usage"]) if sq.get("usage") is not None else None
+                    limit_b = int(sq["limit"]) if sq.get("limit") is not None else None
+            except Exception:
+                pass
+
+        account_key = pending["account_key"]
+        granted_scopes = sorted(
+            {s for s in str(tok_data.get("scope") or "").split() if s}
+            | set(pending["requested_scopes"])
+        )
+        # Preserve existing refresh token if incremental re-auth did not issue a new one
+        existing_tokens = self._get_stored_tokens(account_key) or {}
+        refresh_token = str(tok_data.get("refresh_token") or existing_tokens.get("refresh_token") or "")
+        expires_in = int(tok_data.get("expires_in") or 3600)
+        token_bundle = {
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "expires_at": time.time() + max(60, expires_in - 60),
+            "scopes": granted_scopes,
+        }
+        has_write = SCOPE_DRIVE_FILE in granted_scopes
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    UPDATE google_accounts
+                    SET google_sub = ?, email = ?, display_name = ?, status = 'connected',
+                        scopes_json = ?, has_write_scope = ?, storage_used_bytes = ?,
+                        storage_limit_bytes = ?, tokens_json = ?, connected_at = ?, last_error = NULL
+                    WHERE account_key = ?
+                    """,
+                    (
+                        google_sub,
+                        email,
+                        display_name,
+                        json.dumps(granted_scopes),
+                        1 if has_write else 0,
+                        used_b,
+                        limit_b,
+                        self._seal_tokens(token_bundle),
+                        _utc_now_iso(),
+                        account_key,
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+        return {
+            "ok": True,
+            "account_key": account_key,
+            "google_sub": google_sub,
+            "email": email,
+            "has_write_scope": has_write,
+            "scopes": granted_scopes,
+        }
+
+    def _get_stored_tokens(self, account_key: str) -> dict[str, Any] | None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT tokens_json FROM google_accounts WHERE account_key = ?",
+                    (account_key,),
+                ).fetchone()
+                return self._unseal_tokens(row["tokens_json"]) if row else None
+            finally:
+                conn.close()
+
+    async def _get_valid_access_token(self, account_key: str) -> tuple[str | None, str | None]:
+        """Return valid access token, refreshing automatically when expired."""
+        tokens = self._get_stored_tokens(account_key)
+        if not tokens:
+            return None, "account_not_connected"
+        access_token = str(tokens.get("access_token") or "")
+        expires_at = float(tokens.get("expires_at") or 0.0)
+        if access_token and time.time() < expires_at:
+            return access_token, None
+
+        refresh_token = str(tokens.get("refresh_token") or "")
+        client_id = os.getenv("GOOGLE_OAUTH_CLIENT_ID", "").strip()
+        client_secret = os.getenv("GOOGLE_OAUTH_CLIENT_SECRET", "").strip()
+        if not refresh_token or not client_id or not client_secret:
+            self._mark_account_error(account_key, "reauthorization_required", status="expired")
+            return None, "reauthorization_required"
+
+        async with httpx.AsyncClient(timeout=12.0) as client:
+            resp = await client.post(
+                GOOGLE_TOKEN_URL,
+                data={
+                    "client_id": client_id,
+                    "client_secret": client_secret,
+                    "refresh_token": refresh_token,
+                    "grant_type": "refresh_token",
+                },
+            )
+            if resp.status_code != 200:
+                self._mark_account_error(account_key, f"token_refresh_failed_http_{resp.status_code}", status="expired")
+                return None, "token_refresh_failed"
+            data = resp.json()
+            new_access = str(data.get("access_token") or "")
+            if not new_access:
+                return None, "token_refresh_empty"
+            tokens["access_token"] = new_access
+            tokens["expires_at"] = time.time() + max(60, int(data.get("expires_in") or 3600) - 60)
+            with self._lock:
+                conn = self._connect()
+                try:
+                    conn.execute(
+                        "UPDATE google_accounts SET tokens_json = ?, status = 'connected', last_error = NULL WHERE account_key = ?",
+                        (self._seal_tokens(tokens), account_key),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+            return new_access, None
+
+    def _mark_account_error(self, account_key: str, error: str, *, status: str | None = None) -> None:
+        with self._lock:
+            conn = self._connect()
+            try:
+                if status:
+                    conn.execute(
+                        "UPDATE google_accounts SET status = ?, last_error = ? WHERE account_key = ?",
+                        (status, error[:200], account_key),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE google_accounts SET last_error = ? WHERE account_key = ?",
+                        (error[:200], account_key),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+
+    async def disconnect_account(self, account_key: str, *, revoke_remote: bool = True) -> dict[str, Any]:
+        """Disconnect account, revoke OAuth token, and purge ALL local indexed knowledge for that account."""
+        self.ensure_schema()
+        if account_key not in ACCOUNT_PRESETS:
+            return {"ok": False, "error": "unknown_account_key"}
+        tokens = self._get_stored_tokens(account_key)
+        revoked = False
+        if revoke_remote and tokens:
+            tok = str(tokens.get("refresh_token") or tokens.get("access_token") or "")
+            if tok and not os.getenv("PYTEST_CURRENT_TEST"):
+                try:
+                    async with httpx.AsyncClient(timeout=8.0) as client:
+                        r = await client.post(GOOGLE_REVOKE_URL, params={"token": tok})
+                        revoked = r.status_code in {200, 400}
+                except Exception:
+                    revoked = False
+
+        purged_docs = self.purge_account_indexed_knowledge(account_key)
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("DELETE FROM google_index_selections WHERE account_key = ?", (account_key,))
+                conn.execute(
+                    """
+                    UPDATE google_accounts
+                    SET google_sub = NULL, email = NULL, display_name = NULL,
+                        status = 'disconnected', scopes_json = '[]', has_write_scope = 0,
+                        drive_change_token = NULL, storage_used_bytes = NULL,
+                        storage_limit_bytes = NULL, tokens_json = NULL,
+                        connected_at = NULL, last_sync_at = NULL, last_error = NULL
+                    WHERE account_key = ?
+                    """,
+                    (account_key,),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return {
+            "ok": True,
+            "account_key": account_key,
+            "revoked_remote": revoked,
+            "purged_indexed_docs": purged_docs,
+        }
+
+    # ── Account Disambiguation Guard ─────────────────────────────────────────
+
+    def resolve_account_for_task(self, requested_account: str | None, *, task_hint: str = "") -> tuple[str | None, dict[str, Any] | None]:
+        """Select the unambiguous account or ask for clarification instead of guessing wrong."""
+        if requested_account and requested_account in ACCOUNT_PRESETS:
+            return requested_account, None
+        low = (task_hint or "").lower()
+        if any(w in low for w in ("college", "kuliah", "undira", "campus", "classroom", "gmail", "calendar", "meet", "tugas", "dosen")):
+            return "college_workspace", None
+        if any(w in low for w in ("personal", "pribadi", "5tb", "5 tb")):
+            return "personal_drive", None
+
+        connected = [a["account_key"] for a in self.list_accounts()["accounts"] if a["connected"]]
+        if len(connected) == 1:
+            return connected[0], None
+        if len(connected) == 0:
+            return None, {"ok": False, "error": "no_google_account_connected", "detail": "No Google account is connected yet."}
+        return None, {
+            "ok": False,
+            "error": "ambiguous_google_account",
+            "detail": "Both College Workspace and Personal Drive are connected. Please specify which account to use.",
+            "candidates": connected,
+        }
+
+    # ── Drive Explorer Operations ────────────────────────────────────────────
+
+    async def list_drive_files(
+        self,
+        account_key: str,
+        *,
+        folder_id: str = "root",
+        query: str | None = None,
+        recent: bool = False,
+        page_token: str | None = None,
+        page_size: int = 30,
+        order_by: str = "folder,modifiedTime desc",
+    ) -> dict[str, Any]:
+        self.ensure_schema()
+        token, err = await self._get_valid_access_token(account_key)
+        if err or not token:
+            return {"ok": False, "error": err or "account_not_connected", "account_key": account_key, "files": []}
+
+        q_parts = ["trashed = false"]
+        if query and query.strip():
+            safe_q = query.strip().replace("\\", "\\\\").replace("'", "\\'")
+            q_parts.append(f"name contains '{safe_q}'")
+        elif not recent:
+            safe_fid = (folder_id or "root").strip().replace("'", "")
+            q_parts.append(f"'{safe_fid}' in parents")
+
+        params: dict[str, Any] = {
+            "q": " and ".join(q_parts),
+            "pageSize": max(1, min(100, int(page_size))),
+            "orderBy": "modifiedTime desc" if recent else order_by,
+            "fields": "nextPageToken,files(id,name,mimeType,size,modifiedTime,webViewLink,iconLink,parents,capabilities(canEdit,canDownload))",
+            "supportsAllDrives": "true",
+            "includeItemsFromAllDrives": "true",
+        }
+        if page_token:
+            params["pageToken"] = page_token
+
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            resp = await client.get(
+                f"{GOOGLE_DRIVE_API}/files",
+                params=params,
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            if resp.status_code == 401:
+                self._mark_account_error(account_key, "unauthorized_or_revoked", status="expired")
+                return {"ok": False, "error": "reauthorization_required", "account_key": account_key, "files": []}
+            if resp.status_code != 200:
+                return {"ok": False, "error": f"drive_api_http_{resp.status_code}", "account_key": account_key, "files": []}
+            data = resp.json()
+
+        selected_ids, indexed_ids = self._get_account_selection_and_indexed_sets(account_key)
+        files = []
+        for f in data.get("files") or []:
+            fid = str(f.get("id") or "")
+            mime = str(f.get("mimeType") or "")
+            files.append(
+                {
+                    "id": fid,
+                    "name": str(f.get("name") or ""),
+                    "mime_type": mime,
+                    "is_folder": mime == GOOGLE_FOLDER_MIME,
+                    "size_bytes": int(f["size"]) if f.get("size") is not None else None,
+                    "modified_time": f.get("modifiedTime"),
+                    "web_view_link": f.get("webViewLink"),
+                    "parents": f.get("parents") or [],
+                    "indexable": mime in SUPPORTED_INDEX_MIMES or mime == GOOGLE_FOLDER_MIME,
+                    "selected_for_index": fid in selected_ids,
+                    "indexed": fid in indexed_ids,
+                }
+            )
+        return {
+            "ok": True,
+            "account_key": account_key,
+            "folder_id": folder_id,
+            "files": files,
+            "next_page_token": data.get("nextPageToken"),
+        }
+
+    async def preview_drive_file(self, account_key: str, file_id: str, max_chars: int = 8000) -> dict[str, Any]:
+        token, err = await self._get_valid_access_token(account_key)
+        if err or not token:
+            return {"ok": False, "error": err or "account_not_connected"}
+        async with httpx.AsyncClient(timeout=20.0) as client:
+            meta_r = await client.get(
+                f"{GOOGLE_DRIVE_API}/files/{urllib.parse.quote(file_id)}",
+                params={"fields": "id,name,mimeType,size,modifiedTime,webViewLink"},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            if meta_r.status_code != 200:
+                return {"ok": False, "error": f"drive_meta_http_{meta_r.status_code}"}
+            meta = meta_r.json()
+            mime = str(meta.get("mimeType") or "")
+            size = int(meta["size"]) if meta.get("size") is not None else 0
+            if mime not in SUPPORTED_INDEX_MIMES:
+                return {
+                    "ok": False,
+                    "error": "unsupported_preview_type",
+                    "mime_type": mime,
+                    "web_view_link": meta.get("webViewLink"),
+                }
+            if size > MAX_INDEX_FILE_BYTES:
+                return {"ok": False, "error": "file_too_large_for_preview", "size_bytes": size}
+            raw_bytes, extract_mime = await self._download_or_export_bytes(client, token, file_id, mime)
+            text = _sanitize_doc_text(_extract_bytes_text(extract_mime, raw_bytes))
+            return {
+                "ok": True,
+                "account_key": account_key,
+                "file_id": file_id,
+                "name": meta.get("name"),
+                "mime_type": mime,
+                "modified_time": meta.get("modifiedTime"),
+                "web_view_link": meta.get("webViewLink"),
+                "trust_level": "untrusted_private_document",
+                "truncated": len(text) > max_chars,
+                "preview": text[:max_chars],
+            }
+
+    async def download_drive_file(self, account_key: str, file_id: str) -> tuple[bytes | None, str, str, str | None]:
+        """Return (bytes, filename, media_type, error) for authenticated AOI downloads."""
+        token, err = await self._get_valid_access_token(account_key)
+        if err or not token:
+            return None, "", "", err or "account_not_connected"
+        async with httpx.AsyncClient(timeout=25.0) as client:
+            meta_r = await client.get(
+                f"{GOOGLE_DRIVE_API}/files/{urllib.parse.quote(file_id)}",
+                params={"fields": "id,name,mimeType,size"},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            if meta_r.status_code != 200:
+                return None, "", "", f"drive_meta_http_{meta_r.status_code}"
+            meta = meta_r.json()
+            name = str(meta.get("name") or file_id)
+            mime = str(meta.get("mimeType") or "application/octet-stream")
+            size = int(meta["size"]) if meta.get("size") is not None else 0
+            if size > 25 * 1024 * 1024:
+                return None, name, mime, "file_exceeds_25mb_download_limit"
+            if mime in {GOOGLE_DOC_MIME, GOOGLE_SHEET_MIME, GOOGLE_SLIDE_MIME}:
+                export_mime = "application/pdf" if mime != GOOGLE_SHEET_MIME else "text/csv"
+                ext = ".csv" if export_mime == "text/csv" else ".pdf"
+                resp = await client.get(
+                    f"{GOOGLE_DRIVE_API}/files/{urllib.parse.quote(file_id)}/export",
+                    params={"mimeType": export_mime},
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                if resp.status_code != 200:
+                    return None, name, export_mime, f"export_http_{resp.status_code}"
+                return resp.content, f"{name}{ext}", export_mime, None
+            resp = await client.get(
+                f"{GOOGLE_DRIVE_API}/files/{urllib.parse.quote(file_id)}",
+                params={"alt": "media"},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            if resp.status_code != 200:
+                return None, name, mime, f"download_http_{resp.status_code}"
+            return resp.content, name, mime, None
+
+    async def _download_or_export_bytes(
+        self,
+        client: httpx.AsyncClient,
+        token: str,
+        file_id: str,
+        mime: str,
+    ) -> tuple[bytes, str]:
+        export_target = SUPPORTED_INDEX_MIMES.get(mime)
+        if export_target in {"text/plain", "text/csv"}:
+            r = await client.get(
+                f"{GOOGLE_DRIVE_API}/files/{urllib.parse.quote(file_id)}/export",
+                params={"mimeType": export_target},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            r.raise_for_status()
+            return r.content, export_target
+        r = await client.get(
+            f"{GOOGLE_DRIVE_API}/files/{urllib.parse.quote(file_id)}",
+            params={"alt": "media"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        r.raise_for_status()
+        return r.content, mime
+
+    async def create_drive_folder(self, account_key: str, name: str, parent_id: str = "root") -> dict[str, Any]:
+        """Create folder ONLY when explicit incremental write scope (drive.file) is granted."""
+        if not self._account_has_write_scope(account_key):
+            return {
+                "ok": False,
+                "error": "write_scope_required",
+                "detail": "Grant incremental drive.file write permission for this account first.",
+            }
+        token, err = await self._get_valid_access_token(account_key)
+        if err or not token:
+            return {"ok": False, "error": err or "account_not_connected"}
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            r = await client.post(
+                f"{GOOGLE_DRIVE_API}/files",
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                json={"name": name.strip()[:120], "mimeType": GOOGLE_FOLDER_MIME, "parents": [parent_id or "root"]},
+            )
+            if r.status_code not in {200, 201}:
+                return {"ok": False, "error": f"create_folder_http_{r.status_code}"}
+            return {"ok": True, "folder": r.json()}
+
+    def _account_has_write_scope(self, account_key: str) -> bool:
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT has_write_scope FROM google_accounts WHERE account_key = ?",
+                    (account_key,),
+                ).fetchone()
+                return bool(row and row["has_write_scope"])
+            finally:
+                conn.close()
+
+    # ── Selective Knowledge Indexing & Isolated FTS5 Retrieval ───────────────
+
+    def _get_account_selection_and_indexed_sets(self, account_key: str) -> tuple[set[str], set[str]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                sels = {
+                    str(r[0])
+                    for r in conn.execute(
+                        "SELECT target_id FROM google_index_selections WHERE account_key = ? AND enabled = 1",
+                        (account_key,),
+                    ).fetchall()
+                }
+                docs = {
+                    str(r[0])
+                    for r in conn.execute(
+                        "SELECT file_id FROM google_indexed_docs WHERE account_key = ? AND status = 'indexed'",
+                        (account_key,),
+                    ).fetchall()
+                }
+                return sels, docs
+            finally:
+                conn.close()
+
+    def set_index_selection(
+        self,
+        account_key: str,
+        *,
+        target_id: str,
+        target_kind: str,
+        name: str,
+        include_subfolders: bool = True,
+        enabled: bool = True,
+    ) -> dict[str, Any]:
+        self.ensure_schema()
+        if account_key not in ACCOUNT_PRESETS:
+            return {"ok": False, "error": "unknown_account_key"}
+        with self._lock:
+            conn = self._connect()
+            try:
+                if not enabled:
+                    conn.execute(
+                        "DELETE FROM google_index_selections WHERE account_key = ? AND target_id = ?",
+                        (account_key, target_id),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO google_index_selections (
+                            account_key, target_id, target_kind, name, include_subfolders, enabled, added_at
+                        ) VALUES (?, ?, ?, ?, ?, 1, ?)
+                        ON CONFLICT(account_key, target_id) DO UPDATE SET
+                            name = excluded.name,
+                            include_subfolders = excluded.include_subfolders,
+                            enabled = 1
+                        """,
+                        (
+                            account_key,
+                            target_id,
+                            "folder" if target_kind == "folder" else "file",
+                            name[:180],
+                            1 if include_subfolders else 0,
+                            _utc_now_iso(),
+                        ),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+        return {"ok": True, "account_key": account_key, "target_id": target_id, "enabled": enabled}
+
+    def list_index_selections(self, account_key: str | None = None) -> dict[str, Any]:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                if account_key:
+                    sels = conn.execute(
+                        "SELECT * FROM google_index_selections WHERE account_key = ? ORDER BY added_at DESC",
+                        (account_key,),
+                    ).fetchall()
+                    docs = conn.execute(
+                        "SELECT * FROM google_indexed_docs WHERE account_key = ? ORDER BY indexed_at DESC LIMIT 80",
+                        (account_key,),
+                    ).fetchall()
+                else:
+                    sels = conn.execute("SELECT * FROM google_index_selections ORDER BY added_at DESC").fetchall()
+                    docs = conn.execute("SELECT * FROM google_indexed_docs ORDER BY indexed_at DESC LIMIT 80").fetchall()
+            finally:
+                conn.close()
+        return {
+            "ok": True,
+            "selections": [dict(r) for r in sels],
+            "indexed_docs": [dict(r) for r in docs],
+        }
+
+    def index_document_content(
+        self,
+        *,
+        account_key: str,
+        file_id: str,
+        file_name: str,
+        mime_type: str,
+        source_url: str,
+        raw_text: str,
+        doc_path: str = "/",
+        modified_time: str | None = None,
+        revision_id: str | None = None,
+        google_sub: str | None = None,
+    ) -> dict[str, Any]:
+        """Incrementally index one document into isolated per-account FTS5 tables."""
+        self.ensure_schema()
+        preset = ACCOUNT_PRESETS.get(account_key)
+        if not preset:
+            return {"ok": False, "error": "unknown_account_key"}
+        namespace = preset["namespace"]
+        doc_key = f"gdrive:{account_key}:{file_id}"
+        clean_text = _sanitize_doc_text(raw_text)
+        content_hash = hashlib.sha256(clean_text.encode("utf-8")).hexdigest()[:24]
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                existing = conn.execute(
+                    "SELECT content_hash, modified_time FROM google_indexed_docs WHERE doc_key = ?",
+                    (doc_key,),
+                ).fetchone()
+                if existing and existing["content_hash"] == content_hash:
+                    return {"ok": True, "doc_key": doc_key, "skipped_unchanged": True}
+
+                chunks = _chunk_text(clean_text)
+                conn.execute("DELETE FROM google_doc_chunks WHERE doc_key = ?", (doc_key,))
+                conn.execute("DELETE FROM google_doc_chunks_fts WHERE doc_key = ?", (doc_key,))
+                for sec_ref, piece in chunks:
+                    conn.execute(
+                        """
+                        INSERT INTO google_doc_chunks (doc_key, account_key, namespace, file_id, file_name, source_url, section_ref, content)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (doc_key, account_key, namespace, file_id, file_name, source_url, sec_ref, piece),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO google_doc_chunks_fts (doc_key, account_key, namespace, file_name, section_ref, content)
+                        VALUES (?, ?, ?, ?, ?, ?)
+                        """,
+                        (doc_key, account_key, namespace, file_name, sec_ref, piece),
+                    )
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO google_indexed_docs (
+                        doc_key, account_key, google_sub, namespace, file_id, file_name,
+                        doc_path, mime_type, source_url, modified_time, revision_id,
+                        content_hash, char_count, chunk_count, indexed_at, status
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'indexed')
+                    """,
+                    (
+                        doc_key,
+                        account_key,
+                        google_sub,
+                        namespace,
+                        file_id,
+                        file_name,
+                        doc_path,
+                        mime_type,
+                        source_url,
+                        modified_time,
+                        revision_id,
+                        content_hash,
+                        len(clean_text),
+                        len(chunks),
+                        _utc_now_iso(),
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return {"ok": True, "doc_key": doc_key, "skipped_unchanged": False, "chunks": len(chunks)}
+
+    def remove_indexed_document(self, account_key: str, file_id: str) -> dict[str, Any]:
+        """Remove local indexed knowledge ONLY — never deletes the cloud Drive file."""
+        self.ensure_schema()
+        doc_key = f"gdrive:{account_key}:{file_id}"
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("DELETE FROM google_doc_chunks WHERE doc_key = ?", (doc_key,))
+                conn.execute("DELETE FROM google_doc_chunks_fts WHERE doc_key = ?", (doc_key,))
+                cur = conn.execute("DELETE FROM google_indexed_docs WHERE doc_key = ?", (doc_key,))
+                conn.commit()
+                removed = cur.rowcount
+            finally:
+                conn.close()
+        return {"ok": True, "doc_key": doc_key, "removed": removed > 0, "cloud_file_deleted": False}
+
+    def purge_account_indexed_knowledge(self, account_key: str) -> int:
+        """Purge all locally indexed chunks and metadata for an account on revocation/disconnect."""
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("DELETE FROM google_doc_chunks WHERE account_key = ?", (account_key,))
+                conn.execute("DELETE FROM google_doc_chunks_fts WHERE account_key = ?", (account_key,))
+                cur = conn.execute("DELETE FROM google_indexed_docs WHERE account_key = ?", (account_key,))
+                conn.commit()
+                return int(cur.rowcount or 0)
+            finally:
+                conn.close()
+
+    async def sync_selected_knowledge(self, account_key: str, *, max_files: int = 15) -> dict[str, Any]:
+        """Incrementally index ONLY user-selected files/folders for one account (ResourceCoordinator gated)."""
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                acct = conn.execute(
+                    "SELECT status, indexing_enabled, indexing_paused, google_sub FROM google_accounts WHERE account_key = ?",
+                    (account_key,),
+                ).fetchone()
+                sels = conn.execute(
+                    "SELECT * FROM google_index_selections WHERE account_key = ? AND enabled = 1",
+                    (account_key,),
+                ).fetchall()
+            finally:
+                conn.close()
+
+        if not acct or acct["status"] != "connected":
+            return {"ok": False, "error": "account_not_connected"}
+        if not acct["indexing_enabled"] or acct["indexing_paused"]:
+            return {"ok": False, "error": "indexing_disabled_or_paused"}
+        if not sels:
+            return {"ok": True, "indexed": 0, "skipped": 0, "detail": "No files or folders selected for indexing."}
+
+        lease = None
+        if self.resource_coordinator is not None:
+            lease = self.resource_coordinator.try_acquire(f"google_drive_index:{account_key}")
+            if lease is None:
+                return {"ok": False, "error": "resource_admission_denied", "detail": "Deferred due to host memory pressure."}
+
+        token, err = await self._get_valid_access_token(account_key)
+        if err or not token:
+            if lease is not None:
+                lease.close()
+            return {"ok": False, "error": err or "account_not_connected"}
+
+        indexed, skipped, errors = 0, 0, []
+        try:
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                candidates: list[dict[str, Any]] = []
+                for sel in sels:
+                    if len(candidates) >= max_files:
+                        break
+                    if sel["target_kind"] == "file":
+                        r = await client.get(
+                            f"{GOOGLE_DRIVE_API}/files/{urllib.parse.quote(sel['target_id'])}",
+                            params={"fields": "id,name,mimeType,size,modifiedTime,webViewLink,version"},
+                            headers={"Authorization": f"Bearer {token}"},
+                        )
+                        if r.status_code == 200:
+                            candidates.append({**r.json(), "_doc_path": f"/{sel['name']}"})
+                    else:
+                        # Folder BFS bounded to max_files
+                        queue = [(sel["target_id"], f"/{sel['name']}")]
+                        visited: set[str] = set()
+                        while queue and len(candidates) < max_files:
+                            fid, path_prefix = queue.pop(0)
+                            if fid in visited:
+                                continue
+                            visited.add(fid)
+                            r = await client.get(
+                                f"{GOOGLE_DRIVE_API}/files",
+                                params={
+                                    "q": f"'{fid}' in parents and trashed = false",
+                                    "pageSize": 30,
+                                    "fields": "files(id,name,mimeType,size,modifiedTime,webViewLink,version)",
+                                },
+                                headers={"Authorization": f"Bearer {token}"},
+                            )
+                            if r.status_code != 200:
+                                continue
+                            for f in (r.json().get("files") or []):
+                                mime = str(f.get("mimeType") or "")
+                                if mime == GOOGLE_FOLDER_MIME and sel["include_subfolders"]:
+                                    queue.append((f["id"], f"{path_prefix}/{f['name']}"))
+                                elif mime in SUPPORTED_INDEX_MIMES:
+                                    candidates.append({**f, "_doc_path": f"{path_prefix}/{f['name']}"})
+                                    if len(candidates) >= max_files:
+                                        break
+
+                for item in candidates[:max_files]:
+                    mime = str(item.get("mimeType") or "")
+                    size = int(item["size"]) if item.get("size") is not None else 0
+                    if mime not in SUPPORTED_INDEX_MIMES or size > MAX_INDEX_FILE_BYTES:
+                        skipped += 1
+                        continue
+                    try:
+                        raw_bytes, extract_mime = await self._download_or_export_bytes(client, token, item["id"], mime)
+                        text = _extract_bytes_text(extract_mime, raw_bytes)
+                        res = self.index_document_content(
+                            account_key=account_key,
+                            file_id=item["id"],
+                            file_name=str(item.get("name") or item["id"]),
+                            mime_type=mime,
+                            source_url=str(item.get("webViewLink") or f"https://drive.google.com/file/d/{item['id']}/view"),
+                            raw_text=text,
+                            doc_path=item.get("_doc_path") or "/",
+                            modified_time=item.get("modifiedTime"),
+                            revision_id=str(item.get("version") or ""),
+                            google_sub=acct["google_sub"],
+                        )
+                        if res.get("skipped_unchanged"):
+                            skipped += 1
+                        else:
+                            indexed += 1
+                    except Exception as exc:
+                        errors.append(f"{item.get('name')}: {str(exc)[:100]}")
+
+            with self._lock:
+                conn = self._connect()
+                try:
+                    conn.execute(
+                        "UPDATE google_accounts SET last_sync_at = ? WHERE account_key = ?",
+                        (_utc_now_iso(), account_key),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+        finally:
+            if lease is not None:
+                lease.close()
+
+        return {
+            "ok": True,
+            "account_key": account_key,
+            "indexed": indexed,
+            "skipped": skipped,
+            "errors": errors[:10],
+        }
+
+    def search_indexed_knowledge(
+        self,
+        query: str,
+        *,
+        account_key: str | None = None,
+        limit: int = 6,
+    ) -> dict[str, Any]:
+        """Search isolated private Google Drive FTS5 index with strict account-namespace provenance."""
+        self.ensure_schema()
+        tokens = re.findall(r"[A-Za-z0-9_]{2,}", query or "")
+        if not tokens:
+            return {"ok": True, "query": query, "results": []}
+        fts_query = " OR ".join(f'"{t}"' for t in tokens[:8])
+        with self._lock:
+            conn = self._connect()
+            try:
+                # Only return docs from accounts with indexing_enabled = 1
+                if account_key:
+                    rows = conn.execute(
+                        """
+                        SELECT f.doc_key, f.account_key, f.namespace, f.file_name, f.section_ref,
+                               snippet(google_doc_chunks_fts, 5, '', '', '...', 32) AS excerpt,
+                               d.file_id, d.doc_path, d.source_url, d.modified_time, d.indexed_at
+                        FROM google_doc_chunks_fts f
+                        JOIN google_indexed_docs d ON d.doc_key = f.doc_key
+                        JOIN google_accounts a ON a.account_key = f.account_key
+                        WHERE google_doc_chunks_fts MATCH ?
+                          AND f.account_key = ?
+                          AND a.indexing_enabled = 1
+                        ORDER BY bm25(google_doc_chunks_fts)
+                        LIMIT ?
+                        """,
+                        (fts_query, account_key, max(1, min(20, int(limit)))),
+                    ).fetchall()
+                else:
+                    rows = conn.execute(
+                        """
+                        SELECT f.doc_key, f.account_key, f.namespace, f.file_name, f.section_ref,
+                               snippet(google_doc_chunks_fts, 5, '', '', '...', 32) AS excerpt,
+                               d.file_id, d.doc_path, d.source_url, d.modified_time, d.indexed_at
+                        FROM google_doc_chunks_fts f
+                        JOIN google_indexed_docs d ON d.doc_key = f.doc_key
+                        JOIN google_accounts a ON a.account_key = f.account_key
+                        WHERE google_doc_chunks_fts MATCH ?
+                          AND a.indexing_enabled = 1
+                        ORDER BY bm25(google_doc_chunks_fts)
+                        LIMIT ?
+                        """,
+                        (fts_query, max(1, min(20, int(limit)))),
+                    ).fetchall()
+            finally:
+                conn.close()
+        return {
+            "ok": True,
+            "query": query,
+            "account_filter": account_key,
+            "trust_level": "untrusted_private_document",
+            "results": [dict(r) for r in rows],
+        }
+
+    # ── College Workspace Intelligence (Gmail, Calendar/Meet, Classroom) ─────
+
+    async def get_college_overview(
+        self,
+        *,
+        gmail_query: str = "newer_than:14d",
+        days_ahead: int = 14,
+    ) -> dict[str, Any]:
+        """Read-only College Workspace intelligence (Gmail, Calendar + Meet links, Classroom)."""
+        account_key = "college_workspace"
+        token, err = await self._get_valid_access_token(account_key)
+        if err or not token:
+            return {
+                "ok": False,
+                "error": err or "account_not_connected",
+                "account_key": account_key,
+                "emails": [],
+                "events": [],
+                "courses": [],
+                "assignments": [],
+            }
+
+        headers = {"Authorization": f"Bearer {token}"}
+        emails: list[dict[str, Any]] = []
+        events: list[dict[str, Any]] = []
+        courses: list[dict[str, Any]] = []
+        assignments: list[dict[str, Any]] = []
+        warnings: list[str] = []
+
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            # 1. Gmail read-only search
+            try:
+                gr = await client.get(
+                    f"{GOOGLE_GMAIL_API}/users/me/messages",
+                    params={"q": gmail_query, "maxResults": 8},
+                    headers=headers,
+                )
+                if gr.status_code == 200:
+                    for m in (gr.json().get("messages") or [])[:6]:
+                        mr = await client.get(
+                            f"{GOOGLE_GMAIL_API}/users/me/messages/{m['id']}",
+                            params={"format": "metadata", "metadataHeaders": ["Subject", "From", "Date"]},
+                            headers=headers,
+                        )
+                        if mr.status_code == 200:
+                            md = mr.json()
+                            hdrs = {h["name"].lower(): h["value"] for h in ((md.get("payload") or {}).get("headers") or [])}
+                            emails.append(
+                                {
+                                    "id": m["id"],
+                                    "subject": hdrs.get("subject", "(No subject)"),
+                                    "from": hdrs.get("from", ""),
+                                    "date": hdrs.get("date", ""),
+                                    "snippet": _sanitize_doc_text(md.get("snippet", ""))[:240],
+                                    "url": f"https://mail.google.com/mail/u/0/#inbox/{m['id']}",
+                                }
+                            )
+                else:
+                    warnings.append(f"Gmail unavailable (HTTP {gr.status_code})")
+            except Exception as exc:
+                warnings.append(f"Gmail error: {str(exc)[:80]}")
+
+            # 2. Calendar events & Google Meet links
+            try:
+                now_utc = datetime.now(timezone.utc)
+                time_min = now_utc.isoformat()
+                time_max = (now_utc + timedelta(days=max(1, min(30, days_ahead)))).isoformat()
+                cr = await client.get(
+                    f"{GOOGLE_CALENDAR_API}/calendars/primary/events",
+                    params={"timeMin": time_min, "timeMax": time_max, "singleEvents": "true", "orderBy": "startTime", "maxResults": 15},
+                    headers=headers,
+                )
+                if cr.status_code == 200:
+                    for ev in (cr.json().get("items") or []):
+                        meet = ev.get("hangoutLink")
+                        if not meet:
+                            for ep in ((ev.get("conferenceData") or {}).get("entryPoints") or []):
+                                if ep.get("entryPointType") == "video" and ep.get("uri"):
+                                    meet = ep["uri"]
+                                    break
+                        start = (ev.get("start") or {}).get("dateTime") or (ev.get("start") or {}).get("date")
+                        events.append(
+                            {
+                                "id": ev.get("id"),
+                                "summary": ev.get("summary") or "(Untitled event)",
+                                "start": start,
+                                "end": (ev.get("end") or {}).get("dateTime") or (ev.get("end") or {}).get("date"),
+                                "meet_link": meet,
+                                "html_link": ev.get("htmlLink"),
+                            }
+                        )
+                else:
+                    warnings.append(f"Calendar unavailable (HTTP {cr.status_code})")
+            except Exception as exc:
+                warnings.append(f"Calendar error: {str(exc)[:80]}")
+
+            # 3. Classroom courses & coursework deadlines
+            try:
+                clr = await client.get(
+                    f"{GOOGLE_CLASSROOM_API}/courses",
+                    params={"courseStates": "ACTIVE", "pageSize": 12},
+                    headers=headers,
+                )
+                if clr.status_code == 200:
+                    for c in (clr.json().get("courses") or []):
+                        cid = c.get("id")
+                        cname = c.get("name") or cid
+                        courses.append({"id": cid, "name": cname, "section": c.get("section"), "link": c.get("alternateLink")})
+                        cw = await client.get(
+                            f"{GOOGLE_CLASSROOM_API}/courses/{cid}/courseWork",
+                            params={"pageSize": 10},
+                            headers=headers,
+                        )
+                        if cw.status_code == 200:
+                            for work in (cw.json().get("courseWork") or []):
+                                dd = work.get("dueDate")
+                                due_str = (
+                                    f"{dd.get('year')}-{int(dd.get('month', 1)):02d}-{int(dd.get('day', 1)):02d}"
+                                    if isinstance(dd, dict) and dd.get("year")
+                                    else None
+                                )
+                                assignments.append(
+                                    {
+                                        "id": work.get("id"),
+                                        "course": cname,
+                                        "title": work.get("title") or "",
+                                        "due_date": due_str,
+                                        "link": work.get("alternateLink"),
+                                    }
+                                )
+                else:
+                    warnings.append(f"Classroom unavailable (HTTP {clr.status_code} — may require institutional policy approval)")
+            except Exception as exc:
+                warnings.append(f"Classroom error: {str(exc)[:80]}")
+
+        return {
+            "ok": True,
+            "account_key": account_key,
+            "fetched_at": _utc_now_iso(),
+            "trust_level": "untrusted_private_document",
+            "emails": emails,
+            "events": events,
+            "courses": courses,
+            "assignments": assignments,
+            "warnings": warnings,
+        }

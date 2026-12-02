@@ -66,12 +66,15 @@ from compute_mesh import ComputeMeshStore
 from intel_engine import IntelEngine
 from learning_engine import SelfLearningEngine
 from live_telemetry import LiveTelemetryService
+from ai_leaderboard import AiLeaderboardEngine
+from google_workspace import GoogleWorkspaceEngine
 from openclaw_bridge import OpenClawBridge
 from ops_engine import OpsEngine
 from personal_os import PersonalOSEngine
 from proactive_engine import ProactiveEngine
 from runtime_resources import ResourceAdmissionDenied, ResourceCoordinator
 from snapshot_store import SnapshotStore
+from token_ledger import TokenUsageLedger
 from vector_engine import VectorRecallEngine
 from web_intelligence import WebIntelligenceEngine
 from web_intel.weather import WeatherIntelligence
@@ -166,6 +169,9 @@ class AppContext:
     personal_os: PersonalOSEngine
     web_intel: WebIntelligenceEngine
     openclaw_bridge: OpenClawBridge | None = None
+    token_ledger: TokenUsageLedger | None = None
+    ai_leaderboard: AiLeaderboardEngine | None = None
+    google_workspace: GoogleWorkspaceEngine | None = None
     resource_coordinator: ResourceCoordinator = field(default_factory=ResourceCoordinator)
     artifact_service: ArtifactService | None = None
     _app_state: Any = field(default=None, repr=False)
@@ -175,6 +181,18 @@ class AppContext:
     wire_vector_into_web: bool = False
 
     def __post_init__(self) -> None:
+        if self.token_ledger is None:
+            self.token_ledger = TokenUsageLedger(self.workspace_dir, auto_init=False)
+        if self.ai_leaderboard is None:
+            self.ai_leaderboard = AiLeaderboardEngine(self.workspace_dir, auto_init=False)
+        if self.google_workspace is None:
+            self.google_workspace = GoogleWorkspaceEngine(
+                self.workspace_dir,
+                auto_init=False,
+                resource_coordinator=self.resource_coordinator,
+            )
+        else:
+            self.google_workspace.attach_resource_coordinator(self.resource_coordinator)
         if self.openclaw_bridge is None:
             self.openclaw_bridge = OpenClawBridge(
                 self.workspace_dir,
@@ -182,6 +200,8 @@ class AppContext:
             )
         else:
             self.openclaw_bridge.attach_resource_coordinator(self.resource_coordinator)
+        if hasattr(self.openclaw_bridge, "attach_token_ledger"):
+            self.openclaw_bridge.attach_token_ledger(self.token_ledger)
         if hasattr(self.intel_engine, "attach_resource_coordinator"):
             self.intel_engine.attach_resource_coordinator(self.resource_coordinator)
         self.resource_coordinator.register_external_busy_check(

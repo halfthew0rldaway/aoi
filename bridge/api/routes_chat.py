@@ -133,18 +133,58 @@ def build_router(ctx: AppContext) -> APIRouter:
             ):
                 if event_name == "meta" and isinstance(payload.get("injected_intel_nodes"), list):
                     injected_nodes = payload["injected_intel_nodes"]
-                elif event_name == "done" and injected_nodes and payload.get("full_text"):
-                    try:
-                        from friday_chat import record_answer_knowledge_telemetry
+                elif event_name == "done":
+                    if injected_nodes and payload.get("full_text"):
+                        try:
+                            from friday_chat import record_answer_knowledge_telemetry
 
-                        await asyncio.to_thread(
-                            record_answer_knowledge_telemetry,
-                            resolved_workspace,
-                            injected_nodes,
-                            str(payload.get("full_text") or ""),
-                        )
-                    except Exception:
-                        pass
+                            await asyncio.to_thread(
+                                record_answer_knowledge_telemetry,
+                                resolved_workspace,
+                                injected_nodes,
+                                str(payload.get("full_text") or ""),
+                            )
+                        except Exception:
+                            pass
+                    if ctx.token_ledger is not None:
+                        try:
+                            raw_u = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
+                            tools_inv = payload.get("tools_invoked")
+                            t_calls = len(tools_inv) if isinstance(tools_inv, list) else raw_u.get("tool_calls")
+                            recorded = await asyncio.to_thread(
+                                ctx.token_ledger.record_event,
+                                source="friday_regenerate" if body.is_regenerate else "friday_chat",
+                                raw_usage=raw_u,
+                                thread_id=body.thread_id or body.session_id or conversation_id,
+                                turn_id=turn_id,
+                                provider=str(payload.get("engine") or "") or None,
+                                model=str(payload.get("model") or "") or None,
+                                tool_calls=t_calls,
+                                tool_rounds=raw_u.get("tool_rounds"),
+                                latency_ms=payload.get("latency_ms"),
+                            )
+                            merged_u = dict(raw_u)
+                            for k in (
+                                "prompt_tokens",
+                                "cached_tokens",
+                                "uncached_prompt_tokens",
+                                "completion_tokens",
+                                "reasoning_tokens",
+                                "total_tokens",
+                                "tool_calls",
+                                "tool_rounds",
+                                "usage_source",
+                                "cost_usd",
+                                "cost_status",
+                                "provider",
+                                "model",
+                                "latency_ms",
+                            ):
+                                if recorded.get(k) is not None or k not in merged_u:
+                                    merged_u[k] = recorded.get(k)
+                            payload["usage"] = merged_u
+                        except Exception:
+                            pass
                 payload.setdefault("turn_id", turn_id)
                 yield _sse_event(event_name, payload)
 
@@ -156,6 +196,14 @@ def build_router(ctx: AppContext) -> APIRouter:
                 "X-Accel-Buffering": "no",
             },
         )
+
+    @router.get("/api/chat/usage")
+    async def get_chat_usage(
+        thread_id: str | None = Query(default=None),
+        limit: int = Query(default=12, ge=1, le=50),
+    ) -> dict[str, Any]:
+        assert ctx.token_ledger is not None
+        return await asyncio.to_thread(ctx.token_ledger.get_summary, thread_id=thread_id, recent_limit=limit)
 
     @router.get("/api/chat/threads")
     async def get_chat_threads(limit: int | None = Query(default=None, ge=1)) -> dict[str, Any]:

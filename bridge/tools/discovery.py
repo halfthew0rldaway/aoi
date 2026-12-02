@@ -75,6 +75,9 @@ TOOL_DOMAIN_MAP: dict[str, str] = {
     "list_openclaw_capabilities": "openclaw",
     "read_openclaw_skill": "skills",
     "delegate_openclaw_agent": "openclaw",
+    "query_ai_leaderboard": "knowledge",
+    "search_google_drive_knowledge": "personal_os",
+    "get_college_workspace_updates": "campus",
 }
 
 DISCOVER_CAPABILITIES_SCHEMA: dict[str, Any] = {

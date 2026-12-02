@@ -745,6 +745,12 @@ def _select_tools_for_message(
         wanted.update({"list_openclaw_capabilities", "delegate_openclaw_agent"})
     if any(w in raw for w in ("skill", "skills", "skill.md")):
         wanted.update({"list_openclaw_capabilities", "read_openclaw_skill"})
+    if any(w in raw for w in ("leaderboard", "benchmark", "livebench", "swe-bench", "swebench", "best model", "best coding", "open-weight", "model terbaik", "ai landscape", "aider")):
+        wanted.add("query_ai_leaderboard")
+    if any(w in raw for w in ("google drive", "gdrive", "drive saya", "drive pribadi", "dokumen drive", "file drive", "5tb", "5 tb")):
+        wanted.add("search_google_drive_knowledge")
+    if any(w in raw for w in ("classroom", "google meet", "meet link", "college workspace", "gmail kampus", "email kampus", "pengumuman kuliah")):
+        wanted.update({"get_college_workspace_updates", "search_google_drive_knowledge"})
 
     if not wanted:
         if voice_mode:

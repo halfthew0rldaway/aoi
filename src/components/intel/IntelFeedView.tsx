@@ -20,6 +20,7 @@ import {
 } from "lucide-react";
 
 import { KnowledgeReviewPanel } from "@/components/intel/KnowledgeReviewPanel";
+import { AiLandscapePanel } from "@/components/intel/AiLandscapePanel";
 import { IntelOperationsPanel } from "@/components/situation/IntelOperationsPanel";
 import { Badge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -36,7 +37,7 @@ export interface IntelFeedViewProps {
   onAskFriday?: (prompt: string) => void;
 }
 
-type FeedTab = "briefings" | "bom" | "review" | "ops";
+type FeedTab = "briefings" | "ai_landscape" | "bom" | "review" | "ops";
 
 const CATEGORY_OPTIONS: readonly { key: string; label: string }[] = [
   { key: "all", label: "All Topics" },
@@ -45,6 +46,10 @@ const CATEGORY_OPTIONS: readonly { key: string; label: string }[] = [
   { key: "gold_markets", label: "Gold & Emas" },
   { key: "silicon", label: "Silicon & RAM/SSD" },
   { key: "ai_ml", label: "AI & Models" },
+  { key: "personal_audio", label: "Personal Audio & IEMs" },
+  { key: "monitors_displays", label: "Monitors & Displays" },
+  { key: "smartphones_apple", label: "Smartphones & Apple" },
+  { key: "laptops_computing", label: "Laptops & Computing" },
   { key: "infra_security", label: "Infra & CVEs" },
   { key: "dev_tools", label: "Dev Tools & OSS" },
   { key: "campus", label: "Campus UNDIRA" },
@@ -602,6 +607,7 @@ export function IntelFeedView({
             {(
               [
                 { id: "briefings", label: "Briefings & News", count: filteredNodes.length },
+                { id: "ai_landscape", label: "AI Landscape", count: null },
                 { id: "bom", label: "Upgrade BOM & Alerts", count: bomTargets.length },
                 { id: "review", label: "Knowledge Review", count: pendingReviewCount },
                 { id: "ops", label: "Operations & CLIs", count: feeds.length },
@@ -623,16 +629,18 @@ export function IntelFeedView({
                   )}
                 >
                   <span>{tab.label}</span>
-                  <span
-                    className={cn(
-                      "rounded px-1.5 py-0.5 font-mono-tabular text-[11px]",
-                      tab.id === "review" && tab.count > 0
-                        ? "bg-amber-500/15 text-amber-300"
-                        : "text-[var(--text-muted)]",
-                    )}
-                  >
-                    {tab.count}
-                  </span>
+                  {tab.count != null && (
+                    <span
+                      className={cn(
+                        "rounded px-1.5 py-0.5 font-mono-tabular text-[11px]",
+                        tab.id === "review" && tab.count > 0
+                          ? "bg-amber-500/15 text-amber-300"
+                          : "text-[var(--text-muted)]",
+                      )}
+                    >
+                      {tab.count}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -1216,6 +1224,11 @@ export function IntelFeedView({
             )}
           </section>
         </div>
+      )}
+
+      {/* Tab: AI Landscape & Verified Benchmarks */}
+      {activeTab === "ai_landscape" && (
+        <AiLandscapePanel onAskFriday={onAskFriday} />
       )}
 
       {/* Tab 3: Knowledge Curation & Human-Approved Review Queue */}

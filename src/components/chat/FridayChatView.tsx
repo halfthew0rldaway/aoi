@@ -1,6 +1,7 @@
 import * as React from "react";
 import { motion } from "motion/react";
 import {
+  Activity,
   AudioLines,
   Eye,
   History,
@@ -50,6 +51,7 @@ import type {
   ChatProviderOverride,
   ChatStatusResponse,
   ChatThread,
+  ChatUsageSummaryResponse,
   PulseData,
 } from "@/types/nexus";
 
@@ -219,6 +221,27 @@ export function FridayChatView({
       cancelled = true;
     };
   }, [isJsdomEnv]);
+
+  const [usageSummary, setUsageSummary] =
+    React.useState<ChatUsageSummaryResponse | null>(null);
+  const [usagePanelOpen, setUsagePanelOpen] = React.useState(false);
+
+  const refreshUsageSummary = React.useCallback(
+    async (tid?: string) => {
+      if (isJsdomEnv) return;
+      try {
+        const res = await nexusApi.fetchChatUsage(tid || activeThreadId);
+        if (res.ok) setUsageSummary(res);
+      } catch {
+        // Ignore offline usage fetch errors
+      }
+    },
+    [activeThreadId, isJsdomEnv],
+  );
+
+  React.useEffect(() => {
+    void refreshUsageSummary(activeThreadId);
+  }, [activeThreadId, refreshUsageSummary]);
 
   // Persist threads safely after streaming completes (localStorage + debounced VPS SQLite sync)
   React.useEffect(() => {
@@ -532,6 +555,8 @@ export function FridayChatView({
             max_output_tokens: executionLimits.max_output_tokens,
             max_seconds: executionLimits.max_seconds,
             session_id: `aoi-${threadId.slice(0, 24)}`,
+            thread_id: threadId,
+            is_regenerate: Boolean(opts?.replaceLastAssistant),
             model: providerOverride.model.trim() || undefined,
           },
           (event) => {
@@ -588,11 +613,13 @@ export function FridayChatView({
                         model: event.data.model,
                         fallback: event.data.fallback,
                         latencyMs: event.data.latency_ms,
+                        usage: event.data.usage,
                         status: "done",
                       }
                     : m,
                 ),
               );
+              void refreshUsageSummary(threadId);
 
               if (event.data.mutated) {
                 onTasksPushed?.();
@@ -1059,6 +1086,30 @@ export function FridayChatView({
 
             <button
               type="button"
+              onClick={() => {
+                setUsagePanelOpen((prev) => !prev);
+                void refreshUsageSummary(activeThreadId);
+              }}
+              aria-expanded={usagePanelOpen}
+              aria-label="Toggle token usage summary"
+              title="Conversation, daily, and monthly token usage"
+              className={cn(
+                "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 font-mono-tabular text-xs transition-colors duration-150",
+                usagePanelOpen
+                  ? "border-[var(--border-default)] bg-[var(--surface-2)] text-[var(--text-primary)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]",
+              )}
+            >
+              <Activity className="size-3.5 text-[var(--text-muted)]" strokeWidth={1.5} />
+              <span className="hidden sm:inline">
+                {usageSummary?.today?.total_tokens
+                  ? `${usageSummary.today.total_tokens >= 1000 ? `${(usageSummary.today.total_tokens / 1000).toFixed(1)}k` : usageSummary.today.total_tokens} today`
+                  : "Usage"}
+              </span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setEngineDrawerOpen(true)}
               aria-label="Open Friday engine and fallback settings"
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
@@ -1090,6 +1141,67 @@ export function FridayChatView({
             </button>
           </div>
         </header>
+
+        {/* Collapsible Persistent Token Usage Strip */}
+        {usagePanelOpen && usageSummary && (
+          <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--surface-1)]/90 px-4 py-3 text-xs">
+            <div className="mx-auto flex max-w-4xl flex-col gap-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium text-[var(--text-primary)]">
+                  Token Usage Ledger (WIB · {usageSummary.date_wib})
+                </span>
+                <div className="flex items-center gap-3 text-[11px] text-[var(--text-muted)]">
+                  <span>Cached tokens are tracked separately and never double-counted</span>
+                  <button
+                    type="button"
+                    onClick={() => setUsagePanelOpen(false)}
+                    className="text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                {[
+                  { label: "This Conversation", b: usageSummary.conversation },
+                  { label: "Today (WIB)", b: usageSummary.today },
+                  { label: `Month (${usageSummary.month_wib})`, b: usageSummary.month },
+                ].map(({ label, b }) => (
+                  <div
+                    key={label}
+                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/70 px-3 py-2 font-mono-tabular"
+                  >
+                    <div className="font-sans text-[11px] text-[var(--text-muted)]">{label}</div>
+                    <div className="mt-0.5 text-sm font-semibold text-[var(--text-primary)]">
+                      {(b?.total_tokens ?? 0).toLocaleString()} tok
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-[var(--text-secondary)]">
+                      In {(b?.prompt_tokens ?? 0).toLocaleString()} (cached{" "}
+                      {(b?.cached_tokens ?? 0).toLocaleString()}) · Out{" "}
+                      {(b?.completion_tokens ?? 0).toLocaleString()}
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-[var(--text-muted)]">
+                      {b?.turns ?? 0} turns · {b?.model_calls ?? 0} calls ·{" "}
+                      {b?.cost_status === "known" && b.cost_usd != null
+                        ? `$${b.cost_usd.toFixed(4)}`
+                        : "Cost N/A"}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              {usageSummary.by_source_month.length > 0 && (
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                  <span className="font-sans text-[var(--text-secondary)]">Month by source:</span>
+                  {usageSummary.by_source_month.map((s) => (
+                    <span key={s.source}>
+                      {s.source}: {s.total_tokens.toLocaleString()} ({s.turns})
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* Offline Banner */}
         {!isOnline && (

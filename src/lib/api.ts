@@ -136,6 +136,8 @@ export type ChatStreamRequestPayload = {
   max_output_tokens?: number;
   max_seconds?: number;
   session_id?: string;
+  thread_id?: string;
+  is_regenerate?: boolean;
   model?: string;
 };
 
@@ -1387,6 +1389,13 @@ export const nexusApi = {
     });
   },
 
+  fetchChatUsage(
+    threadId?: string,
+  ): Promise<import("@/types/nexus").ChatUsageSummaryResponse> {
+    const qs = threadId ? `?thread_id=${encodeURIComponent(threadId)}` : "";
+    return requestJson(`/api/chat/usage${qs}`);
+  },
+
   // ── Unified Capabilities & Plugins Manager ─────────────────────────────
   fetchCapabilitiesRegistry(
     refresh = false,
@@ -1439,5 +1448,156 @@ export const nexusApi = {
       method: "POST",
       body: JSON.stringify({ capability_id: capabilityId }),
     });
+  },
+
+  // ── Evidence-Based AI Landscape & Benchmarks ───────────────────────────
+  fetchAiLandscape(params?: {
+    entity_type?: "model" | "agent";
+    benchmark_id?: string;
+    view?: string;
+    open_weight_only?: boolean;
+    independent_only?: boolean;
+    q?: string;
+    sort_by?: string;
+    limit?: number;
+  }): Promise<import("@/types/nexus").AiLandscapeResponse> {
+    const sp = new URLSearchParams();
+    if (params?.entity_type) sp.set("entity_type", params.entity_type);
+    if (params?.benchmark_id) sp.set("benchmark_id", params.benchmark_id);
+    if (params?.view) sp.set("view", params.view);
+    if (params?.open_weight_only) sp.set("open_weight_only", "true");
+    if (params?.independent_only) sp.set("independent_only", "true");
+    if (params?.q) sp.set("q", params.q);
+    if (params?.sort_by) sp.set("sort_by", params.sort_by);
+    if (params?.limit) sp.set("limit", String(params.limit));
+    const qs = sp.toString();
+    return requestJson(`/api/intel/ai-landscape${qs ? `?${qs}` : ""}`);
+  },
+
+  refreshAiLandscape(): Promise<{ ok: boolean; refreshed_at?: string; results?: Record<string, string> }> {
+    return requestJson("/api/intel/ai-landscape/refresh", { method: "POST" });
+  },
+
+  // ── Multi-Account Google Drive & Workspace ─────────────────────────────
+  fetchGoogleAccounts(): Promise<import("@/types/nexus").GoogleAccountsResponse> {
+    return requestJson("/api/google/accounts");
+  },
+
+  startGoogleOAuth(
+    accountKey: string,
+    includeWriteScope = false,
+  ): Promise<{ ok: boolean; authorization_url?: string; error?: string; detail?: string; setup_steps?: string[] }> {
+    return requestJson("/api/google/oauth/start", {
+      method: "POST",
+      body: JSON.stringify({ account_key: accountKey, include_write_scope: includeWriteScope }),
+    });
+  },
+
+  updateGoogleAccountSettings(
+    accountKey: string,
+    payload: { label?: string; indexing_enabled?: boolean; auto_sync_enabled?: boolean; indexing_paused?: boolean },
+  ): Promise<{ ok: boolean }> {
+    return requestJson(`/api/google/accounts/${encodeURIComponent(accountKey)}/settings`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  disconnectGoogleAccount(accountKey: string): Promise<{ ok: boolean; purged_indexed_docs?: number }> {
+    return requestJson(`/api/google/accounts/${encodeURIComponent(accountKey)}/disconnect`, {
+      method: "POST",
+    });
+  },
+
+  fetchGoogleDriveFiles(
+    accountKey: string,
+    params?: { folder_id?: string; q?: string; recent?: boolean; page_token?: string; order_by?: string },
+  ): Promise<{ ok: boolean; files: import("@/types/nexus").GoogleDriveFileItem[]; next_page_token?: string | null; error?: string }> {
+    const sp = new URLSearchParams();
+    if (params?.folder_id) sp.set("folder_id", params.folder_id);
+    if (params?.q) sp.set("q", params.q);
+    if (params?.recent) sp.set("recent", "true");
+    if (params?.page_token) sp.set("page_token", params.page_token);
+    if (params?.order_by) sp.set("order_by", params.order_by);
+    const qs = sp.toString();
+    return requestJson(`/api/google/drive/${encodeURIComponent(accountKey)}/files${qs ? `?${qs}` : ""}`);
+  },
+
+  previewGoogleDriveFile(
+    accountKey: string,
+    fileId: string,
+  ): Promise<{ ok: boolean; name?: string; preview?: string; truncated?: boolean; web_view_link?: string; error?: string }> {
+    return requestJson(
+      `/api/google/drive/${encodeURIComponent(accountKey)}/files/${encodeURIComponent(fileId)}/preview`,
+    );
+  },
+
+  createGoogleDriveFolder(
+    accountKey: string,
+    name: string,
+    parentId = "root",
+  ): Promise<{ ok: boolean; error?: string; detail?: string }> {
+    return requestJson(`/api/google/drive/${encodeURIComponent(accountKey)}/folders`, {
+      method: "POST",
+      body: JSON.stringify({ name, parent_id: parentId }),
+    });
+  },
+
+  fetchGoogleIndex(accountKey?: string): Promise<{
+    ok: boolean;
+    selections: Array<{ account_key: string; target_id: string; target_kind: string; name: string; include_subfolders: number; enabled: number }>;
+    indexed_docs: import("@/types/nexus").GoogleIndexedDocItem[];
+  }> {
+    const qs = accountKey ? `?account_key=${encodeURIComponent(accountKey)}` : "";
+    return requestJson(`/api/google/index${qs}`);
+  },
+
+  setGoogleIndexSelection(payload: {
+    account_key: string;
+    target_id: string;
+    target_kind: "file" | "folder";
+    name: string;
+    include_subfolders?: boolean;
+    enabled: boolean;
+  }): Promise<{ ok: boolean }> {
+    return requestJson("/api/google/index/selection", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  syncGoogleIndex(accountKey: string): Promise<{ ok: boolean; indexed?: number; skipped?: number; errors?: string[]; error?: string; detail?: string }> {
+    return requestJson(`/api/google/index/${encodeURIComponent(accountKey)}/sync`, { method: "POST" });
+  },
+
+  removeGoogleIndexedDoc(accountKey: string, fileId: string): Promise<{ ok: boolean; removed: boolean }> {
+    return requestJson(
+      `/api/google/index/${encodeURIComponent(accountKey)}/docs/${encodeURIComponent(fileId)}`,
+      { method: "DELETE" },
+    );
+  },
+
+  searchGoogleKnowledge(
+    q: string,
+    accountKey?: string,
+  ): Promise<{
+    ok: boolean;
+    results: Array<{
+      doc_key: string;
+      account_key: string;
+      namespace: string;
+      file_name: string;
+      section_ref: string;
+      excerpt: string;
+      source_url: string;
+    }>;
+  }> {
+    const sp = new URLSearchParams({ q });
+    if (accountKey) sp.set("account_key", accountKey);
+    return requestJson(`/api/google/knowledge/search?${sp.toString()}`);
+  },
+
+  fetchGoogleCollegeOverview(gmailQ = "newer_than:14d"): Promise<import("@/types/nexus").GoogleCollegeOverviewResponse> {
+    return requestJson(`/api/google/college/overview?gmail_q=${encodeURIComponent(gmailQ)}`);
   },
 };

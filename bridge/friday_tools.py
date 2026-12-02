@@ -1573,6 +1573,44 @@ async def _execute_friday_tool_body(
             )
             return json.dumps(res, ensure_ascii=False)
 
+        if name == "query_ai_leaderboard":
+            from ai_leaderboard import AiLeaderboardEngine
+
+            lb = AiLeaderboardEngine(store.workspace_dir, auto_init=True)
+            data = lb.query_landscape(
+                entity_type=str(args.get("entity_type") or "model"),
+                benchmark_id=str(args.get("benchmark_id") or "").strip() or None,
+                view=str(args.get("view") or "").strip() or None,
+                query=str(args.get("query") or "").strip() or None,
+                limit=int(args.get("limit") or 10),
+            )
+            return json.dumps(data, ensure_ascii=False)
+
+        if name == "search_google_drive_knowledge":
+            from google_workspace import GoogleWorkspaceEngine
+
+            gw = GoogleWorkspaceEngine(store.workspace_dir, auto_init=True, resource_coordinator=resource_coordinator)
+            q_str = str(args.get("query") or "").strip()
+            req_acct = str(args.get("account_key") or "").strip() or None
+            if req_acct is None:
+                # If both accounts are connected and indexed, check disambiguation cleanly
+                acct_key, err_obj = gw.resolve_account_for_task(None, task_hint=q_str)
+                if err_obj and err_obj.get("error") == "ambiguous_google_account":
+                    return json.dumps(err_obj, ensure_ascii=False)
+                req_acct = acct_key
+            res = gw.search_indexed_knowledge(q_str, account_key=req_acct, limit=int(args.get("limit") or 6))
+            return json.dumps(res, ensure_ascii=False)
+
+        if name == "get_college_workspace_updates":
+            from google_workspace import GoogleWorkspaceEngine
+
+            gw = GoogleWorkspaceEngine(store.workspace_dir, auto_init=True, resource_coordinator=resource_coordinator)
+            res = await gw.get_college_overview(
+                gmail_query=str(args.get("gmail_query") or "newer_than:14d"),
+                days_ahead=int(args.get("days_ahead") or 14),
+            )
+            return json.dumps(res, ensure_ascii=False)
+
         if name.startswith("openclaw__"):
             br = _oc_bridge()
             res = await br.invoke_openclaw_tool(

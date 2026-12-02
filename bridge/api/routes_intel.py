@@ -527,4 +527,36 @@ def build_router(ctx: AppContext) -> APIRouter:
         intel_engine.record_cli_run(cli_name, elapsed, rc, summary)
         return {"ok": rc == 0, "cli_name": cli_name, "duration_ms": elapsed, "exit_code": rc, "output": out[:2000], "error": err[:400]}
 
+    @router.get("/api/intel/ai-landscape")
+    async def get_ai_landscape(
+        entity_type: str = Query(default="model"),
+        benchmark_id: str | None = Query(default=None),
+        view: str | None = Query(default=None),
+        open_weight_only: bool = Query(default=False),
+        independent_only: bool = Query(default=False),
+        q: str | None = Query(default=None),
+        sort_by: str = Query(default="rank"),
+        limit: int = Query(default=50, ge=1, le=100),
+        refresh: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        assert ctx.ai_leaderboard is not None
+        if refresh:
+            await ctx.ai_leaderboard.refresh_all()
+        return await asyncio.to_thread(
+            ctx.ai_leaderboard.query_landscape,
+            entity_type=entity_type,
+            benchmark_id=benchmark_id,
+            view=view,
+            open_weight_only=open_weight_only,
+            independent_only=independent_only,
+            query=q,
+            sort_by=sort_by,
+            limit=limit,
+        )
+
+    @router.post("/api/intel/ai-landscape/refresh", dependencies=[Depends(require_auth)])
+    async def post_ai_landscape_refresh() -> dict[str, Any]:
+        assert ctx.ai_leaderboard is not None
+        return await ctx.ai_leaderboard.refresh_all()
+
     return router

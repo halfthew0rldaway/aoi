@@ -4,7 +4,8 @@ export type ActiveSurface =
   | "intel"
   | "graph"
   | "council"
-  | "capabilities";
+  | "capabilities"
+  | "drive";
 
 export type KnowledgeFilter = "all" | "rules" | "edges" | "skills" | "dreams" | "notes";
 
@@ -754,6 +755,7 @@ export type ChatMessageRecord = {
   providerError?: string | null;
   recallCount?: number;
   latencyMs?: number;
+  usage?: ChatExecutionUsage;
   status?: "streaming" | "done" | "interrupted" | "error";
 };
 
@@ -827,17 +829,68 @@ export type ChatExecutionUsage = {
     cached_tokens?: number;
     uncached_prompt_tokens?: number;
   }>;
-  prompt_tokens?: number;
-  completion_tokens?: number;
-  total_tokens?: number;
-  cached_tokens?: number;
-  uncached_prompt_tokens?: number;
-  output_tokens_used?: number;
+  prompt_tokens?: number | null;
+  completion_tokens?: number | null;
+  reasoning_tokens?: number | null;
+  total_tokens?: number | null;
+  cached_tokens?: number | null;
+  uncached_prompt_tokens?: number | null;
+  output_tokens_used?: number | null;
+  tool_calls?: number;
+  tool_rounds?: number;
+  latency_ms?: number | null;
+  provider?: string | null;
+  model?: string | null;
+  usage_source?: "provider_reported" | "estimated" | "unavailable" | string;
   cost_usd: number | null;
-  cost_status: "unavailable";
-  message_chars: number;
-  tool_result_chars: number;
-  repeated_source_count: number;
+  cost_status: "known" | "partial" | "unavailable" | string;
+  message_chars?: number;
+  tool_result_chars?: number;
+  repeated_source_count?: number;
+};
+
+export type TokenUsageBucket = {
+  turns: number;
+  prompt_tokens: number;
+  cached_tokens: number;
+  uncached_prompt_tokens: number;
+  completion_tokens: number;
+  reasoning_tokens: number;
+  total_tokens: number;
+  model_calls: number;
+  tool_calls: number;
+  tool_rounds: number;
+  provider_reported_turns: number;
+  estimated_turns: number;
+  cost_usd: number | null;
+  cost_status: "known" | "partial" | "unavailable";
+};
+
+export type ChatUsageSummaryResponse = {
+  ok: boolean;
+  date_wib: string;
+  month_wib: string;
+  conversation: TokenUsageBucket | null;
+  today: TokenUsageBucket;
+  month: TokenUsageBucket;
+  all_time: TokenUsageBucket;
+  by_source_month: Array<{
+    source: string;
+    turns: number;
+    prompt_tokens: number;
+    cached_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+  }>;
+  by_model_month: Array<{
+    model: string;
+    provider: string;
+    turns: number;
+    prompt_tokens: number;
+    cached_tokens: number;
+    completion_tokens: number;
+    total_tokens: number;
+  }>;
 };
 
 export type ChatStreamEvent =
@@ -1894,4 +1947,153 @@ export type CapabilitiesRegistryResponse = {
     disabled_tools: string[];
     updated_at: string;
   };
+};
+
+export type AiLeaderboardEntry = {
+  entry_key: string;
+  entity_type: "model" | "agent";
+  benchmark_id: string;
+  name: string;
+  provider: string;
+  model_version?: string | null;
+  release_date?: string | null;
+  reasoning_config?: string | null;
+  agent_harness?: string | null;
+  score: number | null;
+  rank: number | null;
+  input_price_per_1m: number | null;
+  output_price_per_1m: number | null;
+  cached_input_price_per_1m: number | null;
+  blended_price_per_1m: number | null;
+  value_index: number | null;
+  context_window: number | null;
+  speed_tps: number | null;
+  ttft_ms: number | null;
+  open_weight: boolean;
+  verification: "independent" | "vendor_reported" | string;
+  source_name: string;
+  source_url: string;
+  docs_url?: string | null;
+  benchmark_version?: string | null;
+  eval_date?: string | null;
+  last_verified_at: string;
+};
+
+export type AiLandscapeResponse = {
+  ok: boolean;
+  entity_type: "model" | "agent";
+  benchmark: {
+    id: string;
+    name: string;
+    entity_type: "model" | "agent";
+    source_name: string;
+    source_url: string;
+    methodology: string;
+    unit: string;
+  };
+  available_benchmarks: Array<{
+    id: string;
+    name: string;
+    entity_type: "model" | "agent";
+    source_name: string;
+    source_url: string;
+    methodology: string;
+    unit: string;
+  }>;
+  stale: boolean;
+  count: number;
+  items: AiLeaderboardEntry[];
+  sources: Array<{
+    source_id: string;
+    source_name: string;
+    source_url: string;
+    benchmark_version?: string | null;
+    status: string;
+    item_count: number;
+    fetched_at: string;
+    error?: string | null;
+  }>;
+  methodology_notes: {
+    separation_rule: string;
+    value_formula: string;
+    missing_fields: string;
+  };
+};
+
+export type GoogleAccountRecord = {
+  account_key: "college_workspace" | "personal_drive" | string;
+  label: string;
+  namespace: string;
+  description: string;
+  google_sub?: string | null;
+  email?: string | null;
+  display_name?: string | null;
+  status: "disconnected" | "connected" | "expired" | string;
+  connected: boolean;
+  scopes: string[];
+  has_write_scope: boolean;
+  indexing_enabled: boolean;
+  auto_sync_enabled: boolean;
+  indexing_paused: boolean;
+  storage_used_bytes?: number | null;
+  storage_limit_bytes?: number | null;
+  selected_targets_count: number;
+  indexed_docs_count: number;
+  connected_at?: string | null;
+  last_sync_at?: string | null;
+  last_error?: string | null;
+};
+
+export type GoogleAccountsResponse = {
+  ok: boolean;
+  oauth: {
+    configured: boolean;
+    has_client_id: boolean;
+    has_client_secret: boolean;
+    redirect_uri: string;
+    setup_steps: string[];
+  };
+  accounts: GoogleAccountRecord[];
+};
+
+export type GoogleDriveFileItem = {
+  id: string;
+  name: string;
+  mime_type: string;
+  is_folder: boolean;
+  size_bytes?: number | null;
+  modified_time?: string | null;
+  web_view_link?: string | null;
+  parents: string[];
+  indexable: boolean;
+  selected_for_index: boolean;
+  indexed: boolean;
+};
+
+export type GoogleIndexedDocItem = {
+  doc_key: string;
+  account_key: string;
+  namespace: string;
+  file_id: string;
+  file_name: string;
+  doc_path: string;
+  mime_type: string;
+  source_url: string;
+  modified_time?: string | null;
+  char_count: number;
+  chunk_count: number;
+  indexed_at: string;
+  status: string;
+};
+
+export type GoogleCollegeOverviewResponse = {
+  ok: boolean;
+  error?: string;
+  account_key: string;
+  fetched_at?: string;
+  emails: Array<{ id: string; subject: string; from: string; date: string; snippet: string; url: string }>;
+  events: Array<{ id: string; summary: string; start?: string | null; end?: string | null; meet_link?: string | null; html_link?: string | null }>;
+  courses: Array<{ id: string; name: string; section?: string | null; link?: string | null }>;
+  assignments: Array<{ id: string; course: string; title: string; due_date?: string | null; link?: string | null }>;
+  warnings?: string[];
 };

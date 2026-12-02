@@ -174,7 +174,14 @@ class ExecutionBudget:
         if not isinstance(usage, dict):
             return
         numeric: dict[str, int] = {}
-        for key in ("prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens", "uncached_prompt_tokens"):
+        for key in (
+            "prompt_tokens",
+            "completion_tokens",
+            "total_tokens",
+            "cached_tokens",
+            "uncached_prompt_tokens",
+            "reasoning_tokens",
+        ):
             value = usage.get(key)
             try:
                 parsed = int(value) if value is not None else None
@@ -182,6 +189,16 @@ class ExecutionBudget:
                 parsed = None
             if parsed is not None and parsed >= 0:
                 numeric[key] = parsed
+
+        if "reasoning_tokens" not in numeric:
+            c_details = usage.get("completion_tokens_details")
+            if isinstance(c_details, dict):
+                try:
+                    rt = int(c_details.get("reasoning_tokens"))
+                except (TypeError, ValueError, OverflowError):
+                    rt = -1
+                if rt >= 0:
+                    numeric["reasoning_tokens"] = rt
 
         if "total_tokens" not in numeric and {"prompt_tokens", "completion_tokens"} <= numeric.keys():
             numeric["total_tokens"] = numeric["prompt_tokens"] + numeric["completion_tokens"]
@@ -259,10 +276,18 @@ class ExecutionBudget:
             "output_token_limit_unenforced_adapters": sorted(self._output_limit_unenforced_adapters),
             **self._composition_counters,
         }
-        for key in ("prompt_tokens", "completion_tokens", "total_tokens", "cached_tokens", "uncached_prompt_tokens"):
+        for key in (
+            "prompt_tokens",
+            "completion_tokens",
+            "total_tokens",
+            "cached_tokens",
+            "uncached_prompt_tokens",
+            "reasoning_tokens",
+        ):
             values = [row[key] for row in self._usage_rows if key in row]
             if values:
                 report[key] = sum(values)
+        report["usage_source"] = "provider_reported" if self._usage_rows else "unavailable"
         if any("completion_tokens" in row for row in self._usage_rows):
             report["output_tokens_used"] = sum(
                 row["completion_tokens"] for row in self._usage_rows if "completion_tokens" in row

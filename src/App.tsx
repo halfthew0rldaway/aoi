@@ -178,6 +178,9 @@ export function App() {
       CapabilitiesManagerView: React.lazy(
         () => import("@/components/capabilities/CapabilitiesManagerView"),
       ),
+      GoogleDriveView: React.lazy(
+        () => import("@/components/google/GoogleDriveView"),
+      ),
     }),
     [surfaceLoadAttempt],
   );
@@ -187,6 +190,7 @@ export function App() {
     NeuralLabView,
     CouncilView,
     CapabilitiesManagerView,
+    GoogleDriveView,
   } = secondarySurfaces;
   const [knowledgeFilter, setKnowledgeFilter] =
     React.useState<KnowledgeFilter>("all");
@@ -532,6 +536,7 @@ export function App() {
     intel: "Intel Feed",
     graph: "Neural Graph",
     council: "Council",
+    drive: "Google Drive",
     capabilities: "Capabilities",
   }[activeSurface === "chat" ? "situation" : activeSurface];
 
@@ -581,6 +586,18 @@ export function App() {
           onAuthRequired={handleAuthRequired}
           onAskFriday={(prompt) => {
             setChatSeed({ id: `note-${Date.now()}`, text: prompt });
+            handleSelectSurface("chat");
+          }}
+        />
+      );
+    }
+
+    if (activeSurface === "drive") {
+      return (
+        <GoogleDriveView
+          onAuthRequired={handleAuthRequired}
+          onAskFriday={(prompt) => {
+            setChatSeed({ id: `drive-${Date.now()}`, text: prompt });
             handleSelectSurface("chat");
           }}
         />

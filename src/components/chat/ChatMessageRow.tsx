@@ -1,9 +1,12 @@
 import * as React from "react";
 import { motion } from "motion/react";
 import {
+  Activity,
   Brain,
   Check,
   CheckSquare,
+  ChevronDown,
+  ChevronRight,
   Copy,
   Eye,
   FileText,
@@ -40,6 +43,14 @@ export interface ChatMessageRowProps {
   onOpenCouncil?: () => void;
 }
 
+function formatCompactTokens(n?: number | null): string {
+  if (n == null || Number.isNaN(n)) return "—";
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 10_000) return `${(n / 1_000).toFixed(1)}k`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(2)}k`;
+  return String(n);
+}
+
 export const ChatMessageRow = React.memo(function ChatMessageRow({
   msg,
   isLast,
@@ -59,6 +70,18 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
 }: ChatMessageRowProps) {
   const isUser = msg.role === "user";
   const isStreamingMsg = msg.status === "streaming";
+  const [usageExpanded, setUsageExpanded] = React.useState(false);
+  const usage = msg.usage;
+  const hasUsage =
+    !isUser &&
+    !isStreamingMsg &&
+    Boolean(
+      usage &&
+        (usage.total_tokens != null ||
+          usage.prompt_tokens != null ||
+          usage.completion_tokens != null ||
+          usage.model_calls > 0),
+    );
 
   return (
     <motion.article
@@ -307,6 +330,129 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
                   <span>Debate in Council</span>
                 </button>
               )}
+
+              {hasUsage && usage && (
+                <button
+                  type="button"
+                  onClick={() => setUsageExpanded((prev) => !prev)}
+                  aria-expanded={usageExpanded}
+                  aria-label="Toggle token usage details"
+                  className="ml-auto inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-subtle)]/70 bg-[var(--surface-1)]/70 px-2 font-mono-tabular text-[11px] text-[var(--text-muted)] transition-colors hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
+                >
+                  <Activity className="size-3 text-[var(--text-muted)]" strokeWidth={1.5} />
+                  <span>
+                    {usage.total_tokens != null
+                      ? `${formatCompactTokens(usage.total_tokens)} tok`
+                      : `${usage.model_calls} call${usage.model_calls === 1 ? "" : "s"}`}
+                  </span>
+                  {typeof usage.cached_tokens === "number" && usage.cached_tokens > 0 && (
+                    <span className="hidden text-[var(--text-muted)]/85 sm:inline">
+                      · {formatCompactTokens(usage.cached_tokens)} cached
+                    </span>
+                  )}
+                  {(usage.latency_ms ?? msg.latencyMs) != null && (
+                    <span className="hidden text-[var(--text-muted)]/85 sm:inline">
+                      · {((usage.latency_ms ?? msg.latencyMs ?? 0) / 1000).toFixed(1)}s
+                    </span>
+                  )}
+                  {usageExpanded ? (
+                    <ChevronDown className="size-3" />
+                  ) : (
+                    <ChevronRight className="size-3" />
+                  )}
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Expandable Turn Token & Execution Breakdown */}
+          {hasUsage && usage && usageExpanded && (
+            <div className="ml-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)]/90 px-3 py-2.5 text-[11px] text-[var(--text-secondary)]">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-1.5">
+                <span className="font-mono text-[var(--text-primary)]">
+                  {usage.model || msg.model || "unknown"}{" "}
+                  <span className="text-[var(--text-muted)]">
+                    ({usage.provider || msg.engine || "provider"})
+                  </span>
+                </span>
+                <span className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                  {usage.usage_source === "provider_reported"
+                    ? "Provider-reported"
+                    : usage.usage_source === "estimated"
+                      ? "Estimated"
+                      : "Usage unavailable"}
+                </span>
+              </div>
+              <dl className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1.5 font-mono-tabular sm:grid-cols-4">
+                <div>
+                  <dt className="text-[10px] text-[var(--text-muted)]">Total Input</dt>
+                  <dd className="text-[var(--text-primary)]">
+                    {usage.prompt_tokens != null ? usage.prompt_tokens.toLocaleString() : "—"}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[10px] text-[var(--text-muted)]">Cached Input</dt>
+                  <dd className="text-[var(--text-primary)]">
+                    {usage.cached_tokens != null ? usage.cached_tokens.toLocaleString() : "—"}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[10px] text-[var(--text-muted)]">Uncached Input</dt>
+                  <dd className="text-[var(--text-primary)]">
+                    {usage.uncached_prompt_tokens != null
+                      ? usage.uncached_prompt_tokens.toLocaleString()
+                      : "—"}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[10px] text-[var(--text-muted)]">Output</dt>
+                  <dd className="text-[var(--text-primary)]">
+                    {usage.completion_tokens != null
+                      ? usage.completion_tokens.toLocaleString()
+                      : "—"}
+                  </dd>
+                </div>
+                {typeof usage.reasoning_tokens === "number" && usage.reasoning_tokens > 0 && (
+                  <div>
+                    <dt className="text-[10px] text-[var(--text-muted)]">
+                      Reasoning (incl. in output)
+                    </dt>
+                    <dd className="text-[var(--text-primary)]">
+                      {usage.reasoning_tokens.toLocaleString()}
+                    </dd>
+                  </div>
+                )}
+                <div>
+                  <dt className="text-[10px] text-[var(--text-muted)]">Total Tokens</dt>
+                  <dd className="font-semibold text-[var(--text-primary)]">
+                    {usage.total_tokens != null ? usage.total_tokens.toLocaleString() : "—"}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[10px] text-[var(--text-muted)]">
+                    Calls / Tools / Rounds
+                  </dt>
+                  <dd className="text-[var(--text-primary)]">
+                    {usage.model_calls ?? 0} / {usage.tool_calls ?? 0} / {usage.tool_rounds ?? 0}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[10px] text-[var(--text-muted)]">Latency</dt>
+                  <dd className="text-[var(--text-primary)]">
+                    {(usage.latency_ms ?? msg.latencyMs) != null
+                      ? `${((usage.latency_ms ?? msg.latencyMs ?? 0) / 1000).toFixed(2)}s`
+                      : "—"}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-[10px] text-[var(--text-muted)]">Est. Cost</dt>
+                  <dd className="text-[var(--text-secondary)]">
+                    {usage.cost_status === "known" && usage.cost_usd != null
+                      ? `$${usage.cost_usd.toFixed(5)}`
+                      : "Unavailable"}
+                  </dd>
+                </div>
+              </dl>
             </div>
           )}
         </div>

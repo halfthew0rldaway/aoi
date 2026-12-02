@@ -818,6 +818,63 @@ FRIDAY_TOOL_SCHEMAS.extend(
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "query_ai_leaderboard",
+                "description": (
+                    "Query verified AI model and agent performance leaderboards (LiveBench for standalone models, "
+                    "SWE-bench Verified/Multimodal and Aider Polyglot for coding agents, plus live OpenRouter pricing "
+                    "and value-for-money index). Always separates standalone models from agent systems."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "entity_type": {"type": "string", "enum": ["model", "agent"], "description": "Rank standalone models or full agent systems"},
+                        "benchmark_id": {"type": "string", "description": "livebench_global, livebench_reasoning, livebench_coding, swebench_verified, swebench_multimodal, aider_polyglot"},
+                        "view": {"type": "string", "enum": ["", "open_weight", "budget", "best_value"]},
+                        "query": {"type": "string", "description": "Optional model/provider filter"},
+                        "limit": {"type": "integer", "description": "Max entries (default 10)"},
+                    },
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "search_google_drive_knowledge",
+                "description": (
+                    "Search Bleu's selectively indexed private Google Drive documents with strict per-account namespace "
+                    "isolation (personal_drive vs college_workspace). Returns minimal untrusted excerpts with original document URLs."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "Search keywords"},
+                        "account_key": {"type": "string", "enum": ["personal_drive", "college_workspace"], "description": "Optional explicit account namespace"},
+                        "limit": {"type": "integer", "description": "Max excerpts (default 6)"},
+                    },
+                    "required": ["query"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_college_workspace_updates",
+                "description": (
+                    "Read-only summary of College Workspace Gmail messages, upcoming Calendar events with Google Meet links, "
+                    "and Google Classroom coursework deadlines when the college account is connected."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "gmail_query": {"type": "string", "description": "Optional Gmail filter query (default newer_than:14d)"},
+                        "days_ahead": {"type": "integer", "description": "Calendar lookahead days (default 14)"},
+                    },
+                },
+            },
+        },
     ]
 )
 

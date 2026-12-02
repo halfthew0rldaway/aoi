@@ -281,6 +281,34 @@ AOI_NATIVE_CAPABILITY_CATALOG: list[dict[str, Any]] = [
         "tools": ["get_campus_schedule", "get_kulon_tasks"],
         "verify_kind": "campus",
     },
+    {
+        "id": "aoi_ai_landscape",
+        "name": "Evidence-Based AI Benchmarks & Pricing",
+        "domain": "knowledge",
+        "category": "callable_tools",
+        "provider": "aoi_native",
+        "ownership": "primary",
+        "description": "Verified LiveBench, SWE-bench, Aider Polyglot, and OpenRouter pricing rankings strictly separating Models vs. Agent Systems.",
+        "primary": "AOI (ai_leaderboard.py — SQLite cached structured datasets)",
+        "fallback": "Last-known cached SQLite snapshot if an upstream feed is unavailable",
+        "dependencies": ["LiveBench GitHub", "SWE-bench JSON", "Aider Polyglot YAML", "OpenRouter API"],
+        "tools": ["query_ai_leaderboard"],
+        "verify_kind": "db",
+    },
+    {
+        "id": "aoi_google_workspace",
+        "name": "Multi-Account Google Drive & Workspace",
+        "domain": "personal_os",
+        "category": "callable_tools",
+        "provider": "aoi_native",
+        "ownership": "primary",
+        "description": "Independent OAuth 2.0 + PKCE connections for College Workspace (Gmail/Calendar/Meet/Classroom/Drive) and Personal Drive (~5 TB) with selective FTS5 knowledge indexing.",
+        "primary": "AOI (google_workspace.py — official Google REST APIs; OpenClaw google plugin is LLM-provider only)",
+        "fallback": "Read-only local cached index when offline; honest disconnected state before user consent",
+        "dependencies": ["GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET", "Per-account OAuth consent"],
+        "tools": ["search_google_drive_knowledge", "get_college_workspace_updates"],
+        "verify_kind": "db",
+    },
 ]
 
 CAPABILITY_OWNERSHIP_MATRIX: list[dict[str, str]] = [
@@ -459,6 +487,7 @@ class OpenClawBridge:
         self._config_paths = config_paths
         self._cache_ttl = float(cache_ttl_seconds)
         self._resource_coordinator = resource_coordinator
+        self._token_ledger: Any | None = None
         self._lock = threading.RLock()
         self._cache_ts = 0.0
         self._cached_fingerprint = ""
@@ -477,6 +506,9 @@ class OpenClawBridge:
 
     def attach_resource_coordinator(self, coordinator: Any) -> None:
         self._resource_coordinator = coordinator
+
+    def attach_token_ledger(self, ledger: Any) -> None:
+        self._token_ledger = ledger
 
     # ── Explicit Authorization Policy Store ──────────────────────────────────
 
@@ -2090,14 +2122,28 @@ class OpenClawBridge:
             text = "\n\n".join(str(p.get("text") or "").strip() for p in payloads if isinstance(p, dict) and p.get("text")).strip()
             meta = result.get("meta") or {}
             agent_meta = meta.get("agentMeta") or {}
+            delegated_usage = parsed.get("usage") or result.get("usage") or meta.get("usage") or {}
             self.record_execution("delegate_openclaw_agent", ok=bool(text), latency_ms=latency_ms, verified=bool(text))
+            if self._token_ledger is not None:
+                try:
+                    self._token_ledger.record_event(
+                        source="openclaw_delegated",
+                        raw_usage=delegated_usage if isinstance(delegated_usage, dict) else {},
+                        thread_id=clean_session,
+                        turn_id=corr,
+                        provider="openclaw_agent",
+                        model=agent_meta.get("model"),
+                        latency_ms=latency_ms,
+                    )
+                except Exception:
+                    pass
             return {
                 "ok": bool(text),
                 "provider": "openclaw_agent",
                 "execution_path": "bounded_agent_delegation",
                 "trust_level": "untrusted_openclaw_tool",
                 "model": agent_meta.get("model"),
-                "usage": parsed.get("usage") or result.get("usage") or meta.get("usage") or {},
+                "usage": delegated_usage,
                 "latency_ms": latency_ms,
                 "correlation_id": corr,
                 "text": text[:6000],

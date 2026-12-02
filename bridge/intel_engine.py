@@ -66,6 +66,7 @@ from intel.catalog import (  # noqa: F401
     _tokenize,
     _url_domain,
     check_resource_guard,
+    classify_intel_evidence_type,
     validate_candidate_extraction,
     validate_external_url,
 )
@@ -2979,19 +2980,34 @@ class IntelEngine:
                     desc = _strip_html(
                         entry.findtext("description")
                         or entry.findtext("{http://www.w3.org/2005/Atom}summary")
+                        or entry.findtext("{http://www.w3.org/2005/Atom}content")
+                        or entry.findtext("{http://search.yahoo.com/mrss/}group/{http://search.yahoo.com/mrss/}description")
                         or title,
                         max_len=360,
                     )
-                    pub = (entry.findtext("pubDate") or entry.findtext("{http://www.w3.org/2005/Atom}updated") or _now_wib_str()).strip()
+                    pub = (
+                        entry.findtext("pubDate")
+                        or entry.findtext("{http://www.w3.org/2005/Atom}updated")
+                        or entry.findtext("{http://www.w3.org/2005/Atom}published")
+                        or _now_wib_str()
+                    ).strip()
                     if title and link:
+                        clean_title = _strip_emojis(title)
+                        ev_type, adj_trust, caveat = classify_intel_evidence_type(clean_title, desc, feed)
+                        summary_out = desc or clean_title
+                        if ev_type == "rumor_unconfirmed":
+                            summary_out = f"[Unconfirmed rumor/leak] {summary_out}"
+                        elif caveat and ev_type == "independent_review":
+                            summary_out = f"[{ev_type}] {summary_out}"
                         parsed.append(
                             {
-                                "title": _strip_emojis(title),
-                                "summary": desc or title,
+                                "title": clean_title,
+                                "summary": summary_out[:480],
                                 "url": link,
                                 "published_at": pub,
                                 "category": cat,
-                                "trust_score": trust,
+                                "trust_score": adj_trust,
+                                "evidence_type": ev_type,
                             }
                         )
                 return parsed

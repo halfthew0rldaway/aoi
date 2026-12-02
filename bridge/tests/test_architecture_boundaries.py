@@ -10,15 +10,18 @@ from fastapi.testclient import TestClient
 BRIDGE_DIR = Path(__file__).resolve().parents[1]
 
 DOMAIN_ENGINES = [
+    "ai_leaderboard.py",
     "brain_notes.py",
     "campus_engine.py",
     "compute_mesh.py",
+    "google_workspace.py",
     "intel_engine.py",
     "learning_engine.py",
     "openclaw_bridge.py",
     "ops_engine.py",
     "personal_os.py",
     "proactive_engine.py",
+    "token_ledger.py",
     "vector_engine.py",
     "web_intelligence.py",
 ]
@@ -61,6 +64,9 @@ REQUIRED_API_CONTRACTS: set[tuple[str, str]] = {
     ("/api/openclaw/plugins/{plugin_id}/enabled", "POST"),
     ("/api/capabilities/disable", "POST"),
     ("/api/capabilities/verify", "POST"),
+    ("/api/chat/usage", "GET"),
+    ("/api/intel/ai-landscape", "GET"),
+    ("/api/google/accounts", "GET"),
 }
 
 

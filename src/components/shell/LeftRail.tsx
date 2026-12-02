@@ -8,6 +8,7 @@ import {
   Cpu,
   EyeOff,
   Gamepad2,
+  HardDrive,
   Laptop,
   LayoutDashboard,
   Lock,
@@ -91,6 +92,7 @@ const SURFACE_ITEMS: readonly {
   { id: "intel", label: "Intel Feed", icon: Newspaper },
   { id: "graph", label: "Neural Graph", icon: Network },
   { id: "council", label: "Council", icon: Scale },
+  { id: "drive", label: "Google Drive", icon: HardDrive },
   { id: "capabilities", label: "Capabilities", icon: Blocks },
 ];
 

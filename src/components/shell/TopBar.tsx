@@ -96,6 +96,7 @@ const SURFACE_TITLES: Record<ActiveSurface, string> = {
   intel: "Intel Feed & Autonomous Learning",
   graph: "Neural Graph",
   council: "Council War Room",
+  drive: "Google Drive & Workspace",
   capabilities: "Capabilities & Plugins",
 };
 
@@ -105,6 +106,7 @@ const SURFACE_SHORT_TITLES: Record<ActiveSurface, string> = {
   intel: "Intel Feed",
   graph: "Neural Graph",
   council: "Council",
+  drive: "Drive",
   capabilities: "Capabilities",
 };
 

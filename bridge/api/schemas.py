@@ -160,6 +160,32 @@ class CapabilityVerifyRequest(BaseModel):
     capability_id: str = Field(min_length=1, max_length=140)
 
 
+class GoogleOAuthStartRequest(BaseModel):
+    account_key: str = Field(min_length=1, max_length=60)
+    include_write_scope: bool = False
+
+
+class GoogleAccountSettingsRequest(BaseModel):
+    label: str | None = Field(default=None, max_length=64)
+    indexing_enabled: bool | None = None
+    auto_sync_enabled: bool | None = None
+    indexing_paused: bool | None = None
+
+
+class GoogleIndexSelectionRequest(BaseModel):
+    account_key: str = Field(min_length=1, max_length=60)
+    target_id: str = Field(min_length=1, max_length=160)
+    target_kind: str = Field(default="folder", max_length=20)
+    name: str = Field(min_length=1, max_length=180)
+    include_subfolders: bool = True
+    enabled: bool = True
+
+
+class GoogleDriveFolderCreateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    parent_id: str = Field(default="root", max_length=160)
+
+
 class VoiceTtsRequest(BaseModel):
     text: str = Field(min_length=1, max_length=3000)
     lang: str = "auto"
@@ -197,6 +223,8 @@ class ChatStreamRequest(BaseModel):
     max_output_tokens: int = Field(default=8192, ge=256, le=8192)
     max_seconds: int = Field(default=180, ge=15, le=180)
     session_id: str | None = Field(default=None, max_length=80)
+    thread_id: str | None = Field(default=None, max_length=120)
+    is_regenerate: bool = False
     model: str | None = Field(default=None, max_length=120)
     attachments: list[ChatAttachmentItem] = Field(default_factory=list, max_length=6)
 
