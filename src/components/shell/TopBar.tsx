@@ -96,6 +96,7 @@ const SURFACE_TITLES: Record<ActiveSurface, string> = {
   intel: "Intel Feed & Autonomous Learning",
   graph: "Neural Graph",
   council: "Council War Room",
+  capabilities: "Capabilities & Plugins",
 };
 
 const SURFACE_SHORT_TITLES: Record<ActiveSurface, string> = {
@@ -104,6 +105,7 @@ const SURFACE_SHORT_TITLES: Record<ActiveSurface, string> = {
   intel: "Intel Feed",
   graph: "Neural Graph",
   council: "Council",
+  capabilities: "Capabilities",
 };
 
 const FILTER_LABELS: Record<KnowledgeFilter, string> = {

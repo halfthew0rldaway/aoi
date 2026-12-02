@@ -684,12 +684,70 @@ def build_router(ctx: AppContext) -> APIRouter:
     @router.get("/api/openclaw/capabilities")
     async def get_openclaw_capabilities(refresh: bool = Query(default=False)) -> dict[str, Any]:
         assert ctx.openclaw_bridge is not None
-        return await asyncio.to_thread(ctx.openclaw_bridge.discover_capabilities, force=refresh)
+        return await asyncio.to_thread(
+            ctx.openclaw_bridge.discover_capabilities,
+            force=refresh,
+            allow_stale=not refresh,
+        )
+
+    @router.get("/api/capabilities/registry")
+    async def get_capabilities_registry(refresh: bool = Query(default=False)) -> dict[str, Any]:
+        assert ctx.openclaw_bridge is not None
+        return await asyncio.to_thread(
+            ctx.openclaw_bridge.build_unified_registry,
+            force_refresh=refresh,
+            ops_engine=ops_engine,
+            artifact_enabled=ctx.artifact_service is not None,
+        )
 
     @router.post("/api/openclaw/refresh", dependencies=[Depends(require_auth)])
     async def post_openclaw_refresh() -> dict[str, Any]:
         assert ctx.openclaw_bridge is not None
         return await asyncio.to_thread(ctx.openclaw_bridge.refresh)
+
+    @router.post("/api/openclaw/plugins/{plugin_id}/authorization", dependencies=[Depends(require_auth)])
+    async def post_openclaw_plugin_authorization(
+        plugin_id: str,
+        body: OpenClawPluginAuthorizationRequest,
+    ) -> JSONResponse:
+        assert ctx.openclaw_bridge is not None
+        result = await asyncio.to_thread(
+            ctx.openclaw_bridge.set_plugin_authorization,
+            plugin_id,
+            body.authorized,
+        )
+        status_code = 200 if result.get("ok") else (403 if result.get("error") == "aoi_primary_owner" else 422)
+        return JSONResponse(status_code=status_code, content=result)
+
+    @router.post("/api/openclaw/plugins/{plugin_id}/enabled", dependencies=[Depends(require_auth)])
+    async def post_openclaw_plugin_enabled(
+        plugin_id: str,
+        body: OpenClawPluginEnabledRequest,
+    ) -> JSONResponse:
+        assert ctx.openclaw_bridge is not None
+        result = await ctx.openclaw_bridge.set_openclaw_plugin_enabled(plugin_id, body.enabled)
+        status_code = 200 if result.get("ok") else (403 if result.get("error") == "aoi_primary_owner" else 422)
+        return JSONResponse(status_code=status_code, content=result)
+
+    @router.post("/api/capabilities/disable", dependencies=[Depends(require_auth)])
+    async def post_capability_disable(body: CapabilityDisableRequest) -> JSONResponse:
+        assert ctx.openclaw_bridge is not None
+        result = await asyncio.to_thread(
+            ctx.openclaw_bridge.set_tool_disabled,
+            body.capability_id,
+            body.disabled,
+        )
+        return JSONResponse(status_code=200 if result.get("ok") else 422, content=result)
+
+    @router.post("/api/capabilities/verify", dependencies=[Depends(require_auth)])
+    async def post_capability_verify(body: CapabilityVerifyRequest) -> JSONResponse:
+        assert ctx.openclaw_bridge is not None
+        result = await ctx.openclaw_bridge.verify_capability(body.capability_id)
+        if not result.get("ok"):
+            err = str(result.get("error") or "")
+            code = 403 if err in {"unauthorized_openclaw_tool", "plugin_not_authorized", "tool_disabled_by_user"} else 422
+            return JSONResponse(status_code=code, content=result)
+        return JSONResponse(status_code=200, content=result)
 
     @router.post("/api/openclaw/invoke", dependencies=[Depends(require_auth)])
     async def post_openclaw_invoke(
@@ -712,7 +770,18 @@ def build_router(ctx: AppContext) -> APIRouter:
         )
         if not result.get("ok"):
             err = str(result.get("error") or "")
-            status_code = 403 if err in {"unauthorized_openclaw_tool", "mutating_tool_requires_authorization", "circular_delegation_prevented"} else 422
+            status_code = (
+                403
+                if err
+                in {
+                    "unauthorized_openclaw_tool",
+                    "plugin_not_authorized",
+                    "tool_disabled_by_user",
+                    "mutating_tool_requires_authorization",
+                    "circular_delegation_prevented",
+                }
+                else 422
+            )
             return JSONResponse(status_code=status_code, content=result)
         return JSONResponse(status_code=200, content=result)
 

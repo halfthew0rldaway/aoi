@@ -1,6 +1,7 @@
 import * as React from "react";
 import { motion } from "motion/react";
 import {
+  Blocks,
   BookOpen,
   ChevronDown,
   Code2,
@@ -90,6 +91,7 @@ const SURFACE_ITEMS: readonly {
   { id: "intel", label: "Intel Feed", icon: Newspaper },
   { id: "graph", label: "Neural Graph", icon: Network },
   { id: "council", label: "Council", icon: Scale },
+  { id: "capabilities", label: "Capabilities", icon: Blocks },
 ];
 
 const KNOWLEDGE_ITEMS: readonly {

@@ -108,8 +108,14 @@ class IntelEngine:
         }
         self._schema_ready = False
         self._curation_engine: CurationEngine | None = None
+        self._resource_coordinator: Any | None = None
+        self.last_curation_deferred_reason: str | None = None
         if auto_init:
             self._ensure_schema()
+
+    def attach_resource_coordinator(self, coordinator: Any) -> None:
+        """Attach shared cgroup/RAM coordinator so background curation & dreaming defer under load."""
+        self._resource_coordinator = coordinator
 
     @property
     def curation(self) -> CurationEngine:
@@ -3888,29 +3894,65 @@ class IntelEngine:
                                     await self.crawl_custom_topic(top_interest)
                                     learner.mark_interest_crawled(top_interest)
                                 if (now_wib.hour % 6) == 0 and now_wib.minute < 35:
-                                    learner.run_dream_consolidation(second_brain=sb, intel_engine=self)
+                                    dream_lease = (
+                                        self._resource_coordinator.try_acquire("dream_consolidation")
+                                        if self._resource_coordinator is not None
+                                        else None
+                                    )
+                                    if self._resource_coordinator is None or dream_lease is not None:
+                                        try:
+                                            learner.run_dream_consolidation(second_brain=sb, intel_engine=self)
+                                        finally:
+                                            if dream_lease is not None:
+                                                dream_lease.close()
                                 # Daily incremental knowledge curation (03:30 WIB, offset from OpenClaw 03:00 memory-dreaming)
-                                # & weekly deeper assessment (Sunday 04:00 WIB). Never auto-deletes durable knowledge.
+                                # AND dynamically admitted through ResourceCoordinator (defers if RAM tight or OpenClaw dreaming active).
                                 if now_wib.hour == 3 and 25 <= now_wib.minute < 58:
-                                    await asyncio.to_thread(
-                                        self.curation.run_curation_cycle,
-                                        mode="daily",
-                                        dry_run=False,
-                                        use_stage_b=True,
-                                        use_llm=False,
-                                        limit=250,
+                                    cur_lease, cur_dec = (
+                                        self._resource_coordinator.try_acquire_with_decision("intel_curation_daily")
+                                        if self._resource_coordinator is not None
+                                        else (None, {"allowed": True})
                                     )
-                                    await asyncio.to_thread(self.curation.reconcile_tombstones, learning_engine=learner)
+                                    if self._resource_coordinator is not None and cur_lease is None:
+                                        self.last_curation_deferred_reason = str(cur_dec.get("reason") or "memory_tight")
+                                    else:
+                                        self.last_curation_deferred_reason = None
+                                        try:
+                                            await asyncio.to_thread(
+                                                self.curation.run_curation_cycle,
+                                                mode="daily",
+                                                dry_run=False,
+                                                use_stage_b=True,
+                                                use_llm=False,
+                                                limit=250,
+                                            )
+                                            await asyncio.to_thread(self.curation.reconcile_tombstones, learning_engine=learner)
+                                        finally:
+                                            if cur_lease is not None:
+                                                cur_lease.close()
                                 elif now_wib.weekday() == 6 and now_wib.hour == 4 and now_wib.minute < 35:
-                                    await asyncio.to_thread(
-                                        self.curation.run_curation_cycle,
-                                        mode="weekly",
-                                        dry_run=False,
-                                        use_stage_b=True,
-                                        use_llm=False,
-                                        force_reevaluate=True,
-                                        limit=800,
+                                    cur_lease, cur_dec = (
+                                        self._resource_coordinator.try_acquire_with_decision("intel_curation_weekly")
+                                        if self._resource_coordinator is not None
+                                        else (None, {"allowed": True})
                                     )
+                                    if self._resource_coordinator is not None and cur_lease is None:
+                                        self.last_curation_deferred_reason = str(cur_dec.get("reason") or "memory_tight")
+                                    else:
+                                        self.last_curation_deferred_reason = None
+                                        try:
+                                            await asyncio.to_thread(
+                                                self.curation.run_curation_cycle,
+                                                mode="weekly",
+                                                dry_run=False,
+                                                use_stage_b=True,
+                                                use_llm=False,
+                                                force_reevaluate=True,
+                                                limit=800,
+                                            )
+                                        finally:
+                                            if cur_lease is not None:
+                                                cur_lease.close()
                             except Exception:
                                 pass
                             self.live_progress["last_summary"] = (

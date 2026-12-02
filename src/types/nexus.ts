@@ -3,7 +3,8 @@ export type ActiveSurface =
   | "situation"
   | "intel"
   | "graph"
-  | "council";
+  | "council"
+  | "capabilities";
 
 export type KnowledgeFilter = "all" | "rules" | "edges" | "skills" | "dreams" | "notes";
 
@@ -1716,4 +1717,181 @@ export type KnowledgeCurationRunResult = {
   summary: string;
   permanent_deletions_executed: number;
   flagged_count: number;
+};
+
+export type CapabilityExecStats = {
+  invocations: number;
+  successes: number;
+  errors: number;
+  avg_latency_ms: number;
+  last_latency_ms?: number;
+  last_called_at?: string | null;
+  last_verified_at?: string | null;
+  last_error?: string | null;
+};
+
+export type AoiNativeCapability = {
+  id: string;
+  name: string;
+  domain: string;
+  category: string;
+  provider: "aoi_native";
+  ownership: "primary" | "complement";
+  description: string;
+  primary: string;
+  fallback: string;
+  dependencies: string[];
+  tools: string[];
+  installed: boolean;
+  enabled: boolean;
+  configured: boolean;
+  missing_config: string[];
+  authorization_status: string;
+  authorized: boolean;
+  operational: boolean;
+  tools_detail: {
+    name: string;
+    disabled_by_user: boolean;
+    invocations: number;
+    last_latency_ms: number;
+    last_verified_at?: string | null;
+  }[];
+  last_verified_at?: string | null;
+  stats: CapabilityExecStats;
+};
+
+export type OpenClawPluginTool = {
+  capability_id: string;
+  tool_id: string;
+  label: string;
+  description: string;
+  mutating: boolean;
+  side_effect: "read_only" | "state_changing";
+  authorization_status: string;
+  authorized_direct: boolean;
+  disabled_by_user: boolean;
+  operational: boolean;
+  policy_reason: string;
+  stats: CapabilityExecStats;
+};
+
+export type OpenClawPluginRecord = {
+  id: string;
+  name: string;
+  version: string;
+  origin: string;
+  package_name: string;
+  provider: "openclaw_gateway";
+  classification:
+    | "callable_tools"
+    | "runtime_hook"
+    | "channel_plugin"
+    | "provider_plugin"
+    | "background_service"
+    | "unconfigured_tool_plugin"
+    | "extension_module";
+  description: string;
+  installed: boolean;
+  enabled: boolean;
+  configured: boolean;
+  missing_config: string[];
+  runtime_state: string;
+  authorization_status: string;
+  authorized: boolean;
+  operational: boolean;
+  can_authorize: boolean;
+  can_toggle_enabled: boolean;
+  primary_owner: string;
+  fallback: string;
+  tools: OpenClawPluginTool[];
+  tool_count: number;
+  read_only_tool_count: number;
+  last_verified_at?: string | null;
+  stats: CapabilityExecStats;
+};
+
+export type WorkspaceSkillRecord = {
+  slug: string;
+  name: string;
+  description: string;
+  provider: string;
+  trust_level: string;
+};
+
+export type OwnershipMatrixEntry = {
+  domain: string;
+  primary: string;
+  complement: string;
+  rationale: string;
+};
+
+export type CapabilitiesRegistryResponse = {
+  ok: boolean;
+  summary: {
+    gateway_reachable: boolean;
+    gateway_token_configured: boolean;
+    discovery_transport: string;
+    discovery_ms: number | null;
+    checked_ts: number;
+    aoi_native_count: number;
+    openclaw_plugins_count: number;
+    openclaw_authorized_plugins_count: number;
+    openclaw_callable_authorized_tools: number;
+    openclaw_awaiting_approval_plugins: number;
+    openclaw_unconfigured_plugins: number;
+    openclaw_total_discovered_tools: number;
+    workspace_skills_count: number;
+    openclaw_dreaming_active: boolean;
+  };
+  aoi_capabilities: AoiNativeCapability[];
+  openclaw_plugins: OpenClawPluginRecord[];
+  openclaw_core_tools: OpenClawPluginTool[];
+  workspace_skills: WorkspaceSkillRecord[];
+  ownership_matrix: OwnershipMatrixEntry[];
+  continuity: {
+    web_primary_store: string;
+    telegram_live_channel: string;
+    telegram_session?: {
+      key: string;
+      channel: string;
+      display_name: string;
+      updated_at_ms?: number | null;
+    } | null;
+    inbound_mirror: string;
+    outbound_delivery: string;
+    aoi_telegram_configured: boolean;
+    aoi_telegram_events_recent: number;
+    circular_sync_guard: string;
+    workboard_boundary: string;
+    openclaw_cron_jobs: {
+      id: string;
+      key: string;
+      name: string;
+      enabled: boolean;
+      last_status?: string | null;
+      last_duration_ms?: number | null;
+      running: boolean;
+    }[];
+  };
+  resources: {
+    available: boolean;
+    cgroup_status?: string;
+    memory_current_mb?: number | null;
+    memory_peak_mb?: number | null;
+    memory_max_mb?: number | null;
+    host_available_mb?: number | null;
+    memory_events?: Record<string, number>;
+    pressure_some_avg10?: number | null;
+    pressure_full_avg10?: number | null;
+    active_workload?: string | null;
+    openclaw_dreaming_active?: boolean;
+    recent_denials?: Record<string, unknown>[];
+  };
+  policy: {
+    version: number;
+    approved_plugins: string[];
+    approved_core_read_tools: string[];
+    disabled_tools: string[];
+    updated_at: string;
+  };
 };

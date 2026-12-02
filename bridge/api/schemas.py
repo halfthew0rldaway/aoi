@@ -143,6 +143,23 @@ class OpenClawToolInvokeRequest(BaseModel):
     allow_mutating: bool = False
 
 
+class OpenClawPluginAuthorizationRequest(BaseModel):
+    authorized: bool
+
+
+class OpenClawPluginEnabledRequest(BaseModel):
+    enabled: bool
+
+
+class CapabilityDisableRequest(BaseModel):
+    capability_id: str = Field(min_length=1, max_length=140)
+    disabled: bool
+
+
+class CapabilityVerifyRequest(BaseModel):
+    capability_id: str = Field(min_length=1, max_length=140)
+
+
 class VoiceTtsRequest(BaseModel):
     text: str = Field(min_length=1, max_length=3000)
     lang: str = "auto"

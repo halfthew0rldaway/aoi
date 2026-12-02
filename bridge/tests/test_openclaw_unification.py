@@ -504,3 +504,153 @@ def test_local_gateway_cli_env_strips_non_loopback_overrides_and_plugin_fallback
     ids = [c["capability_id"] for c in snap["capabilities"]]
     assert "openclaw__workboard_list" in ids
 
+
+def test_newly_discovered_plugin_is_never_auto_authorized_and_requires_explicit_approval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from friday_api import create_app
+
+    monkeypatch.setenv("FRIDAY_API_TOKEN", "test-op-tok-123")
+    ws = tmp_path / "ws"
+    cfg_path = _write_fake_openclaw_config(tmp_path, token="gw-secret-do-not-leak")
+    app = create_app(workspace_dir=ws, live_mode=False)
+    bridge = OpenClawBridge(ws, config_paths=[cfg_path], resource_coordinator=app.state.ctx.resource_coordinator)
+    app.state.ctx.openclaw_bridge = bridge
+
+    # Simulate a brand-new discovered marketplace plugin (NOT in default approved_plugins)
+    snap = bridge._build_snapshot(
+        gw_url="http://127.0.0.1:18789",
+        gw_healthy=True,
+        has_token=True,
+        oc_bin_found=True,
+        plugins_allow=["workboard", "new-market-plugin"],
+        plugins_raw=[
+            {"id": "new-market-plugin", "name": "New Market Plugin", "enabled": True, "installed": True, "origin": "global", "toolNames": ["market_list"]},
+        ],
+        effective_groups=[],
+        catalog_groups=[
+            {"id": "plugin:new-market-plugin", "source": "plugin", "tools": [{"id": "market_list", "label": "Market List", "description": "Read market items"}]},
+        ],
+    )
+    bridge._cached_snapshot = snap
+    bridge._cache_ts = 1e12
+    bridge._cached_fingerprint = bridge._config_fingerprint(bridge._read_gateway_config())
+
+    # 1. Discovered plugin starts awaiting_approval and is NOT callable
+    cap = next(c for c in snap["capabilities"] if c["openclaw_tool_id"] == "market_list")
+    assert cap["authorization_status"] == "awaiting_approval"
+    assert cap["authorized_direct"] is False
+    assert "openclaw__market_list" not in {s["function"]["name"] for s in bridge.get_callable_schemas()}
+
+    auth_headers = {"Authorization": "Bearer test-op-tok-123"}
+    with TestClient(app) as client:
+        # 2. Direct invocation of unapproved plugin is rejected with HTTP 403
+        r_block = client.post("/api/openclaw/invoke", headers=auth_headers, json={"tool": "openclaw__market_list", "args": {}})
+        assert r_block.status_code == 403
+        assert r_block.json()["error"] == "plugin_not_authorized"
+
+        # 3. Unauthenticated authorization toggle is rejected (401)
+        assert client.post("/api/openclaw/plugins/new-market-plugin/authorization", json={"authorized": True}).status_code == 401
+
+        # 4. Blocking AOI-owned browser plugin authorization returns 403
+        r_br = client.post("/api/openclaw/plugins/browser/authorization", headers=auth_headers, json={"authorized": True})
+        assert r_br.status_code == 403
+
+        # 5. Explicitly authorize new-market-plugin -> now callable!
+        r_auth = client.post("/api/openclaw/plugins/new-market-plugin/authorization", headers=auth_headers, json={"authorized": True})
+        assert r_auth.status_code == 200 and r_auth.json()["authorized"] is True
+        assert "openclaw__market_list" in {s["function"]["name"] for s in bridge.get_callable_schemas()}
+
+        # 6. Unified registry endpoint returns structured payload with zero token leakage
+        r_reg = client.get("/api/capabilities/registry")
+        assert r_reg.status_code == 200
+        assert "gw-secret-do-not-leak" not in r_reg.text
+        reg_body = r_reg.json()
+        assert reg_body["ok"] is True
+        assert len(reg_body["aoi_capabilities"]) >= 7
+        assert reg_body["continuity"]["workboard_boundary"]
+
+        # 7. Per-tool disable blocks execution with 403 tool_disabled_by_user
+        r_dis = client.post("/api/capabilities/disable", headers=auth_headers, json={"capability_id": "openclaw__market_list", "disabled": True})
+        assert r_dis.status_code == 200
+        r_blocked_dis = client.post("/api/openclaw/invoke", headers=auth_headers, json={"tool": "openclaw__market_list", "args": {}})
+        assert r_blocked_dis.status_code == 403
+        assert r_blocked_dis.json()["error"] == "tool_disabled_by_user"
+
+
+def test_disk_cache_single_flight_and_resource_coordinator_dreaming_deferral(tmp_path: Path) -> None:
+    import threading
+    from runtime_resources import CgroupProbe, ResourceCoordinator, ResourceSnapshot
+
+    ws = tmp_path / "ws"
+    cfg_path = _write_fake_openclaw_config(tmp_path)
+    bridge = OpenClawBridge(ws, config_paths=[cfg_path], cache_ttl_seconds=120.0)
+
+    probe_calls = 0
+    probe_lock = threading.Lock()
+
+    def _slow_probe(cfg: dict[str, Any], policy: dict[str, Any]) -> tuple[dict[str, Any], str]:
+        nonlocal probe_calls
+        with probe_lock:
+            probe_calls += 1
+        time_mod = __import__("time")
+        time_mod.sleep(0.08)
+        snap = bridge._build_snapshot(
+            gw_url="http://127.0.0.1:18789",
+            gw_healthy=True,
+            has_token=True,
+            oc_bin_found=True,
+            plugins_allow=["workboard"],
+            plugins_raw=[{"id": "workboard", "enabled": True, "toolNames": ["workboard_list"]}],
+            effective_groups=[],
+            catalog_groups=[],
+            cron_jobs_raw=[
+                {"id": "c1", "declarationKey": "memory-core:memory-dreaming-promotion", "enabled": True, "state": {"runningAtMs": 123456}},
+            ],
+            policy=policy,
+        )
+        return snap, "gateway_ws_rpc"
+
+    # 1. Concurrent force refreshes coalesce via single-flight to exactly 1 probe
+    with patch.object(bridge, "_probe_live", side_effect=_slow_probe):
+        threads = [threading.Thread(target=lambda: bridge.discover_capabilities(force=True, allow_stale=False)) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=5.0)
+    assert probe_calls == 1
+
+    # 2. Fresh instance hydrates from persistent disk cache with 0 live probes
+    bridge2 = OpenClawBridge(ws, config_paths=[cfg_path], cache_ttl_seconds=120.0)
+    with patch.object(bridge2, "_probe_live", side_effect=AssertionError("Should hydrate from disk cache")):
+        hydrated = bridge2.discover_capabilities(force=False, allow_stale=False)
+    assert hydrated["ok"] is True
+    assert hydrated["openclaw_dreaming_active"] is True
+
+    # 3. ResourceCoordinator dynamically defers heavy AOI work while OpenClaw memory-dreaming is active
+    class _HealthyProbe(CgroupProbe):
+        def read(self) -> ResourceSnapshot:
+            return ResourceSnapshot(
+                cgroup_path="/sys/fs/cgroup/test",
+                cgroup_status="available",
+                memory_current_bytes=300 * 1024 * 1024,
+                memory_peak_bytes=350 * 1024 * 1024,
+                memory_high_bytes=None,
+                memory_max_bytes=960 * 1024 * 1024,
+                memory_events={"max": 0, "oom_kill": 0},
+                host_available_memory_bytes=1500 * 1024 * 1024,
+                swap_free_bytes=512 * 1024 * 1024,
+                memory_pressure_some_avg10=0.0,
+                memory_pressure_full_avg10=0.0,
+                process_rss_bytes=200 * 1024 * 1024,
+                sampled_at=0.0,
+            )
+
+    coord = ResourceCoordinator(probe=_HealthyProbe())
+    coord.register_external_busy_check(bridge2.active_heavy_workload_reason)
+    lease, decision = coord.try_acquire_with_decision("intel_curation_daily")
+    assert lease is None
+    assert decision["allowed"] is False
+    assert decision["reason"] == "openclaw_memory_dreaming_active"
+
+

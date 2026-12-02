@@ -9,7 +9,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import Callable, Literal
 
 _MIB = 1024 * 1024
 _HOST_MEMORY_RESERVE = 420 * _MIB
@@ -32,6 +32,7 @@ class ResourceSnapshot:
     memory_pressure_full_avg10: float | None
     process_rss_bytes: int | None
     sampled_at: float
+    memory_peak_bytes: int | None = None
 
     @property
     def effective_cgroup_limit_bytes(self) -> int | None:
@@ -43,6 +44,7 @@ class ResourceSnapshot:
             "cgroup_path": self.cgroup_path,
             "cgroup_status": self.cgroup_status,
             "memory_current_bytes": self.memory_current_bytes,
+            "memory_peak_bytes": self.memory_peak_bytes,
             "memory_high_bytes": self.memory_high_bytes,
             "memory_max_bytes": self.memory_max_bytes,
             "memory_events": dict(self.memory_events),
@@ -98,6 +100,7 @@ class CgroupProbe:
             cgroup_path=str(cgroup_path) if cgroup_path else None,
             cgroup_status=cgroup_status,
             memory_current_bytes=memory_current,
+            memory_peak_bytes=self._read_integer(cgroup_path / "memory.peak") if cgroup_path else None,
             memory_high_bytes=memory_high,
             memory_max_bytes=memory_max,
             memory_events=self._read_events(cgroup_path / "memory.events") if cgroup_path else {},
@@ -337,6 +340,25 @@ class ResourceCoordinator:
         self._records: list[dict[str, object]] = []
         self._denials: list[dict[str, object]] = []
         self._last_decision: dict[str, object] = {"allowed": False, "reason": "not_checked"}
+        self._external_busy_checks: list[Callable[[], str | None]] = []
+
+    def register_external_busy_check(self, check_fn: Callable[[], str | None]) -> None:
+        """Register a non-blocking callback reporting an active external heavy job (e.g. OpenClaw dreaming)."""
+        with self._lock:
+            if check_fn not in self._external_busy_checks:
+                self._external_busy_checks.append(check_fn)
+
+    def _external_busy_reason(self) -> str | None:
+        with self._lock:
+            checks = list(self._external_busy_checks)
+        for fn in checks:
+            try:
+                reason = fn()
+            except Exception:
+                reason = None
+            if reason:
+                return str(reason)
+        return None
 
     @property
     def last_decision(self) -> dict[str, object]:
@@ -393,6 +415,11 @@ class ResourceCoordinator:
                 return None, dict(decision)
 
             before = self.probe.read()
+            ext_reason = self._external_busy_reason()
+            if ext_reason:
+                decision = self._decision(False, clean_workload, ext_reason, before)
+                self._record_denial(decision)
+                return None, dict(decision)
             reason = self._denial_reason(before)
             if reason:
                 decision = self._decision(False, clean_workload, reason, before)

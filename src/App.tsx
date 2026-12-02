@@ -175,11 +175,19 @@ export function App() {
       CouncilView: React.lazy(
         () => import("@/components/council/CouncilView"),
       ),
+      CapabilitiesManagerView: React.lazy(
+        () => import("@/components/capabilities/CapabilitiesManagerView"),
+      ),
     }),
     [surfaceLoadAttempt],
   );
-  const { SituationView, IntelFeedView, NeuralLabView, CouncilView } =
-    secondarySurfaces;
+  const {
+    SituationView,
+    IntelFeedView,
+    NeuralLabView,
+    CouncilView,
+    CapabilitiesManagerView,
+  } = secondarySurfaces;
   const [knowledgeFilter, setKnowledgeFilter] =
     React.useState<KnowledgeFilter>("all");
 
@@ -524,6 +532,7 @@ export function App() {
     intel: "Intel Feed",
     graph: "Neural Graph",
     council: "Council",
+    capabilities: "Capabilities",
   }[activeSurface === "chat" ? "situation" : activeSurface];
 
   const renderSecondarySurface = () => {
@@ -572,6 +581,18 @@ export function App() {
           onAuthRequired={handleAuthRequired}
           onAskFriday={(prompt) => {
             setChatSeed({ id: `note-${Date.now()}`, text: prompt });
+            handleSelectSurface("chat");
+          }}
+        />
+      );
+    }
+
+    if (activeSurface === "capabilities") {
+      return (
+        <CapabilitiesManagerView
+          onAuthRequired={handleAuthRequired}
+          onAskFriday={(prompt) => {
+            setChatSeed({ id: `cap-${Date.now()}`, text: prompt });
             handleSelectSurface("chat");
           }}
         />

@@ -176,7 +176,17 @@ class AppContext:
 
     def __post_init__(self) -> None:
         if self.openclaw_bridge is None:
-            self.openclaw_bridge = OpenClawBridge(self.workspace_dir)
+            self.openclaw_bridge = OpenClawBridge(
+                self.workspace_dir,
+                resource_coordinator=self.resource_coordinator,
+            )
+        else:
+            self.openclaw_bridge.attach_resource_coordinator(self.resource_coordinator)
+        if hasattr(self.intel_engine, "attach_resource_coordinator"):
+            self.intel_engine.attach_resource_coordinator(self.resource_coordinator)
+        self.resource_coordinator.register_external_busy_check(
+            self.openclaw_bridge.active_heavy_workload_reason
+        )
         self.ops_engine.attach_weather_intelligence(WeatherIntelligence(self.web_intel))
         if self.wire_vector_into_web:
             self.web_intel.attach_vector_engine(self.vector_engine)

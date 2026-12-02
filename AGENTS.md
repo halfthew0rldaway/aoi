@@ -104,9 +104,14 @@ npx vitest run --maxWorkers=2 --reporter=dot
 npm run build
 ```
 
-## 5. Deployment & Rollback
+## 5. Deployment & Reversible Rollback
+
+Deployments flow through GitHub Actions CI (`Frontend Typecheck, Test & Build` → `Bridge Python Tests` → `Deploy to VPS`). If a manual fast-forward sync or reversible rollback is needed on the VPS, use fast-forward pulls and git revert commits rather than destructive history resets:
 
 ```bash
-# Deploy latest origin/main to VPS
-ssh ubuntu@100.111.24.88 'cd /opt/aoi && sudo git fetch origin && sudo git reset --hard origin/main && sudo npm run build && sudo systemctl restart aoi && systemctl is-active aoi'
+# Fast-forward deploy latest origin/main to VPS (non-destructive)
+ssh ubuntu@100.111.24.88 'cd /opt/aoi && sudo git fetch origin && sudo git merge --ff-only origin/main && sudo npm run build && sudo systemctl restart aoi && systemctl is-active aoi'
+
+# Reversible rollback: revert the offending commit on main so history stays auditable and CI redeploys cleanly
+git revert --no-edit <bad_commit_sha> && git push origin HEAD:main
 ```

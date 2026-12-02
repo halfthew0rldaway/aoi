@@ -532,6 +532,75 @@ async def execute_friday_tool(
     correlation_id: str | None = None,
     delegation_depth: int = 0,
 ) -> str:
+    """Execute one allowlisted tool cleanly, enforce disable policy, and record telemetry."""
+    if openclaw_bridge is not None and not name.startswith("openclaw__"):
+        try:
+            if openclaw_bridge.is_tool_disabled(name):
+                return json.dumps(
+                    {
+                        "ok": False,
+                        "error": "tool_disabled_by_user",
+                        "detail": f"Capability '{name}' is currently disabled in AOI Capabilities Manager.",
+                        "tool": name,
+                    },
+                    ensure_ascii=False,
+                )
+        except Exception:
+            pass
+
+    t0 = time.monotonic()
+    result_str = await _execute_friday_tool_body(
+        name,
+        raw_arguments,
+        store,
+        artifact_service=artifact_service,
+        conversation_id=conversation_id,
+        turn_id=turn_id,
+        research_session_id=research_session_id,
+        execution_budget=execution_budget,
+        resource_coordinator=resource_coordinator,
+        vector_engine=vector_engine,
+        web_intel=web_intel,
+        openclaw_bridge=openclaw_bridge,
+        correlation_id=correlation_id,
+        delegation_depth=delegation_depth,
+    )
+    if openclaw_bridge is not None and not name.startswith("openclaw__") and name not in {"read_openclaw_skill", "delegate_openclaw_agent"}:
+        try:
+            lat_ms = int((time.monotonic() - t0) * 1000)
+            ok = True
+            err_msg = None
+            try:
+                parsed_res = json.loads(result_str)
+                if isinstance(parsed_res, dict):
+                    if parsed_res.get("ok") is False or (parsed_res.get("error") and parsed_res.get("ok") is not True):
+                        ok = False
+                        err_msg = str(parsed_res.get("error") or "")[:160]
+            except Exception:
+                pass
+            openclaw_bridge.record_execution(name, ok=ok, latency_ms=lat_ms, error=err_msg, verified=ok)
+        except Exception:
+            pass
+    return result_str
+
+
+async def _execute_friday_tool_body(
+    name: str,
+    raw_arguments: str | dict[str, Any] | None,
+    store: SnapshotStore,
+    *,
+    artifact_service: Any | None = None,
+    conversation_id: str | None = None,
+    turn_id: str | None = None,
+    research_session_id: str | None = None,
+    execution_budget: Any | None = None,
+    resource_coordinator: Any | None = None,
+    vector_engine: Any | None = None,
+    web_intel: Any | None = None,
+    openclaw_bridge: Any | None = None,
+    correlation_id: str | None = None,
+    delegation_depth: int = 0,
+) -> str:
     """Execute one allowlisted tool cleanly and return compact JSON string."""
     args: dict[str, Any] = {}
     if isinstance(raw_arguments, dict):

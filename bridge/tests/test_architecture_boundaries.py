@@ -56,6 +56,11 @@ REQUIRED_API_CONTRACTS: set[tuple[str, str]] = {
     ("/api/openclaw/capabilities", "GET"),
     ("/api/openclaw/refresh", "POST"),
     ("/api/openclaw/invoke", "POST"),
+    ("/api/capabilities/registry", "GET"),
+    ("/api/openclaw/plugins/{plugin_id}/authorization", "POST"),
+    ("/api/openclaw/plugins/{plugin_id}/enabled", "POST"),
+    ("/api/capabilities/disable", "POST"),
+    ("/api/capabilities/verify", "POST"),
 }
 
 

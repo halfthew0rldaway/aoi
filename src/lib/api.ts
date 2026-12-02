@@ -1386,4 +1386,58 @@ export const nexusApi = {
       body: JSON.stringify(payload),
     });
   },
+
+  // ── Unified Capabilities & Plugins Manager ─────────────────────────────
+  fetchCapabilitiesRegistry(
+    refresh = false,
+  ): Promise<import("@/types/nexus").CapabilitiesRegistryResponse> {
+    return requestJson(
+      `/api/capabilities/registry${refresh ? "?refresh=true" : ""}`,
+    );
+  },
+
+  setOpenClawPluginAuthorization(
+    pluginId: string,
+    authorized: boolean,
+  ): Promise<{ ok: boolean; plugin_id: string; authorized: boolean; error?: string; detail?: string }> {
+    return requestJson(
+      `/api/openclaw/plugins/${encodeURIComponent(pluginId)}/authorization`,
+      {
+        method: "POST",
+        body: JSON.stringify({ authorized }),
+      },
+    );
+  },
+
+  setOpenClawPluginEnabled(
+    pluginId: string,
+    enabled: boolean,
+  ): Promise<{ ok: boolean; plugin_id: string; enabled: boolean; error?: string; detail?: string }> {
+    return requestJson(
+      `/api/openclaw/plugins/${encodeURIComponent(pluginId)}/enabled`,
+      {
+        method: "POST",
+        body: JSON.stringify({ enabled }),
+      },
+    );
+  },
+
+  setCapabilityDisabled(
+    capabilityId: string,
+    disabled: boolean,
+  ): Promise<{ ok: boolean; capability_id: string; disabled: boolean }> {
+    return requestJson("/api/capabilities/disable", {
+      method: "POST",
+      body: JSON.stringify({ capability_id: capabilityId, disabled }),
+    });
+  },
+
+  verifyCapability(
+    capabilityId: string,
+  ): Promise<{ ok: boolean; latency_ms?: number; detail?: string; text?: string; error?: string }> {
+    return requestJson("/api/capabilities/verify", {
+      method: "POST",
+      body: JSON.stringify({ capability_id: capabilityId }),
+    });
+  },
 };
