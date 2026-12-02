@@ -31,6 +31,7 @@ from learning_engine import SelfLearningEngine
 from live_telemetry import LiveTelemetryService
 from ops_engine import OpsEngine
 from personal_os import PersonalOSEngine
+from personal_os_runtime import run_autonomous_personal_os_cycle
 from proactive_engine import ProactiveEngine
 from runtime_resources import ResourceCoordinator
 from snapshot_store import SnapshotStore
@@ -155,23 +156,15 @@ def create_app(
                 await asyncio.sleep(45)
                 while True:
                     try:
-                        await asyncio.to_thread(
-                            ctx.personal_os.refresh_world_state_from_sources,
-                            store=ctx.store,
+                        await run_autonomous_personal_os_cycle(
                             ops_engine=ctx.ops_engine,
+                            personal_os=ctx.personal_os,
+                            proactive_engine=ctx.proactive_engine,
+                            learning_engine=ctx.learning_engine,
+                            store=ctx.store,
                             compute_mesh=ctx.compute_mesh,
                             intel_engine=ctx.intel_engine,
-                        )
-                        ctx.personal_os.evaluate_proactive_triggers(
-                            ops_engine=ctx.ops_engine, store=ctx.store
-                        )
-                        await ctx.personal_os.deliver_proactive_to_telegram(ctx.ops_engine, limit=2)
-                        await asyncio.to_thread(ctx.learning_engine.run_cognitive_cycle)
-                        await asyncio.to_thread(
-                            ctx.learning_engine.run_cognitive_cycle,
-                            ops_engine=ctx.ops_engine,
                             second_brain=ctx.second_brain,
-                            intel_engine=ctx.intel_engine,
                             vector_engine=ctx.vector_engine,
                         )
                     except Exception:

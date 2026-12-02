@@ -53,6 +53,7 @@ import type {
   UniversalClipboardResponse,
   UrlDigestResponse,
   VectorStatusResponse,
+  WorkerActivityResponse,
   WeeklyWrappedResponse,
 } from "@/types/nexus";
 
@@ -1039,6 +1040,10 @@ export const nexusApi = {
     return requestJson<AutomationsOverviewResponse>("/api/ops/automations");
   },
 
+  fetchWorkerActivity(): Promise<WorkerActivityResponse> {
+    return requestJson<WorkerActivityResponse>("/api/ops/workers");
+  },
+
   runAutomation(jobId: string): Promise<{
     ok: boolean;
     job_id: string;
@@ -1301,7 +1306,7 @@ export const nexusApi = {
     });
   },
 
-  fetchCalendarEvents(): Promise<{ ok: boolean; events: CustomCalendarEventItem[] }> {
+  fetchCalendarEvents(): Promise<import("@/types/nexus").UnifiedCalendarSnapshot> {
     return requestJson("/api/ops/calendar/events");
   },
 
@@ -1310,11 +1315,80 @@ export const nexusApi = {
     start_iso: string;
     end_iso?: string;
     notes?: string;
+    all_day?: boolean;
+    timezone?: string;
+    recurrence_rule?: string;
+    reminder_minutes?: number;
+    task_id?: string | null;
   }): Promise<{ ok: boolean; event: CustomCalendarEventItem }> {
     return requestJson("/api/ops/calendar/events", {
       method: "POST",
       body: JSON.stringify(payload),
     });
+  },
+
+  updateCalendarEvent(
+    eventId: string,
+    payload: {
+      expected_revision: number;
+      occurrence_start?: string;
+      title?: string;
+      start_iso?: string;
+      end_iso?: string;
+      notes?: string;
+      all_day?: boolean;
+      timezone?: string;
+      recurrence_rule?: string;
+      reminder_minutes?: number;
+    },
+  ): Promise<{ ok: boolean; event: CustomCalendarEventItem }> {
+    return requestJson(`/api/ops/calendar/events/${encodeURIComponent(eventId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteCalendarEvent(
+    eventId: string,
+    payload: { expected_revision: number; occurrence_start?: string },
+  ): Promise<{ ok: boolean; deleted?: boolean; cancelled_occurrence?: boolean }> {
+    return requestJson(`/api/ops/calendar/events/${encodeURIComponent(eventId)}`, {
+      method: "DELETE",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  createCalendarFeedToken(): Promise<{ ok: boolean; token: string }> {
+    return requestJson("/api/ops/calendar/feed-token", { method: "POST" });
+  },
+
+  revokeCalendarFeedToken(): Promise<{ ok: boolean; revoked: boolean }> {
+    return requestJson("/api/ops/calendar/feed-token", { method: "DELETE" });
+  },
+
+  fetchGoogleCalendars(accountKey: string): Promise<{
+    ok: boolean;
+    error?: string;
+    calendars: import("@/types/nexus").GoogleCalendarRecord[];
+  }> {
+    return requestJson(`/api/google/calendar/${encodeURIComponent(accountKey)}/calendars`);
+  },
+
+  saveGoogleCalendarSelection(accountKey: string, calendarIds: string[]): Promise<{ ok: boolean; error?: string }> {
+    return requestJson(`/api/google/calendar/${encodeURIComponent(accountKey)}/selection`, {
+      method: "PUT",
+      body: JSON.stringify({ calendar_ids: calendarIds }),
+    });
+  },
+
+  syncGoogleCalendars(accountKey: string): Promise<{
+    ok: boolean;
+    error?: string;
+    synced: number;
+    calendar_count?: number;
+    full_resync_count?: number;
+  }> {
+    return requestJson(`/api/google/calendar/${encodeURIComponent(accountKey)}/sync`, { method: "POST" });
   },
 
   fetchGmailDigest(limit = 8): Promise<GmailDigestResponse> {

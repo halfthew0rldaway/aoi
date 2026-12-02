@@ -40,6 +40,7 @@ TOOL_DOMAIN_MAP: dict[str, str] = {
     "search_second_brain": "memory",
     "manage_friday_memory": "memory",
     "manage_pocketdock_tasks": "personal_os",
+    "get_aoi_schedule": "personal_os",
     "query_intel_nodes": "knowledge",
     "get_intel_statistics": "knowledge",
     "get_intel_coverage": "knowledge",
@@ -166,6 +167,8 @@ def discover_tools(
         if any(w in q_tokens for w in ("pdf", "docx", "xlsx", "pptx", "file", "report", "chart", "qr", "artifact")) and t_domain == "artifacts":
             score += 4
         if any(w in q_tokens for w in ("kuliah", "kulon", "jadwal", "campus", "kelas", "tugas")) and t_domain == "campus":
+            score += 4
+        if any(w in q_tokens for w in ("schedule", "calendar", "agenda", "deadline", "jadwal", "besok", "minggu")) and t_domain == "personal_os":
             score += 4
         if any(w in q_tokens for w in ("search", "google", "web", "url", "browse", "cari")) and t_domain in {"web", "research"}:
             score += 3

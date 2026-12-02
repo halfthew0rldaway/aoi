@@ -38,6 +38,8 @@ from cli_runner import (
 from friday_chat import get_chat_status, stream_friday_chat
 from intel_engine import check_resource_guard
 from live_telemetry import _now_wib_iso, _run_cli_path, probe_tailscale_nodes
+from pocketdock_repository import PocketDockRepository
+from proactive_engine import CalendarRevisionConflict
 from runtime_resources import ResourceAdmissionDenied
 from voice_engine import VOICE_CATALOG, synthesize_speech_with_meta, transcribe_audio
 from web_intelligence import route_research_mode
@@ -55,6 +57,13 @@ def build_router(ctx: AppContext) -> APIRouter:
     intel_engine = ctx.intel_engine
     second_brain = ctx.second_brain
     ops_engine = ctx.ops_engine
+    pocketdock_repository = PocketDockRepository(
+        base_url=resolved_pd_url,
+        api_key=resolved_pd_key,
+        store=store,
+        ops_engine=ops_engine,
+        live_mode=resolved_live,
+    )
     proactive_engine = ctx.proactive_engine
     learning_engine = ctx.learning_engine
     vector_engine = ctx.vector_engine
@@ -243,14 +252,38 @@ def build_router(ctx: AppContext) -> APIRouter:
         )
         return ops_engine.get_automations_overview(intel_auto_enabled=intel_auto)
 
+    @router.get("/api/ops/workers", dependencies=[Depends(require_auth)])
+    async def get_ops_workers() -> dict[str, Any]:
+        return ops_engine.get_worker_activity(
+            intel_engine=intel_engine,
+            web_intel=web_intel,
+        )
+
     @router.post("/api/ops/automations/{job_id}/run", dependencies=[Depends(require_auth)])
-    async def post_ops_automation_run(job_id: str) -> dict[str, Any]:
+    async def post_ops_automation_run(job_id: str, request: Request) -> dict[str, Any]:
         import time as _time
 
+        allowed_jobs = {
+            "intel_crawl",
+            "morning_brief",
+            "commute_refresh",
+            "telegram_inbound",
+            "sqlite_backup",
+            "dream_consolidation",
+            "knowledge_curation",
+        }
+        if job_id not in allowed_jobs:
+            raise HTTPException(status_code=404, detail=f"Unknown automation job: {job_id}")
+        if job_id == "morning_brief":
+            await require_privileged(request, request.headers.get("authorization"))
+
+        run = ops_engine.start_automation_run(job_id, "manual")
+        if run is None:
+            raise HTTPException(status_code=409, detail=f"Automation '{job_id}' is already running")
         t0 = _time.monotonic()
         try:
             if job_id == "intel_crawl":
-                res = await intel_engine.run_autonomous_cycle(force=True)
+                res = await intel_engine.run_claimed_cycle(run, force=True)
                 summary = f"Crawled {res.get('fetched_items', 0)} items"
             elif job_id == "morning_brief":
                 campus = store.get_campus() or telemetry_service.radar_cache.get("campus")
@@ -280,17 +313,48 @@ def build_router(ctx: AppContext) -> APIRouter:
                     intel_engine=intel_engine,
                 )
                 summary = str(res.get("summary") or "Dream consolidation completed")
-            else:
+            elif job_id == "knowledge_curation":
+                lease, decision = ctx.resource_coordinator.try_acquire_with_decision(
+                    "intel_curation_manual"
+                )
+                if lease is None:
+                    raise ResourceAdmissionDenied(
+                        "intel_curation_manual",
+                        str(decision.get("reason") or "resource_admission_denied"),
+                    )
+                try:
+                    res = await asyncio.to_thread(
+                        intel_engine.curation.run_curation_cycle,
+                        mode="on_demand",
+                        dry_run=False,
+                        use_stage_b=True,
+                        use_llm=False,
+                        limit=200,
+                        vector_engine=vector_engine,
+                    )
+                finally:
+                    lease.close()
+                summary = str(res.get("summary") or "Knowledge curation completed")
+            else:  # pragma: no cover - the allowlist above exhausts supported jobs
                 raise HTTPException(status_code=404, detail=f"Unknown automation job: {job_id}")
 
             dur = int((_time.monotonic() - t0) * 1000)
-            ops_engine.record_automation_run(job_id, "ok", summary, dur)
+            if job_id != "intel_crawl":
+                ops_engine.finish_automation_run(int(run["id"]), "ok", summary)
+            if not res.get("ok", True):
+                detail = res.get("guard") or res.get("error") or summary
+                raise HTTPException(status_code=503 if res.get("guard") else 409, detail=detail)
             return {"ok": True, "job_id": job_id, "summary": summary, "duration_ms": dur, "result": res}
-        except HTTPException:
+        except HTTPException as exc:
+            if job_id != "intel_crawl":
+                ops_engine.finish_automation_run(int(run["id"]), "error", str(exc.detail))
             raise
+        except ResourceAdmissionDenied as exc:
+            ops_engine.finish_automation_run(int(run["id"]), "deferred", exc.reason or "resource_admission_denied")
+            return JSONResponse(status_code=503, content={"ok": False, "detail": exc.as_dict()})
         except Exception as exc:
-            dur = int((_time.monotonic() - t0) * 1000)
-            ops_engine.record_automation_run(job_id, "error", str(exc), dur)
+            if job_id != "intel_crawl":
+                ops_engine.finish_automation_run(int(run["id"]), "error", str(exc))
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
     @router.get("/api/ops/logs")
@@ -367,22 +431,61 @@ def build_router(ctx: AppContext) -> APIRouter:
             vector_engine=vector_engine if resolved_live else None,
         )
 
+    @router.post("/api/ops/calendar/feed-token", dependencies=[Depends(require_auth)])
+    async def post_ops_calendar_feed_token() -> dict[str, Any]:
+        return {"ok": True, "token": proactive_engine.create_calendar_feed_token()}
+
+    @router.delete("/api/ops/calendar/feed-token", dependencies=[Depends(require_auth)])
+    async def delete_ops_calendar_feed_token() -> dict[str, Any]:
+        return {"ok": True, "revoked": proactive_engine.revoke_calendar_feed_tokens()}
+
     @router.get("/api/ops/calendar/feed.ics")
-    async def get_ops_calendar_ics() -> Response:
-        tasks = store.list_ephemeral_tasks()
-        ics_body = proactive_engine.build_combined_ics_feed(tasks=tasks)
+    async def get_ops_calendar_ics(token: str = Query(default="", max_length=120)) -> Response:
+        if not token or not proactive_engine.verify_calendar_feed_token(token):
+            raise HTTPException(status_code=401, detail="Valid calendar subscription token required")
+        task_snapshot = await pocketdock_repository.list_tasks()
+        google_snapshot = (
+            ctx.google_workspace.list_selected_calendar_events()
+            if ctx.google_workspace is not None
+            else {"events": []}
+        )
+        ics_body = proactive_engine.build_combined_ics_feed(
+            tasks=task_snapshot["tasks"],
+            google_events=google_snapshot.get("events", []),
+        )
         return Response(
             content=ics_body,
             media_type="text/calendar; charset=utf-8",
             headers={
                 "Content-Disposition": 'inline; filename="aoi-calendar.ics"',
-                "Cache-Control": "no-cache",
+                "Cache-Control": "private, no-store",
             },
         )
 
-    @router.get("/api/ops/calendar/events")
+    @router.get("/api/ops/calendar/events", dependencies=[Depends(require_auth)])
     async def get_ops_calendar_events() -> dict[str, Any]:
-        return {"ok": True, "events": proactive_engine.list_calendar_events()}
+        tasks = await pocketdock_repository.list_tasks()
+        intel_snapshot = intel_engine.get_status_snapshot()
+        intel_progress = intel_snapshot.get("progress") if isinstance(intel_snapshot.get("progress"), dict) else {}
+        system_schedules = ops_engine.get_calendar_schedules(
+            intel_auto_enabled=bool(intel_progress.get("auto_scheduler"))
+        )
+        google_events: list[dict[str, Any]] = []
+        google_status: dict[str, Any] = {"available": False}
+        if ctx.google_workspace is not None:
+            google_snapshot = ctx.google_workspace.list_selected_calendar_events()
+            google_events = google_snapshot.get("events", [])
+            google_status = google_snapshot.get("status", google_status)
+        return {
+            "ok": True,
+            "events": proactive_engine.list_calendar_events(),
+            "tasks": tasks["tasks"],
+            "task_source": tasks["source"],
+            "system_schedules": system_schedules,
+            "campus_events": proactive_engine.list_campus_calendar_events(),
+            "google_events": google_events,
+            "google_status": google_status,
+        }
 
     @router.post("/api/ops/calendar/events", dependencies=[Depends(require_auth)])
     async def post_ops_calendar_event(body: CalendarEventCreateRequest) -> dict[str, Any]:
@@ -392,8 +495,49 @@ def build_router(ctx: AppContext) -> APIRouter:
                 start_iso=body.start_iso,
                 end_iso=body.end_iso,
                 notes=body.notes,
+                all_day=body.all_day,
+                timezone_name=body.timezone,
+                recurrence_rule=body.recurrence_rule,
+                reminder_minutes=body.reminder_minutes,
+                task_id=body.task_id,
             )
             return {"ok": True, "event": evt}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.patch("/api/ops/calendar/events/{event_id}", dependencies=[Depends(require_auth)])
+    async def patch_ops_calendar_event(event_id: str, body: CalendarEventUpdateRequest) -> dict[str, Any]:
+        patch = body.model_dump(exclude_none=True, exclude={"expected_revision", "occurrence_start"})
+        if "timezone" in patch:
+            patch["timezone"] = patch["timezone"]
+        try:
+            event = proactive_engine.update_calendar_event(
+                event_id,
+                patch,
+                expected_revision=body.expected_revision,
+                occurrence_start=body.occurrence_start,
+            )
+            return {"ok": True, "event": event}
+        except CalendarRevisionConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.delete("/api/ops/calendar/events/{event_id}", dependencies=[Depends(require_auth)])
+    async def delete_ops_calendar_event(event_id: str, body: CalendarEventDeleteRequest) -> dict[str, Any]:
+        try:
+            result = proactive_engine.delete_calendar_event(
+                event_id,
+                expected_revision=body.expected_revision,
+                occurrence_start=body.occurrence_start,
+            )
+            return {"ok": True, **result}
+        except CalendarRevisionConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 

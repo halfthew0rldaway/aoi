@@ -204,6 +204,8 @@ class AppContext:
             self.openclaw_bridge.attach_token_ledger(self.token_ledger)
         if hasattr(self.intel_engine, "attach_resource_coordinator"):
             self.intel_engine.attach_resource_coordinator(self.resource_coordinator)
+        if hasattr(self.intel_engine, "attach_ops_engine"):
+            self.intel_engine.attach_ops_engine(self.ops_engine)
         self.resource_coordinator.register_external_busy_check(
             self.openclaw_bridge.active_heavy_workload_reason
         )

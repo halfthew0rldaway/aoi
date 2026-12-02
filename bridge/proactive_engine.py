@@ -23,20 +23,87 @@ import json
 import os
 import re
 import sqlite3
+import secrets
 import threading
 import time
 import urllib.parse
 import uuid
 import xml.etree.ElementTree as ET
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from email import message_from_bytes
 from email.header import decode_header
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
+from dateutil.rrule import rrulestr
 
 WIB = timezone(timedelta(hours=7))
+
+
+class CalendarRevisionConflict(ValueError):
+    """Raised when an event changed since the caller last loaded it."""
+
+
+_RRULE_FREQUENCIES = {"DAILY", "WEEKLY", "MONTHLY"}
+_RRULE_DAYS = {"MO", "TU", "WE", "TH", "FR", "SA", "SU"}
+
+
+def _parse_calendar_value(value: str, *, all_day: bool) -> date | datetime:
+    raw = str(value or "").strip()
+    try:
+        if all_day:
+            return date.fromisoformat(raw[:10])
+        return datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError("Calendar dates must use ISO 8601 format") from exc
+
+
+def _validate_rrule(rule: str) -> str:
+    clean = str(rule or "").strip().upper().removeprefix("RRULE:")
+    if not clean:
+        return ""
+    if len(clean) > 256 or "\n" in clean or "\r" in clean:
+        raise ValueError("Recurrence rule is too long or malformed")
+    fields: dict[str, str] = {}
+    for part in clean.split(";"):
+        if "=" not in part:
+            raise ValueError("Recurrence rule must use key=value fields")
+        key, value = part.split("=", 1)
+        if key in fields or not value:
+            raise ValueError("Recurrence rule has an empty or duplicate field")
+        fields[key] = value
+    if set(fields) - {"FREQ", "INTERVAL", "BYDAY", "BYMONTHDAY", "COUNT", "UNTIL"}:
+        raise ValueError("Recurrence rule contains unsupported fields")
+    if fields.get("FREQ") not in _RRULE_FREQUENCIES:
+        raise ValueError("Recurrence frequency must be daily, weekly, or monthly")
+    if "INTERVAL" in fields:
+        try:
+            interval = int(fields["INTERVAL"])
+        except ValueError as exc:
+            raise ValueError("Recurrence interval must be an integer") from exc
+        if not 1 <= interval <= 365:
+            raise ValueError("Recurrence interval must be between 1 and 365")
+    if "BYDAY" in fields and any(day not in _RRULE_DAYS for day in fields["BYDAY"].split(",")):
+        raise ValueError("Recurrence BYDAY values must be weekday codes")
+    if "BYMONTHDAY" in fields:
+        try:
+            month_day = int(fields["BYMONTHDAY"])
+        except ValueError as exc:
+            raise ValueError("Recurrence month day must be an integer") from exc
+        if not 1 <= month_day <= 31:
+            raise ValueError("Recurrence month day must be between 1 and 31")
+    if "COUNT" in fields:
+        try:
+            count = int(fields["COUNT"])
+        except ValueError as exc:
+            raise ValueError("Recurrence count must be an integer") from exc
+        if not 1 <= count <= 500:
+            raise ValueError("Recurrence count must be between 1 and 500")
+    if "UNTIL" in fields and not re.fullmatch(r"\d{8}(?:T\d{6}Z?)?", fields["UNTIL"]):
+        raise ValueError("Recurrence UNTIL must be a YYYYMMDD or UTC date-time")
+    return ";".join(f"{key}={value}" for key, value in fields.items())
 
 
 def _now_wib() -> datetime:
@@ -45,6 +112,89 @@ def _now_wib() -> datetime:
 
 def _now_wib_str() -> str:
     return _now_wib().strftime("%Y-%m-%d %H:%M:%S WIB")
+
+
+def _calendar_datetime(value: str, timezone_name: str, *, all_day: bool = False) -> datetime:
+    zone = ZoneInfo(timezone_name or "Asia/Jakarta")
+    if all_day:
+        return datetime.combine(date.fromisoformat(str(value)[:10]), datetime.min.time(), tzinfo=zone)
+    parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    return parsed.replace(tzinfo=zone) if parsed.tzinfo is None else parsed.astimezone(zone)
+
+
+def _calendar_occurrence_key(value: str, timezone_name: str, *, all_day: bool = False) -> str:
+    start = _calendar_datetime(value, timezone_name, all_day=all_day)
+    return start.date().isoformat() if all_day else start.isoformat(timespec="seconds")
+
+
+def expand_calendar_occurrences(
+    events: list[dict[str, Any]],
+    start_iso: str,
+    end_iso: str,
+    *,
+    limit: int = 300,
+) -> list[dict[str, Any]]:
+    """Expand bounded event instances for a requested interval, preserving source and exception data."""
+    range_start = _calendar_datetime(start_iso, "Asia/Jakarta")
+    range_end = _calendar_datetime(end_iso, "Asia/Jakarta")
+    if range_end <= range_start:
+        raise ValueError("Schedule range end must be after its start")
+    results: list[dict[str, Any]] = []
+    for event in events:
+        if not isinstance(event, dict) or not event.get("start_iso") or not event.get("end_iso"):
+            continue
+        timezone_name = str(event.get("timezone") or "Asia/Jakarta")
+        all_day = bool(event.get("all_day"))
+        try:
+            master_start = _calendar_datetime(str(event["start_iso"]), timezone_name, all_day=all_day)
+            master_end = _calendar_datetime(str(event["end_iso"]), timezone_name, all_day=all_day)
+        except (ValueError, ZoneInfoNotFoundError):
+            continue
+        duration = master_end - master_start
+        recurrence_rule = str(event.get("recurrence_rule") or "").removeprefix("RRULE:")
+        exceptions: dict[str, dict[str, Any]] = {}
+        for exception in event.get("exceptions", []):
+            if not isinstance(exception, dict) or not exception.get("occurrence_start"):
+                continue
+            try:
+                key = _calendar_occurrence_key(str(exception["occurrence_start"]), timezone_name, all_day=all_day)
+            except (ValueError, ZoneInfoNotFoundError):
+                continue
+            exceptions[key] = exception
+
+        if recurrence_rule:
+            try:
+                rule = rrulestr(recurrence_rule, dtstart=master_start)
+                candidates = rule.between(range_start - duration, range_end, inc=True)
+            except (TypeError, ValueError, OverflowError):
+                candidates = []
+        else:
+            candidates = [master_start]
+
+        for occurrence in candidates:
+            if len(results) >= max(1, min(int(limit), 500)):
+                return results
+            occurrence = occurrence.replace(tzinfo=master_start.tzinfo) if occurrence.tzinfo is None else occurrence.astimezone(master_start.tzinfo)
+            original_start = occurrence.date().isoformat() if all_day else occurrence.isoformat(timespec="seconds")
+            occurrence_end = occurrence + duration
+            if occurrence_end <= range_start or occurrence >= range_end:
+                continue
+            key = _calendar_occurrence_key(original_start, timezone_name, all_day=all_day)
+            exception = exceptions.get(key)
+            if exception and exception.get("cancelled"):
+                continue
+            instance = dict(event)
+            instance["start_iso"] = original_start if all_day else occurrence.isoformat(timespec="seconds")
+            instance["end_iso"] = occurrence_end.date().isoformat() if all_day else occurrence_end.isoformat(timespec="seconds")
+            instance["occurrence_start"] = original_start
+            if exception:
+                overrides = exception.get("overrides") if isinstance(exception.get("overrides"), dict) else {}
+                instance.update(overrides)
+                instance["occurrence_start"] = original_start
+                instance["exception"] = True
+            results.append(instance)
+    results.sort(key=lambda item: str(item.get("start_iso") or ""))
+    return results[: max(1, min(int(limit), 500))]
 
 
 async def _call_ariaseta_llm(
@@ -234,7 +384,22 @@ class ProactiveEngine:
                         start_iso TEXT NOT NULL,
                         end_iso TEXT NOT NULL,
                         notes TEXT NOT NULL DEFAULT '',
-                        created_at TEXT NOT NULL
+                        created_at TEXT NOT NULL,
+                        all_day INTEGER NOT NULL DEFAULT 0,
+                        timezone TEXT NOT NULL DEFAULT 'Asia/Jakarta',
+                        recurrence_rule TEXT NOT NULL DEFAULT '',
+                        reminder_minutes INTEGER NOT NULL DEFAULT 0,
+                        task_id TEXT,
+                        revision INTEGER NOT NULL DEFAULT 1,
+                        updated_at TEXT NOT NULL DEFAULT '',
+                        exceptions_json TEXT NOT NULL DEFAULT '[]',
+                        source TEXT NOT NULL DEFAULT 'aoi'
+                    );
+                    CREATE TABLE IF NOT EXISTS calendar_feed_tokens (
+                        token_hash TEXT PRIMARY KEY,
+                        created_at TEXT NOT NULL,
+                        last_used_at TEXT,
+                        revoked_at TEXT
                     );
                     CREATE TABLE IF NOT EXISTS ops_kv (
                         key TEXT PRIMARY KEY,
@@ -242,6 +407,26 @@ class ProactiveEngine:
                     );
                     """
                 )
+                event_columns = {
+                    str(row["name"])
+                    for row in conn.execute("PRAGMA table_info(custom_calendar_events)").fetchall()
+                }
+                event_migrations = {
+                    "all_day": "INTEGER NOT NULL DEFAULT 0",
+                    "timezone": "TEXT NOT NULL DEFAULT 'Asia/Jakarta'",
+                    "recurrence_rule": "TEXT NOT NULL DEFAULT ''",
+                    "reminder_minutes": "INTEGER NOT NULL DEFAULT 0",
+                    "task_id": "TEXT",
+                    "revision": "INTEGER NOT NULL DEFAULT 1",
+                    "updated_at": "TEXT NOT NULL DEFAULT ''",
+                    "exceptions_json": "TEXT NOT NULL DEFAULT '[]'",
+                    "source": "TEXT NOT NULL DEFAULT 'aoi'",
+                }
+                for column, definition in event_migrations.items():
+                    if column not in event_columns:
+                        conn.execute(f"ALTER TABLE custom_calendar_events ADD COLUMN {column} {definition}")
+                conn.execute("UPDATE custom_calendar_events SET updated_at = created_at WHERE updated_at = ''")
+                conn.execute("CREATE INDEX IF NOT EXISTS idx_calendar_events_start ON custom_calendar_events(start_iso)")
                 # Seed helpful default rules only if table is completely empty
                 cnt = int(conn.execute("SELECT COUNT(*) FROM alert_rules").fetchone()[0])
                 if cnt == 0:
@@ -584,6 +769,110 @@ class ProactiveEngine:
 
     # ── 3. Subscribable Calendar ICS Feed + Custom Events + Optional Gmail ────
 
+    @staticmethod
+    def _normalize_calendar_event(
+        *,
+        title: str,
+        start_iso: str,
+        end_iso: str = "",
+        notes: str = "",
+        all_day: bool = False,
+        timezone_name: str = "Asia/Jakarta",
+        recurrence_rule: str = "",
+        reminder_minutes: int = 0,
+        task_id: str | None = None,
+    ) -> dict[str, Any]:
+        clean_title = str(title or "").strip()[:160]
+        if len(clean_title) < 2:
+            raise ValueError("Event title is required")
+        zone_name = str(timezone_name or "Asia/Jakarta").strip()[:80]
+        try:
+            zone = ZoneInfo(zone_name)
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError("Unknown event timezone") from exc
+        start_value = str(start_iso or "").strip()[:40]
+        end_value = str(end_iso or "").strip()[:40]
+        start = _parse_calendar_value(start_value, all_day=all_day)
+        if all_day:
+            if not isinstance(start, date):
+                raise ValueError("All-day events need a date-only start")
+            if not end_value:
+                end = start + timedelta(days=1)
+            else:
+                end = _parse_calendar_value(end_value, all_day=True)
+            if not isinstance(end, date) or end <= start:
+                raise ValueError("All-day event end must be after its start")
+            start_value = start.isoformat()
+            end_value = end.isoformat()
+        else:
+            if not isinstance(start, datetime):
+                raise ValueError("Timed events need an ISO date-time start")
+            if start.tzinfo is None:
+                start = start.replace(tzinfo=zone)
+            if not end_value:
+                end = start + timedelta(minutes=30)
+            else:
+                end = _parse_calendar_value(end_value, all_day=False)
+                if not isinstance(end, datetime):
+                    raise ValueError("Timed event end must include a time")
+                if end.tzinfo is None:
+                    end = end.replace(tzinfo=zone)
+            if end <= start:
+                raise ValueError("Event end must be after its start")
+            start_value = start.isoformat(timespec="seconds")
+            end_value = end.isoformat(timespec="seconds")
+        rule = _validate_rrule(recurrence_rule)
+        if rule and task_id:
+            raise ValueError("A task time block cannot recur")
+        try:
+            reminder = int(reminder_minutes or 0)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("Reminder must be an integer number of minutes") from exc
+        if reminder < 0 or reminder > 10080:
+            raise ValueError("Reminder must be between 0 and 10080 minutes")
+        return {
+            "title": clean_title,
+            "start_iso": start_value,
+            "end_iso": end_value,
+            "notes": str(notes or "").strip()[:500],
+            "all_day": bool(all_day),
+            "timezone": zone_name,
+            "recurrence_rule": rule,
+            "reminder_minutes": reminder,
+            "task_id": str(task_id).strip()[:160] if task_id else None,
+        }
+
+    @staticmethod
+    def _calendar_event_from_row(row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+        event = dict(row)
+        try:
+            exceptions = json.loads(str(event.get("exceptions_json") or "[]"))
+        except json.JSONDecodeError:
+            exceptions = []
+        event["exceptions"] = exceptions if isinstance(exceptions, list) else []
+        event["all_day"] = bool(event.get("all_day"))
+        event.pop("exceptions_json", None)
+        return event
+
+    @staticmethod
+    def _occurrence_key(value: str, *, timezone_name: str, all_day: bool) -> str:
+        parsed = _parse_calendar_value(value, all_day=all_day)
+        if all_day:
+            assert isinstance(parsed, date)
+            return parsed.isoformat()
+        assert isinstance(parsed, datetime)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=ZoneInfo(timezone_name))
+        return parsed.astimezone(ZoneInfo(timezone_name)).isoformat(timespec="seconds")
+
+    def _get_calendar_event(self, event_id: str) -> dict[str, Any] | None:
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT * FROM custom_calendar_events WHERE id = ?", (event_id,)).fetchone()
+            return self._calendar_event_from_row(row) if row else None
+        finally:
+            conn.close()
+
     def add_calendar_event(
         self,
         *,
@@ -591,68 +880,626 @@ class ProactiveEngine:
         start_iso: str,
         end_iso: str = "",
         notes: str = "",
+        all_day: bool = False,
+        timezone_name: str = "Asia/Jakarta",
+        recurrence_rule: str = "",
+        reminder_minutes: int = 0,
+        task_id: str | None = None,
     ) -> dict[str, Any]:
         self.ensure_schema()
-        clean_title = title.strip()[:160]
-        if len(clean_title) < 2:
-            raise ValueError("Event title is required")
+        normalized = self._normalize_calendar_event(
+            title=title,
+            start_iso=start_iso,
+            end_iso=end_iso,
+            notes=notes,
+            all_day=all_day,
+            timezone_name=timezone_name,
+            recurrence_rule=recurrence_rule,
+            reminder_minutes=reminder_minutes,
+            task_id=task_id,
+        )
         eid = f"evt-{uuid.uuid4().hex[:12]}"
-        resolved_end = end_iso.strip() or start_iso.strip()
         now_s = _now_wib_str()
         with self._lock:
             conn = self._connect()
             try:
                 conn.execute(
-                    "INSERT INTO custom_calendar_events (id, title, start_iso, end_iso, notes, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-                    (eid, clean_title, start_iso.strip()[:40], resolved_end[:40], notes.strip()[:500], now_s),
+                    """
+                    INSERT INTO custom_calendar_events
+                        (id, title, start_iso, end_iso, notes, created_at, all_day, timezone,
+                         recurrence_rule, reminder_minutes, task_id, revision, updated_at, exceptions_json, source)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, '[]', 'aoi')
+                    """,
+                    (
+                        eid,
+                        normalized["title"],
+                        normalized["start_iso"],
+                        normalized["end_iso"],
+                        normalized["notes"],
+                        now_s,
+                        int(normalized["all_day"]),
+                        normalized["timezone"],
+                        normalized["recurrence_rule"],
+                        normalized["reminder_minutes"],
+                        normalized["task_id"],
+                        now_s,
+                    ),
                 )
                 conn.commit()
             finally:
                 conn.close()
-        return {"id": eid, "title": clean_title, "start_iso": start_iso.strip(), "end_iso": resolved_end, "notes": notes.strip()}
+        return self._get_calendar_event(eid) or {"id": eid, **normalized, "revision": 1}
+
+    def update_calendar_event(
+        self,
+        event_id: str,
+        patch: dict[str, Any],
+        *,
+        expected_revision: int,
+        occurrence_start: str | None = None,
+    ) -> dict[str, Any]:
+        self.ensure_schema()
+        allowed_fields = {
+            "title", "start_iso", "end_iso", "notes", "all_day", "timezone",
+            "recurrence_rule", "reminder_minutes", "task_id",
+        }
+        if set(patch) - allowed_fields:
+            raise ValueError("Calendar update contains unsupported fields")
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT * FROM custom_calendar_events WHERE id = ?", (event_id,)).fetchone()
+                if row is None:
+                    raise KeyError("Calendar event not found")
+                current = self._calendar_event_from_row(row)
+                revision = int(current.get("revision") or 1)
+                if revision != int(expected_revision):
+                    raise CalendarRevisionConflict("Calendar event changed since it was loaded; refresh and retry")
+                now_s = _now_wib_str()
+
+                if occurrence_start:
+                    if not current.get("recurrence_rule"):
+                        raise ValueError("Single-occurrence edits require a recurring event")
+                    if set(patch) - {"title", "start_iso", "end_iso", "notes", "all_day", "timezone", "reminder_minutes"}:
+                        raise ValueError("A single occurrence cannot change the series recurrence or task link")
+                    occurrence_key = self._occurrence_key(
+                        occurrence_start,
+                        timezone_name=str(current.get("timezone") or "Asia/Jakarta"),
+                        all_day=bool(current.get("all_day")),
+                    )
+                    normalized = self._normalize_calendar_event(
+                        title=str(patch.get("title", current["title"])),
+                        start_iso=str(patch.get("start_iso", current["start_iso"])),
+                        end_iso=str(patch.get("end_iso", current["end_iso"])),
+                        notes=str(patch.get("notes", current.get("notes") or "")),
+                        all_day=bool(patch.get("all_day", current.get("all_day"))),
+                        timezone_name=str(patch.get("timezone", current.get("timezone") or "Asia/Jakarta")),
+                        recurrence_rule="",
+                        reminder_minutes=int(patch.get("reminder_minutes", current.get("reminder_minutes") or 0)),
+                        task_id=None,
+                    )
+                    overrides = {
+                        key: normalized[key]
+                        for key in patch
+                        if key in normalized
+                    }
+                    exceptions = [item for item in current["exceptions"] if item.get("occurrence_start") != occurrence_key]
+                    exceptions.append({"occurrence_start": occurrence_key, "cancelled": False, "overrides": overrides})
+                    conn.execute(
+                        "UPDATE custom_calendar_events SET exceptions_json = ?, revision = ?, updated_at = ? WHERE id = ?",
+                        (json.dumps(exceptions, ensure_ascii=False), revision + 1, now_s, event_id),
+                    )
+                else:
+                    merged = {
+                        "title": current["title"],
+                        "start_iso": current["start_iso"],
+                        "end_iso": current["end_iso"],
+                        "notes": current.get("notes") or "",
+                        "all_day": bool(current.get("all_day")),
+                        "timezone_name": current.get("timezone") or "Asia/Jakarta",
+                        "recurrence_rule": current.get("recurrence_rule") or "",
+                        "reminder_minutes": int(current.get("reminder_minutes") or 0),
+                        "task_id": current.get("task_id"),
+                    }
+                    for key, value in patch.items():
+                        merged["timezone_name" if key == "timezone" else key] = value
+                    normalized = self._normalize_calendar_event(**merged)
+                    conn.execute(
+                        """
+                        UPDATE custom_calendar_events
+                        SET title = ?, start_iso = ?, end_iso = ?, notes = ?, all_day = ?, timezone = ?,
+                            recurrence_rule = ?, reminder_minutes = ?, task_id = ?, revision = ?, updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            normalized["title"], normalized["start_iso"], normalized["end_iso"],
+                            normalized["notes"], int(normalized["all_day"]), normalized["timezone"],
+                            normalized["recurrence_rule"], normalized["reminder_minutes"],
+                            normalized["task_id"], revision + 1, now_s, event_id,
+                        ),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+        return self._get_calendar_event(event_id) or {}
+
+    def delete_calendar_event(
+        self,
+        event_id: str,
+        *,
+        expected_revision: int,
+        occurrence_start: str | None = None,
+    ) -> dict[str, Any]:
+        self.ensure_schema()
+        if occurrence_start:
+            current = self._get_calendar_event(event_id)
+            if current is None:
+                raise KeyError("Calendar event not found")
+            if not current.get("recurrence_rule"):
+                raise ValueError("Single-occurrence deletion requires a recurring event")
+            revision = int(current.get("revision") or 1)
+            if revision != int(expected_revision):
+                raise CalendarRevisionConflict("Calendar event changed since it was loaded; refresh and retry")
+            occurrence_key = self._occurrence_key(
+                occurrence_start,
+                timezone_name=str(current.get("timezone") or "Asia/Jakarta"),
+                all_day=bool(current.get("all_day")),
+            )
+            exceptions = [item for item in current["exceptions"] if item.get("occurrence_start") != occurrence_key]
+            exceptions.append({"occurrence_start": occurrence_key, "cancelled": True, "overrides": {}})
+            with self._lock:
+                conn = self._connect()
+                try:
+                    cursor = conn.execute(
+                        "UPDATE custom_calendar_events SET exceptions_json = ?, revision = ?, updated_at = ? WHERE id = ? AND revision = ?",
+                        (json.dumps(exceptions, ensure_ascii=False), revision + 1, _now_wib_str(), event_id, revision),
+                    )
+                    if cursor.rowcount == 0:
+                        raise CalendarRevisionConflict("Calendar event changed since it was loaded; refresh and retry")
+                    conn.commit()
+                finally:
+                    conn.close()
+            return self._get_calendar_event(event_id) or {}
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT revision FROM custom_calendar_events WHERE id = ?", (event_id,)).fetchone()
+                if row is None:
+                    raise KeyError("Calendar event not found")
+                if int(row["revision"] or 1) != int(expected_revision):
+                    raise CalendarRevisionConflict("Calendar event changed since it was loaded; refresh and retry")
+                conn.execute("DELETE FROM custom_calendar_events WHERE id = ? AND revision = ?", (event_id, expected_revision))
+                conn.commit()
+            finally:
+                conn.close()
+        return {"id": event_id, "deleted": True}
 
     def list_calendar_events(self) -> list[dict[str, Any]]:
         self.ensure_schema()
         with self._lock:
             conn = self._connect()
             try:
-                return [dict(r) for r in conn.execute("SELECT * FROM custom_calendar_events ORDER BY start_iso ASC LIMIT 100").fetchall()]
+                return [
+                    self._calendar_event_from_row(row)
+                    for row in conn.execute("SELECT * FROM custom_calendar_events ORDER BY start_iso ASC LIMIT 500").fetchall()
+                ]
             finally:
                 conn.close()
 
-    def build_combined_ics_feed(self, *, tasks: list[dict[str, Any]] | None = None) -> str:
-        """Merge UNDIRA undira_schedule.ics + AOI custom events + dated PocketDock tasks into 1 subscribable ICS."""
+    def queue_calendar_reminders(self, personal_os: Any, *, now: datetime | None = None) -> dict[str, Any]:
+        """Queue configured event reminders through Personal OS's existing notification store."""
+        if personal_os is None or not hasattr(personal_os, "emit_proactive_notification"):
+            return {"ok": False, "queued": 0, "error": "personal_os_unavailable"}
+        current = (now or _now_wib()).astimezone(ZoneInfo("Asia/Jakarta"))
+        window_end = current + timedelta(minutes=15)
+        events = [event for event in self.list_calendar_events() if int(event.get("reminder_minutes") or 0) > 0]
+        try:
+            occurrences = expand_calendar_occurrences(
+                events,
+                current.isoformat(timespec="seconds"),
+                (current + timedelta(days=15)).isoformat(timespec="seconds"),
+                limit=500,
+            )
+        except ValueError as exc:
+            return {"ok": False, "queued": 0, "error": str(exc)}
+        queued = 0
+        checked = 0
+        for event in occurrences:
+            checked += 1
+            try:
+                start = _calendar_datetime(
+                    str(event["start_iso"]),
+                    str(event.get("timezone") or "Asia/Jakarta"),
+                    all_day=bool(event.get("all_day")),
+                )
+                trigger_at = start - timedelta(minutes=max(0, int(event.get("reminder_minutes") or 0)))
+            except (KeyError, ValueError, TypeError, ZoneInfoNotFoundError):
+                continue
+            if start <= current or trigger_at > window_end:
+                continue
+            title = str(event.get("title") or "Calendar event")[:120]
+            occurrence_key = str(event.get("occurrence_start") or event.get("start_iso") or "")
+            emitted = personal_os.emit_proactive_notification(
+                topic="calendar_reminder",
+                title=f"Reminder · {title}",
+                body=f"Starts {start.astimezone(ZoneInfo('Asia/Jakarta')).strftime('%a, %d %b at %H:%M WIB')}.",
+                urgency="normal",
+                relevance_score=0.9,
+                source="calendar",
+                dedup_hint=f"{event.get('id')}:{occurrence_key}",
+                deduplicate_forever=True,
+            )
+            if emitted.get("ok") and not emitted.get("suppressed"):
+                queued += 1
+        return {"ok": True, "checked": checked, "queued": queued, "checked_at": current.isoformat(timespec="seconds")}
+
+    def list_campus_calendar_events(self) -> list[dict[str, Any]]:
+        """Parse public class schedule details without importing notes or descriptions."""
+        ics_path = self.workspace_dir / "undira_schedule.ics"
+        try:
+            raw = ics_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            return []
+        unfolded = re.sub(r"\r?\n[ \t]", "", raw)
+        results: list[dict[str, Any]] = []
+        for index, block in enumerate(re.findall(r"BEGIN:VEVENT([\s\S]*?)END:VEVENT", unfolded)):
+            fields: dict[str, tuple[str, str]] = {}
+            for line in block.splitlines():
+                if ":" not in line:
+                    continue
+                key, value = line.split(":", 1)
+                name, *params = key.split(";")
+                fields[name.upper()] = (value.strip(), ";".join(params))
+            start_entry = fields.get("DTSTART")
+            if not start_entry:
+                continue
+            raw_start, start_params = start_entry
+            all_day = "VALUE=DATE" in start_params.upper() or re.fullmatch(r"\d{8}", raw_start) is not None
+            timezone_name = "Asia/Jakarta"
+            tz_match = re.search(r"TZID=([^;]+)", start_params, re.I)
+            if tz_match:
+                try:
+                    timezone_name = ZoneInfo(tz_match.group(1).strip('"')).key
+                except ZoneInfoNotFoundError:
+                    continue
+
+            def parse_ics_time(value: str, *, is_all_day: bool, zone_name: str) -> str:
+                if is_all_day:
+                    return datetime.strptime(value[:8], "%Y%m%d").date().isoformat()
+                if re.fullmatch(r"\d{8}T\d{6}Z", value):
+                    return datetime.strptime(value, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc).isoformat(timespec="seconds")
+                parsed = datetime.strptime(value[:15], "%Y%m%dT%H%M%S").replace(tzinfo=ZoneInfo(zone_name))
+                return parsed.isoformat(timespec="seconds")
+
+            try:
+                start_iso = parse_ics_time(raw_start, is_all_day=all_day, zone_name=timezone_name)
+                end_entry = fields.get("DTEND")
+                if end_entry:
+                    end_iso = parse_ics_time(end_entry[0], is_all_day=all_day, zone_name=timezone_name)
+                elif all_day:
+                    end_iso = (date.fromisoformat(start_iso) + timedelta(days=1)).isoformat()
+                else:
+                    end_iso = (datetime.fromisoformat(start_iso) + timedelta(minutes=30)).isoformat(timespec="seconds")
+            except ValueError:
+                continue
+            uid = fields.get("UID", (f"campus-{index}", ""))[0]
+            summary = fields.get("SUMMARY", ("Campus event", ""))[0]
+            results.append(
+                {
+                    "id": f"campus:{uid}",
+                    "title": summary.replace("\\,", ",").replace("\\;", ";").replace("\\n", " "),
+                    "start_iso": start_iso,
+                    "end_iso": end_iso,
+                    "all_day": all_day,
+                    "timezone": timezone_name,
+                    "source": "campus",
+                    "read_only": True,
+                    "url": fields.get("URL", ("", ""))[0] or None,
+                    "recurrence_rule": fields.get("RRULE", ("", ""))[0].removeprefix("RRULE:"),
+                }
+            )
+        return results[:500]
+
+    @staticmethod
+    def _calendar_feed_token_hash(token: str) -> str:
+        return hashlib.sha256(str(token).encode("utf-8")).hexdigest()
+
+    def create_calendar_feed_token(self) -> str:
+        self.ensure_schema()
+        token = secrets.token_urlsafe(36)
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "UPDATE calendar_feed_tokens SET revoked_at = ? WHERE revoked_at IS NULL",
+                    (_now_wib_str(),),
+                )
+                conn.execute(
+                    "INSERT INTO calendar_feed_tokens (token_hash, created_at) VALUES (?, ?)",
+                    (self._calendar_feed_token_hash(token), _now_wib_str()),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return token
+
+    def verify_calendar_feed_token(self, token: str) -> bool:
+        self.ensure_schema()
+        token_hash = self._calendar_feed_token_hash(token)
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT token_hash FROM calendar_feed_tokens WHERE token_hash = ? AND revoked_at IS NULL",
+                    (token_hash,),
+                ).fetchone()
+                if row is None:
+                    return False
+                conn.execute(
+                    "UPDATE calendar_feed_tokens SET last_used_at = ? WHERE token_hash = ?",
+                    (_now_wib_str(), token_hash),
+                )
+                conn.commit()
+                return True
+            finally:
+                conn.close()
+
+    def revoke_calendar_feed_tokens(self) -> int:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                cursor = conn.execute(
+                    "UPDATE calendar_feed_tokens SET revoked_at = ? WHERE revoked_at IS NULL",
+                    (_now_wib_str(),),
+                )
+                conn.commit()
+                return int(cursor.rowcount)
+            finally:
+                conn.close()
+
+    @staticmethod
+    def _ics_escape(value: Any) -> str:
+        return (
+            str(value or "")
+            .replace("\\", "\\\\")
+            .replace("\r", "")
+            .replace("\n", "\\n")
+            .replace(";", "\\;")
+            .replace(",", "\\,")
+        )
+
+    @staticmethod
+    def _ics_fold(lines: list[str]) -> list[str]:
+        folded: list[str] = []
+        for line in lines:
+            remaining = line
+            prefix = ""
+            while len((prefix + remaining).encode("utf-8")) > 75:
+                budget = 75 - len(prefix.encode("utf-8"))
+                chunk = ""
+                for char in remaining:
+                    if len((chunk + char).encode("utf-8")) > budget:
+                        break
+                    chunk += char
+                if not chunk:
+                    break
+                folded.append(prefix + chunk)
+                remaining = remaining[len(chunk) :]
+                prefix = " "
+            folded.append(prefix + remaining)
+        return folded
+
+    @staticmethod
+    def _ics_datetime(value: str, timezone_name: str, *, all_day: bool) -> str:
+        parsed = _parse_calendar_value(value, all_day=all_day)
+        if all_day:
+            assert isinstance(parsed, date)
+            return parsed.strftime("%Y%m%d")
+        assert isinstance(parsed, datetime)
+        zone = ZoneInfo(timezone_name)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=zone)
+        return parsed.astimezone(zone).strftime("%Y%m%dT%H%M%S")
+
+    def _ics_event_lines(
+        self,
+        *,
+        uid: str,
+        stamp: str,
+        title: str,
+        start_iso: str,
+        end_iso: str,
+        timezone_name: str,
+        all_day: bool,
+        recurrence_rule: str = "",
+        reminder_minutes: int = 0,
+        recurrence_id: str | None = None,
+        cancelled: bool = False,
+    ) -> list[str]:
+        start = self._ics_datetime(start_iso, timezone_name, all_day=all_day)
+        end = self._ics_datetime(end_iso, timezone_name, all_day=all_day)
+        lines = ["BEGIN:VEVENT", f"UID:{uid}", f"DTSTAMP:{stamp}"]
+        if recurrence_id:
+            rid = self._ics_datetime(recurrence_id, timezone_name, all_day=all_day)
+            lines.append(f"RECURRENCE-ID;VALUE=DATE:{rid}" if all_day else f"RECURRENCE-ID;TZID={timezone_name}:{rid}")
+        lines.extend(
+            [
+                f"DTSTART;VALUE=DATE:{start}" if all_day else f"DTSTART;TZID={timezone_name}:{start}",
+                f"DTEND;VALUE=DATE:{end}" if all_day else f"DTEND;TZID={timezone_name}:{end}",
+                f"SUMMARY:{self._ics_escape(title)}",
+            ]
+        )
+        if recurrence_rule:
+            lines.append(f"RRULE:{recurrence_rule}")
+        if cancelled:
+            lines.append("STATUS:CANCELLED")
+        if reminder_minutes > 0 and not cancelled:
+            lines.extend(
+                [
+                    "BEGIN:VALARM",
+                    f"TRIGGER:-PT{int(reminder_minutes)}M",
+                    "ACTION:DISPLAY",
+                    f"DESCRIPTION:{self._ics_escape(title)}",
+                    "END:VALARM",
+                ]
+            )
+        lines.append("END:VEVENT")
+        return lines
+
+    def build_combined_ics_feed(
+        self,
+        *,
+        tasks: list[dict[str, Any]] | None = None,
+        google_events: list[dict[str, Any]] | None = None,
+    ) -> str:
+        """Merge campus, AOI, selected Google events, and dated PocketDock tasks without private notes."""
         vevents: list[str] = []
         undira_ics = self.workspace_dir / "undira_schedule.ics"
         if undira_ics.is_file():
             try:
                 raw = undira_ics.read_text(encoding="utf-8", errors="replace")
-                vevents.extend(re.findall(r"BEGIN:VEVENT[\s\S]*?END:VEVENT", raw))
+                for event in re.findall(r"BEGIN:VEVENT[\s\S]*?END:VEVENT", raw):
+                    safe_event = re.sub(
+                        r"(?im)^(?:DESCRIPTION|COMMENT)(?:;[^:]*)?:.*(?:\r?\n[ \t].*)*\r?\n?",
+                        "",
+                        event,
+                    )
+                    vevents.append(safe_event)
             except OSError:
                 pass
 
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
         for ev in self.list_calendar_events():
-            s_clean = re.sub(r"[^0-9T]", "", ev["start_iso"])[:15]
-            if len(s_clean) == 8:
-                s_clean += "T090000"
-            elif len(s_clean) == 13:
-                s_clean += "00"
-            if len(s_clean) < 15:
-                continue
-            vevents.append(
-                "\n".join(
-                    [
-                        "BEGIN:VEVENT",
-                        f"UID:{ev['id']}@aoi.local",
-                        f"DTSTAMP:{stamp}",
-                        f"DTSTART;TZID=Asia/Jakarta:{s_clean}",
-                        f"SUMMARY:{ev['title']}",
-                        f"DESCRIPTION:{ev.get('notes', '')}",
-                        "END:VEVENT",
-                    ]
-                )
+            timezone_name = str(ev.get("timezone") or "Asia/Jakarta")
+            is_all_day = bool(ev.get("all_day"))
+            uid = f"{ev['id']}@aoi.local"
+            master_lines = self._ics_event_lines(
+                uid=uid,
+                stamp=stamp,
+                title=str(ev.get("title") or "Event"),
+                start_iso=str(ev["start_iso"]),
+                end_iso=str(ev["end_iso"]),
+                timezone_name=timezone_name,
+                all_day=is_all_day,
+                recurrence_rule=str(ev.get("recurrence_rule") or ""),
+                reminder_minutes=int(ev.get("reminder_minutes") or 0),
             )
+            exceptions = ev.get("exceptions") if isinstance(ev.get("exceptions"), list) else []
+            exdates: list[str] = []
+            for exception in exceptions:
+                if not isinstance(exception, dict):
+                    continue
+                occurrence_start = str(exception.get("occurrence_start") or "")
+                if not occurrence_start:
+                    continue
+                exdate = self._ics_datetime(occurrence_start, timezone_name, all_day=is_all_day)
+                exdates.append(exdate)
+            if exdates and str(ev.get("recurrence_rule") or ""):
+                exdate_line = ",".join(exdates)
+                marker = f"DTSTART;VALUE=DATE:" if is_all_day else f"DTSTART;TZID={timezone_name}:"
+                # EXDATE belongs next to DTSTART, before SUMMARY/alarms.
+                insert_at = next((i + 1 for i, line in enumerate(master_lines) if line.startswith(marker)), 3)
+                master_lines.insert(
+                    insert_at,
+                    f"EXDATE;VALUE=DATE:{exdate_line}" if is_all_day else f"EXDATE;TZID={timezone_name}:{exdate_line}",
+                )
+            vevents.append("\n".join(master_lines))
+
+            for exception in exceptions:
+                if not isinstance(exception, dict) or exception.get("cancelled"):
+                    continue
+                occurrence_start = str(exception.get("occurrence_start") or "")
+                if not occurrence_start:
+                    continue
+                overrides = exception.get("overrides") if isinstance(exception.get("overrides"), dict) else {}
+                vevents.append(
+                    "\n".join(
+                        self._ics_event_lines(
+                            uid=uid,
+                            stamp=stamp,
+                            title=str(overrides.get("title") or ev.get("title") or "Event"),
+                            start_iso=str(overrides.get("start_iso") or occurrence_start),
+                            end_iso=str(overrides.get("end_iso") or ev["end_iso"]),
+                            timezone_name=str(overrides.get("timezone") or timezone_name),
+                            all_day=bool(overrides.get("all_day", is_all_day)),
+                            reminder_minutes=int(overrides.get("reminder_minutes", ev.get("reminder_minutes") or 0)),
+                            recurrence_id=occurrence_start,
+                        )
+                    )
+                )
+            for exception in exceptions:
+                if not isinstance(exception, dict) or not exception.get("cancelled"):
+                    continue
+                occurrence_start = str(exception.get("occurrence_start") or "")
+                if not occurrence_start:
+                    continue
+                vevents.append(
+                    "\n".join(
+                        self._ics_event_lines(
+                            uid=uid,
+                            stamp=stamp,
+                            title=str(ev.get("title") or "Event"),
+                            start_iso=occurrence_start,
+                            end_iso=occurrence_start if is_all_day else str(ev["end_iso"]),
+                            timezone_name=timezone_name,
+                            all_day=is_all_day,
+                            recurrence_id=occurrence_start,
+                            cancelled=True,
+                        )
+                    )
+                )
+
+        for event in google_events or []:
+            if not isinstance(event, dict) or not event.get("start_iso") or not event.get("end_iso"):
+                continue
+            account_key = re.sub(r"[^A-Za-z0-9_-]", "_", str(event.get("account_key") or "google"))
+            calendar_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(event.get("calendar_id") or "calendar"))
+            external_id = re.sub(r"[^A-Za-z0-9_-]", "_", str(event.get("external_id") or event.get("id") or "event"))
+            uid = f"gcal-{account_key}-{calendar_id}-{external_id}@aoi.local"
+            timezone_name = str(event.get("timezone") or "Asia/Jakarta")
+            is_all_day = bool(event.get("all_day"))
+            rule = str(event.get("recurrence_rule") or "")
+            event_lines = self._ics_event_lines(
+                uid=uid,
+                stamp=stamp,
+                title=str(event.get("title") or "Google event"),
+                start_iso=str(event["start_iso"]),
+                end_iso=str(event["end_iso"]),
+                timezone_name=timezone_name,
+                all_day=is_all_day,
+                recurrence_rule=rule,
+            )
+            exceptions = event.get("exceptions") if isinstance(event.get("exceptions"), list) else []
+            if rule and exceptions:
+                exdates: list[str] = []
+                for exception in exceptions:
+                    if isinstance(exception, dict) and exception.get("occurrence_start"):
+                        exdates.append(self._ics_datetime(str(exception["occurrence_start"]), timezone_name, all_day=is_all_day))
+                if exdates:
+                    marker = "DTSTART;VALUE=DATE:" if is_all_day else f"DTSTART;TZID={timezone_name}:"
+                    insert_at = next((i + 1 for i, line in enumerate(event_lines) if line.startswith(marker)), 3)
+                    event_lines.insert(insert_at, f"EXDATE;VALUE=DATE:{','.join(exdates)}" if is_all_day else f"EXDATE;TZID={timezone_name}:{','.join(exdates)}")
+            vevents.append("\n".join(event_lines))
+            if rule:
+                for exception in exceptions:
+                    if not isinstance(exception, dict) or exception.get("cancelled"):
+                        continue
+                    occurrence_start = str(exception.get("occurrence_start") or "")
+                    overrides = exception.get("overrides") if isinstance(exception.get("overrides"), dict) else {}
+                    if not occurrence_start or not overrides.get("start_iso") or not overrides.get("end_iso"):
+                        continue
+                    vevents.append("\n".join(self._ics_event_lines(
+                        uid=uid,
+                        stamp=stamp,
+                        title=str(overrides.get("title") or event.get("title") or "Google event"),
+                        start_iso=str(overrides["start_iso"]),
+                        end_iso=str(overrides["end_iso"]),
+                        timezone_name=str(overrides.get("timezone") or timezone_name),
+                        all_day=bool(overrides.get("all_day", is_all_day)),
+                        recurrence_id=occurrence_start,
+                    )))
 
         for t in tasks or []:
             if not isinstance(t, dict) or not t.get("dueAt") or t.get("statusName") == "DONE":
@@ -660,18 +1507,17 @@ class ProactiveEngine:
             try:
                 dt = datetime.fromtimestamp(int(t["dueAt"]) / 1000.0, tz=WIB)
                 s_fmt = dt.strftime("%Y%m%dT%H%M%S")
-                vevents.append(
-                    "\n".join(
-                        [
-                            "BEGIN:VEVENT",
-                            f"UID:task-{t.get('id')}@aoi.local",
-                            f"DTSTAMP:{stamp}",
-                            f"DTSTART;TZID=Asia/Jakarta:{s_fmt}",
-                            f"SUMMARY:[Task] {t.get('title', 'Task')}",
-                            "END:VEVENT",
-                        ]
+                vevents.append("\n".join(
+                    self._ics_event_lines(
+                        uid=f"task-{t.get('id')}@aoi.local",
+                        stamp=stamp,
+                        title=f"[Task] {t.get('title', 'Task')}",
+                        start_iso=dt.isoformat(timespec="seconds"),
+                        end_iso=(dt + timedelta(minutes=30)).isoformat(timespec="seconds"),
+                        timezone_name="Asia/Jakarta",
+                        all_day=False,
                     )
-                )
+                ))
             except Exception:
                 continue
 
@@ -682,7 +1528,10 @@ class ProactiveEngine:
             "X-WR-CALNAME:AOI — UNDIRA & Personal",
             "X-WR-TIMEZONE:Asia/Jakarta",
         ]
-        return "\n".join(header + vevents + ["END:VCALENDAR", ""])
+        full_lines = header
+        for event in vevents:
+            full_lines.extend(event.splitlines())
+        return "\r\n".join(self._ics_fold(full_lines + ["END:VCALENDAR"])) + "\r\n"
 
     def fetch_gmail_digest(self, limit: int = 8) -> dict[str, Any]:
         """Optional read-only Gmail IMAP digest when GMAIL_ADDRESS & GMAIL_APP_PASSWORD are set."""

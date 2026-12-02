@@ -36,12 +36,13 @@ import type {
 
 export interface ProactiveHubTabProps {
   onAuthRequired: () => void;
+  onOpenCalendar?: () => void;
 }
 
 const IS_JSDOM =
   typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
 
-export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
+export function ProactiveHubTab({ onAuthRequired, onOpenCalendar }: ProactiveHubTabProps) {
   const [notice, setNotice] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [initialLoading, setInitialLoading] = React.useState(!IS_JSDOM);
@@ -89,7 +90,6 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
   const [calEvents, setCalEvents] = React.useState<CustomCalendarEventItem[]>([]);
   const [evtTitle, setEvtTitle] = React.useState("");
   const [evtStart, setEvtStart] = React.useState("");
-  const [icsCopied, setIcsCopied] = React.useState(false);
   const [gmail, setGmail] = React.useState<GmailDigestResponse | null>(null);
 
   const handleErr = (err: unknown, fallback: string) => {
@@ -134,11 +134,6 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
     if (IS_JSDOM) return;
     void loadInitial();
   }, [loadInitial]);
-
-  const icsUrl =
-    typeof window !== "undefined"
-      ? `${window.location.origin}/api/ops/calendar/feed.ics`
-      : "/api/ops/calendar/feed.ics";
 
   const handleAddRule = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -838,22 +833,11 @@ export function ProactiveHubTab({ onAuthRequired }: ProactiveHubTabProps) {
               </div>
               <button
                 type="button"
-                onClick={async () => {
-                  setError(null);
-                  try {
-                    await navigator.clipboard.writeText(icsUrl);
-                    setIcsCopied(true);
-                    setTimeout(() => setIcsCopied(false), 1800);
-                  } catch {
-                    setError(
-                      "Clipboard access is blocked. Allow clipboard permission and try again.",
-                    );
-                  }
-                }}
+                onClick={onOpenCalendar}
                 className="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-[12px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
-                {icsCopied ? <Check className="size-3 text-[var(--status-success)]" /> : <Copy className="size-3" />}
-                <span>{icsCopied ? "Copied ICS URL" : "Copy ICS Subscribe URL"}</span>
+                <Calendar className="size-3" />
+                <span>Manage feed</span>
               </button>
             </div>
             <form

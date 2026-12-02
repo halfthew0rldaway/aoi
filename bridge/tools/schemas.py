@@ -607,14 +607,37 @@ FRIDAY_TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
+            "name": "get_aoi_schedule",
+            "description": (
+                "Read Bleu's current AOI calendar and PocketDock schedule for a bounded time range. Includes native AOI events, "
+                "open task deadlines, campus schedule, and selected cached Google Calendar events with their source and sync freshness. "
+                "This is read-only and does not write calendar items or personal memory. Use ISO 8601 with a timezone for exact ranges; "
+                "Asia/Jakarta (+07:00) is the default when the requested range is a local date."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "start_iso": {"type": "string", "description": "Inclusive ISO 8601 start date-time or date"},
+                    "end_iso": {"type": "string", "description": "Exclusive ISO 8601 end date-time or date"},
+                    "limit": {"type": "integer", "description": "Maximum returned events (1-100); defaults to 50"},
+                    "include_system": {"type": "boolean", "description": "Include recurring AOI automation windows when the user asks about automation schedules"},
+                },
+                "required": ["start_iso", "end_iso"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "manage_pocketdock_tasks",
-            "description": "List, add, or complete Bleu's PocketDock tasks.",
+            "description": "List, add, or complete Bleu's PocketDock tasks. For a reminder or scheduled task, supply due_at as an ISO 8601 date-time with a timezone (for example 2026-12-03T20:00:00+07:00).",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "enum": ["list", "add", "complete"]},
                     "title": {"type": "string"},
                     "priority": {"type": "integer"},
+                    "due_at": {"type": "string", "description": "Optional ISO 8601 due date-time with offset; use Asia/Jakarta (+07:00) for local reminders."},
                 },
                 "required": ["action"],
             },

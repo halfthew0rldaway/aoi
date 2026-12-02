@@ -1203,6 +1203,7 @@ export type AutomationJobItem = {
   label: string;
   schedule: string;
   enabled: boolean;
+  run_available?: boolean;
   last_run?: AutomationRunRecord | null;
 };
 
@@ -1218,6 +1219,73 @@ export type AutomationsOverviewResponse = {
   jobs: AutomationJobItem[];
   services: ServiceHealthItem[];
   recent_runs: AutomationRunRecord[];
+  checked_at: string;
+};
+
+export type WorkerActivityStatus =
+  | "idle"
+  | "scheduled"
+  | "queued"
+  | "running"
+  | "waiting_resources"
+  | "waiting_authorization"
+  | "retrying"
+  | "paused"
+  | "completed"
+  | "partially_completed"
+  | "failed"
+  | "cancelled"
+  | "stale"
+  | "unknown";
+
+export type WorkerActivityItem = {
+  id: string;
+  name: string;
+  purpose: string;
+  status: WorkerActivityStatus;
+  activity: string | null;
+  progress: number | null;
+  completed_units: Record<string, number> | null;
+  remaining_units: Record<string, number> | null;
+  stage: string | null;
+  elapsed_ms: number | null;
+  last_success: string | null;
+  schedule: string | null;
+  recent_errors: Array<{ summary: string; at: string | null }>;
+  source: string | null;
+  batch_id?: string | null;
+  resource_deferral?: string;
+};
+
+export type WorkerActivityDay = {
+  date: string;
+  automations: number;
+  intel_ingestion: number;
+  research: number;
+};
+
+export type WorkerActivityRun = {
+  id: number;
+  job_id: string;
+  status: string;
+  summary: string;
+  duration_ms: number;
+  ran_at: string;
+  source?: string;
+  started_at?: string;
+  finished_at?: string | null;
+};
+
+export type WorkerActivityResponse = {
+  ok: boolean;
+  workers: WorkerActivityItem[];
+  recent_runs: WorkerActivityRun[];
+  activity_days: WorkerActivityDay[];
+  resource: {
+    status: string;
+    workload: string | null;
+    reason: string | null;
+  };
   checked_at: string;
 };
 
@@ -1519,7 +1587,73 @@ export type CustomCalendarEventItem = {
   start_iso: string;
   end_iso: string;
   notes: string;
+  all_day?: boolean;
+  timezone?: string;
+  recurrence_rule?: string;
+  reminder_minutes?: number;
+  task_id?: string | null;
+  revision?: number | string;
+  updated_at?: string;
+  exceptions?: Array<{
+    occurrence_start: string;
+    cancelled: boolean;
+    overrides?: Partial<CustomCalendarEventItem>;
+  }>;
+  source?: "aoi" | string;
+  read_only?: boolean;
+  url?: string | null;
   created_at?: string;
+};
+
+export type UnifiedCalendarEvent = CustomCalendarEventItem & {
+  source: "aoi" | "task" | "campus" | "google" | "system" | string;
+  read_only?: boolean;
+  account_key?: string;
+  account_label?: string;
+  calendar_id?: string;
+  calendar_name?: string;
+  external_id?: string;
+  schedule_detail?: string;
+  last_sync_at?: string | null;
+  stale?: boolean;
+};
+
+export type UnifiedCalendarSnapshot = {
+  ok: boolean;
+  events: CustomCalendarEventItem[];
+  tasks: PocketDockTask[];
+  task_source: string;
+  system_schedules: UnifiedCalendarEvent[];
+  campus_events: UnifiedCalendarEvent[];
+  google_events: UnifiedCalendarEvent[];
+  google_status: {
+    available?: boolean;
+    accounts?: Array<{
+      account_key: string;
+      label: string;
+      connected: boolean;
+      calendar_access: boolean;
+      calendars: Array<{
+        id: string;
+        name: string;
+        selected: boolean;
+        last_sync_at?: string | null;
+        last_error?: string | null;
+      }>;
+    }>;
+  };
+};
+
+export type GoogleCalendarRecord = {
+  id: string;
+  name: string;
+  timezone: string;
+  color_id?: string | null;
+  primary_calendar: boolean;
+  selected: boolean;
+  access_role: string;
+  last_sync_at?: string | null;
+  last_error?: string | null;
 };
 
 export type GithubActivityResponse = {
@@ -2030,6 +2164,7 @@ export type GoogleAccountRecord = {
   display_name?: string | null;
   status: "disconnected" | "connected" | "expired" | string;
   connected: boolean;
+  calendar_access?: boolean;
   scopes: string[];
   has_write_scope: boolean;
   indexing_enabled: boolean;

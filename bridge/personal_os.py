@@ -834,6 +834,7 @@ class PersonalOSEngine:
         source: str = "proactive_engine",
         dedup_hint: str = "",
         respect_quiet_hours: bool = True,
+        deduplicate_forever: bool = False,
     ) -> dict[str, Any]:
         self.ensure_schema()
         top = topic.strip().lower() or "general"
@@ -858,11 +859,17 @@ class PersonalOSEngine:
                 if adjusted_score < 0.35 and urg not in {"high", "critical"}:
                     return {"ok": True, "suppressed": True, "reason": "low_relevance_after_feedback"}
 
-                cutoff = (now_dt - timedelta(minutes=pref["cooldown_minutes"])).isoformat(timespec="seconds")
-                recent = conn.execute(
-                    "SELECT id FROM proactive_notifications WHERE dedup_key = ? AND created_at >= ? LIMIT 1",
-                    (dedup_key, cutoff),
-                ).fetchone()
+                if deduplicate_forever:
+                    recent = conn.execute(
+                        "SELECT id FROM proactive_notifications WHERE dedup_key = ? LIMIT 1",
+                        (dedup_key,),
+                    ).fetchone()
+                else:
+                    cutoff = (now_dt - timedelta(minutes=pref["cooldown_minutes"])).isoformat(timespec="seconds")
+                    recent = conn.execute(
+                        "SELECT id FROM proactive_notifications WHERE dedup_key = ? AND created_at >= ? LIMIT 1",
+                        (dedup_key, cutoff),
+                    ).fetchone()
                 if recent:
                     return {"ok": True, "suppressed": True, "reason": "cooldown_dedup", "existing_id": recent["id"]}
 

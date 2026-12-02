@@ -249,6 +249,7 @@ def test_google_multi_account_namespace_isolation_injection_guard_and_purge(
     assert "code_challenge_method=S256" in start_personal["authorization_url"]
     assert "drive.readonly" in start_personal["authorization_url"]
     assert "drive.file" not in start_personal["authorization_url"]
+    assert "calendar.readonly" in start_personal["authorization_url"]
 
     # Incremental write upgrade explicitly adds drive.file
     start_write = gw.start_oauth_flow("personal_drive", include_write_scope=True)

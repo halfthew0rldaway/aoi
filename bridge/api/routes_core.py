@@ -39,6 +39,7 @@ from cli_runner import (
 from friday_chat import get_chat_status, stream_friday_chat
 from intel_engine import check_resource_guard
 from live_telemetry import _now_wib_iso, _run_cli_path, probe_tailscale_nodes
+from pocketdock_repository import PocketDockRepository
 from runtime_resources import ResourceAdmissionDenied
 from voice_engine import VOICE_CATALOG, synthesize_speech_with_meta, transcribe_audio
 from web_intelligence import route_research_mode
@@ -56,6 +57,13 @@ def build_router(ctx: AppContext) -> APIRouter:
     intel_engine = ctx.intel_engine
     second_brain = ctx.second_brain
     ops_engine = ctx.ops_engine
+    pocketdock_repository = PocketDockRepository(
+        base_url=resolved_pd_url,
+        api_key=resolved_pd_key,
+        store=store,
+        ops_engine=ops_engine,
+        live_mode=resolved_live,
+    )
     proactive_engine = ctx.proactive_engine
     learning_engine = ctx.learning_engine
     vector_engine = ctx.vector_engine
@@ -479,71 +487,15 @@ def build_router(ctx: AppContext) -> APIRouter:
 
     @router.get("/api/pocketdock/tasks")
     async def get_pocketdock_tasks() -> dict[str, Any]:
-        try:
-            async with httpx.AsyncClient(timeout=3.0) as client:
-                resp = await client.get(f"{resolved_pd_url}/api/v1/tasks", headers=_pd_headers())
-                resp.raise_for_status()
-                data = resp.json()
-                tasks = data.get("tasks", data) if isinstance(data, dict) else data
-                return {
-                    "ok": True,
-                    "reachable": True,
-                    "tasks": tasks if isinstance(tasks, list) else [],
-                }
-        except (httpx.RequestError, httpx.HTTPStatusError, ValueError):
-            fallback_tasks = (
-                ops_engine.list_pocketdock_tasks()
-                if resolved_live
-                else store.list_ephemeral_tasks()
-            )
-            return {
-                "ok": True,
-                "reachable": False,
-                "tasks": fallback_tasks,
-            }
+        result = await pocketdock_repository.list_tasks()
+        return {"ok": True, **result}
 
     @router.post("/api/pocketdock/push", dependencies=[Depends(require_auth)])
     async def post_pocketdock_push(body: PocketDockPushRequest) -> dict[str, Any]:
         try:
-            normalized_tasks = store.normalize_ephemeral_tasks(body.tasks)
+            return {"ok": True, **(await pocketdock_repository.push_tasks(body.tasks))}
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-        try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
-                push_resp = await client.post(
-                    f"{resolved_pd_url}/api/v1/sync/push",
-                    headers=_pd_headers(),
-                    json={"tasks": normalized_tasks},
-                )
-                push_resp.raise_for_status()
-                list_resp = await client.get(
-                    f"{resolved_pd_url}/api/v1/tasks",
-                    headers=_pd_headers(),
-                )
-                list_resp.raise_for_status()
-                list_data = list_resp.json()
-                tasks = list_data.get("tasks", list_data) if isinstance(list_data, dict) else list_data
-                return {
-                    "ok": True,
-                    "reachable": True,
-                    "applied": len(normalized_tasks),
-                    "tasks": tasks if isinstance(tasks, list) else [],
-                }
-        except (httpx.RequestError, httpx.HTTPStatusError, ValueError):
-            try:
-                if resolved_live:
-                    applied, tasks = ops_engine.upsert_pocketdock_tasks(normalized_tasks)
-                else:
-                    applied, tasks = store.upsert_ephemeral_tasks(normalized_tasks)
-            except ValueError as exc:
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
-            return {
-                "ok": True,
-                "reachable": False,
-                "applied": applied,
-                "tasks": tasks,
-            }
 
     @router.get("/api/voice/voices")
     async def get_voice_catalog() -> dict[str, Any]:

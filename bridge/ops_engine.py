@@ -59,6 +59,21 @@ def _now_wib_str() -> str:
     return _now_wib().strftime("%Y-%m-%d %H:%M:%S WIB")
 
 
+def _parse_wib_datetime(raw: str | None) -> datetime | None:
+    value = str(raw or "").strip()
+    if not value:
+        return None
+    if value.endswith(" WIB"):
+        value = value[:-4]
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=WIB)
+    return parsed.astimezone(WIB)
+
+
 def _redact_secrets(text: str) -> str:
     return _SECRET_REDACT_RE.sub("[REDACTED]", text)
 
@@ -235,6 +250,9 @@ class OpsEngine:
                 return
             conn = self._connect()
             try:
+                had_activity_table = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'worker_activity_days'"
+                ).fetchone() is not None
                 conn.executescript(
                     """
                     CREATE TABLE IF NOT EXISTS chat_threads (
@@ -280,11 +298,20 @@ class OpsEngine:
                         status TEXT NOT NULL,
                         summary TEXT NOT NULL,
                         duration_ms INTEGER NOT NULL DEFAULT 0,
-                        ran_at TEXT NOT NULL
+                        ran_at TEXT NOT NULL,
+                        source TEXT NOT NULL DEFAULT 'manual',
+                        started_at TEXT NOT NULL DEFAULT '',
+                        finished_at TEXT
                     );
                     CREATE TABLE IF NOT EXISTS ops_kv (
                         key TEXT PRIMARY KEY,
                         value TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS worker_activity_days (
+                        day TEXT NOT NULL,
+                        category TEXT NOT NULL,
+                        count INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY (day, category)
                     );
                     CREATE TABLE IF NOT EXISTS pocketdock_tasks (
                         id TEXT PRIMARY KEY,
@@ -293,6 +320,42 @@ class OpsEngine:
                     );
                     """
                 )
+                automation_columns = {
+                    str(row["name"])
+                    for row in conn.execute("PRAGMA table_info(automation_runs)").fetchall()
+                }
+                if "source" not in automation_columns:
+                    conn.execute("ALTER TABLE automation_runs ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'")
+                if "started_at" not in automation_columns:
+                    conn.execute("ALTER TABLE automation_runs ADD COLUMN started_at TEXT NOT NULL DEFAULT ''")
+                if "finished_at" not in automation_columns:
+                    conn.execute("ALTER TABLE automation_runs ADD COLUMN finished_at TEXT")
+                conn.execute("UPDATE automation_runs SET started_at = ran_at WHERE started_at = ''")
+                now_iso = _now_wib().isoformat(timespec="seconds")
+                interrupted_rows = conn.execute(
+                    "SELECT id, started_at FROM automation_runs WHERE status = 'running'"
+                ).fetchall()
+                for row in interrupted_rows:
+                    started = _parse_wib_datetime(str(row["started_at"] or ""))
+                    elapsed = int(max(0.0, (_now_wib() - started).total_seconds() * 1000)) if started else 0
+                    conn.execute(
+                        "UPDATE automation_runs SET status = 'interrupted', summary = 'Process exited before run completed', duration_ms = ?, finished_at = ? WHERE id = ?",
+                        (elapsed, now_iso, row["id"]),
+                    )
+                conn.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_automation_runs_active_job ON automation_runs(job_id) WHERE status = 'running'"
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_automation_runs_started ON automation_runs(started_at DESC)"
+                )
+                if not had_activity_table:
+                    historical_runs = conn.execute(
+                        "SELECT started_at, ran_at FROM automation_runs"
+                    ).fetchall()
+                    for row in historical_runs:
+                        started = _parse_wib_datetime(str(row["started_at"] or row["ran_at"] or ""))
+                        if started:
+                            self._increment_activity_day(conn, started.date().isoformat(), "automations")
                 telegram_columns = {
                     str(row["name"])
                     for row in conn.execute("PRAGMA table_info(telegram_events)").fetchall()
@@ -305,6 +368,13 @@ class OpsEngine:
                 self._schema_ready = True
             finally:
                 conn.close()
+
+    @staticmethod
+    def _increment_activity_day(conn: sqlite3.Connection, day: str, category: str) -> None:
+        conn.execute(
+            "INSERT INTO worker_activity_days (day, category, count) VALUES (?, ?, 1) ON CONFLICT(day, category) DO UPDATE SET count = count + 1",
+            (day, category),
+        )
 
     # ── 0. Persistent Local PocketDock Fallback Queue (Live VPS Mode) ─────────
 
@@ -1701,14 +1771,106 @@ class OpsEngine:
 
     # ── 6. Automations Studio, Live Service Logs & Online SQLite Backup ───────
 
+    def start_automation_run(self, job_id: str, source: str = "manual") -> dict[str, Any] | None:
+        self.ensure_schema()
+        clean_job_id = str(job_id or "").strip()[:80]
+        if not clean_job_id:
+            raise ValueError("Automation job id is required")
+        clean_source = str(source or "manual").strip().lower()[:24]
+        if clean_source not in {"manual", "scheduled", "friday"}:
+            raise ValueError("Automation source must be manual, scheduled, or friday")
+        start_time = _now_wib().astimezone(WIB)
+        started_at = start_time.isoformat(timespec="seconds")
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                active = conn.execute(
+                    "SELECT id FROM automation_runs WHERE job_id = ? AND status = 'running' LIMIT 1",
+                    (clean_job_id,),
+                ).fetchone()
+                if active:
+                    conn.rollback()
+                    return None
+                cur = conn.execute(
+                    "INSERT INTO automation_runs (job_id, status, summary, duration_ms, ran_at, source, started_at) VALUES (?, 'running', 'Running', 0, ?, ?, ?)",
+                    (clean_job_id, _now_wib_str(), clean_source, started_at),
+                )
+                self._increment_activity_day(conn, start_time.date().isoformat(), "automations")
+                conn.execute(
+                    "DELETE FROM automation_runs WHERE status != 'running' AND id NOT IN (SELECT id FROM automation_runs ORDER BY id DESC LIMIT 5000)"
+                )
+                conn.commit()
+                run_id = int(cur.lastrowid)
+            except sqlite3.IntegrityError:
+                conn.rollback()
+                return None
+            finally:
+                conn.close()
+        return {
+            "id": run_id,
+            "job_id": clean_job_id,
+            "status": "running",
+            "source": clean_source,
+            "started_at": started_at,
+            "duration_ms": 0,
+        }
+
+    def finish_automation_run(self, run_id: int, status: str, summary: str) -> None:
+        self.ensure_schema()
+        terminal_status = str(status or "").strip().lower()
+        if terminal_status not in {"ok", "error", "deferred", "cancelled", "interrupted"}:
+            raise ValueError("Invalid terminal automation status")
+        finished_at = _now_wib()
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT started_at, status FROM automation_runs WHERE id = ?",
+                    (int(run_id),),
+                ).fetchone()
+                if row is None:
+                    raise KeyError(f"Automation run {run_id} was not found")
+                if str(row["status"]) != "running":
+                    return
+                started_at = _parse_wib_datetime(str(row["started_at"] or ""))
+                duration_ms = int(max(0.0, (finished_at - started_at).total_seconds() * 1000)) if started_at else 0
+                conn.execute(
+                    "UPDATE automation_runs SET status = ?, summary = ?, duration_ms = ?, finished_at = ?, ran_at = ? WHERE id = ? AND status = 'running'",
+                    (
+                        terminal_status,
+                        str(summary or "")[:280],
+                        duration_ms,
+                        finished_at.isoformat(timespec="seconds"),
+                        finished_at.strftime("%Y-%m-%d %H:%M:%S WIB"),
+                        int(run_id),
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
     def record_automation_run(self, job_id: str, status: str, summary: str, duration_ms: int) -> None:
         self.ensure_schema()
+        now = _now_wib().astimezone(WIB)
         with self._lock:
             conn = self._connect()
             try:
                 conn.execute(
-                    "INSERT INTO automation_runs (job_id, status, summary, duration_ms, ran_at) VALUES (?, ?, ?, ?, ?)",
-                    (job_id, status, summary[:280], max(0, int(duration_ms)), _now_wib_str()),
+                    "INSERT INTO automation_runs (job_id, status, summary, duration_ms, ran_at, source, started_at, finished_at) VALUES (?, ?, ?, ?, ?, 'manual', ?, ?)",
+                    (
+                        job_id,
+                        status,
+                        summary[:280],
+                        max(0, int(duration_ms)),
+                        now.strftime("%Y-%m-%d %H:%M:%S WIB"),
+                        now.isoformat(timespec="seconds"),
+                        now.isoformat(timespec="seconds"),
+                    ),
+                )
+                self._increment_activity_day(conn, now.date().isoformat(), "automations")
+                conn.execute(
+                    "DELETE FROM automation_runs WHERE id NOT IN (SELECT id FROM automation_runs ORDER BY id DESC LIMIT 5000)"
                 )
                 conn.commit()
             finally:
@@ -1753,6 +1915,109 @@ class OpsEngine:
             )
         return results
 
+    @staticmethod
+    def _automation_job_catalog(intel_auto_enabled: bool = False) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": "intel_crawl",
+                "label": "Autonomous Intel Crawl",
+                "schedule": "Every 30m (guarded)" if intel_auto_enabled else "Manual / Standby",
+                "enabled": intel_auto_enabled,
+                "run_available": True,
+            },
+            {
+                "id": "morning_brief",
+                "label": "Morning Brief + Telegram Push",
+                "schedule": "Daily 06:30 WIB + on-demand",
+                "enabled": True,
+                "run_available": True,
+            },
+            {
+                "id": "commute_refresh",
+                "label": "Pekayon–Cikarang Utara Commute Radar",
+                "schedule": "On-demand · 15m Open-Meteo / 3h BMKG cache",
+                "enabled": True,
+                "run_available": True,
+            },
+            {
+                "id": "telegram_inbound",
+                "label": "Telegram → Second Brain Mirror",
+                "schedule": "On-demand + OpenClaw media mirror",
+                "enabled": True,
+                "run_available": True,
+            },
+            {
+                "id": "dream_consolidation",
+                "label": "Memory Consolidation & Gap Scan",
+                "schedule": "Every 6h in AOI · system timer may also run",
+                "enabled": True,
+                "run_available": True,
+            },
+            {
+                "id": "knowledge_curation",
+                "label": "Knowledge Curation",
+                "schedule": "Daily 03:30 · Sunday 04:00 WIB (resource guarded)",
+                "enabled": True,
+                "run_available": True,
+            },
+            {
+                "id": "personal_os_cycle",
+                "label": "Personal OS Refresh & Proactive Checks",
+                "schedule": "Every 15m while AOI is running",
+                "enabled": True,
+                "run_available": False,
+            },
+            {
+                "id": "sqlite_backup",
+                "label": "Online SQLite Snapshot Backup",
+                "schedule": "Daily 03:30 WIB (aoi-backup.timer · keeps 7)",
+                "enabled": True,
+                "run_available": True,
+            },
+        ]
+
+    def get_calendar_schedules(self, *, intel_auto_enabled: bool = False) -> list[dict[str, Any]]:
+        """Return only recurring system windows with an explicit runtime schedule."""
+        today = _now_wib().date()
+        next_sunday = today + timedelta(days=(6 - today.weekday()) % 7)
+
+        def schedule(
+            job_id: str,
+            title: str,
+            start_date: Any,
+            start_time: str,
+            duration_minutes: int,
+            recurrence_rule: str,
+            detail: str,
+        ) -> dict[str, Any]:
+            start = datetime.fromisoformat(f"{start_date.isoformat()}T{start_time}:00").replace(tzinfo=WIB)
+            end = start + timedelta(minutes=duration_minutes)
+            return {
+                "id": f"system:{job_id}:{start_time}:{recurrence_rule}",
+                "title": title,
+                "start_iso": start.isoformat(timespec="seconds"),
+                "end_iso": end.isoformat(timespec="seconds"),
+                "all_day": False,
+                "timezone": "Asia/Jakarta",
+                "recurrence_rule": recurrence_rule,
+                "source": "system",
+                "read_only": True,
+                "schedule_detail": detail,
+            }
+
+        jobs = {item["id"] for item in self._automation_job_catalog(intel_auto_enabled) if item.get("enabled")}
+        events: list[dict[str, Any]] = []
+        if "morning_brief" in jobs:
+            events.append(schedule("morning_brief", "Morning brief · scheduled window", today, "06:30", 15, "FREQ=DAILY", "Daily at 06:30 WIB"))
+        if "dream_consolidation" in jobs:
+            events.append(schedule("dream_consolidation", "Memory consolidation · scheduled window", today, "00:00", 35, "FREQ=HOURLY;INTERVAL=6", "Every six hours, guarded by available resources"))
+        if "knowledge_curation" in jobs:
+            events.append(schedule("knowledge_curation", "Knowledge curation · daily window", today, "03:25", 33, "FREQ=DAILY", "Daily 03:25–03:58 WIB, resource guarded"))
+            events.append(schedule("knowledge_curation", "Knowledge curation · weekly review", next_sunday, "04:00", 35, "FREQ=WEEKLY;BYDAY=SU", "Sundays 04:00–04:35 WIB, resource guarded"))
+        if "sqlite_backup" in jobs:
+            events.append(schedule("sqlite_backup", "AOI database backup · scheduled window", today, "03:30", 15, "FREQ=DAILY", "Daily at 03:30 WIB"))
+        return events
+
     def get_automations_overview(self, intel_auto_enabled: bool = False) -> dict[str, Any]:
         self.ensure_schema()
         with self._lock:
@@ -1761,7 +2026,7 @@ class OpsEngine:
                 runs = [
                     dict(r)
                     for r in conn.execute(
-                        "SELECT id, job_id, status, summary, duration_ms, ran_at FROM automation_runs ORDER BY id DESC LIMIT 20"
+                        "SELECT id, job_id, status, summary, duration_ms, ran_at, source, started_at, finished_at FROM automation_runs ORDER BY id DESC LIMIT 20"
                     ).fetchall()
                 ]
             finally:
@@ -1772,50 +2037,9 @@ class OpsEngine:
             if r["job_id"] not in last_by_job:
                 last_by_job[r["job_id"]] = r
 
-        jobs = [
-            {
-                "id": "intel_crawl",
-                "label": "Autonomous Intel Crawl",
-                "schedule": "Every 30m (guarded)" if intel_auto_enabled else "Manual / Standby",
-                "enabled": intel_auto_enabled,
-                "last_run": last_by_job.get("intel_crawl"),
-            },
-            {
-                "id": "morning_brief",
-                "label": "Morning Brief + Telegram Push",
-                "schedule": "Daily 06:30 WIB + on-demand",
-                "enabled": True,
-                "last_run": last_by_job.get("morning_brief"),
-            },
-            {
-                "id": "commute_refresh",
-                "label": "Pekayon–Cikarang Utara Commute Radar",
-                "schedule": "On-demand · 15m Open-Meteo / 3h BMKG cache",
-                "enabled": True,
-                "last_run": last_by_job.get("commute_refresh"),
-            },
-            {
-                "id": "telegram_inbound",
-                "label": "Telegram → Second Brain Mirror",
-                "schedule": "On-demand + OpenClaw media mirror",
-                "enabled": True,
-                "last_run": last_by_job.get("telegram_inbound"),
-            },
-            {
-                "id": "dream_consolidation",
-                "label": "Nightly Dream Consolidation & Gap Scan",
-                "schedule": "Daily 02:30 WIB (aoi-dream.timer)",
-                "enabled": True,
-                "last_run": last_by_job.get("dream_consolidation"),
-            },
-            {
-                "id": "sqlite_backup",
-                "label": "Online SQLite Snapshot Backup",
-                "schedule": "Daily 03:30 WIB (aoi-backup.timer · keeps 7)",
-                "enabled": True,
-                "last_run": last_by_job.get("sqlite_backup"),
-            },
-        ]
+        jobs = self._automation_job_catalog(intel_auto_enabled)
+        for job in jobs:
+            job["last_run"] = last_by_job.get(job["id"])
 
         return {
             "ok": True,
@@ -1823,6 +2047,219 @@ class OpsEngine:
             "services": self._probe_services(),
             "recent_runs": runs,
             "checked_at": _now_wib_str(),
+        }
+
+    def get_worker_activity(
+        self,
+        *,
+        intel_engine: Any | None = None,
+        web_intel: Any | None = None,
+    ) -> dict[str, Any]:
+        self.ensure_schema()
+        now = _now_wib().astimezone(WIB)
+        with self._lock:
+            conn = self._connect()
+            try:
+                runs = [
+                    dict(row)
+                    for row in conn.execute(
+                        "SELECT id, job_id, status, summary, duration_ms, ran_at, source, started_at, finished_at FROM automation_runs ORDER BY id DESC LIMIT 200"
+                    ).fetchall()
+                ]
+                daily_rows = [
+                    dict(row)
+                    for row in conn.execute(
+                        "SELECT day, category, count FROM worker_activity_days WHERE day >= ?",
+                        ((now.date() - timedelta(days=83)).isoformat(),),
+                    ).fetchall()
+                ]
+            finally:
+                conn.close()
+
+        intel_snapshot: dict[str, Any] = {}
+        if intel_engine is not None:
+            try:
+                intel_snapshot = intel_engine.get_execution_snapshot()
+            except (AttributeError, OSError, sqlite3.Error):
+                intel_snapshot = {"progress": dict(getattr(intel_engine, "live_progress", {}) or {}), "batches": []}
+        progress = intel_snapshot.get("progress") if isinstance(intel_snapshot.get("progress"), dict) else {}
+        intel_auto = bool(progress.get("auto_scheduler"))
+        catalog = {str(job["id"]): job for job in self._automation_job_catalog(intel_auto)}
+        resource_stats = self.resource_coordinator.get_stats() if self.resource_coordinator is not None else {}
+        resource_decision = resource_stats.get("last_decision") if isinstance(resource_stats.get("last_decision"), dict) else {}
+        by_job: dict[str, list[dict[str, Any]]] = {}
+        for run in runs:
+            by_job.setdefault(str(run["job_id"]), []).append(run)
+
+        workers: list[dict[str, Any]] = []
+        for job_id in [*catalog, *(key for key in by_job if key not in catalog)]:
+            job_runs = by_job.get(job_id, [])
+            latest = job_runs[0] if job_runs else {}
+            job = catalog.get(job_id) or {
+                "id": job_id,
+                "label": job_id.replace("_", " ").title(),
+                "schedule": "On demand",
+                "enabled": True,
+                "run_available": False,
+            }
+            started = _parse_wib_datetime(str(latest.get("started_at") or latest.get("ran_at") or ""))
+            last_success = next((row for row in job_runs if row.get("status") == "ok"), None)
+            errors = [
+                {"summary": str(row.get("summary") or "")[:180], "at": row.get("finished_at") or row.get("ran_at")}
+                for row in job_runs
+                if row.get("status") == "error"
+            ][:3]
+            latest_status = str(latest.get("status") or "unknown")
+            status = {
+                "running": "running",
+                "error": "failed",
+                "interrupted": "stale",
+                "deferred": "waiting_resources",
+                "cancelled": "cancelled",
+            }.get(latest_status)
+            if status is None:
+                scheduled = bool(job.get("enabled")) and str(job.get("schedule")) != "Manual / Standby"
+                status = "scheduled" if scheduled else "idle"
+            worker = {
+                    "id": job_id,
+                    "name": job["label"],
+                    "purpose": job["label"],
+                    "status": status,
+                    "activity": str(latest.get("summary") or "") if status == "running" and latest else None,
+                    "progress": None,
+                    "completed_units": None,
+                    "remaining_units": None,
+                    "stage": None,
+                    "elapsed_ms": int(max(0.0, (now - started).total_seconds() * 1000)) if started and status == "running" else None,
+                    "last_success": (last_success or {}).get("finished_at") or (last_success or {}).get("ran_at"),
+                    "schedule": job.get("schedule"),
+                    "run_available": bool(job.get("run_available")),
+                    "recent_errors": errors,
+                    "source": latest.get("source") if latest else None,
+                }
+            resource_job_aliases = {
+                "knowledge_curation": {"intel_curation_daily", "intel_curation_weekly"},
+            }
+            if (
+                resource_decision.get("workload") == job_id
+                or resource_decision.get("workload") in resource_job_aliases.get(job_id, set())
+            ) and resource_decision.get("allowed") is False:
+                worker["status"] = "waiting_resources"
+                worker["resource_deferral"] = str(resource_decision.get("reason") or "resource_admission_denied")
+            workers.append(worker)
+
+        batches = intel_snapshot.get("batches") if isinstance(intel_snapshot.get("batches"), list) else []
+        active_batch = next((batch for batch in batches if str(batch.get("status")) == "running"), None)
+        intel_state = str(progress.get("state") or "idle")
+        intel_running = intel_state in {"preflight", "crawling", "synthesizing", "consolidating"}
+        if active_batch and not intel_running:
+            intel_status = "stale"
+            intel_activity = "Persisted batch has no live process state"
+        elif intel_state == "paused_resource":
+            intel_status = "waiting_resources"
+            intel_activity = str(progress.get("stage") or progress.get("last_error") or "Waiting for resources")
+        elif intel_running:
+            intel_status = "running"
+            intel_activity = str(progress.get("stage") or "Working")
+        elif intel_state == "error":
+            intel_status = "failed"
+            intel_activity = str(progress.get("last_error") or "The last crawl failed")
+        else:
+            intel_status = "scheduled" if intel_auto else "idle"
+            intel_activity = str(progress.get("last_summary") or "Waiting for the next crawl")
+        intel_run = next((run for run in runs if run.get("job_id") == "intel_crawl"), None)
+        workers = [worker for worker in workers if worker["id"] != "intel_crawl"]
+        workers.append(
+            {
+                "id": "intel_feed",
+                "name": "Intel Feed Worker",
+                "purpose": "Fetch and process configured intelligence feeds",
+                "status": intel_status,
+                "activity": intel_activity,
+                "progress": None,
+                "completed_units": {"processed": int(progress.get("processed") or 0), "scanned": int(progress.get("scanned") or 0)},
+                "remaining_units": None,
+                "stage": str(progress.get("state") or "idle"),
+                "elapsed_ms": None,
+                "last_success": (intel_run or {}).get("finished_at") if (intel_run or {}).get("status") == "ok" else progress.get("finished_at"),
+                "schedule": "Every 30m (guarded)" if intel_auto else "Manual / Standby",
+                "recent_errors": ([{"summary": str(progress.get("last_error"))[:180], "at": progress.get("finished_at")} ] if progress.get("last_error") else []),
+                "source": "intel_engine",
+                "batch_id": (active_batch or {}).get("batch_id"),
+            }
+        )
+        if resource_decision.get("workload") in {"intel_crawl", "intel_feed"} and resource_decision.get("allowed") is False:
+            workers[-1]["status"] = "waiting_resources"
+            workers[-1]["resource_deferral"] = str(resource_decision.get("reason") or "resource_admission_denied")
+
+        research_sessions: list[dict[str, Any]] = []
+        if web_intel is not None:
+            try:
+                research_sessions = web_intel.list_research_sessions(limit=40)
+            except (AttributeError, OSError, sqlite3.Error):
+                research_sessions = []
+
+        research_days: dict[str, int] = {}
+        if web_intel is not None:
+            try:
+                research_days = web_intel.get_research_activity_counts(
+                    since_day=(now.date() - timedelta(days=83)).isoformat()
+                )
+            except (AttributeError, OSError, sqlite3.Error):
+                research_days = {}
+        for session in research_sessions:
+            if str(session.get("status") or "") not in {"running", "searching", "reading_sources", "synthesizing"}:
+                continue
+            workers.append(
+                {
+                    "id": f"research:{session.get('id')}",
+                    "name": "Browser Research Worker",
+                    "purpose": str(session.get("topic") or "Research session"),
+                    "status": "running",
+                    "activity": str(session.get("stage") or "Research in progress"),
+                    "progress": None,
+                    "completed_units": None,
+                    "remaining_units": None,
+                    "stage": str(session.get("stage") or "unknown"),
+                    "elapsed_ms": None,
+                    "last_success": None,
+                    "schedule": "On demand",
+                    "recent_errors": [],
+                    "source": "research_sessions",
+                }
+            )
+
+        if resource_stats.get("active_workload"):
+            resource_state = {"status": "running", "workload": resource_stats["active_workload"], "reason": None}
+        elif resource_decision and resource_decision.get("allowed") is False:
+            resource_state = {"status": "waiting_resources", "workload": resource_decision.get("workload"), "reason": resource_decision.get("reason")}
+        else:
+            resource_state = {"status": "idle", "workload": None, "reason": None}
+
+        activity_days: dict[str, dict[str, Any]] = {}
+        for offset in range(84):
+            day = (now.date() - timedelta(days=offset)).isoformat()
+            activity_days[day] = {"date": day, "automations": 0, "intel_ingestion": 0, "research": 0}
+        for row in daily_rows:
+            day = str(row.get("day") or "")
+            category = str(row.get("category") or "")
+            if day in activity_days and category == "automations":
+                activity_days[day]["automations"] = int(row.get("count") or 0)
+        for item in intel_snapshot.get("activity_days") or []:
+            day = str(item.get("date") or "")
+            if day in activity_days:
+                activity_days[day]["intel_ingestion"] = int(item.get("count") or 0)
+        for day, count in research_days.items():
+            if day in activity_days:
+                activity_days[day]["research"] = int(count)
+
+        return {
+            "ok": True,
+            "workers": workers[:80],
+            "recent_runs": runs[:50],
+            "activity_days": [activity_days[key] for key in sorted(activity_days, reverse=True)],
+            "resource": resource_state,
+            "checked_at": now.isoformat(timespec="seconds"),
         }
 
     def read_service_logs(self, service: str, lines: int = 80) -> dict[str, Any]:

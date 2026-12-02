@@ -11,6 +11,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from api.context import AppContext
 from api.schemas import (
     GoogleAccountSettingsRequest,
+    GoogleCalendarSelectionRequest,
     GoogleDriveFolderCreateRequest,
     GoogleIndexSelectionRequest,
     GoogleOAuthStartRequest,
@@ -99,6 +100,27 @@ def build_router(ctx: AppContext) -> APIRouter:
     async def post_google_disconnect(account_key: str) -> JSONResponse:
         assert ctx.google_workspace is not None
         res = await ctx.google_workspace.disconnect_account(account_key)
+        return JSONResponse(status_code=200 if res.get("ok") else 422, content=res)
+
+    @router.get("/api/google/calendar/{account_key}/calendars", dependencies=[Depends(require_access)])
+    async def get_google_calendars(account_key: str) -> JSONResponse:
+        assert ctx.google_workspace is not None
+        res = await ctx.google_workspace.list_calendars(account_key)
+        return JSONResponse(status_code=200 if res.get("ok") else 422, content=res)
+
+    @router.put("/api/google/calendar/{account_key}/selection", dependencies=[Depends(require_auth)])
+    async def put_google_calendar_selection(
+        account_key: str,
+        body: GoogleCalendarSelectionRequest,
+    ) -> JSONResponse:
+        assert ctx.google_workspace is not None
+        res = ctx.google_workspace.set_calendar_selections(account_key, body.calendar_ids)
+        return JSONResponse(status_code=200 if res.get("ok") else 422, content=res)
+
+    @router.post("/api/google/calendar/{account_key}/sync", dependencies=[Depends(require_auth)])
+    async def post_google_calendar_sync(account_key: str) -> JSONResponse:
+        assert ctx.google_workspace is not None
+        res = await ctx.google_workspace.sync_selected_calendars(account_key)
         return JSONResponse(status_code=200 if res.get("ok") else 422, content=res)
 
     @router.get("/api/google/drive/{account_key}/files", dependencies=[Depends(require_access)])

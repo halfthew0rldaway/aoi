@@ -138,7 +138,13 @@ jobs:
             if [ -d /opt/aoi/dist ]; then
               sudo chown -hR openclaw:openclaw /opt/aoi/dist
             fi
-            sudo -u openclaw bash -lc 'cd /opt/aoi && NODE_OPTIONS=--max-old-space-size=1024 npm run build'
+            sudo -u openclaw bash -lc 'cd /opt/aoi && npm ci --no-audit --no-fund && NODE_OPTIONS=--max-old-space-size=1024 npm run build'
+
+            # Ensure required Python runtime dependencies are present in the service venv idempotently.
+            if ! sudo -u openclaw /opt/aoi/bridge/.venv/bin/python -c 'import dateutil' 2>/dev/null; then
+              echo "installing python-dateutil into the service venv"
+              sudo -u openclaw /opt/aoi/bridge/.venv/bin/pip install --quiet 'python-dateutil>=2.9.0'
+            fi
 
             # The browser extra is a runtime dependency of `browse_page`, but the venv is
             # not rebuilt by this deploy. Ensure it is present and idempotent, so a

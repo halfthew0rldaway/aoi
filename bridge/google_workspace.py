@@ -35,6 +35,7 @@ import urllib.parse
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import httpx
 
@@ -78,10 +79,11 @@ ACCOUNT_PRESETS: dict[str, dict[str, Any]] = {
         "account_key": "personal_drive",
         "label": "Personal Drive",
         "namespace": "personal_drive",
-        "description": "Personal Google Drive (~5 TB) for selective folder indexing, browsing, preview, and authorized file management.",
+        "description": "Personal Google Drive and Calendar for selected read-only calendars, folder indexing, browsing, and authorized file management.",
         "default_scopes": [
             *SCOPE_BASE,
             SCOPE_DRIVE_READONLY,
+            SCOPE_CALENDAR_READONLY,
         ],
         "incremental_write_scopes": [SCOPE_DRIVE_FILE],
     },
@@ -186,10 +188,12 @@ class GoogleWorkspaceEngine:
         *,
         auto_init: bool = True,
         resource_coordinator: Any | None = None,
+        http_transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self.workspace_dir = Path(workspace_dir)
         self.db_path = self.workspace_dir / "memory" / "google_workspace.db"
         self.resource_coordinator = resource_coordinator
+        self.http_transport = http_transport
         self._lock = threading.RLock()
         self._schema_ready = False
         self._pending_oauth_states: dict[str, dict[str, Any]] = {}
@@ -198,6 +202,562 @@ class GoogleWorkspaceEngine:
 
     def attach_resource_coordinator(self, coordinator: Any) -> None:
         self.resource_coordinator = coordinator
+
+    def _calendar_client(self, timeout: float = 15.0) -> httpx.AsyncClient:
+        kwargs: dict[str, Any] = {"timeout": timeout}
+        if self.http_transport is not None:
+            kwargs["transport"] = self.http_transport
+        return httpx.AsyncClient(**kwargs)
+
+    def _account_has_calendar_scope(self, account_key: str) -> bool:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT status, scopes_json FROM google_accounts WHERE account_key = ?",
+                    (account_key,),
+                ).fetchone()
+            finally:
+                conn.close()
+        if row is None or str(row["status"]) != "connected":
+            return False
+        try:
+            scopes = json.loads(str(row["scopes_json"] or "[]"))
+        except json.JSONDecodeError:
+            scopes = []
+        return SCOPE_CALENDAR_READONLY in scopes
+
+    @staticmethod
+    def _calendar_time_payload(event: dict[str, Any], field: str) -> tuple[str, bool, str]:
+        payload = event.get(field) if isinstance(event.get(field), dict) else {}
+        timezone_name = str(payload.get("timeZone") or "Asia/Jakarta")
+        if payload.get("date"):
+            return str(payload["date"]), True, timezone_name
+        return str(payload.get("dateTime") or ""), False, timezone_name
+
+    async def list_calendars(self, account_key: str) -> dict[str, Any]:
+        self.ensure_schema()
+        if account_key not in ACCOUNT_PRESETS:
+            return {"ok": False, "error": "unknown_account_key", "calendars": []}
+        if not self._account_has_calendar_scope(account_key):
+            account = next(
+                (item for item in self.list_accounts()["accounts"] if item["account_key"] == account_key),
+                {},
+            )
+            return {
+                "ok": False,
+                "error": "calendar_scope_required" if account.get("connected") else "account_not_connected",
+                "account_key": account_key,
+                "calendars": [],
+            }
+        token, error = await self._get_valid_access_token(account_key)
+        if error or not token:
+            return {"ok": False, "error": error or "account_not_connected", "calendars": []}
+
+        calendars: list[dict[str, Any]] = []
+        page_token: str | None = None
+        headers = {"Authorization": f"Bearer {token}"}
+        async with self._calendar_client() as client:
+            while True:
+                params: dict[str, Any] = {
+                    "maxResults": 250,
+                    "fields": "items(id,summary,timeZone,colorId,primary,accessRole,selected),nextPageToken",
+                }
+                if page_token:
+                    params["pageToken"] = page_token
+                response = await client.get(
+                    f"{GOOGLE_CALENDAR_API}/users/me/calendarList",
+                    params=params,
+                    headers=headers,
+                )
+                if response.status_code != 200:
+                    return {
+                        "ok": False,
+                        "error": "calendar_list_failed",
+                        "detail": f"Google returned HTTP {response.status_code}",
+                        "calendars": [],
+                    }
+                payload = response.json()
+                calendars.extend(item for item in payload.get("items", []) if isinstance(item, dict))
+                page_token = payload.get("nextPageToken")
+                if not page_token:
+                    break
+
+        now = _utc_now_iso()
+        with self._lock:
+            conn = self._connect()
+            try:
+                for item in calendars:
+                    calendar_id = str(item.get("id") or "")
+                    if not calendar_id:
+                        continue
+                    conn.execute(
+                        """
+                        INSERT INTO google_calendar_selections
+                            (account_key, calendar_id, name, timezone, color_id, primary_calendar, access_role)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(account_key, calendar_id) DO UPDATE SET
+                            name = excluded.name, timezone = excluded.timezone, color_id = excluded.color_id,
+                            primary_calendar = excluded.primary_calendar, access_role = excluded.access_role
+                        """,
+                        (
+                            account_key,
+                            calendar_id,
+                            str(item.get("summary") or calendar_id)[:240],
+                            str(item.get("timeZone") or "Asia/Jakarta")[:80],
+                            str(item.get("colorId") or "")[:20] or None,
+                            int(bool(item.get("primary"))),
+                            str(item.get("accessRole") or "reader")[:32],
+                        ),
+                    )
+                selected_count = int(
+                    conn.execute(
+                        "SELECT COUNT(*) FROM google_calendar_selections WHERE account_key = ? AND selected = 1",
+                        (account_key,),
+                    ).fetchone()[0]
+                )
+                if selected_count == 0:
+                    conn.execute(
+                        "UPDATE google_calendar_selections SET selected = 1 WHERE account_key = ? AND primary_calendar = 1",
+                        (account_key,),
+                    )
+                conn.commit()
+                rows = conn.execute(
+                    "SELECT * FROM google_calendar_selections WHERE account_key = ? ORDER BY primary_calendar DESC, name COLLATE NOCASE",
+                    (account_key,),
+                ).fetchall()
+            finally:
+                conn.close()
+        return {"ok": True, "account_key": account_key, "calendars": [{**dict(row), "selected": bool(row["selected"])} for row in rows], "checked_at": now}
+
+    def set_calendar_selections(self, account_key: str, calendar_ids: list[str]) -> dict[str, Any]:
+        self.ensure_schema()
+        if account_key not in ACCOUNT_PRESETS:
+            return {"ok": False, "error": "unknown_account_key"}
+        if not self._account_has_calendar_scope(account_key):
+            return {"ok": False, "error": "calendar_scope_required"}
+        clean_ids = list(dict.fromkeys(str(item).strip() for item in calendar_ids if str(item).strip()))
+        if len(clean_ids) > 100:
+            return {"ok": False, "error": "too_many_calendars"}
+        with self._lock:
+            conn = self._connect()
+            try:
+                known = {
+                    str(row["calendar_id"])
+                    for row in conn.execute(
+                        "SELECT calendar_id FROM google_calendar_selections WHERE account_key = ?",
+                        (account_key,),
+                    ).fetchall()
+                }
+                if set(clean_ids) - known:
+                    return {"ok": False, "error": "unknown_calendar_selection"}
+                conn.execute("UPDATE google_calendar_selections SET selected = 0 WHERE account_key = ?", (account_key,))
+                for calendar_id in clean_ids:
+                    conn.execute(
+                        "UPDATE google_calendar_selections SET selected = 1, last_error = NULL WHERE account_key = ? AND calendar_id = ?",
+                        (account_key, calendar_id),
+                    )
+                conn.commit()
+            finally:
+                conn.close()
+        return {"ok": True, "account_key": account_key, "selected_calendar_ids": clean_ids}
+
+    @staticmethod
+    def _calendar_event_record(account_key: str, calendar_id: str, event: dict[str, Any]) -> dict[str, Any]:
+        start_iso, all_day, start_tz = GoogleWorkspaceEngine._calendar_time_payload(event, "start")
+        end_iso, end_all_day, end_tz = GoogleWorkspaceEngine._calendar_time_payload(event, "end")
+        return {
+            "account_key": account_key,
+            "calendar_id": calendar_id,
+            "event_id": str(event.get("id") or ""),
+            "recurring_event_id": str(event.get("recurringEventId") or "") or None,
+            "original_start": (event.get("originalStartTime") or {}).get("dateTime") or (event.get("originalStartTime") or {}).get("date"),
+            "status": str(event.get("status") or "confirmed"),
+            "summary": str(event.get("summary") or "(Untitled event)")[:240],
+            "start_iso": start_iso,
+            "end_iso": end_iso,
+            "all_day": int(bool(all_day or end_all_day)),
+            "timezone": start_tz or end_tz or "Asia/Jakarta",
+            "etag": str(event.get("etag") or "") or None,
+            "updated_at": str(event.get("updated") or "") or None,
+            "html_link": str(event.get("htmlLink") or "") or None,
+            "recurrence_json": json.dumps(event.get("recurrence") or [], ensure_ascii=False),
+            "raw_json": json.dumps(event, ensure_ascii=False),
+        }
+
+    @staticmethod
+    def _google_exdate_values(recurrence: list[Any], timezone_name: str, *, all_day: bool) -> list[str]:
+        values: list[str] = []
+        try:
+            zone = ZoneInfo(timezone_name or "Asia/Jakarta")
+        except Exception:
+            zone = ZoneInfo("Asia/Jakarta")
+        for line in recurrence:
+            raw_line = str(line or "")
+            if not raw_line.upper().startswith("EXDATE") or ":" not in raw_line:
+                continue
+            properties, raw_values = raw_line.split(":", 1)
+            tz_match = re.search(r"TZID=([^;:]+)", properties, re.I)
+            try:
+                source_zone = ZoneInfo(tz_match.group(1).strip('"')) if tz_match else zone
+            except Exception:
+                source_zone = zone
+            for raw in raw_values.split(","):
+                clean = raw.strip()
+                try:
+                    if all_day or re.fullmatch(r"\d{8}", clean):
+                        value = datetime.strptime(clean[:8], "%Y%m%d").date().isoformat()
+                    elif clean.endswith("Z"):
+                        value = datetime.strptime(clean, "%Y%m%dT%H%M%SZ").replace(tzinfo=timezone.utc).astimezone(zone).isoformat(timespec="seconds")
+                    else:
+                        parsed = datetime.strptime(clean[:15], "%Y%m%dT%H%M%S").replace(tzinfo=source_zone)
+                        value = parsed.astimezone(zone).isoformat(timespec="seconds")
+                    values.append(value)
+                except ValueError:
+                    continue
+        return list(dict.fromkeys(values))
+
+    async def sync_selected_calendars(self, account_key: str) -> dict[str, Any]:
+        self.ensure_schema()
+        if account_key not in ACCOUNT_PRESETS:
+            return {"ok": False, "error": "unknown_account_key", "synced": 0}
+        if not self._account_has_calendar_scope(account_key):
+            return {"ok": False, "error": "calendar_scope_required", "synced": 0}
+        token, error = await self._get_valid_access_token(account_key)
+        if error or not token:
+            return {"ok": False, "error": error or "account_not_connected", "synced": 0}
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                selected = [
+                    dict(row)
+                    for row in conn.execute(
+                        "SELECT * FROM google_calendar_selections WHERE account_key = ? AND selected = 1 ORDER BY calendar_id",
+                        (account_key,),
+                    ).fetchall()
+                ]
+            finally:
+                conn.close()
+        if not selected:
+            return {"ok": False, "error": "no_calendars_selected", "synced": 0}
+
+        headers = {"Authorization": f"Bearer {token}"}
+        synced = 0
+        errors: list[dict[str, str]] = []
+        full_resync_count = 0
+        async with self._calendar_client(timeout=25.0) as client:
+            for calendar in selected:
+                calendar_id = str(calendar["calendar_id"])
+                sync_token = str(calendar.get("sync_token") or "") or None
+                was_full_sync = sync_token is None
+                retried_full = False
+                page_token: str | None = None
+                next_sync_token: str | None = None
+                event_count = 0
+                calendar_error: str | None = None
+
+                # A prior request may have stopped after one page. Never allow that
+                # partial response to leak into a later successful sync.
+                with self._lock:
+                    conn = self._connect()
+                    try:
+                        conn.execute(
+                            "DELETE FROM google_calendar_sync_stage WHERE account_key = ? AND calendar_id = ?",
+                            (account_key, calendar_id),
+                        )
+                        conn.commit()
+                    finally:
+                        conn.close()
+
+                while True:
+                    params: dict[str, Any] = {
+                        "maxResults": 2500,
+                        "showDeleted": "true",
+                        "singleEvents": "false",
+                        "fields": "items(id,etag,status,summary,start,end,updated,htmlLink,recurrence,recurringEventId,originalStartTime),nextPageToken,nextSyncToken",
+                    }
+                    if sync_token:
+                        params["syncToken"] = sync_token
+                    if page_token:
+                        params["pageToken"] = page_token
+                    calendar_path = urllib.parse.quote(calendar_id, safe="@")
+                    response = await client.get(
+                        f"{GOOGLE_CALENDAR_API}/calendars/{calendar_path}/events",
+                        params=params,
+                        headers=headers,
+                    )
+                    if response.status_code == 410 and sync_token and not retried_full:
+                        sync_token = None
+                        page_token = None
+                        next_sync_token = None
+                        retried_full = True
+                        was_full_sync = True
+                        full_resync_count += 1
+                        with self._lock:
+                            conn = self._connect()
+                            try:
+                                conn.execute(
+                                    "DELETE FROM google_calendar_sync_stage WHERE account_key = ? AND calendar_id = ?",
+                                    (account_key, calendar_id),
+                                )
+                                conn.commit()
+                            finally:
+                                conn.close()
+                        continue
+                    if response.status_code != 200:
+                        calendar_error = f"Google returned HTTP {response.status_code}"
+                        break
+
+                    payload = response.json()
+                    page_events = [
+                        self._calendar_event_record(account_key, calendar_id, event)
+                        for event in payload.get("items", [])
+                        if isinstance(event, dict) and event.get("id")
+                    ]
+                    with self._lock:
+                        conn = self._connect()
+                        try:
+                            for event_record in page_events:
+                                conn.execute(
+                                    "INSERT INTO google_calendar_sync_stage (account_key, calendar_id, event_id, payload_json) VALUES (?, ?, ?, ?) ON CONFLICT(account_key, calendar_id, event_id) DO UPDATE SET payload_json = excluded.payload_json",
+                                    (
+                                        account_key,
+                                        calendar_id,
+                                        event_record["event_id"],
+                                        json.dumps(event_record, ensure_ascii=False),
+                                    ),
+                                )
+                            conn.commit()
+                        finally:
+                            conn.close()
+                    event_count += len(page_events)
+                    page_token = payload.get("nextPageToken")
+                    if not page_token:
+                        next_sync_token = str(payload.get("nextSyncToken") or "") or None
+                        break
+
+                if calendar_error or not next_sync_token:
+                    calendar_error = calendar_error or "Google omitted nextSyncToken"
+                    errors.append({"calendar_id": calendar_id, "error": calendar_error})
+                    with self._lock:
+                        conn = self._connect()
+                        try:
+                            conn.execute(
+                                "UPDATE google_calendar_selections SET last_error = ? WHERE account_key = ? AND calendar_id = ?",
+                                (calendar_error[:200], account_key, calendar_id),
+                            )
+                            conn.commit()
+                        finally:
+                            conn.close()
+                    continue
+
+                synced_at = _utc_now_iso()
+                with self._lock:
+                    conn = self._connect()
+                    try:
+                        conn.execute("BEGIN IMMEDIATE")
+                        if was_full_sync:
+                            conn.execute(
+                                "DELETE FROM google_calendar_events WHERE account_key = ? AND calendar_id = ?",
+                                (account_key, calendar_id),
+                            )
+                        staged = conn.execute(
+                            "SELECT payload_json FROM google_calendar_sync_stage WHERE account_key = ? AND calendar_id = ?",
+                            (account_key, calendar_id),
+                        ).fetchall()
+                        for staged_row in staged:
+                            record = json.loads(str(staged_row["payload_json"]))
+                            conn.execute(
+                                """
+                                INSERT INTO google_calendar_events
+                                    (account_key, calendar_id, event_id, recurring_event_id, original_start, status,
+                                     summary, start_iso, end_iso, all_day, timezone, etag, updated_at, html_link,
+                                     recurrence_json, raw_json)
+                                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                ON CONFLICT(account_key, calendar_id, event_id) DO UPDATE SET
+                                    recurring_event_id = excluded.recurring_event_id,
+                                    original_start = excluded.original_start, status = excluded.status,
+                                    summary = excluded.summary, start_iso = excluded.start_iso, end_iso = excluded.end_iso,
+                                    all_day = excluded.all_day, timezone = excluded.timezone, etag = excluded.etag,
+                                    updated_at = excluded.updated_at, html_link = excluded.html_link,
+                                    recurrence_json = excluded.recurrence_json, raw_json = excluded.raw_json
+                                """,
+                                tuple(record[field] for field in (
+                                    "account_key", "calendar_id", "event_id", "recurring_event_id", "original_start",
+                                    "status", "summary", "start_iso", "end_iso", "all_day", "timezone", "etag",
+                                    "updated_at", "html_link", "recurrence_json", "raw_json",
+                                )),
+                            )
+                        conn.execute(
+                            "DELETE FROM google_calendar_sync_stage WHERE account_key = ? AND calendar_id = ?",
+                            (account_key, calendar_id),
+                        )
+                        conn.execute(
+                            "UPDATE google_calendar_selections SET sync_token = ?, last_sync_at = ?, last_error = NULL WHERE account_key = ? AND calendar_id = ?",
+                            (next_sync_token, synced_at, account_key, calendar_id),
+                        )
+                        conn.commit()
+                    finally:
+                        conn.close()
+                synced += event_count
+
+        return {
+            "ok": not errors,
+            "account_key": account_key,
+            "synced": synced,
+            "calendar_count": len(selected),
+            "full_resync_count": full_resync_count,
+            "errors": errors,
+            "checked_at": _utc_now_iso(),
+        }
+
+    def list_selected_calendar_events(self) -> dict[str, Any]:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT e.*, c.name AS calendar_name, c.timezone AS calendar_timezone, c.last_sync_at AS calendar_last_sync_at
+                    FROM google_calendar_events e
+                    JOIN google_calendar_selections c
+                      ON c.account_key = e.account_key AND c.calendar_id = e.calendar_id
+                    JOIN google_accounts a ON a.account_key = e.account_key
+                    WHERE c.selected = 1 AND a.status = 'connected'
+                    ORDER BY e.start_iso ASC
+                    """
+                ).fetchall()
+                status_rows = conn.execute(
+                    """
+                    SELECT a.account_key, a.label, a.status, a.scopes_json,
+                           c.calendar_id, c.name, c.selected, c.last_sync_at, c.last_error
+                    FROM google_accounts a
+                    LEFT JOIN google_calendar_selections c ON c.account_key = a.account_key
+                    ORDER BY a.account_key, c.name
+                    """
+                ).fetchall()
+            finally:
+                conn.close()
+
+        masters: dict[tuple[str, str, str], dict[str, Any]] = {}
+        exceptions: dict[tuple[str, str, str], list[dict[str, Any]]] = {}
+        standalone: list[dict[str, Any]] = []
+        for row in rows:
+            event = dict(row)
+            key = (str(event["account_key"]), str(event["calendar_id"]), str(event["event_id"]))
+            parent_id = str(event.get("recurring_event_id") or "")
+            if parent_id:
+                master_key = (key[0], key[1], parent_id)
+                try:
+                    original_start = json.loads(str(event.get("raw_json") or "{}"))
+                except json.JSONDecodeError:
+                    original_start = {}
+                original = original_start.get("originalStartTime") if isinstance(original_start, dict) else {}
+                occurrence_start = (original or {}).get("dateTime") or (original or {}).get("date") or event.get("original_start")
+                exception: dict[str, Any] = {
+                    "occurrence_start": occurrence_start,
+                    "cancelled": str(event.get("status")) == "cancelled",
+                    "overrides": {},
+                }
+                if not exception["cancelled"]:
+                    exception["overrides"] = {
+                        "title": event.get("summary"),
+                        "start_iso": event.get("start_iso"),
+                        "end_iso": event.get("end_iso"),
+                        "all_day": bool(event.get("all_day")),
+                        "timezone": event.get("timezone"),
+                        "html_link": event.get("html_link"),
+                    }
+                exceptions.setdefault(master_key, []).append(exception)
+                continue
+            if str(event.get("status")) == "cancelled":
+                continue
+            try:
+                recurrence = json.loads(str(event.get("recurrence_json") or "[]"))
+            except json.JSONDecodeError:
+                recurrence = []
+            rule = next((str(item).removeprefix("RRULE:") for item in recurrence if str(item).startswith("RRULE:")), "")
+            normalized = {
+                "id": f"google:{event['account_key']}:{event['calendar_id']}:{event['event_id']}",
+                "title": event.get("summary") or "(Untitled event)",
+                "start_iso": event.get("start_iso"),
+                "end_iso": event.get("end_iso"),
+                "all_day": bool(event.get("all_day")),
+                "timezone": event.get("timezone") or event.get("calendar_timezone") or "Asia/Jakarta",
+                "source": "google",
+                "account_key": event.get("account_key"),
+                "account_label": ACCOUNT_PRESETS.get(str(event.get("account_key")), {}).get("label", "Google"),
+                "calendar_id": event.get("calendar_id"),
+                "calendar_name": event.get("calendar_name"),
+                "external_id": event.get("event_id"),
+                "revision": event.get("etag"),
+                "updated_at": event.get("updated_at"),
+                "last_sync_at": event.get("calendar_last_sync_at"),
+                "stale": True,
+                "url": event.get("html_link"),
+                "recurrence_rule": rule,
+                "exceptions": [],
+                "read_only": True,
+            }
+            try:
+                sync_at = datetime.fromisoformat(str(event.get("calendar_last_sync_at") or "").replace("Z", "+00:00"))
+                if sync_at.tzinfo is None:
+                    sync_at = sync_at.replace(tzinfo=timezone.utc)
+                normalized["stale"] = (datetime.now(timezone.utc) - sync_at.astimezone(timezone.utc)).total_seconds() > 1800
+            except ValueError:
+                normalized["stale"] = True
+            if rule:
+                masters[key] = normalized
+                for occurrence_start in self._google_exdate_values(recurrence, normalized["timezone"], all_day=bool(event.get("all_day"))):
+                    exceptions.setdefault(key, []).append({
+                        "occurrence_start": occurrence_start,
+                        "cancelled": True,
+                        "overrides": {},
+                    })
+            else:
+                standalone.append(normalized)
+
+        for key, event in masters.items():
+            unique: dict[str, dict[str, Any]] = {}
+            for exception in exceptions.get(key, []):
+                unique[str(exception.get("occurrence_start") or "")] = exception
+            event["exceptions"] = list(unique.values())
+        account_status: dict[str, dict[str, Any]] = {}
+        for row in status_rows:
+            account_key = str(row["account_key"])
+            if account_key not in account_status:
+                try:
+                    scopes = json.loads(str(row["scopes_json"] or "[]"))
+                except json.JSONDecodeError:
+                    scopes = []
+                account_status[account_key] = {
+                    "account_key": account_key,
+                    "label": str(row["label"]),
+                    "connected": str(row["status"]) == "connected",
+                    "calendar_access": SCOPE_CALENDAR_READONLY in scopes,
+                    "calendars": [],
+                }
+            if row["calendar_id"]:
+                account_status[account_key]["calendars"].append(
+                    {
+                        "id": row["calendar_id"],
+                        "name": row["name"],
+                        "selected": bool(row["selected"]),
+                        "last_sync_at": row["last_sync_at"],
+                        "last_error": row["last_error"],
+                    }
+                )
+        events = [*standalone, *masters.values()]
+        events.sort(key=lambda event: str(event.get("start_iso") or ""))
+        has_selected_access = any(
+            account["connected"]
+            and account["calendar_access"]
+            and any(calendar["selected"] for calendar in account["calendars"])
+            for account in account_status.values()
+        )
+        return {"events": events, "status": {"available": has_selected_access, "accounts": list(account_status.values())}}
 
     def _connect(self) -> sqlite3.Connection:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -248,6 +808,51 @@ class GoogleWorkspaceEngine:
                         enabled INTEGER NOT NULL DEFAULT 1,
                         added_at TEXT NOT NULL,
                         UNIQUE(account_key, target_id)
+                    );
+
+                    CREATE TABLE IF NOT EXISTS google_calendar_selections (
+                        account_key TEXT NOT NULL,
+                        calendar_id TEXT NOT NULL,
+                        name TEXT NOT NULL,
+                        timezone TEXT NOT NULL DEFAULT 'Asia/Jakarta',
+                        color_id TEXT,
+                        primary_calendar INTEGER NOT NULL DEFAULT 0,
+                        access_role TEXT NOT NULL DEFAULT 'reader',
+                        selected INTEGER NOT NULL DEFAULT 0,
+                        sync_token TEXT,
+                        last_sync_at TEXT,
+                        last_error TEXT,
+                        PRIMARY KEY (account_key, calendar_id)
+                    );
+
+                    CREATE TABLE IF NOT EXISTS google_calendar_events (
+                        account_key TEXT NOT NULL,
+                        calendar_id TEXT NOT NULL,
+                        event_id TEXT NOT NULL,
+                        recurring_event_id TEXT,
+                        original_start TEXT,
+                        status TEXT NOT NULL DEFAULT 'confirmed',
+                        summary TEXT NOT NULL DEFAULT '',
+                        start_iso TEXT NOT NULL DEFAULT '',
+                        end_iso TEXT NOT NULL DEFAULT '',
+                        all_day INTEGER NOT NULL DEFAULT 0,
+                        timezone TEXT NOT NULL DEFAULT 'Asia/Jakarta',
+                        etag TEXT,
+                        updated_at TEXT,
+                        html_link TEXT,
+                        recurrence_json TEXT NOT NULL DEFAULT '[]',
+                        raw_json TEXT NOT NULL DEFAULT '{}',
+                        PRIMARY KEY (account_key, calendar_id, event_id)
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_google_calendar_events_time
+                        ON google_calendar_events(account_key, calendar_id, start_iso);
+
+                    CREATE TABLE IF NOT EXISTS google_calendar_sync_stage (
+                        account_key TEXT NOT NULL,
+                        calendar_id TEXT NOT NULL,
+                        event_id TEXT NOT NULL,
+                        payload_json TEXT NOT NULL,
+                        PRIMARY KEY (account_key, calendar_id, event_id)
                     );
 
                     CREATE TABLE IF NOT EXISTS google_indexed_docs (
@@ -416,6 +1021,7 @@ class GoogleWorkspaceEngine:
                             "status": r["status"],
                             "connected": r["status"] == "connected",
                             "scopes": scopes,
+                            "calendar_access": SCOPE_CALENDAR_READONLY in scopes,
                             "has_write_scope": bool(r["has_write_scope"]),
                             "indexing_enabled": bool(r["indexing_enabled"]),
                             "auto_sync_enabled": bool(r["auto_sync_enabled"]),
@@ -758,6 +1364,9 @@ class GoogleWorkspaceEngine:
             conn = self._connect()
             try:
                 conn.execute("DELETE FROM google_index_selections WHERE account_key = ?", (account_key,))
+                conn.execute("DELETE FROM google_calendar_selections WHERE account_key = ?", (account_key,))
+                conn.execute("DELETE FROM google_calendar_events WHERE account_key = ?", (account_key,))
+                conn.execute("DELETE FROM google_calendar_sync_stage WHERE account_key = ?", (account_key,))
                 conn.execute(
                     """
                     UPDATE google_accounts

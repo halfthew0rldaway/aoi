@@ -20,7 +20,7 @@ import xml.etree.ElementTree as ET
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Awaitable, Callable, Iterator
 
 import httpx
 
@@ -101,6 +101,7 @@ class IntelEngine:
             "created": 0,
             "rejected": 0,
             "started_at": None,
+            "batch_id": None,
             "finished_at": None,
             "next_run_at": None,
             "last_summary": None,
@@ -110,6 +111,7 @@ class IntelEngine:
         self._schema_ready = False
         self._curation_engine: CurationEngine | None = None
         self._resource_coordinator: Any | None = None
+        self._ops_engine: Any | None = None
         self.last_curation_deferred_reason: str | None = None
         if auto_init:
             self._ensure_schema()
@@ -117,6 +119,119 @@ class IntelEngine:
     def attach_resource_coordinator(self, coordinator: Any) -> None:
         """Attach shared cgroup/RAM coordinator so background curation & dreaming defer under load."""
         self._resource_coordinator = coordinator
+
+    def attach_ops_engine(self, ops_engine: Any) -> None:
+        """Attach the shared execution ledger without importing the transport layer."""
+        self._ops_engine = ops_engine
+
+    def claim_tracked_cycle(self, source: str) -> dict[str, Any] | None:
+        if self.live_progress.get("state") in {"preflight", "crawling", "synthesizing", "consolidating"}:
+            return None
+        if self._ops_engine is None:
+            return {"id": None, "source": source}
+        return self._ops_engine.start_automation_run("intel_crawl", source)
+
+    async def run_claimed_cycle(
+        self,
+        claim: dict[str, Any] | None,
+        *,
+        categories: list[str] | None = None,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        if claim is None:
+            return {"ok": False, "error": "Crawl cycle already in progress", "progress": dict(self.live_progress)}
+        run_id = claim.get("id")
+        try:
+            result = await self.run_autonomous_cycle(categories=categories, force=force)
+            status = "ok" if result.get("ok") else (
+                "deferred"
+                if result.get("guard") or self.live_progress.get("state") == "paused_resource"
+                else "error"
+            )
+            if self._ops_engine is not None and run_id is not None:
+                summary = str(
+                    result.get("summary")
+                    or f"Processed {result.get('processed', 0)} · created {result.get('created', 0)}"
+                )
+                self._ops_engine.finish_automation_run(int(run_id), status, summary)
+            return result
+        except asyncio.CancelledError:
+            if self._ops_engine is not None and run_id is not None:
+                self._ops_engine.finish_automation_run(int(run_id), "cancelled", "Crawl cycle cancelled")
+            raise
+        except Exception as exc:
+            if self._ops_engine is not None and run_id is not None:
+                self._ops_engine.finish_automation_run(int(run_id), "error", str(exc))
+            raise
+
+    async def run_tracked_cycle(
+        self,
+        *,
+        source: str,
+        categories: list[str] | None = None,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        claim = self.claim_tracked_cycle(source)
+        return await self.run_claimed_cycle(claim, categories=categories, force=force)
+
+    async def run_scheduled_cycle(self) -> dict[str, Any]:
+        return await self.run_tracked_cycle(source="scheduled", force=False)
+
+    async def run_tracked_operation(
+        self,
+        job_id: str,
+        operation: Callable[[], Awaitable[Any]],
+        *,
+        source: str = "scheduled",
+    ) -> Any:
+        """Record one existing async operation in the shared execution ledger."""
+        claim = (
+            self._ops_engine.start_automation_run(job_id, source)
+            if self._ops_engine is not None
+            else None
+        )
+        if self._ops_engine is not None and claim is None:
+            return {"ok": False, "error": f"{job_id} already in progress"}
+        run_id = claim.get("id") if claim else None
+        try:
+            result = await operation()
+            if self._ops_engine is not None and run_id is not None:
+                status = "ok" if not isinstance(result, dict) or result.get("ok", True) else "error"
+                summary = str(
+                    (result.get("summary") or result.get("error"))
+                    if isinstance(result, dict)
+                    else result or "Completed"
+                )
+                self._ops_engine.finish_automation_run(int(run_id), status, summary[:500])
+            return result
+        except asyncio.CancelledError:
+            if self._ops_engine is not None and run_id is not None:
+                self._ops_engine.finish_automation_run(int(run_id), "cancelled", "Operation cancelled")
+            raise
+        except Exception as exc:
+            if self._ops_engine is not None and run_id is not None:
+                self._ops_engine.finish_automation_run(int(run_id), "error", str(exc)[:500])
+            raise
+
+    def record_deferred_operation(
+        self,
+        job_id: str,
+        reason: str,
+        *,
+        source: str = "scheduled",
+    ) -> bool:
+        """Persist a real resource denial without implying the operation ran."""
+        if self._ops_engine is None:
+            return False
+        claim = self._ops_engine.start_automation_run(job_id, source)
+        if claim is None:
+            return False
+        self._ops_engine.finish_automation_run(
+            int(claim["id"]),
+            "deferred",
+            f"Waiting for resources: {str(reason or 'resource_admission_denied')[:220]}",
+        )
+        return True
 
     @property
     def curation(self) -> CurationEngine:
@@ -3531,6 +3646,7 @@ class IntelEngine:
                 "created": 0,
                 "rejected": 0,
                 "started_at": started_str,
+                "batch_id": batch_id,
                 "finished_at": None,
                 "last_error": None,
             }
@@ -3874,7 +3990,7 @@ class IntelEngine:
                     await asyncio.sleep(6)
                     while self._auto_enabled:
                         try:
-                            out = await self.run_autonomous_cycle(force=False)
+                            out = await self.run_scheduled_cycle()
                             now_wib = _now_wib()
                             if now_wib.hour > 6 or (now_wib.hour == 6 and now_wib.minute >= 30):
                                 brief_key = f"morning:{now_wib.strftime('%Y-%m-%d')}"
@@ -3887,7 +4003,14 @@ class IntelEngine:
                                 finally:
                                     conn_b.close()
                                 if not has_brief:
-                                    self.generate_morning_brief(force=True, notify=True)
+                                    async def _run_brief() -> Any:
+                                        return await asyncio.to_thread(
+                                            self.generate_morning_brief,
+                                            force=True,
+                                            notify=True,
+                                        )
+
+                                    await self.run_tracked_operation("morning_brief", _run_brief)
                             if (now_wib.hour % 4) == 0 and now_wib.minute < 35:
                                 await self.sniper_refresh_hardware_targets()
                             # Self-directed learning: fill 1 open knowledge gap + crawl 1 recurring user interest
@@ -3917,10 +4040,26 @@ class IntelEngine:
                                     )
                                     if self._resource_coordinator is None or dream_lease is not None:
                                         try:
-                                            learner.run_dream_consolidation(second_brain=sb, intel_engine=self)
+                                            async def _run_dream() -> Any:
+                                                return await asyncio.to_thread(
+                                                    learner.run_dream_consolidation,
+                                                    second_brain=sb,
+                                                    intel_engine=self,
+                                                )
+
+                                            await self.run_tracked_operation(
+                                                "dream_consolidation",
+                                                _run_dream,
+                                            )
                                         finally:
                                             if dream_lease is not None:
                                                 dream_lease.close()
+                                    else:
+                                        decision = self._resource_coordinator.get_stats().get("last_decision", {})
+                                        self.record_deferred_operation(
+                                            "dream_consolidation",
+                                            str(decision.get("reason") or "resource_admission_denied"),
+                                        )
                                 # Daily incremental knowledge curation (03:30 WIB, offset from OpenClaw 03:00 memory-dreaming)
                                 # AND dynamically admitted through ResourceCoordinator (defers if RAM tight or OpenClaw dreaming active).
                                 if now_wib.hour == 3 and 25 <= now_wib.minute < 58:
@@ -3931,18 +4070,35 @@ class IntelEngine:
                                     )
                                     if self._resource_coordinator is not None and cur_lease is None:
                                         self.last_curation_deferred_reason = str(cur_dec.get("reason") or "memory_tight")
+                                        self.record_deferred_operation(
+                                            "knowledge_curation",
+                                            self.last_curation_deferred_reason,
+                                        )
                                     else:
                                         self.last_curation_deferred_reason = None
                                         try:
-                                            await asyncio.to_thread(
-                                                self.curation.run_curation_cycle,
-                                                mode="daily",
-                                                dry_run=False,
-                                                use_stage_b=True,
-                                                use_llm=False,
-                                                limit=250,
+                                            async def _run_daily_curation() -> dict[str, Any]:
+                                                run = await asyncio.to_thread(
+                                                    self.curation.run_curation_cycle,
+                                                    mode="daily",
+                                                    dry_run=False,
+                                                    use_stage_b=True,
+                                                    use_llm=False,
+                                                    limit=250,
+                                                )
+                                                reconciled = await asyncio.to_thread(
+                                                    self.curation.reconcile_tombstones,
+                                                    learning_engine=learner,
+                                                )
+                                                return {
+                                                    "ok": True,
+                                                    "summary": f"Daily curation: {run}; tombstones: {reconciled}",
+                                                }
+
+                                            await self.run_tracked_operation(
+                                                "knowledge_curation",
+                                                _run_daily_curation,
                                             )
-                                            await asyncio.to_thread(self.curation.reconcile_tombstones, learning_engine=learner)
                                         finally:
                                             if cur_lease is not None:
                                                 cur_lease.close()
@@ -3954,17 +4110,27 @@ class IntelEngine:
                                     )
                                     if self._resource_coordinator is not None and cur_lease is None:
                                         self.last_curation_deferred_reason = str(cur_dec.get("reason") or "memory_tight")
+                                        self.record_deferred_operation(
+                                            "knowledge_curation",
+                                            self.last_curation_deferred_reason,
+                                        )
                                     else:
                                         self.last_curation_deferred_reason = None
                                         try:
-                                            await asyncio.to_thread(
-                                                self.curation.run_curation_cycle,
-                                                mode="weekly",
-                                                dry_run=False,
-                                                use_stage_b=True,
-                                                use_llm=False,
-                                                force_reevaluate=True,
-                                                limit=800,
+                                            async def _run_weekly_curation() -> Any:
+                                                return await asyncio.to_thread(
+                                                    self.curation.run_curation_cycle,
+                                                    mode="weekly",
+                                                    dry_run=False,
+                                                    use_stage_b=True,
+                                                    use_llm=False,
+                                                    force_reevaluate=True,
+                                                    limit=800,
+                                                )
+
+                                            await self.run_tracked_operation(
+                                                "knowledge_curation",
+                                                _run_weekly_curation,
                                             )
                                         finally:
                                             if cur_lease is not None:
@@ -4140,6 +4306,29 @@ class IntelEngine:
         except OSError:
             pass
         return payload
+
+    def get_execution_snapshot(self) -> dict[str, Any]:
+        """Return lightweight persisted batch and in-memory stage telemetry for the worker view."""
+        self._ensure_schema()
+        since_day = (_now_wib().date() - timedelta(days=83)).isoformat()
+        conn = self._connect()
+        try:
+            batches = [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT batch_id, started_at, finished_at, scanned_count, merged_count, created_count, rejected_count, status, acquired_count, processed_count, failed_count, pending_remaining, note FROM intel_batches ORDER BY rowid DESC LIMIT 1000"
+                ).fetchall()
+            ]
+            activity_days = [
+                dict(row)
+                for row in conn.execute(
+                    "SELECT substr(started_at, 1, 10) AS date, COUNT(*) AS count FROM intel_batches WHERE substr(started_at, 1, 10) >= ? GROUP BY substr(started_at, 1, 10)",
+                    (since_day,),
+                ).fetchall()
+            ]
+        finally:
+            conn.close()
+        return {"progress": dict(self.live_progress), "batches": batches, "activity_days": activity_days}
 
     def get_status_snapshot(self) -> dict[str, Any]:
         knowledge_statistics = self.get_knowledge_statistics()

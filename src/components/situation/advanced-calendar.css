@@ -1,0 +1,157 @@
+.aoi-calendar {
+  --fc-classic-background: var(--bg-base);
+  --fc-classic-foreground: var(--text-primary);
+  --fc-classic-border: var(--border-subtle);
+  --fc-classic-strong-border: var(--border-default);
+  --fc-classic-faint-foreground: var(--text-muted);
+  --fc-classic-muted-foreground: var(--text-secondary);
+  --fc-classic-button: var(--surface-1);
+  --fc-classic-button-border: var(--border-default);
+  --fc-classic-button-strong: var(--surface-2);
+  --fc-classic-button-strong-border: var(--border-strong);
+  --fc-classic-button-foreground: var(--text-secondary);
+  --fc-classic-primary: var(--accent-signal);
+  --fc-classic-primary-foreground: var(--text-primary);
+  --fc-classic-today: rgba(59, 130, 246, 0.08);
+  --fc-classic-highlight: rgba(96, 165, 250, 0.13);
+  --fc-classic-now: #fb7185;
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  font-size: 12px;
+}
+
+.aoi-calendar-toolbar {
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 12px !important;
+}
+
+.aoi-calendar-toolbar-title {
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 550;
+  letter-spacing: -0.02em;
+}
+
+.aoi-calendar-button {
+  min-height: 32px;
+  padding: 5px 9px;
+  border-radius: 6px;
+  box-shadow: none;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 500;
+  text-transform: none;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.aoi-calendar-button:focus-visible,
+.aoi-calendar .aoi-event-aoi:focus-visible,
+.aoi-calendar .aoi-event-task:focus-visible,
+.aoi-calendar .aoi-event-campus:focus-visible,
+.aoi-calendar .aoi-event-google:focus-visible,
+.aoi-calendar .aoi-event-system:focus-visible {
+  outline: 2px solid var(--accent-soft);
+  outline-offset: 2px;
+}
+
+.aoi-calendar-button-active {
+  color: var(--text-primary);
+}
+
+.aoi-calendar .aoi-event-aoi,
+.aoi-calendar .aoi-event-task,
+.aoi-calendar .aoi-event-campus,
+.aoi-calendar .aoi-event-google,
+.aoi-calendar .aoi-event-system {
+  border-radius: 4px;
+  cursor: pointer;
+  font-size: 10px;
+  padding: 1px 2px;
+}
+
+.aoi-calendar .aoi-event-aoi {
+  background: rgba(59, 130, 246, 0.2);
+  border-inline-start: 2px solid #60a5fa;
+  color: #dbeafe;
+}
+
+.aoi-calendar .aoi-event-task {
+  background: rgba(234, 179, 8, 0.17);
+  border-inline-start: 2px solid #fbbf24;
+  color: #fef3c7;
+}
+
+.aoi-calendar .aoi-event-campus {
+  background: rgba(16, 185, 129, 0.17);
+  border-inline-start: 2px solid #34d399;
+  color: #d1fae5;
+}
+
+.aoi-calendar .aoi-event-google {
+  background: rgba(167, 139, 250, 0.17);
+  border-inline-start: 2px solid #c4b5fd;
+  color: #ede9fe;
+}
+
+.aoi-calendar .aoi-event-system {
+  background: rgba(161, 161, 170, 0.13);
+  border-inline-start: 2px dashed #a1a1aa;
+  color: #e4e4e7;
+}
+
+.aoi-calendar .aoi-event-exception {
+  border-style: dashed;
+}
+
+.aoi-calendar-event-content {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 4px;
+  overflow: hidden;
+  line-height: 1.2;
+}
+
+.aoi-calendar-event-time {
+  flex: 0 0 auto;
+  font-family: var(--font-mono);
+  font-size: 8px;
+  opacity: 0.8;
+  white-space: nowrap;
+}
+
+.aoi-calendar-event-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 10px;
+  font-weight: 550;
+}
+
+@media (max-width: 720px) {
+  .aoi-calendar-mobile .aoi-calendar-toolbar {
+    flex-wrap: wrap;
+    justify-content: space-between;
+  }
+
+  .aoi-calendar-mobile .aoi-calendar-toolbar-title {
+    font-size: 13px;
+  }
+
+  .aoi-calendar-mobile .aoi-calendar-button {
+    min-height: 36px;
+    padding-inline: 9px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aoi-calendar-button,
+  .aoi-calendar .aoi-event-aoi,
+  .aoi-calendar .aoi-event-task,
+  .aoi-calendar .aoi-event-campus,
+  .aoi-calendar .aoi-event-google,
+  .aoi-calendar .aoi-event-system {
+    transition: none !important;
+    animation: none !important;
+  }
+}

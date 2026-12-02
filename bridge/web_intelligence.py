@@ -2583,6 +2583,24 @@ class WebIntelligenceEngine:
             finally:
                 conn.close()
 
+    def get_research_activity_counts(self, *, since_day: str) -> dict[str, int]:
+        """Return exact persisted session starts grouped by their Asia/Jakarta day."""
+        try:
+            datetime.strptime(since_day, "%Y-%m-%d")
+        except ValueError as exc:
+            raise ValueError("since_day must be YYYY-MM-DD") from exc
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS count FROM research_sessions WHERE substr(created_at, 1, 10) >= ? GROUP BY substr(created_at, 1, 10)",
+                    (since_day,),
+                ).fetchall()
+                return {str(row["day"]): int(row["count"]) for row in rows}
+            finally:
+                conn.close()
+
     def get_research_session(self, session_id: str) -> dict[str, Any] | None:
         self.ensure_schema()
         with self._lock:

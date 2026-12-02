@@ -31,6 +31,7 @@ from live_telemetry import (
     probe_device_ecosystem,
     probe_tailscale_nodes,
 )
+from pocketdock_repository import PocketDockRepository
 from snapshot_store import SnapshotStore
 
 WIB = timezone(timedelta(hours=7))
@@ -1432,26 +1433,135 @@ async def _execute_friday_tool_body(
                 ensure_ascii=False,
             )
 
+        if name == "get_aoi_schedule":
+            from google_workspace import GoogleWorkspaceEngine
+            from ops_engine import OpsEngine
+            from proactive_engine import ProactiveEngine, expand_calendar_occurrences
+
+            try:
+                range_start = datetime.fromisoformat(str(args.get("start_iso") or "").replace("Z", "+00:00"))
+                range_end = datetime.fromisoformat(str(args.get("end_iso") or "").replace("Z", "+00:00"))
+            except ValueError:
+                return json.dumps({"ok": False, "error": "start_iso and end_iso must be ISO 8601 dates or date-times"})
+            if range_start.tzinfo is None:
+                range_start = range_start.replace(tzinfo=WIB)
+            if range_end.tzinfo is None:
+                range_end = range_end.replace(tzinfo=WIB)
+            if range_end <= range_start or range_end - range_start > timedelta(days=93):
+                return json.dumps({"ok": False, "error": "Schedule range must be positive and no longer than 93 days"})
+            limit = max(1, min(int(args.get("limit") or 50), 100))
+
+            pd_url = os.getenv("POCKETDOCK_URL", "http://127.0.0.1:18880").rstrip("/")
+            pd_key = os.getenv("POCKETDOCK_API_KEY", "")
+            ops_for_schedule = OpsEngine(store.workspace_dir, auto_init=False)
+            repository = PocketDockRepository(
+                base_url=pd_url,
+                api_key=pd_key,
+                store=store,
+                ops_engine=ops_for_schedule,
+                live_mode=store.live_mode,
+            )
+            task_snapshot = await repository.list_tasks()
+            calendar = ProactiveEngine(store.workspace_dir, auto_init=False)
+            range_start_iso = range_start.isoformat(timespec="seconds")
+            range_end_iso = range_end.isoformat(timespec="seconds")
+            native_events = calendar.list_calendar_events()
+            native = expand_calendar_occurrences(native_events, range_start_iso, range_end_iso, limit=limit)
+            linked_task_ids = {str(event.get("task_id")) for event in native_events if event.get("task_id")}
+            campus = expand_calendar_occurrences(calendar.list_campus_calendar_events(), range_start_iso, range_end_iso, limit=limit)
+
+            tasks: list[dict[str, Any]] = []
+            for task in task_snapshot.get("tasks", []):
+                if str(task.get("statusName") or "").upper() == "DONE" or not task.get("dueAt") or str(task.get("id") or "") in linked_task_ids:
+                    continue
+                try:
+                    starts = datetime.fromtimestamp(int(task["dueAt"]) / 1000, tz=WIB)
+                except (TypeError, ValueError, OSError):
+                    continue
+                if not range_start <= starts < range_end:
+                    continue
+                tasks.append({
+                    "id": f"task:{task.get('id')}",
+                    "task_id": str(task.get("id") or ""),
+                    "title": str(task.get("title") or "Task"),
+                    "start_iso": starts.isoformat(timespec="seconds"),
+                    "end_iso": (starts + timedelta(minutes=30)).isoformat(timespec="seconds"),
+                    "source": "task",
+                    "read_only": False,
+                    "task_source": task_snapshot.get("source"),
+                })
+
+            google_engine = GoogleWorkspaceEngine(store.workspace_dir, auto_init=False)
+            google_snapshot = google_engine.list_selected_calendar_events()
+            google_sync: list[dict[str, Any]] = []
+            if not _is_test_or_disabled():
+                now = datetime.now(timezone.utc)
+                for account in google_snapshot.get("status", {}).get("accounts", []):
+                    if not account.get("connected") or not account.get("calendar_access"):
+                        continue
+                    selected = [item for item in account.get("calendars", []) if item.get("selected")]
+                    stale = not selected
+                    for item in selected:
+                        last_sync = item.get("last_sync_at")
+                        try:
+                            checked = datetime.fromisoformat(str(last_sync).replace("Z", "+00:00")) if last_sync else None
+                            stale = stale or checked is None or (now - checked.astimezone(timezone.utc)).total_seconds() > 1800
+                        except ValueError:
+                            stale = True
+                    if stale and selected:
+                        try:
+                            sync_result = await google_engine.sync_selected_calendars(str(account["account_key"]))
+                            google_sync.append({"account_key": account["account_key"], **sync_result})
+                        except Exception as exc:
+                            google_sync.append({"account_key": account["account_key"], "ok": False, "error": str(exc)[:160]})
+                google_snapshot = google_engine.list_selected_calendar_events()
+            google = expand_calendar_occurrences(google_snapshot.get("events", []), range_start_iso, range_end_iso, limit=limit)
+            system_schedules: list[dict[str, Any]] = []
+            if args.get("include_system") is True:
+                from intel_engine import IntelEngine
+
+                intel_engine = IntelEngine(store.workspace_dir, auto_init=False)
+                intel_snapshot = intel_engine.get_status_snapshot()
+                intel_progress = intel_snapshot.get("progress") if isinstance(intel_snapshot.get("progress"), dict) else {}
+                schedules = ops_for_schedule.get_calendar_schedules(intel_auto_enabled=bool(intel_progress.get("auto_scheduler")))
+                system_schedules = expand_calendar_occurrences(schedules, range_start_iso, range_end_iso, limit=limit)
+            all_events = [*native, *tasks, *campus, *google, *system_schedules]
+            for item in all_events:
+                item.pop("notes", None)
+                item.pop("exceptions", None)
+            all_events.sort(key=lambda item: str(item.get("start_iso") or ""))
+            return json.dumps({
+                "ok": True,
+                "range": {"start": range_start_iso, "end": range_end_iso, "timezone": "Asia/Jakarta"},
+                "count": min(len(all_events), limit),
+                "events": all_events[:limit],
+                "sources": {
+                    "tasks": task_snapshot.get("source"),
+                    "google": google_snapshot.get("status", {}),
+                    "google_sync_attempts": google_sync,
+                    "system_schedules_included": args.get("include_system") is True,
+                    "checked_at": datetime.now(WIB).isoformat(timespec="seconds"),
+                },
+                "memory_written": False,
+            }, ensure_ascii=False)
+
         if name == "manage_pocketdock_tasks":
             action = str(args.get("action") or "list").lower()
             pd_url = os.getenv("POCKETDOCK_URL", "http://127.0.0.1:18880").rstrip("/")
             pd_key = os.getenv("POCKETDOCK_API_KEY", "")
-            headers = {"X-API-Key": pd_key} if pd_key else {}
+            from ops_engine import OpsEngine
+
+            repository = PocketDockRepository(
+                base_url=pd_url,
+                api_key=pd_key,
+                store=store,
+                ops_engine=OpsEngine(store.workspace_dir, auto_init=False),
+                live_mode=store.live_mode,
+            )
 
             if action == "list":
-                try:
-                    async with httpx.AsyncClient(timeout=2.0) as client:
-                        resp = await client.get(f"{pd_url}/api/v1/tasks", headers=headers)
-                        if resp.status_code == 200:
-                            data = resp.json()
-                            tasks = data.get("tasks", data) if isinstance(data, dict) else data
-                            return json.dumps({"source": "pocketdock", "tasks": tasks}, ensure_ascii=False)
-                except (httpx.RequestError, ValueError):
-                    pass
-                return json.dumps(
-                    {"source": "local_overlay", "tasks": store.list_ephemeral_tasks()},
-                    ensure_ascii=False,
-                )
+                listed = await repository.list_tasks()
+                return json.dumps(listed, ensure_ascii=False)
 
             now_ms = int(time.time() * 1000)
             if action == "add":
@@ -1459,31 +1569,42 @@ async def _execute_friday_tool_body(
                 if not title:
                     return json.dumps({"error": "title is required for add"})
                 prio = max(1, min(3, int(args.get("priority") or 2)))
+                raw_due_at = args.get("due_at")
+                due_at: int | None = None
+                if raw_due_at:
+                    try:
+                        due_dt = datetime.fromisoformat(str(raw_due_at).replace("Z", "+00:00"))
+                    except ValueError:
+                        return json.dumps({"error": "due_at must be an ISO 8601 date-time"})
+                    if due_dt.tzinfo is None:
+                        due_dt = due_dt.replace(tzinfo=WIB)
+                    due_at = int(due_dt.timestamp() * 1000)
                 new_task = {
                     "id": str(uuid.uuid4()),
                     "title": title,
                     "notes": None,
                     "statusName": "TODO",
                     "priorityWeight": prio,
-                    "dueAt": None,
+                    "dueAt": due_at,
                     "serializedTags": '["friday-chat"]',
                     "sourcePocketItemId": None,
                     "createdAt": now_ms,
                     "updatedAt": now_ms,
                     "completedAt": None,
                 }
-                applied, all_tasks = store.upsert_ephemeral_tasks([new_task])
-                return json.dumps({"ok": True, "applied": applied, "tasks": all_tasks}, ensure_ascii=False)
+                result = await repository.push_tasks([new_task])
+                return json.dumps({"ok": True, **result}, ensure_ascii=False)
 
             if action == "complete":
                 title_q = str(args.get("title") or "").strip().lower()
-                existing = store.list_ephemeral_tasks()
+                listed = await repository.list_tasks()
+                existing = listed["tasks"]
                 match = next((t for t in existing if title_q and title_q in str(t.get("title", "")).lower()), None)
                 if not match:
                     return json.dumps({"ok": False, "error": f"No task matching '{title_q}' found"})
                 updated = {**match, "statusName": "DONE", "updatedAt": now_ms, "completedAt": now_ms}
-                applied, all_tasks = store.upsert_ephemeral_tasks([updated])
-                return json.dumps({"ok": True, "completed": match["title"], "tasks": all_tasks}, ensure_ascii=False)
+                result = await repository.push_tasks([updated])
+                return json.dumps({"ok": True, "completed": match["title"], **result}, ensure_ascii=False)
 
             return json.dumps({"error": f"Unsupported action '{action}'"})
 

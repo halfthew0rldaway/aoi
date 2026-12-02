@@ -487,7 +487,12 @@ def test_pocketdock_offline_graceful_fallback(tmp_path: Path) -> None:
 
     get_res = client.get("/api/pocketdock/tasks")
     assert get_res.status_code == 200
-    assert get_res.json() == {"ok": True, "reachable": False, "tasks": []}
+    assert get_res.json() == {
+        "ok": True,
+        "reachable": False,
+        "source": "local_overlay",
+        "tasks": [],
+    }
 
     new_task = {
         "id": "task-1",
@@ -1887,12 +1892,13 @@ def test_compute_mesh_leases_emergency_stop_and_eval_benchmark(tmp_path: Path) -
     assert estop.json()["cancelled_jobs"] >= 1
 
 
-def test_proactive_hub_all_nine_features(tmp_path: Path) -> None:
+def test_proactive_hub_all_nine_features(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from friday_api import create_app
 
+    monkeypatch.setenv("FRIDAY_API_TOKEN", "calendar-operator-test")
     ws = _seed_workspace(tmp_path)
     app = create_app(workspace_dir=ws, live_mode=False)
-    client = TestClient(app)
+    client = TestClient(app, headers={"Authorization": "Bearer calendar-operator-test"})
 
     # 1. Proactive Smart Alerts CRUD + Evaluate
     al0 = client.get("/api/ops/alerts")
@@ -1935,9 +1941,16 @@ def test_proactive_hub_all_nine_features(tmp_path: Path) -> None:
     ce = client.post(
         "/api/ops/calendar/events",
         json={"title": "UTS Keamanan Sistem", "start_iso": "2026-12-05T18:30:00"},
+        headers={"Authorization": "Bearer calendar-operator-test"},
     )
     assert ce.status_code == 200 and ce.json()["ok"] is True
-    ics = client.get("/api/ops/calendar/feed.ics")
+    assert client.get("/api/ops/calendar/feed.ics").status_code == 401
+    feed_token = client.post(
+        "/api/ops/calendar/feed-token",
+        headers={"Authorization": "Bearer calendar-operator-test"},
+    )
+    assert feed_token.status_code == 200
+    ics = client.get("/api/ops/calendar/feed.ics", params={"token": feed_token.json()["token"]})
     assert ics.status_code == 200
     assert "BEGIN:VCALENDAR" in ics.text and "UTS Keamanan Sistem" in ics.text
 

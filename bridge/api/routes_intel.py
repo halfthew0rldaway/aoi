@@ -328,11 +328,19 @@ def build_router(ctx: AppContext) -> APIRouter:
     async def post_intel_crawl(body: IntelCrawlRequest | None = None) -> dict[str, Any]:
         req = body or IntelCrawlRequest()
         if req.sync:
-            return await intel_engine.run_autonomous_cycle(categories=req.categories, force=req.force)
+            claim = intel_engine.claim_tracked_cycle("manual")
+            if claim is None:
+                return {"ok": False, "started": False, "error": "Crawl cycle already in progress", "progress": dict(intel_engine.live_progress)}
+            return await intel_engine.run_claimed_cycle(claim, categories=req.categories, force=req.force)
         if intel_engine.live_progress["state"] in {"preflight", "crawling", "synthesizing", "consolidating"}:
             return {"ok": True, "started": False, "progress": dict(intel_engine.live_progress)}
-        asyncio.create_task(intel_engine.run_autonomous_cycle(categories=req.categories, force=req.force))
-        return {"ok": True, "started": True, "progress": dict(intel_engine.live_progress)}
+        claim = intel_engine.claim_tracked_cycle("manual")
+        if claim is None:
+            return {"ok": True, "started": False, "progress": dict(intel_engine.live_progress)}
+        asyncio.create_task(
+            intel_engine.run_claimed_cycle(claim, categories=req.categories, force=req.force)
+        )
+        return {"ok": True, "started": True, "run_id": claim.get("id"), "progress": dict(intel_engine.live_progress)}
 
     @router.post("/api/intel/nodes/{node_id}/status", dependencies=[Depends(require_auth)])
     async def post_intel_node_status(node_id: int, body: IntelNodeStatusRequest) -> dict[str, Any]:

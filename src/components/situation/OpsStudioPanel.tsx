@@ -2,6 +2,7 @@ import * as React from "react";
 import {
   Activity,
   Brain,
+  CalendarDays,
   Check,
   Clipboard,
   CloudRain,
@@ -26,6 +27,7 @@ import { Badge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/ui/empty-state";
 import { ProactiveHubTab } from "@/components/situation/ProactiveHubTab";
 import { SelfLearningPanel } from "@/components/situation/SelfLearningPanel";
+import { WorkerActivityPanel } from "@/components/situation/WorkerActivityPanel";
 import { ApiAuthError, nexusApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type {
@@ -38,13 +40,15 @@ import type {
   TelegramStatusResponse,
 } from "@/types/nexus";
 
+const AdvancedCalendarView = React.lazy(() => import("@/components/situation/AdvancedCalendarView"));
+
 export interface OpsStudioPanelProps {
   onAuthRequired: () => void;
   onRefreshAll?: () => void;
   onAskFriday?: (prompt: string) => void;
 }
 
-type OpsTab = "commute" | "kulon" | "proactive" | "drops" | "telegram" | "learning" | "automations";
+type OpsTab = "commute" | "calendar" | "kulon" | "proactive" | "drops" | "telegram" | "learning" | "automations";
 
 const DROPS_CACHE_KEY = "aoi_quick_drops_cache_v1";
 const IS_JSDOM =
@@ -121,6 +125,7 @@ export function OpsStudioPanel({
   // Automations & Live Logs state
   const [automations, setAutomations] =
     React.useState<AutomationsOverviewResponse | null>(null);
+  const [automationView, setAutomationView] = React.useState<"activity" | "schedules">("activity");
   const [runningJobId, setRunningJobId] = React.useState<string | null>(null);
   const [backupNotice, setBackupNotice] = React.useState<string | null>(null);
   const [selectedLogService, setSelectedLogService] = React.useState<string>("aoi");
@@ -204,10 +209,11 @@ export function OpsStudioPanel({
     if (activeTab === "telegram" && !tgStatus) void loadTelegram();
     if (activeTab === "automations") {
       void loadAutomations();
-      void loadLogs(selectedLogService);
+      if (automationView === "schedules") void loadLogs(selectedLogService);
     }
   }, [
     activeTab,
+    automationView,
     commute,
     kulon,
     loadAutomations,
@@ -447,6 +453,7 @@ export function OpsStudioPanel({
 
   const tabs: Array<{ id: OpsTab; label: string; icon: React.ReactNode }> = [
     { id: "commute", label: "Commute Radar", icon: <CloudRain className="size-3.5" /> },
+    { id: "calendar", label: "Calendar", icon: <CalendarDays className="size-3.5" /> },
     { id: "kulon", label: "Kulon Studio", icon: <GraduationCap className="size-3.5" /> },
     { id: "proactive", label: "Proactive Hub", icon: <Zap className="size-3.5" /> },
     { id: "drops", label: "Quick Drop", icon: <Clipboard className="size-3.5" /> },
@@ -724,6 +731,12 @@ export function OpsStudioPanel({
               </div>
             )}
           </div>
+        )}
+
+        {activeTab === "calendar" && (
+          <React.Suspense fallback={<div className="flex min-h-64 items-center justify-center text-xs text-[var(--text-muted)]">Loading calendar tools…</div>}>
+            <AdvancedCalendarView onAuthRequired={onAuthRequired} />
+          </React.Suspense>
         )}
 
         {/* ── TAB 2: KULON DRAFTS & UNDIRA STUDIO ──────────────────────── */}
@@ -1248,6 +1261,43 @@ export function OpsStudioPanel({
         {/* ── TAB 6: AUTOMATIONS STUDIO & LIVE SERVICE LOGS ────────────── */}
         {activeTab === "automations" && (
           <div className="space-y-4">
+            <div className="inline-flex rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] p-0.5" role="group" aria-label="Automation workspace">
+              <button
+                type="button"
+                aria-pressed={automationView === "activity"}
+                onClick={() => setAutomationView("activity")}
+                className={cn(
+                  "min-h-9 rounded px-3 text-xs transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent-soft)]",
+                  automationView === "activity"
+                    ? "bg-[var(--surface-3)] text-[var(--text-primary)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                )}
+              >
+                Live activity
+              </button>
+              <button
+                type="button"
+                aria-pressed={automationView === "schedules"}
+                onClick={() => setAutomationView("schedules")}
+                className={cn(
+                  "min-h-9 rounded px-3 text-xs transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent-soft)]",
+                  automationView === "schedules"
+                    ? "bg-[var(--surface-3)] text-[var(--text-primary)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                )}
+              >
+                Schedules &amp; logs
+              </button>
+            </div>
+
+            {automationView === "activity" ? (
+              <WorkerActivityPanel
+                onAuthRequired={onAuthRequired}
+                onRunAutomation={(jobId) => void handleRunAutomation(jobId)}
+                runningJobId={runningJobId}
+              />
+            ) : (
+            <div className="space-y-4">
             {/* Service Health Strip */}
             <div className="flex flex-wrap items-center gap-1.5">
               {(automations?.services ?? []).map((svc) => (
@@ -1291,15 +1341,19 @@ export function OpsStudioPanel({
                       </p>
                     )}
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleRunAutomation(job.id)}
-                    disabled={runningJobId !== null}
-                    className="inline-flex h-7 w-fit items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)] disabled:opacity-45"
-                  >
-                    <Play className="size-3 text-[var(--accent-soft)]" />
-                    <span>{runningJobId === job.id ? "Running..." : "Run Now"}</span>
-                  </button>
+                  {job.run_available === false ? (
+                    <span className="w-fit text-[11px] text-[var(--text-muted)]">Managed by the AOI background cycle</span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void handleRunAutomation(job.id)}
+                      disabled={runningJobId !== null}
+                      className="inline-flex h-7 w-fit items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)] disabled:opacity-45"
+                    >
+                      <Play className="size-3 text-[var(--accent-soft)]" />
+                      <span>{runningJobId === job.id ? "Running..." : "Run Now"}</span>
+                    </button>
+                  )}
                 </div>
               ))}
             </div>
@@ -1358,12 +1412,14 @@ export function OpsStudioPanel({
                   : "No matching log lines."}
               </pre>
             </div>
+            </div>
+            )}
           </div>
         )}
 
         {/* ── TAB: PROACTIVE HUB ───────────────────────────────────────── */}
         {activeTab === "proactive" && (
-          <ProactiveHubTab onAuthRequired={onAuthRequired} />
+          <ProactiveHubTab onAuthRequired={onAuthRequired} onOpenCalendar={() => setActiveTab("calendar")} />
         )}
       </div>
     </section>

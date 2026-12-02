@@ -111,9 +111,7 @@ describe("ProactiveHubTab", () => {
     expect(onAuthRequired).toHaveBeenCalledTimes(1);
   });
 
-  it.each(["Copy Local", "Copy ICS Subscribe URL"])(
-    "explains when browser permissions block %s",
-    async (action) => {
+  it("explains when browser permissions block Copy Local", async () => {
       mockSuccessfulProactiveReads();
       const writeText = vi.fn().mockRejectedValue(new Error("denied"));
       Object.defineProperty(navigator, "clipboard", {
@@ -122,11 +120,20 @@ describe("ProactiveHubTab", () => {
       });
 
       render(<ProactiveHubTab onAuthRequired={vi.fn()} />);
-      fireEvent.click(screen.getByRole("button", { name: action }));
+      fireEvent.click(screen.getByRole("button", { name: "Copy Local" }));
 
       expect(await screen.findByRole("alert")).toHaveTextContent(
         "Clipboard access is blocked. Allow clipboard permission and try again.",
       );
-    },
-  );
+  });
+
+  it("opens the secured calendar feed settings instead of copying a tokenless URL", () => {
+    mockSuccessfulProactiveReads();
+    const onOpenCalendar = vi.fn();
+    render(<ProactiveHubTab onAuthRequired={vi.fn()} onOpenCalendar={onOpenCalendar} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Manage feed" }));
+
+    expect(onOpenCalendar).toHaveBeenCalledOnce();
+  });
 });

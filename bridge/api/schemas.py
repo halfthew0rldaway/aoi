@@ -172,6 +172,10 @@ class GoogleAccountSettingsRequest(BaseModel):
     indexing_paused: bool | None = None
 
 
+class GoogleCalendarSelectionRequest(BaseModel):
+    calendar_ids: list[str] = Field(default_factory=list, max_length=100)
+
+
 class GoogleIndexSelectionRequest(BaseModel):
     account_key: str = Field(min_length=1, max_length=60)
     target_id: str = Field(min_length=1, max_length=160)
@@ -362,10 +366,40 @@ class KulonAutoDraftRequest(BaseModel):
 
 
 class CalendarEventCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     title: str = Field(min_length=2, max_length=160)
     start_iso: str = Field(min_length=8, max_length=40)
     end_iso: str = Field(default="", max_length=40)
     notes: str = Field(default="", max_length=500)
+    all_day: bool = False
+    timezone: str = Field(default="Asia/Jakarta", max_length=80)
+    recurrence_rule: str = Field(default="", max_length=256)
+    reminder_minutes: int = Field(default=0, ge=0, le=10080)
+    task_id: str | None = Field(default=None, max_length=160)
+
+
+class CalendarEventUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_revision: int = Field(ge=1)
+    occurrence_start: str | None = Field(default=None, max_length=40)
+    title: str | None = Field(default=None, min_length=2, max_length=160)
+    start_iso: str | None = Field(default=None, min_length=8, max_length=40)
+    end_iso: str | None = Field(default=None, max_length=40)
+    notes: str | None = Field(default=None, max_length=500)
+    all_day: bool | None = None
+    timezone: str | None = Field(default=None, max_length=80)
+    recurrence_rule: str | None = Field(default=None, max_length=256)
+    reminder_minutes: int | None = Field(default=None, ge=0, le=10080)
+    task_id: str | None = Field(default=None, max_length=160)
+
+
+class CalendarEventDeleteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_revision: int = Field(ge=1)
+    occurrence_start: str | None = Field(default=None, max_length=40)
 
 
 class PodcastGenerateRequest(BaseModel):
