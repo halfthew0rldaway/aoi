@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Activity, ArrowUpRight, Calendar, Layers, Radar, RefreshCw } from "lucide-react";
 
+import { ActivityCityCard } from "@/components/situation/ActivityCityCard";
 import { CampusCommutePanel } from "@/components/situation/CampusCommutePanel";
 import { NodeInspectorDrawer } from "@/components/situation/NodeInspectorDrawer";
 import { ComputeMeshPanel } from "@/components/situation/ComputeMeshPanel";
@@ -28,6 +29,7 @@ import type {
   PulseData,
   RadarSyncResponse,
   SentinelReport,
+  WorkerActivityDay,
 } from "@/types/nexus";
 
 export interface SituationViewProps {
@@ -80,7 +82,14 @@ export function SituationView({
   const [healingDoctor, setHealingDoctor] = React.useState(false);
   const [commandTab, setCommandTab] = React.useState<"workers" | "calendar">("workers");
   const [runningWorkerJobId, setRunningWorkerJobId] = React.useState<string | null>(null);
+  const [activityDays, setActivityDays] = React.useState<WorkerActivityDay[]>([]);
   const autoSyncedRef = React.useRef(false);
+
+  const handleWorkerSnapshot = React.useCallback((snap: { activity_days?: WorkerActivityDay[] }) => {
+    if (Array.isArray(snap.activity_days)) {
+      setActivityDays(snap.activity_days);
+    }
+  }, []);
 
   const handleRunWorkerJob = React.useCallback(
     async (jobId: string) => {
@@ -291,7 +300,23 @@ export function SituationView({
         onSyncRadar={() => void handleSyncRadar()}
       />
 
-      {/* Promoted Living Command Center: Activity City + Workers + Workflow + Interactive Calendar */}
+      <TelemetryChartsGrid
+        liveTelemetry={liveTelemetry}
+        telemetryError={telemetryError}
+        pollingEnabled={pollingEnabled}
+        onTogglePolling={() => setPollingEnabled((prev) => !prev)}
+        onSampleNow={() => void sampleTelemetry(true)}
+        graphData={graphData}
+        nodes={effectiveNodes}
+        pulse={effectivePulse}
+        doctor={radarData?.doctor ?? null}
+        radarSyncing={radarSyncing}
+        healingDoctor={healingDoctor}
+        onSyncRadar={() => void handleSyncRadar()}
+        onHealDoctor={() => void handleHealDoctor()}
+      />
+
+      {/* Balanced Command Center: Live Worker Progress + n8n Workflow | Interactive Calendar */}
       <section aria-label="Living Workers and Calendar" className="surface-card space-y-4 p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
           <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-1" role="tablist" aria-label="Dashboard command center">
@@ -307,7 +332,7 @@ export function SituationView({
               }`}
             >
               <Activity className="size-3.5 text-emerald-300" aria-hidden="true" />
-              <span>Activity City &amp; Workers</span>
+              <span>Workers &amp; Pipeline</span>
             </button>
             <button
               type="button"
@@ -326,13 +351,15 @@ export function SituationView({
           </div>
           <span className="text-xs text-[var(--text-muted)]">
             {commandTab === "workers"
-              ? "Live background workers, isometric skyline & workflow graph"
+              ? "Live worker progress bars & n8n-style execution pipeline"
               : "FullCalendar · PocketDock tasks · Google Calendar sync"}
           </span>
         </div>
 
         {commandTab === "workers" ? (
           <WorkerActivityPanel
+            showActivityCity={false}
+            onSnapshotLoaded={handleWorkerSnapshot}
             onAuthRequired={onAuthRequired}
             onRunAutomation={(jobId) => void handleRunWorkerJob(jobId)}
             runningJobId={runningWorkerJobId}
@@ -350,21 +377,24 @@ export function SituationView({
         )}
       </section>
 
-      <TelemetryChartsGrid
-        liveTelemetry={liveTelemetry}
-        telemetryError={telemetryError}
-        pollingEnabled={pollingEnabled}
-        onTogglePolling={() => setPollingEnabled((prev) => !prev)}
-        onSampleNow={() => void sampleTelemetry(true)}
-        graphData={graphData}
-        nodes={effectiveNodes}
-        pulse={effectivePulse}
-        doctor={radarData?.doctor ?? null}
-        radarSyncing={radarSyncing}
-        healingDoctor={healingDoctor}
-        onSyncRadar={() => void handleSyncRadar()}
-        onHealDoctor={() => void handleHealDoctor()}
-      />
+      {/* Symmetric 12-Col Row: 21st.dev Activity City + PocketDock Tasks (equal height) */}
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12 xl:items-stretch">
+        <div className="min-w-0 xl:col-span-7">
+          <ActivityCityCard
+            days={activityDays}
+            title="Daily Activity City"
+            subtitle="One day. One building. Recorded daily research, knowledge, and automation cadence."
+          />
+        </div>
+        <div className="min-w-0 xl:col-span-5">
+          <PocketDockPanel
+            tasks={localTasks}
+            onTasksUpdated={(nextTasks) => setLocalTasks(nextTasks)}
+            onRefresh={onRefreshAll}
+            onAuthRequired={onAuthRequired}
+          />
+        </div>
+      </div>
 
       {/* Compact Autonomous Intel Strip (full feed & ops live on Intel Feed surface) */}
       <section
@@ -430,28 +460,16 @@ export function SituationView({
 
       <ComputeMeshPanel onAuthRequired={onAuthRequired} />
 
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12 xl:items-stretch">
-        <div className="min-w-0 xl:col-span-8">
-          <CampusCommutePanel
-            pulse={effectivePulse}
-            radarSyncing={radarSyncing}
-            campusError={radarData?.errors?.campus ?? null}
-            onRefresh={onRefreshAll}
-            onSyncRadar={() => void handleSyncRadar()}
-            onSyncCampus={
-              hasFedoraNode ? () => onSelectNode("fedora") : undefined
-            }
-          />
-        </div>
-        <div className="min-w-0 xl:col-span-4">
-          <PocketDockPanel
-            tasks={localTasks}
-            onTasksUpdated={(nextTasks) => setLocalTasks(nextTasks)}
-            onRefresh={onRefreshAll}
-            onAuthRequired={onAuthRequired}
-          />
-        </div>
-      </div>
+      <CampusCommutePanel
+        pulse={effectivePulse}
+        radarSyncing={radarSyncing}
+        campusError={radarData?.errors?.campus ?? null}
+        onRefresh={onRefreshAll}
+        onSyncRadar={() => void handleSyncRadar()}
+        onSyncCampus={
+          hasFedoraNode ? () => onSelectNode("fedora") : undefined
+        }
+      />
 
       <NodeInspectorDrawer
         node={selectedNode}
