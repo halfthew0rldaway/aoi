@@ -221,6 +221,14 @@ class GoogleDriveMoveRequest(BaseModel):
     target_folder_id: str = Field(min_length=1, max_length=160)
 
 
+class GoogleDriveUploadFileRequest(BaseModel):
+    file_name: str = Field(min_length=1, max_length=160)
+    mime_type: str = Field(default="application/octet-stream", max_length=120)
+    data_base64: str = Field(min_length=1, max_length=35_000_000)
+    folder_id: str = Field(default="root", max_length=160)
+    overwrite: bool = False
+
+
 class GoogleDriveUploadArtifactRequest(BaseModel):
     artifact_id: str = Field(min_length=1, max_length=120)
     folder_id: str = Field(default="root", max_length=160)

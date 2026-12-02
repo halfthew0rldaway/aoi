@@ -1674,6 +1674,42 @@ export const nexusApi = {
     });
   },
 
+  createGoogleDoc(
+    accountKey: string,
+    payload: { title: string; content: string; folder_id?: string; overwrite?: boolean },
+  ): Promise<{ ok: boolean; file?: { id: string; name: string; web_view_link?: string }; error?: string; detail?: string }> {
+    return requestJson(`/api/google/docs/${encodeURIComponent(accountKey)}`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async uploadGoogleDriveFile(
+    accountKey: string,
+    file: File,
+    folderId = "root",
+    overwrite = false,
+  ): Promise<{ ok: boolean; file?: { id: string; name: string; web_view_link?: string }; error?: string; detail?: string }> {
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let binary = "";
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+    }
+    const data_base64 = btoa(binary);
+    return requestJson(`/api/google/drive/${encodeURIComponent(accountKey)}/upload`, {
+      method: "POST",
+      body: JSON.stringify({
+        file_name: file.name,
+        mime_type: file.type || "application/octet-stream",
+        data_base64,
+        folder_id: folderId,
+        overwrite,
+      }),
+    });
+  },
+
   fetchGoogleIndex(accountKey?: string): Promise<{
     ok: boolean;
     selections: Array<{ account_key: string; target_id: string; target_kind: string; name: string; include_subfolders: number; enabled: number }>;

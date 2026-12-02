@@ -5,8 +5,10 @@ import {
   Calendar,
   CheckCircle2,
   Database,
+  Download,
   ExternalLink,
   Eye,
+  FilePlus2,
   FileText,
   Folder,
   FolderPlus,
@@ -15,12 +17,14 @@ import {
   Link2,
   Mail,
   Pause,
+  Pencil,
   Play,
   RefreshCw,
   Search,
   Shield,
   Trash2,
   Unlink,
+  Upload,
   Video,
 } from "lucide-react";
 
@@ -69,6 +73,8 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
   const [recentOnly, setRecentOnly] = React.useState(false);
   const [sharedOnly, setSharedOnly] = React.useState(false);
   const [mimeFilter, setMimeFilter] = React.useState<string>("");
+  const [orderBy, setOrderBy] = React.useState<string>("folder,modifiedTime desc");
+  const [filesPage, setFilesPage] = React.useState(1);
   const [nextPageToken, setNextPageToken] = React.useState<string | null>(null);
   const [files, setFiles] = React.useState<GoogleDriveFileItem[]>([]);
   const [filesLoading, setFilesLoading] = React.useState(false);
@@ -79,6 +85,25 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
     web_view_link?: string;
   } | null>(null);
   const [newFolderName, setNewFolderName] = React.useState("");
+  const [showNewDocForm, setShowNewDocForm] = React.useState(false);
+  const [newDocTitle, setNewDocTitle] = React.useState("");
+  const [newDocContent, setNewDocContent] = React.useState("");
+  const uploadInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  // College Gmail search & reader state
+  const [gmailQuery, setGmailQuery] = React.useState("");
+  const [gmailResults, setGmailResults] = React.useState<
+    Array<{ id: string; subject: string; from: string; date: string; snippet: string; url: string }> | null
+  >(null);
+  const [activeEmail, setActiveEmail] = React.useState<{
+    subject: string;
+    from: string;
+    date: string;
+    body: string;
+    meet_links: string[];
+    attachments: string[];
+    url: string;
+  } | null>(null);
 
   // Selective index state
   const [selections, setSelections] = React.useState<
@@ -137,6 +162,7 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
       shared = false,
       mime = "",
       pageToken?: string | null,
+      order = "folder,modifiedTime desc",
     ) => {
       setFilesLoading(true);
       try {
@@ -147,9 +173,11 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
           shared_with_me: shared,
           mime_filter: mime || undefined,
           page_token: pageToken || undefined,
+          order_by: order,
         });
         if (res.ok) {
           setFiles((prev) => (pageToken ? [...prev, ...res.files] : res.files));
+          if (!pageToken) setFilesPage(1);
           setNextPageToken(res.next_page_token ?? null);
         } else {
           if (!pageToken) setFiles([]);
@@ -185,12 +213,12 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
     if (!activeAccount) return;
     void loadIndex(activeAccount.account_key);
     if (activeAccount.connected) {
-      void loadFiles(activeAccount.account_key, currentFolderId, searchQuery, recentOnly, sharedOnly, mimeFilter);
+      void loadFiles(activeAccount.account_key, currentFolderId, searchQuery, recentOnly, sharedOnly, mimeFilter, null, orderBy);
     } else {
       setFiles([]);
       setNextPageToken(null);
     }
-  }, [activeAccount?.account_key, activeAccount?.connected, currentFolderId, searchQuery, recentOnly, sharedOnly, mimeFilter, loadFiles, loadIndex]);
+  }, [activeAccount?.account_key, activeAccount?.connected, currentFolderId, searchQuery, recentOnly, sharedOnly, mimeFilter, orderBy, loadFiles, loadIndex]);
 
   const handleConnect = async (
     includeWrite = false,
@@ -329,9 +357,123 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
       if (res.ok) {
         setNewFolderName("");
         setBanner({ ok: true, text: "Folder created." });
-        await loadFiles(activeAccount.account_key, currentFolderId, searchQuery, recentOnly);
+        await loadFiles(activeAccount.account_key, currentFolderId, searchQuery, recentOnly, sharedOnly, mimeFilter, null, orderBy);
       } else {
         setBanner({ ok: false, text: res.detail || res.error || "Failed to create folder." });
+      }
+    } catch (err) {
+      if (requiresCredentialPrompt(err)) onAuthRequired();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleUploadFile = async (file: File) => {
+    if (!activeAccount) return;
+    if (file.size > 25 * 1024 * 1024) {
+      setBanner({ ok: false, text: "File exceeds 25 MB upload safety limit." });
+      return;
+    }
+    setBusy("upload");
+    setBanner(null);
+    try {
+      const res = await nexusApi.uploadGoogleDriveFile(activeAccount.account_key, file, currentFolderId, false);
+      if (res.ok) {
+        setBanner({ ok: true, text: `Uploaded "${res.file?.name || file.name}" to Google Drive.` });
+        await loadFiles(activeAccount.account_key, currentFolderId, searchQuery, recentOnly, sharedOnly, mimeFilter, null, orderBy);
+      } else {
+        setBanner({ ok: false, text: res.detail || res.error || "Upload failed." });
+      }
+    } catch (err) {
+      if (requiresCredentialPrompt(err)) onAuthRequired();
+      else setBanner({ ok: false, text: err instanceof Error ? err.message : "Upload failed." });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleCreateDoc = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeAccount || !newDocTitle.trim()) return;
+    setBusy("newdoc");
+    setBanner(null);
+    try {
+      const res = await nexusApi.createGoogleDoc(activeAccount.account_key, {
+        title: newDocTitle.trim(),
+        content: newDocContent,
+        folder_id: currentFolderId,
+      });
+      if (res.ok) {
+        setNewDocTitle("");
+        setNewDocContent("");
+        setShowNewDocForm(false);
+        setBanner({ ok: true, text: `Created Google Doc "${res.file?.name || newDocTitle.trim()}".` });
+        await loadFiles(activeAccount.account_key, currentFolderId, searchQuery, recentOnly, sharedOnly, mimeFilter, null, orderBy);
+      } else {
+        setBanner({ ok: false, text: res.detail || res.error || "Failed to create Google Doc." });
+      }
+    } catch (err) {
+      if (requiresCredentialPrompt(err)) onAuthRequired();
+      else setBanner({ ok: false, text: err instanceof Error ? err.message : "Failed to create Google Doc." });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleRenameItem = async (item: GoogleDriveFileItem) => {
+    if (!activeAccount) return;
+    const nextName = window.prompt(`Rename "${item.name}" to:`, item.name);
+    if (!nextName || !nextName.trim() || nextName.trim() === item.name) return;
+    setBusy(`ren:${item.id}`);
+    try {
+      const res = await nexusApi.renameGoogleDriveFile(activeAccount.account_key, item.id, nextName.trim());
+      if (res.ok) {
+        setBanner({ ok: true, text: `Renamed to "${nextName.trim()}".` });
+        await loadFiles(activeAccount.account_key, currentFolderId, searchQuery, recentOnly, sharedOnly, mimeFilter, null, orderBy);
+      } else {
+        setBanner({ ok: false, text: res.detail || res.error || "Rename failed." });
+      }
+    } catch (err) {
+      if (requiresCredentialPrompt(err)) onAuthRequired();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleSearchGmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy("gmail");
+    try {
+      const res = await nexusApi.searchGoogleGmail("college_workspace", gmailQuery.trim() || "newer_than:14d", 15);
+      if (res.ok) {
+        setGmailResults(res.messages);
+        setCollegeEmailsPage(1);
+      } else {
+        setBanner({ ok: false, text: res.error || "Gmail search failed." });
+      }
+    } catch (err) {
+      if (requiresCredentialPrompt(err)) onAuthRequired();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const handleReadEmail = async (messageId: string) => {
+    setBusy(`mail:${messageId}`);
+    try {
+      const res = await nexusApi.readGoogleGmailMessage("college_workspace", messageId);
+      if (res.ok) {
+        setActiveEmail({
+          subject: res.subject || "(No subject)",
+          from: res.from || "",
+          date: res.date || "",
+          body: res.body || "",
+          meet_links: res.meet_links || [],
+          attachments: res.attachments || [],
+          url: res.url || `https://mail.google.com/mail/u/0/#inbox/${messageId}`,
+        });
+      } else {
+        setBanner({ ok: false, text: res.error || "Could not load email body." });
       }
     } catch (err) {
       if (requiresCredentialPrompt(err)) onAuthRequired();
@@ -786,22 +928,99 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
                 <option value="sheets">Sheets</option>
                 <option value="slides">Slides</option>
               </select>
+              <select
+                aria-label="Sort files"
+                value={orderBy}
+                disabled={!activeAccount.connected}
+                onChange={(e) => setOrderBy(e.target.value)}
+                className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-xs text-[var(--text-primary)] disabled:opacity-50"
+              >
+                <option value="folder,modifiedTime desc">Modified (newest)</option>
+                <option value="folder,name">Name (A–Z)</option>
+                <option value="quotaBytesUsed desc">Size (largest)</option>
+              </select>
               {activeAccount.connected && activeAccount.has_write_scope && (
-                <form onSubmit={(e) => void handleCreateFolder(e)} className="flex items-center gap-1">
+                <>
                   <input
-                    type="text"
-                    value={newFolderName}
-                    onChange={(e) => setNewFolderName(e.target.value)}
-                    placeholder="New folder..."
-                    className="h-7 w-32 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-xs text-[var(--text-primary)]"
+                    ref={uploadInputRef}
+                    type="file"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void handleUploadFile(f);
+                      e.target.value = "";
+                    }}
                   />
-                  <Button type="submit" variant="secondary" size="sm" disabled={busy === "mkdir"}>
-                    <FolderPlus className="size-3.5" />
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={busy === "upload"}
+                    onClick={() => uploadInputRef.current?.click()}
+                  >
+                    <Upload className="size-3.5" />
+                    <span>{busy === "upload" ? "Uploading..." : "Upload"}</span>
                   </Button>
-                </form>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setShowNewDocForm((v) => !v)}
+                  >
+                    <FilePlus2 className="size-3.5" />
+                    <span>New Doc</span>
+                  </Button>
+                  <form onSubmit={(e) => void handleCreateFolder(e)} className="flex items-center gap-1">
+                    <input
+                      type="text"
+                      value={newFolderName}
+                      onChange={(e) => setNewFolderName(e.target.value)}
+                      placeholder="New folder..."
+                      className="h-7 w-28 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-xs text-[var(--text-primary)]"
+                    />
+                    <Button type="submit" variant="secondary" size="sm" disabled={busy === "mkdir"} aria-label="Create folder">
+                      <FolderPlus className="size-3.5" />
+                    </Button>
+                  </form>
+                </>
               )}
             </div>
           </div>
+
+          {showNewDocForm && activeAccount.connected && activeAccount.has_write_scope && (
+            <form
+              onSubmit={(e) => void handleCreateDoc(e)}
+              className="space-y-2 border-b border-[var(--border-subtle)] bg-[var(--bg-base)]/70 px-4 py-3 text-xs"
+            >
+              <div className="flex items-center justify-between">
+                <span className="font-medium text-[var(--text-primary)]">Create Native Google Doc in current folder</span>
+                <button type="button" onClick={() => setShowNewDocForm(false)} className="text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+                  Cancel
+                </button>
+              </div>
+              <input
+                type="text"
+                value={newDocTitle}
+                onChange={(e) => setNewDocTitle(e.target.value)}
+                placeholder="Document title..."
+                required
+                className="h-8 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 text-xs text-[var(--text-primary)]"
+              />
+              <textarea
+                value={newDocContent}
+                onChange={(e) => setNewDocContent(e.target.value)}
+                placeholder="Initial content (optional)..."
+                rows={3}
+                className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] p-2.5 text-xs text-[var(--text-primary)]"
+              />
+              <div className="flex justify-end">
+                <Button type="submit" variant="primary" size="sm" disabled={busy === "newdoc"}>
+                  <FilePlus2 className="size-3.5" />
+                  <span>{busy === "newdoc" ? "Creating..." : "Create Google Doc"}</span>
+                </Button>
+              </div>
+            </form>
+          )}
 
           {!activeAccount.connected ? (
             <div className="px-4 py-10 text-center text-xs text-[var(--text-muted)]">
@@ -818,7 +1037,7 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
             </div>
           ) : (
             <div className="divide-y divide-[var(--border-subtle)]">
-              {files.map((item) => (
+              {files.slice((filesPage - 1) * 12, filesPage * 12).map((item) => (
                 <div
                   key={item.id}
                   className="flex flex-col gap-2 px-4 py-2.5 sm:flex-row sm:items-center sm:justify-between"
@@ -876,6 +1095,26 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
                         <span>Preview</span>
                       </Button>
                     )}
+                    {!item.is_folder && (
+                      <a
+                        href={`/api/google/drive/${encodeURIComponent(activeAccount.account_key)}/files/${encodeURIComponent(item.id)}/download`}
+                        className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-[var(--text-secondary)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
+                      >
+                        <Download className="size-3" />
+                        <span>Download</span>
+                      </a>
+                    )}
+                    {activeAccount.has_write_scope && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={busy === `ren:${item.id}`}
+                        onClick={() => void handleRenameItem(item)}
+                      >
+                        <Pencil className="size-3" />
+                        <span>Rename</span>
+                      </Button>
+                    )}
                     {item.web_view_link && (
                       <a
                         href={item.web_view_link}
@@ -890,8 +1129,16 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
                   </div>
                 </div>
               ))}
-              {nextPageToken && (
-                <div className="flex justify-center px-4 py-3">
+              <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
+                <PaginationControls
+                  page={filesPage}
+                  pageSize={12}
+                  totalItems={files.length}
+                  onPageChange={setFilesPage}
+                  itemLabel="files"
+                  className="flex-1 border-t-0 pt-0"
+                />
+                {nextPageToken && (
                   <Button
                     variant="secondary"
                     size="sm"
@@ -905,13 +1152,14 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
                         sharedOnly,
                         mimeFilter,
                         nextPageToken,
+                        orderBy,
                       )
                     }
                   >
-                    <span>{filesLoading ? "Loading..." : "Load more files"}</span>
+                    <span>{filesLoading ? "Loading..." : "Load more from Drive"}</span>
                   </Button>
-                </div>
-              )}
+                )}
+              </div>
             </div>
           )}
 
@@ -1154,39 +1402,121 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
                 )}
               </section>
 
-              <section className="surface-card space-y-2 p-4 text-xs">
+              <section className="surface-card space-y-2.5 p-4 text-xs">
                 <div className="flex items-center gap-2 font-semibold text-[var(--text-primary)]">
                   <Mail className="size-4 text-[var(--accent-soft)]" />
-                  <span>Recent Academic Emails</span>
+                  <span>Academic Emails (Gmail)</span>
                 </div>
-                {(collegeData?.emails ?? []).length === 0 ? (
-                  <p className="text-[var(--text-muted)]">No recent emails retrieved.</p>
-                ) : (
-                  <>
-                    {(collegeData?.emails ?? []).slice((collegeEmailsPage - 1) * 5, collegeEmailsPage * 5).map((em) => (
-                      <div key={em.id} className="border-b border-[var(--border-subtle)] pb-2">
-                        <a
-                          href={em.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="font-medium text-[var(--text-primary)] hover:text-[var(--accent-soft)]"
-                        >
-                          {em.subject}
-                        </a>
-                        <div className="truncate text-[11px] text-[var(--text-muted)]">{em.from}</div>
-                      </div>
-                    ))}
-                    <PaginationControls
-                      page={collegeEmailsPage}
-                      pageSize={5}
-                      totalItems={(collegeData?.emails ?? []).length}
-                      onPageChange={setCollegeEmailsPage}
-                      itemLabel="emails"
-                    />
-                  </>
-                )}
+                <form onSubmit={(e) => void handleSearchGmail(e)} className="flex gap-1.5">
+                  <input
+                    type="search"
+                    value={gmailQuery}
+                    onChange={(e) => setGmailQuery(e.target.value)}
+                    placeholder="Search Gmail (e.g. dosen, Capstone)..."
+                    className="h-7 flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-xs text-[var(--text-primary)]"
+                  />
+                  <Button type="submit" variant="secondary" size="sm" disabled={busy === "gmail"}>
+                    <Search className="size-3" />
+                  </Button>
+                </form>
+                {(() => {
+                  const list = gmailResults ?? collegeData?.emails ?? [];
+                  if (list.length === 0) {
+                    return <p className="text-[var(--text-muted)]">No recent emails retrieved.</p>;
+                  }
+                  return (
+                    <>
+                      {list.slice((collegeEmailsPage - 1) * 5, collegeEmailsPage * 5).map((em) => (
+                        <div key={em.id} className="border-b border-[var(--border-subtle)] pb-2">
+                          <div className="flex items-start justify-between gap-2">
+                            <button
+                              type="button"
+                              disabled={busy === `mail:${em.id}`}
+                              onClick={() => void handleReadEmail(em.id)}
+                              className="text-left font-medium text-[var(--text-primary)] hover:text-[var(--accent-soft)]"
+                            >
+                              {em.subject}
+                            </button>
+                            <a
+                              href={em.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              aria-label="Open in Gmail"
+                              className="shrink-0 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                            >
+                              <ExternalLink className="size-3" />
+                            </a>
+                          </div>
+                          <div className="truncate text-[11px] text-[var(--text-muted)]">{em.from}</div>
+                        </div>
+                      ))}
+                      <PaginationControls
+                        page={collegeEmailsPage}
+                        pageSize={5}
+                        totalItems={list.length}
+                        onPageChange={setCollegeEmailsPage}
+                        itemLabel="emails"
+                      />
+                    </>
+                  );
+                })()}
               </section>
             </div>
+          )}
+
+          {activeEmail && (
+            <section className="surface-card space-y-2.5 p-4 text-xs">
+              <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-2">
+                <div className="min-w-0">
+                  <h3 className="font-semibold text-[var(--text-primary)]">{activeEmail.subject}</h3>
+                  <div className="text-[11px] text-[var(--text-muted)]">
+                    {activeEmail.from} · {activeEmail.date}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <a
+                    href={activeEmail.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] text-[var(--accent-soft)] hover:underline"
+                  >
+                    <span>Open in Gmail</span>
+                    <ExternalLink className="size-3" />
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setActiveEmail(null)}
+                    className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
+              {activeEmail.meet_links.length > 0 && (
+                <div className="flex flex-wrap gap-2">
+                  {activeEmail.meet_links.map((link) => (
+                    <a
+                      key={link}
+                      href={link}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 rounded-md border border-emerald-500/35 bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-300 hover:underline"
+                    >
+                      <Video className="size-3" />
+                      <span>Join Google Meet</span>
+                    </a>
+                  ))}
+                </div>
+              )}
+              {activeEmail.attachments.length > 0 && (
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  Attachments: {activeEmail.attachments.join(", ")}
+                </div>
+              )}
+              <pre className="max-h-72 overflow-auto whitespace-pre-wrap rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3 font-sans text-xs leading-relaxed text-[var(--text-secondary)]">
+                {activeEmail.body || "(Empty message body)"}
+              </pre>
+            </section>
           )}
         </div>
       )}

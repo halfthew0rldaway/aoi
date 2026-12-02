@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
@@ -19,6 +20,7 @@ from api.schemas import (
     GoogleDriveMoveRequest,
     GoogleDriveRenameRequest,
     GoogleDriveUploadArtifactRequest,
+    GoogleDriveUploadFileRequest,
     GoogleIndexSelectionRequest,
     GoogleOAuthStartRequest,
 )
@@ -220,6 +222,29 @@ def build_router(ctx: AppContext) -> APIRouter:
         assert ctx.google_workspace is not None
         res = await ctx.google_workspace.move_drive_file(account_key, file_id, body.target_folder_id)
         code = 200 if res.get("ok") else (403 if res.get("error") == "write_scope_required" else 422)
+        return JSONResponse(status_code=code, content=res)
+
+    @router.post("/api/google/drive/{account_key}/upload", dependencies=[Depends(require_auth)])
+    async def post_google_drive_upload(
+        account_key: str,
+        body: GoogleDriveUploadFileRequest,
+    ) -> JSONResponse:
+        assert ctx.google_workspace is not None
+        try:
+            raw_bytes = base64.b64decode(body.data_base64, validate=True)
+        except Exception:
+            return JSONResponse(status_code=422, content={"ok": False, "error": "invalid_base64_payload"})
+        if len(raw_bytes) > 25 * 1024 * 1024:
+            return JSONResponse(status_code=413, content={"ok": False, "error": "file_exceeds_25mb_upload_limit"})
+        res = await ctx.google_workspace.upload_file_to_drive(
+            account_key,
+            file_name=body.file_name,
+            content_bytes=raw_bytes,
+            mime_type=body.mime_type or "application/octet-stream",
+            folder_id=body.folder_id or "root",
+            overwrite=body.overwrite,
+        )
+        code = 200 if res.get("ok") else (403 if res.get("error") == "write_scope_required" else (409 if res.get("error") == "file_already_exists" else 422))
         return JSONResponse(status_code=code, content=res)
 
     @router.post("/api/google/drive/{account_key}/upload-artifact", dependencies=[Depends(require_auth)])
