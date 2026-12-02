@@ -474,3 +474,33 @@ def test_openclaw_api_endpoints_auth_and_policy_enforcement(tmp_path: Path, monk
         assert r_ok.status_code == 200
         assert r_ok.json()["ok"] is True
         assert r_ok.json()["execution_path"] == "direct_tools_invoke"
+
+
+def test_local_gateway_cli_env_strips_non_loopback_overrides_and_plugin_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("OPENCLAW_GATEWAY_URL", "ws://100.111.24.88:18789")
+    monkeypatch.setenv("OPENCLAW_GATEWAY_TOKEN", "stale-env-tok")
+    bridge = OpenClawBridge(tmp_path / "ws", config_paths=[])
+
+    local_env = bridge._build_cli_env("/usr/bin/openclaw", local_gateway=True)
+    assert "OPENCLAW_GATEWAY_URL" not in local_env
+    assert "OPENCLAW_GATEWAY_TOKEN" not in local_env
+
+    remote_env = bridge._build_cli_env("/usr/bin/openclaw", local_gateway=False)
+    assert remote_env["OPENCLAW_GATEWAY_URL"] == "ws://100.111.24.88:18789"
+
+    # Fallback synthesizes plugin tools from plugins_raw when catalog_groups is empty
+    snap = bridge._build_snapshot(
+        gw_url="http://127.0.0.1:18789",
+        gw_healthy=True,
+        has_token=True,
+        oc_bin_found=True,
+        plugins_allow=["workboard"],
+        plugins_raw=[{"id": "workboard", "status": "loaded", "toolNames": ["workboard_list"]}],
+        effective_groups=[],
+        catalog_groups=[],
+    )
+    ids = [c["capability_id"] for c in snap["capabilities"]]
+    assert "openclaw__workboard_list" in ids
+

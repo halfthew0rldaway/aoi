@@ -28,6 +28,7 @@ import subprocess
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -349,11 +350,27 @@ class OpenClawBridge:
             "plugins_deny": [],
         }
 
-    def _run_openclaw_json(self, oc_bin: str, args: list[str], timeout: float = 10.0) -> dict[str, Any] | list[Any] | None:
+    def _build_cli_env(self, oc_bin: str, *, local_gateway: bool = True) -> dict[str, str]:
         env = os.environ.copy()
         bin_dir = str(Path(oc_bin).parent)
         if bin_dir not in env.get("PATH", ""):
             env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+        if local_gateway:
+            # Prevent non-loopback OPENCLAW_GATEWAY_URL (e.g. Tailscale IP in .env) from
+            # forcing OpenClaw CLI off its paired local loopback openclaw.json gateway.
+            env.pop("OPENCLAW_GATEWAY_URL", None)
+            env.pop("OPENCLAW_GATEWAY_TOKEN", None)
+        return env
+
+    def _run_openclaw_json(
+        self,
+        oc_bin: str,
+        args: list[str],
+        timeout: float = 10.0,
+        *,
+        local_gateway: bool = True,
+    ) -> dict[str, Any] | list[Any] | None:
+        env = self._build_cli_env(oc_bin, local_gateway=local_gateway)
         try:
             proc = subprocess.run(
                 [oc_bin, *args],
@@ -368,15 +385,17 @@ class OpenClawBridge:
         out = (proc.stdout or "").strip()
         if proc.returncode != 0 or not out:
             return None
-        start_obj = out.find("{")
-        start_arr = out.find("[")
-        starts = [i for i in (start_obj, start_arr) if i >= 0]
-        if not starts:
-            return None
-        try:
-            return json.loads(out[min(starts) :])
-        except json.JSONDecodeError:
-            return None
+        decoder = json.JSONDecoder()
+        for idx, ch in enumerate(out):
+            if ch not in "{[":
+                continue
+            try:
+                parsed, _ = decoder.raw_decode(out[idx:])
+                if isinstance(parsed, (dict, list)):
+                    return parsed
+            except json.JSONDecodeError:
+                continue
+        return None
 
     # ── Workspace Skills (Shared OpenClaw SKILL.md Corpus) ───────────────────
 
@@ -449,29 +468,51 @@ class OpenClawBridge:
         effective_groups: list[dict[str, Any]] = []
         catalog_groups: list[dict[str, Any]] = []
 
+        is_local_gw = gw_url.startswith(("http://127.0.0.1", "http://localhost"))
         if oc_bin and not os.getenv("PYTEST_CURRENT_TEST"):
-            p_out = self._run_openclaw_json(oc_bin, ["plugins", "list", "--json"], timeout=10.0)
-            if isinstance(p_out, list):
-                plugins_raw = p_out
-            elif isinstance(p_out, dict) and isinstance(p_out.get("plugins"), list):
-                plugins_raw = p_out["plugins"]
-
-            if gw_healthy:
-                eff_out = self._run_openclaw_json(
+            with ThreadPoolExecutor(max_workers=3) as pool:
+                fut_plugins = pool.submit(
+                    self._run_openclaw_json,
                     oc_bin,
-                    ["gateway", "call", "tools.effective", "--params", '{"sessionKey":"main"}', "--json"],
-                    timeout=8.0,
+                    ["plugins", "list", "--json"],
+                    10.0,
+                    local_gateway=is_local_gw,
                 )
-                if isinstance(eff_out, dict) and isinstance(eff_out.get("groups"), list):
-                    effective_groups = eff_out["groups"]
-
-                cat_out = self._run_openclaw_json(
-                    oc_bin,
-                    ["gateway", "call", "tools.catalog", "--json"],
-                    timeout=8.0,
+                fut_eff = (
+                    pool.submit(
+                        self._run_openclaw_json,
+                        oc_bin,
+                        ["gateway", "call", "tools.effective", "--params", '{"sessionKey":"main"}', "--json"],
+                        10.0,
+                        local_gateway=is_local_gw,
+                    )
+                    if gw_healthy
+                    else None
                 )
-                if isinstance(cat_out, dict) and isinstance(cat_out.get("groups"), list):
-                    catalog_groups = cat_out["groups"]
+                fut_cat = (
+                    pool.submit(
+                        self._run_openclaw_json,
+                        oc_bin,
+                        ["gateway", "call", "tools.catalog", "--json"],
+                        10.0,
+                        local_gateway=is_local_gw,
+                    )
+                    if gw_healthy
+                    else None
+                )
+                p_out = fut_plugins.result()
+                if isinstance(p_out, list):
+                    plugins_raw = p_out
+                elif isinstance(p_out, dict) and isinstance(p_out.get("plugins"), list):
+                    plugins_raw = p_out["plugins"]
+                if fut_eff is not None:
+                    eff_out = fut_eff.result()
+                    if isinstance(eff_out, dict) and isinstance(eff_out.get("groups"), list):
+                        effective_groups = eff_out["groups"]
+                if fut_cat is not None:
+                    cat_out = fut_cat.result()
+                    if isinstance(cat_out, dict) and isinstance(cat_out.get("groups"), list):
+                        catalog_groups = cat_out["groups"]
 
         snapshot = self._build_snapshot(
             gw_url=gw_url,
@@ -551,6 +592,22 @@ class OpenClawBridge:
                     "plugin_id": plugin_id or None,
                     "label": str(t.get("label") or tid),
                     "description": str(t.get("description") or f"OpenClaw plugin tool {tid}")[:260],
+                    "effective": False,
+                }
+
+        # Fallback: include callable plugin toolNames reported by `plugins list` if catalog omitted them
+        for ep in enabled_plugins:
+            pid = ep["id"]
+            for tid in ep.get("tool_names") or []:
+                tid_s = str(tid or "").strip()
+                if not tid_s or tid_s in discovered_tools:
+                    continue
+                discovered_tools[tid_s] = {
+                    "id": tid_s,
+                    "source": "plugin",
+                    "plugin_id": pid or None,
+                    "label": tid_s,
+                    "description": f"OpenClaw plugin '{pid}' tool {tid_s}"[:260],
                     "effective": False,
                 }
 
@@ -833,10 +890,9 @@ class OpenClawBridge:
 
         t0 = time.monotonic()
         try:
-            env = os.environ.copy()
-            bin_dir = str(Path(oc_bin).parent)
-            if bin_dir not in env.get("PATH", ""):
-                env["PATH"] = f"{bin_dir}:{env.get('PATH', '')}"
+            cfg = self._read_gateway_config()
+            is_local_gw = str(cfg.get("gateway_url") or "").startswith(("http://127.0.0.1", "http://localhost"))
+            env = self._build_cli_env(oc_bin, local_gateway=is_local_gw)
             proc = await asyncio.create_subprocess_exec(
                 oc_bin,
                 "agent",
