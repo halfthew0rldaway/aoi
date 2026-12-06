@@ -60,6 +60,29 @@ def _parse_iso(ts: str | None) -> datetime | None:
         return None
 
 
+def _parse_deadline(value: Any) -> datetime | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, (int, float)) or re.fullmatch(r"\d{10,13}", str(value).strip()):
+        try:
+            epoch = float(value)
+            if abs(epoch) >= 100_000_000_000:
+                epoch /= 1000
+            return datetime.fromtimestamp(epoch, WIB)
+        except (OverflowError, OSError, TypeError, ValueError):
+            return None
+    raw = str(value).strip()
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw):
+            parsed = parsed.replace(hour=23, minute=59, second=59)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=WIB)
+        return parsed.astimezone(WIB)
+    except (OverflowError, TypeError, ValueError):
+        return None
+
+
 def _compute_freshness(observed_at: str | None, ttl_minutes: int = 120) -> str:
     dt = _parse_iso(observed_at)
     if dt is None:
@@ -1325,6 +1348,233 @@ class PersonalOSEngine:
 
     # ── 7. Universal Inbox ──────────────────────────────────────────────────
 
+    def _inbox_item_from_row(self, row: sqlite3.Row | dict[str, Any]) -> dict[str, Any]:
+        item = dict(row)
+        try:
+            item["metadata"] = json.loads(str(item.get("metadata_json") or "{}"))
+        except (TypeError, json.JSONDecodeError):
+            item["metadata"] = {}
+        return item
+
+    def get_inbox_item(self, item_id: str) -> dict[str, Any] | None:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT * FROM universal_inbox WHERE id = ?", (str(item_id),)).fetchone()
+            finally:
+                conn.close()
+        return self._inbox_item_from_row(row) if row else None
+
+    def list_content_inbox_items(self, limit: int = 30) -> list[dict[str, Any]]:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM universal_inbox
+                    WHERE status IN ('pending_review', 'saved', 'resolved', 'added_to_knowledge', 'converted_to_task')
+                    ORDER BY created_at DESC LIMIT ?
+                    """,
+                    (max(1, min(100, int(limit))),),
+                ).fetchall()
+            finally:
+                conn.close()
+        return [self._inbox_item_from_row(row) for row in rows]
+
+    def capture_content_item(self, *, content: str, source_channel: str = "web") -> dict[str, Any]:
+        """Stage user-shared content for review without routing it into tasks or memory."""
+        self.ensure_schema()
+        raw = str(content or "").strip()[:12000]
+        if not raw:
+            raise ValueError("Inbox content cannot be empty")
+        chash = _hash_key(raw.lower())
+        match = re.search(r"https?://[^\s<>]+", raw, flags=re.IGNORECASE)
+        source_url = (match.group(0).rstrip(".,;:!?)]}") if match else "")[:2048]
+        host = ""
+        if source_url:
+            host_match = re.match(r"https?://([^/:?#]+)", source_url, flags=re.IGNORECASE)
+            host = (host_match.group(1).lower() if host_match else "").removeprefix("www.")
+        platform = "article"
+        if host.endswith(("tiktok.com", "tiktokv.com")):
+            platform = "tiktok"
+        elif host.endswith(("youtube.com", "youtu.be")):
+            platform = "youtube"
+        elif host.endswith("instagram.com"):
+            platform = "instagram"
+        elif host.endswith(("threads.net", "threads.com")):
+            platform = "threads"
+        elif host.endswith(("reddit.com", "redd.it")):
+            platform = "reddit"
+        elif host.endswith(("x.com", "twitter.com")):
+            platform = "x"
+        elif host.endswith("github.com"):
+            platform = "github"
+        elif host:
+            platform = "web"
+        content_type = {
+            "tiktok": "short_form_video",
+            "youtube": "long_form_video",
+            "instagram": "social_post",
+            "threads": "social_post",
+            "reddit": "discussion_thread",
+            "x": "social_post",
+            "github": "repository",
+            "article": "article",
+            "web": "unknown_external_content",
+        }.get(platform, "note")
+        metadata = {
+            "original_source_url": source_url,
+            "canonical_url": source_url,
+            "platform": platform if source_url else "user_supplied_text",
+            "content_type": content_type,
+            "evidence_completeness": "unresolved" if source_url else "user_supplied_text",
+            "actual_retrieved_media": False,
+        }
+        item_id = ""
+        with self._lock:
+            conn = self._connect()
+            try:
+                dup = conn.execute(
+                    "SELECT id, classification, routed_to FROM universal_inbox WHERE content_hash = ?",
+                    (chash,),
+                ).fetchone()
+                if dup:
+                    return {
+                        "ok": True,
+                        "duplicate": True,
+                        "id": str(dup["id"]),
+                        "classification": str(dup["classification"]),
+                        "routed_to": str(dup["routed_to"]),
+                        "item": self.get_inbox_item(str(dup["id"])),
+                    }
+                item_id = f"inb-{uuid.uuid4().hex[:10]}"
+                now = _now_iso()
+                conn.execute(
+                    """
+                    INSERT INTO universal_inbox
+                        (id, content_hash, kind, source_channel, raw_content, classification, routed_to, status, metadata_json, created_at)
+                    VALUES (?, ?, 'saved_content', ?, ?, 'saved_content', 'inbox_review', 'pending_review', ?, ?)
+                    """,
+                    (
+                        item_id,
+                        chash,
+                        str(source_channel or "web")[:40],
+                        raw,
+                        json.dumps(metadata, ensure_ascii=False),
+                        now,
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        self.record_timeline_event(
+            "content_captured",
+            "external" if source_url else "personal",
+            f"Saved content: {(source_url or raw)[:90]}",
+            "Awaiting review; no task or permanent memory was created.",
+            source=source_channel,
+        )
+        return {"ok": True, "duplicate": False, "id": item_id, "item": self.get_inbox_item(item_id)}
+
+    def update_content_resolution(self, item_id: str, resolution: dict[str, Any]) -> dict[str, Any]:
+        item = self.get_inbox_item(item_id)
+        if item is None:
+            raise KeyError(f"Inbox item '{item_id}' not found")
+        metadata = dict(item.get("metadata") or {})
+        metadata["resolution"] = resolution
+        metadata["evidence_completeness"] = str(resolution.get("evidence_completeness") or "unavailable")
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "UPDATE universal_inbox SET metadata_json = ?, status = CASE WHEN status = 'pending_review' THEN 'resolved' ELSE status END WHERE id = ?",
+                    (json.dumps(metadata, ensure_ascii=False), item_id),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return self.get_inbox_item(item_id) or item
+
+    def decide_content_item(
+        self,
+        item_id: str,
+        *,
+        action: str,
+        ops_engine: Any = None,
+        second_brain: Any = None,
+        project_id: str = "",
+    ) -> dict[str, Any]:
+        """Apply an explicit user decision to one staged item; discard is a reversible status."""
+        item = self.get_inbox_item(item_id)
+        if item is None:
+            raise KeyError(f"Inbox item '{item_id}' not found")
+        metadata = dict(item.get("metadata") or {})
+        action_key = str(action or "").strip().lower()
+        raw = str(item.get("raw_content") or "")
+        source_url = str(metadata.get("original_source_url") or "")
+        resolution = metadata.get("resolution") or {}
+        title = str(resolution.get("title") or raw.splitlines()[0][:120] or "Saved content")
+        status = "saved"
+        routed_to = "inbox_review"
+        if action_key in {"keep", "bookmark"}:
+            status = "saved"
+        elif action_key == "discard":
+            status = "discarded"
+            routed_to = "soft_discard"
+        elif action_key == "associate_project":
+            target = str(project_id or "").strip()
+            if not target or not any(str(project.get("id")) == target for project in self.list_projects()):
+                raise ValueError("Choose an existing active project")
+            metadata["project_id"] = target
+            metadata["project_associated_at"] = _now_iso()
+            status = "saved"
+            routed_to = f"project:{target}"
+        elif action_key == "create_task":
+            if ops_engine is None or not hasattr(ops_engine, "upsert_pocketdock_tasks"):
+                raise ValueError("Task service is unavailable")
+            task_id = f"inbox-{item_id}"
+            ops_engine.upsert_pocketdock_tasks([{
+                "id": task_id,
+                "title": title[:140],
+                "status": "todo",
+                "priority": "normal",
+                "source": f"inbox:{item.get('source_channel', 'web')}",
+                "source_url": source_url,
+            }])
+            status = "converted_to_task"
+            routed_to = f"pocketdock_tasks:{task_id}"
+        elif action_key == "add_to_knowledge":
+            if second_brain is None or not hasattr(second_brain, "add_note"):
+                raise ValueError("Knowledge store is unavailable")
+            if item.get("status") != "added_to_knowledge":
+                excerpt = str(resolution.get("text_excerpt") or resolution.get("description") or "")[:1200]
+                note_content = f"Source: {source_url or 'user supplied'}\r\n\r\n{raw[:2400]}"
+                if excerpt:
+                    note_content += f"\r\n\r\nAccessible source excerpt:\r\n{excerpt}"
+                second_brain.add_note(
+                    title=title[:100],
+                    content=note_content,
+                    tags=["saved_content", str(metadata.get("platform") or "shared")],
+                )
+            status = "added_to_knowledge"
+            routed_to = "second_brain"
+        else:
+            raise ValueError("Unsupported inbox decision")
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "UPDATE universal_inbox SET metadata_json = ?, status = ?, routed_to = ? WHERE id = ?",
+                    (json.dumps(metadata, ensure_ascii=False), status, routed_to, item_id),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return {"ok": True, "action": action_key, "item": self.get_inbox_item(item_id)}
+
+
     def ingest_inbox_item(
         self,
         *,
@@ -1953,100 +2203,222 @@ class PersonalOSEngine:
         second_brain: Any = None,
         intel_engine: Any = None,
         vector_engine: Any = None,
+        ops_engine: Any = None,
+        google_workspace: Any = None,
         limit: int = 12,
+        mode: str = "hybrid",
+        source_types: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Search across personal facts, notes, projects, dossiers, reflexions, intel, timeline, and vector/rerank."""
+        """Search local personal sources, connected Drive indexes, and optional semantic recall."""
         q = query.strip()
+        search_mode = mode if mode in {"exact", "hybrid", "semantic"} else "hybrid"
+        selected_sources = {str(source).strip().lower() for source in (source_types or []) if str(source).strip()}
         if not q:
-            return {"ok": True, "query": q, "hits": []}
-        terms = [w for w in re.findall(r"[a-z0-9]{2,}", q.lower())]
+            return {"ok": True, "query": q, "mode": search_mode, "hits": []}
+        terms = [word for word in re.findall(r"[a-z0-9]{2,}", q.lower())]
         hits: list[dict[str, Any]] = []
         seen_keys: set[str] = set()
 
-        def _score_text(text: str) -> float:
-            low = text.lower()
+        def score_text(value: str) -> float:
+            low = value.lower()
             if not terms:
                 return 0.0
-            matched = sum(1 for t in terms if t in low)
+            matched = sum(1 for term in terms if term in low)
             return round(matched / len(terms), 3) if matched else 0.0
 
-        def _add_hit(key: str, source_type: str, title: str, snippet: str, trust: str, ts: str, score: float) -> None:
+        def add_hit(
+            key: str,
+            source_type: str,
+            title: str,
+            snippet: str,
+            trust: str,
+            timestamp: str,
+            score: float,
+            metadata: dict[str, Any] | None = None,
+        ) -> None:
             if key in seen_keys or score <= 0:
                 return
             seen_keys.add(key)
-            hits.append({
+            hit = {
                 "key": key,
                 "source_type": source_type,
                 "title": title[:140],
                 "snippet": snippet[:260],
                 "trust_level": trust,
-                "observed_at": ts,
-                "score": score,
-            })
+                "observed_at": timestamp,
+                "score": round(float(score), 4),
+            }
+            if metadata:
+                hit.update(metadata)
+            hits.append(hit)
 
-        # 1. Projects & Decisions
-        for p in self.list_projects():
-            blob = f"{p['name']} {p['summary']} " + " ".join(d.get("decision", "") for d in p.get("decisions", []))
-            _add_hit(f"project:{p['id']}", "project", p["name"], blob, "user_authored", p["updated_at"], _score_text(blob) + 0.1)
+        for project in self.list_projects():
+            blob = f"{project['name']} {project['summary']} " + " ".join(
+                decision.get("decision", "") for decision in project.get("decisions", [])
+            )
+            add_hit(
+                f"project:{project['id']}", "project", project["name"], blob,
+                "user_authored", project["updated_at"], score_text(blob) + 0.1,
+            )
 
-        # 2. Research Dossiers
-        for d in self.list_research_dossiers(limit=30):
-            blob = f"{d['topic']} {d['summary']} " + " ".join(d.get("findings", []))
-            _add_hit(f"dossier:{d['id']}", "research_dossier", d["topic"], d["summary"], "grounded_synthesis", d["updated_at"], _score_text(blob) + 0.08)
+        for dossier in self.list_research_dossiers(limit=40):
+            blob = f"{dossier['topic']} {dossier['summary']} " + " ".join(dossier.get("findings", []))
+            add_hit(
+                f"dossier:{dossier['id']}", "research_dossier", dossier["topic"], dossier["summary"],
+                "grounded_synthesis", dossier["updated_at"], score_text(blob) + 0.08,
+            )
 
-        # 3. Timeline
-        for ev in self.get_timeline(limit=50):
-            blob = f"{ev['title']} {ev['details']}"
-            _add_hit(f"timeline:{ev['id']}", "timeline", ev["title"], ev["details"], "system_observed", ev["created_at"], _score_text(blob))
+        for event in self.get_timeline(limit=80):
+            blob = f"{event['title']} {event['details']}"
+            add_hit(
+                f"timeline:{event['id']}", "timeline", event["title"], event["details"],
+                "system_observed", event["created_at"], score_text(blob),
+            )
 
-        # 4. Learning Engine (Personal Facts + Reflexions)
         if learning_engine is not None and hasattr(learning_engine, "list_personal_facts"):
             try:
-                for f in learning_engine.list_personal_facts(limit=100):
-                    blob = f"{f.get('category', '')} {f.get('fact', f.get('value', ''))}"
-                    _add_hit(f"fact:{f.get('id')}", "personal_memory", str(f.get("category", "fact")), blob, "user_personal", str(f.get("updated_at", "")), _score_text(blob) + 0.15)
+                for fact in learning_engine.list_personal_facts(limit=100):
+                    blob = f"{fact.get('category', '')} {fact.get('fact', fact.get('value', ''))}"
+                    add_hit(
+                        f"fact:{fact.get('id')}", "personal_memory", str(fact.get("category", "fact")),
+                        blob, "user_personal", str(fact.get("updated_at", "")), score_text(blob) + 0.15,
+                    )
             except Exception:
                 pass
         if learning_engine is not None and hasattr(learning_engine, "recall_reflexions"):
             try:
-                for r in learning_engine.recall_reflexions(q, limit=5):
-                    blob = f"{r.get('lesson', '')} {r.get('preventive_rule', '')}"
-                    _add_hit(f"reflexion:{r.get('id')}", "reflective_lesson", str(r.get("topic", "lesson")), blob, "verified_lesson", str(r.get("created_at", "")), 0.75)
+                for lesson in learning_engine.recall_reflexions(q, limit=5):
+                    blob = f"{lesson.get('lesson', '')} {lesson.get('preventive_rule', '')}"
+                    add_hit(
+                        f"reflexion:{lesson.get('id')}", "reflective_lesson",
+                        str(lesson.get("topic", "lesson")), blob, "verified_lesson",
+                        str(lesson.get("created_at", "")), 0.75,
+                    )
             except Exception:
                 pass
 
-        # 5. Second Brain Notes (FTS5)
         if second_brain is not None and hasattr(second_brain, "list_notes"):
             try:
-                for n in second_brain.list_notes(query=q, limit=6):
-                    _add_hit(f"note:{n.get('note_key')}", "note", str(n.get("title", "")), str(n.get("excerpt", "")), "user_notes", str(n.get("updated_at", "")), 0.8)
+                for note in second_brain.list_notes(query=q, limit=8):
+                    add_hit(
+                        f"note:{note.get('note_key')}", "note", str(note.get("title", "")),
+                        str(note.get("excerpt", "")), "user_notes", str(note.get("updated_at", "")), 0.8,
+                    )
             except Exception:
                 pass
 
-        # 6. External Intel (untrusted external provenance)
         if intel_engine is not None and hasattr(intel_engine, "list_nodes"):
             try:
-                for n in intel_engine.list_nodes(limit=60):
-                    blob = f"{n.get('title', '')} {n.get('summary', '')}"
-                    sc = _score_text(blob)
-                    if sc > 0:
-                        _add_hit(f"intel:{n.get('id')}", "external_intel", str(n.get("title", "")), str(n.get("summary", "")), f"external_trust_{n.get('trust_score', 0.5)}", str(n.get("updated_at", "")), sc)
+                for node in intel_engine.list_nodes(limit=80):
+                    blob = f"{node.get('title', '')} {node.get('summary', '')}"
+                    score = score_text(blob)
+                    if score > 0:
+                        add_hit(
+                            f"intel:{node.get('id')}", "external_intel", str(node.get("title", "")),
+                            str(node.get("summary", "")),
+                            f"external_trust_{node.get('trust_score', 0.5)}",
+                            str(node.get("updated_at", "")), score,
+                            {"url": str(node.get("url") or node.get("source_url") or "")},
+                        )
             except Exception:
                 pass
 
-        # 7. Hybrid Vector Recall (if available)
-        if vector_engine is not None and hasattr(vector_engine, "hybrid_search"):
+        if ops_engine is not None:
             try:
-                vhits, mode = vector_engine.hybrid_search(q, top_k=6, use_reranker=True)
-                for vh in vhits:
-                    _add_hit(str(vh.get("doc_key")), f"vector:{vh.get('kind', 'memory')}", str(vh.get("title", "")), str(vh.get("text", "")), mode, "", float(vh.get("rerank_score") or vh.get("score") or 0.7))
+                for task in ops_engine.list_pocketdock_tasks():
+                    title = str(task.get("title") or task.get("name") or "PocketDock task")
+                    blob = f"{title} {task.get('description', '')} {task.get('notes', '')}"
+                    add_hit(
+                        f"task:{task.get('id')}", "task", title, blob,
+                        "user_task", str(task.get("updated_at") or task.get("updatedAt") or ""),
+                        score_text(blob) + 0.12,
+                        {"url": str(task.get("source_url") or "")},
+                    )
+            except Exception:
+                pass
+            try:
+                for thread in ops_engine.list_chat_threads(limit=250):
+                    messages = thread.get("messages") or []
+
+                    def flatten_message(value: Any) -> str:
+                        if isinstance(value, str):
+                            return value
+                        if isinstance(value, list):
+                            return " ".join(flatten_message(part) for part in value)
+                        if isinstance(value, dict):
+                            return " ".join(
+                                flatten_message(value.get(key))
+                                for key in ("content", "text", "parts")
+                                if value.get(key) is not None
+                            )
+                        return ""
+
+                    body = " ".join(flatten_message(message) for message in messages[-40:])[:6000]
+                    title = str(thread.get("title") or "Conversation")
+                    blob = f"{title} {body}"
+                    add_hit(
+                        f"conversation:{thread.get('id')}", "conversation", title,
+                        body or title, "user_conversation", str(thread.get("updatedAt") or ""),
+                        score_text(blob) + 0.08,
+                    )
             except Exception:
                 pass
 
-        hits.sort(key=lambda x: x["score"], reverse=True)
-        return {"ok": True, "query": q, "count": len(hits[:limit]), "hits": hits[:limit]}
+        for item in self.list_content_inbox_items(limit=60):
+            metadata = item.get("metadata") or {}
+            resolution = metadata.get("resolution") or {}
+            title = str(resolution.get("title") or item.get("raw_content") or "Saved content").splitlines()[0]
+            excerpt = str(resolution.get("text_excerpt") or resolution.get("description") or "")
+            blob = f"{title} {item.get('raw_content', '')} {excerpt}"
+            add_hit(
+                f"saved_content:{item.get('id')}", "saved_content", title, excerpt or str(item.get("raw_content", "")),
+                "user_saved_external_reference", str(item.get("created_at") or ""), score_text(blob) + 0.1,
+                {"url": str(metadata.get("canonical_url") or metadata.get("original_source_url") or ""),
+                 "platform": str(metadata.get("platform") or "")},
+            )
 
-    # ── 15. Integration Health & Configurable Daily Briefing ────────────────
+        if google_workspace is not None and hasattr(google_workspace, "search_indexed_knowledge"):
+            try:
+                drive = google_workspace.search_indexed_knowledge(q, limit=8)
+                for document in drive.get("results", []):
+                    blob = f"{document.get('file_name', '')} {document.get('excerpt', '')}"
+                    add_hit(
+                        f"google_drive:{document.get('doc_key')}:{document.get('section_ref')}",
+                        "google_drive", str(document.get("file_name") or "Google Drive file"),
+                        str(document.get("excerpt") or ""), str(drive.get("trust_level") or "untrusted_private_document"),
+                        str(document.get("modified_time") or document.get("indexed_at") or ""),
+                        score_text(blob) + 0.16,
+                        {"account_key": str(document.get("account_key") or ""),
+                         "url": str(document.get("source_url") or ""),
+                         "section_ref": str(document.get("section_ref") or "")},
+                    )
+            except Exception:
+                pass
+
+        if search_mode != "exact" and vector_engine is not None and hasattr(vector_engine, "hybrid_search"):
+            try:
+                vector_hits, retrieval_mode = vector_engine.hybrid_search(q, top_k=8, use_reranker=True)
+                for vector_hit in vector_hits:
+                    add_hit(
+                        str(vector_hit.get("doc_key")), f"vector:{vector_hit.get('kind', 'memory')}",
+                        str(vector_hit.get("title", "")), str(vector_hit.get("text", "")),
+                        str(retrieval_mode), "", float(vector_hit.get("rerank_score") or vector_hit.get("score") or 0.7),
+                    )
+            except Exception:
+                pass
+
+        if selected_sources:
+            hits = [hit for hit in hits if str(hit.get("source_type", "")).lower() in selected_sources]
+        hits.sort(key=lambda hit: hit["score"], reverse=True)
+        bounded = hits[: max(1, min(30, int(limit)))]
+        return {
+            "ok": True,
+            "query": q,
+            "mode": search_mode,
+            "sources": sorted(selected_sources),
+            "count": len(bounded),
+            "hits": bounded,
+        }
 
     def get_integration_health(
         self,
@@ -2120,9 +2492,23 @@ class PersonalOSEngine:
         goals = self.list_goals(status="active")
         projects = self.list_projects()
         tasks = ops_engine.list_pocketdock_tasks() if ops_engine and hasattr(ops_engine, "list_pocketdock_tasks") else []
-        open_tasks = [t for t in tasks if str(t.get("status", "")).lower() not in {"done", "completed"}]
+        open_tasks = [task for task in tasks if str(task.get("status", "")).lower() not in {"done", "completed"}]
         overnight = learning_engine.get_overnight_learning_summary() if learning_engine and hasattr(learning_engine, "get_overnight_learning_summary") else {}
         intel = intel_engine.list_nodes(limit=5) if intel_engine and hasattr(intel_engine, "list_nodes") else []
+        deadlines: list[dict[str, Any]] = []
+        for goal in goals:
+            due_at = str(goal.get("due_at") or "")
+            parsed_due = _parse_deadline(due_at)
+            if parsed_due:
+                deadlines.append({"title": goal["title"], "due_at": due_at, "source_type": "goal", "overdue": parsed_due < _now_wib()})
+        for task in open_tasks:
+            due_at = str(task.get("due_at") or task.get("dueAt") or "")
+            parsed_due = _parse_deadline(task.get("due_at") or task.get("dueAt"))
+            if parsed_due:
+                deadlines.append({"title": str(task.get("title") or task.get("name") or "Task"), "due_at": due_at, "source_type": "task", "overdue": parsed_due < _now_wib()})
+        deadlines.sort(key=lambda item: (_parse_deadline(item["due_at"]) or _now_wib(), str(item["title"])))
+        overdue_deadlines = [item for item in deadlines if item["overdue"]]
+        upcoming_deadlines = [item for item in deadlines if not item["overdue"]]
 
         return {
             "ok": True,
@@ -2132,7 +2518,9 @@ class PersonalOSEngine:
             "active_goals": [{"title": g["title"], "priority": g["priority"], "progress_pct": g["progress_pct"]} for g in goals[:5]],
             "active_projects": [{"name": p["name"], "branch": p["branch"], "summary": p["summary"]} for p in projects[:4]],
             "open_tasks_count": len(open_tasks),
-            "top_tasks": [t.get("title", "") for t in open_tasks[:5]],
+            "top_tasks": [task.get("title", task.get("name", "")) for task in open_tasks[:5]],
+            "overdue_deadlines": overdue_deadlines[:8],
+            "upcoming_deadlines": upcoming_deadlines[:8],
             "overnight_learning": overnight,
             "top_intel": [{"title": n.get("title", ""), "category": n.get("category", "")} for n in intel[:3]],
         }

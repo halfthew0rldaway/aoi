@@ -450,7 +450,7 @@ export function SituationView({
         </div>
       </section>
 
-      <PersonalOSPanel onAuthRequired={onAuthRequired} />
+      <PersonalOSPanel onAuthRequired={onAuthRequired} onAskFriday={onAskFriday} />
 
       <OpsStudioPanel
         onAuthRequired={onAuthRequired}

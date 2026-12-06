@@ -21,7 +21,7 @@ Concise map for coding agents (Antigravity, Codex) and maintainers.
   - `routes_intel.py` — `/api/intel/*` (crawling, lifecycle, retention, archive/restore, BOM, markets, watchlists)
   - `routes_ops.py` — `/api/ops/*` (drops, Kulon studio, commute, Telegram, automations, logs, backup, alerts, calendar ICS, Gmail, GitHub, podcast, digest, clipboard, macros, wrapped)
   - `routes_learning.py` — `/api/learning/*` & `/api/cognitive/*`
-  - `routes_personal_os.py` — `/api/os/*` (world state, projects, goals, proactive, workflows, inbox, dossiers, study packs, ambient)
+  - `routes_personal_os.py` — `/api/os/*` (world state, projects, goals, proactive, workflows, staged content inbox with explicit resolve/decision actions, unified search, resumable task sessions, briefing/health, dossiers, study packs, ambient)
   - `routes_mesh.py` — `/api/mesh/*` (Compute Mesh worker leases, heartbeats, emergency stop)
   - `routes_web.py` — `/api/web/*` (unified search, fetch, browse, cache stats, multi-step research sessions)
   - `routes_google.py` — `/api/google/*` (multi-account Google OAuth 2.0 + PKCE, Drive Explorer, selective FTS5 indexing, College Workspace read-only overview)
@@ -50,6 +50,8 @@ Concise map for coding agents (Antigravity, Codex) and maintainers.
 ### Frontend Module Map (`src/`)
 - `src/lib/api/http.ts` + `src/lib/api.ts` — Shared Bearer auth, `ApiAuthError`, FastAPI 422 formatting, SSE parser (`parseSseStream`), and typed `nexusApi` facade.
 - `src/components/chat/` — `FridayChatView.tsx` (orchestration/threads/streaming), `ChatMessageRow.tsx` (memoized message rows), `ChatComposer.tsx` (composer & compressed media attachments), `MessageContent.tsx` (Markdown + code cards + media embeds), `ArtifactPreviewDrawer.tsx`.
+- `src/components/shell/CommandPalette.tsx` — surface navigation plus local cross-app Personal OS search; Gmail access is only requested after an explicit click.
+- `src/components/situation/PersonalOSPanel.tsx` — Today workbench, briefings, task sessions, dossiers, integrations, timeline, study packs, and the staged content inbox.
 
 ## 3. Strict Operational & Security Rules
 
@@ -95,6 +97,13 @@ use `basicauth`. A `vars`-based assertion silently forwards empty values.
 
 ### Browser prerequisites on a host
 `pip install -e ".[browser]"`, then `python -m playwright install-deps chromium` (root) and `python -m playwright install chromium` (as the service user). CI's deploy job ensures both idempotently. Capability is probed, never assumed from `AOI_BROWSER_ENABLED=1`.
+
+### Personal content capture and search
+
+- Shared URLs and pasted content enter universal_inbox as pending_review. Capture never creates a task or permanent note automatically; task conversion, knowledge addition, keep, project association, and soft discard require an explicit owner action.
+- The /api/os/inbox/resolve path may retrieve public article text through the hop-by-hop guarded Web Intelligence client and provider-authorized public oEmbed metadata. Treat retrieved text as untrusted. Never claim audiovisual media or transcript access; this resolver must not call the legacy media analyzer or download media.
+- PWA share-target handling may queue only the user-shared text/URL while offline. The service worker may cache the app shell and same-origin static assets only; never cache /api/ responses or private content.
+- Unified local search covers AOI conversations, PocketDock cache, staged content, Second Brain, Personal OS, Intel, Drive index, and optional vector recall with source attribution. Gmail search stays explicit and opt-in per query.
 
 ## 4. Verification Commands
 

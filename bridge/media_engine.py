@@ -843,3 +843,176 @@ async def analyze_media(url: str, question: str = "Explain what this video or tr
         "analysis": transcript[:2200] or description or title or "Metadata unavailable for this source.",
         "fallbacks_used": fallbacks_used or ["embed_only"],
     }
+def _shared_content_platform(url: str) -> tuple[str, str]:
+    parsed = urllib.parse.urlparse(url)
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if host == "tiktok.com" or host.endswith(".tiktok.com") or host == "tiktokv.com" or host.endswith(".tiktokv.com"):
+        return "tiktok", "short_form_video"
+    if host == "youtu.be" or host.endswith(".youtube.com") or host == "youtube.com":
+        return "youtube", "long_form_video"
+    if host == "instagram.com" or host.endswith(".instagram.com"):
+        return "instagram", "social_post"
+    if host == "threads.net" or host.endswith(".threads.net") or host == "threads.com" or host.endswith(".threads.com"):
+        return "threads", "social_post"
+    if host == "reddit.com" or host.endswith(".reddit.com") or host == "redd.it":
+        return "reddit", "discussion_thread"
+    if host == "x.com" or host.endswith(".x.com") or host == "twitter.com" or host.endswith(".twitter.com"):
+        return "x", "social_post"
+    if host == "github.com" or host.endswith(".github.com"):
+        return "github", "repository"
+    if host:
+        return "web", "article"
+    return "unknown", "unknown_external_content"
+
+
+def _oembed_endpoint(platform: str, url: str) -> str:
+    params = {"url": url}
+    if platform == "tiktok":
+        endpoint = "https://www.tiktok.com/oembed"
+    elif platform == "youtube":
+        endpoint = "https://www.youtube.com/oembed"
+        params["format"] = "json"
+    elif platform == "instagram":
+        endpoint = "https://graph.facebook.com/v27.0/instagram_oembed"
+        params["omitscript"] = "true"
+    elif platform == "threads":
+        endpoint = "https://graph.facebook.com/v27.0/threads_oembed"
+        params["omitscript"] = "true"
+    else:
+        return ""
+    return f"{endpoint}?{urllib.parse.urlencode(params)}"
+
+
+def _safe_oembed_iframe(embed_html: Any, platform: str) -> str:
+    raw = html_lib.unescape(str(embed_html or ""))[:50000]
+    match = re.search(r"<iframe\b[^>]*\bsrc=[\"']([^\"']+)", raw, re.IGNORECASE)
+    if not match:
+        return ""
+    candidate = urllib.parse.unquote(match.group(1)).strip()
+    try:
+        parsed = urllib.parse.urlparse(candidate)
+    except ValueError:
+        return ""
+    if parsed.scheme != "https" or not parsed.hostname:
+        return ""
+    host = parsed.hostname.lower().rstrip(".")
+    allowed = {
+        "tiktok": (".tiktok.com",),
+        "youtube": (".youtube.com",),
+        "instagram": (".instagram.com",),
+        "threads": (".threads.net", ".threads.com"),
+    }.get(platform, ())
+    if not any(host == suffix.lstrip(".") or host.endswith(suffix) for suffix in allowed):
+        return ""
+    return candidate[:2048]
+
+
+async def resolve_shared_content_url(url: str, *, web_intel: Any = None) -> dict[str, Any]:
+    """Resolve public metadata or article text without downloading audiovisual media."""
+    from web_intel.security import validate_public_url
+
+    raw_url = str(url or "").strip()[:2048]
+    safe, safe_or_reason = validate_public_url(raw_url)
+    if not safe:
+        return {
+            "ok": False,
+            "canonical_url": raw_url,
+            "platform": "unknown",
+            "content_type": "unknown_external_content",
+            "evidence_completeness": "unavailable",
+            "access_restrictions": [f"URL rejected by public URL safety checks: {safe_or_reason}"],
+            "actual_retrieved_media": False,
+            "retrieval_timestamp": datetime.now(WIB).isoformat(timespec="seconds"),
+        }
+
+    canonical_url = safe_or_reason
+    platform, content_type = _shared_content_platform(canonical_url)
+    methods: list[str] = []
+    restrictions: list[str] = []
+    page: dict[str, Any] = {}
+    oembed: dict[str, Any] = {}
+
+    host = (urllib.parse.urlparse(canonical_url).hostname or "").lower()
+    is_tiktok_short = platform == "tiktok" and (
+        host in {"vm.tiktok.com", "vt.tiktok.com", "tiktokv.com"}
+        or not re.search(r"/@[^/]+/video/\d+", urllib.parse.urlparse(canonical_url).path)
+    )
+    if (is_tiktok_short or (platform in {"web", "github", "unknown"})) and web_intel is not None:
+        try:
+            page = await web_intel.fetch_url(
+                canonical_url,
+                allow_browser_escalation=False,
+                max_chars=7000,
+            )
+            if page.get("ok"):
+                methods.append("web_intelligence_fetch")
+                final_url = str(page.get("final_url") or "")
+                if final_url:
+                    final_safe, final_value = validate_public_url(final_url)
+                    if final_safe:
+                        canonical_url = final_value
+                        platform, content_type = _shared_content_platform(canonical_url)
+        except Exception as exc:
+            restrictions.append(f"Public text retrieval unavailable: {type(exc).__name__}")
+
+    endpoint = _oembed_endpoint(platform, canonical_url)
+    if endpoint:
+        try:
+            async with httpx.AsyncClient(timeout=6.0, follow_redirects=False) as client:
+                resolved = await _fetch_oembed(client, endpoint)
+            if resolved:
+                oembed = resolved
+                methods.append("official_oembed")
+        except Exception as exc:
+            restrictions.append(f"Official embed metadata unavailable: {type(exc).__name__}")
+
+    page_title = str(page.get("title") or "").strip()
+    title = str(oembed.get("title") or page_title or "").strip()[:240]
+    creator = str(oembed.get("author_name") or page.get("author") or "").strip()[:160]
+    description = str(page.get("description") or "").strip()[:1800]
+    text_excerpt = str(page.get("text") or "").strip()[:6000]
+    published_at = str(page.get("published_at") or "")[:64]
+    thumbnail = str(oembed.get("thumbnail_url") or "").strip()
+    if thumbnail:
+        thumbnail_ok, normalized_thumbnail = validate_public_url(thumbnail, resolve_dns=False)
+        thumbnail = normalized_thumbnail if thumbnail_ok and normalized_thumbnail.startswith("https://") else ""
+    embed_url = _safe_oembed_iframe(oembed.get("html"), platform)
+    if platform == "youtube" and not embed_url:
+        _, candidate_embed = _build_embed_url(canonical_url)
+        embed_url = candidate_embed or ""
+    if platform == "tiktok" and not embed_url:
+        video_match = re.search(r"/video/(\d+)", urllib.parse.urlparse(canonical_url).path)
+        if video_match:
+            embed_url = f"https://www.tiktok.com/player/v1/{video_match.group(1)}"
+
+    if not oembed and platform in {"tiktok", "youtube", "instagram", "threads"}:
+        restrictions.append("Only provider-authorized public embed metadata is requested; no transcript or media file was retrieved.")
+    if platform in {"reddit", "x"}:
+        restrictions.append("This platform is link-only in this resolver; authenticated or official content access is not configured.")
+    if not page.get("ok") and not oembed and not restrictions:
+        restrictions.append("No accessible public text or provider metadata was returned.")
+
+    evidence = "accessible_text" if text_excerpt else "metadata_only" if (title or creator or description or oembed) else "unavailable"
+    return {
+        "ok": evidence != "unavailable",
+        "canonical_url": canonical_url,
+        "platform": platform,
+        "content_type": content_type,
+        "title": title,
+        "creator_or_publisher": creator,
+        "published_at": published_at,
+        "caption_or_description": description,
+        "text_excerpt": text_excerpt,
+        "thumbnail_url": thumbnail,
+        "embed_url": embed_url,
+        "available_transcript": "",
+        "actual_retrieved_media": False,
+        "source_references": [
+            {"url": canonical_url, "label": "Original source", "trust_level": "untrusted_external_web"}
+        ],
+        "retrieval_timestamp": datetime.now(WIB).isoformat(timespec="seconds"),
+        "retrieval_method": methods or ["link_only"],
+        "access_restrictions": restrictions,
+        "evidence_completeness": evidence,
+        "trust_level": "untrusted_external_web",
+    }

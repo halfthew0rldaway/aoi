@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Bell, Compass, Inbox, Layers, Plus, RefreshCw, ShieldCheck, Target } from "lucide-react";
+import { Activity, Bell, BookmarkCheck, Compass, ExternalLink, Inbox, Plus, RefreshCw, ShieldCheck, Sparkles, Target } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { PaginationControls } from "@/components/ui/pagination-controls";
@@ -11,24 +11,39 @@ import type {
   PersonalProjectItem,
   ProactiveNotificationItem,
   WorldStateResponse,
+  ContentInboxItem,
+  PersonalDailyBriefing,
+  PersonalOSIntegrationHealth,
+  PersonalResearchDossier,
+  PersonalTaskSession,
+  PersonalTimelineEvent,
 } from "@/types/nexus";
 
 export interface PersonalOSPanelProps {
   onAuthRequired: () => void;
+  onAskFriday?: (prompt: string) => void;
 }
 
-type OsTab = "world" | "goals" | "proactive" | "inbox";
+type OsTab = "today" | "world" | "goals" | "proactive" | "inbox";
 
 const IS_JSDOM =
   typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
 
-export function PersonalOSPanel({ onAuthRequired }: PersonalOSPanelProps) {
-  const [tab, setTab] = React.useState<OsTab>("world");
+export function PersonalOSPanel({ onAuthRequired, onAskFriday }: PersonalOSPanelProps) {
+  const [tab, setTab] = React.useState<OsTab>("today");
   const [world, setWorld] = React.useState<WorldStateResponse | null>(null);
   const [goals, setGoals] = React.useState<PersonalGoalItem[]>([]);
   const [projects, setProjects] = React.useState<PersonalProjectItem[]>([]);
   const [notices, setNotices] = React.useState<ProactiveNotificationItem[]>([]);
   const [rules, setRules] = React.useState<AutomationRuleItem[]>([]);
+  const [briefing, setBriefing] = React.useState<PersonalDailyBriefing | null>(null);
+  const [taskSessions, setTaskSessions] = React.useState<PersonalTaskSession[]>([]);
+  const [dossiers, setDossiers] = React.useState<PersonalResearchDossier[]>([]);
+  const [timeline, setTimeline] = React.useState<PersonalTimelineEvent[]>([]);
+  const [integrationHealth, setIntegrationHealth] = React.useState<PersonalOSIntegrationHealth | null>(null);
+  const [inboxItems, setInboxItems] = React.useState<ContentInboxItem[]>([]);
+  const [studyTopic, setStudyTopic] = React.useState("");
+  const [studyPack, setStudyPack] = React.useState<Awaited<ReturnType<typeof nexusApi.createStudyPack>> | null>(null);
   const [loading, setLoading] = React.useState(false);
 
   const [goalTitle, setGoalTitle] = React.useState("");
@@ -44,18 +59,23 @@ export function PersonalOSPanel({ onAuthRequired }: PersonalOSPanelProps) {
     if (IS_JSDOM) return;
     setLoading(true);
     try {
-      const [ws, gl, pr, no, au] = await Promise.all([
-        nexusApi.fetchWorldState(refreshWorld),
-        nexusApi.fetchGoals(),
-        nexusApi.fetchProjects(),
-        nexusApi.fetchProactive(),
-        nexusApi.fetchOsAutomations(),
+      const [ws, gl, pr, no, au, day, sessions, research, events, health, saved] = await Promise.all([
+        nexusApi.fetchWorldState(refreshWorld), nexusApi.fetchGoals(), nexusApi.fetchProjects(),
+        nexusApi.fetchProactive(), nexusApi.fetchOsAutomations(), nexusApi.fetchOsBriefing(),
+        nexusApi.fetchOsTaskSessions(), nexusApi.fetchOsDossiers(), nexusApi.fetchOsTimeline(),
+        nexusApi.fetchOsHealth(), nexusApi.fetchContentInbox(),
       ]);
       setWorld(ws);
       setGoals(gl.goals ?? []);
       setProjects(pr.projects ?? []);
       setNotices(no.notifications ?? []);
       setRules(au.rules ?? []);
+      setBriefing(day);
+      setTaskSessions(sessions.sessions ?? []);
+      setDossiers(research.dossiers ?? []);
+      setTimeline(events.events ?? []);
+      setIntegrationHealth(health);
+      setInboxItems(saved.items ?? []);
       setAmbientOn((ws.ambient_sessions ?? []).length > 0);
     } catch (err) {
       if (err instanceof ApiAuthError) onAuthRequired();
@@ -84,11 +104,100 @@ export function PersonalOSPanel({ onAuthRequired }: PersonalOSPanelProps) {
     e.preventDefault();
     if (!inboxText.trim()) return;
     try {
-      const res = await nexusApi.ingestInbox(inboxText.trim());
-      setInboxStatus(`Classified as ${res.classification} -> ${res.routed_to}`);
+      const res = await nexusApi.captureContentItem(inboxText.trim(), "web");
+      setInboxItems((current) => [res.item, ...current.filter((item) => item.id !== res.item.id)].slice(0, 50));
+      setInboxStatus(res.duplicate ? "This item is already in your inbox." : "Saved for review. No task or permanent memory was created.");
       setInboxText("");
     } catch (err) {
       if (err instanceof ApiAuthError) onAuthRequired();
+    }
+  };
+
+  const handleResolveContent = async (item: ContentInboxItem) => {
+    try {
+      const result = await nexusApi.resolveContentItem(item.id);
+      setInboxItems((current) => current.map((saved) => saved.id === item.id ? result.item : saved));
+      setInboxStatus(result.resolution.evidence_completeness === "accessible_text"
+        ? "Readable source text is available. External content remains untrusted."
+        : result.resolution.evidence_completeness === "metadata_only"
+          ? "Only public metadata was available; no media was retrieved."
+          : "No public text or metadata was accessible.");
+    } catch (err) {
+      if (err instanceof ApiAuthError) onAuthRequired();
+      else setInboxStatus(err instanceof Error ? err.message : "Content lookup failed.");
+    }
+  };
+
+  const handleContentDecision = async (
+    item: ContentInboxItem,
+    action: "keep" | "bookmark" | "discard" | "associate_project" | "create_task" | "add_to_knowledge",
+    projectId?: string,
+  ) => {
+    try {
+      const result = await nexusApi.decideContentItem(item.id, action, projectId);
+      setInboxItems((current) => action === "discard" ? current.filter((saved) => saved.id !== item.id) : current.map((saved) => saved.id === item.id ? result.item : saved));
+      setInboxStatus(action === "discard" ? "Item moved out of the review list." : "Saved decision: " + action.replaceAll("_", " ") + ".");
+    } catch (err) {
+      if (err instanceof ApiAuthError) onAuthRequired();
+      else setInboxStatus(err instanceof Error ? err.message : "Could not update this item.");
+    }
+  };
+
+  const handleAnalyzeContent = async (item: ContentInboxItem) => {
+    if (!onAskFriday) return;
+    try {
+      let resolution = item.metadata.resolution;
+      if (!resolution && item.metadata.original_source_url) {
+        const result = await nexusApi.resolveContentItem(item.id);
+        resolution = result.resolution;
+        setInboxItems((current) => current.map((saved) => saved.id === item.id ? result.item : saved));
+      }
+      const title = resolution?.title || item.raw_content.split("\n")[0] || "Saved item";
+      const evidence = resolution?.text_excerpt || resolution?.caption_or_description ||
+        (item.metadata.platform === "user_supplied_text" ? item.raw_content : "");
+      const prompt = evidence
+        ? ["Explain this saved item using only the accessible evidence below.",
+           "Do not claim to have viewed or heard unavailable media; distinguish source statements from verified facts.",
+           "", "Title: " + title, "Platform: " + (resolution?.platform || item.metadata.platform || "user supplied"),
+           "Evidence: " + evidence].join("\n")
+        : "I saved a " + String(item.metadata.platform || "web") + " item titled \"" + title +
+          "\". The public resolver found no readable transcript or text, so do not infer its contents. " +
+          "Tell me what screenshot, transcript, or excerpt I should provide to analyze it.";
+      onAskFriday(prompt);
+    } catch (err) {
+      if (err instanceof ApiAuthError) onAuthRequired();
+      else setInboxStatus(err instanceof Error ? err.message : "Could not prepare this item for Friday.");
+    }
+  };
+
+  const handleResumeSession = async (id: string) => {
+    try {
+      const result = await nexusApi.resumeOsTaskSession(id);
+      setTaskSessions((current) => current.map((session) => session.id === id ? result.session : session));
+    } catch (err) {
+      if (err instanceof ApiAuthError) onAuthRequired();
+      else setInboxStatus(err instanceof Error ? err.message : "Could not resume this task session.");
+    }
+  };
+
+  const handleCancelSession = async (id: string) => {
+    try {
+      const result = await nexusApi.cancelOsTaskSession(id);
+      setTaskSessions((current) => current.map((session) => session.id === id ? result.session : session));
+    } catch (err) {
+      if (err instanceof ApiAuthError) onAuthRequired();
+      else setInboxStatus(err instanceof Error ? err.message : "Could not pause this task session.");
+    }
+  };
+
+  const handleCreateStudyPack = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!studyTopic.trim()) return;
+    try {
+      setStudyPack(await nexusApi.createStudyPack(studyTopic.trim()));
+    } catch (err) {
+      if (err instanceof ApiAuthError) onAuthRequired();
+      else setInboxStatus(err instanceof Error ? err.message : "Study pack generation failed.");
     }
   };
 
@@ -109,6 +218,15 @@ export function PersonalOSPanel({ onAuthRequired }: PersonalOSPanelProps) {
   };
 
   const domainEntries = Object.entries(world?.domains ?? {});
+  const visibleDeadlines = [...(briefing?.overdue_deadlines ?? []), ...(briefing?.upcoming_deadlines ?? [])];
+  const formatDeadline = (value: string) => {
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat("id-ID", {
+      dateStyle: "medium",
+      ...(value.length === 10 ? {} : { timeStyle: "short" as const }),
+      timeZone: "Asia/Jakarta",
+    }).format(date);
+  };
 
   return (
     <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
@@ -126,6 +244,7 @@ export function PersonalOSPanel({ onAuthRequired }: PersonalOSPanelProps) {
         <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
+              ["today", "Today", Activity],
               ["world", "World State", Compass],
               ["goals", "Goals & Projects", Target],
               ["proactive", "Proactive & Rules", Bell],
@@ -159,6 +278,129 @@ export function PersonalOSPanel({ onAuthRequired }: PersonalOSPanelProps) {
           </button>
         </div>
       </div>
+
+      {tab === "today" && (
+        <div className="mt-3 space-y-3">
+          <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
+            {[
+              ["Open tasks", String(briefing?.open_tasks_count ?? 0)],
+              ["Active goals", String(briefing?.active_goals?.length ?? goals.length)],
+              ["Projects", String(briefing?.active_projects?.length ?? projects.length)],
+              ["Needs review", String(inboxItems.filter((item) => item.status === "pending_review" || item.status === "resolved").length)],
+            ].map(([label, value]) => (
+              <div key={label} className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5">
+                <div className="text-[10px] uppercase tracking-wide text-[var(--text-muted)]">{label}</div>
+                <div className="mt-1 text-lg font-semibold text-[var(--text-primary)]">{value}</div>
+              </div>
+            ))}
+          </div>
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-semibold text-[var(--text-primary)]">Daily briefing</h4>
+                <span className="text-[10px] text-[var(--text-muted)]">{briefing?.generated_at ? formatDeadline(briefing.generated_at) : "Not available"}</span>
+              </div>
+              {briefing?.suppressed ? (
+                <p className="text-xs text-[var(--text-muted)]">Briefing is paused by the current protocol.</p>
+              ) : (
+                <>
+                  <p className="text-[11px] text-[var(--text-secondary)]">{briefing?.open_tasks_count ?? 0} open tasks across {briefing?.active_projects?.length ?? projects.length} active projects.</p>
+                  {(briefing?.top_tasks ?? []).slice(0, 4).map((task, index) => (
+                    <div key={String(index) + "-" + task} className="text-xs text-[var(--text-primary)]">{index + 1}. {task}</div>
+                  ))}
+                  {visibleDeadlines.length > 0 && (
+                    <div className="space-y-1 border-t border-[var(--border-subtle)] pt-2">
+                      <div className="text-[10px] font-medium uppercase tracking-wide text-[var(--text-muted)]">Deadlines</div>
+                      {visibleDeadlines.slice(0, 6).map((deadline, index) => (
+                        <div key={deadline.source_type + "-" + deadline.title + "-" + index} className="flex items-center justify-between gap-2 text-[11px]">
+                          <span className={deadline.overdue ? "text-rose-300" : "text-[var(--text-secondary)]"}>{deadline.overdue ? "Overdue: " : ""}{deadline.title}</span>
+                          <span className="shrink-0 text-[10px] text-[var(--text-muted)]">{formatDeadline(deadline.due_at)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+            <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-semibold text-[var(--text-primary)]">Integration health</h4>
+                <Badge variant="neutral" className="text-[10px]">{integrationHealth?.overall ?? "unknown"}</Badge>
+              </div>
+              {(integrationHealth?.checks ?? []).length === 0 ? <p className="text-[11px] text-[var(--text-muted)]">No integration status is available.</p> :
+                integrationHealth?.checks.map((check) => (
+                  <div key={check.id} className="flex items-start justify-between gap-3 border-t border-[var(--border-subtle)] pt-1.5">
+                    <span className="text-[11px] font-medium text-[var(--text-primary)]">{check.id.replaceAll("_", " ")}</span>
+                    <span className="text-right text-[10px] text-[var(--text-muted)]">{check.status}: {check.details}</span>
+                  </div>
+                ))}
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+              <h4 className="text-xs font-semibold text-[var(--text-primary)]">Resumable work</h4>
+              {taskSessions.length === 0 ? <p className="text-[11px] text-[var(--text-muted)]">No saved task sessions.</p> :
+                taskSessions.slice(0, 5).map((session) => (
+                  <div key={session.id} className="rounded-md border border-[var(--border-subtle)] p-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-xs font-medium text-[var(--text-primary)]">{session.title}</span>
+                      <Badge variant="neutral" className="text-[10px]">{session.status}</Badge>
+                    </div>
+                    <div className="mt-1 text-[10px] text-[var(--text-muted)]">Step {Math.min(session.current_step + 1, session.steps.length)}/{session.steps.length}{session.last_error ? " - " + session.last_error : ""}</div>
+                    {session.status !== "completed" && session.status !== "cancelled" && (
+                      <div className="mt-2 flex gap-2">
+                        <button type="button" onClick={() => void handleResumeSession(session.id)} className="text-[10px] text-[var(--accent-soft)] hover:underline">Resume</button>
+                        <button type="button" onClick={() => void handleCancelSession(session.id)} className="text-[10px] text-rose-300 hover:underline">Cancel</button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+            </div>
+            <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-semibold text-[var(--text-primary)]">Research dossiers</h4>
+                <button type="button" onClick={() => setTab("inbox")} className="text-[10px] text-[var(--accent-soft)] hover:underline">Review saved content</button>
+              </div>
+              {dossiers.length === 0 ? <p className="text-[11px] text-[var(--text-muted)]">No research dossiers yet.</p> :
+                dossiers.slice(0, 4).map((dossier) => (
+                  <div key={dossier.id} className="border-t border-[var(--border-subtle)] pt-2">
+                    <div className="text-xs font-medium text-[var(--text-primary)]">{dossier.topic}</div>
+                    <p className="mt-0.5 line-clamp-2 text-[11px] text-[var(--text-muted)]">{dossier.summary}</p>
+                    <div className="mt-1 text-[10px] text-[var(--text-muted)]">{dossier.sources.length} source references</div>
+                  </div>
+                ))}
+            </div>
+          </div>
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+            <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+              <h4 className="text-xs font-semibold text-[var(--text-primary)]">Recent activity</h4>
+              {timeline.slice(0, 6).map((event) => (
+                <div key={event.id} className="border-t border-[var(--border-subtle)] pt-1.5">
+                  <div className="text-xs text-[var(--text-primary)]">{event.title}</div>
+                  {event.details && <p className="text-[10px] text-[var(--text-muted)]">{event.details}</p>}
+                </div>
+              ))}
+              {timeline.length === 0 && <p className="text-[11px] text-[var(--text-muted)]">No recent activity.</p>}
+            </div>
+            <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+              <h4 className="text-xs font-semibold text-[var(--text-primary)]">Study pack</h4>
+              <form onSubmit={(event) => void handleCreateStudyPack(event)} className="flex gap-2">
+                <input value={studyTopic} onChange={(event) => setStudyTopic(event.target.value)} placeholder="Topic to review" className="h-8 min-w-0 flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)]" />
+                <button type="submit" className="inline-flex h-8 items-center gap-1 rounded-md border border-[var(--accent-signal)]/40 bg-[var(--accent-signal)]/15 px-2.5 text-xs text-[var(--accent-soft)]"><Sparkles className="size-3.5" />Generate</button>
+              </form>
+              {studyPack && <div className="space-y-1.5">
+                <div className="text-[10px] text-[var(--text-muted)]">Grounded in {studyPack.grounded_notes_count} notes</div>
+                {studyPack.items.slice(0, 4).map((card, index) => (
+                  <div key={String(index) + "-" + card.prompt} className="rounded-md border border-[var(--border-subtle)] p-2">
+                    <div className="text-[11px] font-medium text-[var(--text-primary)]">{card.prompt}</div>
+                    <div className="mt-0.5 text-[10px] text-[var(--text-muted)]">{card.hint}</div>
+                  </div>
+                ))}
+              </div>}
+            </div>
+          </div>
+        </div>
+      )}
 
       {tab === "world" && (
         <div className="mt-3 grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3">
@@ -296,40 +538,69 @@ export function PersonalOSPanel({ onAuthRequired }: PersonalOSPanelProps) {
 
       {tab === "inbox" && (
         <div className="mt-3 space-y-3">
-          <form onSubmit={(e) => void handleInboxSubmit(e)} className="flex gap-2">
-            <input
-              type="text"
-              value={inboxText}
-              onChange={(e) => setInboxText(e.target.value)}
-              placeholder="Universal Inbox: drop a task, URL, note, or memory correction..."
-              className="h-8 flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
-            />
-            <button
-              type="submit"
-              className="inline-flex h-8 items-center gap-1 rounded-md border border-[var(--accent-signal)]/40 bg-[var(--accent-signal)]/15 px-3 text-xs font-medium text-[var(--accent-soft)]"
-            >
-              <Layers className="size-3.5" />
-              <span>Ingest</span>
-            </button>
-          </form>
-          {inboxStatus && <p className="text-[11px] text-emerald-400">{inboxStatus}</p>}
-          <div className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5 text-xs">
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="size-4 text-[var(--accent-signal)]" />
-              <span>Opt-in Session-Scoped Ambient Context</span>
+          <form onSubmit={(event) => void handleInboxSubmit(event)} className="space-y-2">
+            <textarea value={inboxText} onChange={(event) => setInboxText(event.target.value)}
+              placeholder="Paste a link, note, or text to save for later..." rows={2}
+              className="w-full resize-y rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-2 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]" />
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[10px] text-[var(--text-muted)]">Saved items wait here until you choose what to do with them.</p>
+              <button type="submit" className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md border border-[var(--accent-signal)]/40 bg-[var(--accent-signal)]/15 px-3 text-xs font-medium text-[var(--accent-soft)]">
+                <BookmarkCheck className="size-3.5" /><span>Save</span>
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={() => void handleToggleAmbient()}
-              className={cn(
-                "rounded-md border px-2.5 py-1 text-[11px] font-medium",
-                ambientOn
-                  ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
-                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]",
-              )}
-            >
-              {ambientOn ? "Active (Revoke)" : "Disabled (Opt-In)"}
-            </button>
+          </form>
+          {inboxStatus && <p role="status" className="text-[11px] text-emerald-400">{inboxStatus}</p>}
+          <div className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5 text-xs">
+            <div className="flex items-center gap-2"><ShieldCheck className="size-4 text-[var(--accent-signal)]" /><span>Opt-in Session-Scoped Ambient Context</span></div>
+            <button type="button" onClick={() => void handleToggleAmbient()} className={cn(
+              "rounded-md border px-2.5 py-1 text-[11px] font-medium",
+              ambientOn ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300" : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]",
+            )}>{ambientOn ? "Active (Revoke)" : "Disabled (Opt-In)"}</button>
+          </div>
+          <div className="space-y-2">
+            <h4 className="text-xs font-semibold text-[var(--text-primary)]">Saved content ({inboxItems.length})</h4>
+            {inboxItems.length === 0 ? (
+              <p className="rounded-lg border border-dashed border-[var(--border-subtle)] p-4 text-center text-xs text-[var(--text-muted)]">Nothing waiting for review. Paste a link or note above to save it.</p>
+            ) : inboxItems.map((item) => {
+              const resolution = item.metadata.resolution;
+              const sourceUrl = item.metadata.original_source_url;
+              const projectId = String(item.metadata.project_id ?? "");
+              return (
+                <article key={item.id} className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-medium text-[var(--text-primary)]">{resolution?.title || item.raw_content.split("\n")[0]}</span>
+                        <Badge variant="neutral" className="text-[10px]">{String(item.metadata.platform || "note")}</Badge>
+                        <Badge variant="neutral" className="text-[10px]">{item.status.replaceAll("_", " ")}</Badge>
+                      </div>
+                      <p className="mt-1 break-words text-[11px] text-[var(--text-muted)]">{resolution?.text_excerpt || resolution?.caption_or_description || item.raw_content}</p>
+                      {resolution && <div className="mt-1 text-[10px] text-[var(--text-muted)]">
+                        Evidence: {resolution.evidence_completeness.replaceAll("_", " ")}{resolution.actual_retrieved_media ? " - media retrieved" : " - no media retrieved"}
+                      </div>}
+                    </div>
+                    {typeof sourceUrl === "string" && sourceUrl && (
+                      <a href={sourceUrl} target="_blank" rel="noreferrer" className="shrink-0 text-[var(--accent-soft)]" aria-label="Open original source"><ExternalLink className="size-3.5" /></a>
+                    )}
+                  </div>
+                  {resolution?.access_restrictions?.length ? <p className="text-[10px] text-amber-300">{resolution.access_restrictions[0]}</p> : null}
+                  <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-2">
+                    {typeof sourceUrl === "string" && sourceUrl && <button type="button" onClick={() => void handleResolveContent(item)} className="text-[10px] text-[var(--accent-soft)] hover:underline">Resolve details</button>}
+                    {onAskFriday && <button type="button" onClick={() => void handleAnalyzeContent(item)} className="text-[10px] text-[var(--accent-soft)] hover:underline">Ask Friday</button>}
+                    <button type="button" onClick={() => void handleContentDecision(item, "keep")} className="text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]">Keep</button>
+                    <button type="button" onClick={() => void handleContentDecision(item, "create_task")} className="text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]">Create task</button>
+                    <button type="button" onClick={() => void handleContentDecision(item, "add_to_knowledge")} className="text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]">Add to knowledge</button>
+                    {projects.length > 0 && <select aria-label={"Project for " + item.id} value={projectId}
+                      onChange={(event) => { if (event.target.value) void handleContentDecision(item, "associate_project", event.target.value); }}
+                      className="h-6 max-w-36 rounded border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1 text-[10px] text-[var(--text-secondary)]">
+                      <option value="">Associate project</option>
+                      {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+                    </select>}
+                    <button type="button" onClick={() => void handleContentDecision(item, "discard")} className="ml-auto text-[10px] text-rose-300 hover:underline">Discard</button>
+                  </div>
+                </article>
+              );
+            })}
           </div>
         </div>
       )}

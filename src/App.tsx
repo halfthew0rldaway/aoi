@@ -32,6 +32,26 @@ const DEFAULT_PROTOCOL: ProtocolState = {
   title: "Normal Operations",
 };
 
+const SHARE_QUEUE_KEY = "aoi_share_capture_queue";
+type QueuedShare = { id: string; content: string };
+function readShareQueue(): QueuedShare[] {
+  try {
+    const parsed: unknown = JSON.parse(window.localStorage.getItem(SHARE_QUEUE_KEY) || "[]");
+    return Array.isArray(parsed) ? parsed.filter((item): item is QueuedShare =>
+      Boolean(item && typeof item.id === "string" && typeof item.content === "string")) : [];
+  } catch {
+    return [];
+  }
+}
+function writeShareQueue(items: QueuedShare[]): void {
+  try {
+    if (items.length) window.localStorage.setItem(SHARE_QUEUE_KEY, JSON.stringify(items));
+    else window.localStorage.removeItem(SHARE_QUEUE_KEY);
+  } catch {
+    // Local storage may be unavailable in private browsing.
+  }
+}
+
 interface SurfaceErrorBoundaryProps {
   resetKey: string;
   onReset?: () => void;
@@ -205,6 +225,8 @@ export function App() {
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = React.useState(false);
   const [tokenModalOpen, setTokenModalOpen] = React.useState(false);
+  const [shareDraft, setShareDraft] = React.useState<string | null>(null);
+  const [shareStatus, setShareStatus] = React.useState<string | null>(null);
 
   const [health, setHealth] = React.useState<HealthStatus | null>(null);
   const [pulse, setPulse] = React.useState<PulseData | null>(null);
@@ -218,6 +240,7 @@ export function App() {
   const [actionError, setActionError] = React.useState<string | null>(null);
 
   const mountedRef = React.useRef(true);
+  const shareQueueSyncingRef = React.useRef(false);
   const loadTokenRef = React.useRef(0);
   const pendingRetryRef = React.useRef<(() => Promise<void>) | null>(null);
   const tokenModalOpenRef = React.useRef(false);
@@ -386,6 +409,25 @@ export function App() {
     setMobileNavOpen(false);
   }, []);
 
+  const handleSelectSearchHit = React.useCallback((hit: import("@/types/nexus").PersonalOSSearchHit) => {
+    if (hit.url) {
+      try {
+        const target = new URL(hit.url);
+        if (target.protocol === "https:" || target.protocol === "http:") {
+          window.open(target.href, "_blank", "noopener,noreferrer");
+          return;
+        }
+      } catch {
+        // Invalid or unsupported result links fall back to the owning AOI surface.
+      }
+    }
+    if (hit.source_type === "conversation") handleSelectSurface("chat");
+    else if (hit.source_type === "external_intel") handleSelectSurface("intel");
+    else if (hit.source_type === "note" || hit.source_type === "personal_memory" || hit.source_type.startsWith("vector:")) handleSelectSurface("graph");
+    else if (hit.source_type === "google_drive" || hit.source_type === "google_gmail") handleSelectSurface("drive");
+    else handleSelectSurface("situation");
+  }, [handleSelectSurface]);
+
   const handleSelectNode = React.useCallback((name: string) => {
     setKnowledgeFilter("all");
     setSelectedNodeName(name);
@@ -444,6 +486,96 @@ export function App() {
   const handleAuthRequired = React.useCallback(() => {
     promptForAuth();
   }, [promptForAuth]);
+
+  React.useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const keys = ["title", "text", "url"];
+    if (!keys.some((key) => params.has(key))) return;
+    const content = Array.from(new Set(keys.map((key) => params.get(key)?.trim() ?? "").filter(Boolean))).join("\n").slice(0, 12000);
+    if (content) {
+      setShareDraft(content);
+      setShareStatus(null);
+      setActiveSurface("situation");
+    }
+    keys.forEach((key) => params.delete(key));
+    const query = params.toString();
+    window.history.replaceState({}, "", window.location.pathname + (query ? "?" + query : "") + window.location.hash);
+  }, []);
+
+  const syncShareQueue = React.useCallback(async () => {
+    if (shareQueueSyncingRef.current || navigator.onLine === false) return;
+    const pending = readShareQueue();
+    if (!pending.length) return;
+    shareQueueSyncingRef.current = true;
+    try {
+      for (const item of pending) {
+        try {
+          await nexusApi.captureContentItem(item.content, "pwa-offline");
+          writeShareQueue(readShareQueue().filter((queued) => queued.id !== item.id));
+        } catch (error) {
+          if (error instanceof ApiAuthError) handleAuthRequired();
+          break;
+        }
+      }
+    } finally {
+      shareQueueSyncingRef.current = false;
+    }
+  }, [handleAuthRequired]);
+
+  React.useEffect(() => {
+    const onOnline = () => void syncShareQueue();
+    window.addEventListener("online", onOnline);
+    void syncShareQueue();
+    return () => window.removeEventListener("online", onOnline);
+  }, [syncShareQueue]);
+
+  const handleShareSubmit = React.useCallback(async (askFriday = false) => {
+    const content = shareDraft?.trim() ?? "";
+    if (!content) return;
+    try {
+      const saved = await nexusApi.captureContentItem(content, "pwa-share");
+      if (!askFriday) {
+        setShareStatus(saved.duplicate ? "This item is already saved." : "Saved in your content inbox for review.");
+        return;
+      }
+      let resolution = saved.item.metadata.resolution;
+      if (saved.item.metadata.original_source_url) {
+        try {
+          resolution = (await nexusApi.resolveContentItem(saved.item.id)).resolution;
+        } catch {
+          // Friday can still explain what evidence is available from the capture itself.
+        }
+      }
+      const title = resolution?.title || content.split("\n")[0] || "Shared item";
+      const evidence = resolution?.text_excerpt || resolution?.caption_or_description ||
+        (saved.item.metadata.platform === "user_supplied_text" ? content : "");
+      const prompt = evidence
+        ? ["Explain this shared item using only the accessible evidence below.",
+           "Do not claim to have viewed or heard unavailable media. Separate source statements from verified facts.",
+           "", "Title: " + title, "Platform: " + (resolution?.platform || saved.item.metadata.platform || "shared item"),
+           "Evidence: " + evidence].join("\n")
+        : "I shared a " + String(saved.item.metadata.platform || "web") + " item titled \"" + title +
+          "\". AOI found no readable transcript or text, so do not infer its contents. " +
+          "Tell me what transcript, screenshot, or excerpt I should provide.";
+      setShareDraft(null);
+      setShareStatus(null);
+      setChatSeed({ id: "share-" + Date.now(), text: prompt });
+      handleSelectSurface("chat");
+    } catch (error) {
+      if (error instanceof ApiAuthError) {
+        handleAuthRequired();
+      } else if (navigator.onLine === false || error instanceof TypeError) {
+        const queue = readShareQueue();
+        if (!queue.some((item) => item.content === content)) {
+          queue.push({ id: "share-" + Date.now(), content });
+          writeShareQueue(queue);
+        }
+        setShareStatus("Saved on this device. AOI will sync it when the connection returns.");
+      } else {
+        setShareStatus(error instanceof Error ? error.message : "Could not save this shared item.");
+      }
+    }
+  }, [shareDraft, handleAuthRequired, handleSelectSurface]);
 
   const handleTokenSubmit = React.useCallback(
     (token: string) => {
@@ -775,6 +907,27 @@ export function App() {
           </main>
         </div>
 
+        {shareDraft !== null && (
+          <div role="dialog" aria-modal="true" aria-label="Save shared content" className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-4">
+            <div className="w-full max-w-lg rounded-xl border border-[var(--border-default)] bg-[var(--surface-1)] p-4 shadow-2xl">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-semibold text-[var(--text-primary)]">Save shared content</h2>
+                  <p className="mt-1 text-xs text-[var(--text-muted)]">Friday will keep the source and wait for your decision.</p>
+                </div>
+                <button type="button" onClick={() => { setShareDraft(null); setShareStatus(null); }} aria-label="Close share dialog" className="rounded-md px-2 py-1 text-xs text-[var(--text-muted)] hover:text-[var(--text-primary)]">Close</button>
+              </div>
+              <textarea value={shareDraft} onChange={(event) => setShareDraft(event.target.value)} rows={5} aria-label="Shared link or text" className="mt-3 w-full resize-y rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3 text-sm text-[var(--text-primary)]" />
+              {shareStatus && <p role="status" className="mt-2 text-xs text-[var(--accent-soft)]">{shareStatus}</p>}
+              <div className="mt-3 flex flex-wrap justify-end gap-2">
+                <button type="button" onClick={() => { setShareDraft(null); setShareStatus(null); }} className="h-9 rounded-md border border-[var(--border-subtle)] px-3 text-xs text-[var(--text-secondary)]">Done</button>
+                <button type="button" onClick={() => void handleShareSubmit(false)} className="h-9 rounded-md border border-[var(--accent-signal)]/40 bg-[var(--accent-signal)]/15 px-3 text-xs font-medium text-[var(--accent-soft)]">Save for later</button>
+                <button type="button" onClick={() => void handleShareSubmit(true)} className="h-9 rounded-md bg-[var(--accent-signal)] px-3 text-xs font-medium text-black">Ask Friday</button>
+              </div>
+            </div>
+          </div>
+        )}
+
         <CommandPalette
           open={commandPaletteOpen}
           onClose={() => setCommandPaletteOpen(false)}
@@ -783,6 +936,8 @@ export function App() {
           onSelectSurface={handleSelectSurface}
           onSelectNode={handleSelectNode}
           onRunDoctorHeal={() => void handleRunDoctorHeal()}
+          onSelectSearchHit={handleSelectSearchHit}
+          onAuthRequired={handleAuthRequired}
         />
 
         <TokenPromptModal

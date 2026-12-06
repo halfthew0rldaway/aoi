@@ -43,6 +43,7 @@ MUTATING_TOOLS: frozenset[str] = frozenset(
         "deliver_artifact",
         "run_deep_research",
         "digest_url",
+        "save_shared_content",
     }
 )
 
@@ -593,14 +594,30 @@ FRIDAY_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "search_second_brain",
-            "description": "Search Bleu's indexed Second Brain, Obsidian Markdown notes, and uploaded UNDIRA lecture PDFs using FTS5.",
+            "description": "Search Bleu's personal sources across AOI: conversations, tasks, staged links, Second Brain notes, projects, research dossiers, timeline, personal facts, indexed Google Drive, and hybrid semantic memory. This stays local and offline; Gmail is searched only through an explicit connected Gmail capability.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "query": {"type": "string", "description": "Topic, course code, keyword, or tag to search in local notes"},
-                    "limit": {"type": "integer", "description": "Max note matches (1-15)"},
+                    "query": {"type": "string", "description": "Topic, phrase, course code, or keyword to search across personal sources"},
+                    "limit": {"type": "integer", "description": "Maximum results (1-15)"},
+                    "mode": {"type": "string", "enum": ["exact", "hybrid", "semantic"], "description": "Search strategy; hybrid is the default"},
+                    "sources": {"type": "array", "items": {"type": "string"}, "description": "Optional source-type filters such as conversation, task, note, saved_content, google_drive"},
                 },
                 "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "save_shared_content",
+            "description": "Stage a URL, pasted excerpt, or note in the personal content inbox for review. It does not create a task or permanent memory. Use only when Bleu explicitly asks to save, bookmark, or keep shared content.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "content": {"type": "string", "description": "The URL, excerpt, or note Bleu asked to save (maximum 12000 characters)"},
+                },
+                "required": ["content"],
             },
         },
     },

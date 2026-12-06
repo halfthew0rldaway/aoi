@@ -1191,6 +1191,103 @@ export const nexusApi = {
   },
 
   // ── Personal OS (World State, Goals, Projects, Proactive, Rules, Inbox) ─
+  fetchContentInbox(): Promise<{ ok: boolean; items: import("@/types/nexus").ContentInboxItem[] }> {
+    return requestJson("/api/os/inbox?limit=50", {}, true);
+  },
+
+  captureContentItem(content: string, source_channel = "web"): Promise<{
+    ok: boolean;
+    duplicate: boolean;
+    id: string;
+    item: import("@/types/nexus").ContentInboxItem;
+  }> {
+    return requestJson("/api/os/inbox/capture", {
+      method: "POST",
+      body: JSON.stringify({ content, source_channel }),
+    });
+  },
+
+  resolveContentItem(id: string): Promise<{
+    ok: boolean;
+    item: import("@/types/nexus").ContentInboxItem;
+    resolution: import("@/types/nexus").ContentResolution;
+  }> {
+    return requestJson("/api/os/inbox/" + encodeURIComponent(id) + "/resolve", { method: "POST" });
+  },
+
+  decideContentItem(
+    id: string,
+    action: "keep" | "bookmark" | "discard" | "associate_project" | "create_task" | "add_to_knowledge",
+    project_id?: string,
+  ): Promise<{ ok: boolean; action: string; item: import("@/types/nexus").ContentInboxItem }> {
+    return requestJson("/api/os/inbox/" + encodeURIComponent(id) + "/decision", {
+      method: "POST",
+      body: JSON.stringify({ action, project_id }),
+    });
+  },
+
+  searchPersonalOS(
+    query: string,
+    options: {
+      mode?: import("@/types/nexus").PersonalOSSearchMode;
+      source?: string;
+      includeGmail?: boolean;
+      signal?: AbortSignal;
+      limit?: number;
+    } = {},
+  ): Promise<import("@/types/nexus").PersonalOSSearchResponse> {
+    const params = new URLSearchParams({
+      q: query,
+      mode: options.mode ?? "hybrid",
+      limit: String(options.limit ?? 12),
+    });
+    if (options.source) params.set("sources", options.source);
+    if (options.includeGmail) params.set("include_gmail", "true");
+    return requestJson("/api/os/search?" + params.toString(), { signal: options.signal }, true);
+  },
+
+  fetchOsTaskSessions(): Promise<{ ok: boolean; sessions: import("@/types/nexus").PersonalTaskSession[] }> {
+    return requestJson("/api/os/tasks/sessions", {}, true);
+  },
+
+  resumeOsTaskSession(id: string): Promise<{ ok: boolean; session: import("@/types/nexus").PersonalTaskSession }> {
+    return requestJson("/api/os/tasks/sessions/" + encodeURIComponent(id) + "/resume", { method: "POST" });
+  },
+
+  cancelOsTaskSession(id: string): Promise<{ ok: boolean; session: import("@/types/nexus").PersonalTaskSession }> {
+    return requestJson("/api/os/tasks/sessions/" + encodeURIComponent(id) + "/cancel", { method: "POST" });
+  },
+
+  fetchOsDossiers(): Promise<{ ok: boolean; dossiers: import("@/types/nexus").PersonalResearchDossier[] }> {
+    return requestJson("/api/os/dossiers?limit=8", {}, true);
+  },
+
+  fetchOsTimeline(): Promise<{ ok: boolean; events: import("@/types/nexus").PersonalTimelineEvent[] }> {
+    return requestJson("/api/os/timeline?limit=12", {}, true);
+  },
+
+  fetchOsHealth(): Promise<import("@/types/nexus").PersonalOSIntegrationHealth> {
+    return requestJson("/api/os/health", {}, true);
+  },
+
+  fetchOsBriefing(): Promise<import("@/types/nexus").PersonalDailyBriefing> {
+    return requestJson("/api/os/briefing", {}, true);
+  },
+
+  createStudyPack(topic: string, mode = "flashcards"): Promise<{
+    ok: boolean;
+    topic: string;
+    mode: string;
+    grounded_notes_count: number;
+    items: Array<{ prompt: string; hint: string }>;
+    generated_at: string;
+  }> {
+    return requestJson("/api/os/study-pack", {
+      method: "POST",
+      body: JSON.stringify({ topic, mode }),
+    });
+  },
+
   fetchWorldState(refresh = false): Promise<import("@/types/nexus").WorldStateResponse> {
     return requestJson(`/api/os/world-state${refresh ? "?refresh=true" : ""}`);
   },

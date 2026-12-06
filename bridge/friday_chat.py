@@ -661,8 +661,18 @@ def _select_tools_for_message(
         wanted.add("manage_pocketdock_tasks")
     if _contains_phrase(raw, ("ingat", "remember", "lupa", "forget", "memory", "memori", "catatan pribadi", "personal fact")):
         wanted.add("manage_friday_memory")
-    if any(w in raw for w in ("catatan", "note", "notes", "obsidian", "pdf", "materi", "rangkuman", "modul", "slide", "second brain")):
+    if any(w in raw for w in ("catatan", "note", "notes", "obsidian", "pdf", "materi", "rangkuman", "modul", "slide", "second brain")) or any(
+        phrase in raw
+        for phrase in ("search my chats", "search my conversations", "find my conversation", "find in my chats", "my saved content", "search my drive", "universal search")
+    ):
         wanted.add("search_second_brain")
+    if any(
+        phrase in raw
+        for phrase in ("save this", "save link", "save for later", "bookmark this", "bookmark it", "keep this link", "simpan link", "simpan ini")
+    ) and ("http://" in raw or "https://" in raw or "link" in raw or "bookmark" in raw):
+        wanted.add("save_shared_content")
+    if any(term in raw for term in ("gmail", "email", "e-mail", "mail from")):
+        wanted.add("google_gmail_search")
     if _is_weather_request(raw):
         wanted.add("check_commute_weather")
     if any(w in raw for w in ("berita", "news", "cari", "search", "web", "link", "url", "http", "terbaru", "harga", "rilis", "research", "riset", "internet", "paper", "arxiv", "deep dive", "dossier", "digest", "rangkum", "simpan link", "browse", "buka web", "cache")):
@@ -1922,7 +1932,7 @@ def _build_system_prompt(
         "When Bleu asks for an interactive UI, diagram, widget, table, or previewable page, output a clean self-contained ```html fenced block (dark matte #09090b aesthetic, inline CSS/JS) so AOI renders it directly in the Live Preview Canvas.",
         "When referencing URLs, always format them as clean clickable Markdown links [Label](https://...). Whenever returning YouTube, TikTok, Spotify, Deezer, Vimeo, or video/audio links from `search_media` or any source, ALWAYS output clean [Title](https://...) links alongside their creator, duration, and upload date so AOI embeds playable inline players directly in chat.",
         "KNOWLEDGE INVENTORY RULE: For counts or completeness use `get_intel_statistics` and `get_intel_coverage`; for complete browsing use bounded `list_intel_nodes` / `list_acquired_articles` pagination; for broad summaries use `summarize_intel_collection` plus aggregates. A top-N search result never proves full collection coverage. Distinguish raw URL records from canonical nodes, FTS indexing from vector coverage, and retrieved from cited or applied. State unknown where the database cannot prove a number.",
-        "LIVE TOOLS: You have AOI tools attached (`web_search`, `fetch_webpage`, `search_media`, `analyze_media`, `search_second_brain`, `check_commute_weather`, `query_intel_nodes`, `get_intel_statistics`, `get_intel_coverage`, `list_intel_nodes`, `list_acquired_articles`, `get_intel_node`, `aggregate_intel_by_topic`, `get_intel_timeline`, `summarize_intel_collection`, `get_knowledge_usage`, `get_knowledge_dependencies`, `review_retention_candidates`, `trigger_intel_crawl`, `manage_watchlist`, `check_all_devices_health`, `control_fedora`, `control_desktop_pc`, `set_tactical_protocol`, `run_friday_doctor`, `run_sentinel_scan`, `research_grounded`, `get_gaming_deals`, `get_github_trending`, `get_campus_schedule`, `run_domino_sim`, `run_adversarial_council`, `manage_friday_memory`, `manage_pocketdock_tasks`, `create_artifact`, `revise_artifact`, `convert_artifact`, `deliver_artifact`, `get_artifact_capabilities`). For media lookups, ALWAYS set `recency`/`sort_by` when timing is asked, verify upload dates (`published_at`) against CURRENT TIME & DAY so old uploads aren't confused for recent ones, and call `analyze_media` when Bleu asks what a video/track is about.",
+        "LIVE TOOLS: You have AOI tools attached (`web_search`, `fetch_webpage`, `search_media`, `analyze_media`, `search_second_brain`, `save_shared_content`, `check_commute_weather`, `query_intel_nodes`, `get_intel_statistics`, `get_intel_coverage`, `list_intel_nodes`, `list_acquired_articles`, `get_intel_node`, `aggregate_intel_by_topic`, `get_intel_timeline`, `summarize_intel_collection`, `get_knowledge_usage`, `get_knowledge_dependencies`, `review_retention_candidates`, `trigger_intel_crawl`, `manage_watchlist`, `check_all_devices_health`, `control_fedora`, `control_desktop_pc`, `set_tactical_protocol`, `run_friday_doctor`, `run_sentinel_scan`, `research_grounded`, `get_gaming_deals`, `get_github_trending`, `get_campus_schedule`, `run_domino_sim`, `run_adversarial_council`, `manage_friday_memory`, `manage_pocketdock_tasks`, `create_artifact`, `revise_artifact`, `convert_artifact`, `deliver_artifact`, `get_artifact_capabilities`). For media lookups, ALWAYS set `recency`/`sort_by` when timing is asked, verify upload dates (`published_at`) against CURRENT TIME & DAY so old uploads aren't confused for recent ones, and call `analyze_media` when Bleu asks what a video/track is about.",
     ]
     if voice_mode:
         sections.append(

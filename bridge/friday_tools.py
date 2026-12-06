@@ -1408,30 +1408,52 @@ async def _execute_friday_tool_body(
 
         if name == "search_second_brain":
             from brain_notes import SecondBrainStore
+            from google_workspace import GoogleWorkspaceEngine
+            from intel_engine import IntelEngine
+            from learning_engine import SelfLearningEngine
+            from ops_engine import OpsEngine
+            from personal_os import PersonalOSEngine
 
-            sb = SecondBrainStore(store.workspace_dir, auto_init=False)
             q = str(args.get("query") or "").strip()
-            lim = max(1, min(int(args.get("limit") or 6), 15))
-            notes = sb.list_notes(query=q, limit=lim)
-            return json.dumps(
-                {
-                    "ok": True,
-                    "count": len(notes),
-                    "notes": [
-                        {
-                            "id": n["id"],
-                            "title": n["title"],
-                            "folder": n["folder_label"],
-                            "tags": n["tags"],
-                            "excerpt": n["excerpt"],
-                            "content": n["content"][:1800],
-                            "updated_at": n["updated_at"],
-                        }
-                        for n in notes
-                    ],
-                },
-                ensure_ascii=False,
+            limit = max(1, min(int(args.get("limit") or 8), 15))
+            sources = args.get("sources")
+            source_types = [str(source) for source in sources[:20] if isinstance(source, str)] if isinstance(sources, list) else None
+            personal_os = PersonalOSEngine(store.workspace_dir, auto_init=False)
+            result = personal_os.unified_search(
+                q,
+                learning_engine=SelfLearningEngine(store.workspace_dir, auto_init=False),
+                second_brain=SecondBrainStore(store.workspace_dir, auto_init=False),
+                intel_engine=IntelEngine(store.workspace_dir, auto_init=False),
+                vector_engine=vector_engine,
+                ops_engine=OpsEngine(store.workspace_dir, auto_init=False),
+                google_workspace=GoogleWorkspaceEngine(store.workspace_dir, auto_init=False),
+                limit=limit,
+                mode=str(args.get("mode") or "hybrid"),
+                source_types=source_types,
             )
+            return json.dumps(result, ensure_ascii=False)
+
+        if name == "save_shared_content":
+            from personal_os import PersonalOSEngine
+
+            content = str(args.get("content") or "").strip()
+            if not content:
+                return json.dumps({"ok": False, "error": "Content is required"})
+            try:
+                result = PersonalOSEngine(store.workspace_dir, auto_init=False).capture_content_item(
+                    content=content,
+                    source_channel="friday_chat",
+                )
+            except ValueError as exc:
+                return json.dumps({"ok": False, "error": str(exc)})
+            return json.dumps({
+                "ok": bool(result.get("ok")),
+                "duplicate": bool(result.get("duplicate")),
+                "id": result.get("id"),
+                "item": result.get("item"),
+                "review_required": True,
+                "note": "Staged for review; no task or permanent memory was created.",
+            }, ensure_ascii=False)
 
         if name == "get_aoi_schedule":
             from google_workspace import GoogleWorkspaceEngine

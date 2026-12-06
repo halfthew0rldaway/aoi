@@ -9,8 +9,9 @@ import {
 } from "lucide-react";
 
 import { stripEmojis } from "@/lib/humanize";
+import { ApiAuthError, nexusApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
-import type { ActiveSurface, MemoryRule, NodeInfo } from "@/types/nexus";
+import type { ActiveSurface, MemoryRule, NodeInfo, PersonalOSSearchHit, PersonalOSSearchMode } from "@/types/nexus";
 
 export interface CommandPaletteProps {
   open: boolean;
@@ -20,13 +21,16 @@ export interface CommandPaletteProps {
   onSelectSurface: (s: ActiveSurface) => void;
   onSelectNode: (name: string) => void;
   onRunDoctorHeal: () => void;
+  onSelectSearchHit?: (hit: PersonalOSSearchHit) => void;
+  onAuthRequired?: () => void;
 }
 
 interface PaletteItem {
   id: string;
-  group: "Surfaces" | "Actions" | "Tailnet Nodes" | "Memory Rules";
+  group: "Surfaces" | "Actions" | "Tailnet Nodes" | "Memory Rules" | "Personal Search";
   label: string;
   meta?: string;
+  description?: string;
   icon: React.ComponentType<{ className?: string }>;
   onSelect: () => void;
 }
@@ -49,10 +53,18 @@ export function CommandPalette({
   onSelectSurface,
   onSelectNode,
   onRunDoctorHeal,
+  onSelectSearchHit,
+  onAuthRequired,
 }: CommandPaletteProps) {
   const [shortcutOpen, setShortcutOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
   const [activeIndex, setActiveIndex] = React.useState(0);
+  const [searchMode, setSearchMode] = React.useState<PersonalOSSearchMode>("hybrid");
+  const [sourceFilter, setSourceFilter] = React.useState("");
+  const [searchHits, setSearchHits] = React.useState<PersonalOSSearchHit[]>([]);
+  const [searching, setSearching] = React.useState(false);
+  const [searchingGmail, setSearchingGmail] = React.useState(false);
+  const [searchError, setSearchError] = React.useState<string | null>(null);
   const inputRef = React.useRef<HTMLInputElement>(null);
   const prevOpenRef = React.useRef(open);
 
@@ -103,6 +115,60 @@ export function CommandPalette({
 
   const trimmedQuery = query.trim();
   const normalizedQuery = trimmedQuery.toLowerCase();
+
+  React.useEffect(() => {
+    if (!isOpen || trimmedQuery.length < 2) {
+      setSearchHits([]);
+      setSearchError(null);
+      setSearching(false);
+      return;
+    }
+    const controller = new AbortController();
+    let cancelled = false;
+    setSearchHits([]);
+    setSearchError(null);
+    setSearching(true);
+    const timer = window.setTimeout(() => {
+      void nexusApi.searchPersonalOS(trimmedQuery, {
+        mode: searchMode,
+        source: sourceFilter || undefined,
+        signal: controller.signal,
+      }).then((response) => {
+        if (!cancelled) setSearchHits(response.hits ?? []);
+      }).catch((error: unknown) => {
+        if (cancelled || (error instanceof DOMException && error.name === "AbortError")) return;
+        setSearchError(error instanceof Error ? error.message : "Search is unavailable.");
+        if (error instanceof ApiAuthError && error.recoverable) onAuthRequired?.();
+      }).finally(() => {
+        if (!cancelled) setSearching(false);
+      });
+    }, 260);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [isOpen, trimmedQuery, searchMode, sourceFilter, onAuthRequired]);
+
+  const searchGmail = async () => {
+    if (trimmedQuery.length < 2) return;
+    setSearchingGmail(true);
+    setSearchError(null);
+    try {
+      const response = await nexusApi.searchPersonalOS(trimmedQuery, {
+        mode: searchMode,
+        source: "google_gmail",
+        includeGmail: true,
+        limit: 12,
+      });
+      setSearchHits(response.hits ?? []);
+    } catch (error) {
+      setSearchError(error instanceof Error ? error.message : "Gmail search failed.");
+      if (error instanceof ApiAuthError && error.recoverable) onAuthRequired?.();
+    } finally {
+      setSearchingGmail(false);
+    }
+  };
 
   const items = React.useMemo<PaletteItem[]>(() => {
     const result: PaletteItem[] = [];
@@ -185,6 +251,21 @@ export function CommandPalette({
       });
     }
 
+    for (const hit of searchHits.slice(0, 10)) {
+      result.push({
+        id: "search-" + hit.key,
+        group: "Personal Search",
+        label: hit.title || hit.source_type,
+        meta: hit.source_type + (hit.account_key ? " / " + hit.account_key : ""),
+        description: hit.snippet,
+        icon: Search,
+        onSelect: () => {
+          onSelectSearchHit?.(hit);
+          closePalette();
+        },
+      });
+    }
+
     return result;
   }, [
     closePalette,
@@ -194,6 +275,8 @@ export function CommandPalette({
     onSelectNode,
     onSelectSurface,
     rules,
+    searchHits,
+    onSelectSearchHit,
   ]);
 
   React.useEffect(() => {
@@ -246,7 +329,7 @@ export function CommandPalette({
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={handleInputKeyDown}
-            placeholder="Jump to surface, node, rule, or quick action..."
+            placeholder="Search AOI or jump to a surface, node, or action..."
             aria-label="Command palette search"
             className="w-full bg-transparent text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none"
           />
@@ -254,12 +337,34 @@ export function CommandPalette({
             ESC
           </kbd>
         </div>
+        <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-subtle)] px-4 py-2">
+          <label className="flex items-center gap-1.5 text-[10px] text-[var(--text-muted)]">
+            Search mode
+            <select value={searchMode} onChange={(event) => setSearchMode(event.target.value as PersonalOSSearchMode)} aria-label="Search mode" className="h-7 rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-1.5 text-[10px] text-[var(--text-secondary)]">
+              <option value="hybrid">Hybrid</option><option value="exact">Exact</option><option value="semantic">Semantic</option>
+            </select>
+          </label>
+          <label className="flex items-center gap-1.5 text-[10px] text-[var(--text-muted)]">
+            Source
+            <select value={sourceFilter} onChange={(event) => setSourceFilter(event.target.value)} aria-label="Search source" className="h-7 max-w-36 rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-1.5 text-[10px] text-[var(--text-secondary)]">
+              <option value="">All sources</option><option value="conversation">Conversations</option><option value="task">Tasks</option>
+              <option value="note">Notes</option><option value="personal_memory">Personal memory</option><option value="saved_content">Saved content</option>
+              <option value="google_drive">Google Drive</option><option value="google_gmail">Gmail</option><option value="external_intel">Intel</option>
+              <option value="project">Projects</option><option value="research_dossier">Research dossiers</option>
+            </select>
+          </label>
+          {sourceFilter === "google_gmail" && trimmedQuery.length >= 2 && (
+            <button type="button" onClick={() => void searchGmail()} disabled={searchingGmail} className="ml-auto h-7 rounded-md border border-[var(--accent-signal)]/40 bg-[var(--accent-signal)]/10 px-2.5 text-[10px] text-[var(--accent-soft)] disabled:opacity-50">
+              {searchingGmail ? "Searching Gmail..." : "Search Gmail"}
+            </button>
+          )}
+        </div>
 
         <div className="max-h-[360px] overflow-y-auto p-2">
           {items.length === 0 ? (
             <div className="flex items-center gap-2 px-3 py-6 text-[13px] text-[var(--text-secondary)]">
               <Activity className="size-4 text-[var(--text-muted)]" strokeWidth={1.5} />
-              <span>No matching commands found.</span>
+              <span>{searching ? "Searching your personal sources..." : searchError || "No matching commands found."}</span>
             </div>
           ) : (
             items.map((item, index) => {
@@ -288,7 +393,10 @@ export function CommandPalette({
                   >
                     <span className="flex min-w-0 items-center gap-2.5">
                       <Icon className="size-4 shrink-0 text-[var(--text-secondary)]" />
-                      <span className="truncate">{item.label}</span>
+                      <span className="flex min-w-0 flex-col">
+                        <span className="truncate">{item.label}</span>
+                        {item.description && <span className="line-clamp-1 text-[10px] text-[var(--text-muted)]">{item.description}</span>}
+                      </span>
                     </span>
                     {item.meta && (
                       <span className="shrink-0 font-mono-tabular text-xs text-[var(--text-muted)]">

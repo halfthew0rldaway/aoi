@@ -38,6 +38,7 @@ TOOL_DOMAIN_MAP: dict[str, str] = {
     "get_campus_schedule": "campus",
     "check_commute_weather": "campus",
     "search_second_brain": "memory",
+    "save_shared_content": "personal_os",
     "manage_friday_memory": "memory",
     "manage_pocketdock_tasks": "personal_os",
     "get_aoi_schedule": "personal_os",

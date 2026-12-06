@@ -43,7 +43,7 @@ from web_intelligence import route_research_mode
 
 
 def build_router(ctx: AppContext) -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(dependencies=[Depends(ctx.require_access)])
     resolved_workspace = ctx.workspace_dir
     resolved_live = ctx.live_mode
     resolved_pd_url = ctx.pocketdock_url
@@ -60,6 +60,7 @@ def build_router(ctx: AppContext) -> APIRouter:
     compute_mesh = ctx.compute_mesh
     personal_os = ctx.personal_os
     web_intel = ctx.web_intel
+    google_workspace = ctx.google_workspace
     require_auth = ctx.require_auth
     require_private_artifact_auth = ctx.require_private_artifact_auth
     _pd_headers = ctx.pd_headers
@@ -243,7 +244,46 @@ def build_router(ctx: AppContext) -> APIRouter:
 
     @router.get("/api/os/inbox")
     async def get_os_inbox(limit: int = Query(default=30, ge=1, le=100)) -> dict[str, Any]:
-        return {"ok": True, "items": personal_os.list_inbox_items(limit=limit)}
+        return {"ok": True, "items": personal_os.list_content_inbox_items(limit=limit)}
+
+    @router.post("/api/os/inbox/capture", dependencies=[Depends(require_auth)])
+    async def post_os_inbox_capture(body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return personal_os.capture_content_item(
+                content=str(body.get("content", "")),
+                source_channel=str(body.get("source_channel", "web")),
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.post("/api/os/inbox/{item_id}/resolve", dependencies=[Depends(require_auth)])
+    async def post_os_inbox_resolve(item_id: str) -> dict[str, Any]:
+        item = personal_os.get_inbox_item(item_id)
+        if item is None:
+            raise HTTPException(status_code=404, detail="Inbox item not found")
+        source_url = str((item.get("metadata") or {}).get("original_source_url") or "")
+        if not source_url:
+            raise HTTPException(status_code=422, detail="This item has no public URL to resolve")
+        from media_engine import resolve_shared_content_url
+
+        resolution = await resolve_shared_content_url(source_url, web_intel=web_intel)
+        updated = personal_os.update_content_resolution(item_id, resolution)
+        return {"ok": bool(resolution.get("ok")), "item": updated, "resolution": resolution}
+
+    @router.post("/api/os/inbox/{item_id}/decision", dependencies=[Depends(require_auth)])
+    async def post_os_inbox_decision(item_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            return personal_os.decide_content_item(
+                item_id,
+                action=str(body.get("action", "")),
+                ops_engine=ops_engine,
+                second_brain=second_brain,
+                project_id=str(body.get("project_id", "")),
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @router.post("/api/os/inbox", dependencies=[Depends(require_auth)])
     async def post_os_inbox(body: dict[str, Any]) -> dict[str, Any]:
@@ -433,16 +473,63 @@ def build_router(ctx: AppContext) -> APIRouter:
     async def get_os_unified_search(
         q: str = Query(..., min_length=1, max_length=240),
         limit: int = Query(default=12, ge=1, le=30),
+        mode: str = Query(default="hybrid", pattern="^(exact|hybrid|semantic)$"),
+        sources: str | None = Query(default=None, max_length=200),
+        include_gmail: bool = Query(default=False),
     ) -> dict[str, Any]:
-        return await asyncio.to_thread(
+        source_types = [part.strip().lower() for part in (sources or "").split(",") if part.strip()]
+        result = await asyncio.to_thread(
             personal_os.unified_search,
             q,
             learning_engine=learning_engine,
             second_brain=second_brain,
             intel_engine=intel_engine,
             vector_engine=vector_engine,
+            ops_engine=ops_engine,
+            google_workspace=google_workspace,
             limit=limit,
+            mode=mode,
+            source_types=source_types,
         )
+        if include_gmail and google_workspace is not None:
+            try:
+                accounts_payload = await asyncio.to_thread(google_workspace.list_accounts)
+                accounts = [
+                    account for account in accounts_payload.get("accounts", [])
+                    if account.get("connected") and account.get("gmail_access")
+                ]
+                searches = await asyncio.gather(*[
+                    google_workspace.search_gmail_messages(
+                        str(account["account_key"]), query=q, limit=min(5, limit)
+                    )
+                    for account in accounts
+                ], return_exceptions=True)
+                for search in searches:
+                    if isinstance(search, Exception) or not isinstance(search, dict) or not search.get("ok"):
+                        continue
+                    for message in search.get("messages", []):
+                        result.setdefault("hits", []).append({
+                            "key": f"gmail:{search.get('account_key')}:{message.get('id')}",
+                            "source_type": "google_gmail",
+                            "title": str(message.get("subject") or "(No subject)")[:140],
+                            "snippet": str(message.get("snippet") or message.get("from") or "")[:260],
+                            "trust_level": "untrusted_private_document",
+                            "observed_at": str(message.get("date") or ""),
+                            "score": 1.0,
+                            "account_key": str(search.get("account_key") or ""),
+                            "url": str(message.get("url") or ""),
+                        })
+                if source_types:
+                    result["hits"] = [
+                        hit for hit in result.get("hits", [])
+                        if str(hit.get("source_type", "")).lower() in source_types
+                    ]
+                result["hits"] = result.get("hits", [])[:limit]
+                result["count"] = len(result["hits"])
+            except Exception:
+                pass
+        result["gmail_searched"] = bool(include_gmail)
+        return result
 
     @router.get("/api/os/health")
     async def get_os_health() -> dict[str, Any]:

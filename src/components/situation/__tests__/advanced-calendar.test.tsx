@@ -122,9 +122,10 @@ describe("AdvancedCalendarView", () => {
 
   it("requires confirmation before deleting an AOI event", async () => {
     mockCalendarApi();
-    const nextHour = new Date(Date.now() + 60 * 60 * 1000);
-    const start = nextHour.toISOString();
-    const end = new Date(nextHour.getTime() + 60 * 60 * 1000).toISOString();
+    const startDate = new Date();
+    startDate.setHours(10, 0, 0, 0);
+    const start = startDate.toISOString();
+    const end = new Date(startDate.getTime() + 60 * 60 * 1000).toISOString();
     mocks.fetchCalendarEvents.mockResolvedValue({
       ...calendarSnapshot(),
       events: [{ id: "event-1", title: "Review session", start_iso: start, end_iso: end, notes: "", revision: 1 }],
@@ -132,7 +133,7 @@ describe("AdvancedCalendarView", () => {
     const user = userEvent.setup();
     render(<AdvancedCalendarView onAuthRequired={vi.fn()} />);
 
-    await user.click(await screen.findByRole("button", { name: /Review session, aoi calendar/i }));
+    await user.click(await screen.findByLabelText(/Review session, aoi calendar/i));
     await user.click(screen.getByRole("button", { name: "Delete" }));
     expect(mocks.deleteCalendarEvent).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Confirm delete" }));

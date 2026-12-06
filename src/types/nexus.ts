@@ -1553,6 +1553,118 @@ export type AutomationRuleItem = {
   last_triggered_at: string;
 };
 
+export type PersonalOSSearchMode = "exact" | "hybrid" | "semantic";
+
+export type PersonalOSSearchHit = {
+  key: string;
+  source_type: string;
+  title: string;
+  snippet: string;
+  trust_level: string;
+  observed_at: string;
+  score: number;
+  url?: string;
+  account_key?: string;
+  platform?: string;
+};
+
+export type PersonalOSSearchResponse = {
+  ok: boolean;
+  query: string;
+  mode: PersonalOSSearchMode;
+  sources?: string[];
+  count: number;
+  hits: PersonalOSSearchHit[];
+  gmail_searched?: boolean;
+};
+
+export type ContentResolution = {
+  ok: boolean;
+  canonical_url: string;
+  platform: string;
+  content_type: string;
+  title?: string;
+  creator_or_publisher?: string;
+  published_at?: string;
+  caption_or_description?: string;
+  text_excerpt?: string;
+  thumbnail_url?: string;
+  embed_url?: string;
+  available_transcript?: string;
+  actual_retrieved_media: boolean;
+  retrieval_timestamp?: string;
+  retrieval_method?: string[];
+  access_restrictions?: string[];
+  evidence_completeness: string;
+  trust_level?: string;
+};
+
+export type ContentInboxItem = {
+  id: string;
+  kind: string;
+  source_channel: string;
+  raw_content: string;
+  classification: string;
+  routed_to: string;
+  status: string;
+  metadata: Record<string, unknown> & { resolution?: ContentResolution; original_source_url?: string; platform?: string };
+  created_at: string;
+};
+
+export type PersonalTaskSession = {
+  id: string;
+  title: string;
+  status: string;
+  current_step: number;
+  steps: Array<{ id?: string; name: string; status: string; action_type?: string }>;
+  retries: number;
+  max_retries: number;
+  last_error: string;
+  updated_at: string;
+};
+
+export type PersonalDailyBriefing = {
+  ok: boolean;
+  suppressed: boolean;
+  reason?: string;
+  generated_at: string;
+  active_goals: Array<{ title: string; priority: number; progress_pct: number }>;
+  active_projects: Array<{ name: string; branch: string; summary: string }>;
+  open_tasks_count: number;
+  top_tasks: string[];
+  overdue_deadlines: Array<{ title: string; due_at: string; source_type: string; overdue: boolean }>;
+  upcoming_deadlines: Array<{ title: string; due_at: string; source_type: string; overdue: boolean }>;
+  top_intel: Array<{ title: string; category: string }>;
+};
+
+export type PersonalOSIntegrationHealth = {
+  ok: boolean;
+  overall: string;
+  checked_at: string;
+  checks: Array<{ id: string; status: string; details: string; recovery?: string }>;
+};
+
+export type PersonalResearchDossier = {
+  id: string;
+  topic: string;
+  summary: string;
+  findings: string[];
+  sources: unknown[];
+  next_actions: string[];
+  created_at: string;
+  updated_at: string;
+};
+
+export type PersonalTimelineEvent = {
+  id: number;
+  event_type: string;
+  domain: string;
+  title: string;
+  details: string;
+  source: string;
+  created_at: string;
+};
+
 export type AlertRuleItem = {
   id: number;
   label: string;
