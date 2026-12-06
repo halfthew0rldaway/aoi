@@ -192,7 +192,9 @@ def test_optional_system_calendar_layer_maps_only_real_schedule_windows(tmp_path
     assert weekly["recurrence_rule"] == "FREQ=WEEKLY;BYDAY=SU"
 
 
-def test_calendar_reminders_queue_once_through_personal_os(tmp_path: Path) -> None:
+def test_calendar_reminders_queue_once_through_personal_os(tmp_path: Path, monkeypatch) -> None:
+    import personal_os as personal_os_module
+
     calendar = ProactiveEngine(tmp_path, auto_init=True)
     personal_os = PersonalOSEngine(tmp_path, auto_init=True)
     calendar.add_calendar_event(
@@ -202,6 +204,7 @@ def test_calendar_reminders_queue_once_through_personal_os(tmp_path: Path) -> No
         reminder_minutes=15,
     )
     now = datetime.fromisoformat("2026-12-03T19:45:00+07:00")
+    monkeypatch.setattr(personal_os_module, "_now_wib", lambda: now)
 
     first = calendar.queue_calendar_reminders(personal_os, now=now)
     second = calendar.queue_calendar_reminders(personal_os, now=now.replace(minute=59))
@@ -216,6 +219,7 @@ def test_friday_schedule_tool_reads_live_calendar_without_memory_write(tmp_path:
     import asyncio
     import json
 
+    import ops_engine as ops_engine_module
     from friday_tools import execute_friday_tool
     from proactive_engine import ProactiveEngine
     from snapshot_store import SnapshotStore
@@ -230,6 +234,7 @@ def test_friday_schedule_tool_reads_live_calendar_without_memory_write(tmp_path:
     )
     event_id = event["id"]
     args = {"start_iso": "2026-12-04", "end_iso": "2026-12-05", "include_system": True}
+    monkeypatch.setattr(ops_engine_module, "_now_wib", lambda: datetime.fromisoformat("2026-12-04T12:00:00+07:00"))
 
     first = json.loads(asyncio.run(execute_friday_tool("get_aoi_schedule", args, store)))
     calendar.update_calendar_event(event["id"], {"title": "Updated focus block"}, expected_revision=1)

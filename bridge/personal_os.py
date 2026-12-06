@@ -1546,17 +1546,21 @@ class PersonalOSEngine:
             status = "converted_to_task"
             routed_to = f"pocketdock_tasks:{task_id}"
         elif action_key == "add_to_knowledge":
-            if second_brain is None or not hasattr(second_brain, "add_note"):
+            if second_brain is None or not hasattr(second_brain, "upsert_note"):
                 raise ValueError("Knowledge store is unavailable")
             if item.get("status") != "added_to_knowledge":
                 excerpt = str(resolution.get("text_excerpt") or resolution.get("description") or "")[:1200]
                 note_content = f"Source: {source_url or 'user supplied'}\r\n\r\n{raw[:2400]}"
                 if excerpt:
                     note_content += f"\r\n\r\nAccessible source excerpt:\r\n{excerpt}"
-                second_brain.add_note(
+                second_brain.upsert_note(
+                    note_key=f"saved-content:{item_id}",
+                    source_type="shared_content",
                     title=title[:100],
+                    folder_label="Saved Content",
+                    file_path=source_url or f"inbox://{item_id}",
                     content=note_content,
-                    tags=["saved_content", str(metadata.get("platform") or "shared")],
+                    extra_tags=["saved_content", str(metadata.get("platform") or "shared")],
                 )
             status = "added_to_knowledge"
             routed_to = "second_brain"
@@ -1642,8 +1646,16 @@ class PersonalOSEngine:
                 source=f"inbox:{source_channel}",
             )
             routed_to = "personal_facts"
-        elif second_brain is not None and hasattr(second_brain, "add_note"):
-            second_brain.add_note(title=raw[:70], content=raw, tags=["inbox", source_channel])
+        elif second_brain is not None and hasattr(second_brain, "upsert_note"):
+            second_brain.upsert_note(
+                note_key=f"inbox:{chash[:16]}",
+                source_type="inbox_item",
+                title=raw[:70],
+                folder_label="Saved Content",
+                file_path=f"inbox://{chash[:16]}",
+                content=raw,
+                extra_tags=["inbox", source_channel],
+            )
             routed_to = "second_brain"
 
         iid = f"inb-{uuid.uuid4().hex[:10]}"
