@@ -342,6 +342,123 @@ class SnapshotStore:
             "matched_rule_ids": matched_rule_ids,
         }
 
+    def get_memory_graph_page(
+        self,
+        *,
+        q: str = "",
+        limit: int = 100,
+        rules_after_id: int | None = None,
+        edges_after_id: int | None = None,
+    ) -> dict[str, Any]:
+        """Read a bounded graph page while preserving complete graph totals."""
+        bounded_limit = max(1, min(int(limit), 100))
+        rules_cursor = max(0, int(rules_after_id or 0))
+        edges_cursor = max(0, int(edges_after_id or 0))
+        query_text = q.strip()
+        sanitized = self._sanitize_fts_query(query_text) if query_text else ""
+
+        # Snapshot overlays can replace or hide records in memory, so use the same
+        # merged view as the legacy endpoint when those overlays are active.
+        if not self.live_mode and (self.forgotten_queries or self.added_edges):
+            graph = self.get_memory_graph(q=query_text)
+            all_rules = graph["rules"]
+            if sanitized:
+                matched = set(graph["matched_rule_ids"])
+                all_rules = [rule for rule in all_rules if int(rule["id"]) in matched]
+            all_edges = graph["edges"]
+            rules_total = len(all_rules)
+            edges_total = len(all_edges)
+            rule_rows = [rule for rule in all_rules if int(rule["id"]) > rules_cursor]
+            edge_rows = [edge for edge in all_edges if int(edge["id"]) > edges_cursor]
+            rules = rule_rows[: bounded_limit + 1]
+            edges = edge_rows[: bounded_limit + 1]
+        else:
+            conn = self._open_ro_db()
+            if conn is None:
+                rules_total = edges_total = 0
+                rules = []
+                edges = []
+            else:
+                try:
+                    if sanitized:
+                        rules_from = "rules r JOIN rules_fts ON rules_fts.rowid = r.id"
+                        rules_filter = "rules_fts MATCH ?"
+                        rules_params: list[Any] = [sanitized]
+                        rule_page_filter = "rules_fts MATCH ? AND r.id > ?"
+                        rule_page_params: list[Any] = [sanitized, rules_cursor]
+                    else:
+                        rules_from = "rules r"
+                        rules_filter = "1 = 1"
+                        rules_params = []
+                        rule_page_filter = "r.id > ?"
+                        rule_page_params = [rules_cursor]
+                    rules_total = int(
+                        conn.execute(
+                            f"SELECT COUNT(*) FROM {rules_from} WHERE {rules_filter}",
+                            rules_params,
+                        ).fetchone()[0]
+                    )
+                    rule_rows = conn.execute(
+                        f"""
+                        SELECT r.id, r.timestamp, r.category, r.lesson
+                        FROM {rules_from} WHERE {rule_page_filter}
+                        ORDER BY r.id ASC LIMIT ?
+                        """,
+                        [*rule_page_params, bounded_limit + 1],
+                    ).fetchall()
+                    rules = [dict(row) for row in rule_rows]
+
+                    edges_total = int(
+                        conn.execute("SELECT COUNT(*) FROM causal_edges").fetchone()[0]
+                    )
+                    edge_rows = conn.execute(
+                        """
+                        SELECT id, cause, relation, effect, confidence, evidence_count, updated_at
+                        FROM causal_edges WHERE id > ? ORDER BY id ASC LIMIT ?
+                        """,
+                        (edges_cursor, bounded_limit + 1),
+                    ).fetchall()
+                    edges = [dict(row) for row in edge_rows]
+                except sqlite3.Error:
+                    graph = self.get_memory_graph(q=query_text)
+                    all_rules = graph["rules"]
+                    if sanitized:
+                        matched = set(graph["matched_rule_ids"])
+                        all_rules = [rule for rule in all_rules if int(rule["id"]) in matched]
+                    all_edges = graph["edges"]
+                    rules_total = len(all_rules)
+                    edges_total = len(all_edges)
+                    rule_rows = [rule for rule in all_rules if int(rule["id"]) > rules_cursor]
+                    edge_rows = [edge for edge in all_edges if int(edge["id"]) > edges_cursor]
+                    rules = rule_rows[: bounded_limit + 1]
+                    edges = edge_rows[: bounded_limit + 1]
+                finally:
+                    conn.close()
+
+        rules_has_more = len(rules) > bounded_limit
+        edges_has_more = len(edges) > bounded_limit
+        rules = rules[:bounded_limit]
+        edges = edges[:bounded_limit]
+        return {
+            "rules": rules,
+            "edges": edges,
+            "skills": self.get_skills(),
+            "dreams": self.get_dreams(),
+            "matched_rule_ids": [int(rule["id"]) for rule in rules] if sanitized else [],
+            "rules_page": {
+                "total": rules_total,
+                "limit": bounded_limit,
+                "has_more": rules_has_more,
+                "next_cursor": int(rules[-1]["id"]) if rules_has_more and rules else None,
+            },
+            "edges_page": {
+                "total": edges_total,
+                "limit": bounded_limit,
+                "has_more": edges_has_more,
+                "next_cursor": int(edges[-1]["id"]) if edges_has_more and edges else None,
+            },
+        }
+
     def forget_overlay(self, query: str) -> int:
         q_norm = query.strip().lower()
         if not q_norm:

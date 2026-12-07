@@ -542,10 +542,17 @@ export type BrainNoteItem = {
   folder_label: string;
   file_path: string;
   tags: string[];
-  excerpt: string;
-  content: string;
+  excerpt?: string;
+  content?: string;
   word_count: number;
   updated_at: string;
+};
+
+export type GraphPageInfo = {
+  total: number;
+  limit: number;
+  has_more: boolean;
+  next_cursor: number | null;
 };
 
 export type BrainFolderItem = {
@@ -563,6 +570,10 @@ export type MemoryGraphData = {
   matched_rule_ids: number[];
   intel_nodes?: CanonicalIntelNode[];
   notes?: BrainNoteItem[];
+  rules_page?: GraphPageInfo;
+  edges_page?: GraphPageInfo;
+  intel_nodes_page?: GraphPageInfo;
+  notes_page?: GraphPageInfo;
 };
 
 export type CascadeStep = {

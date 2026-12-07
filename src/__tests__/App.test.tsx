@@ -241,7 +241,7 @@ describe("App", () => {
       await findSurfaceHeading("Neural Memory Constellation"),
     ).toBeInTheDocument();
     expect(
-      screen.getByTestId("constellation-svg-fallback"),
+      await screen.findByTestId("constellation-svg-fallback"),
     ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Run Sim/i })).toBeNull();
 

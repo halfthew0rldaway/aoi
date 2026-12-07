@@ -1,7 +1,4 @@
 import * as React from "react";
-import { Html, Line, OrbitControls } from "@react-three/drei";
-import { Canvas, useFrame } from "@react-three/fiber";
-import type * as THREE from "three";
 
 import type { GraphEdge3D, GraphNode3D } from "@/components/graph/graph-layout";
 import {
@@ -10,6 +7,11 @@ import {
 } from "@/components/graph/ObsidianForceGraph";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
 import { cn } from "@/lib/utils";
+
+const NeuralConstellation3D = React.lazy(
+  () => import("@/components/graph/NeuralConstellation3D"),
+);
+const MAX_3D_GRAPH_NODES = 500;
 
 export interface NeuralConstellationProps {
   nodes: GraphNode3D[];
@@ -44,40 +46,6 @@ export function detectWebGLSupport(): boolean {
     return true;
   } catch {
     return false;
-  }
-}
-
-interface CanvasErrorBoundaryProps {
-  onError: () => void;
-  children: React.ReactNode;
-}
-
-interface CanvasErrorBoundaryState {
-  hasError: boolean;
-}
-
-class CanvasErrorBoundary extends React.Component<
-  CanvasErrorBoundaryProps,
-  CanvasErrorBoundaryState
-> {
-  constructor(props: CanvasErrorBoundaryProps) {
-    super(props);
-    this.state = { hasError: false };
-  }
-
-  static getDerivedStateFromError(): CanvasErrorBoundaryState {
-    return { hasError: true };
-  }
-
-  componentDidCatch(): void {
-    this.props.onError();
-  }
-
-  render(): React.ReactNode {
-    if (this.state.hasError) {
-      return null;
-    }
-    return this.props.children;
   }
 }
 
@@ -278,163 +246,6 @@ function ConstellationSvgFallback({
   );
 }
 
-function EdgePulse3D({
-  edge,
-  index,
-}: {
-  edge: GraphEdge3D;
-  index: number;
-}) {
-  const meshRef = React.useRef<THREE.Mesh>(null);
-  useFrame(({ clock }) => {
-    const mesh = meshRef.current;
-    if (!mesh) return;
-    const speed = edge.active ? 0.55 : 0.24;
-    const t = ((clock.getElapsedTime() * speed + index * 0.29) % 1 + 1) % 1;
-    mesh.position.set(
-      edge.from[0] + (edge.to[0] - edge.from[0]) * t,
-      edge.from[1] + (edge.to[1] - edge.from[1]) * t,
-      edge.from[2] + (edge.to[2] - edge.from[2]) * t,
-    );
-  });
-
-  return (
-    <mesh ref={meshRef}>
-      <sphereGeometry args={[edge.active ? 0.075 : 0.045, 10, 10]} />
-      <meshBasicMaterial
-        color={edge.active ? "#60a5fa" : "#e4e4e7"}
-        transparent
-        opacity={edge.active ? 0.95 : 0.55}
-      />
-    </mesh>
-  );
-}
-
-function ConstellationScene3D({
-  nodes,
-  edges,
-  selectedNodeId,
-  onSelectNode,
-  reducedMotion,
-}: {
-  nodes: GraphNode3D[];
-  edges: GraphEdge3D[];
-  selectedNodeId: string | null;
-  onSelectNode: (node: GraphNode3D) => void;
-  reducedMotion: boolean;
-}) {
-  const [hoveredId, setHoveredId] = React.useState<string | null>(null);
-  const groupRef = React.useRef<THREE.Group>(null);
-  const hasDimming = nodes.some((n) => n.dim);
-  const highlightedCount = nodes.filter((n) => n.highlighted).length;
-
-  useFrame(({ clock }, delta) => {
-    const group = groupRef.current;
-    if (!group || reducedMotion) return;
-    if (!hoveredId) {
-      group.rotation.y += Math.min(delta, 0.05) * 0.08;
-    }
-    group.position.y = Math.sin(clock.getElapsedTime() * 0.55) * 0.14;
-  });
-
-  return (
-    <>
-      <color attach="background" args={["#09090b"]} />
-      <ambientLight intensity={0.8} />
-
-      <group ref={groupRef}>
-        {edges.map((edge, idx) => (
-          <React.Fragment key={edge.id}>
-            <Line
-              points={[edge.from, edge.to]}
-              color={edge.active ? "#3b82f6" : "#ffffff"}
-              lineWidth={edge.active ? 2 : 1}
-              transparent
-              opacity={edge.active ? 0.92 : hasDimming ? 0.06 : 0.2}
-            />
-            {!reducedMotion && <EdgePulse3D edge={edge} index={idx} />}
-          </React.Fragment>
-        ))}
-
-        {nodes.map((node) => {
-          const isSelected = selectedNodeId === node.id;
-          const isHovered = hoveredId === node.id;
-          const baseRadius =
-            node.kind === "causal"
-              ? 0.17
-              : node.kind === "rule"
-                ? 0.14
-                : 0.12;
-          const radius =
-            isSelected || isHovered || node.highlighted
-              ? baseRadius * 1.32
-              : baseRadius;
-
-          const color =
-            isSelected || node.highlighted
-              ? "#3b82f6"
-              : node.dim
-                ? "#52525b"
-                : node.kind === "note"
-                  ? "#a78bfa"
-                  : "#f4f4f5";
-
-          const showLabel =
-            isSelected ||
-            isHovered ||
-            (node.highlighted && highlightedCount <= 10);
-
-          return (
-            <group key={node.id} position={node.position}>
-              <mesh
-                onClick={(event) => {
-                  event.stopPropagation();
-                  onSelectNode(node);
-                }}
-                onPointerOver={(event) => {
-                  event.stopPropagation();
-                  setHoveredId(node.id);
-                }}
-                onPointerOut={() => {
-                  setHoveredId((prev) => (prev === node.id ? null : prev));
-                }}
-              >
-                <sphereGeometry args={[radius, 16, 16]} />
-                <meshBasicMaterial
-                  color={color}
-                  transparent
-                  opacity={node.dim ? 0.28 : 0.96}
-                />
-              </mesh>
-              {showLabel && (
-                <Html
-                  distanceFactor={12}
-                  center
-                  style={{ pointerEvents: "none" }}
-                >
-                  <div className="whitespace-nowrap rounded-lg border border-white/[0.16] bg-[#0e0e12]/95 px-2.5 py-1 font-mono text-xs text-[#f4f4f5]">
-                    {truncateLabel(node.label, 30)}
-                  </div>
-                </Html>
-              )}
-            </group>
-          );
-        })}
-      </group>
-
-      <OrbitControls
-        makeDefault
-        autoRotate={!reducedMotion && !hoveredId}
-        autoRotateSpeed={0.35}
-        enableDamping={!reducedMotion}
-        dampingFactor={0.07}
-        minDistance={4}
-        maxDistance={24}
-      />
-    </>
-  );
-}
-
 export function NeuralConstellation({
   nodes,
   edges,
@@ -450,9 +261,11 @@ export function NeuralConstellation({
   const [webglFailed, setWebglFailed] = React.useState(false);
   const [viewMode, setViewMode] = React.useState<"obsidian" | "3d">("obsidian");
 
-  const canRender3D = webglAvailable && !webglFailed;
+  const canRender3D =
+    webglAvailable && !webglFailed && nodes.length <= MAX_3D_GRAPH_NODES;
   const showObsidian = viewMode === "obsidian" && canvas2DAvailable;
   const show3D = viewMode === "3d" && canRender3D;
+  const show3DLimitMessage = viewMode === "3d" && nodes.length > MAX_3D_GRAPH_NODES;
 
   if (nodes.length === 0) {
     return (
@@ -494,6 +307,11 @@ export function NeuralConstellation({
         <span className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)]/92 px-2.5 py-1 font-mono-tabular text-xs text-[var(--text-secondary)]">
           {show3D ? "3D WebGL Constellation" : "2D Fallback · SVG"}
         </span>
+        {show3DLimitMessage && (
+          <span className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)]/92 px-2.5 py-1 font-mono text-xs text-[var(--text-secondary)]">
+            3D view supports up to {MAX_3D_GRAPH_NODES} visible nodes. Filter the graph to narrow it.
+          </span>
+        )}
       </div>
 
       {canvas2DAvailable && (
@@ -509,21 +327,22 @@ export function NeuralConstellation({
       )}
 
       {show3D ? (
-        <CanvasErrorBoundary onError={() => setWebglFailed(true)}>
-          <Canvas
-            dpr={[1, 2]}
-            camera={{ position: [0, 3.2, 11.5], fov: 46 }}
-            gl={{ antialias: true, powerPreference: "high-performance" }}
-          >
-            <ConstellationScene3D
-              nodes={nodes}
-              edges={edges}
-              selectedNodeId={selectedNodeId}
-              onSelectNode={onSelectNode}
-              reducedMotion={reducedMotion}
-            />
-          </Canvas>
-        </CanvasErrorBoundary>
+        <React.Suspense
+          fallback={
+            <div className="flex h-full items-center justify-center font-mono text-xs text-[#8e8e93]">
+              Loading 3D renderer…
+            </div>
+          }
+        >
+          <NeuralConstellation3D
+            nodes={nodes}
+            edges={edges}
+            selectedNodeId={selectedNodeId}
+            onSelectNode={onSelectNode}
+            reducedMotion={reducedMotion}
+            onError={() => setWebglFailed(true)}
+          />
+        </React.Suspense>
       ) : (
         <ConstellationSvgFallback
           nodes={nodes}

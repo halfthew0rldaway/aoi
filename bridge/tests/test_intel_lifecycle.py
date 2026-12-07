@@ -102,8 +102,10 @@ def test_node_browsing_is_bounded_and_includes_historical_records_on_request(tmp
     page_two = engine.browse_nodes(limit=2, after_id=page_one["next_cursor"])
 
     assert [item["id"] for item in page_one["items"]] == [first["id"], second["id"]]
+    assert page_one["total"] == 3
     assert page_one["has_more"] is True
     assert [item["id"] for item in page_two["items"]] == [third["id"]]
+    assert page_two["total"] == 3
     assert page_two["has_more"] is False
 
     historical = engine.browse_nodes(limit=10, include_archived=True, include_expired=True)

@@ -458,11 +458,18 @@ export function useIntelOperations({
     if (IS_JSDOM || !enabled) {
       return;
     }
-    void loadIntelStatus();
+    const refreshWhenVisible = () => {
+      if (document.visibilityState !== "hidden") void loadIntelStatus();
+    };
+    refreshWhenVisible();
     const id = window.setInterval(() => {
-      void loadIntelStatus();
+      refreshWhenVisible();
     }, 15000);
-    return () => window.clearInterval(id);
+    document.addEventListener("visibilitychange", refreshWhenVisible);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener("visibilitychange", refreshWhenVisible);
+    };
   }, [enabled, loadIntelStatus]);
 
   // Fast 1.2s progress polling while learning / crawling is active
@@ -471,6 +478,7 @@ export function useIntelOperations({
       return;
     }
     const id = window.setInterval(() => {
+      if (document.visibilityState === "hidden") return;
       void nexusApi
         .fetchIntelProgress()
         .then((prog) => {

@@ -226,10 +226,70 @@ def build_router(ctx: AppContext) -> APIRouter:
         return {"ok": ok, "node": name, "action": body.action, "output": output}
 
     @router.get("/api/memory/graph")
-    async def get_memory_graph(q: str = Query(default="")) -> dict[str, Any]:
-        payload = store.get_memory_graph(q=q)
-        payload["intel_nodes"] = intel_engine.list_nodes(query=q, limit=None) if intel_engine.db_path.is_file() else []
-        payload["notes"] = second_brain.list_notes(query=q, limit=None) if second_brain.db_path.is_file() else []
+    async def get_memory_graph(
+        q: str = Query(default=""),
+        limit: int | None = Query(default=None, ge=1, le=100),
+        rules_after_id: int | None = Query(default=None, ge=0),
+        edges_after_id: int | None = Query(default=None, ge=0),
+        intel_after_id: int | None = Query(default=None, ge=0),
+        notes_after_id: int = Query(default=0, ge=0),
+    ) -> dict[str, Any]:
+        if limit is None:
+            # Keep the original complete response for existing API consumers.
+            payload = store.get_memory_graph(q=q)
+            payload["intel_nodes"] = intel_engine.list_nodes(query=q, limit=None) if intel_engine.db_path.is_file() else []
+            payload["notes"] = second_brain.list_notes(query=q, limit=None) if second_brain.db_path.is_file() else []
+            return payload
+
+        payload = store.get_memory_graph_page(
+            q=q,
+            limit=limit,
+            rules_after_id=rules_after_id,
+            edges_after_id=edges_after_id,
+        )
+
+        intel_page = (
+            intel_engine.browse_nodes(
+                query=q.strip() or None,
+                limit=limit,
+                after_id=intel_after_id,
+            )
+            if intel_engine.db_path.is_file()
+            else {"items": [], "limit": limit, "total": 0, "has_more": False, "next_cursor": None}
+        )
+        notes_page = (
+            second_brain.list_notes_page(
+                after_id=notes_after_id,
+                limit=limit,
+                query=q,
+                include_content=False,
+            )
+            if second_brain.db_path.is_file()
+            else {"items": [], "limit": limit, "total": 0, "has_more": False, "next_cursor": None}
+        )
+        payload["intel_nodes"] = [
+            {
+                **node,
+                "key_facts": [],
+                "metrics": {},
+                "sources": [],
+                "related_entities": [],
+            }
+            for node in intel_page["items"]
+        ]
+        payload["notes"] = notes_page["items"]
+        payload["intel_nodes_page"] = {
+            "total": intel_page["total"],
+            "limit": intel_page["limit"],
+            "has_more": intel_page["has_more"],
+            "next_cursor": intel_page["next_cursor"],
+        }
+        payload["notes_page"] = {
+            "total": notes_page["total"],
+            "limit": notes_page["limit"],
+            "has_more": notes_page["has_more"],
+            "next_cursor": notes_page["next_cursor"],
+        }
         return payload
 
     @router.get("/api/brain/notes")
@@ -237,6 +297,13 @@ def build_router(ctx: AppContext) -> APIRouter:
         if q.strip():
             return {"ok": True, "notes": second_brain.list_notes(query=q, limit=None), "folders": second_brain.list_folders()}
         return second_brain.get_status()
+
+    @router.get("/api/brain/notes/{note_id}")
+    async def get_brain_note(note_id: int) -> dict[str, Any]:
+        note = second_brain.get_note(note_id)
+        if note is None:
+            raise HTTPException(status_code=404, detail="Brain note not found")
+        return {"ok": True, "note": note}
 
     @router.post("/api/brain/sync", dependencies=[Depends(require_auth)])
     async def post_brain_sync():

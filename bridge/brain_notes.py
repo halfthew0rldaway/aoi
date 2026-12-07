@@ -521,32 +521,99 @@ class SecondBrainStore:
             finally:
                 conn.close()
 
-    def list_notes_page(self, *, after_id: int = 0, limit: int = 100) -> dict[str, Any]:
-        """Read a bounded note page for background indexing without loading the collection."""
+    def list_notes_page(
+        self,
+        *,
+        after_id: int = 0,
+        limit: int = 100,
+        query: str = "",
+        include_content: bool = True,
+    ) -> dict[str, Any]:
+        """Read a bounded, cursor-based note page without materializing the collection."""
         if not self.db_path.is_file():
-            return {"items": [], "limit": 0, "has_more": False, "next_cursor": None}
+            return {"items": [], "limit": 0, "total": 0, "has_more": False, "next_cursor": None}
         self.ensure_schema()
         bounded_limit = max(1, min(int(limit), 100))
+        tokens = re.findall(r"[A-Za-z0-9_]+", query)
+        fts_query = " OR ".join(f'"{token}"' for token in tokens[:8])
+        content_select = ", substr(n.content, 1, 4000) AS content" if include_content else ""
         with self._lock:
             conn = self._connect()
             try:
-                rows = conn.execute(
-                    """
-                    SELECT id, note_key, source_type, title, folder_label, file_path,
-                           tags_json, substr(excerpt, 1, 2000) AS excerpt,
-                           substr(content, 1, 4000) AS content, word_count, updated_at
-                    FROM notes WHERE id > ? ORDER BY id ASC LIMIT ?
-                    """,
-                    (max(0, int(after_id)), bounded_limit + 1),
-                ).fetchall()
+                if fts_query:
+                    where = "n.id > ? AND notes_fts MATCH ?"
+                    base_params: list[Any] = [max(0, int(after_id)), fts_query]
+                    count_where = "notes_fts MATCH ?"
+                    count_params: list[Any] = [fts_query]
+                    from_clause = "notes n JOIN notes_fts ON notes_fts.rowid = n.id"
+                else:
+                    where = "n.id > ?"
+                    base_params = [max(0, int(after_id))]
+                    count_where = "1 = 1"
+                    count_params = []
+                    from_clause = "notes n"
+
+                try:
+                    total = int(
+                        conn.execute(
+                            f"SELECT COUNT(*) FROM {from_clause} WHERE {count_where}",
+                            count_params,
+                        ).fetchone()[0]
+                    )
+                    rows = conn.execute(
+                        f"""
+                        SELECT n.id, n.note_key, n.source_type, n.title, n.folder_label,
+                               n.file_path, n.tags_json, substr(n.excerpt, 1, 2000) AS excerpt,
+                               {"" if not content_select else "substr(n.content, 1, 4000) AS content,"}
+                               n.word_count, n.updated_at
+                        FROM {from_clause} WHERE {where} ORDER BY n.id ASC LIMIT ?
+                        """,
+                        [*base_params, bounded_limit + 1],
+                    ).fetchall()
+                except sqlite3.OperationalError:
+                    like = f"%{tokens[0]}%" if tokens else "%"
+                    where = "n.id > ? AND (n.title LIKE ? OR n.content LIKE ? OR n.tags_json LIKE ?)"
+                    base_params = [max(0, int(after_id)), like, like, like]
+                    count_where = "n.title LIKE ? OR n.content LIKE ? OR n.tags_json LIKE ?"
+                    count_params = [like, like, like]
+                    from_clause = "notes n"
+                    total = int(
+                        conn.execute(
+                            f"SELECT COUNT(*) FROM {from_clause} WHERE {count_where}", count_params
+                        ).fetchone()[0]
+                    )
+                    rows = conn.execute(
+                        f"""
+                        SELECT n.id, n.note_key, n.source_type, n.title, n.folder_label,
+                               n.file_path, n.tags_json, substr(n.excerpt, 1, 2000) AS excerpt,
+                               {"" if not content_select else "substr(n.content, 1, 4000) AS content,"}
+                               n.word_count, n.updated_at
+                        FROM {from_clause} WHERE {where} ORDER BY n.id ASC LIMIT ?
+                        """,
+                        [*base_params, bounded_limit + 1],
+                    ).fetchall()
+
                 has_more = len(rows) > bounded_limit
                 items = [self._row_to_dict(row) for row in rows[:bounded_limit]]
                 return {
                     "items": items,
                     "limit": bounded_limit,
+                    "total": total,
                     "has_more": has_more,
                     "next_cursor": items[-1]["id"] if has_more and items else None,
                 }
+            finally:
+                conn.close()
+
+    def get_note(self, note_id: int) -> dict[str, Any] | None:
+        if not self.db_path.is_file():
+            return None
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT * FROM notes WHERE id = ?", (int(note_id),)).fetchone()
+                return self._row_to_dict(row) if row else None
             finally:
                 conn.close()
 
@@ -588,7 +655,7 @@ class SecondBrainStore:
             "file_path": str(row["file_path"]),
             "tags": tags if isinstance(tags, list) else [],
             "excerpt": str(row["excerpt"]),
-            "content": str(row["content"])[:4000],
+            "content": str(row["content"])[:4000] if "content" in row.keys() else "",
             "word_count": int(row["word_count"] or 0),
             "updated_at": str(row["updated_at"]),
         }

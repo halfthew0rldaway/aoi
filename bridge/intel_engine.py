@@ -1000,9 +1000,18 @@ class IntelEngine:
             clauses.append(_freshness_clause("canonical_nodes"))
             params.append(_now_wib_str())
         if query:
-            like = f"%{query.strip().lower()[:200]}%"
-            clauses.append("(LOWER(title) LIKE ? OR LOWER(summary) LIKE ? OR LOWER(topic_key) LIKE ?)")
-            params.extend((like, like, like))
+            tokens = re.findall(r"[A-Za-z0-9_]+", query[:200])
+            fts_query = " ".join(f'"{token}"*' for token in tokens[:12])
+            if fts_query:
+                clauses.append(
+                    "id IN (SELECT rowid FROM canonical_nodes_fts "
+                    "WHERE canonical_nodes_fts MATCH ?)"
+                )
+                params.append(fts_query)
+            else:
+                like = f"%{query.strip().lower()[:200]}%"
+                clauses.append("(LOWER(title) LIKE ? OR LOWER(summary) LIKE ? OR LOWER(topic_key) LIKE ?)")
+                params.extend((like, like, like))
         if source:
             clauses.append("LOWER(sources_json) LIKE ?")
             params.append(f"%{source.strip().lower()[:160]}%")
@@ -1012,12 +1021,19 @@ class IntelEngine:
         if until:
             clauses.append("substr(first_seen, 1, 10) <= ?")
             params.append(until[:10])
+        count_where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        count_params = list(params)
         if after_id is not None:
             clauses.append("id > ?")
             params.append(max(0, int(after_id)))
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         conn = self._connect()
         try:
+            total = int(
+                conn.execute(
+                    f"SELECT COUNT(*) FROM canonical_nodes {count_where}", count_params
+                ).fetchone()[0]
+            )
             rows = conn.execute(
                 f"SELECT * FROM canonical_nodes {where} ORDER BY id ASC LIMIT ?",
                 [*params, bounded_limit + 1],
@@ -1027,6 +1043,7 @@ class IntelEngine:
             return {
                 "items": items,
                 "limit": bounded_limit,
+                "total": total,
                 "has_more": has_more,
                 "next_cursor": items[-1]["id"] if has_more and items else None,
             }

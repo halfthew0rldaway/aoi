@@ -7,6 +7,8 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
+    "perf:build": "vite build --config perf/vite.config.ts",
+    "perf:preview": "vite preview --outDir node_modules/.cache/aoi-graph-perf --host 127.0.0.1",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },

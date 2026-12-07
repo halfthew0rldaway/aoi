@@ -214,6 +214,51 @@ describe("NeuralConstellation WebGL fallback", () => {
 });
 
 describe("NeuralLabView & MemoryInspector", () => {
+  it("loads subsequent rule and edge pages without losing earlier graph items", async () => {
+    const firstPage: MemoryGraphData = {
+      ...SAMPLE_GRAPH_DATA,
+      rules: SAMPLE_GRAPH_DATA.rules.slice(0, 1),
+      edges: SAMPLE_GRAPH_DATA.edges.slice(0, 1),
+      rules_page: { total: 2, limit: 1, has_more: true, next_cursor: 1 },
+      edges_page: { total: 2, limit: 1, has_more: true, next_cursor: 10 },
+    };
+    const nextPage: MemoryGraphData = {
+      ...SAMPLE_GRAPH_DATA,
+      rules: SAMPLE_GRAPH_DATA.rules.slice(1),
+      edges: SAMPLE_GRAPH_DATA.edges.slice(1),
+      rules_page: { total: 2, limit: 1, has_more: false, next_cursor: null },
+      edges_page: { total: 2, limit: 1, has_more: false, next_cursor: null },
+      intel_nodes: [],
+      intel_nodes_page: { total: 0, limit: 100, has_more: false, next_cursor: null },
+      notes: [],
+      notes_page: { total: 0, limit: 100, has_more: false, next_cursor: null },
+    };
+    const fetchGraphSpy = vi
+      .spyOn(nexusApi, "fetchMemoryGraph")
+      .mockResolvedValue(nextPage);
+
+    render(<NeuralLabView graphData={firstPage} />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Load more \(2\/4\)/i }));
+
+    await waitFor(() => {
+      expect(fetchGraphSpy).toHaveBeenCalledWith(
+        undefined,
+        expect.objectContaining({
+          limit: 100,
+          rules_after_id: 1,
+          edges_after_id: 10,
+        }),
+      );
+      expect(
+        screen.getByRole("button", { name: /Sync UNDIRA kulon deadlines/i }),
+      ).toBeInTheDocument();
+      expect(screen.getByText(/2\/2 rules/)).toBeInTheDocument();
+    });
+
+    expect(screen.queryByRole("button", { name: /Load more/i })).not.toBeInTheDocument();
+  });
+
   it("filters nodes via search input, inspects rule, triggers Forget Rule and Link Edge", async () => {
     const forgetSpy = vi
       .spyOn(nexusApi, "forgetRule")
@@ -265,7 +310,10 @@ describe("NeuralLabView & MemoryInspector", () => {
     });
 
     await waitFor(() => {
-      expect(fetchGraphSpy).toHaveBeenCalledWith("Tailscale");
+      expect(fetchGraphSpy).toHaveBeenCalledWith(
+        "Tailscale",
+        expect.objectContaining({ limit: 100 }),
+      );
     });
 
     // Select rule 1 to open MemoryInspector

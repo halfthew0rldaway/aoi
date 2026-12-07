@@ -233,6 +233,7 @@ export function App() {
   const [nodes, setNodes] = React.useState<NodeInfo[]>([]);
   const [sentinel, setSentinel] = React.useState<SentinelReport | null>(null);
   const [graphData, setGraphData] = React.useState<MemoryGraphData | null>(null);
+  const [graphLoading, setGraphLoading] = React.useState(false);
   const [tasks, setTasks] = React.useState<PocketDockTask[]>([]);
 
   const [initialLoading, setInitialLoading] = React.useState(true);
@@ -242,6 +243,7 @@ export function App() {
   const mountedRef = React.useRef(true);
   const shareQueueSyncingRef = React.useRef(false);
   const loadTokenRef = React.useRef(0);
+  const graphRequestRef = React.useRef<AbortController | null>(null);
   const pendingRetryRef = React.useRef<(() => Promise<void>) | null>(null);
   const tokenModalOpenRef = React.useRef(false);
 
@@ -291,7 +293,6 @@ export function App() {
       nexusApi.fetchHealth(),
       nexusApi.fetchPulse(),
       nexusApi.fetchNodes(),
-      nexusApi.fetchMemoryGraph(),
       nexusApi.fetchPocketDockTasks(),
     ]);
 
@@ -299,7 +300,7 @@ export function App() {
       return;
     }
 
-    const [healthRes, pulseRes, nodesRes, graphRes, tasksRes] = results;
+    const [healthRes, pulseRes, nodesRes, tasksRes] = results;
 
     if (healthRes.status === "fulfilled") {
       setHealth(healthRes.value);
@@ -310,9 +311,6 @@ export function App() {
     if (nodesRes.status === "fulfilled") {
       setNodes(nodesRes.value.nodes);
       setSentinel(nodesRes.value.sentinel);
-    }
-    if (graphRes.status === "fulfilled") {
-      setGraphData(graphRes.value);
     }
     if (tasksRes.status === "fulfilled") {
       setTasks(tasksRes.value.tasks);
@@ -347,14 +345,26 @@ export function App() {
   }, [loadAll]);
 
   const refreshMemoryGraph = React.useCallback(async () => {
+    graphRequestRef.current?.abort();
+    const controller = new AbortController();
+    graphRequestRef.current = controller;
+    setGraphLoading(true);
     try {
-      const nextGraph = await nexusApi.fetchMemoryGraph();
-      if (mountedRef.current) {
+      const nextGraph = await nexusApi.fetchMemoryGraph(undefined, {
+        limit: 100,
+        signal: controller.signal,
+      });
+      if (mountedRef.current && !controller.signal.aborted) {
         setGraphData(nextGraph);
       }
     } catch (error) {
-      if (!mountedRef.current) return;
+      if (!mountedRef.current || controller.signal.aborted) return;
       handleApiError(error, refreshMemoryGraph, "Failed to refresh memory graph.");
+    } finally {
+      if (mountedRef.current && graphRequestRef.current === controller) {
+        graphRequestRef.current = null;
+        setGraphLoading(false);
+      }
     }
   }, [handleApiError]);
 
@@ -362,6 +372,7 @@ export function App() {
   React.useEffect(() => {
     if (!initialLoading && activeSurface === "graph") {
       void refreshMemoryGraph();
+      return () => graphRequestRef.current?.abort();
     }
   }, [activeSurface, initialLoading, refreshMemoryGraph]);
 
@@ -713,6 +724,7 @@ export function App() {
       return (
         <NeuralLabView
           graphData={graphData}
+          graphLoading={graphLoading}
           knowledgeFilter={knowledgeFilter}
           onRefreshGraph={refreshMemoryGraph}
           onAuthRequired={handleAuthRequired}

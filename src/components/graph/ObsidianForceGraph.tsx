@@ -13,6 +13,7 @@ import {
   type ObsidianSimEdge,
   type ObsidianSimNode,
 } from "@/components/graph/obsidian-graph";
+import type { ObsidianGraphBuildReply } from "@/components/graph/obsidian-graph-worker-types";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
 import { cn } from "@/lib/utils";
 
@@ -37,6 +38,62 @@ function truncateLabel(text: string, max = 28): string {
 }
 
 const SEEN_NODES_STORAGE_KEY = "aoi.graph.seenNodeIds.v1";
+const GRAPH_WORKER_THRESHOLD = 500;
+const STATIC_GRAPH_THRESHOLD = 320;
+const SPATIAL_CELL_SIZE = 128;
+const EMPTY_GRAPH_COUNTS: Record<ObsidianNodeKind, number> = {
+  hub: 0,
+  rule: 0,
+  causal: 0,
+  skill: 0,
+  dream: 0,
+  note: 0,
+};
+
+function markGraphTiming(name: string): void {
+  if (
+    (import.meta.env.DEV || (typeof window !== "undefined" && window.__aoiGraphPerf)) &&
+    typeof performance !== "undefined"
+  ) {
+    performance.mark(`aoi-graph:${name}`);
+  }
+}
+
+function spatialCellKey(x: number, y: number): string {
+  return `${Math.floor(x / SPATIAL_CELL_SIZE)}:${Math.floor(y / SPATIAL_CELL_SIZE)}`;
+}
+
+function countGraphNodes(nodes: readonly ObsidianSimNode[]): Record<ObsidianNodeKind, number> {
+  const counts: Record<ObsidianNodeKind, number> = {
+    hub: 0,
+    rule: 0,
+    causal: 0,
+    skill: 0,
+    dream: 0,
+    note: 0,
+  };
+  for (const node of nodes) counts[node.kind] += 1;
+  return counts;
+}
+
+function moveSpatialIndexNode(
+  index: Map<string, ObsidianSimNode[]>,
+  node: ObsidianSimNode,
+  oldX: number,
+  oldY: number,
+): void {
+  const oldKey = spatialCellKey(oldX, oldY);
+  const oldCell = index.get(oldKey);
+  if (oldCell) {
+    const nodeIndex = oldCell.indexOf(node);
+    if (nodeIndex >= 0) oldCell.splice(nodeIndex, 1);
+    if (oldCell.length === 0) index.delete(oldKey);
+  }
+  const nextKey = spatialCellKey(node.x, node.y);
+  const nextCell = index.get(nextKey) ?? [];
+  nextCell.push(node);
+  index.set(nextKey, nextCell);
+}
 const NEW_NODE_FLASH_HEX = "#facc15"; // Electric gold flash before morphing into native node color
 const NEW_NODE_RING_HEX = "#38bdf8"; // Electric cyan synaptic shockwave ring
 const NEW_NODE_FLASH_MS = 3800;
@@ -130,6 +187,12 @@ export function ObsidianForceGraph({
   const [forces, setForces] = React.useState<ForceParams>(DEFAULT_FORCE_PARAMS);
   const [hoveredLabel, setHoveredLabel] = React.useState<string | null>(null);
   const [recentNewCount, setRecentNewCount] = React.useState<number>(0);
+  const [built, setBuilt] = React.useState<{
+    nodes: ObsidianSimNode[];
+    edges: ObsidianSimEdge[];
+  }>({ nodes: [], edges: [] });
+  const [builtCounts, setBuiltCounts] = React.useState<Record<ObsidianNodeKind, number> | null>(null);
+  const [isBuildingGraph, setIsBuildingGraph] = React.useState(true);
 
   // Build Obsidian topology while preserving existing node coordinates across minor updates
   const prevPositionsRef = React.useRef<Map<string, { x: number; y: number }>>(
@@ -139,6 +202,14 @@ export function ObsidianForceGraph({
   const birthFlashRef = React.useRef<Map<string, number>>(new Map());
   const simNodesRef = React.useRef<ObsidianSimNode[]>([]);
   const simEdgesRef = React.useRef<ObsidianSimEdge[]>([]);
+  const simNodeByIdRef = React.useRef<Map<string, ObsidianSimNode>>(new Map());
+  const adjacencyRef = React.useRef<Map<string, string[]>>(new Map());
+  const edgeAdjacencyRef = React.useRef<Map<string, ObsidianSimEdge[]>>(new Map());
+  const hubEdgesRef = React.useRef<ObsidianSimEdge[]>([]);
+  const spatialIndexRef = React.useRef<Map<string, ObsidianSimNode[]>>(new Map());
+  const renderGraphRef = React.useRef<(() => void) | null>(null);
+  const graphBuildRequestRef = React.useRef(0);
+  const sourceNodesRef = React.useRef(nodes);
   const alphaRef = React.useRef(1);
   const forcesRef = React.useRef(forces);
   const cameraRef = React.useRef<CameraState>({ x: 0, y: 0, zoom: 1 });
@@ -175,8 +246,9 @@ export function ObsidianForceGraph({
   }, [forces]);
 
   React.useLayoutEffect(() => {
+    sourceNodesRef.current = nodes;
     selectedIdRef.current = selectedNodeId;
-  }, [selectedNodeId]);
+  }, [nodes, selectedNodeId]);
 
   React.useLayoutEffect(() => {
     showArrowsRef.current = showArrows;
@@ -184,18 +256,105 @@ export function ObsidianForceGraph({
     onSelectNodeRef.current = onSelectNode;
   }, [showArrows, showAllLabels, onSelectNode]);
 
-  const built = React.useMemo(
-    () =>
-      buildObsidianGraph(nodes, edges, {
-        showHubs,
-        showCrossLinks,
-        visibleGroups,
-      }),
-    [nodes, edges, showHubs, showCrossLinks, visibleGroups],
-  );
+  React.useEffect(() => {
+    const requestId = ++graphBuildRequestRef.current;
+    const config = { showHubs, showCrossLinks, visibleGroups };
+    markGraphTiming("topology:start");
+    setIsBuildingGraph(true);
+    const buildOnMainThread = () => {
+      const graph = buildObsidianGraph(nodes, edges, config);
+      if (graphBuildRequestRef.current !== requestId) return;
+      setBuilt(graph);
+      setBuiltCounts(countGraphNodes(graph.nodes));
+      markGraphTiming("topology:ready");
+      if (graph.nodes.length === 0) setIsBuildingGraph(false);
+    };
+
+    if (nodes.length <= GRAPH_WORKER_THRESHOLD || typeof Worker === "undefined") {
+      buildOnMainThread();
+      return;
+    }
+
+    const worker = new Worker(
+      new URL("./obsidian-graph.worker.ts", import.meta.url),
+      { type: "module" },
+    );
+    const workerNodes: ObsidianSimNode[] = [];
+    const workerEdges: ObsidianSimEdge[] = [];
+    const collections = [
+      { type: "nodes" as const, items: nodes },
+      { type: "edges" as const, items: edges },
+    ];
+    let collectionIndex = 0;
+    let offset = 0;
+    let inputTimer: number | null = null;
+    let cancelled = false;
+    worker.onmessage = (event: MessageEvent<ObsidianGraphBuildReply>) => {
+      if (cancelled || graphBuildRequestRef.current !== requestId) return;
+      const reply = event.data;
+      if (reply.error || !reply.nodes || !reply.edges) {
+        if (reply.error) {
+          cancelled = true;
+          if (inputTimer !== null) window.clearTimeout(inputTimer);
+          worker.terminate();
+          buildOnMainThread();
+          return;
+        }
+      }
+      if (reply.nodes) workerNodes.push(...(reply.nodes as unknown as ObsidianSimNode[]));
+      if (reply.edges) workerEdges.push(...reply.edges);
+      if (reply.done) {
+        markGraphTiming("topology:worker-result");
+        setBuilt({ nodes: workerNodes, edges: workerEdges });
+        setBuiltCounts(reply.counts ?? countGraphNodes(workerNodes));
+        markGraphTiming("topology:ready");
+        if (workerNodes.length === 0) setIsBuildingGraph(false);
+        worker.terminate();
+      }
+    };
+    worker.onerror = () => {
+      cancelled = true;
+      if (inputTimer !== null) window.clearTimeout(inputTimer);
+      worker.terminate();
+      buildOnMainThread();
+    };
+    worker.postMessage({ type: "start", requestId, config });
+    const sendNextChunk = () => {
+      if (cancelled || graphBuildRequestRef.current !== requestId) return;
+      while (
+        collectionIndex < collections.length &&
+        offset >= collections[collectionIndex].items.length
+      ) {
+        collectionIndex += 1;
+        offset = 0;
+      }
+      if (collectionIndex >= collections.length) {
+        worker.postMessage({ type: "finish", requestId });
+        return;
+      }
+      const collection = collections[collectionIndex];
+      const end = Math.min(offset + 1000, collection.items.length);
+      worker.postMessage({
+        type: collection.type,
+        requestId,
+        items: collection.items.slice(offset, end),
+      });
+      offset = end;
+      inputTimer = window.setTimeout(sendNextChunk, 0);
+    };
+    inputTimer = window.setTimeout(sendNextChunk, 0);
+
+    return () => {
+      cancelled = true;
+      if (inputTimer !== null) window.clearTimeout(inputTimer);
+      worker.terminate();
+    };
+  }, [nodes, edges, showHubs, showCrossLinks, visibleGroups]);
 
   // Counts per group for the Obsidian legend drawer
   const groupCounts = React.useMemo(() => {
+    if (builtCounts) return builtCounts;
+    if (built.nodes.length > STATIC_GRAPH_THRESHOLD) return EMPTY_GRAPH_COUNTS;
     const counts: Record<ObsidianNodeKind, number> = {
       hub: 0,
       rule: 0,
@@ -208,55 +367,178 @@ export function ObsidianForceGraph({
       counts[n.kind] += 1;
     }
     return counts;
-  }, [built.nodes]);
+  }, [built.nodes, builtCounts]);
+  const usesStaticLayout = built.nodes.length > STATIC_GRAPH_THRESHOLD;
 
   // Seed simulation nodes, detect genuinely new nodes vs last-seen snapshot, and trigger staggered flash-in
   React.useEffect(() => {
+    if (built.nodes.length === 0) return;
     const prev = prevPositionsRef.current;
     const nowPerf = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const nextNodes = built.nodes;
+    const nextEdges = built.edges;
+    const largeGraph = nextNodes.length > STATIC_GRAPH_THRESHOLD;
+    let cancelled = false;
+    let timer: number | null = null;
+    let nodeIndex = 0;
+    let edgeIndex = 0;
+    const realNodeIds: string[] = [];
+    const nodeById = new Map<string, ObsidianSimNode>();
+    const adjacency = new Map<string, string[]>();
+    const edgeAdjacency = new Map<string, ObsidianSimEdge[]>();
+    const hubEdges: ObsidianSimEdge[] = [];
+    const spatialIndex = new Map<string, ObsidianSimNode[]>();
 
-    const realNodeIds = built.nodes
-      .filter((n) => n.kind !== "hub")
-      .map((n) => n.id);
-    if (realNodeIds.length > 0) {
+    const finalize = () => {
+      simNodesRef.current = nextNodes;
+      simEdgesRef.current = nextEdges;
+      simNodeByIdRef.current = nodeById;
+      adjacencyRef.current = adjacency;
+      edgeAdjacencyRef.current = edgeAdjacency;
+      hubEdgesRef.current = hubEdges;
+      spatialIndexRef.current = spatialIndex;
+      alphaRef.current = reducedMotion || largeGraph ? 0 : 0.88;
+      setIsBuildingGraph(false);
+      markGraphTiming("index:ready");
+      renderGraphRef.current?.();
+    };
+
+    const prepareSeenNodeIds = (onComplete: () => void) => {
+      if (realNodeIds.length === 0) {
+        onComplete();
+        return;
+      }
       const persistedSeen = readSeenNodeIds();
       if (persistedSeen === null) {
-        // First-ever visit: baseline existing nodes silently so only future additions flash
-        writeSeenNodeIds(realNodeIds);
-      } else {
-        const newlyArrived = realNodeIds.filter((id) => !persistedSeen.has(id));
-        if (newlyArrived.length > 0) {
-          newlyArrived.forEach((id, idx) => {
-            const staggerMs = Math.min(idx, 16) * 95;
-            birthFlashRef.current.set(id, nowPerf + staggerMs);
-          });
-          for (const id of newlyArrived) {
-            persistedSeen.add(id);
-          }
-          writeSeenNodeIds(persistedSeen);
-          setRecentNewCount(newlyArrived.length);
+        writeSeenNodeIds(largeGraph ? realNodeIds.slice(-4000) : realNodeIds);
+        onComplete();
+        return;
+      }
+      const newlyArrived: string[] = [];
+      let newlyArrivedCount = 0;
+      let seenIndex = 0;
+      const processSeenBatch = () => {
+        if (cancelled) return;
+        const end = largeGraph
+          ? Math.min(seenIndex + 2000, realNodeIds.length)
+          : realNodeIds.length;
+        for (; seenIndex < end; seenIndex += 1) {
+          const id = realNodeIds[seenIndex];
+          if (persistedSeen.has(id)) continue;
+          newlyArrivedCount += 1;
+          if (!largeGraph) newlyArrived.push(id);
         }
+        if (seenIndex < realNodeIds.length) {
+          timer = window.setTimeout(processSeenBatch, 0);
+          return;
+        }
+        if (newlyArrivedCount > 0) {
+          if (!largeGraph) {
+            newlyArrived.forEach((id, index) => {
+              const staggerMs = Math.min(index, 16) * 95;
+              birthFlashRef.current.set(id, nowPerf + staggerMs);
+            });
+            for (const id of newlyArrived) persistedSeen.add(id);
+            writeSeenNodeIds(persistedSeen);
+          } else {
+            writeSeenNodeIds(realNodeIds.slice(-4000));
+          }
+          setRecentNewCount(newlyArrivedCount);
+        }
+        onComplete();
+      };
+      processSeenBatch();
+    };
+
+    const processEdges = () => {
+      if (cancelled) return;
+      const end = largeGraph ? Math.min(edgeIndex + 800, nextEdges.length) : nextEdges.length;
+      for (; edgeIndex < end; edgeIndex += 1) {
+        const edge = nextEdges[edgeIndex];
+        const sourceNode = nodeById.get(edge.sourceId);
+        const targetNode = nodeById.get(edge.targetId);
+        if (sourceNode?.kind === "hub" && targetNode?.kind === "hub") {
+          hubEdges.push(edge);
+        }
+        const from = adjacency.get(edge.sourceId) ?? [];
+        from.push(edge.targetId);
+        adjacency.set(edge.sourceId, from);
+        const to = adjacency.get(edge.targetId) ?? [];
+        to.push(edge.sourceId);
+        adjacency.set(edge.targetId, to);
+        const fromEdges = edgeAdjacency.get(edge.sourceId) ?? [];
+        fromEdges.push(edge);
+        edgeAdjacency.set(edge.sourceId, fromEdges);
+        const toEdges = edgeAdjacency.get(edge.targetId) ?? [];
+        toEdges.push(edge);
+        edgeAdjacency.set(edge.targetId, toEdges);
       }
-    }
-
-    const nextNodes = built.nodes.map((node) => {
-      if (!spawnTimesRef.current.has(node.id)) {
-        spawnTimesRef.current.set(node.id, nowPerf);
+      if (edgeIndex < nextEdges.length) {
+        timer = window.setTimeout(processEdges, 0);
+      } else {
+        finalize();
       }
-      const existing = prev.get(node.id);
-      return existing ? { ...node, x: existing.x, y: existing.y } : { ...node };
-    });
-    const nextEdges = built.edges.map((edge) => ({ ...edge }));
+    };
 
-    // Light pre-settle so user sees nodes organically bloom and settle smoothly into place
-    const warmTicks = prev.size === 0 ? 22 : 10;
-    for (let i = 0; i < warmTicks; i += 1) {
-      stepForceSimulation(nextNodes, nextEdges, forcesRef.current, 0.52, null);
-    }
+    const processNodes = () => {
+      if (cancelled) return;
+      const end = largeGraph ? Math.min(nodeIndex + 1000, nextNodes.length) : nextNodes.length;
+      for (; nodeIndex < end; nodeIndex += 1) {
+        const node = nextNodes[nodeIndex];
+        if (node.kind !== "hub") realNodeIds.push(node.id);
+        if (!spawnTimesRef.current.has(node.id)) {
+          spawnTimesRef.current.set(node.id, largeGraph ? nowPerf - 1000 : nowPerf);
+        }
+        const existing = prev.get(node.id);
+        if (existing) {
+          node.x = existing.x;
+          node.y = existing.y;
+        }
+        if (largeGraph) {
+          const key = spatialCellKey(node.x, node.y);
+          const cell = spatialIndex.get(key) ?? [];
+          cell.push(node);
+          spatialIndex.set(key, cell);
+        }
+        nodeById.set(node.id, node);
+      }
+      if (nodeIndex < nextNodes.length) {
+        timer = window.setTimeout(processNodes, 0);
+        return;
+      }
 
-    simNodesRef.current = nextNodes;
-    simEdgesRef.current = nextEdges;
-    alphaRef.current = reducedMotion ? 0 : 0.88;
+      prepareSeenNodeIds(() => {
+        markGraphTiming("index:nodes-and-seen-ready");
+        if (largeGraph) {
+          // Large layouts use deterministic seeded positions and do not pay for a
+          // blocking warm settle or animated node arrival effects.
+          birthFlashRef.current.clear();
+          edgeIndex = 0;
+          processEdges();
+          return;
+        }
+
+        const warmTicks = prev.size === 0 ? 22 : 10;
+        for (let i = 0; i < warmTicks; i += 1) {
+          stepForceSimulation(nextNodes, nextEdges, forcesRef.current, 0.52, null);
+        }
+
+        for (const node of nextNodes) {
+          const key = spatialCellKey(node.x, node.y);
+          const cell = spatialIndex.get(key) ?? [];
+          cell.push(node);
+          spatialIndex.set(key, cell);
+        }
+        finalize();
+      });
+    };
+
+    if (largeGraph) setIsBuildingGraph(true);
+    processNodes();
+    return () => {
+      cancelled = true;
+      if (timer !== null) window.clearTimeout(timer);
+    };
   }, [built, reducedMotion]);
 
   React.useEffect(() => {
@@ -271,6 +553,7 @@ export function ObsidianForceGraph({
       cameraRef.current = { x: 0, y: 0, zoom: 1 };
     }
     alphaRef.current = Math.max(alphaRef.current, 0.45);
+    renderGraphRef.current?.();
   }, [reducedMotion]);
 
   const toggleGroup = React.useCallback((kind: ObsidianNodeKind) => {
@@ -287,9 +570,16 @@ export function ObsidianForceGraph({
     if (!ctx) return;
 
     let rafId: number | null = null;
+    let disposed = false;
     let width = container.clientWidth || 840;
     let height = container.clientHeight || 520;
     let dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const staticGraph = built.nodes.length > STATIC_GRAPH_THRESHOLD;
+
+    const scheduleDraw = () => {
+      if (disposed || document.hidden || rafId !== null) return;
+      rafId = window.requestAnimationFrame(draw);
+    };
 
     const resize = () => {
       width = container.clientWidth || 840;
@@ -302,10 +592,21 @@ export function ObsidianForceGraph({
     };
     resize();
 
-    const observer = new ResizeObserver(resize);
+    const observer = new ResizeObserver(() => {
+      resize();
+      scheduleDraw();
+    });
     observer.observe(container);
+    const onVisibilityChange = () => {
+      if (!document.hidden) scheduleDraw();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    renderGraphRef.current = scheduleDraw;
 
     const draw = (timeMs: number) => {
+      markGraphTiming("draw:start");
+      rafId = null;
+      if (document.hidden) return;
       const timeSec = timeMs * 0.001;
       const simNodes = simNodesRef.current;
       const simEdges = simEdgesRef.current;
@@ -319,6 +620,10 @@ export function ObsidianForceGraph({
         cam.y += (targetCam.y - cam.y) * lerp;
         cam.zoom += (targetCam.zoom - cam.zoom) * lerp;
       }
+      const cameraSettling =
+        Math.abs(targetCam.x - cam.x) > 0.2 ||
+        Math.abs(targetCam.y - cam.y) > 0.2 ||
+        Math.abs(targetCam.zoom - cam.zoom) > 0.001;
 
       const hoveredId = hoveredIdRef.current;
       const activeSelectedId = selectedIdRef.current;
@@ -327,8 +632,9 @@ export function ObsidianForceGraph({
           ? dragStateRef.current.nodeId
           : null;
 
-      // Continuous living physics: settles rapidly then maintains calm harmonic buoyancy
-      if (!reducedMotion) {
+      // Small graphs keep their ambient force animation; large graphs use their
+      // seeded layout and only redraw when content or interaction changes.
+      if (!reducedMotion && !staticGraph) {
         const liveAlpha = Math.max(
           pinnedId !== null ? 0.38 : 0.045,
           alphaRef.current,
@@ -339,31 +645,76 @@ export function ObsidianForceGraph({
           forcesRef.current,
           liveAlpha,
           pinnedId,
-          timeSec,
         );
         alphaRef.current = Math.max(0.045, alphaRef.current * 0.978);
       }
 
       // Persist coordinates for smooth topology updates
-      const posMap = prevPositionsRef.current;
-      for (const n of simNodes) {
-        posMap.set(n.id, { x: n.x, y: n.y });
+      if (!staticGraph) {
+        const posMap = prevPositionsRef.current;
+        for (const n of simNodes) {
+          posMap.set(n.id, { x: n.x, y: n.y });
+        }
       }
 
       // Build 1-hop hover/selection neighborhood for Obsidian spotlight
       const focusId = hoveredId ?? activeSelectedId;
       const neighborIds = new Set<string>();
-      const nodeById = new Map<string, ObsidianSimNode>();
-      for (const n of simNodes) {
-        nodeById.set(n.id, n);
-      }
+      const nodeById = simNodeByIdRef.current;
       if (focusId && nodeById.has(focusId)) {
         neighborIds.add(focusId);
-        for (const e of simEdges) {
-          if (e.sourceId === focusId) neighborIds.add(e.targetId);
-          else if (e.targetId === focusId) neighborIds.add(e.sourceId);
+        for (const neighborId of adjacencyRef.current.get(focusId) ?? []) {
+          neighborIds.add(neighborId);
         }
       }
+
+      const viewMargin = 80 / cam.zoom;
+      const viewLeft = (-width / 2 - cam.x) / cam.zoom - viewMargin;
+      const viewRight = (width / 2 - cam.x) / cam.zoom + viewMargin;
+      const viewTop = (-height / 2 - cam.y) / cam.zoom - viewMargin;
+      const viewBottom = (height / 2 - cam.y) / cam.zoom + viewMargin;
+      const isInView = (node: ObsidianSimNode) =>
+        node.x + node.radius >= viewLeft &&
+        node.x - node.radius <= viewRight &&
+        node.y + node.radius >= viewTop &&
+        node.y - node.radius <= viewBottom;
+      let visibleNodes = simNodes;
+      let visibleEdges = simEdges;
+      if (staticGraph) {
+        const visibleNodeSet: ObsidianSimNode[] = [];
+        const spatialIndex = spatialIndexRef.current;
+        const minCellX = Math.floor(viewLeft / SPATIAL_CELL_SIZE);
+        const maxCellX = Math.floor(viewRight / SPATIAL_CELL_SIZE);
+        const minCellY = Math.floor(viewTop / SPATIAL_CELL_SIZE);
+        const maxCellY = Math.floor(viewBottom / SPATIAL_CELL_SIZE);
+        for (let cellX = minCellX; cellX <= maxCellX; cellX += 1) {
+          for (let cellY = minCellY; cellY <= maxCellY; cellY += 1) {
+            const cell = spatialIndex.get(`${cellX}:${cellY}`);
+            if (!cell) continue;
+            for (const node of cell) {
+              if (isInView(node)) visibleNodeSet.push(node);
+            }
+          }
+        }
+        visibleNodes = visibleNodeSet;
+        const edgeSet = new Set<ObsidianSimEdge>();
+        const edgeAdjacency = edgeAdjacencyRef.current;
+        for (const node of visibleNodeSet) {
+          // Hubs can have tens of thousands of spokes. A visible non-hub node
+          // discovers its own spokes, so walking a hub's full adjacency here
+          // would make every large-graph redraw proportional to the whole data set.
+          if (node.kind === "hub") continue;
+          for (const edge of edgeAdjacency.get(node.id) ?? []) edgeSet.add(edge);
+        }
+        const visibleNodeIds = new Set(visibleNodeSet.map((node) => node.id));
+        for (const edge of hubEdgesRef.current) {
+          if (visibleNodeIds.has(edge.sourceId) && visibleNodeIds.has(edge.targetId)) {
+            edgeSet.add(edge);
+          }
+        }
+        visibleEdges = Array.from(edgeSet);
+      }
+      markGraphTiming(`draw:visible:${visibleNodes.length}:${visibleEdges.length}`);
 
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -391,11 +742,20 @@ export function ObsidianForceGraph({
       ctx.scale(cam.zoom, cam.zoom);
 
       // 1. Draw edges (pure monochrome ThinkingOrb hairlines with ambient causal pulses)
-      for (let eIdx = 0; eIdx < simEdges.length; eIdx += 1) {
-        const edge = simEdges[eIdx];
+      for (let eIdx = 0; eIdx < visibleEdges.length; eIdx += 1) {
+        const edge = visibleEdges[eIdx];
         const src = nodeById.get(edge.sourceId);
         const tgt = nodeById.get(edge.targetId);
         if (!src || !tgt) continue;
+        if (
+          staticGraph &&
+          (Math.max(src.x, tgt.x) < viewLeft ||
+            Math.min(src.x, tgt.x) > viewRight ||
+            Math.max(src.y, tgt.y) < viewTop ||
+            Math.min(src.y, tgt.y) > viewBottom)
+        ) {
+          continue;
+        }
 
         const isNeighborEdge =
           focusId !== null &&
@@ -474,10 +834,13 @@ export function ObsidianForceGraph({
           ctx.fill();
         }
       }
+      markGraphTiming("draw:edges-ready");
 
       // 2. Draw nodes with smooth per-node focus blend (zero jarring 1-frame snap)
       const blendMap = focusBlendRef.current;
-      for (const node of simNodes) {
+      let focusBlendSettling = false;
+      for (const node of visibleNodes) {
+        if (staticGraph && !isInView(node)) continue;
         const isFocused = node.id === focusId;
         const isNeighbor = neighborIds.has(node.id);
         const isCascade = node.highlighted;
@@ -488,6 +851,9 @@ export function ObsidianForceGraph({
           ? targetBlend
           : prevBlend + (targetBlend - prevBlend) * 0.18;
         blendMap.set(node.id, focusBlend);
+        if (Math.abs(targetBlend - focusBlend) > 0.01) {
+          focusBlendSettling = true;
+        }
 
         let alpha = node.kind === "hub" ? 0.96 : 0.88;
         if (focusId !== null && !isNeighbor && !isCascade) {
@@ -637,6 +1003,7 @@ export function ObsidianForceGraph({
           ctx.stroke();
         }
       }
+      markGraphTiming("draw:nodes-ready");
 
       // 3. Draw zoom-adaptive & hover-focused labels (Obsidian typography rhythm)
       const fontSize = Math.max(9, Math.min(12.5, 11 / Math.sqrt(cam.zoom)));
@@ -644,7 +1011,8 @@ export function ObsidianForceGraph({
       ctx.textAlign = "center";
       ctx.textBaseline = "top";
 
-      for (const node of simNodes) {
+      for (const node of visibleNodes) {
+        if (staticGraph && !isInView(node)) continue;
         const isFocused = node.id === focusId;
         const isNeighbor = neighborIds.has(node.id);
         const shouldDrawLabel =
@@ -697,26 +1065,29 @@ export function ObsidianForceGraph({
         ctx.fillText(text, node.x, yOffset);
       }
 
+      markGraphTiming("draw:labels-ready");
       ctx.restore();
+      markGraphTiming("draw:end");
 
-      if (!reducedMotion) {
-        rafId = window.requestAnimationFrame(draw);
+      if ((!reducedMotion && !staticGraph && simNodes.length > 0) || cameraSettling || focusBlendSettling) {
+        scheduleDraw();
       }
     };
 
-    if (reducedMotion) {
-      draw(0);
-    } else {
-      rafId = window.requestAnimationFrame(draw);
-    }
+    scheduleDraw();
 
     return () => {
+      disposed = true;
+      if (renderGraphRef.current === scheduleDraw) {
+        renderGraphRef.current = null;
+      }
       observer.disconnect();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       if (rafId !== null) {
         window.cancelAnimationFrame(rafId);
       }
     };
-  }, [reducedMotion, built]);
+  }, [reducedMotion, built, selectedNodeId, showArrows, showAllLabels, forces, hoveredLabel]);
 
   // Helper: convert client coordinates to world coordinates
   const screenToWorld = React.useCallback((clientX: number, clientY: number) => {
@@ -739,7 +1110,20 @@ export function ObsidianForceGraph({
       const hitPadding = 7 / cam.zoom;
       let best: ObsidianSimNode | null = null;
       let bestDistSq = Infinity;
-      for (const node of simNodes) {
+      let candidates: Iterable<ObsidianSimNode> = simNodes;
+      const spatialIndex = spatialIndexRef.current;
+      if (simNodes.length > STATIC_GRAPH_THRESHOLD && spatialIndex.size > 0) {
+        const centerX = Math.floor(worldX / SPATIAL_CELL_SIZE);
+        const centerY = Math.floor(worldY / SPATIAL_CELL_SIZE);
+        const cells: ObsidianSimNode[] = [];
+        for (let x = centerX - 1; x <= centerX + 1; x += 1) {
+          for (let y = centerY - 1; y <= centerY + 1; y += 1) {
+            cells.push(...(spatialIndex.get(`${x}:${y}`) ?? []));
+          }
+        }
+        candidates = cells;
+      }
+      for (const node of candidates) {
         const dx = worldX - node.x;
         const dy = worldY - node.y;
         const dSq = dx * dx + dy * dy;
@@ -781,6 +1165,7 @@ export function ObsidianForceGraph({
         moved: false,
       };
     }
+    renderGraphRef.current?.();
   };
 
   const handlePointerMove = (event: React.PointerEvent<HTMLCanvasElement>) => {
@@ -793,14 +1178,20 @@ export function ObsidianForceGraph({
 
     if (drag.mode === "node" && drag.nodeId) {
       const { x, y } = screenToWorld(event.clientX, event.clientY);
-      const target = simNodesRef.current.find((n) => n.id === drag.nodeId);
+      const target = simNodeByIdRef.current.get(drag.nodeId);
       if (target) {
+        const oldX = target.x;
+        const oldY = target.y;
         target.x = x;
         target.y = y;
+        if (simNodesRef.current.length > STATIC_GRAPH_THRESHOLD) {
+          moveSpatialIndexNode(spatialIndexRef.current, target, oldX, oldY);
+        }
         target.vx = 0;
         target.vy = 0;
         alphaRef.current = Math.max(alphaRef.current, 0.35);
       }
+      renderGraphRef.current?.();
       return;
     }
 
@@ -809,6 +1200,7 @@ export function ObsidianForceGraph({
       cameraRef.current.y = drag.startCamY + dyScreen;
       targetCameraRef.current.x = cameraRef.current.x;
       targetCameraRef.current.y = cameraRef.current.y;
+      renderGraphRef.current?.();
       return;
     }
 
@@ -818,6 +1210,7 @@ export function ObsidianForceGraph({
     if (hoveredIdRef.current !== nextHover) {
       hoveredIdRef.current = nextHover;
       setHoveredLabel(hit ? `${hit.kind} · ${hit.label}` : null);
+      renderGraphRef.current?.();
     }
   };
 
@@ -828,10 +1221,15 @@ export function ObsidianForceGraph({
     }
 
     if (drag.mode === "node" && drag.nodeId && !drag.moved) {
-      const clicked = simNodesRef.current.find((n) => n.id === drag.nodeId);
+      const clicked = simNodeByIdRef.current.get(drag.nodeId);
       if (clicked) {
-        if (clicked.sourceNode) {
-          onSelectNodeRef.current(clicked.sourceNode);
+        const sourceNode =
+          clicked.sourceNode ??
+          (clicked.sourceNodeIndex !== undefined
+            ? sourceNodesRef.current[clicked.sourceNodeIndex] ?? null
+            : null);
+        if (sourceNode) {
+          onSelectNodeRef.current(sourceNode);
         } else {
           // Synthetic hub clicked — create inspectable hub GraphNode3D
           onSelectNodeRef.current({
@@ -861,6 +1259,7 @@ export function ObsidianForceGraph({
       startCamY: cameraRef.current.y,
       moved: false,
     };
+    renderGraphRef.current?.();
   };
 
   const handleWheel = (event: React.WheelEvent<HTMLCanvasElement>) => {
@@ -883,12 +1282,14 @@ export function ObsidianForceGraph({
     if (reducedMotion) {
       cameraRef.current = { ...target };
     }
+    renderGraphRef.current?.();
   };
 
   return (
     <div
       ref={containerRef}
       data-testid="obsidian-force-graph"
+      data-graph-ready={String(!isBuildingGraph)}
       className={cn(
         "relative h-full w-full overflow-hidden bg-[#09090b] select-none",
         className,
@@ -904,6 +1305,7 @@ export function ObsidianForceGraph({
           if (dragStateRef.current.mode === "none") {
             hoveredIdRef.current = null;
             setHoveredLabel(null);
+            renderGraphRef.current?.();
           }
         }}
         onWheel={handleWheel}
@@ -919,6 +1321,11 @@ export function ObsidianForceGraph({
         <span className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)]/92 px-2.5 py-1 font-mono-tabular text-xs text-[var(--text-secondary)]">
           Force Graph · {built.nodes.length} nodes · {built.edges.length} links
         </span>
+        {isBuildingGraph && (
+          <span className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)]/92 px-2.5 py-1 font-mono text-xs text-[var(--text-secondary)]">
+            Indexing graph…
+          </span>
+        )}
         {hoveredLabel && (
           <span className="hidden max-w-[300px] truncate rounded-lg border border-[var(--border-default)] bg-[var(--surface-1)]/95 px-2.5 py-1 font-mono text-xs text-[var(--text-primary)] sm:inline-block">
             {hoveredLabel}
@@ -1016,6 +1423,12 @@ export function ObsidianForceGraph({
               ))}
             </div>
 
+            {usesStaticLayout && (
+              <p className="border-b border-white/[0.08] py-2 text-[10px] leading-relaxed text-[#8e8e93]">
+                Large graph mode keeps positions fixed for responsive navigation. Zoom, pan, filters, and node inspection remain available.
+              </p>
+            )}
+
             {/* Groups (Obsidian color-key pills) */}
             <div className="space-y-1 border-b border-white/[0.08] py-2.5">
               <div className="mb-1 text-[11px] font-medium text-[#8e8e93]">
@@ -1095,6 +1508,7 @@ export function ObsidianForceGraph({
                 </div>
                 <input
                   type="range"
+                  disabled={usesStaticLayout}
                   min={0.005}
                   max={0.08}
                   step={0.005}
@@ -1105,7 +1519,7 @@ export function ObsidianForceGraph({
                       centerForce: parseFloat(e.target.value),
                     }))
                   }
-                  className="h-1 w-full cursor-pointer accent-[#ededec]"
+                  className="h-1 w-full cursor-pointer accent-[#ededec] disabled:cursor-not-allowed disabled:opacity-40"
                 />
               </label>
               <label className="block space-y-1">
@@ -1115,6 +1529,7 @@ export function ObsidianForceGraph({
                 </div>
                 <input
                   type="range"
+                  disabled={usesStaticLayout}
                   min={1200}
                   max={12000}
                   step={400}
@@ -1125,7 +1540,7 @@ export function ObsidianForceGraph({
                       repelForce: parseFloat(e.target.value),
                     }))
                   }
-                  className="h-1 w-full cursor-pointer accent-[#ededec]"
+                  className="h-1 w-full cursor-pointer accent-[#ededec] disabled:cursor-not-allowed disabled:opacity-40"
                 />
               </label>
               <label className="block space-y-1">
@@ -1135,6 +1550,7 @@ export function ObsidianForceGraph({
                 </div>
                 <input
                   type="range"
+                  disabled={usesStaticLayout}
                   min={48}
                   max={150}
                   step={4}
@@ -1145,7 +1561,7 @@ export function ObsidianForceGraph({
                       linkDistance: parseFloat(e.target.value),
                     }))
                   }
-                  className="h-1 w-full cursor-pointer accent-[#ededec]"
+                  className="h-1 w-full cursor-pointer accent-[#ededec] disabled:cursor-not-allowed disabled:opacity-40"
                 />
               </label>
             </div>

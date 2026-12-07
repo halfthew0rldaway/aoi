@@ -5,6 +5,7 @@ import type {
   ArtifactSpec,
   AlertRuleItem,
   AutomationsOverviewResponse,
+  BrainNoteItem,
   CanonicalIntelNode,
   CausalEdge,
   ChatProviderOverride,
@@ -361,6 +362,16 @@ export const nexusApi = {
     if (params.include_archived) search.set("include_archived", "true");
     if (params.include_expired) search.set("include_expired", "true");
     return requestJson<IntelNodesPage>(`/api/intel/nodes?${search.toString()}`);
+  },
+
+  fetchIntelNodeDetail(
+    nodeId: number,
+    signal?: AbortSignal,
+  ): Promise<{ node: CanonicalIntelNode }> {
+    return requestJson<{ node: CanonicalIntelNode }>(
+      `/api/intel/nodes/${nodeId}`,
+      signal ? { signal } : {},
+    );
   },
 
   setIntelNodePin(nodeId: number, pinned: boolean): Promise<{ ok: boolean }> {
@@ -850,12 +861,40 @@ export const nexusApi = {
     );
   },
 
-  fetchMemoryGraph(q?: string): Promise<MemoryGraphData> {
+  fetchMemoryGraph(
+    q?: string,
+    options: {
+      limit?: number;
+      rules_after_id?: number | null;
+      edges_after_id?: number | null;
+      intel_after_id?: number | null;
+      notes_after_id?: number | null;
+      signal?: AbortSignal;
+    } = {},
+  ): Promise<MemoryGraphData> {
+    const params = new URLSearchParams();
     const query = q?.trim();
-    const url = query
-      ? `/api/memory/graph?q=${encodeURIComponent(query)}`
-      : "/api/memory/graph";
-    return requestJson<MemoryGraphData>(url);
+    if (query) params.set("q", query);
+    if (options.limit !== undefined) params.set("limit", String(options.limit));
+    if (options.rules_after_id != null) params.set("rules_after_id", String(options.rules_after_id));
+    if (options.edges_after_id != null) params.set("edges_after_id", String(options.edges_after_id));
+    if (options.intel_after_id != null) params.set("intel_after_id", String(options.intel_after_id));
+    if (options.notes_after_id != null) params.set("notes_after_id", String(options.notes_after_id));
+    const suffix = params.toString();
+    return requestJson<MemoryGraphData>(
+      `/api/memory/graph${suffix ? `?${suffix}` : ""}`,
+      options.signal ? { signal: options.signal } : {},
+    );
+  },
+
+  fetchBrainNote(
+    noteId: number,
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean; note: BrainNoteItem }> {
+    return requestJson<{ ok: boolean; note: BrainNoteItem }>(
+      `/api/brain/notes/${noteId}`,
+      signal ? { signal } : {},
+    );
   },
 
   forgetRule(query: string): Promise<ForgetRuleResponse> {

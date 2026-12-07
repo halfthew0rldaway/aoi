@@ -19,7 +19,8 @@ export interface ObsidianSimNode {
   radius: number;
   highlighted: boolean;
   dim: boolean;
-  sourceNode: GraphNode3D | null;
+  sourceNode?: GraphNode3D | null;
+  sourceNodeIndex?: number;
   connectedLabels: string[];
 }
 
@@ -50,6 +51,12 @@ export const DEFAULT_FORCE_PARAMS: ForceParams = {
   repelForce: 6800,
   linkDistance: 122,
 };
+
+const EXACT_REPULSION_NODE_LIMIT = 64;
+const QUADTREE_BUCKET_SIZE = 4;
+const QUADTREE_MAX_DEPTH = 20;
+const BARNES_HUT_THETA = 0.72;
+const MAX_CONNECTED_LABELS = 24;
 
 export const OBSIDIAN_GROUP_META: readonly {
   kind: ObsidianNodeKind;
@@ -573,6 +580,7 @@ export function buildObsidianGraph(
   const simEdges: ObsidianSimEdge[] = [];
   const nodeMap = new Map<string, ObsidianSimNode>();
   const edgeKeys = new Set<string>();
+  const layoutScale = Math.max(1, Math.sqrt(sourceNodes.length / 900));
 
   const hasAnyDim = sourceNodes.some((n) => n.dim);
 
@@ -604,8 +612,8 @@ export function buildObsidianGraph(
       kind: node.kind,
       label: node.label,
       sublabel: node.sublabel,
-      x: Math.cos(angle + jitter) * dist * 1.18,
-      y: Math.sin(angle + jitter) * dist * 0.92,
+      x: Math.cos(angle + jitter) * dist * 1.18 * layoutScale,
+      y: Math.sin(angle + jitter) * dist * 0.92 * layoutScale,
       vx: 0,
       vy: 0,
       degree: 0,
@@ -655,6 +663,12 @@ export function buildObsidianGraph(
     nodeMap.set(coreHub.id, coreHub);
 
     const activeDomainHubs = new Map<string, ObsidianSimNode>();
+    const hasVisibleIncomingEdge = new Set<string>();
+    for (const edge of sourceEdges) {
+      if (nodeMap.has(edge.fromId) && nodeMap.has(edge.toId)) {
+        hasVisibleIncomingEdge.add(edge.toId);
+      }
+    }
 
     for (const node of sourceNodes) {
       if (!nodeMap.has(node.id)) continue;
@@ -697,7 +711,7 @@ export function buildObsidianGraph(
       // Link every rule, skill, dream, and causal root (no incoming causal edges) to its domain hub
       const isCausalNonRoot =
         node.kind === "causal" &&
-        sourceEdges.some((e) => e.toId === node.id && nodeMap.has(e.fromId));
+        hasVisibleIncomingEdge.has(node.id);
 
       if (!isCausalNonRoot) {
         addEdge({
@@ -753,8 +767,12 @@ export function buildObsidianGraph(
     if (!src || !tgt) continue;
     src.degree += 1;
     tgt.degree += 1;
-    src.connectedLabels.push(tgt.label);
-    tgt.connectedLabels.push(src.label);
+    if (src.connectedLabels.length < MAX_CONNECTED_LABELS) {
+      src.connectedLabels.push(tgt.label);
+    }
+    if (tgt.connectedLabels.length < MAX_CONNECTED_LABELS) {
+      tgt.connectedLabels.push(src.label);
+    }
   }
 
   for (const node of simNodes) {
@@ -776,7 +794,6 @@ export function stepForceSimulation(
   params: ForceParams,
   alpha: number,
   pinnedNodeId: string | null,
-  timeSec?: number,
 ): void {
   const count = nodes.length;
   if (count === 0) return;
@@ -786,33 +803,15 @@ export function stepForceSimulation(
     nodeById.set(node.id, node);
   }
 
-  // 1. Repulsion (all-pairs soft Coulomb)
-  for (let i = 0; i < count; i += 1) {
-    const a = nodes[i];
-    for (let j = i + 1; j < count; j += 1) {
-      const b = nodes[j];
-      let dx = b.x - a.x;
-      let dy = b.y - a.y;
-      let distSq = dx * dx + dy * dy;
-      if (distSq < 1) {
-        dx = ((i % 7) - 3) * 0.5 || 0.35;
-        dy = ((j % 7) - 3) * 0.5 || -0.35;
-        distSq = dx * dx + dy * dy;
-      }
-      const dist = Math.sqrt(distSq);
-      const minSep = (a.radius + b.radius) * 2.2;
-      const effectiveDistSq = Math.max(distSq, minSep * minSep);
-      const force = (params.repelForce / effectiveDistSq) * alpha;
-      const fx = (dx / dist) * force;
-      const fy = (dy / dist) * force;
-
-      if (a.id !== pinnedNodeId) {
-        a.vx -= fx;
-        a.vy -= fy;
-      }
-      if (b.id !== pinnedNodeId) {
-        b.vx += fx;
-        b.vy += fy;
+  // Exact repulsion remains visually preferable for tiny graphs. Larger graphs use
+  // Barnes-Hut so the layout no longer performs a pairwise pass over every node.
+  if (count <= EXACT_REPULSION_NODE_LIMIT) {
+    applyExactRepulsion(nodes, params, alpha, pinnedNodeId);
+  } else {
+    const tree = buildQuadTree(nodes);
+    for (let i = 0; i < count; i += 1) {
+      if (nodes[i].id !== pinnedNodeId) {
+        applyBarnesHutRepulsion(tree, nodes, i, params, alpha);
       }
     }
   }
@@ -867,22 +866,6 @@ export function stepForceSimulation(
     node.vx += -node.x * gravity * alpha;
     node.vy += -node.y * gravity * alpha;
 
-    // Gentle living buoyancy + slow angular flow so settled nodes feel fluid, never frozen
-    if (timeSec !== undefined && node.id !== "hub:core") {
-      const phase = (i * 1.6180339) % (Math.PI * 2);
-      const driftAmp = node.kind === "hub" ? 0.035 : 0.065;
-      node.vx += Math.cos(timeSec * 0.62 + phase) * driftAmp;
-      node.vy += Math.sin(timeSec * 0.54 + phase * 1.3) * driftAmp;
-
-      // Subtle slow tangential swirl around center
-      const r = Math.hypot(node.x, node.y);
-      if (r > 18) {
-        const swirl = 0.012;
-        node.vx += (-node.y / r) * swirl;
-        node.vy += (node.x / r) * swirl;
-      }
-    }
-
     node.vx *= damping;
     node.vy *= damping;
 
@@ -895,5 +878,212 @@ export function stepForceSimulation(
 
     node.x += node.vx;
     node.y += node.vy;
+  }
+}
+
+interface QuadCell {
+  minX: number;
+  minY: number;
+  halfSize: number;
+  mass: number;
+  maxRadius: number;
+  centerX: number;
+  centerY: number;
+  points: number[] | null;
+  children: [QuadCell | null, QuadCell | null, QuadCell | null, QuadCell | null] | null;
+}
+
+function createQuadCell(minX: number, minY: number, halfSize: number): QuadCell {
+  return {
+    minX,
+    minY,
+    halfSize,
+    mass: 0,
+    maxRadius: 0,
+    centerX: 0,
+    centerY: 0,
+    points: [],
+    children: null,
+  };
+}
+
+function childIndex(cell: QuadCell, x: number, y: number): number {
+  const midX = cell.minX + cell.halfSize;
+  const midY = cell.minY + cell.halfSize;
+  return (x >= midX ? 1 : 0) + (y >= midY ? 2 : 0);
+}
+
+function getOrCreateChild(cell: QuadCell, index: number): QuadCell {
+  const children = cell.children!;
+  const existing = children[index];
+  if (existing) return existing;
+  const half = cell.halfSize / 2;
+  const minX = cell.minX + (index & 1 ? half : 0);
+  const minY = cell.minY + (index & 2 ? half : 0);
+  const child = createQuadCell(minX, minY, half);
+  children[index] = child;
+  return child;
+}
+
+function insertQuadPoint(
+  cell: QuadCell,
+  nodes: ObsidianSimNode[],
+  index: number,
+  depth: number,
+): void {
+  const point = nodes[index];
+  const oldMass = cell.mass;
+  const nextMass = oldMass + 1;
+  cell.centerX = (cell.centerX * oldMass + point.x) / nextMass;
+  cell.centerY = (cell.centerY * oldMass + point.y) / nextMass;
+  cell.mass = nextMass;
+  cell.maxRadius = Math.max(cell.maxRadius, point.radius);
+
+  if (!cell.children) {
+    const points = cell.points!;
+    if (
+      points.length < QUADTREE_BUCKET_SIZE ||
+      depth >= QUADTREE_MAX_DEPTH ||
+      cell.halfSize < 0.001
+    ) {
+      points.push(index);
+      return;
+    }
+
+    cell.children = [null, null, null, null];
+    cell.points = null;
+    for (const previousIndex of points) {
+      const previous = nodes[previousIndex];
+      insertQuadPoint(
+        getOrCreateChild(cell, childIndex(cell, previous.x, previous.y)),
+        nodes,
+        previousIndex,
+        depth + 1,
+      );
+    }
+  }
+
+  insertQuadPoint(
+    getOrCreateChild(cell, childIndex(cell, point.x, point.y)),
+    nodes,
+    index,
+    depth + 1,
+  );
+}
+
+function buildQuadTree(nodes: ObsidianSimNode[]): QuadCell {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const node of nodes) {
+    minX = Math.min(minX, node.x);
+    minY = Math.min(minY, node.y);
+    maxX = Math.max(maxX, node.x);
+    maxY = Math.max(maxY, node.y);
+  }
+
+  const size = Math.max(1, maxX - minX, maxY - minY);
+  const halfSize = size / 2 + 0.001;
+  const root = createQuadCell((minX + maxX) / 2 - halfSize, (minY + maxY) / 2 - halfSize, halfSize);
+  for (let i = 0; i < nodes.length; i += 1) {
+    insertQuadPoint(root, nodes, i, 0);
+  }
+  return root;
+}
+
+function applyExactRepulsion(
+  nodes: ObsidianSimNode[],
+  params: ForceParams,
+  alpha: number,
+  pinnedNodeId: string | null,
+): void {
+  for (let i = 0; i < nodes.length; i += 1) {
+    const a = nodes[i];
+    for (let j = i + 1; j < nodes.length; j += 1) {
+      const b = nodes[j];
+      let dx = b.x - a.x;
+      let dy = b.y - a.y;
+      let distSq = dx * dx + dy * dy;
+      if (distSq < 1) {
+        dx = ((i % 7) - 3) * 0.5 || 0.35;
+        dy = ((j % 7) - 3) * 0.5 || -0.35;
+        distSq = dx * dx + dy * dy;
+      }
+      const dist = Math.sqrt(distSq);
+      const minSep = (a.radius + b.radius) * 2.2;
+      const force = (params.repelForce / Math.max(distSq, minSep * minSep)) * alpha;
+      const fx = (dx / dist) * force;
+      const fy = (dy / dist) * force;
+      if (a.id !== pinnedNodeId) {
+        a.vx -= fx;
+        a.vy -= fy;
+      }
+      if (b.id !== pinnedNodeId) {
+        b.vx += fx;
+        b.vy += fy;
+      }
+    }
+  }
+}
+
+function applyBarnesHutRepulsion(
+  root: QuadCell,
+  nodes: ObsidianSimNode[],
+  targetIndex: number,
+  params: ForceParams,
+  alpha: number,
+): void {
+  const target = nodes[targetIndex];
+  const stack: QuadCell[] = [root];
+  const thetaSq = BARNES_HUT_THETA * BARNES_HUT_THETA;
+
+  while (stack.length > 0) {
+    const cell = stack.pop()!;
+    if (cell.mass === 0) continue;
+
+    if (cell.children) {
+      const width = cell.halfSize * 2;
+      const dx = cell.centerX - target.x;
+      const dy = cell.centerY - target.y;
+      const distSq = dx * dx + dy * dy;
+      const containsTarget =
+        target.x >= cell.minX &&
+        target.x <= cell.minX + width &&
+        target.y >= cell.minY &&
+        target.y <= cell.minY + width;
+
+      if (!containsTarget && distSq > 0 && (width * width) / distSq < thetaSq) {
+        const minSep = (target.radius + cell.maxRadius) * 2.2;
+        const dist = Math.sqrt(distSq);
+        const force = (params.repelForce * cell.mass / Math.max(distSq, minSep * minSep)) * alpha;
+        target.vx -= (dx / dist) * force;
+        target.vy -= (dy / dist) * force;
+        continue;
+      }
+
+      for (const child of cell.children) {
+        if (child) stack.push(child);
+      }
+      continue;
+    }
+
+    for (const otherIndex of cell.points ?? []) {
+      if (otherIndex === targetIndex) continue;
+      const other = nodes[otherIndex];
+      let dx = other.x - target.x;
+      let dy = other.y - target.y;
+      let distSq = dx * dx + dy * dy;
+      if (distSq < 1) {
+        dx = ((targetIndex % 7) - 3) * 0.5 || 0.35;
+        dy = ((otherIndex % 7) - 3) * 0.5 || -0.35;
+        distSq = dx * dx + dy * dy;
+      }
+      const dist = Math.sqrt(distSq);
+      const minSep = (target.radius + other.radius) * 2.2;
+      const force = (params.repelForce / Math.max(distSq, minSep * minSep)) * alpha;
+      target.vx -= (dx / dist) * force;
+      target.vy -= (dy / dist) * force;
+    }
   }
 }

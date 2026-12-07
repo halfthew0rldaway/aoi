@@ -36,7 +36,8 @@ export type GraphNode3D = {
   position: [number, number, number];
   highlighted: boolean;
   dim: boolean;
-  raw: unknown;
+  raw?: unknown;
+  rawRef?: unknown;
 };
 
 export type GraphEdge3D = {

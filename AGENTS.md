@@ -53,6 +53,14 @@ Concise map for coding agents (Antigravity, Codex) and maintainers.
 - `src/components/shell/CommandPalette.tsx` — surface navigation plus local cross-app Personal OS search; Gmail access is only requested after an explicit click.
 - `src/components/situation/PersonalOSPanel.tsx` — Today workbench, briefings, task sessions, dossiers, integrations, timeline, study packs, and the staged content inbox.
 
+### Performance and large datasets
+- The Neural Graph defaults to the 2D canvas renderer. `obsidian-graph.ts` uses Barnes–Hut repulsion for larger simulations; `ObsidianForceGraph.tsx` builds large graphs in a worker, streams worker input/output in short batches, seeds stable positions, avoids continuous idle redraws, and culls offscreen nodes and edges. Keep all graph records discoverable through search, filters, pan/zoom, and incremental page loading.
+- `NeuralLabView.tsx` builds large 3D-layout data in `graph-layout.worker.ts`; workers must be terminated on completion, error, cancellation, and unmount. Raw records should remain in the page data and be resolved only when a node is inspected.
+- Keep Three.js and React Three Fiber in the lazy `NeuralConstellation3D.tsx` chunk. The 3D renderer creates one scene object per node/edge, so only offer it for at most 500 visible nodes. The full graph remains available in 2D; do not cap the stored or searchable graph.
+- The paged `/api/memory/graph?limit=100` contract covers rules, causal edges, Intel nodes, and notes. Preserve exact totals and independent cursors. Keep the no-limit response compatible for existing consumers. Graph list payloads omit Intel detail metadata and note bodies; fetch detail after selection.
+- For repeatable production-bundle browser measurements, run `npm run perf:build` and `npm run perf:preview`, then open `/perf/graph.html?n=1000` for the direct canvas path or add `&mode=lab` for the complete graph-layout-to-canvas path. Repeat at 1k, 5k, 10k, 25k, and 50k records; record input-to-ready time, Long Tasks, DOM count, heap after collection, and interaction behavior at desktop and mobile viewports. Synthetic records are generated in yielding batches, and their preparation time is separate from graph-ready time. Treat timings as environment-specific evidence, not CI pass/fail thresholds.
+- Preserve visibility-aware polling and request/worker cancellation. Avoid fetching full graph content during chat startup, rendering large graphs as per-node DOM/React trees, or adding unmeasured list virtualization to already paginated surfaces.
+
 ## 3. Strict Operational & Security Rules
 
 ### Owner trust boundary (auth)

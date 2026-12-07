@@ -4,8 +4,16 @@ import { BookOpen, FolderPlus, GitBranchPlus, RefreshCw, Search, Upload, X } fro
 
 import {
   buildConstellationLayout,
+  type CausalNodeRaw,
+  type GraphEdge3D,
   type GraphNode3D,
 } from "@/components/graph/graph-layout";
+import type {
+  GraphLayoutWorkerBatch,
+  GraphLayoutWorkerCollection,
+  GraphLayoutRawRef,
+  GraphLayoutWorkerReply,
+} from "@/components/graph/graph-layout-worker-types";
 import { MemoryInspector } from "@/components/graph/MemoryInspector";
 import { NeuralConstellation } from "@/components/graph/NeuralConstellation";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
@@ -15,6 +23,7 @@ import type { BrainFolderItem, KnowledgeFilter, MemoryGraphData } from "@/types/
 
 export interface NeuralLabViewProps {
   graphData: MemoryGraphData | null;
+  graphLoading?: boolean;
   knowledgeFilter?: KnowledgeFilter;
   onRefreshGraph?: () => void | Promise<void>;
   onAuthRequired?: () => void;
@@ -38,8 +47,60 @@ const FILTER_OPTIONS: readonly { id: KnowledgeFilter; label: string }[] = [
   { id: "notes", label: "Notes" },
 ];
 
+function markLayoutTiming(name: string): void {
+  if (
+    (import.meta.env.DEV || (typeof window !== "undefined" && window.__aoiGraphPerf)) &&
+    typeof performance !== "undefined"
+  ) {
+    performance.mark(`aoi-graph:layout:${name}`);
+  }
+}
+
+function appendGraphPage(current: MemoryGraphData, next: MemoryGraphData): MemoryGraphData {
+  return {
+    ...next,
+    rules: [...current.rules, ...next.rules],
+    edges: [...current.edges, ...next.edges],
+    intel_nodes: [...(current.intel_nodes ?? []), ...(next.intel_nodes ?? [])],
+    notes: [...(current.notes ?? []), ...(next.notes ?? [])],
+    matched_rule_ids: [...new Set([...current.matched_rule_ids, ...next.matched_rule_ids])],
+  };
+}
+
+function resolveGraphNodeRaw(node: GraphNode3D, data: MemoryGraphData): unknown {
+  const rawRef = node.rawRef as GraphLayoutRawRef | undefined;
+  if (!rawRef) return node.raw;
+  switch (rawRef.kind) {
+    case "rule":
+      return data.rules[rawRef.index] ?? null;
+    case "intel": {
+      const intel = data.intel_nodes?.[rawRef.index];
+      return intel
+        ? {
+            id: -intel.id,
+            timestamp: intel.last_updated,
+            category: intel.category,
+            lesson: intel.summary,
+            canonical: intel,
+          }
+        : null;
+    }
+    case "note":
+      return data.notes?.[rawRef.index] ?? null;
+    case "skill":
+      return data.skills[rawRef.index] ?? null;
+    case "dream":
+      return data.dreams[rawRef.index] ?? null;
+    case "causal":
+      return { label: rawRef.label, incoming: [], outgoing: [] } satisfies CausalNodeRaw;
+    case "empty":
+      return null;
+  }
+}
+
 export function NeuralLabView({
   graphData,
+  graphLoading = false,
   knowledgeFilter = "all",
   onRefreshGraph,
   onAuthRequired,
@@ -59,6 +120,8 @@ export function NeuralLabView({
   );
   const [selectedSyntheticNode, setSelectedSyntheticNode] =
     React.useState<GraphNode3D | null>(null);
+  const [selectedNodeOverride, setSelectedNodeOverride] =
+    React.useState<GraphNode3D | null>(null);
   const [inspectorOpen, setInspectorOpen] = React.useState(false);
   const [notesPanelOpen, setNotesPanelOpen] = React.useState(false);
   const [folders, setFolders] = React.useState<BrainFolderItem[]>([]);
@@ -66,7 +129,10 @@ export function NeuralLabView({
   const [folderLabelInput, setFolderLabelInput] = React.useState("");
   const [noteBusy, setNoteBusy] = React.useState(false);
   const [noteStatusMsg, setNoteStatusMsg] = React.useState<string | null>(null);
+  const [graphPageLoading, setGraphPageLoading] = React.useState(false);
+  const [graphPageError, setGraphPageError] = React.useState<string | null>(null);
   const noteUploadRef = React.useRef<HTMLInputElement>(null);
+  const graphPageAbortRef = React.useRef<AbortController | null>(null);
 
   const searchTokenRef = React.useRef(0);
   const onAuthRequiredRef = React.useRef(onAuthRequired);
@@ -83,6 +149,9 @@ export function NeuralLabView({
   React.useEffect(() => {
     const trimmed = searchQuery.trim();
     const requestToken = ++searchTokenRef.current;
+    graphPageAbortRef.current?.abort();
+    setGraphPageLoading(false);
+    setGraphPageError(null);
 
     if (!trimmed) {
       setRemoteGraph(null);
@@ -90,8 +159,10 @@ export function NeuralLabView({
     }
 
     const timer = window.setTimeout(() => {
+      const controller = new AbortController();
+      graphPageAbortRef.current = controller;
       void nexusApi
-        .fetchMemoryGraph(trimmed)
+        .fetchMemoryGraph(trimmed, { limit: 100, signal: controller.signal })
         .then((result) => {
           if (searchTokenRef.current === requestToken) {
             setRemoteGraph(result);
@@ -109,41 +180,169 @@ export function NeuralLabView({
 
     return () => {
       window.clearTimeout(timer);
+      graphPageAbortRef.current?.abort();
     };
   }, [searchQuery]);
 
-  const effectiveGraph = remoteGraph ?? baseGraph;
+  React.useEffect(() => () => graphPageAbortRef.current?.abort(), []);
 
-  const layout = React.useMemo(
-    () =>
-      buildConstellationLayout(effectiveGraph, {
-        filter: activeFilter,
-        matchedRuleIds: remoteGraph ? remoteGraph.matched_rule_ids : undefined,
-        searchQuery,
-      }),
-    [effectiveGraph, activeFilter, remoteGraph, searchQuery],
-  );
+  const effectiveGraph = remoteGraph ?? baseGraph;
+  const [layout, setLayout] = React.useState<{
+    nodes: GraphNode3D[];
+    edges: GraphEdge3D[];
+  }>({ nodes: [], edges: [] });
+  const [layoutLoading, setLayoutLoading] = React.useState(false);
+  const layoutRequestRef = React.useRef(0);
+  const deferredSearchQuery = React.useDeferredValue(searchQuery);
+
+  React.useEffect(() => {
+    const requestId = ++layoutRequestRef.current;
+    const options = {
+      filter: activeFilter,
+      matchedRuleIds: remoteGraph ? remoteGraph.matched_rule_ids : undefined,
+      searchQuery: deferredSearchQuery,
+    };
+    const buildOnMainThread = () => {
+      if (layoutRequestRef.current !== requestId) return;
+      markLayoutTiming("sync-start");
+      setLayout(buildConstellationLayout(effectiveGraph, options));
+      markLayoutTiming("sync-ready");
+      setLayoutLoading(false);
+    };
+    const itemCount =
+      effectiveGraph.rules.length +
+      effectiveGraph.edges.length +
+      effectiveGraph.skills.length +
+      effectiveGraph.dreams.length +
+      (effectiveGraph.intel_nodes?.length ?? 0) +
+      (effectiveGraph.notes?.length ?? 0);
+
+    if (itemCount < 800 || typeof Worker === "undefined") {
+      buildOnMainThread();
+      return;
+    }
+
+    setLayoutLoading(true);
+    const worker = new Worker(
+      new URL("./graph-layout.worker.ts", import.meta.url),
+      { type: "module" },
+    );
+    markLayoutTiming("worker-start");
+    const workerNodes: GraphNode3D[] = [];
+    const workerEdges: GraphEdge3D[] = [];
+    const collections: Array<{ collection: GraphLayoutWorkerCollection; items: unknown[] }> = [
+      { collection: "rules", items: effectiveGraph.rules },
+      { collection: "edges", items: effectiveGraph.edges },
+      { collection: "intel_nodes", items: effectiveGraph.intel_nodes ?? [] },
+      { collection: "notes", items: effectiveGraph.notes ?? [] },
+    ];
+    let collectionIndex = 0;
+    let offset = 0;
+    let inputTimer: number | null = null;
+    let cancelled = false;
+    worker.onmessage = (event: MessageEvent<GraphLayoutWorkerReply>) => {
+      if (cancelled || layoutRequestRef.current !== requestId) return;
+      const reply = event.data;
+      if (reply.error) {
+        cancelled = true;
+        if (inputTimer !== null) window.clearTimeout(inputTimer);
+        worker.terminate();
+        buildOnMainThread();
+        return;
+      }
+      if (reply.nodes) workerNodes.push(...(reply.nodes as unknown as GraphNode3D[]));
+      if (reply.edges) workerEdges.push(...reply.edges);
+      if (reply.done) {
+        markLayoutTiming("worker-result");
+        setLayout({ nodes: workerNodes, edges: workerEdges });
+        markLayoutTiming("worker-ready");
+        setLayoutLoading(false);
+        worker.terminate();
+      }
+    };
+    worker.onerror = () => {
+      cancelled = true;
+      if (inputTimer !== null) window.clearTimeout(inputTimer);
+      worker.terminate();
+      buildOnMainThread();
+    };
+    worker.postMessage({
+      type: "start",
+      requestId,
+      options,
+      metadata: {
+        skills: effectiveGraph.skills,
+        dreams: effectiveGraph.dreams,
+        matched_rule_ids: effectiveGraph.matched_rule_ids,
+      },
+    });
+    const sendNextChunk = () => {
+      if (cancelled || layoutRequestRef.current !== requestId) return;
+      while (
+        collectionIndex < collections.length &&
+        offset >= collections[collectionIndex].items.length
+      ) {
+        collectionIndex += 1;
+        offset = 0;
+      }
+      if (collectionIndex >= collections.length) {
+        worker.postMessage({ type: "finish", requestId });
+        return;
+      }
+      const collection = collections[collectionIndex];
+      const end = Math.min(offset + 1000, collection.items.length);
+      worker.postMessage({
+        type: "batch",
+        requestId,
+        collection: collection.collection,
+        items: collection.items.slice(offset, end) as GraphLayoutWorkerBatch[GraphLayoutWorkerCollection],
+      });
+      offset = end;
+      inputTimer = window.setTimeout(sendNextChunk, 0);
+    };
+    inputTimer = window.setTimeout(sendNextChunk, 0);
+    return () => {
+      cancelled = true;
+      if (inputTimer !== null) window.clearTimeout(inputTimer);
+      worker.terminate();
+    };
+  }, [activeFilter, deferredSearchQuery, effectiveGraph, remoteGraph]);
 
   const selectedNode = React.useMemo(() => {
     if (!selectedNodeId) return null;
+    if (selectedNodeOverride?.id === selectedNodeId) return selectedNodeOverride;
     const fromLayout = layout.nodes.find((n) => n.id === selectedNodeId);
     if (fromLayout) return fromLayout;
     if (selectedSyntheticNode && selectedSyntheticNode.id === selectedNodeId) {
       return selectedSyntheticNode;
     }
     return null;
-  }, [layout.nodes, selectedNodeId, selectedSyntheticNode]);
+  }, [layout.nodes, selectedNodeId, selectedNodeOverride, selectedSyntheticNode]);
 
   const handleSelectNode = React.useCallback((node: GraphNode3D) => {
+    const resolvedRaw = resolveGraphNodeRaw(node, effectiveGraph);
+    let selected: GraphNode3D = { ...node, raw: resolvedRaw };
+    if (node.kind === "causal") {
+      const raw = resolvedRaw as CausalNodeRaw | undefined;
+      const label = raw?.label ?? node.label;
+      const incoming = [];
+      const outgoing = [];
+      for (const edge of effectiveGraph.edges) {
+        if (edge.effect === label) incoming.push(edge);
+        if (edge.cause === label) outgoing.push(edge);
+      }
+      selected = { ...node, raw: { label, incoming, outgoing } satisfies CausalNodeRaw };
+    }
     setSelectedNodeId(node.id);
     setSelectedSyntheticNode(node.kind === "hub" ? node : null);
+    setSelectedNodeOverride(selected);
     setInspectorOpen(true);
-  }, []);
+  }, [effectiveGraph]);
 
   const handleRefresh = React.useCallback(async () => {
     if (searchQuery.trim()) {
       try {
-        const refreshed = await nexusApi.fetchMemoryGraph(searchQuery.trim());
+        const refreshed = await nexusApi.fetchMemoryGraph(searchQuery.trim(), { limit: 100 });
         setRemoteGraph(refreshed);
       } catch (error) {
         if (error instanceof ApiAuthError) {
@@ -153,6 +352,60 @@ export function NeuralLabView({
     }
     await onRefreshGraph?.();
   }, [searchQuery, onRefreshGraph, onAuthRequired]);
+
+  const graphHasMore = Boolean(
+    effectiveGraph.rules_page?.has_more ||
+      effectiveGraph.edges_page?.has_more ||
+      effectiveGraph.intel_nodes_page?.has_more ||
+      effectiveGraph.notes_page?.has_more,
+  );
+  const loadedGraphCount =
+    effectiveGraph.rules.length +
+    effectiveGraph.edges.length +
+    (effectiveGraph.intel_nodes?.length ?? 0) +
+    (effectiveGraph.notes?.length ?? 0);
+  const totalGraphCount =
+    (effectiveGraph.rules_page?.total ?? effectiveGraph.rules.length) +
+    (effectiveGraph.edges_page?.total ?? effectiveGraph.edges.length) +
+    (effectiveGraph.intel_nodes_page?.total ?? effectiveGraph.intel_nodes?.length ?? 0) +
+    (effectiveGraph.notes_page?.total ?? effectiveGraph.notes?.length ?? 0);
+
+  const handleLoadMoreGraph = React.useCallback(async () => {
+    if (graphPageLoading || !graphHasMore) return;
+    graphPageAbortRef.current?.abort();
+    const controller = new AbortController();
+    graphPageAbortRef.current = controller;
+    setGraphPageLoading(true);
+    setGraphPageError(null);
+    const current = effectiveGraph;
+    try {
+      const next = await nexusApi.fetchMemoryGraph(
+        searchQuery.trim() || undefined,
+        {
+          limit: 100,
+          rules_after_id:
+            current.rules_page?.next_cursor ?? current.rules.at(-1)?.id ?? null,
+          edges_after_id:
+            current.edges_page?.next_cursor ?? current.edges.at(-1)?.id ?? null,
+          intel_after_id:
+            current.intel_nodes_page?.next_cursor ?? current.intel_nodes?.at(-1)?.id ?? null,
+          notes_after_id:
+            current.notes_page?.next_cursor ?? current.notes?.at(-1)?.id ?? 0,
+          signal: controller.signal,
+        },
+      );
+      if (controller.signal.aborted) return;
+      setRemoteGraph(appendGraphPage(current, next));
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (error instanceof ApiAuthError) onAuthRequired?.();
+      setGraphPageError(
+        error instanceof Error ? error.message : "Could not load more graph items.",
+      );
+    } finally {
+      if (!controller.signal.aborted) setGraphPageLoading(false);
+    }
+  }, [effectiveGraph, graphHasMore, graphPageLoading, onAuthRequired, searchQuery]);
 
   const loadBrainFolders = React.useCallback(async () => {
     try {
@@ -246,17 +499,31 @@ export function NeuralLabView({
   }, [layout.nodes, searchQuery]);
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-1 flex-col bg-[var(--bg-base)] text-[var(--text-primary)]">
+    <div
+      data-layout-ready={String(!layoutLoading)}
+      className="flex h-full min-h-0 w-full flex-1 flex-col bg-[var(--bg-base)] text-[var(--text-primary)]"
+    >
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-1)] px-4 py-3">
         <div className="flex min-w-0 items-center gap-3">
           <h1 className="truncate text-sm font-medium text-[var(--text-primary)]">
             Neural Memory Constellation
           </h1>
           <span className="shrink-0 font-mono-tabular text-xs text-[var(--text-secondary)]">
-            {baseGraph.rules.length} rules · {baseGraph.edges.length} edges
-            {(effectiveGraph.notes?.length ?? 0) > 0
-              ? ` · ${effectiveGraph.notes?.length} notes`
-              : ""}
+            {effectiveGraph.rules_page
+              ? `${effectiveGraph.rules.length}/${effectiveGraph.rules_page.total} rules`
+              : `${effectiveGraph.rules.length} rules`} · {effectiveGraph.edges_page
+              ? `${effectiveGraph.edges.length}/${effectiveGraph.edges_page.total} edges`
+              : `${effectiveGraph.edges.length} edges`}
+            {effectiveGraph.intel_nodes_page
+              ? ` · ${effectiveGraph.intel_nodes?.length ?? 0}/${effectiveGraph.intel_nodes_page.total} intel`
+              : (effectiveGraph.intel_nodes?.length ?? 0) > 0
+                ? ` · ${effectiveGraph.intel_nodes?.length} intel`
+                : ""}
+            {effectiveGraph.notes_page
+              ? ` · ${effectiveGraph.notes?.length ?? 0}/${effectiveGraph.notes_page.total} notes`
+              : (effectiveGraph.notes?.length ?? 0) > 0
+                ? ` · ${effectiveGraph.notes?.length} notes`
+                : ""}
           </span>
         </div>
 
@@ -364,8 +631,32 @@ export function NeuralLabView({
             <RefreshCw className="size-4" strokeWidth={1.5} />
             <span>Refresh</span>
           </button>
+
+          {graphHasMore && (
+            <button
+              type="button"
+              onClick={() => void handleLoadMoreGraph()}
+              disabled={graphPageLoading}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--accent-signal)]/40 bg-[var(--accent-muted)] px-3 text-[13px] text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--accent-signal)] disabled:cursor-wait disabled:opacity-60"
+            >
+              <span>
+                {graphPageLoading
+                  ? "Loading…"
+                  : `Load more (${loadedGraphCount}/${totalGraphCount})`}
+              </span>
+            </button>
+          )}
         </div>
       </header>
+
+      {graphPageError && (
+        <div
+          role="status"
+          className="border-b border-[var(--border-subtle)] bg-[var(--surface-1)] px-4 py-1.5 font-mono text-[11px] text-[#fca5a5]"
+        >
+          {graphPageError} — use Load more to retry.
+        </div>
+      )}
 
       {notesPanelOpen && (
         <section
@@ -450,6 +741,14 @@ export function NeuralLabView({
             selectedNodeId={selectedNodeId}
             onSelectNode={handleSelectNode}
           />
+          {(graphLoading || layoutLoading) && (
+            <div
+              role="status"
+              className="pointer-events-none absolute left-3 top-3 z-10 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)]/92 px-2.5 py-1 font-mono text-xs text-[var(--text-secondary)]"
+            >
+              {graphLoading ? "Loading memory graph…" : "Preparing graph layout…"}
+            </div>
+          )}
         </div>
 
         <MemoryInspector
@@ -459,6 +758,7 @@ export function NeuralLabView({
           onClose={() => {
             setInspectorOpen(false);
             setSelectedNodeId(null);
+            setSelectedNodeOverride(null);
           }}
           onRefreshGraph={handleRefresh}
           onAuthRequired={() => onAuthRequired?.()}

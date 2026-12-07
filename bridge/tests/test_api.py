@@ -1229,6 +1229,24 @@ def test_second_brain_bom_sniper_morning_brief_and_attachments(
     assert graph_res.status_code == 200
     assert any(n["id"] == note_id for n in graph_res.json()["notes"])
 
+    graph_page_res = client.get(
+        "/api/memory/graph", params={"q": "Dijkstra", "limit": 1}
+    )
+    assert graph_page_res.status_code == 200
+    graph_page = graph_page_res.json()
+    paged_note = next(n for n in graph_page["notes"] if n["id"] == note_id)
+    assert paged_note["content"] == ""
+    assert graph_page["notes_page"]["total"] >= 1
+    assert graph_page["notes_page"]["has_more"] is False
+    assert len(graph_page["rules"]) <= 1
+    assert len(graph_page["edges"]) <= 1
+    assert graph_page["rules_page"]["total"] == 0
+    assert graph_page["edges_page"]["total"] == 3
+
+    detail_res = client.get(f"/api/brain/notes/{note_id}")
+    assert detail_res.status_code == 200
+    assert "lintasan terpendek" in detail_res.json()["note"]["content"]
+
     del_res = client.delete(f"/api/brain/notes/{note_id}")
     assert del_res.status_code == 200 and del_res.json()["ok"] is True
 

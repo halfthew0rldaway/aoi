@@ -48,6 +48,12 @@ export function MemoryInspector({
   const [linking, setLinking] = React.useState(false);
   const [feedback, setFeedback] = React.useState<string | null>(null);
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
+  const [resolvedNote, setResolvedNote] = React.useState<BrainNoteItem | null>(null);
+  const [noteLoading, setNoteLoading] = React.useState(false);
+  const [noteLoadError, setNoteLoadError] = React.useState<string | null>(null);
+  const [resolvedIntelNode, setResolvedIntelNode] = React.useState<CanonicalIntelNode | null>(null);
+  const [intelLoading, setIntelLoading] = React.useState(false);
+  const [intelLoadError, setIntelLoadError] = React.useState<string | null>(null);
 
   const selectedId = node?.id ?? null;
   const mountedRef = React.useRef(true);
@@ -73,6 +79,87 @@ export function MemoryInspector({
       prevNonNullNodeIdRef.current = null;
     }
   }, [open]);
+
+  React.useEffect(() => {
+    if (!open || node?.kind !== "note") {
+      setResolvedNote(null);
+      setNoteLoading(false);
+      setNoteLoadError(null);
+      return;
+    }
+
+    const summary = node.raw as BrainNoteItem;
+    if (typeof summary.content === "string" && summary.content.length > 0) {
+      setResolvedNote(summary);
+      setNoteLoading(false);
+      setNoteLoadError(null);
+      return;
+    }
+
+    const controller = new AbortController();
+    setResolvedNote(null);
+    setNoteLoading(true);
+    setNoteLoadError(null);
+    void nexusApi
+      .fetchBrainNote(summary.id, controller.signal)
+      .then((response) => {
+        if (mountedRef.current && selectedIdRef.current === node.id) {
+          setResolvedNote(response.note);
+        }
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted || !mountedRef.current) return;
+        if (error instanceof ApiAuthError) onAuthRequired();
+        setNoteLoadError(error instanceof Error ? error.message : "Could not load note content.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted && mountedRef.current) setNoteLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [node, onAuthRequired, open]);
+
+  React.useEffect(() => {
+    if (!open || node?.kind !== "rule") {
+      setResolvedIntelNode(null);
+      setIntelLoading(false);
+      setIntelLoadError(null);
+      return;
+    }
+    const rule = node.raw as MemoryRule & { canonical?: CanonicalIntelNode };
+    const summary = rule.canonical;
+    if (!summary) {
+      setResolvedIntelNode(null);
+      setIntelLoading(false);
+      setIntelLoadError(null);
+      return;
+    }
+    if (resolvedIntelNode?.id === summary.id) {
+      setIntelLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setResolvedIntelNode(null);
+    setIntelLoading(true);
+    setIntelLoadError(null);
+    void nexusApi
+      .fetchIntelNodeDetail(summary.id, controller.signal)
+      .then((response) => {
+        if (mountedRef.current && selectedIdRef.current === node.id) {
+          setResolvedIntelNode(response.node);
+        }
+      })
+      .catch((error: unknown) => {
+        if (controller.signal.aborted || !mountedRef.current) return;
+        if (error instanceof ApiAuthError) onAuthRequired();
+        setIntelLoadError(error instanceof Error ? error.message : "Could not load intel details.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted && mountedRef.current) setIntelLoading(false);
+      });
+    return () => controller.abort();
+  }, [node, onAuthRequired, open]);
 
   React.useEffect(() => {
     if (!node) {
@@ -230,7 +317,9 @@ export function MemoryInspector({
 
     if (node.kind === "rule") {
       const rule = node.raw as MemoryRule & { canonical?: CanonicalIntelNode };
-      const canon = rule.canonical;
+      const canonSummary = rule.canonical;
+      const canon =
+        resolvedIntelNode?.id === canonSummary?.id ? resolvedIntelNode : canonSummary;
 
       if (canon) {
         return (
@@ -265,6 +354,16 @@ export function MemoryInspector({
             <p className="break-words text-[13px] leading-relaxed text-[var(--text-secondary)]">
               {stripEmojis(canon.summary)}
             </p>
+            {intelLoading && (
+              <p role="status" className="text-xs text-[var(--text-secondary)]">
+                Loading source details…
+              </p>
+            )}
+            {intelLoadError && (
+              <p role="status" className="text-xs text-[#fca5a5]">
+                {intelLoadError}
+              </p>
+            )}
 
             {canon.personal_relevance && (
               <div className="break-words rounded-lg border border-[var(--accent-signal)]/30 bg-[var(--accent-signal)]/10 p-2.5 text-xs text-[var(--accent-soft)]">
@@ -538,7 +637,8 @@ export function MemoryInspector({
     }
 
     if (node.kind === "note") {
-      const note = node.raw as BrainNoteItem;
+      const noteSummary = node.raw as BrainNoteItem;
+      const note = resolvedNote?.id === noteSummary.id ? resolvedNote : noteSummary;
       return (
         <section
           aria-label="Second Brain note details"
@@ -572,8 +672,13 @@ export function MemoryInspector({
           )}
 
           <p className="max-h-64 overflow-y-auto whitespace-pre-wrap break-words rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-3 text-xs leading-relaxed text-[var(--text-secondary)]">
-            {note.content || note.excerpt}
+            {noteLoading ? "Loading note content…" : note.content || note.excerpt || "Note content is unavailable."}
           </p>
+          {noteLoadError && (
+            <p role="status" className="text-xs text-[#fca5a5]">
+              {noteLoadError}
+            </p>
+          )}
 
           <div className="flex flex-wrap gap-2">
             {onAskFriday && (
@@ -581,7 +686,7 @@ export function MemoryInspector({
                 type="button"
                 onClick={() =>
                   onAskFriday(
-                    `Gunakan catatan kuliah/second-brain berikut untuk membantu saya belajar atau merangkum poin utamanya:\nJudul: ${note.title}\nFolder: ${note.folder_label}\nIsi:\n${note.content.slice(0, 3000)}`,
+                    `Gunakan catatan kuliah/second-brain berikut untuk membantu saya belajar atau merangkum poin utamanya:\nJudul: ${note.title}\nFolder: ${note.folder_label}\nIsi:\n${(note.content ?? note.excerpt ?? "").slice(0, 3000)}`,
                   )
                 }
                 className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] px-3 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-signal)]"
