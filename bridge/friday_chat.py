@@ -672,7 +672,7 @@ def _select_tools_for_message(
         )
     ):
         wanted.add("search_second_brain")
-    if any(term in raw for term in ("calendar event", "my calendar", "google calendar", "kalender", "agenda", "jadwal saya", "jadwal minggu", "jadwal hari", "schedule")):
+    if _contains_phrase(raw, ("calendar", "calendar event", "my calendar", "google calendar", "kalender", "agenda", "jadwal saya", "my schedule")):
         wanted.update({"search_second_brain", "get_aoi_schedule"})
         if _contains_phrase(raw, ("sync", "create", "add", "schedule", "reschedule", "update", "move", "delete", "cancel", "buat", "tambah", "jadwalkan", "ubah", "pindahkan", "hapus", "batalkan")):
             wanted.add("google_calendar_manage")

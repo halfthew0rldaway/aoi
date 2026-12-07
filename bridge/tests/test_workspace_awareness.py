@@ -151,8 +151,8 @@ def test_discover_drive_tokenizes_query_and_selects_drive_and_calendar_tools(tmp
     asyncio.run(engine.discover_drive(query="Tugas kuliah UNDIRA", academic=True))
     assert any("name contains 'Tugas'" in q and "name contains 'kuliah'" in q and "name contains 'UNDIRA'" in q for q in seen_queries)
 
-    drive_names = {s["function"]["name"] for s in _select_tools_for_message("Lihat isi folder di Drive aku", FRIDAY_TOOL_SCHEMAS)}
+    drive_names = {s["function"]["name"] for s in _select_tools_for_message(FRIDAY_TOOL_SCHEMAS, "Lihat isi folder di Drive aku", False)}
     assert "discover_google_drive" in drive_names
 
-    cal_names = {s["function"]["name"] for s in _select_tools_for_message("Cek agenda calendar saya besok", FRIDAY_TOOL_SCHEMAS)}
+    cal_names = {s["function"]["name"] for s in _select_tools_for_message(FRIDAY_TOOL_SCHEMAS, "Cek agenda calendar saya besok", False)}
     assert "get_aoi_schedule" in cal_names
