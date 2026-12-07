@@ -215,7 +215,7 @@ export function ObsidianForceGraph({
   // Build Obsidian topology while preserving existing node coordinates across minor updates
   const renderedPositionsRef = React.useRef(new Map<string, Point>());
   const renderedNodeIdsRef = React.useRef<Set<string> | null>(null);
-  const dragReactionRef = React.useRef<{ start: Point; neighbors: Set<string>; offset: Point; target: Point } | null>(null);
+  const dragReactionRef = React.useRef<{ start: Point; neighbors: Set<string>; domainIndex?: number; offset: Point; target: Point } | null>(null);
   const spawnTimesRef = React.useRef<Map<string, number>>(new Map());
   const entranceStartedAtRef = React.useRef<number>(0);
   const activeFlashUntilRef = React.useRef<number>(0);
@@ -421,9 +421,12 @@ export function ObsidianForceGraph({
       dragReactionRef.current = null;
       const arrivedAt = performance.now();
       if (prev.size === 0) {
-        // Every time the Neural Graph section opens, trigger a clean staggered pop-out & fade-in across visible stars
+        // Every time the Neural Graph section opens, run gravitational pull-in + staggered pop/fade-in
         entranceStartedAtRef.current = arrivedAt;
-        activeFlashUntilRef.current = Math.max(activeFlashUntilRef.current, arrivedAt + 950);
+        activeFlashUntilRef.current = Math.max(
+          activeFlashUntilRef.current,
+          arrivedAt + (adaptiveLayout ? 1850 : 950),
+        );
       } else if (enteringNodeIds.length > 0) {
         for (const id of enteringNodeIds) spawnTimesRef.current.set(id, arrivedAt);
         activeFlashUntilRef.current = Math.max(activeFlashUntilRef.current, arrivedAt + 850);
@@ -566,7 +569,20 @@ export function ObsidianForceGraph({
           return;
         }
 
-        const warmTicks = prev.size === 0 ? 22 : 10;
+        if (prev.size === 0) {
+          // Start nodes expanded outward from their hub head so live gravity pulls them in bit by bit on open
+          for (const node of nextNodes) {
+            if (node.kind === "hub") continue;
+            const hub = node.domainIndex !== undefined ? domainHubs.get(node.domainIndex) : null;
+            const hx = hub?.x ?? 0;
+            const hy = hub?.y ?? 0;
+            const dx = node.x - hx;
+            const dy = node.y - hy;
+            node.x = hx + dx * 1.45 - dy * 0.14;
+            node.y = hy + dy * 1.45 + dx * 0.14;
+          }
+        }
+        const warmTicks = prev.size === 0 ? 2 : 6;
         for (let i = 0; i < warmTicks; i += 1) {
           stepForceSimulation(nextNodes, nextEdges, forcesRef.current, 0.52, null);
         }
@@ -811,32 +827,68 @@ export function ObsidianForceGraph({
       }
       let forceSettling = false;
       if (!reducedMotion) {
-        // Star-like per-node elliptical micro-orbit + subtle domain constellation drift.
+        // Gravitational pull-in toward each hub head on open + living orbital drift around each head.
         const distance = forcesRef.current.linkDistance / DEFAULT_FORCE_PARAMS.linkDistance;
         const tension = 1 / (1 + forcesRef.current.centerForce * 15);
         const spread = Math.sqrt(forcesRef.current.repelForce / DEFAULT_FORCE_PARAMS.repelForce);
-        const amplitude = (staticGraph ? Math.min(9.5, 4.0 / cam.zoom) : 2.6) * tension * spread;
         const desiredSpread = staticGraph
           ? Math.max(-16, Math.min(16, 18 * (spread - 1) + 20 * (distance - 1)
             - 230 * (forcesRef.current.centerForce - DEFAULT_FORCE_PARAMS.centerForce)))
           : 0;
         clusterSpread += (desiredSpread - clusterSpread) * 0.22;
         forceSettling = Math.abs(desiredSpread - clusterSpread) > 0.15;
+        const entranceStart = entranceStartedAtRef.current;
         for (const node of visibleNodes) {
           if (node.id === pinnedId) continue;
           const starSeed = node.driftPhase ?? 0;
-          const starRate = 0.42 + ((starSeed * 1.7) % 0.36);
-          const starPhase = timeSec * starRate + starSeed;
-          const clusterPhase = timeSec * 0.32 + (node.domainIndex ?? GROUP_PHASE[node.kind]) * 1.05;
-          const pull = reaction?.neighbors.has(node.id) ? reaction.offset : null;
-          const domainHub = staticGraph && node.domainIndex !== undefined ? domainHubsRef.current.get(node.domainIndex) : null;
-          const dx = node.x - (domainHub?.x ?? 0);
-          const dy = node.y - (domainHub?.y ?? 0);
-          const radialShift = Math.abs(clusterSpread) > 0.01 && node.kind !== "hub"
-            ? clusterSpread / (Math.hypot(dx, dy) + 90) : 0;
+          const pull = (reaction && (
+            (reaction.domainIndex !== undefined && node.domainIndex === reaction.domainIndex)
+            || reaction.neighbors.has(node.id)
+          )) ? reaction.offset : null;
+          const domainHub = node.domainIndex !== undefined ? domainHubsRef.current.get(node.domainIndex) : null;
+          const hubPhase = (node.domainIndex ?? GROUP_PHASE[node.kind]) * 1.15;
+          const hubDriftX = staticGraph ? Math.sin(timeSec * 0.24 + hubPhase) * 4.2 * tension : 0;
+          const hubDriftY = staticGraph ? Math.cos(timeSec * 0.20 + hubPhase) * 3.4 * tension : 0;
+
+          if (node.kind === "hub") {
+            lastPositions.set(node.id, {
+              x: node.x + hubDriftX + (pull?.x ?? 0),
+              y: node.y + hubDriftY + (pull?.y ?? 0),
+            });
+            continue;
+          }
+
+          const hx = domainHub?.x ?? 0;
+          const hy = domainHub?.y ?? 0;
+          const dx = node.x - hx;
+          const dy = node.y - hy;
+          const distToHub = Math.hypot(dx, dy) + 0.001;
+
+          // Critically-damped gravitational pull inward along each node's spoke toward its hub head
+          let gravX = 0;
+          let gravY = 0;
+          if (staticGraph && entranceStart > 0) {
+            const stagger = (starSeed / (Math.PI * 2)) * 260;
+            const gProgress = Math.max(0, Math.min(1, (timeMs - entranceStart - stagger) / 1450));
+            if (gProgress < 1) {
+              const pullFactor = Math.pow(1 - gProgress, 2.6);
+              gravX = (dx * 0.72 - dy * 0.22) * pullFactor;
+              gravY = (dy * 0.72 + dx * 0.22) * pullFactor;
+            }
+          }
+
+          const radialShift = Math.abs(clusterSpread) > 0.01 ? clusterSpread / (distToHub + 90) : 0;
+          const radialBreath = (staticGraph ? Math.sin(timeSec * 0.52 + starSeed) * 2.1 : Math.sin(timeSec * 0.58 + starSeed) * 1.1) * tension * distance;
+          const orbitAngle = (staticGraph ? Math.sin(timeSec * 0.30 + starSeed * 1.3) * 0.022 : Math.sin(timeSec * 0.34 + starSeed) * 0.014) * tension;
+          const cosO = Math.cos(orbitAngle);
+          const sinO = Math.sin(orbitAngle);
+          const rx = dx * cosO - dy * sinO;
+          const ry = dx * sinO + dy * cosO;
+          const radialScale = 1 + radialShift + radialBreath / (distToHub + 32);
+
           lastPositions.set(node.id, {
-            x: node.x + dx * radialShift + (Math.sin(starPhase) * 0.72 + Math.sin(clusterPhase) * 0.28) * amplitude * distance + (pull?.x ?? 0),
-            y: node.y + dy * radialShift + (Math.cos(starPhase * 0.89 + 0.6) * 0.72 + Math.cos(clusterPhase) * 0.28) * amplitude + (pull?.y ?? 0),
+            x: hx + hubDriftX + rx * radialScale + gravX + (pull?.x ?? 0),
+            y: hy + hubDriftY + ry * radialScale + gravY + (pull?.y ?? 0),
           });
         }
       }
@@ -1280,6 +1332,7 @@ export function ObsidianForceGraph({
         dragReactionRef.current = {
           start: { x: hit.x, y: hit.y },
           neighbors: new Set((adjacencyRef.current.get(hit.id) ?? []).slice(0, 48)),
+          domainIndex: hit.kind === "hub" ? hit.domainIndex : undefined,
           offset: { x: 0, y: 0 },
           target: { x: 0, y: 0 },
         };

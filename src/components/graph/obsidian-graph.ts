@@ -583,23 +583,33 @@ export function buildObsidianGraph(
   const nodeMap = new Map<string, ObsidianSimNode>();
   const edgeKeys = new Set<string>();
   const layoutScale = Math.max(1, Math.sqrt(sourceNodes.length / 900));
-  const clusterLayout = sourceNodes.length > 320;
   const nodeDomains = new Map<string, DomainDef>();
-  const clusterCenters = new Map<string, { x: number; y: number; index: number }>();
-  if (clusterLayout) {
-    const usedDomains = new Set<string>();
-    for (const node of sourceNodes) {
-      const domain = classifyDomain(node);
-      nodeDomains.set(node.id, domain);
-      usedDomains.add(domain.id);
-    }
-    const orderedDomains = DOMAIN_DEFS.filter((domain) => usedDomains.has(domain.id));
-    orderedDomains.forEach((domain, index) => {
-      const angle = index * (2 * Math.PI / orderedDomains.length) - Math.PI / 2;
-      const radius = orderedDomains.length > 1 ? Math.max(220, orderedDomains.length * 36) * layoutScale : 0;
-      clusterCenters.set(domain.id, { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius * 0.8, index });
-    });
+  const domainCounts = new Map<string, number>();
+  for (const node of sourceNodes) {
+    if (!config.visibleGroups[node.kind]) continue;
+    const domain = classifyDomain(node);
+    nodeDomains.set(node.id, domain);
+    domainCounts.set(domain.id, (domainCounts.get(domain.id) ?? 0) + 1);
   }
+  const orderedDomains = DOMAIN_DEFS.filter((domain) => (domainCounts.get(domain.id) ?? 0) > 0);
+  const clusterCenters = new Map<string, { x: number; y: number; index: number; radius: number }>();
+  const domainCursor = new Map<string, number>();
+  const GOLDEN_ANGLE = 2.399963229728653;
+  orderedDomains.forEach((domain, index) => {
+    const count = domainCounts.get(domain.id) ?? 1;
+    const dandelionR = Math.min(260 * layoutScale, 28 + 11.5 * Math.sqrt(count));
+    const angle = index * (2 * Math.PI / Math.max(1, orderedDomains.length)) - Math.PI / 2;
+    const radialJitter = 0.92 + ((hashAngle(domain.id) / (Math.PI * 2)) * 0.18);
+    const orbit = orderedDomains.length > 1
+      ? Math.max(155, (110 + dandelionR * 0.92) * (orderedDomains.length > 6 ? 1.12 : 1)) * radialJitter
+      : 0;
+    clusterCenters.set(domain.id, {
+      x: Math.cos(angle) * orbit * 1.08,
+      y: Math.sin(angle) * orbit * 0.92,
+      index,
+      radius: dandelionR,
+    });
+  });
 
   const hasAnyDim = sourceNodes.some((n) => n.dim);
 
@@ -614,25 +624,26 @@ export function buildObsidianGraph(
     simEdges.push(edge);
   };
 
-  // 1. Add visible real nodes scattered organically across open canvas
+  // 1. Add visible real nodes arranged in crisp Obsidian dandelion starbursts around each domain head
   for (const node of sourceNodes) {
     if (!config.visibleGroups[node.kind]) continue;
     const angle = hashAngle(node.id);
-    const jitter = (hashAngle(`${node.id}:j`) / (Math.PI * 2) - 0.5) * 0.45;
-    const radiusSeed = hashAngle(node.id + ":d") / (Math.PI * 2);
-    const dist = node.kind === "causal" ? 140 + radiusSeed * 165
-      : node.kind === "rule" ? 200 + radiusSeed * 145 : 230 + radiusSeed * 170;
     const domain = nodeDomains.get(node.id);
     const center = domain && clusterCenters.get(domain.id);
-    const radial = center ? 230 * Math.sqrt(radiusSeed) : dist;
+    const k = domain ? (domainCursor.get(domain.id) ?? 0) : 0;
+    if (domain) domainCursor.set(domain.id, k + 1);
+    const spokeAngle = k * GOLDEN_ANGLE + ((center?.index ?? 0) * 0.7);
+    const spokeRadius = center
+      ? Math.min(center.radius, 24 + 11.2 * Math.sqrt(k + 1))
+      : 140 + (hashAngle(node.id + ":d") / (Math.PI * 2)) * 160;
 
     const simNode: ObsidianSimNode = {
       id: node.id,
       kind: node.kind,
       label: node.label,
       sublabel: node.sublabel,
-      x: (center?.x ?? 0) + Math.cos(angle + jitter) * radial * 1.18 * layoutScale,
-      y: (center?.y ?? 0) + Math.sin(angle + jitter) * radial * 0.92 * layoutScale,
+      x: (center?.x ?? 0) + Math.cos(spokeAngle) * spokeRadius,
+      y: (center?.y ?? 0) + Math.sin(spokeAngle) * spokeRadius,
       domainIndex: center?.index,
       driftPhase: angle,
       vx: 0,
@@ -705,8 +716,8 @@ export function buildObsidianGraph(
           kind: "hub",
           label: domain.label,
           sublabel: "Domain cluster",
-          x: (center?.x ?? 0) + Math.cos(angle) * (center ? 44 : 145),
-          y: (center?.y ?? 0) + Math.sin(angle) * (center ? 36 : 115),
+          x: center ? center.x : Math.cos(angle) * 145,
+          y: center ? center.y : Math.sin(angle) * 115,
           domainIndex: center?.index,
           driftPhase: angle,
           vx: 0,
