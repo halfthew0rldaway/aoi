@@ -155,7 +155,7 @@ export function PinboardView({
             className={cn(
               "inline-flex size-6 items-center justify-center rounded transition-colors",
               card.priority
-                ? "text-[#fb7185]"
+                ? "text-[var(--accent-soft)]"
                 : "text-[var(--text-muted)] hover:text-white",
             )}
           >

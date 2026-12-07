@@ -1493,13 +1493,13 @@ export function FridayChatView({
               const starterArt = [
                 // 01: Compass / research orbit
                 <svg key="a0" viewBox="0 0 160 54" className="h-12 w-full" fill="none" aria-hidden="true">
-                  <path d="M18 36 Q80 14 142 36" stroke="rgba(232,168,138,0.35)" strokeWidth="1" strokeDasharray="3 4" />
-                  <circle cx="80" cy="26" r="13" stroke="rgba(232,168,138,0.45)" strokeWidth="1" strokeDasharray="2 3" />
-                  <path d="M80 17 L83 24 L90 26 L83 28 L80 35 L77 28 L70 26 L77 24 Z" stroke="#e8a88a" strokeWidth="1.2" />
+                  <path d="M18 36 Q80 14 142 36" stroke="rgba(96,165,250,0.35)" strokeWidth="1" strokeDasharray="3 4" />
+                  <circle cx="80" cy="26" r="13" stroke="rgba(96,165,250,0.45)" strokeWidth="1" strokeDasharray="2 3" />
+                  <path d="M80 17 L83 24 L90 26 L83 28 L80 35 L77 28 L70 26 L77 24 Z" stroke="#60a5fa" strokeWidth="1.2" />
                 </svg>,
                 // 02: Rhythm / plan bars
                 <svg key="a1" viewBox="0 0 160 54" className="h-12 w-full" fill="none" aria-hidden="true">
-                  <path d="M36 27 L46 17 L56 27 L46 37 Z" stroke="#e8a88a" strokeWidth="1.2" />
+                  <path d="M36 27 L46 17 L56 27 L46 37 Z" stroke="#60a5fa" strokeWidth="1.2" />
                   <line x1="62" y1="27" x2="78" y2="27" stroke="rgba(255,255,255,0.22)" strokeDasharray="2 3" />
                   {[14, 24, 32, 20, 28, 16].map((h, i) => (
                     <line
@@ -1508,7 +1508,7 @@ export function FridayChatView({
                       y1={27 - h / 2}
                       x2={84 + i * 9}
                       y2={27 + h / 2}
-                      stroke={i === 2 ? "#e8a88a" : "rgba(255,255,255,0.35)"}
+                      stroke={i === 2 ? "#60a5fa" : "rgba(255,255,255,0.35)"}
                       strokeWidth="2"
                       strokeLinecap="round"
                     />
@@ -1516,19 +1516,19 @@ export function FridayChatView({
                 </svg>,
                 // 03: Route / exploration curve
                 <svg key="a2" viewBox="0 0 160 54" className="h-12 w-full" fill="none" aria-hidden="true">
-                  <path d="M24 34 C54 34, 68 18, 98 24 C116 27, 126 20, 136 18" stroke="#e8a88a" strokeWidth="1.3" strokeDasharray="4 3" />
-                  <circle cx="24" cy="34" r="3.5" stroke="#e8a88a" strokeWidth="1.3" fill="#09090b" />
+                  <path d="M24 34 C54 34, 68 18, 98 24 C116 27, 126 20, 136 18" stroke="#60a5fa" strokeWidth="1.3" strokeDasharray="4 3" />
+                  <circle cx="24" cy="34" r="3.5" stroke="#60a5fa" strokeWidth="1.3" fill="#09090b" />
                   <circle cx="82" cy="24" r="2.2" fill="rgba(255,255,255,0.45)" />
-                  <circle cx="136" cy="18" r="4.5" stroke="#e8a88a" strokeWidth="1.3" fill="rgba(232,168,138,0.25)" />
+                  <circle cx="136" cy="18" r="4.5" stroke="#60a5fa" strokeWidth="1.3" fill="rgba(59,130,246,0.28)" />
                 </svg>,
                 // 04: Signal / causal constellation
                 <svg key="a3" viewBox="0 0 160 54" className="h-12 w-full" fill="none" aria-hidden="true">
                   <polyline points="26,34 56,20 88,32 118,22 134,30" stroke="rgba(255,255,255,0.32)" strokeWidth="1.1" />
                   <circle cx="26" cy="34" r="2.2" fill="rgba(255,255,255,0.5)" />
-                  <circle cx="56" cy="20" r="2.6" fill="#e8a88a" />
-                  <circle cx="88" cy="32" r="2.4" fill="#e8a88a" />
-                  <circle cx="118" cy="22" r="8" stroke="rgba(232,168,138,0.45)" strokeWidth="1" strokeDasharray="2 3" />
-                  <circle cx="118" cy="22" r="3" fill="#e8a88a" />
+                  <circle cx="56" cy="20" r="2.6" fill="#60a5fa" />
+                  <circle cx="88" cy="32" r="2.4" fill="#93c5fd" />
+                  <circle cx="118" cy="22" r="8" stroke="rgba(96,165,250,0.45)" strokeWidth="1" strokeDasharray="2 3" />
+                  <circle cx="118" cy="22" r="3" fill="#60a5fa" />
                 </svg>,
               ];
               const starterTags = ["RISET", "RENCANA", "EKSPLORASI", "ANALISIS"];

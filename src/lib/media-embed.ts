@@ -24,6 +24,7 @@ export interface MediaEmbedItem {
   label: string;
   originalUrl: string;
   embedUrl: string;
+  thumbnailUrl?: string;
   title: string;
   aspect: "video" | "portrait" | "spotify_compact" | "spotify_tall" | "audio";
 }
@@ -75,6 +76,7 @@ export function parseMediaEmbedUrl(
           label: isShorts ? "YouTube Shorts" : "YouTube",
           originalUrl: clean,
           embedUrl: buildYouTubeEmbedUrl(ytId),
+          thumbnailUrl: `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`,
           title: titleHint?.trim() || (isShorts ? "YouTube Short" : "YouTube Video"),
           aspect: isShorts ? "portrait" : "video",
         };

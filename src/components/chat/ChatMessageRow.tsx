@@ -209,8 +209,8 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
         </div>
       ) : (
         <div className="w-full space-y-2.5">
-          {/* Friday message metadata bar */}
-          <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--text-muted)]">
+          {/* Friday editorial metadata bar */}
+          <div className="flex flex-wrap items-center gap-2 border-t border-white/[0.06] pt-3 text-xs text-[var(--text-muted)]">
             <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
               {isStreamingMsg ? (
                 <span

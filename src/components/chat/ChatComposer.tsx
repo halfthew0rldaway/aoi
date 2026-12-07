@@ -476,7 +476,7 @@ export const ChatComposer = React.memo(function ChatComposer({
                   }
                 }}
                 style={{ transform: "rotate(-4deg)" }}
-                className="fanned-tab rounded-t-lg border border-b-0 border-white/[0.12] bg-[#16161d] px-2.5 pb-1.5 pt-1 font-mono text-[10px] text-[var(--text-secondary)] hover:border-white/30 hover:text-white disabled:opacity-40"
+                className="fanned-tab rounded-t-lg border border-b-0 border-white/[0.12] bg-[#13151d] px-2.5 pb-1.5 pt-1 font-mono text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-white disabled:opacity-40"
               >
                 Foto
               </button>
@@ -488,7 +488,7 @@ export const ChatComposer = React.memo(function ChatComposer({
                   textareaRef.current?.focus();
                 }}
                 style={{ transform: "rotate(-1deg)" }}
-                className="fanned-tab rounded-t-lg border border-b-0 border-amber-300/25 bg-[#1c1a16] px-2.5 pb-1.5 pt-1 font-mono text-[10px] text-amber-200/90 hover:border-amber-300/60 hover:text-amber-100 disabled:opacity-40"
+                className="fanned-tab rounded-t-lg border border-b-0 border-[var(--accent-signal)]/30 bg-[#111726] px-2.5 pb-1.5 pt-1 font-mono text-[10px] text-[#93c5fd] hover:border-[var(--accent-soft)] hover:text-white disabled:opacity-40"
               >
                 Catatan
               </button>
@@ -500,7 +500,7 @@ export const ChatComposer = React.memo(function ChatComposer({
                   textareaRef.current?.focus();
                 }}
                 style={{ transform: "rotate(2deg)" }}
-                className="fanned-tab rounded-t-lg border border-b-0 border-rose-300/25 bg-[#1d1518] px-2.5 pb-1.5 pt-1 font-mono text-[10px] text-rose-200/90 hover:border-rose-300/60 hover:text-rose-100 disabled:opacity-40"
+                className="fanned-tab rounded-t-lg border border-b-0 border-sky-400/25 bg-[#101826] px-2.5 pb-1.5 pt-1 font-mono text-[10px] text-sky-300/90 hover:border-sky-300/60 hover:text-white disabled:opacity-40"
               >
                 Jadwal
               </button>
@@ -515,7 +515,7 @@ export const ChatComposer = React.memo(function ChatComposer({
                   }
                 }}
                 style={{ transform: "rotate(5deg)" }}
-                className="fanned-tab rounded-t-lg border border-b-0 border-white/[0.12] bg-[#16161d] px-2.5 pb-1.5 pt-1 font-mono text-[10px] text-[var(--text-secondary)] hover:border-white/30 hover:text-white disabled:opacity-40"
+                className="fanned-tab rounded-t-lg border border-b-0 border-white/[0.12] bg-[#13151d] px-2.5 pb-1.5 pt-1 font-mono text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-white disabled:opacity-40"
               >
                 Berkas
               </button>
