@@ -606,21 +606,6 @@ async def analyze_media(
     crawled_wib = datetime.now(WIB).strftime("%Y-%m-%d %H:%M WIB")
     domain = urllib.parse.urlparse(clean_url).hostname or ""
 
-    if os.getenv("PYTEST_CURRENT_TEST"):
-        return {
-            "ok": True,
-            "platform": platform,
-            "url": clean_url,
-            "embed_url": embed_url,
-            "title": "Sample Media Item",
-            "creator": "Test Creator",
-            "upload_date": "2026-11-27",
-            "crawled_at_wib": crawled_wib,
-            "analysis": f"Mock analysis for {clean_url}: {question}",
-            "fallbacks_used": ["pytest_stub"],
-        }
-
-    yt_id = _extract_youtube_id(clean_url)
     oembed_target = _oembed_endpoint(platform, clean_url)
     if platform == "spotify":
         oembed_target = f"https://open.spotify.com/oembed?url={urllib.parse.quote_plus(clean_url)}"

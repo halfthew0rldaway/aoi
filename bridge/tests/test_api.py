@@ -1046,7 +1046,7 @@ def test_intel_engine_merge_firewall_rollback_and_api(
     assert sysd_res.status_code == 200 and "timer_path" in sysd_res.json()
 
 
-def test_voice_endpoints_tts_and_stt(tmp_path: Path) -> None:
+def test_voice_endpoints_tts_and_stt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from friday_api import create_app
 
     ws = _seed_workspace(tmp_path)
@@ -1164,11 +1164,28 @@ def test_voice_endpoints_tts_and_stt(tmp_path: Path) -> None:
     bal_cats = {a["category"] for a in balanced}
     assert "weather_commute" in bal_cats and "campus" in bal_cats
 
+    async def _youtube_oembed(_client: object, _endpoint: str) -> dict[str, str]:
+        return {"title": "Test Video", "author_name": "Test Channel"}
+
+    class _NoWebIntel:
+        async def fetch_url(self, *_args: object, **_kwargs: object) -> dict[str, object]:
+            return {}
+
+    monkeypatch.setattr("media_engine._fetch_oembed", _youtube_oembed)
     analyze_out = json.loads(
-        _aio.run(execute_friday_tool("analyze_media", {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"}, None))
+        _aio.run(
+            execute_friday_tool(
+                "analyze_media",
+                {"url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ"},
+                None,
+                web_intel=_NoWebIntel(),
+            )
+        )
     )
     assert analyze_out["ok"] is True and analyze_out["platform"] == "youtube"
     assert "youtube-nocookie.com/embed/dQw4w9WgXcQ" in analyze_out["embed_url"]
+    assert analyze_out["evidence_completeness"] == "metadata_only"
+    assert analyze_out["actual_retrieved_media"] is False
 
     blocked_out = json.loads(
         _aio.run(execute_friday_tool("analyze_media", {"url": "http://127.0.0.1:8080/secret.mp4"}, None))
