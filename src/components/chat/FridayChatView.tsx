@@ -34,10 +34,6 @@ import {
   type StoredArtifactPreview,
 } from "@/components/chat/chat-storage";
 import { EngineSettingsDrawer } from "@/components/chat/EngineSettingsDrawer";
-import {
-  FridayCompanion,
-  type FridayCompanionState,
-} from "@/components/chat/FridayCompanion";
 import { useFridayVoice } from "@/components/chat/useFridayVoice";
 import { VoiceSessionOverlay } from "@/components/chat/VoiceSessionOverlay";
 import {
@@ -46,6 +42,7 @@ import {
   type LightboxMediaItem,
 } from "@/components/media/AdvancedMediaLightbox";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { OrbComposing } from "@/components/ui/thinking-orb";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
 import { nexusApi, requiresCredentialPrompt, type ChatAttachmentPayload } from "@/lib/api";
 import { parseMoodDisplay, stripEmojis } from "@/lib/humanize";
@@ -1170,17 +1167,12 @@ export function FridayChatView({
 
             <div className="hidden min-w-0 items-center gap-2 md:flex">
               {!companionHidden && (
-                <FridayCompanion
-                  size="sm"
-                  state={
-                    streamError
-                      ? "error"
-                      : voice.isListening
-                        ? "listening"
-                        : isStreaming
-                          ? "responding"
-                          : "idle"
-                  }
+                <OrbComposing
+                  size={26}
+                  surface="dark"
+                  showCaption={false}
+                  speed={voice.isListening || isStreaming ? 1.55 : 0.75}
+                  caption="Friday"
                 />
               )}
               <span className="truncate text-[13px] font-medium text-[var(--text-primary)]">
@@ -1408,13 +1400,6 @@ export function FridayChatView({
           <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-6 sm:px-6">
             {messages.length === 0 ? (() => {
               const greeting = getTimeAwareGreeting();
-              const companionState: FridayCompanionState = streamError
-                ? "error"
-                : voice.isListening
-                  ? "listening"
-                  : isStreaming
-                    ? "responding"
-                    : "idle";
               const latestJourney = pulse?.journey?.[0];
               return (
                 <motion.div
@@ -1447,7 +1432,13 @@ export function FridayChatView({
 
                     {!companionHidden && (
                       <div className="shrink-0 self-center sm:self-auto">
-                        <FridayCompanion state={companionState} size="lg" />
+                        <OrbComposing
+                          size={112}
+                          surface="dark"
+                          showCaption={false}
+                          speed={voice.isListening || isStreaming ? 1.45 : 0.75}
+                          caption="Friday"
+                        />
                       </div>
                     )}
                   </div>
