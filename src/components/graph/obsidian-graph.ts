@@ -17,6 +17,7 @@ export interface ObsidianSimNode {
   vy: number;
   degree: number;
   domainIndex?: number;
+  driftPhase?: number;
   radius: number;
   highlighted: boolean;
   dim: boolean;
@@ -633,6 +634,7 @@ export function buildObsidianGraph(
       x: (center?.x ?? 0) + Math.cos(angle + jitter) * radial * 1.18 * layoutScale,
       y: (center?.y ?? 0) + Math.sin(angle + jitter) * radial * 0.92 * layoutScale,
       domainIndex: center?.index,
+      driftPhase: angle,
       vx: 0,
       vy: 0,
       degree: 0,
@@ -669,6 +671,7 @@ export function buildObsidianGraph(
       sublabel: "Central index",
       x: 0,
       y: 0,
+      driftPhase: 0,
       vx: 0,
       vy: 0,
       degree: 0,
@@ -705,6 +708,7 @@ export function buildObsidianGraph(
           x: (center?.x ?? 0) + Math.cos(angle) * (center ? 44 : 145),
           y: (center?.y ?? 0) + Math.sin(angle) * (center ? 36 : 115),
           domainIndex: center?.index,
+          driftPhase: angle,
           vx: 0,
           vy: 0,
           degree: 0,

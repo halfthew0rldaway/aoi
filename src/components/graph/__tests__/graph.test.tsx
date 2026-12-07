@@ -749,5 +749,34 @@ describe("classifyDomain (neural graph categorization)", () => {
     expect(centerSlider.disabled).toBe(true);
     expect(screen.getByText(/Motion and force adjustments are paused\./i)).toBeInTheDocument();
   });
+
+  it("assigns deterministic per-node star driftPhase and highlights newly arrived nodes since last visit", async () => {
+    const layout = buildConstellationLayout(SAMPLE_GRAPH_DATA);
+    const { buildObsidianGraph } = await import("@/components/graph/obsidian-graph");
+    const built = buildObsidianGraph(layout.nodes, layout.edges, {
+      showHubs: true,
+      showCrossLinks: true,
+      visibleGroups: { hub: true, rule: true, causal: true, skill: true, dream: true, note: true },
+    });
+    const realNodes = built.nodes.filter((n) => n.kind !== "hub");
+    expect(realNodes.length).toBeGreaterThan(1);
+    expect(realNodes.every((n) => typeof n.driftPhase === "number")).toBe(true);
+    expect(new Set(realNodes.map((n) => n.driftPhase)).size).toBeGreaterThan(1);
+
+    window.localStorage.setItem("aoi.graph.seenNodeIds.v1", JSON.stringify([realNodes[0].id]));
+    const { ObsidianForceGraph } = await import("@/components/graph/ObsidianForceGraph");
+    render(
+      <ObsidianForceGraph
+        nodes={layout.nodes}
+        edges={layout.edges}
+        selectedNodeId={null}
+        onSelectNode={vi.fn()}
+      />,
+    );
+    expect(
+      await screen.findByText(new RegExp(`\\+${realNodes.length - 1} new`, "i")),
+    ).toBeInTheDocument();
+    window.localStorage.removeItem("aoi.graph.seenNodeIds.v1");
+  });
 });
 

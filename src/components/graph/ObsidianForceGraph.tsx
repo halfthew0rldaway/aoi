@@ -100,19 +100,36 @@ function moveSpatialIndexNode(
   nextCell.push(node);
   index.set(nextKey, nextCell);
 }
-const NEW_NODE_ACCENT = "#d9bf76";
-const NEW_NODE_INDICATOR_MS = 1300;
+const NEW_NODE_ACCENT = "#facc15";
+const NEW_NODE_HALO = "#fde047";
+const NEW_NODE_INDICATOR_MS = 1900;
 
-const colorChannels = new Map<string, string>();
+const colorRgbCache = new Map<string, readonly [number, number, number]>();
+
+function parseHexRgb(hex: string): readonly [number, number, number] {
+  let rgb = colorRgbCache.get(hex);
+  if (!rgb) {
+    const packed = Number.parseInt(hex.slice(1), 16);
+    rgb = [(packed >> 16) & 255, (packed >> 8) & 255, packed & 255];
+    colorRgbCache.set(hex, rgb);
+  }
+  return rgb;
+}
 
 function hexToRgba(hex: string, alpha: number): string {
-  let channels = colorChannels.get(hex);
-  if (!channels) {
-    const rgb = Number.parseInt(hex.slice(1), 16);
-    channels = [rgb >> 16, (rgb >> 8) & 255, rgb & 255].join(",");
-    colorChannels.set(hex, channels);
-  }
-  return "rgba(" + channels + "," + alpha + ")";
+  const [r, g, b] = parseHexRgb(hex);
+  return `rgba(${r},${g},${b},${alpha})`;
+}
+
+function mixHexToRgba(fromHex: string, toHex: string, t: number, alpha: number): string {
+  if (t <= 0.01) return hexToRgba(fromHex, alpha);
+  if (t >= 0.99) return hexToRgba(toHex, alpha);
+  const [r1, g1, b1] = parseHexRgb(fromHex);
+  const [r2, g2, b2] = parseHexRgb(toHex);
+  const r = Math.round(r1 + (r2 - r1) * t);
+  const g = Math.round(g1 + (g2 - g1) * t);
+  const b = Math.round(b1 + (b2 - b1) * t);
+  return `rgba(${r},${g},${b},${alpha})`;
 }
 
 function readSeenNodeIds(): Set<string> | null {
@@ -129,7 +146,7 @@ function readSeenNodeIds(): Set<string> | null {
 
 function writeSeenNodeIds(ids: Iterable<string>): void {
   try {
-    const arr = Array.from(new Set(ids)).slice(-4000);
+    const arr = Array.from(new Set(ids)).slice(-12000);
     window.localStorage.setItem(SEEN_NODES_STORAGE_KEY, JSON.stringify(arr));
   } catch {
     // ignore quota/private-mode storage errors
@@ -200,6 +217,8 @@ export function ObsidianForceGraph({
   const renderedNodeIdsRef = React.useRef<Set<string> | null>(null);
   const dragReactionRef = React.useRef<{ start: Point; neighbors: Set<string>; offset: Point; target: Point } | null>(null);
   const spawnTimesRef = React.useRef<Map<string, number>>(new Map());
+  const entranceStartedAtRef = React.useRef<number>(0);
+  const activeFlashUntilRef = React.useRef<number>(0);
   const birthFlashRef = React.useRef<Map<string, number>>(new Map());
   const simNodesRef = React.useRef<ObsidianSimNode[]>([]);
   const simEdgesRef = React.useRef<ObsidianSimEdge[]>([]);
@@ -376,7 +395,6 @@ export function ObsidianForceGraph({
   React.useEffect(() => {
     if (!builtCounts) return;
     const prev = simNodeByIdRef.current;
-    const nowPerf = typeof performance !== "undefined" ? performance.now() : Date.now();
     const nextNodes = built.nodes;
     const nextEdges = built.edges;
     const largeGraph = nextNodes.length > STATIC_GRAPH_THRESHOLD;
@@ -387,6 +405,7 @@ export function ObsidianForceGraph({
     let edgeIndex = 0;
     const realNodeIds: string[] = [];
     const enteringNodeIds: string[] = [];
+    const newlyArrivedFlashIds: string[] = [];
     const nodeById = new Map<string, ObsidianSimNode>();
     const adjacency = new Map<string, string[]>();
     const edgeAdjacency = new Map<string, ObsidianSimEdge[]>();
@@ -401,7 +420,24 @@ export function ObsidianForceGraph({
       focusBlendRef.current.clear();
       dragReactionRef.current = null;
       const arrivedAt = performance.now();
-      for (const id of enteringNodeIds) spawnTimesRef.current.set(id, arrivedAt);
+      if (prev.size === 0) {
+        // Every time the Neural Graph section opens, trigger a clean staggered pop-out & fade-in across visible stars
+        entranceStartedAtRef.current = arrivedAt;
+        activeFlashUntilRef.current = Math.max(activeFlashUntilRef.current, arrivedAt + 950);
+      } else if (enteringNodeIds.length > 0) {
+        for (const id of enteringNodeIds) spawnTimesRef.current.set(id, arrivedAt);
+        activeFlashUntilRef.current = Math.max(activeFlashUntilRef.current, arrivedAt + 850);
+      }
+      if (!reducedMotion && newlyArrivedFlashIds.length > 0) {
+        newlyArrivedFlashIds.forEach((id, index) => {
+          const staggerMs = Math.min(index, 14) * 28;
+          birthFlashRef.current.set(id, arrivedAt + staggerMs);
+        });
+        activeFlashUntilRef.current = Math.max(
+          activeFlashUntilRef.current,
+          arrivedAt + NEW_NODE_INDICATOR_MS + 420,
+        );
+      }
       for (const id of spawnTimesRef.current.keys()) {
         if (!nodeById.has(id)) spawnTimesRef.current.delete(id);
       }
@@ -425,11 +461,10 @@ export function ObsidianForceGraph({
       }
       const persistedSeen = readSeenNodeIds();
       if (persistedSeen === null) {
-        writeSeenNodeIds(largeGraph ? realNodeIds.slice(-4000) : realNodeIds);
+        writeSeenNodeIds(largeGraph ? realNodeIds.slice(-12000) : realNodeIds);
         onComplete();
         return;
       }
-      const newlyArrived: string[] = [];
       let newlyArrivedCount = 0;
       let seenIndex = 0;
       const processSeenBatch = () => {
@@ -441,7 +476,7 @@ export function ObsidianForceGraph({
           const id = realNodeIds[seenIndex];
           if (persistedSeen.has(id) || prev.has(id)) continue;
           newlyArrivedCount += 1;
-          if (!largeGraph) newlyArrived.push(id);
+          if (newlyArrivedFlashIds.length < 300) newlyArrivedFlashIds.push(id);
         }
         if (seenIndex < realNodeIds.length) {
           timer = window.setTimeout(processSeenBatch, 0);
@@ -449,14 +484,10 @@ export function ObsidianForceGraph({
         }
         if (newlyArrivedCount > 0) {
           if (!largeGraph) {
-            newlyArrived.forEach((id, index) => {
-              const staggerMs = Math.min(index, 12) * 30;
-              birthFlashRef.current.set(id, nowPerf + staggerMs);
-            });
-            for (const id of newlyArrived) persistedSeen.add(id);
+            for (const id of newlyArrivedFlashIds) persistedSeen.add(id);
             writeSeenNodeIds(persistedSeen);
           } else {
-            writeSeenNodeIds(realNodeIds.slice(-4000));
+            writeSeenNodeIds(realNodeIds.slice(-12000));
           }
           setRecentNewCount(newlyArrivedCount);
         }
@@ -780,11 +811,11 @@ export function ObsidianForceGraph({
       }
       let forceSettling = false;
       if (!reducedMotion) {
-        // Share motion within each domain. Drag reactions use actual graph neighbors.
+        // Star-like per-node elliptical micro-orbit + subtle domain constellation drift.
         const distance = forcesRef.current.linkDistance / DEFAULT_FORCE_PARAMS.linkDistance;
         const tension = 1 / (1 + forcesRef.current.centerForce * 15);
         const spread = Math.sqrt(forcesRef.current.repelForce / DEFAULT_FORCE_PARAMS.repelForce);
-        const amplitude = (staticGraph ? Math.min(8, 3.2 / cam.zoom) : 1.25) * tension * spread;
+        const amplitude = (staticGraph ? Math.min(9.5, 4.0 / cam.zoom) : 2.6) * tension * spread;
         const desiredSpread = staticGraph
           ? Math.max(-16, Math.min(16, 18 * (spread - 1) + 20 * (distance - 1)
             - 230 * (forcesRef.current.centerForce - DEFAULT_FORCE_PARAMS.centerForce)))
@@ -793,7 +824,10 @@ export function ObsidianForceGraph({
         forceSettling = Math.abs(desiredSpread - clusterSpread) > 0.15;
         for (const node of visibleNodes) {
           if (node.id === pinnedId) continue;
-          const phase = timeSec * 0.78 + (node.domainIndex ?? GROUP_PHASE[node.kind]) * 1.05;
+          const starSeed = node.driftPhase ?? 0;
+          const starRate = 0.42 + ((starSeed * 1.7) % 0.36);
+          const starPhase = timeSec * starRate + starSeed;
+          const clusterPhase = timeSec * 0.32 + (node.domainIndex ?? GROUP_PHASE[node.kind]) * 1.05;
           const pull = reaction?.neighbors.has(node.id) ? reaction.offset : null;
           const domainHub = staticGraph && node.domainIndex !== undefined ? domainHubsRef.current.get(node.domainIndex) : null;
           const dx = node.x - (domainHub?.x ?? 0);
@@ -801,8 +835,8 @@ export function ObsidianForceGraph({
           const radialShift = Math.abs(clusterSpread) > 0.01 && node.kind !== "hub"
             ? clusterSpread / (Math.hypot(dx, dy) + 90) : 0;
           lastPositions.set(node.id, {
-            x: node.x + dx * radialShift + Math.sin(phase + node.y * 0.002) * amplitude * distance + (pull?.x ?? 0),
-            y: node.y + dy * radialShift + Math.cos(phase + node.x * 0.002) * amplitude + (pull?.y ?? 0),
+            x: node.x + dx * radialShift + (Math.sin(starPhase) * 0.72 + Math.sin(clusterPhase) * 0.28) * amplitude * distance + (pull?.x ?? 0),
+            y: node.y + dy * radialShift + (Math.cos(starPhase * 0.89 + 0.6) * 0.72 + Math.cos(clusterPhase) * 0.28) * amplitude + (pull?.y ?? 0),
           });
         }
       }
@@ -829,8 +863,8 @@ export function ObsidianForceGraph({
       ctx.translate(width / 2 + cam.x, height / 2 + cam.y);
       ctx.scale(cam.zoom, cam.zoom);
 
-      // Batch ordinary edges on compact canvases to reduce raster calls.
-      const edgePaths = compact && staticGraph ? new Map<string, { path: Path2D; width: number; color: string }>() : null;
+      // Batch ordinary edges on static/large canvases to reduce raster calls across desktop & mobile.
+      const edgePaths = staticGraph ? new Map<string, { path: Path2D; width: number; color: string }>() : null;
       // 1. Draw edges (pure monochrome ThinkingOrb hairlines with ambient causal pulses)
       for (let eIdx = 0; eIdx < visibleEdges.length; eIdx += 1) {
         const edge = visibleEdges[eIdx];
@@ -994,17 +1028,43 @@ export function ObsidianForceGraph({
         if (birthTs !== undefined && birthElapsed >= NEW_NODE_INDICATOR_MS) {
           birthFlashRef.current.delete(node.id);
         }
-        const spawnTs = spawnTimesRef.current.get(node.id) ?? 0;
-        const spawnProgress = reducedMotion ? 1 : Math.max(0, Math.min(1, (timeMs - spawnTs) / 650));
+        const flashWeight = !reducedMotion && birthTs !== undefined && birthElapsed < NEW_NODE_INDICATOR_MS
+          ? Math.pow(1 - birthElapsed / NEW_NODE_INDICATOR_MS, 1.35)
+          : 0;
+
+        let spawnProgress = 1;
+        if (!reducedMotion) {
+          const nodeSpawnTs = spawnTimesRef.current.get(node.id);
+          if (nodeSpawnTs !== undefined) {
+            spawnProgress = Math.max(0, Math.min(1, (timeMs - nodeSpawnTs) / 650));
+          } else if (entranceStartedAtRef.current > 0) {
+            const stagger = ((node.driftPhase ?? 0) / (Math.PI * 2)) * 220;
+            spawnProgress = Math.max(0, Math.min(1, (timeMs - entranceStartedAtRef.current - stagger) / 620));
+          }
+        }
+        const invSpawn = 1 - spawnProgress;
+        const popScale = spawnProgress >= 1 ? 1 : 1 - invSpawn * invSpawn * (2.2 * invSpawn - 1.2) * 0.85;
+        const fadeAlpha = spawnProgress >= 1 ? 1 : 1 - invSpawn * invSpawn * invSpawn;
+        if (!reducedMotion && spawnProgress >= 1 && focusId === null && !node.dim) {
+          alpha *= 0.88 + 0.12 * Math.sin(timeSec * 1.15 + (node.driftPhase ?? 0) * 2.0);
+        }
+        alpha *= fadeAlpha;
+        if (flashWeight > 0) {
+          alpha = Math.max(alpha, (0.94 * flashWeight + alpha * (1 - flashWeight)) * fadeAlpha);
+        }
+        if (alpha <= 0.01) continue;
+
         const radius = staticGraph && !isFocused && !isCascade && node.kind !== "hub"
           ? Math.min(node.radius, 3.6 / Math.sqrt(cam.zoom)) : node.radius;
-        const drawR = radius * (1 + focusBlend * 0.22) * (0.55 + 0.45 * (1 - (1 - spawnProgress) ** 3));
-        if (!reducedMotion && birthElapsed < NEW_NODE_INDICATOR_MS) {
+        const drawR = radius * (1 + focusBlend * 0.22 + flashWeight * 0.35) * popScale;
+        const nodeFillRgba = mixHexToRgba(baseHex, NEW_NODE_ACCENT, flashWeight, alpha);
+
+        if (flashWeight > 0) {
           const progress = birthElapsed / NEW_NODE_INDICATOR_MS;
           ctx.beginPath();
-          ctx.arc(position.x, position.y, drawR + 4 + progress * 9, 0, Math.PI * 2);
-          ctx.strokeStyle = hexToRgba(NEW_NODE_ACCENT, (1 - progress) * 0.35);
-          ctx.lineWidth = 1 / cam.zoom;
+          ctx.arc(position.x, position.y, drawR + 3.5 + progress * 11, 0, Math.PI * 2);
+          ctx.strokeStyle = hexToRgba(NEW_NODE_HALO, (1 - progress) * 0.52);
+          ctx.lineWidth = (1.1 + flashWeight * 0.5) / cam.zoom;
           ctx.stroke();
         }
 
@@ -1037,7 +1097,7 @@ export function ObsidianForceGraph({
           ctx.lineTo(position.x, position.y + d);
           ctx.lineTo(position.x - d, position.y);
           ctx.closePath();
-          ctx.fillStyle = hexToRgba(baseHex, alpha);
+          ctx.fillStyle = nodeFillRgba;
           ctx.fill();
           ctx.strokeStyle = "rgba(9, 9, 11, 0.9)";
           ctx.lineWidth = 1 / cam.zoom;
@@ -1046,16 +1106,16 @@ export function ObsidianForceGraph({
           // Hollow monochrome ring dot
           ctx.beginPath();
           ctx.arc(position.x, position.y, drawR, 0, Math.PI * 2);
-          ctx.fillStyle = "#09090b";
+          ctx.fillStyle = flashWeight > 0.15 ? mixHexToRgba("#09090b", NEW_NODE_ACCENT, flashWeight * 0.45, alpha) : "#09090b";
           ctx.fill();
-          ctx.strokeStyle = hexToRgba(baseHex, alpha);
+          ctx.strokeStyle = nodeFillRgba;
           ctx.lineWidth = 1.45 / cam.zoom;
           ctx.stroke();
         } else {
           // Crisp point-cloud circle (Hub / Rule / Causal)
           ctx.beginPath();
           ctx.arc(position.x, position.y, drawR, 0, Math.PI * 2);
-          ctx.fillStyle = hexToRgba(baseHex, alpha);
+          ctx.fillStyle = nodeFillRgba;
           ctx.fill();
           ctx.strokeStyle = "rgba(9, 9, 11, 0.88)";
           ctx.lineWidth = 1 / cam.zoom;
@@ -1129,11 +1189,12 @@ export function ObsidianForceGraph({
       markGraphTiming("draw:end");
       frameCost = frameCost * 0.8 + (performance.now() - drawStartedAt) * 0.2;
 
-      if (cameraSettling || focusBlendSettling || reactionSettling || forceSettling
+      const animatingEntrance = !reducedMotion && timeMs < activeFlashUntilRef.current;
+      if (cameraSettling || focusBlendSettling || reactionSettling || forceSettling || animatingEntrance
         || (!reducedMotion && !staticGraph && simNodes.length > 0)) {
         scheduleDraw();
       } else if (!reducedMotion && visibleNodes.length > 0) {
-        const interval = Math.max(55, Math.min(280, Math.ceil(frameCost * 8)));
+        const interval = Math.max(33, Math.min(130, Math.ceil(frameCost * 3.8)));
         idleTimer = window.setTimeout(scheduleDraw, interval);
       }
     };
