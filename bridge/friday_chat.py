@@ -5,6 +5,7 @@ import base64
 import contextvars
 from datetime import datetime, timedelta, timezone
 import hashlib
+import io
 import json
 import logging
 import os
@@ -2714,6 +2715,96 @@ def _build_local_brain_reply(
     )
 
 
+def _encode_pil_image(img: Any, *, prefer_png: bool = False) -> tuple[str, str]:
+    """Encode a PIL Image to (mime_type, base64_str) with crisp quality and bounded size."""
+    buf = io.BytesIO()
+    if prefer_png:
+        img.save(buf, format="PNG", optimize=True)
+        return "image/png", base64.b64encode(buf.getvalue()).decode("ascii")
+    rgb = img.convert("RGB") if getattr(img, "mode", "") != "RGB" else img
+    rgb.save(buf, format="JPEG", quality=92, optimize=True)
+    return "image/jpeg", base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _prepare_vision_image_tiles(
+    raw_bytes: bytes,
+    mime_type: str,
+    b64_fallback: str,
+    filename: str,
+) -> tuple[list[tuple[str, str, str]], str]:
+    """Build overview + zoomed spatial tiles for wide/tall/dense images (HUDs, screenshots, charts).
+
+    Returns ([(mime, b64, label), ...], meta_summary). Always caps to <= 4 tiles.
+    """
+    default_tile = (mime_type or "image/png", b64_fallback, f"Full overview ({filename})")
+    if not raw_bytes:
+        return [default_tile], ""
+    try:
+        from PIL import Image
+    except Exception:
+        return [default_tile], ""
+
+    try:
+        with Image.open(io.BytesIO(raw_bytes)) as src:
+            w, h = src.size
+            if w <= 0 or h <= 0:
+                return [default_tile], ""
+            aspect = w / float(h)
+            resampling = getattr(Image, "Resampling", Image).LANCZOS
+            prefer_png = (mime_type or "").lower() == "image/png" and (w * h <= 900_000)
+
+            # Overview frame (keep crisp up to 1600px longest side)
+            if max(w, h) > 1600:
+                scale = 1600.0 / max(w, h)
+                overview_img = src.resize((max(1, int(w * scale)), max(1, int(h * scale))), resampling)
+                ov_mime, ov_b64 = _encode_pil_image(overview_img, prefer_png=False)
+            else:
+                ov_mime, ov_b64 = mime_type or "image/png", b64_fallback
+
+            tiles: list[tuple[str, str, str]] = [
+                (ov_mime, ov_b64, f"Full overview ({w}x{h})"),
+            ]
+
+            def _add_crop(box: tuple[int, int, int, int], label: str) -> None:
+                crop = src.crop(box)
+                cw, ch = crop.size
+                # Upscale compact HUD/icon strips so tiny icons & numbers stay legible
+                if min(cw, ch) < 340 and max(cw, ch) < 1200:
+                    up = min(2.2, 360.0 / max(1, min(cw, ch)))
+                    crop = crop.resize((max(1, int(cw * up)), max(1, int(ch * up))), resampling)
+                elif max(cw, ch) > 1280:
+                    down = 1280.0 / max(cw, ch)
+                    crop = crop.resize((max(1, int(cw * down)), max(1, int(ch * down))), resampling)
+                c_mime, c_b64 = _encode_pil_image(crop, prefer_png=prefer_png)
+                tiles.append((c_mime, c_b64, label))
+
+            if aspect >= 2.05 and w >= 520:
+                # Wide strip (e.g., game HUD, toolbar, wide chart): 3 overlapping horizontal zoom zones
+                overlap = int(w * 0.08)
+                third = w // 3
+                _add_crop((0, 0, min(w, third + overlap), h), "Left zone (zoomed detail)")
+                _add_crop((max(0, third - overlap), 0, min(w, 2 * third + overlap), h), "Center zone (zoomed detail)")
+                _add_crop((max(0, 2 * third - overlap), 0, w, h), "Right zone (zoomed detail)")
+            elif aspect <= 0.52 and h >= 720:
+                # Tall screenshot (e.g., mobile screen, long thread, receipt): 3 overlapping vertical zones
+                overlap = int(h * 0.08)
+                third = h // 3
+                _add_crop((0, 0, w, min(h, third + overlap)), "Top zone (zoomed detail)")
+                _add_crop((0, max(0, third - overlap), w, min(h, 2 * third + overlap)), "Middle zone (zoomed detail)")
+                _add_crop((0, max(0, 2 * third - overlap), w, h), "Bottom zone (zoomed detail)")
+            elif w >= 1400 and h >= 900:
+                # High-res desktop screenshot: add center + bottom-half detail crops
+                _add_crop((w // 6, h // 6, (w * 5) // 6, (h * 5) // 6), "Center focus (zoomed detail)")
+                _add_crop((0, h // 2, w, h), "Lower half (zoomed detail)")
+
+            meta = f"{w}x{h}"
+            if len(tiles) > 1:
+                meta += f", {len(tiles) - 1} zoomed detail tiles"
+            return tiles[:4], meta
+    except Exception:
+        return [default_tile], ""
+
+
 async def _inspect_inline_with_router(
     mime_type: str,
     b64_data: str,
@@ -2725,7 +2816,7 @@ async def _inspect_inline_with_router(
     execution_budget: ExecutionBudget | None = None,
     additional_images: list[tuple[str, str, str]] | None = None,
 ) -> str:
-    """Analyze uploaded image frames via Ariaseta; audio transcription stays in Voice."""
+    """Analyze uploaded image frames via Ariaseta with high-detail visual inspection; audio stays in Voice."""
     if os.getenv("PYTEST_CURRENT_TEST"):
         return ""
     provider = resolve_provider_config(override_url, override_key, override_model)
@@ -2733,55 +2824,65 @@ async def _inspect_inline_with_router(
         return ""
     base_url = str(provider["base_url"]).rstrip("/")
     api_key = str(provider["api_key"])
-    models = list(provider.get("models") or ["deepseek-v4.1-flash:fast", "deepseek-v4.1-flash-1017", "deepseek-v4-flash", "deepseek-flash"])
+    vision_override = (os.getenv("FRIDAY_VISION_MODEL") or "").strip()
+    base_models = list(provider.get("models") or ["deepseek-v4.1-flash:fast", "deepseek-v4.1-flash-1017", "deepseek-v4-flash", "deepseek-flash"])
+    models = ([vision_override] + [m for m in base_models if m != vision_override]) if vision_override else base_models
+    image_inputs = [(mime_type, b64_data, filename), *(additional_images or [])][:4]
     prompt_text = (
-        f"Inspect this attached image '{filename}' carefully so Friday can answer Bleu's request.\n"
-        f"User question context: {user_prompt or 'Describe and transcribe all key content, code, error text, numbers, formulas, or slide text concisely.'}\n"
-        "Output dense plain factual observations and verbatim visible error/code/numbers if present."
+        f"Perform a thorough high-detail visual inspection of '{filename}' so Friday can answer Bleu's request accurately.\n"
+        f"User question context: {user_prompt or 'Analyze everything visible in detail.'}\n"
+        "Instructions:\n"
+        "1. Identify the exact scene/interface type (e.g., game HUD, IDE/code, chart/diagram, spreadsheet, document, photo).\n"
+        "2. Inspect visual icons, item slots, portraits, badges, bars, colors, and spatial zones left-to-right — do NOT rely only on text.\n"
+        "3. Transcribe all visible numbers, stats, labels, code, error text, and formulas verbatim.\n"
+        "4. If zoomed detail crops are provided, cross-check small icons/items against them and clearly note confidence if anything remains genuinely blurry."
     )
-    image_inputs = [(mime_type, b64_data, filename), *(additional_images or [])]
+    content_parts: list[dict[str, Any]] = [{"type": "text", "text": prompt_text}]
+    for idx, (image_mime, image_b64, image_label) in enumerate(image_inputs, start=1):
+        if len(image_inputs) > 1:
+            content_parts.append({"type": "text", "text": f"[View {idx}: {image_label}]"})
+        content_parts.append(
+            {
+                "type": "image_url",
+                "image_url": {
+                    "url": f"data:{image_mime};base64,{image_b64}",
+                    "detail": "high",
+                },
+            }
+        )
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
         "User-Agent": "aoi/1.0",
     }
     try:
-        timeout = 22.0
+        timeout = 24.0
         if execution_budget is not None:
             timeout = min(timeout, execution_budget.remaining_seconds())
             if timeout <= 0:
                 return ""
         async with httpx.AsyncClient(timeout=timeout) as client:
             for model_id in models[:4]:
-                output_limit = 1024
+                output_limit = 1400
                 if execution_budget is not None:
                     if not execution_budget.reserve_call("tool"):
                         break
                     request_id = execution_budget.current_request_id
                     output_limit = execution_budget.reserve_output_tokens(
                         model_id,
-                        1024,
+                        1400,
                         request_id=request_id,
                     )
                     if output_limit <= 0:
                         break
                 payload = {
                     "model": model_id,
-                    "temperature": 0.2,
+                    "temperature": 0.15,
                     "max_tokens": output_limit,
                     "messages": [
                         {
                             "role": "user",
-                            "content": [
-                                {"type": "text", "text": prompt_text},
-                                *[
-                                    {
-                                        "type": "image_url",
-                                        "image_url": {"url": f"data:{image_mime};base64,{image_b64}"},
-                                    }
-                                    for image_mime, image_b64, _image_label in image_inputs[:4]
-                                ],
-                            ],
+                            "content": content_parts,
                         }
                     ],
                 }
@@ -3101,10 +3202,19 @@ async def _analyze_attachments(
             continue
 
         if is_image:
-            ocr_text = ""
-            ocr_meta = ""
-            ocr_denied = False
-            if raw_bytes:
+            tiles, image_meta = await asyncio.to_thread(
+                _prepare_vision_image_tiles,
+                raw_bytes,
+                mime or "image/png",
+                b64_raw,
+                name,
+            )
+            primary_mime, primary_b64, _primary_label = tiles[0]
+            extra_tiles = tiles[1:]
+
+            async def _run_local_ocr() -> tuple[str, str, bool]:
+                if not raw_bytes:
+                    return "", "", False
                 try:
                     from ocr_engine import ocr_image_bytes
 
@@ -3114,22 +3224,30 @@ async def _analyze_attachments(
                         resource_coordinator=resource_coordinator,
                     )
                     if ocr_res.get("ok") and ocr_res.get("text"):
-                        ocr_text = str(ocr_res["text"]).strip()
-                        ocr_meta = f" ({ocr_res.get('engine', 'rapidocr')}, conf {ocr_res.get('avg_confidence', 0)})"
+                        return (
+                            str(ocr_res["text"]).strip(),
+                            f" ({ocr_res.get('engine', 'rapidocr')}, conf {ocr_res.get('avg_confidence', 0)})",
+                            False,
+                        )
                 except ResourceAdmissionDenied:
-                    ocr_denied = True
+                    return "", "", True
                 except Exception:
-                    pass
+                    return "", "", False
+                return "", "", False
 
-            vision_notes = await _inspect_inline_with_router(
-                mime or "image/png",
-                b64_raw,
-                name,
-                user_prompt,
-                override_url=override_url,
-                override_key=override_key,
-                override_model=override_model,
-                execution_budget=execution_budget,
+            (ocr_text, ocr_meta, ocr_denied), vision_notes = await asyncio.gather(
+                _run_local_ocr(),
+                _inspect_inline_with_router(
+                    primary_mime,
+                    primary_b64,
+                    name,
+                    user_prompt,
+                    override_url=override_url,
+                    override_key=override_key,
+                    override_model=override_model,
+                    execution_budget=execution_budget,
+                    additional_images=extra_tiles,
+                ),
             )
             parts: list[str] = []
             if ocr_text:
@@ -3137,12 +3255,13 @@ async def _analyze_attachments(
             elif ocr_denied:
                 parts.append("**OCR skipped: resource admission denied.**")
             if vision_notes:
-                parts.append(f"**Visual Analysis (Ariaseta Router):**\n{vision_notes}")
+                parts.append(f"**High-Detail Visual Analysis (Ariaseta Router):**\n{vision_notes}")
+            header_meta = f" ({image_meta})" if image_meta else ""
             if parts:
-                sections.append(f"### Image Attachment: {name}\n" + "\n\n".join(parts))
+                sections.append(f"### Image Attachment: {name}{header_meta}\n" + "\n\n".join(parts))
             else:
                 sections.append(
-                    f"### Image Attached: {name} ({mime}) — no readable text detected via local OCR or router vision."
+                    f"### Image Attached: {name} ({mime}{', ' + image_meta if image_meta else ''}) — no readable text detected via local OCR or router vision."
                 )
             continue
 

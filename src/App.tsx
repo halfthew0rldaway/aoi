@@ -62,6 +62,29 @@ interface SurfaceErrorBoundaryState {
   error: Error | null;
 }
 
+export const CHUNK_RELOAD_STORAGE_KEY = "aoi.chunkReloadAt.v1";
+
+function isStaleChunkError(error: Error | null | undefined): boolean {
+  const msg = error?.message ?? "";
+  return /Failed to fetch dynamically imported module|Importing a module script failed|Loading chunk [\w-]+ failed|error loading dynamically imported module/i.test(
+    msg,
+  );
+}
+
+function reloadOnceForStaleChunk(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const now = Date.now();
+    const last = Number(window.sessionStorage.getItem(CHUNK_RELOAD_STORAGE_KEY) || "0");
+    if (now - last < 15_000) return false;
+    window.sessionStorage.setItem(CHUNK_RELOAD_STORAGE_KEY, String(now));
+    window.location.reload();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export class SurfaceErrorBoundary extends React.Component<
   SurfaceErrorBoundaryProps,
   SurfaceErrorBoundaryState
@@ -72,6 +95,12 @@ export class SurfaceErrorBoundary extends React.Component<
     return { error };
   }
 
+  componentDidCatch(error: Error): void {
+    if (isStaleChunkError(error)) {
+      reloadOnceForStaleChunk();
+    }
+  }
+
   componentDidUpdate(prevProps: SurfaceErrorBoundaryProps): void {
     if (prevProps.resetKey !== this.props.resetKey && this.state.error) {
       this.setState({ error: null });
@@ -79,12 +108,17 @@ export class SurfaceErrorBoundary extends React.Component<
   }
 
   private handleReset = (): void => {
+    if (isStaleChunkError(this.state.error) && typeof window !== "undefined") {
+      window.location.reload();
+      return;
+    }
     this.setState({ error: null });
     this.props.onReset?.();
   };
 
   render(): React.ReactNode {
     if (this.state.error) {
+      const staleChunk = isStaleChunkError(this.state.error);
       return (
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 p-6">
           <div
@@ -93,10 +127,12 @@ export class SurfaceErrorBoundary extends React.Component<
           >
             <div className="flex items-center gap-2 font-medium text-[#dc2626]">
               <AlertTriangle className="size-4 shrink-0" />
-              <span>Surface Render Error</span>
+              <span>{staleChunk ? "App Updated — Refresh Required" : "Surface Render Error"}</span>
             </div>
             <p className="mt-2 font-mono text-[#8e8e93]">
-              {this.state.error.message || "Unexpected rendering failure."}
+              {staleChunk
+                ? "A newer version of AOI was just deployed. Reload to load the latest interface."
+                : this.state.error.message || "Unexpected rendering failure."}
             </p>
             <button
               type="button"
@@ -104,7 +140,7 @@ export class SurfaceErrorBoundary extends React.Component<
               className="mt-3 inline-flex items-center gap-1.5 rounded border border-white/[0.16] bg-[#141419] px-3 py-1.5 text-xs text-[#ededec] transition-colors duration-150 hover:border-white/[0.32]"
             >
               <RotateCcw className="size-3.5" />
-              <span>Recover Surface</span>
+              <span>{staleChunk ? "Reload AOI" : "Recover Surface"}</span>
             </button>
           </div>
         </div>

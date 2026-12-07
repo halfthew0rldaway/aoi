@@ -11,6 +11,7 @@ import {
   Eye,
   Folder,
   Mail,
+  Maximize2,
   FileText,
   RefreshCw,
   Scale,
@@ -42,7 +43,7 @@ export interface ChatMessageRowProps {
   onPushToPocketDock: (msg: ChatMessageRecord) => void;
   onOpenReference?: (reference: ChatReference) => void;
   onOpenArtifact: (artifact: ArtifactPreviewSelection, messageId?: string) => void;
-  onOpenLightbox?: (media: { url: string; name: string; sizeBytes?: number }) => void;
+  onOpenLightbox?: (media: { url: string; name: string; mimeType?: string; sizeBytes?: number }) => void;
   onOpenCouncil?: () => void;
 }
 
@@ -107,13 +108,35 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
             <div className="flex flex-wrap justify-end gap-2">
               {msg.attachments.map((att) =>
                 att.previewUrl && att.mimeType.startsWith("video/") ? (
-                  <video
+                  <div
                     key={att.id}
-                    src={att.previewUrl}
-                    controls
-                    playsInline
-                    className="max-h-60 max-w-[340px] rounded-xl border border-[var(--border-default)] bg-black"
-                  />
+                    className="group relative overflow-hidden rounded-xl border border-[var(--border-default)] bg-black"
+                  >
+                    <video
+                      src={att.previewUrl}
+                      controls
+                      playsInline
+                      className="max-h-60 max-w-[340px]"
+                    />
+                    {onOpenLightbox && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onOpenLightbox({
+                            url: att.previewUrl!,
+                            name: att.name,
+                            mimeType: att.mimeType,
+                            sizeBytes: att.sizeBytes,
+                          })
+                        }
+                        aria-label={`Expand ${att.name}`}
+                        title="Open in media viewer"
+                        className="absolute right-2 top-2 inline-flex size-7 items-center justify-center rounded-md border border-white/15 bg-black/70 text-white/85 opacity-0 backdrop-blur-sm transition-opacity hover:bg-black group-hover:opacity-100"
+                      >
+                        <Maximize2 className="size-3.5" />
+                      </button>
+                    )}
+                  </div>
                 ) : att.previewUrl && att.mimeType.startsWith("audio/") ? (
                   <div
                     key={att.id}
@@ -132,17 +155,21 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
                       onOpenLightbox?.({
                         url: att.previewUrl!,
                         name: att.name,
+                        mimeType: att.mimeType,
                         sizeBytes: att.sizeBytes,
                       })
                     }
-                    title={`Click to view ${att.name} full size`}
+                    title={`Click to zoom & inspect ${att.name}`}
                     className="group relative overflow-hidden rounded-xl border border-[var(--border-default)] bg-[#09090b] transition-all hover:border-[var(--accent-signal)]/70 focus:outline-none"
                   >
                     <img
                       src={att.previewUrl}
                       alt={att.name}
-                      className="max-h-64 max-w-[340px] object-contain transition-transform duration-200 group-hover:scale-[1.02]"
+                      className="max-h-72 max-w-[440px] object-contain transition-transform duration-200 group-hover:scale-[1.015]"
                     />
+                    <span className="pointer-events-none absolute right-2 top-2 inline-flex size-6 items-center justify-center rounded-md border border-white/15 bg-black/70 text-white/90 opacity-0 backdrop-blur-sm transition-opacity group-hover:opacity-100">
+                      <Maximize2 className="size-3" />
+                    </span>
                     <span className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-black/80 via-black/45 to-transparent px-2.5 py-1.5 font-mono text-[10px] text-white/90 opacity-0 transition-opacity group-hover:opacity-100">
                       <span className="truncate">{att.name}</span>
                       <span className="shrink-0 text-white/70">

@@ -37,6 +37,11 @@ import {
 import { EngineSettingsDrawer } from "@/components/chat/EngineSettingsDrawer";
 import { useFridayVoice } from "@/components/chat/useFridayVoice";
 import { VoiceSessionOverlay } from "@/components/chat/VoiceSessionOverlay";
+import {
+  AdvancedMediaLightbox,
+  type CroppedInspectPayload,
+  type LightboxMediaItem,
+} from "@/components/media/AdvancedMediaLightbox";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { OrbComposing } from "@/components/ui/thinking-orb";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
@@ -129,20 +134,7 @@ export function FridayChatView({
   const [chatStatus, setChatStatus] = React.useState<ChatStatusResponse | null>(
     null,
   );
-  const [lightboxMedia, setLightboxMedia] = React.useState<{
-    url: string;
-    name: string;
-    sizeBytes?: number;
-  } | null>(null);
-
-  React.useEffect(() => {
-    if (!lightboxMedia) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setLightboxMedia(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [lightboxMedia]);
+  const [lightboxMedia, setLightboxMedia] = React.useState<LightboxMediaItem | null>(null);
 
   const [isStreaming, setIsStreaming] = React.useState(false);
   const [streamError, setStreamError] = React.useState<string | null>(null);
@@ -1507,57 +1499,38 @@ export function FridayChatView({
         onRefreshStatus={() => void refreshChatStatus()}
         onClose={() => setEngineDrawerOpen(false)}
       />
-      {/* Full-Screen Media Lightbox */}
+      {/* Advanced Media Lightbox (Zoom, Pan, Rotate, Gallery & Crop-to-Inspect) */}
       {lightboxMedia && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label={`Preview ${lightboxMedia.name}`}
-          onClick={() => setLightboxMedia(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4 backdrop-blur-sm"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="relative flex max-h-[90vh] max-w-[92vw] flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#0e0e12] shadow-2xl"
-          >
-            <div className="flex items-center justify-between gap-3 border-b border-white/10 px-4 py-2.5 text-xs">
-              <div className="min-w-0">
-                <span className="truncate font-mono text-[var(--text-primary)]">
-                  {lightboxMedia.name}
-                </span>
-                {typeof lightboxMedia.sizeBytes === "number" && (
-                  <span className="ml-2 font-mono text-[10px] text-[var(--text-muted)]">
-                    {Math.max(1, Math.round(lightboxMedia.sizeBytes / 1024))} KB
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-2">
-                <a
-                  href={lightboxMedia.url}
-                  download={lightboxMedia.name}
-                  className="rounded-md border border-white/15 bg-white/5 px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-white/10"
-                >
-                  Download
-                </a>
-                <button
-                  type="button"
-                  onClick={() => setLightboxMedia(null)}
-                  aria-label="Close media preview"
-                  className="inline-flex size-7 items-center justify-center rounded-md border border-white/15 bg-white/5 text-[var(--text-secondary)] hover:text-white"
-                >
-                  <X className="size-3.5" />
-                </button>
-              </div>
-            </div>
-            <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-[#09090b] p-3">
-              <img
-                src={lightboxMedia.url}
-                alt={lightboxMedia.name}
-                className="max-h-[78vh] max-w-[86vw] rounded-lg object-contain"
-              />
-            </div>
-          </div>
-        </div>
+        <AdvancedMediaLightbox
+          media={lightboxMedia}
+          gallery={(activeThread?.messages ?? []).flatMap((m) =>
+            (m.attachments ?? [])
+              .filter((att) => Boolean(att.previewUrl))
+              .map((att) => ({
+                id: att.id,
+                url: att.previewUrl!,
+                name: att.name,
+                mimeType: att.mimeType,
+                sizeBytes: att.sizeBytes,
+              })),
+          )}
+          onSelectMedia={setLightboxMedia}
+          onClose={() => setLightboxMedia(null)}
+          onInspectCrop={(crop: CroppedInspectPayload) => {
+            const draft: DraftAttachment = {
+              id: `crop-${Date.now()}`,
+              name: crop.name,
+              mimeType: crop.mimeType,
+              sizeBytes: crop.sizeBytes,
+              dataBase64: crop.dataBase64,
+              previewUrl: crop.previewUrl,
+            };
+            void handleSendMessage(
+              `Inspect this zoomed crop from ${lightboxMedia.name} in detail — identify every icon, item, label, and number clearly.`,
+              { attachments: [draft] },
+            );
+          }}
+        />
       )}
     </div>
   );
