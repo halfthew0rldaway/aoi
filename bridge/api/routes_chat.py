@@ -6,9 +6,11 @@ import asyncio
 import base64
 import copy
 import json
+import hmac
 import os
 import time
 import uuid
+import urllib.parse
 from datetime import datetime
 from pathlib import Path
 from typing import Any, AsyncIterator
@@ -21,6 +23,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from api.context import AppContext, sse_event as _sse_event
 from api.schemas import *  # noqa: F401,F403
 from chat_execution import TurnLimits
+from chat_references import sign_reference
 from cli_runner import (
     ALLOWED_PROTOCOLS,
     DEFAULT_NODES,
@@ -72,6 +75,67 @@ def build_router(ctx: AppContext) -> APIRouter:
     _artifact_error = ctx.artifact_error
     _artifact_file = ctx.artifact_file
 
+    def reference_key() -> str:
+        return os.getenv("AOI_SESSION_SIGNING_KEY", "").strip() or resolved_token
+
+    def connected_account(account_key: str) -> dict[str, Any] | None:
+        if not account_key or ctx.google_workspace is None:
+            return None
+        return next((account for account in ctx.google_workspace.list_accounts()["accounts"]
+                     if account["account_key"] == account_key and account["connected"] and account["google_sub"]), None)
+
+    @router.post("/api/chat/references/resolve", dependencies=[Depends(require_private_artifact_auth)])
+    async def resolve_chat_reference(body: ChatReferenceRequest) -> dict[str, Any]:
+        ref = body.model_dump()
+        key = reference_key()
+        account = await asyncio.to_thread(connected_account, body.account_key)
+        subject = str(account["google_sub"]) if account else ""
+        expected = sign_reference(key, body.conversation_id, ref, subject) if key else ""
+        if not key or not hmac.compare_digest(body.signature, expected):
+            raise HTTPException(status_code=404, detail="This reference is unavailable or the Google account needs reconnecting.")
+
+        fid = body.source_id
+        record: dict[str, Any] | None = None
+        try:
+            if account and ctx.google_workspace is not None:
+                if body.kind in {"drive_file", "google_doc", "drive_folder"}:
+                    record = await ctx.google_workspace.resolve_drive_item(body.account_key, fid, with_path=body.kind == "drive_folder")
+                elif body.kind == "gmail_message":
+                    record = await ctx.google_workspace.read_gmail_message(body.account_key, message_id=fid)
+                    if record.get("ok"):
+                        email = urllib.parse.quote(str(account.get("email") or ""), safe="")
+                        record["url"] = f"https://mail.google.com/mail/u/{email}/#all/{urllib.parse.quote(fid, safe='')}"
+                elif body.kind == "google_calendar_event":
+                    record = await ctx.google_workspace.resolve_calendar_event(body.account_key, body.calendar_id, fid)
+            elif body.kind == "artifact":
+                artifact = await asyncio.to_thread(_get_artifact_service().get_artifact, fid)
+                record = {"ok": True, "artifact": artifact} if artifact else None
+            elif body.kind == "note" and fid.isdecimal():
+                note = await asyncio.to_thread(second_brain.get_note, int(fid))
+                record = {"ok": True, "title": note["title"], "body": note["content"][:12000]} if note else None
+            elif body.kind == "knowledge" and fid.isdecimal():
+                node = await asyncio.to_thread(intel_engine.get_node, int(fid))
+                record = {"ok": True, "title": node.get("title"), "body": node.get("summary")} if node else None
+            elif body.kind == "saved_content":
+                item = await asyncio.to_thread(personal_os.get_inbox_item, fid)
+                record = {"ok": True, "body": str(item["raw_content"])[:12000]} if item and item.get("status") != "discarded" else None
+            elif body.kind == "research":
+                session = await asyncio.to_thread(web_intel.get_research_session, fid)
+                record = {"ok": True, "title": session.get("topic"), "body": session.get("summary") or session.get("status")} if session else None
+            elif body.kind == "dossier":
+                dossier = await asyncio.to_thread(personal_os.get_research_dossier, fid)
+                record = {"ok": True, "title": dossier.get("topic"), "body": dossier.get("summary")} if dossier else None
+            elif body.kind == "calendar_event":
+                events = await asyncio.to_thread(proactive_engine.list_calendar_events)
+                event = next((item for item in events if str(item.get("id")) == fid), None)
+                record = {"ok": True, "title": event.get("title"), "body": event.get("notes"),
+                          "start_iso": event.get("start_iso"), "end_iso": event.get("end_iso")} if event else None
+        except httpx.HTTPError:
+            raise HTTPException(status_code=503, detail="Google is temporarily unavailable. Try this reference again.") from None
+        if not record or not record.get("ok"):
+            raise HTTPException(status_code=404, detail="This reference is unavailable. Check the source permissions or reconnect the account.")
+        return {**record, "account_label": account["label"] if account else None}
+
     @router.get("/api/chat/status")
     async def get_friday_chat_status(
         x_friday_provider_url: str | None = Header(default=None),
@@ -85,7 +149,7 @@ def build_router(ctx: AppContext) -> APIRouter:
             override_model=x_friday_model,
         )
 
-    @router.post("/api/chat/stream", dependencies=[Depends(require_access)])
+    @router.post("/api/chat/stream", dependencies=[Depends(require_auth)])
     async def post_friday_chat_stream(
         body: ChatStreamRequest,
         x_friday_provider_url: str | None = Header(default=None),
@@ -133,6 +197,15 @@ def build_router(ctx: AppContext) -> APIRouter:
                 conversation_id=conversation_id,
                 turn_id=turn_id,
             ):
+                if event_name == "reference":
+                    key = reference_key()
+                    account_key = str(payload.get("account_key") or "")
+                    account = await asyncio.to_thread(connected_account, account_key) if account_key else None
+                    if not key or (account_key and not account):
+                        continue
+                    payload = {**payload, "conversation_id": conversation_id, "signature": sign_reference(
+                        key, conversation_id, payload, str(account["google_sub"]) if account else "",
+                    )}
                 if event_name == "meta" and isinstance(payload.get("injected_intel_nodes"), list):
                     injected_nodes = payload["injected_intel_nodes"]
                 elif event_name == "done":

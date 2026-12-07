@@ -57,6 +57,24 @@ export function PersonalOSPanel({ onAuthRequired, onAskFriday }: PersonalOSPanel
   const [libraryStatus, setLibraryStatus] = React.useState<string | null>(null);
   const [studyTopic, setStudyTopic] = React.useState("");
   const [studyPack, setStudyPack] = React.useState<Awaited<ReturnType<typeof nexusApi.createStudyPack>> | null>(null);
+  const [googleUpdates, setGoogleUpdates] = React.useState<Awaited<ReturnType<typeof nexusApi.fetchGoogleUpdates>>>();
+  React.useEffect(() => {
+    if (tab !== "today" || IS_JSDOM) return;
+    const controller = new AbortController();
+    const refresh = () => {
+      if (!document.hidden) {
+        void nexusApi.fetchGoogleUpdates(controller.signal).then(setGoogleUpdates).catch(() => {});
+      }
+    };
+    refresh();
+    const timer = window.setInterval(refresh, 120_000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [tab]);
   const [loading, setLoading] = React.useState(false);
 
   const [goalTitle, setGoalTitle] = React.useState("");
@@ -376,6 +394,35 @@ export function PersonalOSPanel({ onAuthRequired, onAskFriday }: PersonalOSPanel
               </div>
             ))}
           </div>
+          {googleUpdates && (googleUpdates.statuses.length > 0 || googleUpdates.items.length > 0 || Boolean(googleUpdates.upcoming?.length)) && (
+            <section aria-label="Google Workspace updates" className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+              <h4 className="text-xs font-semibold text-[var(--text-primary)]">Google Workspace</h4>
+              <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-[var(--text-muted)]">
+                {googleUpdates.statuses.map((status) => (
+                  <span key={status.account_key + status.service}>
+                    {status.account_key === "college_workspace" ? "College" : "Personal"} {status.service === "gmail" ? "Gmail" : status.service === "drive" ? "Drive" : "Calendar"} ? {
+                      status.error ? "Sync will retry" : status.last_success ? formatDeadline(new Date(status.last_success * 1000).toISOString()) : "Waiting for sync"
+                    }
+                  </span>
+                ))}
+              </div>
+              {googleUpdates.items.slice(0, 4).map((item) => (
+                <a key={item.account_key + item.service + item.source_id} href={item.url} target="_blank" rel="noreferrer"
+                  className="flex items-center gap-1.5 text-xs text-[var(--accent-soft)] hover:text-white">
+                  <ExternalLink className="size-3 shrink-0" />
+                  <span className="truncate">{item.title}</span>
+                  <span className="shrink-0 text-[10px] text-[var(--text-muted)]">{item.category.replaceAll("_", " ")}</span>
+                </a>
+              ))}
+              {googleUpdates.upcoming?.slice(0, 3).map((event) => (
+                <div key={event.id} className="flex items-center gap-1.5 text-xs">
+                  {event.url ? <a className="truncate text-[var(--accent-soft)] hover:text-white" href={event.url} target="_blank" rel="noreferrer">{event.title}</a>
+                    : <span className="truncate">{event.title}</span>}
+                  <span className="shrink-0 text-[10px] text-[var(--text-muted)]">{formatDeadline(event.start_iso)}</span>
+                </div>
+              ))}
+            </section>
+          )}
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
             <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
               <div className="flex items-center justify-between">

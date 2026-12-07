@@ -166,6 +166,7 @@ def create_app(
                             intel_engine=ctx.intel_engine,
                             second_brain=ctx.second_brain,
                             vector_engine=ctx.vector_engine,
+                            google_workspace=ctx.google_workspace,
                         )
                     except Exception:
                         pass

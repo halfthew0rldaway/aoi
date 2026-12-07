@@ -79,6 +79,7 @@ TOOL_DOMAIN_MAP: dict[str, str] = {
     "delegate_openclaw_agent": "openclaw",
     "query_ai_leaderboard": "knowledge",
     "search_google_drive_knowledge": "personal_os",
+    "discover_google_drive": "personal_os",
     "get_college_workspace_updates": "campus",
     "google_workspace_status": "personal_os",
     "google_drive_action": "personal_os",

@@ -29,7 +29,7 @@ from api.schemas import (
     GoogleIndexSelectionRequest,
     GoogleOAuthStartRequest,
 )
-from google_workspace import GOOGLE_DOC_MIME, GOOGLE_DRIVE_API, GOOGLE_SLIDE_MIME
+from google_workspace import GOOGLE_DOC_MIME, GOOGLE_DRIVE_API, GOOGLE_SHEET_MIME, GOOGLE_SLIDE_MIME
 
 
 def _resolve_request_origin(request: Request) -> str:
@@ -41,13 +41,20 @@ def _resolve_request_origin(request: Request) -> str:
 def build_router(ctx: AppContext) -> APIRouter:
     router = APIRouter()
     require_auth = ctx.require_auth
-    require_access = ctx.require_access
+    require_private_artifact_auth = ctx.require_private_artifact_auth
 
-    @router.get("/api/google/accounts")
+    @router.get("/api/google/accounts", dependencies=[Depends(require_auth)])
     async def get_google_accounts(request: Request) -> dict[str, Any]:
         assert ctx.google_workspace is not None
         origin = _resolve_request_origin(request)
         return await asyncio.to_thread(ctx.google_workspace.list_accounts, request_origin=origin)
+
+    @router.get("/api/google/updates", dependencies=[Depends(require_auth)])
+    async def get_google_updates() -> dict[str, Any]:
+        from google_monitor import workspace_updates
+
+        assert ctx.google_workspace is not None
+        return await asyncio.to_thread(workspace_updates, ctx.google_workspace)
 
     @router.post("/api/google/accounts/{account_key}/refresh-quota", dependencies=[Depends(require_auth)])
     async def post_google_refresh_quota(account_key: str) -> JSONResponse:
@@ -82,6 +89,7 @@ def build_router(ctx: AppContext) -> APIRouter:
             ctx.google_workspace.start_oauth_flow,
             body.account_key,
             include_write_scope=body.include_write_scope,
+            include_gmail_scope=body.include_gmail_scope,
             include_calendar_scope=body.include_calendar_scope,
             include_calendar_write_scope=body.include_calendar_write_scope,
             include_classroom_scope=body.include_classroom_scope,
@@ -131,7 +139,7 @@ def build_router(ctx: AppContext) -> APIRouter:
         res = await ctx.google_workspace.disconnect_account(account_key)
         return JSONResponse(status_code=200 if res.get("ok") else 422, content=res)
 
-    @router.get("/api/google/calendar/{account_key}/calendars", dependencies=[Depends(require_access)])
+    @router.get("/api/google/calendar/{account_key}/calendars", dependencies=[Depends(require_auth)])
     async def get_google_calendars(account_key: str) -> JSONResponse:
         assert ctx.google_workspace is not None
         res = await ctx.google_workspace.list_calendars(account_key)
@@ -152,7 +160,7 @@ def build_router(ctx: AppContext) -> APIRouter:
         res = await ctx.google_workspace.sync_selected_calendars(account_key)
         return JSONResponse(status_code=200 if res.get("ok") else 422, content=res)
 
-    @router.get("/api/google/drive/{account_key}/files", dependencies=[Depends(require_access)])
+    @router.get("/api/google/drive/{account_key}/files", dependencies=[Depends(require_auth)])
     async def get_google_drive_files(
         account_key: str,
         folder_id: str = Query(default="root"),
@@ -180,76 +188,89 @@ def build_router(ctx: AppContext) -> APIRouter:
         )
         return JSONResponse(status_code=200 if res.get("ok") else 422, content=res)
 
-    @router.get("/api/google/drive/{account_key}/files/{file_id}/preview", dependencies=[Depends(require_access)])
+    @router.get("/api/google/drive/{account_key}/files/{file_id}/preview", dependencies=[Depends(require_auth)])
     async def get_google_drive_preview(account_key: str, file_id: str) -> JSONResponse:
         assert ctx.google_workspace is not None
         res = await ctx.google_workspace.preview_drive_file(account_key, file_id)
         return JSONResponse(status_code=200 if res.get("ok") else 422, content=res)
 
-    @router.get("/api/google/drive/{account_key}/files/{file_id}/preview-rich", dependencies=[Depends(require_access)])
+    @router.get("/api/google/drive/{account_key}/files/{file_id}/preview-rich", dependencies=[Depends(require_auth)])
     async def get_google_drive_preview_rich(account_key: str, file_id: str) -> JSONResponse:
         assert ctx.google_workspace is not None
         res = await ctx.google_workspace.preview_drive_file_rich(account_key, file_id)
         return JSONResponse(status_code=200 if res.get("ok") else 422, content=res)
 
-    @router.get("/api/google/drive/{account_key}/files/{file_id}/stream", dependencies=[Depends(require_access)])
-    async def get_google_drive_stream(account_key: str, file_id: str, request: Request) -> StreamingResponse:
-        """Authenticated Range-capable streaming proxy for Images, PDFs, Video, and Audio.
-        Never buffers large files into VPS RAM and never exposes Google OAuth tokens to the browser.
-        """
+    async def stream_drive_file(
+        account_key: str, file_id: str, request: Request, *, download: bool = False, export: str = "default",
+    ) -> StreamingResponse:
         assert ctx.google_workspace is not None
-        token, err = await ctx.google_workspace._get_valid_access_token(account_key)
-        if err or not token:
-            raise HTTPException(status_code=401 if err == "reauthorization_required" else 422, detail=err or "account_not_connected")
+        account = ctx.google_workspace
+        token, error = await account._get_valid_access_token(account_key)
+        if error or not token:
+            raise HTTPException(status_code=422, detail=error or "account_not_connected")
 
-        # Resolve MIME type first to determine direct media vs Workspace PDF export
-        async with ctx.google_workspace._http_client(timeout=12.0) as meta_client:
-            meta_r = await meta_client.get(
-                f"{GOOGLE_DRIVE_API}/files/{urllib.parse.quote(file_id)}",
-                params={"fields": "id,name,mimeType,size"},
-                headers={"Authorization": f"Bearer {token}"},
+        target_url = f"{GOOGLE_DRIVE_API}/files/{urllib.parse.quote(file_id, safe='')}"
+        headers = {"Authorization": f"Bearer {token}", "Accept-Encoding": "identity"}
+        async with account._http_client(timeout=12.0) as meta_client:
+            result = await meta_client.get(
+                target_url, headers=headers,
+                params={"fields": "id,name,mimeType,trashed,capabilities(canDownload)", "supportsAllDrives": "true"},
             )
-            if meta_r.status_code != 200:
-                raise HTTPException(status_code=meta_r.status_code, detail=f"drive_meta_http_{meta_r.status_code}")
-            meta = meta_r.json() or {}
-
+        if result.status_code != 200:
+            status = result.status_code if result.status_code in {403, 404, 429} else 422
+            raise HTTPException(status_code=status, detail="Google Drive file is unavailable.")
+        meta = result.json()
+        if meta.get("trashed") or meta.get("capabilities", {}).get("canDownload") is False:
+            raise HTTPException(status_code=403, detail="This file does not allow downloads.")
         mime = str(meta.get("mimeType") or "application/octet-stream")
-        safe_name = str(meta.get("name") or file_id).replace('"', "").replace("\n", "")[:140]
-        is_export_pdf = mime in {GOOGLE_DOC_MIME, GOOGLE_SLIDE_MIME}
-        target_url = (
-            f"{GOOGLE_DRIVE_API}/files/{urllib.parse.quote(file_id)}/export?mimeType=application/pdf"
-            if is_export_pdf
-            else f"{GOOGLE_DRIVE_API}/files/{urllib.parse.quote(file_id)}?alt=media"
-        )
-        upstream_headers = {"Authorization": f"Bearer {token}"}
-        range_hdr = request.headers.get("range")
-        if range_hdr and not is_export_pdf:
-            upstream_headers["Range"] = range_hdr
+        name = str(meta.get("name") or file_id)[:180]
+        native = {
+            GOOGLE_DOC_MIME: ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", ".docx"),
+            GOOGLE_SHEET_MIME: ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".xlsx"),
+            GOOGLE_SLIDE_MIME: ("application/vnd.openxmlformats-officedocument.presentationml.presentation", ".pptx"),
+        }
+        if mime in native:
+            export_mime, suffix = (
+                native[mime] if export == "office" else
+                ("text/csv", ".csv") if mime == GOOGLE_SHEET_MIME and download and export == "default" else
+                ("application/pdf", ".pdf")
+            )
+            target_url += "/export"
+            params = {"mimeType": export_mime}
+            name += suffix
+        else:
+            export_mime = None
+            params = {"alt": "media", "supportsAllDrives": "true"}
+            if request.headers.get("range"):
+                headers["Range"] = request.headers["range"]
 
-        client = ctx.google_workspace._http_client(timeout=60.0)
-        req = client.build_request("GET", target_url, headers=upstream_headers)
-        upstream = await client.send(req, stream=True)
+        client = account._http_client(timeout=60.0)
+        try:
+            upstream = await client.send(client.build_request("GET", target_url, params=params, headers=headers), stream=True)
+        except BaseException:
+            await client.aclose()
+            raise
         if upstream.status_code not in {200, 206}:
-            status_code = upstream.status_code
+            status = upstream.status_code
             await upstream.aclose()
             await client.aclose()
-            raise HTTPException(status_code=status_code, detail=f"drive_stream_http_{status_code}")
+            raise HTTPException(status_code=status, detail="Google could not stream this file.")
 
-        resp_headers: dict[str, str] = {
-            "Content-Disposition": f'inline; filename="{safe_name}"',
+        media_type = export_mime or mime
+        inline_mimes = {"application/pdf", "image/jpeg", "image/png", "image/gif", "image/webp", "image/avif"}
+        safe_inline = media_type in inline_mimes or media_type.startswith(("video/", "audio/"))
+        disposition = "attachment" if download or not safe_inline else "inline"
+        resp_headers = {
+            "Content-Disposition": disposition + "; filename*=UTF-8''" + urllib.parse.quote(name, safe=""),
             "Cache-Control": "private, no-store",
             "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "sandbox",
         }
-        for passthrough in ("content-length", "content-range", "accept-ranges"):
-            val = upstream.headers.get(passthrough)
-            if val:
-                resp_headers[passthrough.title()] = val
-        if "Accept-Ranges" not in resp_headers and not is_export_pdf:
-            resp_headers["Accept-Ranges"] = "bytes"
+        for field in ("content-length", "content-range", "accept-ranges"):
+            if field in upstream.headers and (field != "content-length" or not upstream.headers.get("content-encoding")):
+                resp_headers[field] = upstream.headers[field]
 
-        media_type = "application/pdf" if is_export_pdf else (upstream.headers.get("content-type") or mime)
-
-        async def _iter_chunks():
+        async def body():
             try:
                 async for chunk in upstream.aiter_bytes(chunk_size=65536):
                     yield chunk
@@ -257,14 +278,14 @@ def build_router(ctx: AppContext) -> APIRouter:
                 await upstream.aclose()
                 await client.aclose()
 
-        return StreamingResponse(
-            _iter_chunks(),
-            status_code=upstream.status_code,
-            media_type=media_type,
-            headers=resp_headers,
-        )
+        return StreamingResponse(body(), status_code=upstream.status_code,
+                                 media_type=media_type if safe_inline else "application/octet-stream", headers=resp_headers)
 
-    @router.get("/api/google/drive/{account_key}/folders/{folder_id}/stats", dependencies=[Depends(require_access)])
+    @router.get("/api/google/drive/{account_key}/files/{file_id}/stream", dependencies=[Depends(require_auth)])
+    async def get_google_drive_stream(account_key: str, file_id: str, request: Request) -> StreamingResponse:
+        return await stream_drive_file(account_key, file_id, request)
+
+    @router.get("/api/google/drive/{account_key}/folders/{folder_id}/stats", dependencies=[Depends(require_auth)])
     async def get_google_drive_folder_stats(
         account_key: str,
         folder_id: str,
@@ -308,20 +329,11 @@ def build_router(ctx: AppContext) -> APIRouter:
         return JSONResponse(status_code=code, content=res)
 
     @router.get("/api/google/drive/{account_key}/files/{file_id}/download", dependencies=[Depends(require_auth)])
-    async def get_google_drive_download(account_key: str, file_id: str) -> Response:
-        assert ctx.google_workspace is not None
-        raw, filename, media_type, err = await ctx.google_workspace.download_drive_file(account_key, file_id)
-        if err or raw is None:
-            raise HTTPException(status_code=422, detail=err or "download_failed")
-        safe_name = filename.replace('"', "").replace("\n", "")[:140]
-        return Response(
-            content=raw,
-            media_type=media_type or "application/octet-stream",
-            headers={
-                "Content-Disposition": f'attachment; filename="{safe_name}"',
-                "Cache-Control": "private, no-store",
-            },
-        )
+    async def get_google_drive_download(
+        account_key: str, file_id: str, request: Request,
+        export: str = Query(default="default", pattern="^(default|pdf|office)$"),
+    ) -> StreamingResponse:
+        return await stream_drive_file(account_key, file_id, request, download=True, export=export)
 
     @router.post("/api/google/drive/{account_key}/folders", dependencies=[Depends(require_auth)])
     async def post_google_drive_folder(
@@ -378,16 +390,17 @@ def build_router(ctx: AppContext) -> APIRouter:
         code = 200 if res.get("ok") else (403 if res.get("error") == "write_scope_required" else (409 if res.get("error") == "file_already_exists" else 422))
         return JSONResponse(status_code=code, content=res)
 
-    @router.post("/api/google/drive/{account_key}/upload-artifact", dependencies=[Depends(require_auth)])
+    @router.post("/api/google/drive/{account_key}/upload-artifact", dependencies=[Depends(require_private_artifact_auth)])
     async def post_google_drive_upload_artifact(
         account_key: str,
         body: GoogleDriveUploadArtifactRequest,
     ) -> JSONResponse:
         assert ctx.google_workspace is not None
-        art = ctx.artifact_service.get_artifact(body.artifact_id)
+        artifact_service = ctx.get_artifact_service()
+        art = artifact_service.get_artifact(body.artifact_id)
         if not art:
             return JSONResponse(status_code=404, content={"ok": False, "error": "artifact_not_found"})
-        fpath = ctx.artifact_service.resolve_artifact_file(body.artifact_id)
+        fpath = artifact_service.resolve_artifact_file(body.artifact_id)
         if fpath is None or not fpath.is_file():
             return JSONResponse(status_code=404, content={"ok": False, "error": "artifact_file_missing"})
         raw_bytes = await asyncio.to_thread(fpath.read_bytes)
@@ -402,7 +415,7 @@ def build_router(ctx: AppContext) -> APIRouter:
         code = 200 if res.get("ok") else (403 if res.get("error") == "write_scope_required" else (409 if res.get("error") == "file_already_exists" else 422))
         return JSONResponse(status_code=code, content=res)
 
-    @router.get("/api/google/docs/{account_key}/{document_id}", dependencies=[Depends(require_access)])
+    @router.get("/api/google/docs/{account_key}/{document_id}", dependencies=[Depends(require_auth)])
     async def get_google_doc(account_key: str, document_id: str) -> JSONResponse:
         assert ctx.google_workspace is not None
         res = await ctx.google_workspace.read_google_doc(account_key, document_id)
@@ -421,7 +434,7 @@ def build_router(ctx: AppContext) -> APIRouter:
         code = 200 if res.get("ok") else (403 if res.get("error") == "write_scope_required" else (409 if res.get("error") == "file_already_exists" else 422))
         return JSONResponse(status_code=code, content=res)
 
-    @router.get("/api/google/gmail/{account_key}/messages", dependencies=[Depends(require_access)])
+    @router.get("/api/google/gmail/{account_key}/messages", dependencies=[Depends(require_auth)])
     async def get_google_gmail_messages(
         account_key: str,
         q: str = Query(default="newer_than:14d", max_length=200),
@@ -432,12 +445,33 @@ def build_router(ctx: AppContext) -> APIRouter:
         code = 200 if res.get("ok") else (403 if res.get("error") == "gmail_scope_required" else 422)
         return JSONResponse(status_code=code, content=res)
 
-    @router.get("/api/google/gmail/{account_key}/messages/{message_id}", dependencies=[Depends(require_access)])
+    @router.get("/api/google/gmail/{account_key}/messages/{message_id}", dependencies=[Depends(require_auth)])
     async def get_google_gmail_message_detail(account_key: str, message_id: str) -> JSONResponse:
         assert ctx.google_workspace is not None
         res = await ctx.google_workspace.read_gmail_message(account_key, message_id=message_id)
         code = 200 if res.get("ok") else (403 if res.get("error") == "gmail_scope_required" else 422)
         return JSONResponse(status_code=code, content=res)
+
+    @router.get("/api/google/gmail/{account_key}/messages/{message_id}/attachments/{attachment_id}",
+                dependencies=[Depends(require_private_artifact_auth)])
+    async def get_google_gmail_attachment(account_key: str, message_id: str, attachment_id: str) -> Response:
+        assert ctx.google_workspace is not None
+        try:
+            result = await ctx.google_workspace.download_gmail_attachment(account_key, message_id, attachment_id)
+        except (httpx.HTTPError, ValueError, KeyError):
+            raise HTTPException(status_code=502, detail="Attachment temporarily unavailable.") from None
+        if not result.get("ok"):
+            raise HTTPException(status_code=422, detail=result["error"])
+        mime = result["mime_type"]
+        return Response(
+            content=result["content"],
+            media_type=mime if mime in {"image/jpeg", "image/png", "image/gif", "image/webp"} else "application/octet-stream",
+            headers={
+                "Content-Disposition": "attachment; filename*=UTF-8''" + urllib.parse.quote(result["name"], safe=""),
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     @router.post("/api/google/calendar/{account_key}/events", dependencies=[Depends(require_auth)])
     async def post_google_calendar_event(
@@ -491,7 +525,7 @@ def build_router(ctx: AppContext) -> APIRouter:
         code = 200 if res.get("ok") else (403 if res.get("error") == "calendar_write_scope_required" else 422)
         return JSONResponse(status_code=code, content=res)
 
-    @router.get("/api/google/index", dependencies=[Depends(require_access)])
+    @router.get("/api/google/index", dependencies=[Depends(require_auth)])
     async def get_google_index(account_key: str | None = Query(default=None)) -> dict[str, Any]:
         assert ctx.google_workspace is not None
         return await asyncio.to_thread(ctx.google_workspace.list_index_selections, account_key)
@@ -522,7 +556,7 @@ def build_router(ctx: AppContext) -> APIRouter:
         assert ctx.google_workspace is not None
         return await asyncio.to_thread(ctx.google_workspace.remove_indexed_document, account_key, file_id)
 
-    @router.get("/api/google/knowledge/search", dependencies=[Depends(require_access)])
+    @router.get("/api/google/knowledge/search", dependencies=[Depends(require_auth)])
     async def get_google_knowledge_search(
         q: str = Query(..., min_length=2, max_length=200),
         account_key: str | None = Query(default=None),
@@ -536,7 +570,7 @@ def build_router(ctx: AppContext) -> APIRouter:
             limit=limit,
         )
 
-    @router.get("/api/google/college/overview", dependencies=[Depends(require_access)])
+    @router.get("/api/google/college/overview", dependencies=[Depends(require_auth)])
     async def get_google_college_overview(
         gmail_q: str = Query(default="newer_than:14d", max_length=160),
         days_ahead: int = Query(default=14, ge=1, le=30),

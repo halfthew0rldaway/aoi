@@ -17,6 +17,7 @@ async def run_autonomous_personal_os_cycle(
     intel_engine: Any,
     second_brain: Any,
     vector_engine: Any,
+    google_workspace: Any = None,
 ) -> dict[str, Any]:
     run = ops_engine.start_automation_run("personal_os_cycle", "scheduled")
     if run is None:
@@ -29,6 +30,13 @@ async def run_autonomous_personal_os_cycle(
             compute_mesh=compute_mesh,
             intel_engine=intel_engine,
         )
+        if google_workspace is not None:
+            from google_monitor import poll_workspace
+
+            try:
+                await asyncio.wait_for(poll_workspace(google_workspace), timeout=75)
+            except TimeoutError:
+                pass
         reminder_result = proactive_engine.queue_calendar_reminders(personal_os)
         personal_os.evaluate_proactive_triggers(ops_engine=ops_engine, store=store)
         await personal_os.deliver_proactive_to_telegram(ops_engine, limit=2)

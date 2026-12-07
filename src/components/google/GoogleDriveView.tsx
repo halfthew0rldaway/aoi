@@ -1,5 +1,6 @@
 import * as React from "react";
 import {
+  Activity,
   AlertCircle,
   BookOpen,
   Calendar,
@@ -53,6 +54,7 @@ const LazyGoogleDrivePreviewModal = React.lazy(
 
 export interface GoogleDriveViewProps {
   onAuthRequired: () => void;
+  folderTarget?: import("@/types/nexus").DriveFolderTarget;
   onAskFriday?: (prompt: string) => void;
 }
 
@@ -67,9 +69,9 @@ function fmtBytes(bytes?: number | null): string {
   return `${bytes} B`;
 }
 
-export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveViewProps) {
+export function GoogleDriveView({ onAuthRequired, onAskFriday, folderTarget }: GoogleDriveViewProps) {
   const [accountsResp, setAccountsResp] = React.useState<GoogleAccountsResponse | null>(null);
-  const [selectedKey, setSelectedKey] = React.useState<string>("personal_drive");
+  const [selectedKey, setSelectedKey] = React.useState<string>(folderTarget?.accountKey ?? "personal_drive");
   const [subTab, setSubTab] = React.useState<DriveSubTab>("explorer");
   const [loading, setLoading] = React.useState(true);
   const [busy, setBusy] = React.useState<string | null>(null);
@@ -77,7 +79,7 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
 
   // Explorer state
   const [breadcrumbs, setBreadcrumbs] = React.useState<Array<{ id: string; name: string }>>([
-    { id: "root", name: "My Drive" },
+    { id: "root", name: "My Drive" }, ...(folderTarget?.breadcrumbs ?? []),
   ]);
   const [searchQuery, setSearchQuery] = React.useState("");
   const [driveSection, setDriveSection] = React.useState<"my_drive" | "recent" | "shared" | "starred">("my_drive");
@@ -243,7 +245,7 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
 
   const handleConnect = async (
     includeWrite = false,
-    options?: { includeCalendarScope?: boolean; includeCalendarWriteScope?: boolean; includeClassroomScope?: boolean },
+    options?: { includeGmailScope?: boolean; includeCalendarScope?: boolean; includeCalendarWriteScope?: boolean; includeClassroomScope?: boolean },
   ) => {
     if (!activeAccount) return;
     setBusy("oauth");
@@ -848,6 +850,12 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
                     <span>Enable Calendar</span>
                   </Button>
                 )}
+                {activeAccount.account_key === "personal_drive" && !activeAccount.gmail_access && (
+                  <Button variant="ghost" size="sm" disabled={busy === "oauth"}
+                    onClick={() => void handleConnect(activeAccount.has_write_scope, { includeGmailScope: true })}>
+                    <Mail className="size-3.5" /> Enable Gmail Read
+                  </Button>
+                )}
                 {activeAccount.calendar_access && !activeAccount.calendar_write_access && (
                   <Button
                     variant="ghost"
@@ -880,6 +888,25 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday }: GoogleDriveView
                 >
                   <HardDrive className="size-3.5" />
                   <span>Quota</span>
+                </Button>
+                <Button variant="ghost" size="sm" disabled={busy === "monitoring"}
+                  aria-pressed={activeAccount.auto_sync_enabled}
+                  onClick={async () => {
+                    setBusy("monitoring");
+                    try {
+                      await nexusApi.updateGoogleAccountSettings(activeAccount.account_key, {
+                        auto_sync_enabled: !activeAccount.auto_sync_enabled,
+                      });
+                      await loadAccounts();
+                    } catch (err) {
+                      if (requiresCredentialPrompt(err)) onAuthRequired();
+                      else setBanner({ ok: false, text: err instanceof Error ? err.message : "Could not change monitoring." });
+                    } finally {
+                      setBusy(null);
+                    }
+                  }}>
+                  <Activity className="size-3.5" />
+                  <span>{activeAccount.auto_sync_enabled ? "Pause Workspace Monitoring" : "Enable Workspace Monitoring"}</span>
                 </Button>
                 <Button
                   variant="secondary"

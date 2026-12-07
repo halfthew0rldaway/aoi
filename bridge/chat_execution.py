@@ -337,6 +337,12 @@ _MUTATION_TOOLS = frozenset({"run_deep_research", "digest_url"})
 def tool_policy_for(tool_name: str, arguments: dict[str, Any] | None = None) -> ToolPolicy:
     """Return conservative replay rules; unknown tools are at-most-once."""
     args = arguments if isinstance(arguments, dict) else {}
+    if tool_name in {"google_drive_action", "google_calendar_manage"}:
+        action = str(args.get("action") or "").lower()
+        writes = {"create_folder", "rename", "move", "create_doc", "upload_artifact", "create", "update", "delete"}
+        if action in writes:
+            return ToolPolicy(False, False, False, None, True, False)
+
     if tool_name == "get_research_session":
         return ToolPolicy(False, False, True, None, False, False)
 

@@ -97,6 +97,13 @@ _RADAR_MEM_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 _RADAR_CACHE_TTL_SEC = 240.0
 
 
+def _workspace_write_requested(user_message: str, verbs: str) -> bool:
+    direct = user_message.strip().casefold()
+    if re.search(r"\b(?:do not|don't|never|jangan|tidak usah|nggak usah|gak usah|what if|bagaimana kalau)\b", direct):
+        return False
+    return bool(re.search(r"\b(?:" + verbs + r")\b", direct))
+
+
 async def _get_fast_radar(store: SnapshotStore, force: bool = False) -> dict[str, Any]:
     import time as _t
 
@@ -1939,13 +1946,8 @@ async def _execute_friday_tool_body(
             gw = GoogleWorkspaceEngine(store.workspace_dir, auto_init=True, resource_coordinator=resource_coordinator)
             q_str = str(args.get("query") or "").strip()
             req_acct = str(args.get("account_key") or "").strip() or None
-            if req_acct is None:
-                # If both accounts are connected and indexed, check disambiguation cleanly
-                acct_key, err_obj = gw.resolve_account_for_task(None, task_hint=q_str)
-                if err_obj and err_obj.get("error") == "ambiguous_google_account":
-                    return json.dumps(err_obj, ensure_ascii=False)
-                req_acct = acct_key
             res = gw.search_indexed_knowledge(q_str, account_key=req_acct, limit=int(args.get("limit") or 6))
+            res["results"], res["unverified_or_changed"] = await gw.validate_indexed_hits(res["results"])
             return json.dumps(res, ensure_ascii=False)
 
         if name == "get_college_workspace_updates":
@@ -1968,7 +1970,31 @@ async def _execute_friday_tool_body(
                     if acct.get("connected"):
                         await gw.refresh_storage_quota(str(acct["account_key"]))
                 status_data = gw.list_accounts()
+            from google_monitor import workspace_updates
+
+            status_data["monitoring"] = await asyncio.to_thread(workspace_updates, gw)
             return json.dumps(status_data, ensure_ascii=False)
+
+        if name == "discover_google_drive":
+            from google_workspace import GoogleWorkspaceEngine
+
+            gw = GoogleWorkspaceEngine(store.workspace_dir, auto_init=True, resource_coordinator=resource_coordinator)
+            query = str(args.get("query") or "")
+            academic = bool(re.search(r"\b(kuliah|kampus|capstone|college|academic|classroom|assignment)\b", f"{user_message} {query}", re.I))
+            alternatives = args.get("alternatives")
+            scoped_account = str(args.get("account_key") or "") or None
+            if scoped_account and not re.search(r"(?i)college|workspace|personal|pribadi|kampus|undira", user_message):
+                scoped_account = None
+            result = await gw.discover_drive(
+                account_key=scoped_account,
+                query=query,
+                alternatives=[term for term in alternatives[:3] if isinstance(term, str)] if isinstance(alternatives, list) else None,
+                recent=args.get("view") == "recent",
+                shared=args.get("view") == "shared",
+                mime_filter=str(args.get("mime_filter") or "") or None,
+                academic=academic,
+            )
+            return json.dumps(result, ensure_ascii=False)
 
         if name == "google_drive_action":
             from google_workspace import GoogleWorkspaceEngine
@@ -1976,6 +2002,26 @@ async def _execute_friday_tool_body(
             gw = GoogleWorkspaceEngine(store.workspace_dir, auto_init=True, resource_coordinator=resource_coordinator)
             action = str(args.get("action") or "list").strip().lower()
             req_acct = str(args.get("account_key") or "").strip() or None
+            folder_id = str(args.get("folder_id") or "root")
+            if not req_acct and (action in {"search", "recent", "shared"} or (action == "list" and folder_id == "root")):
+                res = await gw.discover_drive(
+                    query=str(args.get("query") or "") if action == "search" else "",
+                    recent=action == "recent", shared=action == "shared",
+                    mime_filter=str(args.get("mime_filter") or "") or None,
+                    academic=bool(re.search(r"\b(kuliah|kampus|capstone|college)\b", user_message, re.I)),
+                )
+                return json.dumps(res, ensure_ascii=False)
+            writes = {
+                "create_folder": "create|make|buat|bikin",
+                "rename": "rename|ubah nama|ganti nama",
+                "move": "move|pindah|pindahkan",
+                "create_doc": "create|make|buat|bikin",
+                "upload_artifact": "upload|unggah|save|simpan",
+            }
+            if action in writes and not _workspace_write_requested(user_message, writes[action]):
+                return json.dumps({"ok": False, "error": "explicit_drive_write_intent_required"})
+            if not req_acct and (action in {"preview", "read_doc", "create_folder", "rename", "move", "create_doc", "upload_artifact"} or folder_id != "root"):
+                return json.dumps({"ok": False, "error": "source_account_required"})
             hint = f"{args.get('query') or ''} {args.get('name') or ''}".strip()
             acct_key, err_obj = gw.resolve_account_for_task(req_acct, task_hint=hint)
             if err_obj or not acct_key:
@@ -2056,17 +2102,26 @@ async def _execute_friday_tool_body(
 
             gw = GoogleWorkspaceEngine(store.workspace_dir, auto_init=True, resource_coordinator=resource_coordinator)
             action = str(args.get("action") or "search").strip().lower()
+            account_key = str(args.get("account_key") or "") or None
             if action == "read":
-                res = await gw.read_gmail_message(
-                    "college_workspace",
-                    message_id=str(args.get("message_id") or ""),
-                )
+                if not account_key:
+                    return json.dumps({"ok": False, "error": "source_account_required"})
+                res = await gw.read_gmail_message(account_key, message_id=str(args.get("message_id") or ""))
             else:
-                res = await gw.search_gmail_messages(
-                    "college_workspace",
-                    query=str(args.get("query") or "newer_than:14d"),
-                    limit=int(args.get("limit") or 8),
-                )
+                accounts = gw.readable_accounts("gmail", account_key, academic=bool(
+                    re.search(r"\b(kuliah|kampus|dosen|capstone|college|academic)\b", user_message, re.I)
+                ))
+                results = await asyncio.gather(*(
+                    gw.search_gmail_messages(
+                        account["account_key"],
+                        query=str(args.get("query") or "newer_than:14d")[:400],
+                        limit=max(1, min(5, int(args.get("limit") or 5))),
+                    )
+                    for account in accounts
+                ))
+                res = {"ok": any(result["ok"] for result in results), "accounts": results,
+                       "error": None if accounts else "no_authorized_gmail_account",
+                       "trust_level": "untrusted_private_document"}
             return json.dumps(res, ensure_ascii=False)
 
         if name == "google_calendar_manage":
@@ -2076,6 +2131,13 @@ async def _execute_friday_tool_body(
             action = str(args.get("action") or "sync").strip().lower()
             acct_key = str(args.get("account_key") or "college_workspace").strip()
             cal_id = str(args.get("calendar_id") or "primary").strip()
+            writes = {
+                "create": "create|add|schedule|buat|tambah|jadwalkan",
+                "update": "update|reschedule|move|ubah|pindahkan",
+                "delete": "delete|cancel|hapus|batalkan",
+            }
+            if action in writes and not _workspace_write_requested(user_message, writes[action]):
+                return json.dumps({"ok": False, "error": "explicit_calendar_write_intent_required"})
             if action == "sync":
                 res = await gw.sync_selected_calendars(acct_key)
             elif action == "create":

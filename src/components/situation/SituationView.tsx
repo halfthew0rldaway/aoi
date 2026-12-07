@@ -33,6 +33,7 @@ import type {
 } from "@/types/nexus";
 
 export interface SituationViewProps {
+  calendarTarget?: import("@/types/nexus").CalendarReferenceTarget;
   pulse: PulseData | null;
   nodes: NodeInfo[];
   sentinel: SentinelReport | null;
@@ -52,6 +53,7 @@ const IS_JSDOM =
   typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
 
 export function SituationView({
+  calendarTarget,
   pulse,
   nodes,
   sentinel,
@@ -80,7 +82,7 @@ export function SituationView({
   );
   const [radarSyncing, setRadarSyncing] = React.useState(false);
   const [healingDoctor, setHealingDoctor] = React.useState(false);
-  const [commandTab, setCommandTab] = React.useState<"workers" | "calendar">("workers");
+  const [commandTab, setCommandTab] = React.useState<"workers" | "calendar">(calendarTarget ? "calendar" : "workers");
   const [runningWorkerJobId, setRunningWorkerJobId] = React.useState<string | null>(null);
   const [activityDays, setActivityDays] = React.useState<WorkerActivityDay[]>([]);
   const autoSyncedRef = React.useRef(false);
@@ -372,7 +374,7 @@ export function SituationView({
               </div>
             }
           >
-            <LazyAdvancedCalendarView onAuthRequired={onAuthRequired} />
+            <LazyAdvancedCalendarView onAuthRequired={onAuthRequired} referenceTarget={calendarTarget} />
           </React.Suspense>
         )}
       </section>

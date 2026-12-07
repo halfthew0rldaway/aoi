@@ -753,12 +753,53 @@ export type ArtifactCapabilities = {
   max_artifact_bytes: number;
 };
 
+export type ChatReference = {
+  id: string;
+  kind: "drive_file" | "drive_folder" | "google_doc" | "gmail_message" | "google_calendar_event"
+    | "calendar_event" | "artifact" | "note" | "saved_content" | "knowledge" | "dossier" | "research";
+  title: string;
+  source_id: string;
+  account_key: string;
+  calendar_id: string;
+  conversation_id: string;
+  signature: string;
+  account_label?: string | null;
+  mime_type?: string | null;
+  size_bytes?: number | null;
+  modified_time?: string | null;
+};
+
+export type ChatReferenceDetails = {
+  ok: boolean;
+  title?: string;
+  subject?: string;
+  from?: string;
+  date?: string;
+  body?: string;
+  account_label?: string;
+  url?: string | null;
+  start_iso?: string;
+  end_iso?: string;
+  file?: GoogleDriveFileItem;
+  breadcrumbs?: Array<{ id: string; name: string }>;
+  attachment_details?: Array<{ id: string; name: string; mime_type: string; size_bytes: number }>;
+  artifact?: ArtifactRecord;
+};
+
+export type DriveFolderTarget = {
+  accountKey: string;
+  breadcrumbs: Array<{ id: string; name: string }>;
+};
+
+export type CalendarReferenceTarget = { id: string; date: string };
+
 export type ChatMessageRecord = {
   id: string;
   role: "user" | "assistant";
   content: string;
   attachments?: ChatAttachmentMeta[];
   artifacts?: ChatArtifactMeta[];
+  references?: ChatReference[];
   createdAt: number;
   engine?: ChatEngineId;
   model?: string;
@@ -932,6 +973,10 @@ export type ChatStreamEvent =
       data: {
         text: string;
       };
+    }
+  | {
+      type: "reference";
+      data: ChatReference & { turn_id: string };
     }
   | {
       type: "artifact";
@@ -2418,6 +2463,7 @@ export type GoogleDriveFileItem = {
   owner_email?: string | null;
   can_edit?: boolean;
   can_trash?: boolean;
+  can_download?: boolean;
   indexable: boolean;
   selected_for_index: boolean;
   indexed: boolean;

@@ -1,7 +1,7 @@
 import * as React from "react";
 import { DateTime } from "luxon";
 import FullCalendar from "@fullcalendar/react";
-import type { CalendarRef, EventClickInfo, EventDropInfo, EventInput, EventResizeDoneInfo } from "@fullcalendar/react";
+import type { CalendarRef, EventApi, EventClickInfo, EventDropInfo, EventInput, EventResizeDoneInfo } from "@fullcalendar/react";
 import dayGridPlugin from "@fullcalendar/react/daygrid";
 import timeGridPlugin from "@fullcalendar/react/timegrid";
 import listPlugin from "@fullcalendar/react/list";
@@ -201,10 +201,11 @@ function newDraft(start?: string, end?: string, allDay = false): CalendarDraft {
 }
 
 export interface AdvancedCalendarViewProps {
+  referenceTarget?: import("@/types/nexus").CalendarReferenceTarget;
   onAuthRequired: () => void;
 }
 
-export function AdvancedCalendarView({ onAuthRequired }: AdvancedCalendarViewProps) {
+export function AdvancedCalendarView({ onAuthRequired, referenceTarget }: AdvancedCalendarViewProps) {
   const calendarRef = React.useRef<CalendarRef>(null);
   const [snapshot, setSnapshot] = React.useState<UnifiedCalendarSnapshot | null>(null);
   const [accounts, setAccounts] = React.useState<GoogleAccountRecord[]>([]);
@@ -352,7 +353,7 @@ export function AdvancedCalendarView({ onAuthRequired }: AdvancedCalendarViewPro
 
   const taskSourceLabel = snapshot?.task_source === "pocketdock" ? "PocketDock" : "AOI local overlay";
 
-  const openEditor = React.useCallback((event?: EventClickInfo["event"]) => {
+  const openEditor = React.useCallback((event?: EventApi) => {
     if (!event) {
       setSelectedEvent(null);
       setDraft(newDraft());
@@ -415,6 +416,19 @@ export function AdvancedCalendarView({ onAuthRequired }: AdvancedCalendarViewPro
       setDraft(null);
     }
   }, [snapshot?.tasks]);
+
+  const openedReference = React.useRef<string | undefined>(undefined);
+  React.useEffect(() => {
+    if (!referenceTarget || openedReference.current === referenceTarget.id) return;
+    const api = calendarRef.current?.getApi();
+    const target = api?.getEvents().find((event) => (
+      event.id === referenceTarget.id || event.extendedProps.baseId === referenceTarget.id
+    ));
+    if (target) {
+      openedReference.current = referenceTarget.id;
+      openEditor(target);
+    }
+  }, [referenceTarget, snapshot, openEditor]);
 
   const onEventClick = React.useCallback((info: EventClickInfo) => {
     info.jsEvent.preventDefault();
@@ -766,6 +780,7 @@ export function AdvancedCalendarView({ onAuthRequired }: AdvancedCalendarViewPro
                 plugins={PLUGINS}
                 timeZone={TIMEZONE}
                 initialView={initialView}
+                initialDate={referenceTarget?.date}
                 headerToolbarClass="aoi-calendar-toolbar"
                 toolbarTitleClass="aoi-calendar-toolbar-title"
                 buttonClass="aoi-calendar-button"

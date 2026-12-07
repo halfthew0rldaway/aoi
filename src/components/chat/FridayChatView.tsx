@@ -15,6 +15,7 @@ import {
 
 import { ArtifactPreviewDrawer } from "@/components/chat/ArtifactPreviewDrawer";
 import { ChatComposer, type DraftAttachment } from "@/components/chat/ChatComposer";
+import { ChatReferenceDialog } from "@/components/chat/ChatReferenceDialog";
 import { ChatMessageRow } from "@/components/chat/ChatMessageRow";
 export type { DraftAttachment };
 import {
@@ -49,16 +50,24 @@ import type {
   ChatExecutionLimits,
   ChatMessageRecord,
   ChatProviderOverride,
+  ChatReference,
+  ChatReferenceDetails,
+  DriveFolderTarget,
+  CalendarReferenceTarget,
   ChatStatusResponse,
   ChatThread,
   ChatUsageSummaryResponse,
   PulseData,
 } from "@/types/nexus";
 
+const DrivePreview = React.lazy(() => import("@/components/google/GoogleDrivePreviewModal"));
+
 export interface FridayChatViewProps {
   pulse: PulseData | null;
   onAuthRequired: () => void;
   onOpenCouncil?: () => void;
+  onOpenFolder?: (target: DriveFolderTarget) => void;
+  onOpenCalendarEvent?: (target: CalendarReferenceTarget) => void;
   onTasksPushed?: () => void;
   initialDraft?: { id: string; text: string } | null;
   onInitialDraftConsumed?: () => void;
@@ -98,6 +107,8 @@ export function FridayChatView({
   pulse,
   onAuthRequired,
   onOpenCouncil,
+  onOpenFolder,
+  onOpenCalendarEvent,
   onTasksPushed,
   initialDraft = null,
   onInitialDraftConsumed,
@@ -317,6 +328,57 @@ export function FridayChatView({
     },
     [activeThreadId],
   );
+
+  const [activeReference, setActiveReference] = React.useState<{
+    reference: ChatReference;
+    details?: ChatReferenceDetails;
+    error?: string;
+  } | null>(null);
+  const referenceRequest = React.useRef<AbortController | null>(null);
+  React.useEffect(() => () => referenceRequest.current?.abort(), []);
+
+  const closeReference = React.useCallback(() => {
+    referenceRequest.current?.abort();
+    setActiveReference(null);
+  }, []);
+
+  const handleOpenReference = React.useCallback(async (reference: ChatReference) => {
+    referenceRequest.current?.abort();
+    const controller = new AbortController();
+    referenceRequest.current = controller;
+    setActiveReference({ reference });
+    try {
+      const details = await nexusApi.resolveChatReference(reference, controller.signal);
+      if (controller.signal.aborted) return;
+      if (details.file?.is_folder && onOpenFolder) {
+        closeReference();
+        onOpenFolder({
+          accountKey: reference.account_key,
+          breadcrumbs: [
+            ...(details.breadcrumbs ?? []),
+            { id: details.file.id, name: details.file.name },
+          ],
+        });
+      } else if (details.artifact) {
+        closeReference();
+        handleOpenArtifact({
+          ...toChatArtifactMeta(details.artifact), source: "stored",
+          threadId: details.artifact.conversation_id,
+        });
+      } else {
+        setActiveReference({ reference, details });
+      }
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      if (requiresCredentialPrompt(err)) onAuthRequired();
+      setActiveReference({ reference, error: err instanceof Error ? err.message : "Source unavailable." });
+    }
+  }, [closeReference, handleOpenArtifact, onAuthRequired, onOpenFolder]);
+
+  const askAboutReference = (text: string) => {
+    closeReference();
+    setArtifactDraft({ id: makeMessageId(), text });
+  };
 
   const handleRequestArtifactRevision = React.useCallback((artifact: StoredArtifactPreview) => {
     setArtifactDraft({
@@ -578,6 +640,18 @@ export function FridayChatView({
                       }
                     : m,
                 ),
+              );
+            } else if (event.type === "reference") {
+              const { turn_id: turnId, ...reference } = event.data;
+              if (!currentTurnId || turnId !== currentTurnId || reference.conversation_id !== threadId) return;
+              updateThreadMessages(threadId, (prev) =>
+                prev.map((message) => {
+                  if (message.id !== assistantId) return message;
+                  const current = message.references ?? [];
+                  return current.some((item) => item.id === reference.id)
+                    ? message
+                    : { ...message, references: [...current, reference] };
+                }),
               );
             } else if (event.type === "artifact") {
               const record = event.data.artifact;
@@ -1288,6 +1362,7 @@ export function FridayChatView({
                   onRegenerate={handleRegenerate}
                   onPushToPocketDock={handlePushMessageToPocketDock}
                   onOpenArtifact={handleOpenArtifact}
+                  onOpenReference={handleOpenReference}
                   onOpenLightbox={setLightboxMedia}
                   onOpenCouncil={onOpenCouncil}
                 />
@@ -1329,10 +1404,68 @@ export function FridayChatView({
       </div>
 
       {/* Live Split-Screen Artifact Preview Canvas */}
+      {activeReference && (() => {
+        const { reference, details, error } = activeReference;
+        const file = details?.file;
+        if (file && !file.is_folder) {
+          return (
+            <React.Suspense fallback={<ChatReferenceDialog reference={reference} onClose={closeReference} onAsk={() => {}} />}>
+              <DrivePreview
+                accountKey={reference.account_key}
+                accountLabel={details.account_label ?? reference.account_key}
+                file={file}
+                files={[file]}
+                onSelectFile={() => {}}
+                onClose={closeReference}
+                onAskFriday={askAboutReference}
+                onAuthRequired={onAuthRequired}
+                onToggleIndex={async (entry) => {
+                  try {
+                    await nexusApi.setGoogleIndexSelection({
+                      account_key: reference.account_key, target_id: entry.id, target_kind: "file",
+                      name: entry.name, enabled: !entry.selected_for_index,
+                    });
+                    setActiveReference((current) => current?.reference.id === reference.id && current.details
+                      ? { ...current, details: { ...current.details, file: { ...entry, selected_for_index: !entry.selected_for_index } } }
+                      : current);
+                  } catch (err) {
+                    if (requiresCredentialPrompt(err)) onAuthRequired();
+                    setActiveReference({ reference, error: err instanceof Error ? err.message : "Could not update indexing." });
+                  }
+                }}
+              />
+            </React.Suspense>
+          );
+        }
+        const calendarDate = details?.start_iso;
+        return (
+          <ChatReferenceDialog key={reference.id} reference={reference} details={details} error={error}
+            onClose={closeReference}
+            onAsk={() => askAboutReference("Read this Gmail message and explain it: " + reference.title
+              + " (source account " + reference.account_key + ", message ID " + reference.source_id + ").")}
+            onCalendar={calendarDate && onOpenCalendarEvent ? () => {
+              closeReference();
+              onOpenCalendarEvent({
+                id: reference.kind === "google_calendar_event"
+                  ? ["google", reference.account_key, reference.calendar_id, reference.source_id].join(":")
+                  : reference.source_id,
+                date: calendarDate,
+              });
+            } : undefined}
+          />
+        );
+      })()}
+
       <ArtifactPreviewDrawer
         artifact={activeArtifact}
         onClose={() => setActiveArtifact(null)}
         onRequestRevision={handleRequestArtifactRevision}
+        onOpenConversation={(threadId) => {
+          if (threads.some((thread) => thread.id === threadId)) {
+            setActiveThreadId(threadId);
+            setActiveArtifact(null);
+          }
+        }}
         onArtifactCreated={handleConvertedArtifact}
       />
 

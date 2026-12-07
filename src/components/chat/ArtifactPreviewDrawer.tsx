@@ -35,6 +35,7 @@ export interface ArtifactPreviewDrawerProps {
   artifact: ArtifactPreviewSelection | null;
   onClose: () => void;
   onRequestRevision?: (artifact: StoredArtifactPreview) => void;
+  onOpenConversation?: (threadId: string) => void;
   onArtifactCreated?: (artifact: ArtifactRecord, source: StoredArtifactPreview) => void;
 }
 
@@ -487,11 +488,13 @@ function StoredArtifactPreviewDrawer({
   artifact,
   onClose,
   onRequestRevision,
+  onOpenConversation,
   onArtifactCreated,
 }: {
   artifact: StoredArtifactPreview;
   onClose: () => void;
   onRequestRevision?: (artifact: StoredArtifactPreview) => void;
+  onOpenConversation?: (threadId: string) => void;
   onArtifactCreated?: (artifact: ArtifactRecord, source: StoredArtifactPreview) => void;
 }) {
   const reducedMotion = usePrefersReducedMotion();
@@ -505,6 +508,39 @@ function StoredArtifactPreviewDrawer({
   const [isConverting, setIsConverting] = React.useState(false);
   const [actionError, setActionError] = React.useState<string | null>(null);
   const [previewRevision, setPreviewRevision] = React.useState(0);
+  const [driveAccounts, setDriveAccounts] = React.useState<Array<{ account_key: string; label: string }> | null>(null);
+  const [driveTarget, setDriveTarget] = React.useState("");
+  const [savingDrive, setSavingDrive] = React.useState(false);
+  const [driveNotice, setDriveNotice] = React.useState("");
+
+  async function chooseDrive() {
+    setActionError(null);
+    setDriveNotice("");
+    try {
+      const response = await nexusApi.fetchGoogleAccounts();
+      const accounts = response.accounts.filter((account) => account.connected && account.has_write_scope);
+      setDriveAccounts(accounts);
+      setDriveTarget(accounts.length === 1 ? accounts[0].account_key : "");
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not load Drive accounts.");
+    }
+  }
+
+  async function saveToDrive() {
+    setSavingDrive(true);
+    setActionError(null);
+    try {
+      const result = await nexusApi.uploadArtifactToDrive(driveTarget, artifact.id);
+      if (!result.ok) throw new Error(result.detail ?? result.error ?? "Could not save to Drive.");
+      setDriveNotice("Saved to My Drive.");
+      setDriveAccounts(null);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : "Could not save to Drive.");
+    } finally {
+      setSavingDrive(false);
+    }
+  }
+
 
   React.useEffect(() => {
     const controller = new AbortController();
@@ -733,6 +769,26 @@ function StoredArtifactPreviewDrawer({
               </div>
             )}
           </div>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--accent-soft)]">
+            <button type="button" className="min-h-8 hover:text-white" onClick={() => void chooseDrive()}>Save to Drive</button>
+            {(metadata?.conversation_id ?? artifact.threadId) && onOpenConversation && (
+              <button type="button" className="min-h-8 hover:text-white"
+                onClick={() => onOpenConversation(metadata?.conversation_id ?? artifact.threadId ?? "")}>View original conversation</button>
+            )}
+            {driveNotice && <span role="status" className="text-[var(--text-secondary)]">{driveNotice}</span>}
+          </div>
+          {driveAccounts && (driveAccounts.length === 0
+            ? <p className="text-xs text-[var(--text-secondary)]">Enable Drive write access for an account to save this file.</p>
+            : <div className="flex flex-wrap items-center gap-2">
+              <select aria-label="Destination Drive account" value={driveTarget} onChange={(event) => setDriveTarget(event.target.value)}
+                className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 py-1 text-xs">
+                <option value="">Choose an account</option>
+                {driveAccounts.map((account) => <option key={account.account_key} value={account.account_key}>{account.label}</option>)}
+              </select>
+              <button type="button" className="min-h-8 text-xs text-[var(--accent-soft)] disabled:opacity-50"
+                disabled={!driveTarget || savingDrive} onClick={() => void saveToDrive()}>{savingDrive ? "Saving?" : "Save to My Drive"}</button>
+            </div>
+          )}
           {canConvert && <p role="note" className="text-[11px] leading-relaxed text-[var(--text-muted)]">Conversion extracts text; charts, images, layout, styling, and calculated formula results may be lost. Review the new file before sharing.</p>}
         </div>
       )}
@@ -747,6 +803,7 @@ export function ArtifactPreviewDrawer({
   artifact,
   onClose,
   onRequestRevision,
+  onOpenConversation,
   onArtifactCreated,
 }: ArtifactPreviewDrawerProps) {
   if (!artifact) return null;
@@ -756,6 +813,7 @@ export function ArtifactPreviewDrawer({
         artifact={artifact}
         onClose={onClose}
         onRequestRevision={onRequestRevision}
+        onOpenConversation={onOpenConversation}
         onArtifactCreated={onArtifactCreated}
       />
     );

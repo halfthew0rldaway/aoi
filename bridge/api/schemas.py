@@ -163,6 +163,7 @@ class CapabilityVerifyRequest(BaseModel):
 class GoogleOAuthStartRequest(BaseModel):
     account_key: str = Field(min_length=1, max_length=60)
     include_write_scope: bool = False
+    include_gmail_scope: bool = False
     include_calendar_scope: bool = False
     include_calendar_write_scope: bool = False
     include_classroom_scope: bool = False
@@ -316,6 +317,16 @@ class BrainUploadRequest(BaseModel):
     data_base64: str | None = Field(default=None, max_length=8_500_000)
     folder_label: str = Field(default="Uploads & Kuliah", max_length=60)
     tags: list[str] = Field(default_factory=list, max_length=12)
+
+
+class ChatReferenceRequest(BaseModel):
+    id: str = Field(pattern=r"^[a-f0-9]{20}$")
+    kind: str = Field(pattern=r"^(drive_file|drive_folder|google_doc|gmail_message|google_calendar_event|calendar_event|artifact|note|saved_content|knowledge|dossier|research)$")
+    source_id: str = Field(min_length=1, max_length=300)
+    account_key: str = Field(default="", max_length=64)
+    calendar_id: str = Field(default="", max_length=256)
+    conversation_id: str = Field(min_length=1, max_length=128)
+    signature: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 class ChatThreadUpsertRequest(BaseModel):

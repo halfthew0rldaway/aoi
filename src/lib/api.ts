@@ -262,11 +262,30 @@ export const nexusApi = {
     await parseSseStream<ChatStreamEvent["data"]>(
       response,
       (eventName, data) => {
-        if (eventName === "meta" || eventName === "delta" || eventName === "artifact" || eventName === "done") {
+        if (eventName === "meta" || eventName === "delta" || eventName === "artifact" || eventName === "reference" || eventName === "done") {
           onEvent({ type: eventName, data } as ChatStreamEvent);
         }
       },
     );
+  },
+
+  resolveChatReference(reference: import("@/types/nexus").ChatReference, signal?: AbortSignal) {
+    return requestJson<import("@/types/nexus").ChatReferenceDetails>("/api/chat/references/resolve", {
+      method: "POST", body: JSON.stringify(reference), signal,
+    });
+  },
+
+  fetchGoogleUpdates(signal?: AbortSignal) {
+    return requestJson<{
+      items: Array<{ account_key: string; service: "gmail" | "drive"; source_id: string; title: string; category: string; url: string }>;
+      statuses: Array<{ account_key: string; service: string; last_success?: number | null; error?: string | null }>;
+      upcoming?: Array<{ id: string; title: string; start_iso: string; url: string | null }>;
+    }>("/api/google/updates", { signal }, true);
+  },
+
+  fetchGmailAttachment(accountKey: string, messageId: string, attachmentId: string, signal?: AbortSignal) {
+    const base = "/api/google/gmail/" + encodeURIComponent(accountKey) + "/messages/" + encodeURIComponent(messageId);
+    return requestArtifactBlob(base + "/attachments/" + encodeURIComponent(attachmentId), signal);
   },
 
   fetchHealth(): Promise<HealthStatus> {
@@ -1581,7 +1600,7 @@ export const nexusApi = {
     error?: string;
     calendars: import("@/types/nexus").GoogleCalendarRecord[];
   }> {
-    return requestJson(`/api/google/calendar/${encodeURIComponent(accountKey)}/calendars`);
+    return requestJson(`/api/google/calendar/${encodeURIComponent(accountKey)}/calendars`, {}, true);
   },
 
   saveGoogleCalendarSelection(accountKey: string, calendarIds: string[]): Promise<{ ok: boolean; error?: string }> {
@@ -1764,19 +1783,20 @@ export const nexusApi = {
 
   // ── Multi-Account Google Drive & Workspace ─────────────────────────────
   fetchGoogleAccounts(): Promise<import("@/types/nexus").GoogleAccountsResponse> {
-    return requestJson("/api/google/accounts");
+    return requestJson("/api/google/accounts", {}, true);
   },
 
   startGoogleOAuth(
     accountKey: string,
     includeWriteScope = false,
-    options?: { includeCalendarScope?: boolean; includeCalendarWriteScope?: boolean; includeClassroomScope?: boolean },
+    options?: { includeGmailScope?: boolean; includeCalendarScope?: boolean; includeCalendarWriteScope?: boolean; includeClassroomScope?: boolean },
   ): Promise<{ ok: boolean; authorization_url?: string; error?: string; detail?: string; setup_steps?: string[] }> {
     return requestJson("/api/google/oauth/start", {
       method: "POST",
       body: JSON.stringify({
         account_key: accountKey,
         include_write_scope: includeWriteScope,
+        include_gmail_scope: Boolean(options?.includeGmailScope),
         include_calendar_scope: Boolean(options?.includeCalendarScope),
         include_calendar_write_scope: Boolean(options?.includeCalendarWriteScope),
         include_classroom_scope: Boolean(options?.includeClassroomScope),
@@ -1831,7 +1851,7 @@ export const nexusApi = {
     if (params?.page_size) sp.set("page_size", String(params.page_size));
     if (params?.order_by) sp.set("order_by", params.order_by);
     const qs = sp.toString();
-    return requestJson(`/api/google/drive/${encodeURIComponent(accountKey)}/files${qs ? `?${qs}` : ""}`);
+    return requestJson(`/api/google/drive/${encodeURIComponent(accountKey)}/files${qs ? `?${qs}` : ""}`, {}, true);
   },
 
   previewGoogleDriveFile(
@@ -1839,8 +1859,7 @@ export const nexusApi = {
     fileId: string,
   ): Promise<{ ok: boolean; name?: string; preview?: string; truncated?: boolean; web_view_link?: string; error?: string }> {
     return requestJson(
-      `/api/google/drive/${encodeURIComponent(accountKey)}/files/${encodeURIComponent(fileId)}/preview`,
-    );
+      `/api/google/drive/${encodeURIComponent(accountKey)}/files/${encodeURIComponent(fileId)}/preview`, {}, true);
   },
 
   previewGoogleDriveFileRich(
@@ -1848,8 +1867,12 @@ export const nexusApi = {
     fileId: string,
   ): Promise<import("@/types/nexus").GoogleRichPreviewResponse> {
     return requestJson(
-      `/api/google/drive/${encodeURIComponent(accountKey)}/files/${encodeURIComponent(fileId)}/preview-rich`,
-    );
+      `/api/google/drive/${encodeURIComponent(accountKey)}/files/${encodeURIComponent(fileId)}/preview-rich`, {}, true);
+  },
+
+  downloadGoogleDriveFile(accountKey: string, fileId: string, office = false) {
+    const path = "/api/google/drive/" + encodeURIComponent(accountKey) + "/files/" + encodeURIComponent(fileId);
+    return requestArtifactBlob(path + "/download" + (office ? "?export=office" : ""));
   },
 
   fetchGoogleFolderStats(
@@ -1858,8 +1881,7 @@ export const nexusApi = {
     recursive = false,
   ): Promise<import("@/types/nexus").GoogleFolderStatsResponse> {
     return requestJson(
-      `/api/google/drive/${encodeURIComponent(accountKey)}/folders/${encodeURIComponent(folderId)}/stats?recursive=${recursive ? "true" : "false"}`,
-    );
+      `/api/google/drive/${encodeURIComponent(accountKey)}/folders/${encodeURIComponent(folderId)}/stats?recursive=${recursive ? "true" : "false"}`, {}, true);
   },
 
   starGoogleDriveFile(
@@ -1899,7 +1921,7 @@ export const nexusApi = {
     accountKey: string,
     documentId: string,
   ): Promise<{ ok: boolean; title?: string; content?: string; headings?: string[]; truncated?: boolean; web_view_link?: string; error?: string }> {
-    return requestJson(`/api/google/docs/${encodeURIComponent(accountKey)}/${encodeURIComponent(documentId)}`);
+    return requestJson(`/api/google/docs/${encodeURIComponent(accountKey)}/${encodeURIComponent(documentId)}`, {}, true);
   },
 
   searchGoogleGmail(
@@ -1908,14 +1930,14 @@ export const nexusApi = {
     limit = 10,
   ): Promise<{ ok: boolean; messages: Array<{ id: string; subject: string; from: string; date: string; snippet: string; url: string }>; error?: string }> {
     const sp = new URLSearchParams({ q, limit: String(limit) });
-    return requestJson(`/api/google/gmail/${encodeURIComponent(accountKey)}/messages?${sp.toString()}`);
+    return requestJson(`/api/google/gmail/${encodeURIComponent(accountKey)}/messages?${sp.toString()}`, {}, true);
   },
 
   readGoogleGmailMessage(
     accountKey: string,
     messageId: string,
   ): Promise<{ ok: boolean; subject?: string; from?: string; date?: string; body?: string; meet_links?: string[]; attachments?: string[]; url?: string; error?: string }> {
-    return requestJson(`/api/google/gmail/${encodeURIComponent(accountKey)}/messages/${encodeURIComponent(messageId)}`);
+    return requestJson(`/api/google/gmail/${encodeURIComponent(accountKey)}/messages/${encodeURIComponent(messageId)}`, {}, true);
   },
 
   createGoogleDriveFolder(
@@ -1976,13 +1998,20 @@ export const nexusApi = {
     });
   },
 
+  uploadArtifactToDrive(accountKey: string, artifactId: string) {
+    return requestJson<{ ok: boolean; error?: string; detail?: string }>(
+      "/api/google/drive/" + encodeURIComponent(accountKey) + "/upload-artifact",
+      { method: "POST", body: JSON.stringify({ artifact_id: artifactId }) },
+    );
+  },
+
   fetchGoogleIndex(accountKey?: string): Promise<{
     ok: boolean;
     selections: Array<{ account_key: string; target_id: string; target_kind: string; name: string; include_subfolders: number; enabled: number }>;
     indexed_docs: import("@/types/nexus").GoogleIndexedDocItem[];
   }> {
     const qs = accountKey ? `?account_key=${encodeURIComponent(accountKey)}` : "";
-    return requestJson(`/api/google/index${qs}`);
+    return requestJson(`/api/google/index${qs}`, {}, true);
   },
 
   setGoogleIndexSelection(payload: {
@@ -2027,10 +2056,10 @@ export const nexusApi = {
   }> {
     const sp = new URLSearchParams({ q });
     if (accountKey) sp.set("account_key", accountKey);
-    return requestJson(`/api/google/knowledge/search?${sp.toString()}`);
+    return requestJson(`/api/google/knowledge/search?${sp.toString()}`, {}, true);
   },
 
   fetchGoogleCollegeOverview(gmailQ = "newer_than:14d"): Promise<import("@/types/nexus").GoogleCollegeOverviewResponse> {
-    return requestJson(`/api/google/college/overview?gmail_q=${encodeURIComponent(gmailQ)}`);
+    return requestJson(`/api/google/college/overview?gmail_q=${encodeURIComponent(gmailQ)}`, {}, true);
   },
 };

@@ -1753,6 +1753,16 @@ class PersonalOSEngine:
                 conn.close()
         return next(d for d in self.list_research_dossiers() if d["id"] == did)
 
+    def get_research_dossier(self, dossier_id: str) -> dict[str, Any] | None:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT id,topic,summary FROM research_dossiers WHERE id=?", (dossier_id,)).fetchone()
+                return dict(row) if row else None
+            finally:
+                conn.close()
+
     def list_research_dossiers(self, limit: int = 20) -> list[dict[str, Any]]:
         self.ensure_schema()
         with self._lock:
@@ -2317,7 +2327,7 @@ class PersonalOSEngine:
                 for note in second_brain.list_notes(query=q, limit=8):
                     add_hit(
                         f"note:{note.get('note_key')}", "note", str(note.get("title", "")),
-                        str(note.get("excerpt", "")), "user_notes", str(note.get("updated_at", "")), 0.8,
+                        str(note.get("excerpt", "")), "user_notes", str(note.get("updated_at", "")), 0.8, {"note_id": note.get("id")},
                     )
             except Exception:
                 pass

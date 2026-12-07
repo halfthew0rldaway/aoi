@@ -32,6 +32,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { nexusApi, requiresCredentialPrompt } from "@/lib/api";
 import { cn } from "@/lib/utils";
+import { getAuthToken } from "@/lib/api/http";
 import type { GoogleDriveFileItem, GoogleRichPreviewResponse } from "@/types/nexus";
 
 export interface GoogleDrivePreviewModalProps {
@@ -76,6 +77,7 @@ export function GoogleDrivePreviewModal({
   const [data, setData] = React.useState<GoogleRichPreviewResponse | null>(null);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
+  const [downloadError, setDownloadError] = React.useState<string | null>(null);
   const [fullscreen, setFullscreen] = React.useState(false);
   const [showInfo, setShowInfo] = React.useState(false);
 
@@ -174,6 +176,30 @@ export function GoogleDrivePreviewModal({
     }
   };
 
+  const downloadWithBearer = async (event: React.MouseEvent<HTMLAnchorElement>, office = false) => {
+    // An owner session streams directly to the browser. Token-only panels need the
+    // authenticated fetch transport because an anchor cannot attach an Authorization header.
+    if (!getAuthToken()) return;
+    event.preventDefault();
+    setDownloadError(null);
+    try {
+      const bytes = await nexusApi.downloadGoogleDriveFile(accountKey, file.id, office);
+      const nativeType = file.mime_type.replace("application/vnd.google-apps.", "");
+      const suffix = nativeType === "document" ? (office ? ".docx" : ".pdf")
+        : nativeType === "spreadsheet" ? (office ? ".xlsx" : ".csv")
+          : nativeType === "presentation" ? (office ? ".pptx" : ".pdf") : "";
+      const url = URL.createObjectURL(bytes);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = file.name + suffix;
+      link.click();
+      window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+    } catch (err) {
+      if (requiresCredentialPrompt(err)) onAuthRequired();
+      setDownloadError(err instanceof Error ? err.message : "Download unavailable.");
+    }
+  };
+
   return (
     <div
       role="dialog"
@@ -250,11 +276,20 @@ export function GoogleDrivePreviewModal({
 
             <a
               href={`/api/google/drive/${encodeURIComponent(accountKey)}/files/${encodeURIComponent(file.id)}/download`}
+              onClick={(event) => void downloadWithBearer(event)}
               className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
               <Download className="size-3.5" />
               <span className="hidden sm:inline">Download</span>
             </a>
+
+            {file.can_download !== false && ["document", "spreadsheet", "presentation"].some((kind) => file.mime_type === "application/vnd.google-apps." + kind) && (
+              <a href={"/api/google/drive/" + encodeURIComponent(accountKey) + "/files/" + encodeURIComponent(file.id) + "/download?export=office"}
+                onClick={(event) => void downloadWithBearer(event, true)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] px-2.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+                <Download className="size-3.5" /> Export Office
+              </a>
+            )}
 
             {file.web_view_link && (
               <a
@@ -264,7 +299,7 @@ export function GoogleDrivePreviewModal({
                 className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
                 <ExternalLink className="size-3.5" />
-                <span className="hidden md:inline">Open in Drive</span>
+                <span className="hidden md:inline">{file.mime_type === "application/vnd.google-apps.document" ? "Open in Google Docs" : "Open in Drive"}</span>
               </a>
             )}
 
@@ -301,6 +336,7 @@ export function GoogleDrivePreviewModal({
           </div>
         </header>
 
+        {downloadError && <p role="alert" className="border-b border-[var(--border-subtle)] px-3 py-2 text-xs text-rose-200">{downloadError}</p>}
         {/* Body + Optional Info Sidebar */}
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-base)]">
@@ -632,6 +668,7 @@ export function GoogleDrivePreviewModal({
                 <div className="mt-2 flex flex-wrap justify-center gap-2">
                   <a
                     href={`/api/google/drive/${encodeURIComponent(accountKey)}/files/${encodeURIComponent(file.id)}/download`}
+              onClick={(event) => void downloadWithBearer(event)}
                     className="inline-flex h-8 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--surface-2)] px-3 text-xs font-medium text-[var(--text-primary)]"
                   >
                     <Download className="size-3.5" />

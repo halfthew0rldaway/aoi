@@ -16,6 +16,7 @@ export interface ObsidianSimNode {
   vx: number;
   vy: number;
   degree: number;
+  domainIndex?: number;
   radius: number;
   highlighted: boolean;
   dim: boolean;
@@ -581,6 +582,23 @@ export function buildObsidianGraph(
   const nodeMap = new Map<string, ObsidianSimNode>();
   const edgeKeys = new Set<string>();
   const layoutScale = Math.max(1, Math.sqrt(sourceNodes.length / 900));
+  const clusterLayout = sourceNodes.length > 320;
+  const nodeDomains = new Map<string, DomainDef>();
+  const clusterCenters = new Map<string, { x: number; y: number; index: number }>();
+  if (clusterLayout) {
+    const usedDomains = new Set<string>();
+    for (const node of sourceNodes) {
+      const domain = classifyDomain(node);
+      nodeDomains.set(node.id, domain);
+      usedDomains.add(domain.id);
+    }
+    const orderedDomains = DOMAIN_DEFS.filter((domain) => usedDomains.has(domain.id));
+    orderedDomains.forEach((domain, index) => {
+      const angle = index * (2 * Math.PI / orderedDomains.length) - Math.PI / 2;
+      const radius = orderedDomains.length > 1 ? Math.max(220, orderedDomains.length * 36) * layoutScale : 0;
+      clusterCenters.set(domain.id, { x: Math.cos(angle) * radius, y: Math.sin(angle) * radius * 0.8, index });
+    });
+  }
 
   const hasAnyDim = sourceNodes.some((n) => n.dim);
 
@@ -600,20 +618,21 @@ export function buildObsidianGraph(
     if (!config.visibleGroups[node.kind]) continue;
     const angle = hashAngle(node.id);
     const jitter = (hashAngle(`${node.id}:j`) / (Math.PI * 2) - 0.5) * 0.45;
-    const dist =
-      node.kind === "causal"
-        ? 140 + (hashAngle(`${node.id}:d`) / (Math.PI * 2)) * 165
-        : node.kind === "rule"
-          ? 200 + (hashAngle(`${node.id}:d`) / (Math.PI * 2)) * 145
-          : 230 + (hashAngle(`${node.id}:d`) / (Math.PI * 2)) * 170;
+    const radiusSeed = hashAngle(node.id + ":d") / (Math.PI * 2);
+    const dist = node.kind === "causal" ? 140 + radiusSeed * 165
+      : node.kind === "rule" ? 200 + radiusSeed * 145 : 230 + radiusSeed * 170;
+    const domain = nodeDomains.get(node.id);
+    const center = domain && clusterCenters.get(domain.id);
+    const radial = center ? 230 * Math.sqrt(radiusSeed) : dist;
 
     const simNode: ObsidianSimNode = {
       id: node.id,
       kind: node.kind,
       label: node.label,
       sublabel: node.sublabel,
-      x: Math.cos(angle + jitter) * dist * 1.18 * layoutScale,
-      y: Math.sin(angle + jitter) * dist * 0.92 * layoutScale,
+      x: (center?.x ?? 0) + Math.cos(angle + jitter) * radial * 1.18 * layoutScale,
+      y: (center?.y ?? 0) + Math.sin(angle + jitter) * radial * 0.92 * layoutScale,
+      domainIndex: center?.index,
       vx: 0,
       vy: 0,
       degree: 0,
@@ -672,7 +691,8 @@ export function buildObsidianGraph(
 
     for (const node of sourceNodes) {
       if (!nodeMap.has(node.id)) continue;
-      const domain = classifyDomain(node);
+      const domain = nodeDomains.get(node.id) ?? classifyDomain(node);
+      const center = clusterCenters.get(domain.id);
       let hub = activeDomainHubs.get(domain.id);
       if (!hub) {
         const domainIndex = DOMAIN_DEFS.findIndex((d) => d.id === domain.id);
@@ -682,8 +702,9 @@ export function buildObsidianGraph(
           kind: "hub",
           label: domain.label,
           sublabel: "Domain cluster",
-          x: Math.cos(angle) * 145,
-          y: Math.sin(angle) * 115,
+          x: (center?.x ?? 0) + Math.cos(angle) * (center ? 44 : 145),
+          y: (center?.y ?? 0) + Math.sin(angle) * (center ? 36 : 115),
+          domainIndex: center?.index,
           vx: 0,
           vy: 0,
           degree: 0,

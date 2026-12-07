@@ -218,6 +218,8 @@ export function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = React.useState<boolean>(() =>
     readInitialSidebarCollapsed(),
   );
+  const [folderTarget, setFolderTarget] = React.useState<import("@/types/nexus").DriveFolderTarget>();
+  const [calendarTarget, setCalendarTarget] = React.useState<import("@/types/nexus").CalendarReferenceTarget>();
   const [chatSeed, setChatSeed] = React.useState<{
     id: string;
     text: string;
@@ -687,6 +689,7 @@ export function App() {
     if (activeSurface === "situation") {
       return (
         <SituationView
+          calendarTarget={calendarTarget}
           pulse={pulse}
           nodes={nodes}
           sentinel={sentinel}
@@ -739,6 +742,7 @@ export function App() {
     if (activeSurface === "drive") {
       return (
         <GoogleDriveView
+          folderTarget={folderTarget}
           onAuthRequired={handleAuthRequired}
           onAskFriday={(prompt) => {
             setChatSeed({ id: `drive-${Date.now()}`, text: prompt });
@@ -878,6 +882,14 @@ export function App() {
                       pulse={pulse}
                       onAuthRequired={handleAuthRequired}
                       onOpenCouncil={() => handleSelectSurface("council")}
+                      onOpenFolder={(target) => {
+                        setFolderTarget(target);
+                        handleSelectSurface("drive");
+                      }}
+                      onOpenCalendarEvent={(target) => {
+                        setCalendarTarget(target);
+                        handleSelectSurface("situation");
+                      }}
                       onTasksPushed={() => void loadAll()}
                       initialDraft={chatSeed}
                       onInitialDraftConsumed={() => setChatSeed(null)}

@@ -18,10 +18,14 @@ import {
   type MediaEmbedItem,
 } from "@/lib/media-embed";
 
+import type { ChatReference } from "@/types/nexus";
+
 export interface MessageContentProps {
   content: string;
   isStreaming?: boolean;
   onOpenArtifact?: (artifact: PreviewArtifact) => void;
+  references?: ChatReference[];
+  onOpenReference?: (reference: ChatReference) => void;
 }
 
 function CodeBlock({
@@ -188,6 +192,8 @@ export const MessageContent = React.memo(function MessageContent({
   content,
   isStreaming = false,
   onOpenArtifact,
+  references,
+  onOpenReference,
 }: MessageContentProps) {
   const cleanContent = React.useMemo(
     () => normalizeMarkdownCodeFences(stripEmojisPreserveMarkdown(content)),
@@ -267,6 +273,15 @@ export const MessageContent = React.memo(function MessageContent({
             <td className="px-3 py-2 text-[var(--text-primary)]">{children}</td>
           ),
           a: ({ href, children }) => {
+            if (href?.startsWith("#aoi-ref-")) {
+              const reference = references?.find((item) => item.id === href.slice(9));
+              return reference && onOpenReference ? (
+                <button type="button" onClick={() => onOpenReference(reference)}
+                  className="break-words text-left font-medium text-[var(--accent-soft)] underline underline-offset-2 hover:text-white">
+                  {reference.title}
+                </button>
+              ) : <span>{children}</span>;
+            }
             const safeHref =
               href && /^https?:\/\//i.test(href) ? href : undefined;
             if (!safeHref) {

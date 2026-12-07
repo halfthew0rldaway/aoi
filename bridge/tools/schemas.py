@@ -892,6 +892,28 @@ FRIDAY_TOOL_SCHEMAS.extend(
         {
             "type": "function",
             "function": {
+                "name": "discover_google_drive",
+                "description": (
+                    "Read-only live Drive discovery. For broad requests inspect root and recent files. "
+                    "For searches, use a concise document/project name and optionally a few relevant names "
+                    "from the user's context. Without account_key, inspect both authorized accounts separately. "
+                    "Sampled root and recent results provide context, not proof of a match."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "Short title or project name; omit to explore"},
+                        "alternatives": {"type": "array", "items": {"type": "string"}, "maxItems": 3},
+                        "account_key": {"type": "string", "enum": ["personal_drive", "college_workspace"]},
+                        "view": {"type": "string", "enum": ["root", "recent", "shared"]},
+                        "mime_filter": {"type": "string", "enum": ["folders", "docs", "pdf", "sheets", "slides", "images", "media"]},
+                    },
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "search_google_drive_knowledge",
                 "description": (
                     "Search Bleu's selectively indexed private Google Drive documents with strict per-account namespace "
@@ -990,7 +1012,7 @@ FRIDAY_TOOL_SCHEMAS.extend(
             "function": {
                 "name": "google_gmail_search",
                 "description": (
-                    "Search or read authorized College Workspace Gmail messages (strictly read-only). "
+                    "Search authorized Gmail accounts independently or read one specific message (strictly read-only). "
                     "Use for course announcements, lecturer emails, deadlines, and Google Meet links."
                 ),
                 "parameters": {
@@ -999,6 +1021,7 @@ FRIDAY_TOOL_SCHEMAS.extend(
                         "action": {"type": "string", "enum": ["search", "read"], "description": "Default search"},
                         "query": {"type": "string", "description": "Gmail search query (default newer_than:14d)"},
                         "message_id": {"type": "string", "description": "Gmail message ID when action=read"},
+                        "account_key": {"type": "string", "enum": ["personal_drive", "college_workspace"], "description": "Source account required for reading a message by ID."},
                         "limit": {"type": "integer", "description": "Max messages (default 8)"},
                     },
                 },

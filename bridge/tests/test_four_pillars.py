@@ -334,7 +334,8 @@ def test_google_multi_account_namespace_isolation_injection_guard_and_purge(
     # API route check: zero token/secret exposure & auth enforced
     app = create_app(workspace_dir=ws, live_mode=False)
     with TestClient(app) as client:
-        r_acc = client.get("/api/google/accounts")
+        assert client.get("/api/google/accounts").status_code == 401
+        r_acc = client.get("/api/google/accounts", headers={"Authorization": "Bearer op-tok-test-999"})
         assert r_acc.status_code == 200
         assert "secret-tok-per" not in r_acc.text
         assert "ref-per" not in r_acc.text

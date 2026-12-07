@@ -9,6 +9,8 @@ import {
   ChevronRight,
   Copy,
   Eye,
+  Folder,
+  Mail,
   FileText,
   RefreshCw,
   Scale,
@@ -23,7 +25,7 @@ import {
 import { MessageContent } from "@/components/chat/MessageContent";
 import { Badge } from "@/components/ui/badge";
 import { cn } from "@/lib/utils";
-import type { ChatMessageRecord } from "@/types/nexus";
+import type { ChatMessageRecord, ChatReference } from "@/types/nexus";
 
 export interface ChatMessageRowProps {
   msg: ChatMessageRecord;
@@ -38,6 +40,7 @@ export interface ChatMessageRowProps {
   onStopSpeaking: () => void;
   onRegenerate: () => void;
   onPushToPocketDock: (msg: ChatMessageRecord) => void;
+  onOpenReference?: (reference: ChatReference) => void;
   onOpenArtifact: (artifact: ArtifactPreviewSelection, messageId?: string) => void;
   onOpenLightbox?: (media: { url: string; name: string; sizeBytes?: number }) => void;
   onOpenCouncil?: () => void;
@@ -65,12 +68,17 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
   onRegenerate,
   onPushToPocketDock,
   onOpenArtifact,
+  onOpenReference,
   onOpenLightbox,
   onOpenCouncil,
 }: ChatMessageRowProps) {
   const isUser = msg.role === "user";
   const isStreamingMsg = msg.status === "streaming";
   const [usageExpanded, setUsageExpanded] = React.useState(false);
+  const sourceReferences = msg.references?.filter((reference) => !msg.content.includes("#aoi-ref-" + reference.id)) ?? [];
+  const featuredFile = !isStreamingMsg ? sourceReferences.find((reference) => (
+    (reference.kind === "drive_file" || reference.kind === "google_doc") && reference.mime_type
+  )) : undefined;
   const usage = msg.usage;
   const hasUsage =
     !isUser &&
@@ -211,6 +219,8 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
                 content={msg.content}
                 isStreaming={isStreamingMsg}
                 onOpenArtifact={onOpenArtifact}
+                references={msg.references}
+                onOpenReference={onOpenReference}
               />
             ) : (
               <div
@@ -226,6 +236,37 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
               </div>
             )}
           </div>
+
+          {onOpenReference && featuredFile && (
+            <button type="button" onClick={() => onOpenReference(featuredFile)} aria-label={"Preview " + featuredFile.title}
+              className="flex max-w-full items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-2)]/70 px-2.5 py-2 text-left hover:border-[var(--border-default)]">
+              <FileText className="size-4 shrink-0 text-[var(--accent-soft)]" aria-hidden="true" />
+              <span className="min-w-0">
+                <span className="block truncate text-xs font-medium">{featuredFile.title}</span>
+                <span className="block truncate text-[11px] text-[var(--text-muted)]">
+                  {[featuredFile.account_label,
+                    featuredFile.kind === "google_doc" ? "Google Docs" : featuredFile.mime_type,
+                    featuredFile.size_bytes == null ? undefined : formatArtifactFileSize(featuredFile.size_bytes),
+                    featuredFile.modified_time?.slice(0, 10)].filter(Boolean).join(" ? ")}
+                </span>
+              </span>
+            </button>
+          )}
+          {onOpenReference && msg.references && msg.references.length > 0 && (
+            <div aria-label="Source references" className="flex min-w-0 flex-wrap gap-1.5">
+              {(isStreamingMsg ? msg.references : sourceReferences.filter((ref) => ref.id !== featuredFile?.id))
+                .slice(0, 6).map((reference) => (
+                <button key={reference.id} type="button" onClick={() => onOpenReference(reference)}
+                  title={reference.title}
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-[var(--border-subtle)] px-2 py-1 text-xs text-[var(--accent-soft)] hover:text-white">
+                  {reference.kind === "drive_folder" ? <Folder className="size-3 shrink-0" aria-hidden="true" />
+                    : reference.kind === "gmail_message" ? <Mail className="size-3 shrink-0" aria-hidden="true" />
+                      : <FileText className="size-3 shrink-0" aria-hidden="true" />}
+                  <span className="truncate">{reference.title}</span>
+                </button>
+              ))}
+            </div>
+          )}
 
           {msg.artifacts && msg.artifacts.length > 0 && (
             <section aria-label="Generated files" className="space-y-2">
