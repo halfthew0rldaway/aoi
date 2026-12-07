@@ -1033,9 +1033,10 @@ def _weather_display_time(value: Any) -> str:
     except ValueError:
         return f"{text} WIB"
     timezone_name, local_tz = configured_timezone()
+    timezone_label = "WIB" if timezone_name == "Asia/Jakarta" else timezone_name
     if parsed.tzinfo is None:
-        return f"{text} {timezone_name}"
-    return f"{parsed.astimezone(local_tz).isoformat(timespec='seconds')} {timezone_name}"
+        return f"{text} {timezone_label}"
+    return f"{parsed.astimezone(local_tz).isoformat(timespec='seconds')} {timezone_label}"
 
 
 def _append_weather_provider_lines(
