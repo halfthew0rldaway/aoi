@@ -490,6 +490,8 @@ export function FridayChatView({
         .map((m) => ({
           role: m.role,
           content: m.content.slice(0, 24000),
+          id: m.id,
+          created_at_ms: m.createdAt,
         }));
 
       const controller = new AbortController();

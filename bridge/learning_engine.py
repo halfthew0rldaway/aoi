@@ -16,12 +16,107 @@ import re
 import sqlite3
 import threading
 import time
+import uuid
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from temporal_context import local_now, parse_timestamp, relative_time_expression, resolve_relative_date
+
 WIB = timezone(timedelta(hours=7))
+
+_SENSITIVE_PERSONAL_RE = re.compile(
+    r"\b(password|passphrase|api[ _-]?key|secret|token|medical|diagnos|medication|obat|"
+    r"health|sakit|penyakit|rekening|bank account|gaji|salary|income|credit card|kartu kredit|ssn|nik|"
+    r"religion|agama|sexual orientation|political affiliation|political party|alamat rumah|home address|"
+    r"sexuality|ethnicity|race|pregnan|therapy|mental health)\b",
+    re.IGNORECASE,
+)
+_QUOTED_CONTENT_RE = re.compile(
+    r'"[^"\r\n]{2,}"|“[^”\r\n]{2,}”|‘[^’\r\n]{2,}’|`[^`\r\n]{2,}`|'
+    r"(?<![A-Za-z0-9])'[^'\r\n]{2,}'(?![A-Za-z0-9])"
+)
+_BLOCKQUOTE_LINE_RE = re.compile(r"(?m)^\s*>.*$")
+
+
+def _strip_quoted_user_content(text: str) -> str:
+    without_blocks = _BLOCKQUOTE_LINE_RE.sub(" ", text or "")
+    return _QUOTED_CONTENT_RE.sub(" ", without_blocks)
+
+
+_EPISODE_SIGNAL_RE = re.compile(
+    r"\b(mau|pengen|pengin|rencana|berencana|memutuskan|mutusin|jadi|sudah|target|goal|belajar|"
+    r"deadline|due|besok|kemarin|budget|anggaran|upgrade|beli|membeli|project|proyek|"
+    r"tugas|assignment|ujian|kuliah|monitor|gpu|laptop|pindah|started|decided|plan to|"
+    r"planning|deadline|budget|upgrade|buy|project|assignment|exam|class|meeting|"
+    r"finished|completed|still working|belum selesai|belum kelar)\b",
+    re.IGNORECASE,
+)
+_EPISODE_GENERIC_LINK_TERMS = frozenset({
+    "aoi", "ai", "project", "coding", "code", "model", "provider", "work", "job",
+    "task", "assignment", "deadline", "budget", "meeting", "class", "course", "exam",
+    "gpu", "monitor", "laptop", "phone", "upgrade", "buy", "purchase", "plan",
+})
+_HISTORICAL_QUERY_RE = re.compile(
+    r"\b(dulu|sebelumnya|pernah|waktu itu|yang lama|sebelum|riwayat|historical|"
+    r"history|previous|used to|before|formerly|last time)\b",
+    re.IGNORECASE,
+)
+_CURRENT_STATE_UPDATE_RE = re.compile(
+    r"\b(now\s+(?:i|we|aku|gw|gue|saya)\s+(?:use|have|own|run|pakai|punya)|"
+    r"currently\s+(?:use|have|own|run|using|installed|pakai|punya)|"
+    r"(?:i|we|aku|gw|gue|saya)\s+(?:use|have|own|run|pakai|punya|menggunakan|memakai)\b[^.!?]{0,80}\b(now|sekarang|kini)|"
+    r"current\s+(?:gpu|graphics? card|monitor|display|screen|laptop|notebook|macbook|phone|smartphone|iphone|android|job|work)\s+(?:is|=)|"
+    r"my\s+(?:gpu|graphics? card|monitor|display|screen|laptop|notebook|macbook|phone|smartphone|iphone|android|job|work)\s+(?:is|=)[^.!?]{0,80}\b(now|sekarang|kini)|"
+    r"(?:i|we|aku|gw|gue|saya)\s+(?:just\s+)?(?:upgraded|switched|changed|replaced|got)|"
+    r"just\s+(?:upgraded|switched|changed|replaced|bought)|"
+    r"sudah\s+(?:upgrade|ganti|beralih|beli|pakai)|udah\s+(?:upgrade|ganti|beralih|beli|pakai)|"
+    r"(?:switched|changed|replaced)\s+to|from now on\s+(?:i|we|aku|gw|gue|saya)\s+(?:use|have|own|run|pakai|punya)|"
+    r"(?:ganti|beralih)\s+ke|"
+    r"(?:gpu|monitor|laptop|phone|kerja|job)\s+(?:saya|aku|gw|gue)\s+(?:sekarang|kini))\b",
+    re.IGNORECASE,
+)
+_PLANNED_STATE_UPDATE_RE = re.compile(
+    r"\b(plan to|plans to|planning to|want to|would like to|hope to|consider(?:ing)?|might|maybe|"
+    r"going to|will|should|mau|pengen|pengin|ingin|berencana|rencana|akan|bakal|target)\b",
+    re.IGNORECASE,
+)
+_FACT_DOMAINS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("gpu", re.compile(r"\b(gpu|graphics? card|radeon|rtx|gtx|rx\s?\d{3,4}|arc\s?[ab]\d{3,4})\b", re.I)),
+    ("monitor", re.compile(r"\b(monitor|display|screen)\b", re.I)),
+    ("laptop", re.compile(r"\b(laptop|notebook|macbook)\b", re.I)),
+    ("phone", re.compile(r"\b(phone|smartphone|iphone|android|hp gw|hp saya)\b", re.I)),
+    ("job", re.compile(r"\b(kerja|work|job|employer|shift)\b", re.I)),
+)
+
+
+def _fact_domain(value: str) -> str | None:
+    for domain, pattern in _FACT_DOMAINS:
+        if pattern.search(value or ""):
+            return domain
+    return None
+
+
+def _query_date_range(text: str, now: datetime | None = None) -> tuple[date, date] | None:
+    """Resolve explicit or relative date phrases against the user-local clock."""
+    lower = (text or "").lower()
+    today = local_now(now).date()
+    if re.search(r"\b(tahun lalu|last year)\b", lower):
+        return date(today.year - 1, 1, 1), date(today.year - 1, 12, 31)
+    explicit = re.search(r"\b(20\d{2}-\d{2}-\d{2})\b", lower)
+    if explicit:
+        try:
+            exact = date.fromisoformat(explicit.group(1))
+            return exact, exact
+        except ValueError:
+            return None
+    resolved = resolve_relative_date(text, now)
+    if resolved:
+        start = date.fromisoformat(resolved["date"])
+        end = date.fromisoformat(resolved.get("date_end") or resolved["date"])
+        return start, end
+    return None
 
 _CORRECTION_RE = re.compile(
     r"\b(salah|bukan gitu|bukan begitu|jangan pake|jangan pakai|jangan begitu|harusnya|"
@@ -105,11 +200,11 @@ _STOPWORDS = {
 
 
 def _now_wib() -> datetime:
-    return datetime.now(WIB)
+    return local_now()
 
 
 def _now_wib_str() -> str:
-    return _now_wib().strftime("%Y-%m-%d %H:%M:%S WIB")
+    return _now_wib().strftime("%Y-%m-%d %H:%M:%S %Z")
 
 
 def _slugify(raw: str) -> str:
@@ -308,6 +403,70 @@ class SelfLearningEngine:
                         created_at TEXT NOT NULL,
                         updated_at TEXT NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS episodes (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        episode_id TEXT UNIQUE NOT NULL,
+                        episode_key TEXT UNIQUE NOT NULL,
+                        source_platform TEXT NOT NULL DEFAULT '',
+                        conversation_id TEXT NOT NULL DEFAULT '',
+                        message_id TEXT NOT NULL DEFAULT '',
+                        source_timestamp TEXT,
+                        event_date TEXT,
+                        event_date_end TEXT,
+                        event_date_precision TEXT NOT NULL DEFAULT 'unknown',
+                        temporal_expression TEXT NOT NULL DEFAULT '',
+                        topic TEXT NOT NULL DEFAULT '',
+                        entities_json TEXT NOT NULL DEFAULT '[]',
+                        summary TEXT NOT NULL,
+                        decisions_json TEXT NOT NULL DEFAULT '[]',
+                        unresolved_json TEXT NOT NULL DEFAULT '[]',
+                        tasks_json TEXT NOT NULL DEFAULT '[]',
+                        evidence TEXT NOT NULL DEFAULT '',
+                        confidence REAL NOT NULL DEFAULT 0.75,
+                        status TEXT NOT NULL DEFAULT 'active',
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_episodes_source_time
+                        ON episodes(source_timestamp DESC);
+                    CREATE INDEX IF NOT EXISTS idx_episodes_status ON episodes(status, id DESC);
+                    CREATE VIRTUAL TABLE IF NOT EXISTS episodes_fts USING fts5(
+                        episode_id UNINDEXED, topic, summary, entities_json
+                    );
+                    CREATE TRIGGER IF NOT EXISTS episodes_fts_insert AFTER INSERT ON episodes BEGIN
+                        INSERT INTO episodes_fts(episode_id, topic, summary, entities_json)
+                        VALUES (new.episode_id, new.topic, new.summary, new.entities_json);
+                    END;
+                    CREATE TRIGGER IF NOT EXISTS episodes_fts_delete AFTER DELETE ON episodes BEGIN
+                        DELETE FROM episodes_fts WHERE episode_id = old.episode_id;
+                    END;
+                    CREATE TRIGGER IF NOT EXISTS episodes_fts_update AFTER UPDATE ON episodes BEGIN
+                        DELETE FROM episodes_fts WHERE episode_id = old.episode_id;
+                        INSERT INTO episodes_fts(episode_id, topic, summary, entities_json)
+                        VALUES (new.episode_id, new.topic, new.summary, new.entities_json);
+                    END;
+                    CREATE TABLE IF NOT EXISTS cognitive_migrations (
+                        migration_key TEXT PRIMARY KEY,
+                        applied_at TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS episode_links (
+                        episode_id TEXT NOT NULL,
+                        related_episode_id TEXT NOT NULL,
+                        relation TEXT NOT NULL DEFAULT 'related',
+                        confidence REAL NOT NULL DEFAULT 0.65,
+                        created_at TEXT NOT NULL,
+                        PRIMARY KEY (episode_id, related_episode_id),
+                        CHECK (episode_id != related_episode_id)
+                    );
+                    CREATE TABLE IF NOT EXISTS conversation_activity (
+                        conversation_id TEXT PRIMARY KEY,
+                        source_platform TEXT NOT NULL DEFAULT '',
+                        last_user_message_id TEXT NOT NULL DEFAULT '',
+                        last_user_message_at TEXT,
+                        last_friday_turn_id TEXT NOT NULL DEFAULT '',
+                        last_friday_interaction_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
                     CREATE TABLE IF NOT EXISTS interest_signals (
                         topic TEXT PRIMARY KEY,
                         count INTEGER NOT NULL DEFAULT 1,
@@ -395,15 +554,67 @@ class SelfLearningEngine:
                     """
                 )
                 pf_cols = {r[1] for r in conn.execute("PRAGMA table_info(personal_facts)").fetchall()}
+                episode_cols = {r[1] for r in conn.execute("PRAGMA table_info(episodes)").fetchall()}
+                if "event_date_end" not in episode_cols:
+                    conn.execute("ALTER TABLE episodes ADD COLUMN event_date_end TEXT")
                 for col, ddl in (
                     ("stated_vs_inferred", "TEXT NOT NULL DEFAULT 'explicit'"),
                     ("sensitivity", "TEXT NOT NULL DEFAULT 'normal'"),
                     ("last_confirmed_at", "TEXT NOT NULL DEFAULT ''"),
                     ("superseded_by", "INTEGER"),
                     ("history_json", "TEXT NOT NULL DEFAULT '[]'"),
+                    ("first_mentioned_at", "TEXT"),
+                    ("event_time_start", "TEXT"),
+                    ("event_time_end", "TEXT"),
+                    ("event_time_precision", "TEXT NOT NULL DEFAULT 'unknown'"),
+                    ("temporal_expression", "TEXT NOT NULL DEFAULT ''"),
+                    ("source_platform", "TEXT NOT NULL DEFAULT ''"),
+                    ("conversation_id", "TEXT NOT NULL DEFAULT ''"),
+                    ("message_id", "TEXT NOT NULL DEFAULT ''"),
+                    ("last_discussed_at", "TEXT"),
+                    ("valid_from", "TEXT"),
+                    ("valid_to", "TEXT"),
+                    ("tier", "INTEGER NOT NULL DEFAULT 2"),
                 ):
                     if col not in pf_cols:
                         conn.execute(f"ALTER TABLE personal_facts ADD COLUMN {col} {ddl}")
+                migration_key = "classify_existing_sensitive_personal_facts_v1"
+                already_classified = conn.execute(
+                    "SELECT 1 FROM cognitive_migrations WHERE migration_key=?", (migration_key,)
+                ).fetchone()
+                if not already_classified:
+                    legacy_rows = conn.execute(
+                        "SELECT id, fact FROM personal_facts WHERE sensitivity != 'sensitive'"
+                    ).fetchall()
+                    for row in legacy_rows:
+                        if _SENSITIVE_PERSONAL_RE.search(str(row["fact"] or "")):
+                            conn.execute(
+                                "UPDATE personal_facts SET sensitivity='sensitive', tier=1 WHERE id=?",
+                                (row["id"],),
+                            )
+                    conn.execute(
+                        "INSERT INTO cognitive_migrations(migration_key, applied_at) VALUES (?, ?)",
+                        (migration_key, _now_wib_str()),
+                    )
+                episode_fts_migration = "episodes_fts_backfill_v1"
+                already_indexed = conn.execute(
+                    "SELECT 1 FROM cognitive_migrations WHERE migration_key=?", (episode_fts_migration,)
+                ).fetchone()
+                if not already_indexed:
+                    conn.execute(
+                        """
+                        INSERT INTO episodes_fts(episode_id, topic, summary, entities_json)
+                        SELECT e.episode_id, e.topic, e.summary, e.entities_json
+                        FROM episodes e
+                        WHERE NOT EXISTS (
+                            SELECT 1 FROM episodes_fts f WHERE f.episode_id=e.episode_id
+                        )
+                        """
+                    )
+                    conn.execute(
+                        "INSERT INTO cognitive_migrations(migration_key, applied_at) VALUES (?, ?)",
+                        (episode_fts_migration, _now_wib_str()),
+                    )
                 conn.commit()
                 self._schema_ready = True
             finally:
@@ -1312,6 +1523,11 @@ class SelfLearningEngine:
         category: str = "context",
         evidence: str = "",
         confidence: float = 0.82,
+        source_platform: str = "",
+        conversation_id: str = "",
+        message_id: str = "",
+        source_timestamp: Any = None,
+        temporal_expression: str = "",
     ) -> dict[str, Any]:
         self.ensure_schema()
         clean_fact = re.sub(r"\s+", " ", fact.strip())[:280]
@@ -1323,6 +1539,17 @@ class SelfLearningEngine:
         dkey = hashlib.sha256(f"{clean_cat}:{norm_key}".encode("utf-8")).hexdigest()[:24]
         now_str = _now_wib_str()
         conf = max(0.3, min(1.0, float(confidence)))
+        source_dt = parse_timestamp(source_timestamp)
+        mentioned_at = source_dt.isoformat(timespec="seconds") if source_dt else None
+        resolved_event = resolve_relative_date(clean_fact, source_timestamp) if source_dt else None
+        event_date = resolved_event.get("date") if resolved_event else None
+        event_date_end = resolved_event.get("date_end") if resolved_event else None
+        event_precision = resolved_event.get("precision", "unknown") if resolved_event else "unknown"
+        saved_temporal_expression = temporal_expression or (resolved_event.get("expression", "") if resolved_event else "")
+        is_sensitive = bool(_SENSITIVE_PERSONAL_RE.search(clean_fact))
+        tier = 1 if is_sensitive else 2
+        sensitivity = "sensitive" if is_sensitive else "normal"
+        confirmed_at = mentioned_at or (now_str if evidence.strip().lower() == "manual" else "")
 
         with self._lock:
             conn = self._connect()
@@ -1330,16 +1557,32 @@ class SelfLearningEngine:
                 conn.execute(
                     """
                     INSERT INTO personal_facts (
-                        dedup_key, category, fact, evidence, confidence, times_recalled, status, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, 0, 'active', ?, ?)
+                        dedup_key, category, fact, evidence, confidence, times_recalled, status,
+                        stated_vs_inferred, sensitivity, last_confirmed_at, first_mentioned_at, event_time_start,
+                        event_time_end, event_time_precision, temporal_expression, source_platform, conversation_id,
+                        message_id, last_discussed_at, valid_from, tier, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, 0, 'active', 'explicit', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(dedup_key) DO UPDATE SET
                         fact = excluded.fact,
-                        evidence = CASE WHEN excluded.evidence != '' THEN excluded.evidence ELSE personal_facts.evidence END,
+                        evidence = CASE WHEN personal_facts.evidence = '' THEN excluded.evidence ELSE personal_facts.evidence END,
                         confidence = MAX(personal_facts.confidence, excluded.confidence),
                         status = 'active',
+                        sensitivity = CASE WHEN excluded.sensitivity = 'sensitive' THEN 'sensitive' ELSE personal_facts.sensitivity END,
+                        tier = MIN(personal_facts.tier, excluded.tier),
+                        event_time_start = COALESCE(personal_facts.event_time_start, excluded.event_time_start),
+                        event_time_end = COALESCE(personal_facts.event_time_end, excluded.event_time_end),
+                        event_time_precision = CASE WHEN personal_facts.event_time_precision = 'unknown' THEN excluded.event_time_precision ELSE personal_facts.event_time_precision END,
+                        temporal_expression = CASE WHEN personal_facts.temporal_expression = '' THEN excluded.temporal_expression ELSE personal_facts.temporal_expression END,
+                        last_discussed_at = COALESCE(excluded.last_discussed_at, personal_facts.last_discussed_at),
+                        last_confirmed_at = COALESCE(NULLIF(excluded.last_confirmed_at, ''), personal_facts.last_confirmed_at),
                         updated_at = excluded.updated_at
                     """,
-                    (dkey, clean_cat, clean_fact, evidence[:180], conf, now_str, now_str),
+                    (
+                        dkey, clean_cat, clean_fact, evidence[:180], conf, sensitivity,
+                        confirmed_at, mentioned_at, event_date, event_date_end, event_precision, saved_temporal_expression[:120],
+                        source_platform[:40], conversation_id[:120], message_id[:120], mentioned_at,
+                        mentioned_at, tier, now_str, now_str,
+                    ),
                 )
                 conn.commit()
                 row = conn.execute("SELECT * FROM personal_facts WHERE dedup_key = ?", (dkey,)).fetchone()
@@ -1353,10 +1596,16 @@ class SelfLearningEngine:
         user_message: str,
         assistant_reply: str = "",
         source: str = "chat",
+        source_platform: str = "",
+        conversation_id: str = "",
+        message_id: str = "",
+        source_timestamp: Any = None,
+        vector_engine: Any | None = None,
     ) -> list[dict[str, Any]]:
         """Automatically learn personal facts about Bleu & recurring topic interests from each turn."""
         self.ensure_schema()
-        msg = re.sub(r"\s+", " ", (user_message or "").strip())
+        raw_msg = (user_message or "").strip()
+        msg = re.sub(r"\s+", " ", _strip_quoted_user_content(raw_msg).strip())
         if len(msg) < 10:
             return []
 
@@ -1402,12 +1651,19 @@ class SelfLearningEngine:
 
         saved: list[dict[str, Any]] = []
         # Split into sentences/clauses so we store crisp atomic facts
-        clauses = [c.strip(" -•") for c in re.split(r"[.!?\n;]+", msg) if len(c.strip()) >= 12]
+        masked_msg = _BLOCKQUOTE_LINE_RE.sub(" __quoted_content__ ", raw_msg)
+        masked_msg = _QUOTED_CONTENT_RE.sub(" __quoted_content__ ", masked_msg)
+        clauses = [c.strip(" -•") for c in re.split(r"[.!?\n;]+", masked_msg) if len(c.strip()) >= 12]
         if not clauses:
-            clauses = [msg]
+            clauses = [masked_msg]
 
         for clause in clauses[:4]:
+            if "__quoted_content__" in clause.lower():
+                continue
+            clause = re.sub(r"\s+", " ", clause).strip()
             if hypothetical_re.search(clause):
+                continue
+            if _SENSITIVE_PERSONAL_RE.search(clause):
                 continue
             matched_cat: str | None = None
             matched_conf = 0.80
@@ -1416,37 +1672,92 @@ class SelfLearningEngine:
                     matched_cat = cat
                     matched_conf = conf
                     break
+            domain = _fact_domain(clause)
+            explicit_state_update = bool(
+                domain
+                and _CURRENT_STATE_UPDATE_RE.search(clause)
+                and _FIRST_PERSON_RE.search(clause)
+                and not _PLANNED_STATE_UPDATE_RE.search(clause)
+            )
+            if not matched_cat and explicit_state_update:
+                matched_cat = "context"
             if not matched_cat:
                 continue
             # Require either first-person reference or strong deadline/preference signal
             if not _FIRST_PERSON_RE.search(clause) and matched_cat not in {"deadline", "preference"}:
                 continue
             try:
-                rec = self.add_personal_fact(
-                    fact=clause[:240],
-                    category=matched_cat,
-                    evidence=f"{source} ({_now_wib().strftime('%Y-%m-%d')})",
-                    confidence=matched_conf,
-                )
+                prior_matches: list[dict[str, Any]] = []
+                if explicit_state_update and domain:
+                    with self._lock:
+                        conn = self._connect()
+                        try:
+                            active_rows = conn.execute(
+                                "SELECT * FROM personal_facts WHERE status='active' ORDER BY id DESC LIMIT 160"
+                            ).fetchall()
+                            prior_matches = [
+                                dict(row) for row in active_rows
+                                if _fact_domain(str(row["fact"] or "")) == domain
+                                and int(row["tier"] or 2) == 2
+                            ]
+                        finally:
+                            conn.close()
+                if explicit_state_update and len(prior_matches) > 1:
+                    # Keep the conflicting active values untouched. The episode layer
+                    # still preserves what the user said without choosing a target.
+                    continue
+                if len(prior_matches) == 1 and prior_matches[0]["fact"].strip().lower() != clause.strip().lower():
+                    rec = self.correct_personal_fact(
+                        int(prior_matches[0]["id"]),
+                        clause[:240],
+                        category=matched_cat,
+                        reason="explicit current-state update from user message",
+                        change_kind="supersession",
+                        source_platform=source_platform,
+                        conversation_id=conversation_id,
+                        message_id=message_id,
+                        source_timestamp=source_timestamp,
+                        vector_engine=vector_engine,
+                    )
+                else:
+                    rec = self.add_personal_fact(
+                        fact=clause[:240],
+                        category=matched_cat,
+                        evidence=(f"{source}; original message at {parse_timestamp(source_timestamp).isoformat(timespec='seconds')}" if parse_timestamp(source_timestamp) else source),
+                        confidence=matched_conf,
+                        source_platform=source_platform,
+                        conversation_id=conversation_id,
+                        message_id=message_id,
+                        source_timestamp=source_timestamp,
+                    )
                 if rec:
                     saved.append(rec)
             except ValueError:
                 continue
         return saved
 
-    def recall_personal_facts(self, query: str, limit: int = 6) -> list[dict[str, Any]]:
-        """Recall relevant + high-priority active personal facts about Bleu."""
+    def recall_personal_facts(
+        self,
+        query: str,
+        limit: int = 6,
+        *,
+        mode: str | None = None,
+        now: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        """Recall active facts by default; include superseded facts for history queries."""
         if not self.db_path.is_file():
             return []
         self.ensure_schema()
+        historical = mode == "historical" or (mode is None and bool(_HISTORICAL_QUERY_RE.search(query or "")))
         kws = set(_extract_keywords(query, limit=10))
         with self._lock:
             conn = self._connect()
             try:
+                statuses = "('active', 'superseded')" if historical else "('active')"
                 rows = [
                     dict(r)
                     for r in conn.execute(
-                        "SELECT * FROM personal_facts WHERE status = 'active' ORDER BY id DESC LIMIT 120"
+                        f"SELECT * FROM personal_facts WHERE status IN {statuses} ORDER BY id DESC LIMIT 160"
                     ).fetchall()
                 ]
                 scored: list[tuple[float, dict[str, Any]]] = []
@@ -1454,19 +1765,372 @@ class SelfLearningEngine:
                     fact_kws = set(_extract_keywords(f"{row['category']} {row['fact']}", limit=12))
                     overlap = len(kws & fact_kws)
                     priority_bonus = 0.6 if row["category"] in {"deadline", "goal", "project", "preference"} else 0.1
-                    score = overlap * 2.0 + priority_bonus + float(row.get("confidence") or 0.7) * 0.2
+                    historical_bonus = 0.5 if historical and row.get("status") == "superseded" else 0.0
+                    score = overlap * 2.0 + priority_bonus + historical_bonus + float(row.get("confidence") or 0.7) * 0.2
                     if overlap > 0 or row["category"] in {"deadline", "goal", "project", "preference"}:
+                        if row.get("first_mentioned_at"):
+                            row["discussed_when"] = relative_time_expression(
+                                row["first_mentioned_at"], now, language="id"
+                            )
+                        if row.get("last_confirmed_at"):
+                            row["last_confirmed_when"] = relative_time_expression(
+                                row["last_confirmed_at"], now, language="id"
+                            )
                         scored.append((score, row))
                 scored.sort(key=lambda x: (x[0], x[1]["id"]), reverse=True)
                 top = [r for _, r in scored[:limit]]
-                for item in top:
-                    conn.execute(
-                        "UPDATE personal_facts SET times_recalled = times_recalled + 1 WHERE id = ?",
-                        (item["id"],),
-                    )
-                if top:
+                active_ids = [item["id"] for item in top if item.get("status") == "active"]
+                for fact_id in active_ids:
+                    conn.execute("UPDATE personal_facts SET times_recalled = times_recalled + 1 WHERE id = ?", (fact_id,))
+                if active_ids:
                     conn.commit()
                 return top
+            finally:
+                conn.close()
+
+    def record_conversation_activity(
+        self,
+        *,
+        conversation_id: str,
+        source_platform: str,
+        user_message_id: str = "",
+        user_message_timestamp: Any = None,
+        friday_turn_id: str = "",
+        friday_timestamp: Any = None,
+        record_friday: bool = True,
+    ) -> dict[str, Any] | None:
+        """Persist the last known user and Friday interaction for one stable conversation.
+
+        Source timestamps remain unknown when the platform did not provide one. All
+        stored instants are UTC so comparisons remain valid if AOI_TIMEZONE changes.
+        Older or timestamp-less retries cannot replace newer known activity.
+        """
+        conversation = (conversation_id or "").strip()[:120]
+        if not conversation:
+            return None
+        self.ensure_schema()
+        user_dt = parse_timestamp(user_message_timestamp)
+        friday_dt = (parse_timestamp(friday_timestamp) or local_now()) if record_friday else None
+        user_iso = user_dt.astimezone(timezone.utc).isoformat(timespec="seconds") if user_dt else None
+        friday_iso = friday_dt.astimezone(timezone.utc).isoformat(timespec="seconds") if friday_dt else ""
+        updated_iso = local_now().astimezone(timezone.utc).isoformat(timespec="seconds")
+        platform = (source_platform or "unknown")[:40]
+        user_id = (user_message_id or "")[:120]
+        turn_id = (friday_turn_id or "")[:120]
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO conversation_activity (
+                        conversation_id, source_platform, last_user_message_id,
+                        last_user_message_at, last_friday_turn_id,
+                        last_friday_interaction_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(conversation_id) DO UPDATE SET
+                        source_platform = CASE
+                            WHEN excluded.last_user_message_at IS NOT NULL AND (
+                                conversation_activity.last_user_message_at IS NULL OR
+                                excluded.last_user_message_at >= conversation_activity.last_user_message_at
+                            ) THEN excluded.source_platform
+                            WHEN excluded.last_user_message_at IS NULL AND conversation_activity.last_user_message_at IS NULL
+                                AND conversation_activity.last_friday_interaction_at = ''
+                            THEN excluded.source_platform
+                            WHEN excluded.last_friday_interaction_at != '' AND (
+                                conversation_activity.last_friday_interaction_at = '' OR
+                                excluded.last_friday_interaction_at >= conversation_activity.last_friday_interaction_at
+                            )
+                            THEN excluded.source_platform ELSE conversation_activity.source_platform END,
+                        last_user_message_id = CASE
+                            WHEN excluded.last_user_message_at IS NOT NULL AND (
+                                conversation_activity.last_user_message_at IS NULL OR
+                                excluded.last_user_message_at >= conversation_activity.last_user_message_at
+                            ) THEN excluded.last_user_message_id
+                            WHEN conversation_activity.last_user_message_at IS NULL AND excluded.last_user_message_at IS NULL
+                                AND excluded.last_user_message_id != ''
+                            THEN excluded.last_user_message_id ELSE conversation_activity.last_user_message_id END,
+                        last_user_message_at = CASE
+                            WHEN excluded.last_user_message_at IS NOT NULL AND (
+                                conversation_activity.last_user_message_at IS NULL OR
+                                excluded.last_user_message_at >= conversation_activity.last_user_message_at
+                            ) THEN excluded.last_user_message_at ELSE conversation_activity.last_user_message_at END,
+                        last_friday_turn_id = CASE
+                            WHEN excluded.last_friday_interaction_at != '' AND (
+                                conversation_activity.last_friday_interaction_at = '' OR
+                                excluded.last_friday_interaction_at >= conversation_activity.last_friday_interaction_at
+                            )
+                            THEN excluded.last_friday_turn_id ELSE conversation_activity.last_friday_turn_id END,
+                        last_friday_interaction_at = CASE
+                            WHEN excluded.last_friday_interaction_at != '' AND (
+                                conversation_activity.last_friday_interaction_at = '' OR
+                                excluded.last_friday_interaction_at >= conversation_activity.last_friday_interaction_at
+                            )
+                            THEN excluded.last_friday_interaction_at ELSE conversation_activity.last_friday_interaction_at END,
+                        updated_at = CASE
+                            WHEN excluded.updated_at >= conversation_activity.updated_at
+                            THEN excluded.updated_at ELSE conversation_activity.updated_at END
+                    """,
+                    (conversation, platform, user_id, user_iso, turn_id, friday_iso, updated_iso),
+                )
+                conn.commit()
+                row = conn.execute(
+                    "SELECT * FROM conversation_activity WHERE conversation_id = ?", (conversation,)
+                ).fetchone()
+                return dict(row) if row else None
+            finally:
+                conn.close()
+
+    def get_conversation_activity(self, conversation_id: str) -> dict[str, Any] | None:
+        """Read one stable conversation's last known interaction metadata."""
+        conversation = (conversation_id or "").strip()[:120]
+        if not conversation:
+            return None
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT * FROM conversation_activity WHERE conversation_id = ?", (conversation,)
+                ).fetchone()
+                return dict(row) if row else None
+            finally:
+                conn.close()
+
+    def record_episode(
+        self,
+        *,
+        user_message: str,
+        source_platform: str,
+        conversation_id: str,
+        message_id: str,
+        source_timestamp: Any = None,
+        confidence: float = 0.75,
+    ) -> dict[str, Any] | None:
+        """Store a salient, explicit user development once in the shared learning DB."""
+        raw = (user_message or "").strip()
+        if _QUOTED_CONTENT_RE.search(raw) or _BLOCKQUOTE_LINE_RE.search(raw):
+            return None
+        clean = re.sub(r"\s+", " ", raw)
+        if re.search(r"\b(misalnya|contoh|seandainya|what if|hypothetically|pretend|imagine|katanya|kata orang|for example)\b", clean, re.I):
+            return None
+        if len(clean) < 35 or not _EPISODE_SIGNAL_RE.search(clean) or _SENSITIVE_PERSONAL_RE.search(clean):
+            return None
+        self.ensure_schema()
+        platform = (source_platform or "unknown")[:40]
+        conversation = (conversation_id or "unknown")[:120]
+        msg_id = (message_id or "").strip()[:120]
+        normalized = re.sub(r"\W+", " ", clean.lower()).strip()
+        episode_key = hashlib.sha256(
+            f"{platform}:{conversation}:{msg_id or normalized}".encode("utf-8")
+        ).hexdigest()
+        source_dt = parse_timestamp(source_timestamp)
+        source_iso = source_dt.isoformat(timespec="seconds") if source_dt else None
+        resolved = resolve_relative_date(clean, source_timestamp) if source_dt else None
+        terms = _extract_keywords(clean, limit=10)
+        topic = " ".join(terms[:5])[:160]
+        decisions = [clean[:300]] if re.search(r"\b(decided|memutuskan|budget|anggaran|maksimal|max|deadline|deadline|sudah pilih|finally chose)\b", clean, re.I) else []
+        unresolved = [clean[:300]] if ("?" in clean or re.search(r"\b(belum|masih|should|which|gimana|bagaimana|worth it)\b", clean, re.I)) else []
+        tasks = [clean[:300]] if re.search(r"\b(deadline|due|tugas|assignment|submit|kumpulin|belum selesai|belum kelar)\b", clean, re.I) else []
+        now_str = _now_wib_str()
+        episode_id = f"ep_{uuid.uuid4().hex}"
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT OR IGNORE INTO episodes (
+                        episode_id, episode_key, source_platform, conversation_id, message_id,
+                        source_timestamp, event_date, event_date_end, event_date_precision, temporal_expression,
+                        topic, entities_json, summary, decisions_json, unresolved_json, tasks_json,
+                        evidence, confidence, status, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+                    """,
+                    (
+                        episode_id, episode_key, platform, conversation, msg_id, source_iso,
+                        resolved.get("date") if resolved else None,
+                        resolved.get("date_end") if resolved else None,
+                        resolved.get("precision", "unknown") if resolved else "unknown",
+                        resolved.get("expression", "") if resolved else "",
+                        topic, json.dumps(terms[:10], ensure_ascii=False), clean[:800],
+                        json.dumps(decisions, ensure_ascii=False), json.dumps(unresolved, ensure_ascii=False),
+                        json.dumps(tasks, ensure_ascii=False), clean[:800],
+                        max(0.3, min(1.0, float(confidence))), now_str, now_str,
+                    ),
+                )
+                row = conn.execute("SELECT * FROM episodes WHERE episode_key = ?", (episode_key,)).fetchone()
+                if row is None:
+                    return None
+                stored = dict(row)
+                if conn.execute("SELECT changes()").fetchone()[0]:
+                    prior = conn.execute(
+                        "SELECT episode_id, topic, entities_json FROM episodes WHERE status='active' AND episode_id != ? ORDER BY id DESC LIMIT 240",
+                        (stored["episode_id"],),
+                    ).fetchall()
+                    term_set = set(terms)
+                    for candidate in prior:
+                        try:
+                            other_terms = set(json.loads(candidate["entities_json"] or "[]"))
+                        except (TypeError, json.JSONDecodeError):
+                            other_terms = set(_extract_keywords(candidate["topic"], limit=8))
+                        shared = term_set & other_terms
+                        distinctive_shared = shared - _EPISODE_GENERIC_LINK_TERMS
+                        if len(shared) >= 2 and distinctive_shared:
+                            conn.execute(
+                                "INSERT OR IGNORE INTO episode_links(episode_id, related_episode_id, relation, confidence, created_at) VALUES (?, ?, 'shared_topic', 0.65, ?)",
+                                (stored["episode_id"], candidate["episode_id"], now_str),
+                            )
+                            conn.execute(
+                                "INSERT OR IGNORE INTO episode_links(episode_id, related_episode_id, relation, confidence, created_at) VALUES (?, ?, 'shared_topic', 0.65, ?)",
+                                (candidate["episode_id"], stored["episode_id"], now_str),
+                            )
+                conn.commit()
+                return stored
+            finally:
+                conn.close()
+
+    def recall_episodes(
+        self,
+        query: str,
+        *,
+        limit: int = 3,
+        now: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        """Bounded lexical episode recall with date-aware filtering and provenance."""
+        if not self.db_path.is_file() or len((query or "").strip()) < 3:
+            return []
+        self.ensure_schema()
+        kws = set(_extract_keywords(query, limit=12))
+        query_lower = (query or "").lower()
+        # _extract_keywords only emits letters, digits, underscores, and hyphens.
+        match_query = " OR ".join(f'"{term}"' for term in sorted(kws))
+        date_range = _query_date_range(query, now)
+        discussion_query = bool(re.search(
+            r"\b(discuss|discussed|talk|talked|mention|mentioned|say|said|told|bahas|dibahas|"
+            r"ngobrol|obrolan|bilang|disebut|kita omongin)\b",
+            query_lower,
+        ))
+        event_query = bool(re.search(
+            r"\b(deadline|due|event|class|kuliah|tugas|assignment|meeting|appointment|reminder|commitment)\b",
+            query_lower,
+        ))
+        filter_event_date = bool(date_range and event_query and not discussion_query)
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = []
+                if match_query:
+                    try:
+                        rows = conn.execute(
+                            """
+                            SELECT e.* FROM episodes e
+                            JOIN episodes_fts f ON f.episode_id=e.episode_id
+                            WHERE episodes_fts MATCH ? AND e.status='active'
+                            ORDER BY bm25(episodes_fts), f.rowid DESC LIMIT 600
+                            """,
+                            (match_query,),
+                        ).fetchall()
+                    except sqlite3.OperationalError:
+                        rows = []
+                if not rows:
+                    rows = conn.execute(
+                        "SELECT * FROM episodes WHERE status='active' ORDER BY id DESC LIMIT 300"
+                    ).fetchall()
+                scored: list[tuple[float, dict[str, Any]]] = []
+                for raw in rows:
+                    row = dict(raw)
+                    if date_range:
+                        if filter_event_date:
+                            try:
+                                event_start = date.fromisoformat(str(row.get("event_date") or ""))
+                                event_end = date.fromisoformat(str(row.get("event_date_end") or row.get("event_date") or ""))
+                            except ValueError:
+                                continue
+                            if event_end < date_range[0] or event_start > date_range[1]:
+                                continue
+                        else:
+                            source_dt = parse_timestamp(row.get("source_timestamp"))
+                            if not source_dt or not date_range[0] <= source_dt.date() <= date_range[1]:
+                                continue
+                    try:
+                        terms = set(json.loads(row.get("entities_json") or "[]"))
+                    except (TypeError, json.JSONDecodeError):
+                        terms = set()
+                    terms.update(_extract_keywords(f"{row.get('topic') or ''} {row.get('summary') or ''}", limit=24))
+                    overlap = len(kws & terms)
+                    if not overlap:
+                        continue
+                    linked = conn.execute(
+                        "SELECT e.episode_id, e.source_timestamp, e.topic, e.summary, e.conversation_id, e.message_id FROM episode_links l JOIN episodes e ON e.episode_id=l.related_episode_id WHERE l.episode_id=? AND e.status='active' LIMIT 4",
+                        (row["episode_id"],),
+                    ).fetchall()
+                    stamp = row.get("source_timestamp")
+                    row["discussed_when"] = relative_time_expression(stamp, now, language="id") if stamp else "waktu asli tidak tersedia"
+                    row["source_timestamp_known"] = bool(stamp)
+                    row["entities"] = list(terms)[:8]
+                    row["decisions"] = json.loads(row.pop("decisions_json", "[]") or "[]")
+                    row["unresolved"] = json.loads(row.pop("unresolved_json", "[]") or "[]")
+                    row["tasks"] = json.loads(row.pop("tasks_json", "[]") or "[]")
+                    if row["tasks"] and row.get("event_date"):
+                        try:
+                            target_start = date.fromisoformat(str(row["event_date"]))
+                            target_end = date.fromisoformat(str(row.get("event_date_end") or row["event_date"]))
+                            today = local_now(now).date()
+                            row["task_temporal_status"] = (
+                                "past; completion unknown" if target_end < today
+                                else "upcoming" if target_start > today
+                                else "due this week" if row.get("event_date_precision") == "week"
+                                else "due this month" if row.get("event_date_precision") == "month"
+                                else "due today"
+                            )
+                        except ValueError:
+                            row["task_temporal_status"] = "date unclear"
+                    row["related"] = [dict(item) for item in linked]
+                    score = overlap * 2.0 + float(row.get("confidence") or 0.7) * 0.2 + min(len(linked), 3) * 0.15
+                    scored.append((score, row))
+                scored.sort(key=lambda item: (item[0], item[1].get("source_timestamp") or "", item[1]["id"]), reverse=True)
+                return [row for _, row in scored[:max(1, min(int(limit), 5))]]
+            finally:
+                conn.close()
+
+    def list_episodes(self, limit: int = 30) -> list[dict[str, Any]]:
+        """Return a compact owner-facing page of active episode metadata."""
+        self.ensure_schema()
+        bounded = max(1, min(int(limit), 100))
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM episodes WHERE status='active' ORDER BY source_timestamp DESC, id DESC LIMIT ?",
+                    (bounded,),
+                ).fetchall()
+                output: list[dict[str, Any]] = []
+                for raw in rows:
+                    item = dict(raw)
+                    for source_key, target_key in (
+                        ("entities_json", "entities"),
+                        ("decisions_json", "decisions"),
+                        ("unresolved_json", "unresolved"),
+                        ("tasks_json", "tasks"),
+                    ):
+                        try:
+                            item[target_key] = json.loads(item.pop(source_key) or "[]")
+                        except (TypeError, json.JSONDecodeError):
+                            item[target_key] = []
+                    item["discussed_when"] = (
+                        relative_time_expression(item["source_timestamp"], language="id")
+                        if item.get("source_timestamp")
+                        else "waktu asli tidak tersedia"
+                    )
+                    item["source_timestamp_known"] = bool(item.get("source_timestamp"))
+                    item["related_episode_ids"] = [
+                        str(row[0])
+                        for row in conn.execute(
+                            "SELECT related_episode_id FROM episode_links WHERE episode_id=? ORDER BY confidence DESC LIMIT 5",
+                            (item["episode_id"],),
+                        ).fetchall()
+                    ]
+                    output.append(item)
+                return output
             finally:
                 conn.close()
 
@@ -1482,6 +2146,66 @@ class SelfLearningEngine:
                         (limit,),
                     ).fetchall()
                 ]
+            finally:
+                conn.close()
+
+    def list_archived_personal_facts(self, limit: int = 50) -> list[dict[str, Any]]:
+        self.ensure_schema()
+        bounded = max(1, min(int(limit), 100))
+        with self._lock:
+            conn = self._connect()
+            try:
+                return [
+                    dict(row)
+                    for row in conn.execute(
+                        "SELECT * FROM personal_facts WHERE status='archived' ORDER BY updated_at DESC, id DESC LIMIT ?",
+                        (bounded,),
+                    ).fetchall()
+                ]
+            finally:
+                conn.close()
+
+    def get_personal_fact(self, fact_id: int) -> dict[str, Any] | None:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT * FROM personal_facts WHERE id = ?", (int(fact_id),)).fetchone()
+                return dict(row) if row else None
+            finally:
+                conn.close()
+
+    def link_episodes(
+        self,
+        episode_id: str,
+        related_episode_id: str,
+        *,
+        relation: str = "related",
+        confidence: float = 0.7,
+    ) -> bool:
+        self.ensure_schema()
+        left, right = str(episode_id).strip(), str(related_episode_id).strip()
+        if not left or not right or left == right:
+            return False
+        with self._lock:
+            conn = self._connect()
+            try:
+                count = conn.execute(
+                    "SELECT COUNT(*) FROM episodes WHERE episode_id IN (?, ?) AND status='active'",
+                    (left, right),
+                ).fetchone()[0]
+                if count != 2:
+                    return False
+                conn.execute(
+                    "INSERT OR IGNORE INTO episode_links(episode_id, related_episode_id, relation, confidence, created_at) VALUES (?, ?, ?, ?, ?)",
+                    (left, right, str(relation or "related")[:40], max(0.0, min(1.0, float(confidence))), _now_wib_str()),
+                )
+                conn.execute(
+                    "INSERT OR IGNORE INTO episode_links(episode_id, related_episode_id, relation, confidence, created_at) VALUES (?, ?, ?, ?, ?)",
+                    (right, left, str(relation or "related")[:40], max(0.0, min(1.0, float(confidence))), _now_wib_str()),
+                )
+                conn.commit()
+                return True
             finally:
                 conn.close()
 
@@ -1512,9 +2236,17 @@ class SelfLearningEngine:
         with self._lock:
             conn = self._connect()
             try:
+                row = conn.execute("SELECT history_json, status FROM personal_facts WHERE id = ?", (fact_id,)).fetchone()
+                if row is None or row["status"] != "active":
+                    return False
+                try:
+                    history = json.loads(row["history_json"] or "[]")
+                except json.JSONDecodeError:
+                    history = []
+                history.append({"action": "archived", "at": _now_wib_str(), "actor": "user_or_assistant"})
                 cur = conn.execute(
-                    "UPDATE personal_facts SET status = 'archived', updated_at = ? WHERE id = ?",
-                    (_now_wib_str(), fact_id),
+                    "UPDATE personal_facts SET status = 'archived', history_json = ?, updated_at = ? WHERE id = ? AND status = 'active'",
+                    (json.dumps(history[-8:], ensure_ascii=False), _now_wib_str(), fact_id),
                 )
                 conn.commit()
                 ok = cur.rowcount > 0
@@ -1522,10 +2254,35 @@ class SelfLearningEngine:
                 conn.close()
         if ok and vector_engine is not None and hasattr(vector_engine, "delete_by_doc_key"):
             try:
-                vector_engine.delete_by_doc_key(f"personal_fact:{fact_id}")
+                    delete_method = getattr(vector_engine, "delete_document", None) or getattr(vector_engine, "delete_by_doc_key", None)
+                    if callable(delete_method):
+                        delete_method(f"personal_fact:{fact_id}")
             except Exception:
                 pass
         return ok
+
+    def restore_personal_fact(self, fact_id: int) -> bool:
+        """Restore only archived facts; superseded history cannot silently become current."""
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute("SELECT * FROM personal_facts WHERE id = ?", (fact_id,)).fetchone()
+                if row is None or row["status"] != "archived":
+                    return False
+                try:
+                    history = json.loads(row["history_json"] or "[]")
+                except json.JSONDecodeError:
+                    history = []
+                history.append({"action": "restored", "at": _now_wib_str(), "actor": "user_or_assistant"})
+                cur = conn.execute(
+                    "UPDATE personal_facts SET status='active', history_json=?, updated_at=? WHERE id=? AND status='archived'",
+                    (json.dumps(history[-8:], ensure_ascii=False), _now_wib_str(), fact_id),
+                )
+                conn.commit()
+                return cur.rowcount > 0
+            finally:
+                conn.close()
 
     def correct_personal_fact(
         self,
@@ -1534,13 +2291,19 @@ class SelfLearningEngine:
         *,
         category: str | None = None,
         reason: str = "user_correction",
+        change_kind: str = "correction",
+        source_platform: str = "",
+        conversation_id: str = "",
+        message_id: str = "",
+        source_timestamp: Any = None,
         vector_engine: Any | None = None,
     ) -> dict[str, Any]:
-        """Supersede an outdated/wrong personal fact with a user-corrected version and prune stale vectors."""
+        """Create a revision and distinguish changed facts from retracted errors."""
         self.ensure_schema()
         clean_new = re.sub(r"\s+", " ", (new_fact or "").strip())[:280]
         if len(clean_new) < 6:
             raise ValueError("Corrected personal fact must be at least 6 characters")
+        change_kind = change_kind if change_kind in {"supersession", "correction"} else "correction"
 
         with self._lock:
             conn = self._connect()
@@ -1548,27 +2311,35 @@ class SelfLearningEngine:
                 old_row = conn.execute("SELECT * FROM personal_facts WHERE id = ?", (fact_id,)).fetchone()
                 if not old_row:
                     raise ValueError(f"Personal fact {fact_id} not found")
+                if old_row["status"] != "active":
+                    raise ValueError("Only an active fact can be revised; refusing a stale write")
                 old_hist = json.loads(old_row["history_json"] or "[]")
                 old_hist.append(
                     {
+                        "action": change_kind,
                         "fact": old_row["fact"],
                         "category": old_row["category"],
                         "replaced_at": _now_wib_str(),
                         "reason": reason,
+                        "old_status": "superseded" if change_kind == "supersession" else "corrected",
                     }
                 )
                 target_cat = (category or old_row["category"] or "context").strip().lower()
                 now_str = _now_wib_str()
+                source_dt = parse_timestamp(source_timestamp)
+                source_iso = source_dt.isoformat(timespec="seconds") if source_dt else None
                 norm_key = re.sub(r"[^a-z0-9]+", " ", clean_new.lower()).strip()
                 dkey = hashlib.sha256(f"{target_cat}:{norm_key}".encode("utf-8")).hexdigest()[:24]
+                new_sensitive = bool(_SENSITIVE_PERSONAL_RE.search(clean_new))
 
                 cur = conn.execute(
                     """
                     INSERT INTO personal_facts (
                         dedup_key, category, fact, evidence, confidence, times_recalled,
                         status, stated_vs_inferred, sensitivity, last_confirmed_at, history_json,
-                        created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, 0.98, 0, 'active', 'explicit', ?, ?, ?, ?, ?)
+                        first_mentioned_at, source_platform, conversation_id, message_id,
+                        last_discussed_at, valid_from, tier, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, 0.98, 0, 'active', 'explicit', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(dedup_key) DO UPDATE SET
                         fact = excluded.fact,
                         confidence = 0.98,
@@ -1576,16 +2347,31 @@ class SelfLearningEngine:
                         stated_vs_inferred = 'explicit',
                         last_confirmed_at = excluded.last_confirmed_at,
                         history_json = excluded.history_json,
+                        first_mentioned_at = COALESCE(personal_facts.first_mentioned_at, excluded.first_mentioned_at),
+                        source_platform = CASE WHEN personal_facts.source_platform='' THEN excluded.source_platform ELSE personal_facts.source_platform END,
+                        conversation_id = CASE WHEN personal_facts.conversation_id='' THEN excluded.conversation_id ELSE personal_facts.conversation_id END,
+                        message_id = CASE WHEN personal_facts.message_id='' THEN excluded.message_id ELSE personal_facts.message_id END,
+                        last_discussed_at = COALESCE(excluded.last_discussed_at, personal_facts.last_discussed_at),
+                        valid_from = COALESCE(personal_facts.valid_from, excluded.valid_from),
+                        sensitivity = excluded.sensitivity,
+                        tier = excluded.tier,
                         updated_at = excluded.updated_at
                     """,
                     (
                         dkey,
                         target_cat,
                         clean_new,
-                        f"user_correction ({now_str[:10]})",
-                        old_row["sensitivity"] or "normal",
-                        now_str,
+                        reason[:180],
+                        "sensitive" if new_sensitive else "normal",
+                        source_iso or now_str,
                         json.dumps(old_hist[-8:], ensure_ascii=False),
+                        source_iso,
+                        source_platform[:40],
+                        conversation_id[:120],
+                        message_id[:120],
+                        source_iso,
+                        source_iso if change_kind == "supersession" else None,
+                        1 if new_sensitive else 2,
                         now_str,
                         now_str,
                     ),
@@ -1595,10 +2381,16 @@ class SelfLearningEngine:
                     r_new = conn.execute("SELECT id FROM personal_facts WHERE dedup_key = ?", (dkey,)).fetchone()
                     new_id = int(r_new["id"]) if r_new else 0
                 if new_id != fact_id:
-                    conn.execute(
-                        "UPDATE personal_facts SET status = 'superseded', superseded_by = ?, updated_at = ? WHERE id = ?",
-                        (new_id, now_str, fact_id),
+                    updated_old = conn.execute(
+                        "UPDATE personal_facts SET status = ?, superseded_by = ?, valid_to = ?, updated_at = ? WHERE id = ? AND status = 'active'",
+                        ("superseded" if change_kind == "supersession" else "corrected", new_id, source_iso if change_kind == "supersession" else None, now_str, fact_id),
                     )
+                    if updated_old.rowcount != 1:
+                        conn.rollback()
+                        raise ValueError("Fact changed concurrently; refusing to overwrite newer memory")
+                else:
+                    conn.rollback()
+                    raise ValueError("A revision must use a distinct memory identifier")
                 conn.commit()
                 created = conn.execute("SELECT * FROM personal_facts WHERE id = ?", (new_id,)).fetchone()
             finally:
@@ -1606,7 +2398,9 @@ class SelfLearningEngine:
 
         if vector_engine is not None and hasattr(vector_engine, "delete_by_doc_key"):
             try:
-                vector_engine.delete_by_doc_key(f"personal_fact:{fact_id}")
+                delete_method = getattr(vector_engine, "delete_document", None) or getattr(vector_engine, "delete_by_doc_key", None)
+                if callable(delete_method):
+                    delete_method(f"personal_fact:{fact_id}")
             except Exception:
                 pass
         return dict(created) if created else {}
@@ -1724,7 +2518,7 @@ class SelfLearningEngine:
 
     def get_top_interest_to_crawl(self, cooldown_hours: int = 12) -> str | None:
         self.ensure_schema()
-        cutoff = (_now_wib() - timedelta(hours=cooldown_hours)).strftime("%Y-%m-%d %H:%M:%S WIB")
+        cutoff = (_now_wib() - timedelta(hours=cooldown_hours)).strftime("%Y-%m-%d %H:%M:%S %Z")
         with self._lock:
             conn = self._connect()
             try:
@@ -1864,7 +2658,7 @@ class SelfLearningEngine:
     ) -> dict[str, Any]:
         """Summarize what Friday learned over the last N hours for Morning Brief & chat."""
         self.ensure_schema()
-        cutoff_str = (_now_wib() - timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S WIB")
+        cutoff_str = (_now_wib() - timedelta(hours=hours)).strftime("%Y-%m-%d %H:%M:%S %Z")
         cutoff_ts = time.time() - (hours * 3600)
 
         with self._lock:

@@ -800,7 +800,7 @@ class VectorRecallEngine:
         with self._resource_admission("vector_embedding") as (admitted, _decision):
             if not admitted:
                 return False
-            return self._upsert_document_admitted(
+            changed = self._upsert_document_admitted(
                 doc_key=doc_key,
                 kind=kind,
                 title=title,
@@ -808,6 +808,27 @@ class VectorRecallEngine:
                 meta=meta,
                 force=force,
             )
+            full_body = f"{title.strip()}\n{text.strip()}".strip()
+            if not changed and self.enabled and len(full_body) >= 8:
+                expected_hash = _content_hash(full_body)
+                self.ensure_sync_schema()
+                with self._lock:
+                    conn = self._connect_sync()
+                    try:
+                        row = conn.execute(
+                            "SELECT content_hash FROM vector_sync_state WHERE doc_key=?",
+                            (doc_key,),
+                        ).fetchone()
+                        if not row or str(row["content_hash"]) != expected_hash:
+                            conn.execute(
+                                "INSERT INTO vector_sync_state(doc_key, kind, content_hash, chunk_count, updated_at) VALUES (?, ?, ?, 0, ?) "
+                                "ON CONFLICT(doc_key) DO UPDATE SET kind=excluded.kind, content_hash=excluded.content_hash, updated_at=excluded.updated_at",
+                                (doc_key, kind, f"__pending_upsert__:{expected_hash}", _now_wib_str()),
+                            )
+                            conn.commit()
+                    finally:
+                        conn.close()
+            return changed
 
     def _upsert_document_admitted(
         self,
@@ -852,8 +873,11 @@ class VectorRecallEngine:
         if not self.ensure_collection(vector_size=len(vectors[0])):
             return False
 
-        # Delete stale chunks first if doc previously had more chunks
-        self._delete_qdrant_points_for_doc(doc_key)
+        # Replace the complete logical document as one recoverable operation.
+        # If removing old chunks fails, leave the prior payload intact and let
+        # sync_all retry instead of mixing stale and new chunks.
+        if not self._delete_qdrant_points_for_doc(doc_key):
+            return False
 
         now_str = _now_wib_str()
         points = [
@@ -906,29 +930,45 @@ class VectorRecallEngine:
                 conn.close()
         return True
 
-    def _delete_qdrant_points_for_doc(self, doc_key: str) -> None:
+    def _delete_qdrant_points_for_doc(self, doc_key: str) -> bool:
         if not self.enabled or self._circuit_is_open() or not self._collection_ready:
-            return
+            return False
         try:
-            self._client.post(
+            resp = self._client.post(
                 f"/collections/{self.collection}/points/delete?wait=false",
                 json={"filter": {"must": [{"key": "doc_key", "match": {"value": doc_key}}]}},
                 timeout=2.5,
             )
-        except Exception:
-            pass
+            if resp.status_code not in (200, 201):
+                self._record_qdrant_failure(f"Delete HTTP {resp.status_code}")
+                return False
+            self._record_qdrant_ok()
+            return True
+        except Exception as exc:
+            self._record_qdrant_failure(str(exc))
+            return False
 
-    def delete_document(self, doc_key: str) -> None:
-        self._delete_qdrant_points_for_doc(doc_key)
+    def delete_document(self, doc_key: str) -> bool:
+        deleted = self._delete_qdrant_points_for_doc(doc_key)
         if self.sync_db_path.is_file():
             self.ensure_sync_schema()
             with self._lock:
                 conn = self._connect_sync()
                 try:
-                    conn.execute("DELETE FROM vector_sync_state WHERE doc_key = ?", (doc_key,))
+                    if deleted:
+                        conn.execute("DELETE FROM vector_sync_state WHERE doc_key = ?", (doc_key,))
+                    else:
+                        row = conn.execute("SELECT kind FROM vector_sync_state WHERE doc_key = ?", (doc_key,)).fetchone()
+                        kind = str(row["kind"]) if row else ("personal_fact" if doc_key.startswith("personal_fact:") else "unknown")
+                        conn.execute(
+                            "INSERT INTO vector_sync_state(doc_key, kind, content_hash, chunk_count, updated_at) VALUES (?, ?, '__pending_delete__', 0, ?) "
+                            "ON CONFLICT(doc_key) DO UPDATE SET content_hash='__pending_delete__', updated_at=excluded.updated_at",
+                            (doc_key, kind, _now_wib_str()),
+                        )
                     conn.commit()
                 finally:
                     conn.close()
+        return deleted
 
     def semantic_search(
         self,
@@ -1125,6 +1165,8 @@ class VectorRecallEngine:
                     upserted += 1
                 else:
                     skipped += 1
+                    if self._document_index_pending(str(doc["doc_key"])):
+                        incomplete_sources.add(str(doc["kind"]))
 
         def queue_doc(doc: dict[str, Any]) -> None:
             nonlocal scanned_docs
@@ -1175,6 +1217,10 @@ class VectorRecallEngine:
                                     "id": fact["id"],
                                     "category": fact.get("category", "context"),
                                     "updated_at": fact.get("updated_at", ""),
+                                    "first_mentioned_at": fact.get("first_mentioned_at"),
+                                    "valid_from": fact.get("valid_from"),
+                                    "tier": fact.get("tier", 2),
+                                    "status": fact.get("status", "active"),
                                 },
                             }
                         )
@@ -1318,6 +1364,8 @@ class VectorRecallEngine:
 
         # A missing store is unknown, not an empty store. Only prune kinds whose
         # authoritative source was fully enumerated during this sync.
+        # Do not prune a source's remaining index if any document upsert failed.
+        complete_kinds.difference_update(incomplete_sources)
         pruned = 0
         with self._lock:
             conn = self._connect_sync()
@@ -1330,8 +1378,8 @@ class VectorRecallEngine:
                 conn.close()
         for old_key, kind in existing_keys:
             if kind in complete_kinds and old_key not in active_keys:
-                self.delete_document(old_key)
-                pruned += 1
+                if self.delete_document(old_key):
+                    pruned += 1
 
         dur_ms = int((time.monotonic() - t0) * 1000)
         return {
@@ -1343,7 +1391,53 @@ class VectorRecallEngine:
             "incomplete_sources": sorted(incomplete_sources),
             "duration_ms": dur_ms,
             "synced_at": _now_wib_str(),
+            **self._pending_vector_operation_counts(),
         }
+
+    def _document_index_pending(self, doc_key: str) -> bool:
+        if not self.sync_db_path.is_file():
+            return False
+        self.ensure_sync_schema()
+        with self._lock:
+            conn = self._connect_sync()
+            try:
+                row = conn.execute("SELECT content_hash FROM vector_sync_state WHERE doc_key=?", (doc_key,)).fetchone()
+                return bool(row and str(row["content_hash"]).startswith("__pending_"))
+            finally:
+                conn.close()
+
+    def _pending_vector_deletion_count(self) -> int:
+        if not self.sync_db_path.is_file():
+            return 0
+        self.ensure_sync_schema()
+        with self._lock:
+            conn = self._connect_sync()
+            try:
+                row = conn.execute("SELECT COUNT(*) AS count FROM vector_sync_state WHERE content_hash='__pending_delete__'").fetchone()
+                return int(row["count"] if row else 0)
+            finally:
+                conn.close()
+
+    def _pending_vector_operation_counts(self) -> dict[str, int]:
+        if not self.sync_db_path.is_file():
+            return {"pending_upserts": 0, "pending_deletions": 0}
+        self.ensure_sync_schema()
+        with self._lock:
+            conn = self._connect_sync()
+            try:
+                rows = conn.execute(
+                    "SELECT content_hash, COUNT(*) AS count FROM vector_sync_state WHERE content_hash LIKE '__pending_%' GROUP BY content_hash"
+                ).fetchall()
+                result = {"pending_upserts": 0, "pending_deletions": 0}
+                for row in rows:
+                    value, count = str(row["content_hash"]), int(row["count"])
+                    if value == "__pending_delete__":
+                        result["pending_deletions"] += count
+                    elif value.startswith("__pending_upsert__:"):
+                        result["pending_upserts"] += count
+                return result
+            finally:
+                conn.close()
 
     # ── Status & Diagnostics ──────────────────────────────────────────────────
 
@@ -1394,4 +1488,5 @@ class VectorRecallEngine:
             "query_cache_hits": self._cache_hits,
             "query_cache_misses": self._cache_misses,
             "checked_at": _now_wib_str(),
+            **self._pending_vector_operation_counts(),
         }

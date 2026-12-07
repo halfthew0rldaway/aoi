@@ -72,6 +72,10 @@ def build_router(ctx: AppContext) -> APIRouter:
     async def get_learning_status() -> dict[str, Any]:
         return learning_engine.get_status()
 
+    @router.get("/api/learning/episodes", dependencies=[Depends(require_auth)])
+    async def get_learning_episodes(limit: int = Query(default=30, ge=1, le=100)) -> dict[str, Any]:
+        return {"ok": True, "episodes": await asyncio.to_thread(learning_engine.list_episodes, limit=limit)}
+
     @router.post("/api/learning/dream", dependencies=[Depends(require_auth)])
     async def post_learning_dream() -> dict[str, Any]:
         res = learning_engine.run_dream_consolidation(
@@ -183,6 +187,10 @@ def build_router(ctx: AppContext) -> APIRouter:
             raise HTTPException(status_code=404, detail="Skill draft not found")
         return {"ok": True, "rejected": True}
 
+    @router.get("/api/learning/facts/archived", dependencies=[Depends(require_auth)])
+    async def get_archived_learning_facts(limit: int = Query(default=50, ge=1, le=100)) -> dict[str, Any]:
+        return {"ok": True, "facts": learning_engine.list_archived_personal_facts(limit=limit)}
+
     @router.post("/api/learning/facts", dependencies=[Depends(require_auth)])
     async def post_learning_fact(body: PersonalFactCreateRequest) -> dict[str, Any]:
         try:
@@ -199,7 +207,7 @@ def build_router(ctx: AppContext) -> APIRouter:
                     kind="personal_fact",
                     title=f"Personal ({fact.get('category', 'context')})",
                     text=str(fact.get("fact") or ""),
-                    meta={"id": fact["id"], "category": fact.get("category", "context")},
+                    meta={"id": fact["id"], "category": fact.get("category", "context"), "tier": fact.get("tier", 2), "first_mentioned_at": fact.get("first_mentioned_at"), "status": fact.get("status", "active")},
                 )
             return {"ok": True, "fact": fact}
         except ValueError as exc:
@@ -213,6 +221,7 @@ def build_router(ctx: AppContext) -> APIRouter:
                 str(body.get("fact") or ""),
                 category=body.get("category"),
                 reason=str(body.get("reason") or "user_correction"),
+                change_kind=str(body.get("change_kind") or "correction"),
             )
             if resolved_live:
                 await asyncio.to_thread(vector_engine.delete_document, f"personal_fact:{fact_id}")
@@ -222,7 +231,7 @@ def build_router(ctx: AppContext) -> APIRouter:
                     kind="personal_fact",
                     title=f"Personal ({updated.get('category', 'context')})",
                     text=str(updated.get("fact") or ""),
-                    meta={"id": updated["id"], "category": updated.get("category", "context")},
+                    meta={"id": updated["id"], "category": updated.get("category", "context"), "tier": updated.get("tier", 2), "first_mentioned_at": updated.get("first_mentioned_at"), "status": updated.get("status", "active")},
                 )
             return {"ok": True, "fact": updated}
         except ValueError as exc:
@@ -235,6 +244,22 @@ def build_router(ctx: AppContext) -> APIRouter:
         if resolved_live:
             await asyncio.to_thread(vector_engine.delete_document, f"personal_fact:{fact_id}")
         return {"ok": True, "archived": True}
+
+    @router.post("/api/learning/facts/{fact_id}/restore", dependencies=[Depends(require_auth)])
+    async def post_restore_learning_fact(fact_id: int) -> dict[str, Any]:
+        if not learning_engine.restore_personal_fact(fact_id):
+            raise HTTPException(status_code=404, detail="Archived personal fact not found")
+        fact = learning_engine.get_personal_fact(fact_id)
+        if resolved_live and fact:
+            await asyncio.to_thread(
+                vector_engine.upsert_document,
+                doc_key=f"personal_fact:{fact_id}",
+                kind="personal_fact",
+                title=f"Personal ({fact.get('category', 'context')})",
+                text=str(fact.get("fact") or ""),
+                meta={"id": fact_id, "category": fact.get("category", "context"), "tier": fact.get("tier", 2)},
+            )
+        return {"ok": True, "fact": fact}
 
     @router.get("/api/cognitive/identity")
     async def get_cognitive_identity() -> dict[str, Any]:

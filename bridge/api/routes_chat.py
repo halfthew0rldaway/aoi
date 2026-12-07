@@ -92,9 +92,11 @@ def build_router(ctx: AppContext) -> APIRouter:
         x_friday_provider_key: str | None = Header(default=None),
         x_friday_model: str | None = Header(default=None),
     ) -> StreamingResponse:
-        serialized = [{"role": m.role, "content": m.content} for m in body.messages]
+        serialized = [m.model_dump(exclude_none=True) for m in body.messages]
         attachments_payload = [a.model_dump() for a in body.attachments]
-        conversation_id = body.session_id or uuid.uuid4().hex
+        # A browser thread is the stable conversation boundary; the provider
+        # session remains an independent runtime identifier.
+        conversation_id = body.thread_id or body.session_id or uuid.uuid4().hex
         turn_id = uuid.uuid4().hex
         if not any(m["content"].strip() for m in serialized) and not attachments_payload:
             raise HTTPException(status_code=422, detail="Message content or attachment is required")

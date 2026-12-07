@@ -1592,9 +1592,21 @@ class OpsEngine:
                         try:
                             from learning_engine import SelfLearningEngine
 
-                            SelfLearningEngine(self.workspace_dir, auto_init=False).extract_personal_facts_from_turn(
+                            learner = SelfLearningEngine(self.workspace_dir, auto_init=False)
+                            learner.record_episode(
+                                user_message=bd_text,
+                                source_platform="telegram",
+                                conversation_id="telegram:brain-dump",
+                                message_id=bd_hash,
+                                source_timestamp=None,
+                            )
+                            learner.extract_personal_facts_from_turn(
                                 user_message=bd_text,
                                 source="telegram",
+                                source_platform="telegram",
+                                conversation_id="telegram:brain-dump",
+                                message_id=bd_hash,
+                                source_timestamp=None,
                             )
                         except Exception:
                             pass
@@ -1683,7 +1695,7 @@ class OpsEngine:
 
         # 3. Optional dedicated AOI_TELEGRAM_INBOUND_TOKEN direct poll (never polls OpenClaw's token!)
         out_tok, owner_chat, inbound_tok = self._telegram_creds()
-        if inbound_tok and inbound_tok != out_tok and not os.getenv("PYTEST_CURRENT_TEST"):
+        if inbound_tok and inbound_tok != out_tok and owner_chat and not os.getenv("PYTEST_CURRENT_TEST"):
             try:
                 with self._lock:
                     conn = self._connect()
@@ -1702,12 +1714,22 @@ class OpsEngine:
                 if resp.status_code == 200:
                     updates = resp.json().get("result") or []
                     max_uid = offset
+                    poll_batch_complete = True
                     for upd in updates:
                         uid = int(upd.get("update_id") or 0)
                         max_uid = max(max_uid, uid + 1)
                         msg = upd.get("message") or {}
-                        from_chat = str((msg.get("chat") or {}).get("id") or "")
-                        if owner_chat and from_chat != owner_chat:
+                        chat = msg.get("chat") if isinstance(msg.get("chat"), dict) else {}
+                        sender = msg.get("from") if isinstance(msg.get("from"), dict) else {}
+                        from_chat = str(chat.get("id") or "")
+                        sender_id = str(sender.get("id") or "")
+                        if (
+                            not owner_chat
+                            or from_chat != owner_chat
+                            or chat.get("type") != "private"
+                            or sender_id != owner_chat
+                            or sender.get("is_bot") is True
+                        ):
                             continue
                         text = str(msg.get("text") or msg.get("caption") or "").strip()
                         if not text:
@@ -1725,9 +1747,42 @@ class OpsEngine:
                             content=text,
                             extra_tags=["telegram", "inbox"],
                         )
+                        try:
+                            from learning_engine import SelfLearningEngine
+
+                            learner = SelfLearningEngine(self.workspace_dir, auto_init=False)
+                            message_id = str(msg.get("message_id") or uid)
+                            conversation_id = f"telegram:{from_chat or owner_chat or 'owner'}"
+                            learner.record_conversation_activity(
+                                conversation_id=conversation_id,
+                                source_platform="telegram",
+                                user_message_id=message_id,
+                                user_message_timestamp=msg.get("date"),
+                                record_friday=False,
+                            )
+                            learner.record_episode(
+                                user_message=text,
+                                source_platform="telegram",
+                                conversation_id=conversation_id,
+                                message_id=message_id,
+                                source_timestamp=msg.get("date"),
+                            )
+                            learner.extract_personal_facts_from_turn(
+                                user_message=text,
+                                source="telegram",
+                                source_platform="telegram",
+                                conversation_id=conversation_id,
+                                message_id=message_id,
+                                source_timestamp=msg.get("date"),
+                            )
+                        except Exception:
+                            # The inbound note remains durable in Second Brain. Do not
+                            # advance the update cursor until the learning write can retry.
+                            poll_batch_complete = False
+                            continue
                         _mark_seen(key, "direct_poll")
                         ingested.append({"source": "direct_poll", "title": title})
-                    if max_uid > offset:
+                    if max_uid > offset and poll_batch_complete:
                         with self._lock:
                             conn = self._connect()
                             try:

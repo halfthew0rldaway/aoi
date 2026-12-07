@@ -127,7 +127,12 @@ export type ChatAttachmentPayload = {
 };
 
 export type ChatStreamRequestPayload = {
-  messages: Array<{ role: "user" | "assistant"; content: string }>;
+  messages: Array<{
+    role: "user" | "assistant";
+    content: string;
+    id?: string;
+    created_at_ms?: number;
+  }>;
   attachments?: ChatAttachmentPayload[];
   include_memory?: boolean;
   include_pulse?: boolean;
@@ -1236,6 +1241,18 @@ export const nexusApi = {
     return requestJson(`/api/learning/facts/${factId}`, {
       method: "DELETE",
     });
+  },
+
+  fetchArchivedPersonalFacts(): Promise<{ ok: boolean; facts: import("@/types/nexus").PersonalFactItem[] }> {
+    return requestJson("/api/learning/facts/archived");
+  },
+
+  restorePersonalFact(factId: number): Promise<{ ok: boolean; fact: import("@/types/nexus").PersonalFactItem }> {
+    return requestJson(`/api/learning/facts/${factId}/restore`, { method: "POST" });
+  },
+
+  fetchLearningEpisodes(limit = 30): Promise<{ ok: boolean; episodes: import("@/types/nexus").EpisodeItem[] }> {
+    return requestJson(`/api/learning/episodes?limit=${Math.max(1, Math.min(100, limit))}`);
   },
 
   fetchVectorStatus(): Promise<VectorStatusResponse> {

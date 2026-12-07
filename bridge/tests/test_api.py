@@ -825,7 +825,12 @@ def test_friday_tools_execute_cleanly(tmp_path: Path) -> None:
     assert mem_out["skills_count"] == 1
     assert len(mem_out["rules"]) >= 1
 
-    note_out = json.loads(asyncio.run(execute_friday_tool("manage_friday_memory", {"action": "log_note", "note": "Lunch 650 kcal"}, store)))
+    note_out = json.loads(asyncio.run(execute_friday_tool(
+        "manage_friday_memory",
+        {"action": "log_note", "note": "Lunch 650 kcal"},
+        store,
+        user_message="Log my lunch note.",
+    )))
     assert note_out["ok"] is True
 
     add_out = json.loads(

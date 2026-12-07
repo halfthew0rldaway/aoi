@@ -17,7 +17,7 @@ import {
 
 import { Badge } from "@/components/ui/badge";
 import { ApiAuthError, nexusApi } from "@/lib/api";
-import type { LearningStatusResponse, VectorStatusResponse } from "@/types/nexus";
+import type { EpisodeItem, LearningStatusResponse, PersonalFactItem, VectorStatusResponse } from "@/types/nexus";
 
 export interface SelfLearningPanelProps {
   onAuthRequired: () => void;
@@ -27,12 +27,24 @@ export interface SelfLearningPanelProps {
 const IS_JSDOM =
   typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
 
+function readFactHistory(raw?: string): Array<Record<string, unknown>> {
+  try {
+    const parsed: unknown = JSON.parse(raw ?? "[]");
+    return Array.isArray(parsed) ? parsed.filter((item): item is Record<string, unknown> => !!item && typeof item === "object") : [];
+  } catch {
+    return [];
+  }
+}
+
 export function SelfLearningPanel({
   onAuthRequired,
   onRefreshAll,
 }: SelfLearningPanelProps) {
   const [status, setStatus] = React.useState<LearningStatusResponse | null>(null);
   const [vectorStatus, setVectorStatus] = React.useState<VectorStatusResponse | null>(null);
+  const [archivedFacts, setArchivedFacts] = React.useState<PersonalFactItem[]>([]);
+  const [episodes, setEpisodes] = React.useState<EpisodeItem[]>([]);
+  const [showArchivedFacts, setShowArchivedFacts] = React.useState(false);
   const [cognitive, setCognitive] = React.useState<Awaited<
     ReturnType<typeof nexusApi.fetchCognitiveState>
   > | null>(null);
@@ -51,14 +63,18 @@ export function SelfLearningPanel({
 
   const loadStatus = React.useCallback(async () => {
     try {
-      const [res, vec, cog] = await Promise.all([
+      const [res, vec, cog, archived, episodeResponse] = await Promise.all([
         nexusApi.fetchLearningStatus(),
         nexusApi.fetchVectorStatus().catch(() => null),
         nexusApi.fetchCognitiveState().catch(() => null),
+        nexusApi.fetchArchivedPersonalFacts().catch(() => null),
+        nexusApi.fetchLearningEpisodes(30).catch(() => null),
       ]);
       setStatus(res);
       if (vec) setVectorStatus(vec);
       if (cog) setCognitive(cog);
+      if (archived) setArchivedFacts(archived.facts ?? []);
+      if (episodeResponse) setEpisodes(episodeResponse.episodes ?? []);
     } catch {
       // ignore offline
     }
@@ -96,6 +112,7 @@ export function SelfLearningPanel({
     (s) => s.status === "pending",
   );
   const personalFacts = status?.personal_facts ?? [];
+  const visibleFacts = showArchivedFacts ? archivedFacts : personalFacts;
   const interestSignals = status?.interest_signals ?? [];
   const webLearnings = status?.web_learnings ?? [];
   const dailyGrowth = status?.daily_growth;
@@ -132,6 +149,11 @@ export function SelfLearningPanel({
               ? `Qdrant: ${vectorStatus.points_count} vecs · Rerank ON`
               : "Qdrant: Standby (FTS5)"}
           </Badge>
+          {((vectorStatus?.pending_upserts ?? 0) + (vectorStatus?.pending_deletions ?? 0)) > 0 && (
+            <Badge variant="warning">
+              Index retry: {(vectorStatus?.pending_upserts ?? 0) + (vectorStatus?.pending_deletions ?? 0)}
+            </Badge>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -203,9 +225,16 @@ export function SelfLearningPanel({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
               <Sparkles className="size-3.5 text-[var(--accent-soft)]" />
-              <span>Learned About You ({personalFacts.length})</span>
+              <span>{showArchivedFacts ? "Archived Memories" : `Learned About You (${personalFacts.length})`}</span>
             </span>
             <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
+              <button
+                type="button"
+                onClick={() => setShowArchivedFacts((value) => !value)}
+                className="rounded border border-[var(--border-subtle)] px-2 py-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              >
+                {showArchivedFacts ? "Show active" : `Archived (${archivedFacts.length})`}
+              </button>
               <Badge variant="accent">
                 +{dailyGrowth?.facts_today ?? 0} today
               </Badge>
@@ -219,6 +248,7 @@ export function SelfLearningPanel({
           </div>
 
           <form
+            hidden={showArchivedFacts}
             className="flex flex-wrap gap-1.5"
             onSubmit={(e) => {
               e.preventDefault();
@@ -263,13 +293,17 @@ export function SelfLearningPanel({
             </button>
           </form>
 
-          {personalFacts.length === 0 ? (
+          {visibleFacts.length === 0 ? (
             <p className="py-2 text-xs text-[var(--text-muted)]">
-              AOI automatically captures deadlines, goals, projects, habits, and preferences from your chats and recalls them on every turn.
+              {showArchivedFacts
+                ? "No archived personal memories."
+                : "AOI automatically captures supported deadlines, goals, projects, habits, and preferences from your chats."}
             </p>
           ) : (
             <ul className="max-h-48 space-y-1.5 overflow-y-auto pr-1">
-              {personalFacts.map((f) => (
+              {visibleFacts.map((f) => {
+                const history = readFactHistory(f.history_json).slice(-5);
+                return (
                 <li
                   key={f.id}
                   className="flex items-start justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] p-2 text-xs"
@@ -277,28 +311,99 @@ export function SelfLearningPanel({
                   <div className="min-w-0 space-y-0.5">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Badge variant="neutral">{f.category}</Badge>
+                      <Badge variant={f.tier === 1 ? "warning" : "neutral"}>
+                        {f.tier === 1 ? "Protected" : "Tier 2"}
+                      </Badge>
                       <span className="font-mono-tabular text-[10px] text-[var(--text-muted)]">
-                        recalled {f.times_recalled}x · {f.updated_at.slice(0, 10)}
+                        recalled {f.times_recalled}x
                       </span>
                     </div>
                     <p className="text-[var(--text-primary)]">{f.fact}</p>
+                    <p className="text-[10px] text-[var(--text-muted)]">
+                      First mentioned: {f.first_mentioned_at ? f.first_mentioned_at.replace("T", " ") : "original time unknown"}
+                      {f.source_platform ? ` · ${f.source_platform}` : ""}
+                    </p>
+                    <details className="pt-0.5 text-[10px] text-[var(--text-muted)]">
+                      <summary className="cursor-pointer select-none">Memory details</summary>
+                      <div className="space-y-0.5 pt-1">
+                        <p>Recorded/updated: {f.updated_at || "unknown"}</p>
+                        <p>
+                          Event time: {f.event_time_start
+                            ? `${f.event_time_start}${f.event_time_end && f.event_time_end !== f.event_time_start ? `–${f.event_time_end}` : ""} (${f.event_time_precision || "unknown precision"})`
+                            : "not established"}
+                        </p>
+                        <p>Validity: {f.valid_from || "unknown"}{f.valid_to ? ` → ${f.valid_to}` : " → current or unspecified"}</p>
+                        <p>Last discussed: {f.last_discussed_at || "unknown"} · Last confirmed: {f.last_confirmed_at || "unknown"}</p>
+                        <p>Source: {f.source_platform || "unknown"}{f.conversation_id ? ` · conversation ${f.conversation_id}` : ""}</p>
+                        {f.temporal_expression && <p>Original time phrase: “{f.temporal_expression}”</p>}
+                        {history.map((revision, index) => (
+                          <p key={`${f.id}-revision-${index}`}>
+                            {String(revision.action ?? "revised")}
+                            {revision.replaced_at ? ` · ${String(revision.replaced_at)}` : revision.at ? ` · ${String(revision.at)}` : ""}
+                            {revision.fact ? ` · ${String(revision.fact)}` : ""}
+                            {revision.reason ? ` · ${String(revision.reason)}` : ""}
+                          </p>
+                        ))}
+                      </div>
+                    </details>
                   </div>
                   <button
                     type="button"
-                    aria-label={`Forget fact ${f.id}`}
+                    aria-label={showArchivedFacts ? `Restore fact ${f.id}` : `Archive fact ${f.id}`}
                     onClick={() =>
-                      void runAction(`del-fact-${f.id}`, async () => {
+                      void runAction(`${showArchivedFacts ? "restore" : "archive"}-fact-${f.id}`, async () => {
+                        if (showArchivedFacts) {
+                          await nexusApi.restorePersonalFact(f.id);
+                          return "Restored personal fact to active memory.";
+                        }
                         await nexusApi.deletePersonalFact(f.id);
-                        return "Archived personal fact.";
+                        return "Archived personal fact. It can be restored from Archived Memories.";
                       })
                     }
                     className="shrink-0 rounded p-1 text-[var(--text-muted)] hover:bg-[var(--status-danger-bg)] hover:text-[#fca5a5]"
                   >
-                    <Trash2 className="size-3" />
+                    {showArchivedFacts ? <RotateCcw className="size-3" /> : <Trash2 className="size-3" />}
                   </button>
                 </li>
-              ))}
+                );
+              })}
             </ul>
+          )}
+          {!showArchivedFacts && (
+            <details className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] p-2 text-xs">
+              <summary className="cursor-pointer select-none text-[var(--text-secondary)]">
+                Cross-conversation episodes ({episodes.length})
+              </summary>
+              {episodes.length === 0 ? (
+                <p className="pt-2 text-[10px] text-[var(--text-muted)]">No meaningful episodes have been captured yet.</p>
+              ) : (
+                <ul className="mt-2 max-h-48 space-y-1.5 overflow-y-auto pr-1">
+                  {episodes.map((episode) => (
+                    <li key={episode.episode_id} className="rounded border border-[var(--border-subtle)] p-2">
+                      <p className="text-[var(--text-primary)]">{episode.summary}</p>
+                      <p className="mt-1 text-[10px] text-[var(--text-muted)]">
+                        {episode.discussed_when} · {episode.source_platform || "source unknown"}
+                        {episode.event_date
+                          ? ` · mentioned date ${episode.event_date_end && episode.event_date_end !== episode.event_date ? `${episode.event_date}–${episode.event_date_end}` : episode.event_date} (${episode.event_date_precision})`
+                          : " · event date unknown"}
+                        {episode.related_episode_ids.length ? ` · ${episode.related_episode_ids.length} related` : ""}
+                      </p>
+                      <details className="mt-1 text-[10px] text-[var(--text-muted)]">
+                        <summary className="cursor-pointer select-none">Episode source and details</summary>
+                        <p>Conversation: {episode.conversation_id || "unknown"}</p>
+                        <p>Message: {episode.message_id || "unknown"}</p>
+                        <p>Source time: {episode.source_timestamp ?? "unknown"}</p>
+                        <p>Topic: {episode.topic || "unspecified"} · Confidence {episode.confidence}</p>
+                        {episode.temporal_expression && <p>Original relative phrase: “{episode.temporal_expression}”</p>}
+                        {episode.decisions.length > 0 && <p>Decision: {episode.decisions.join("; ")}</p>}
+                        {episode.tasks.length > 0 && <p>Related task: {episode.tasks.join("; ")}</p>}
+                        {episode.unresolved.length > 0 && <p>Unresolved: {episode.unresolved.join("; ")}</p>}
+                      </details>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </details>
           )}
         </div>
 

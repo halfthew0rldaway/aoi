@@ -532,6 +532,10 @@ async def execute_friday_tool(
     openclaw_bridge: Any | None = None,
     correlation_id: str | None = None,
     delegation_depth: int = 0,
+    user_message: str = "",
+    source_message_id: str = "",
+    source_timestamp: Any = None,
+    source_platform: str = "",
 ) -> str:
     """Execute one allowlisted tool cleanly, enforce disable policy, and record telemetry."""
     if openclaw_bridge is not None and not name.startswith("openclaw__"):
@@ -565,6 +569,10 @@ async def execute_friday_tool(
         openclaw_bridge=openclaw_bridge,
         correlation_id=correlation_id,
         delegation_depth=delegation_depth,
+        user_message=user_message,
+        source_message_id=source_message_id,
+        source_timestamp=source_timestamp,
+        source_platform=source_platform,
     )
     if openclaw_bridge is not None and not name.startswith("openclaw__") and name not in {"read_openclaw_skill", "delegate_openclaw_agent"}:
         try:
@@ -601,6 +609,10 @@ async def _execute_friday_tool_body(
     openclaw_bridge: Any | None = None,
     correlation_id: str | None = None,
     delegation_depth: int = 0,
+    user_message: str = "",
+    source_message_id: str = "",
+    source_timestamp: Any = None,
+    source_platform: str = "",
 ) -> str:
     """Execute one allowlisted tool cleanly and return compact JSON string."""
     args: dict[str, Any] = {}
@@ -1199,6 +1211,60 @@ async def _execute_friday_tool_body(
 
         if name == "manage_friday_memory":
             action = str(args.get("action") or "search").lower()
+            from learning_engine import (
+                SelfLearningEngine,
+                _CURRENT_STATE_UPDATE_RE,
+                _FIRST_PERSON_RE,
+                _PLANNED_STATE_UPDATE_RE,
+                _SENSITIVE_PERSONAL_RE,
+            )
+
+            learner = SelfLearningEngine(store.workspace_dir, auto_init=False)
+            current_text = str(user_message or "").strip()
+            current_lower = current_text.lower()
+            hypothetical_intent = bool(re.search(
+                r"\b(what if|hypothetically|suppose|imagine|pretend|for example|misalnya|seandainya|"
+                r"should i|should we|if i|if we|mungkin|maybe)\b",
+                current_lower,
+            ))
+            negated_memory_action = bool(re.search(
+                r"\b(don't|do not|never|jangan|tidak|nggak|gak|ga)\s+(?:ever\s+)?"
+                r"(?:remember|ingat|save|simpan|store|catat|keep|forget|lupakan|archive|arsipkan|remove|hapus)\b",
+                current_lower,
+            ))
+            fact_id = args.get("fact_id")
+            action_prefix = r"^\s*(?:(?:please|kindly)\s+|(?:can|could|would|will)\s+you\s+|i want you to\s+|i'd like you to\s+)?"
+            explicit_save = bool(re.search(
+                action_prefix + r"(?:remember|ingat|save|simpan|store|catat|keep in mind)\s+"
+                r"(?:that|this|these|the|my|me|i|bahwa|ya|ini|memori|memory|fact|preference)\b",
+                current_lower,
+            )) and not (hypothetical_intent or negated_memory_action)
+            explicit_correction = bool(re.search(
+                r"\b(actually|correction|correct|koreksi|wrong|incorrect|salah|keliru|not true|wasn't|was not|never owned)\b",
+                current_lower,
+            )) and bool(_FIRST_PERSON_RE.search(current_text)) and not hypothetical_intent and (
+                not current_text.endswith("?")
+                or bool(re.search(action_prefix + r"(?:correct|fix|koreksi|perbaiki)\b", current_lower))
+            )
+            explicit_state_change = bool(
+                _FIRST_PERSON_RE.search(current_text)
+                and _CURRENT_STATE_UPDATE_RE.search(current_text)
+                and not _PLANNED_STATE_UPDATE_RE.search(current_text)
+            ) and not hypothetical_intent
+            explicit_memory_edit = bool(re.search(
+                action_prefix + r"(?:update|updated|change|replace|edit|perbarui|ubah|ganti|correct|fix|koreksi)\b.{0,80}"
+                r"\b(?:memory|fact|gpu|monitor|laptop|phone|preferensi|memori|fakta)\b",
+                current_lower,
+            )) and not hypothetical_intent
+            explicit_archive = bool(re.search(
+                action_prefix + r"(?:forget|lupakan|archive|arsipkan|remove|hapus|delete)\b",
+                current_lower,
+            )) and not (hypothetical_intent or negated_memory_action)
+            explicit_restore = bool(re.search(
+                action_prefix + r"(?:restore|pulihkan|unarchive|kembalikan)\b",
+                current_lower,
+            )) and not hypothetical_intent
+
             if action == "search":
                 q = str(args.get("query") or "").strip()
                 graph = store.get_memory_graph(q=q)
@@ -1213,7 +1279,133 @@ async def _execute_friday_tool_body(
                     },
                     ensure_ascii=False,
                 )
+            if action == "search_facts":
+                q = str(args.get("query") or current_text).strip()
+                facts = learner.recall_personal_facts(q, limit=5)
+                safe_facts = [
+                    {k: f.get(k) for k in ("id", "category", "fact", "status", "tier", "confidence", "first_mentioned_at", "source_platform", "conversation_id", "superseded_by", "discussed_when")}
+                    for f in facts
+                ]
+                return json.dumps({"query": q, "facts": safe_facts}, ensure_ascii=False)
+            if action == "read_fact":
+                if not isinstance(fact_id, int) or isinstance(fact_id, bool):
+                    return json.dumps({"ok": False, "error": "A stable fact_id is required."})
+                fact = learner.get_personal_fact(fact_id)
+                return json.dumps({"fact": fact}, ensure_ascii=False) if fact else json.dumps({"ok": False, "error": "Fact not found."})
+            if action == "create_fact":
+                fact_text = str(args.get("fact") or "").strip()
+                if not explicit_save:
+                    return json.dumps({"ok": False, "error": "Creating durable memory requires a direct save/remember request in the current user message."})
+                if _SENSITIVE_PERSONAL_RE.search(fact_text):
+                    return json.dumps({"ok": False, "error": "Sensitive Tier 1 information cannot be created through autonomous memory tools."})
+                try:
+                    fact = learner.add_personal_fact(
+                        fact=fact_text,
+                        category=str(args.get("category") or "context"),
+                        evidence=current_text[:180],
+                        confidence=0.86,
+                        source_platform=source_platform or "web",
+                        conversation_id=conversation_id or "",
+                        message_id=source_message_id,
+                        source_timestamp=source_timestamp,
+                    )
+                except ValueError as exc:
+                    return json.dumps({"ok": False, "error": str(exc)})
+                if vector_engine is not None and fact.get("id"):
+                    await asyncio.to_thread(
+                        vector_engine.upsert_document,
+                        doc_key=f"personal_fact:{fact['id']}",
+                        kind="personal_fact",
+                        title=f"Personal ({fact.get('category', 'context')})",
+                        text=str(fact.get("fact") or ""),
+                        meta={"id": fact["id"], "category": fact.get("category", "context"), "revision": 1},
+                    )
+                return json.dumps({"ok": True, "fact": fact}, ensure_ascii=False)
+            if action in {"correct_fact", "supersede_fact"}:
+                authorized_change = (
+                    explicit_correction or explicit_memory_edit
+                    if action == "correct_fact"
+                    else explicit_state_change or explicit_memory_edit
+                )
+                if not authorized_change:
+                    return json.dumps({"ok": False, "error": "A correction or current-state change must be supported by the current user message."})
+                if not isinstance(fact_id, int) or isinstance(fact_id, bool):
+                    return json.dumps({"ok": False, "error": "A stable fact_id is required."})
+                old_fact = learner.get_personal_fact(fact_id)
+                if not old_fact:
+                    return json.dumps({"ok": False, "error": "Fact not found."})
+                if int(old_fact.get("tier") or 2) != 2 or old_fact.get("sensitivity") == "sensitive":
+                    return json.dumps({"ok": False, "error": "Tier 1 or protected memories require the authenticated memory controls."})
+                try:
+                    updated = learner.correct_personal_fact(
+                        fact_id,
+                        str(args.get("fact") or ""),
+                        category=str(args.get("category") or old_fact.get("category") or "context"),
+                        reason=str(args.get("reason") or current_text[:120] or "user_update"),
+                        change_kind="supersession" if action == "supersede_fact" else "correction",
+                        source_platform=source_platform or "web",
+                        conversation_id=conversation_id or "",
+                        message_id=source_message_id,
+                        source_timestamp=source_timestamp,
+                        vector_engine=vector_engine,
+                    )
+                except (ValueError, PermissionError) as exc:
+                    return json.dumps({"ok": False, "error": str(exc)})
+                return json.dumps({"ok": True, "fact": updated}, ensure_ascii=False)
+            if action == "archive_fact":
+                if not explicit_archive:
+                    return json.dumps({"ok": False, "error": "Archiving requires an explicit current user request to forget or remove this memory."})
+                if not isinstance(fact_id, int) or isinstance(fact_id, bool):
+                    return json.dumps({"ok": False, "error": "A stable fact_id is required."})
+                old_fact = learner.get_personal_fact(fact_id)
+                if not old_fact:
+                    return json.dumps({"ok": False, "error": "Fact not found."})
+                if int(old_fact.get("tier") or 2) != 2 or old_fact.get("sensitivity") == "sensitive":
+                    return json.dumps({"ok": False, "error": "Tier 1 or protected memories require the authenticated memory controls."})
+                archived = learner.archive_personal_fact(fact_id, vector_engine=vector_engine)
+                return json.dumps({"ok": archived, "status": "archived" if archived else "unchanged"})
+            if action == "restore_fact":
+                if not explicit_restore:
+                    return json.dumps({"ok": False, "error": "Restoring memory requires an explicit current user request."})
+                if not isinstance(fact_id, int) or isinstance(fact_id, bool):
+                    return json.dumps({"ok": False, "error": "A stable fact_id is required."})
+                old_fact = learner.get_personal_fact(fact_id)
+                if not old_fact:
+                    return json.dumps({"ok": False, "error": "Fact not found."})
+                if int(old_fact.get("tier") or 2) != 2 or old_fact.get("sensitivity") == "sensitive":
+                    return json.dumps({"ok": False, "error": "Tier 1 memories require the authenticated memory controls."})
+                restored = learner.restore_personal_fact(fact_id)
+                if restored and vector_engine is not None:
+                    await asyncio.to_thread(
+                        vector_engine.upsert_document,
+                        doc_key=f"personal_fact:{fact_id}",
+                        kind="personal_fact",
+                        title=f"Personal ({old_fact.get('category', 'context')})",
+                        text=str(old_fact.get("fact") or ""),
+                        meta={"id": fact_id, "category": old_fact.get("category", "context")},
+                    )
+                return json.dumps({"ok": restored, "status": "active" if restored else "unchanged"})
+            if action == "search_episodes":
+                q = str(args.get("query") or current_text).strip()
+                episodes = learner.recall_episodes(q, limit=4)
+                safe_episodes = [
+                    {k: e.get(k) for k in ("episode_id", "source_platform", "conversation_id", "message_id", "source_timestamp", "event_date", "event_date_precision", "discussed_when", "topic", "summary", "decisions", "unresolved", "tasks", "related")}
+                    for e in episodes
+                ]
+                return json.dumps({"query": q, "episodes": safe_episodes}, ensure_ascii=False)
+            if action == "link_episodes":
+                if not re.search(action_prefix + r"(?:link|relate|hubungkan|tautkan|associate)\b", current_lower) or hypothetical_intent or negated_memory_action:
+                    return json.dumps({"ok": False, "error": "Episode links require an explicit request in the current user message."})
+                linked = learner.link_episodes(
+                    str(args.get("episode_id") or ""),
+                    str(args.get("related_episode_id") or ""),
+                    relation=str(args.get("relation") or "related"),
+                    confidence=float(args.get("confidence") if args.get("confidence") is not None else 0.7),
+                )
+                return json.dumps({"ok": linked, "error": None if linked else "Episode IDs must identify two different active episodes."})
             if action == "link_edge":
+                if not re.search(r"\b(link|relate|connect|hubungkan|tautkan|associate)\b", current_lower, re.I):
+                    return json.dumps({"ok": False, "error": "Adding a memory link requires an explicit current user request."})
                 cause = str(args.get("cause") or "").strip()
                 rel = str(args.get("relation") or "influences").strip()
                 effect = str(args.get("effect") or "").strip()
@@ -1230,6 +1422,8 @@ async def _execute_friday_tool_body(
                 note = str(args.get("note") or "").strip()
                 if not note:
                     return json.dumps({"ok": False, "error": "note is required"})
+                if not re.search(r"\b(log|note|record|catat|simpan)\b", current_lower, re.I):
+                    return json.dumps({"ok": False, "error": "Logging requires an explicit current user request."})
                 now_ms = int(time.time() * 1000)
                 stamp = datetime.now(WIB).strftime("%Y-%m-%d %H:%M WIB")
                 edge = store.link_overlay("bleu_daily_log", "recorded", f"{stamp}: {note}", 0.95)

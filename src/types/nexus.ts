@@ -1431,6 +1431,43 @@ export type PersonalFactItem = {
   status: string;
   created_at: string;
   updated_at: string;
+  first_mentioned_at?: string | null;
+  event_time_start?: string | null;
+  event_time_end?: string | null;
+  event_time_precision?: string;
+  temporal_expression?: string;
+  source_platform?: string;
+  conversation_id?: string;
+  message_id?: string;
+  valid_from?: string | null;
+  valid_to?: string | null;
+  last_discussed_at?: string | null;
+  last_confirmed_at?: string | null;
+  tier?: number;
+  sensitivity?: string;
+  superseded_by?: number | null;
+  history_json?: string;
+};
+
+export type EpisodeItem = {
+  episode_id: string;
+  source_platform: string;
+  conversation_id: string;
+  message_id: string;
+  source_timestamp?: string | null;
+  source_timestamp_known: boolean;
+  event_date?: string | null;
+  event_date_end?: string | null;
+  event_date_precision: string;
+  temporal_expression: string;
+  topic: string;
+  summary: string;
+  decisions: string[];
+  unresolved: string[];
+  tasks: string[];
+  discussed_when: string;
+  confidence: number;
+  related_episode_ids: string[];
 };
 
 export type InterestSignalItem = {
@@ -1477,6 +1514,8 @@ export type VectorStatusResponse = {
   query_cache_size: number;
   query_cache_hits: number;
   query_cache_misses: number;
+  pending_upserts?: number;
+  pending_deletions?: number;
   checked_at: string;
 };
 

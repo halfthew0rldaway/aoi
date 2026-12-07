@@ -273,6 +273,8 @@ class ChatAttachmentItem(BaseModel):
 class ChatMessageItem(BaseModel):
     role: str
     content: str = Field(default="", max_length=64000)
+    id: str | None = Field(default=None, max_length=120)
+    created_at_ms: int | None = Field(default=None, ge=0, le=9_999_999_999_999)
 
     @field_validator("role")
     @classmethod

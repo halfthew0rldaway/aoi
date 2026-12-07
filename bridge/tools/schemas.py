@@ -388,15 +388,25 @@ FRIDAY_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "manage_friday_memory",
-            "description": "Search Hermes memory, add a causal edge, or log a quick health/meal/brain-dump note. Memory deletion is available only through explicit authenticated user controls.",
+            "description": "Search and manage authorized personal facts and episodic memory using stable IDs. Tier 2 fact changes are reversible and require direct evidence or an explicit current user request. Tier 1 sensitive facts and the protected identity core cannot be changed here. Permanent deletion is never available as a model tool.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["search", "link_edge", "log_note"],
+                        "enum": [
+                            "search", "search_facts", "read_fact", "create_fact",
+                            "correct_fact", "supersede_fact", "archive_fact", "restore_fact",
+                            "search_episodes", "link_edge", "link_episodes", "log_note"
+                        ],
                     },
                     "query": {"type": "string"},
+                    "fact_id": {"type": "integer"},
+                    "fact": {"type": "string"},
+                    "category": {"type": "string"},
+                    "reason": {"type": "string"},
+                    "episode_id": {"type": "string"},
+                    "related_episode_id": {"type": "string"},
                     "cause": {"type": "string"},
                     "relation": {"type": "string"},
                     "effect": {"type": "string"},
