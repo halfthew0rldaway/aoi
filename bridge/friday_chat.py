@@ -672,8 +672,10 @@ def _select_tools_for_message(
         )
     ):
         wanted.add("search_second_brain")
-    if any(term in raw for term in ("calendar event", "my calendar", "agenda", "jadwal saya")):
-        wanted.add("search_second_brain")
+    if any(term in raw for term in ("calendar event", "my calendar", "google calendar", "kalender", "agenda", "jadwal saya", "jadwal minggu", "jadwal hari", "schedule")):
+        wanted.update({"search_second_brain", "get_aoi_schedule"})
+        if _contains_phrase(raw, ("sync", "create", "add", "schedule", "reschedule", "update", "move", "delete", "cancel", "buat", "tambah", "jadwalkan", "ubah", "pindahkan", "hapus", "batalkan")):
+            wanted.add("google_calendar_manage")
     if any(
         phrase in raw
         for phrase in ("save this", "save link", "save for later", "bookmark this", "bookmark it", "keep this link", "simpan link", "simpan ini")
@@ -783,9 +785,12 @@ def _select_tools_for_message(
 
 
 def _drive_discovery_intent(text: str) -> bool:
-    return _contains_phrase(text, ("google drive", "gdrive", "drive gw", "drive gue", "drive saya", "drive pribadi")) or (
-        _contains_phrase(text, ("cari", "lihat", "cek", "ada", "find", "search", "pahami", "locate"))
-        and _contains_phrase(text, ("capstone", "tugas kuliah", "file kuliah", "dokumen kuliah", "course materials"))
+    return _contains_phrase(
+        text,
+        ("google drive", "gdrive", "drive gw", "drive gue", "drive saya", "drive pribadi", "drive aku", "drive ku", "isi drive", "di drive", "folder drive"),
+    ) or (
+        _contains_phrase(text, ("cari", "lihat", "cek", "ada", "find", "search", "pahami", "locate", "buka", "list"))
+        and _contains_phrase(text, ("capstone", "tugas kuliah", "file kuliah", "dokumen kuliah", "course materials", "materi kuliah", "skripsi", "proposal"))
     )
 
 

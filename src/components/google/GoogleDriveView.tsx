@@ -78,9 +78,20 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday, folderTarget }: G
   const [banner, setBanner] = React.useState<{ ok: boolean; text: string } | null>(null);
 
   // Explorer state
-  const [breadcrumbs, setBreadcrumbs] = React.useState<Array<{ id: string; name: string }>>([
-    { id: "root", name: "My Drive" }, ...(folderTarget?.breadcrumbs ?? []),
-  ]);
+  const [breadcrumbs, setBreadcrumbs] = React.useState<Array<{ id: string; name: string }>>(() => {
+    const extra = (folderTarget?.breadcrumbs ?? []).filter((crumb) => crumb.id !== "root");
+    return [{ id: "root", name: "My Drive" }, ...extra];
+  });
+
+  React.useEffect(() => {
+    if (!folderTarget) return;
+    setSubTab("explorer");
+    setDriveSection("my_drive");
+    setSearchQuery("");
+    setSelectedKey(folderTarget.accountKey);
+    const extra = folderTarget.breadcrumbs.filter((crumb) => crumb.id !== "root");
+    setBreadcrumbs([{ id: "root", name: "My Drive" }, ...extra]);
+  }, [folderTarget]);
   const [searchQuery, setSearchQuery] = React.useState("");
   const [driveSection, setDriveSection] = React.useState<"my_drive" | "recent" | "shared" | "starred">("my_drive");
   const [viewMode, setViewMode] = React.useState<"list" | "grid">("list");

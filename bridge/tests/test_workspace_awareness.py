@@ -134,3 +134,25 @@ def test_reference_stream_resolve_and_permission_changes(tmp_path, monkeypatch):
         with closing(engine._connect()) as conn, conn:
             conn.execute("UPDATE google_accounts SET google_sub='replacement' WHERE account_key='college_workspace'")
         assert client.post(endpoint, json=ref, headers=auth).status_code == 404
+
+
+def test_discover_drive_tokenizes_query_and_selects_drive_and_calendar_tools(tmp_path):
+    from friday_chat import _select_tools_for_message
+    from friday_tools import FRIDAY_TOOL_SCHEMAS
+
+    seen_queries = []
+
+    def provider(request: httpx.Request) -> httpx.Response:
+        seen_queries.append(request.url.params["q"])
+        return httpx.Response(200, json={"files": []})
+
+    engine = GoogleWorkspaceEngine(tmp_path, http_transport=httpx.MockTransport(provider))
+    connect(engine, "college_workspace", [SCOPE_DRIVE_READONLY])
+    asyncio.run(engine.discover_drive(query="Tugas kuliah UNDIRA", academic=True))
+    assert any("name contains 'Tugas'" in q and "name contains 'kuliah'" in q and "name contains 'UNDIRA'" in q for q in seen_queries)
+
+    drive_names = {s["function"]["name"] for s in _select_tools_for_message("Lihat isi folder di Drive aku", FRIDAY_TOOL_SCHEMAS)}
+    assert "discover_google_drive" in drive_names
+
+    cal_names = {s["function"]["name"] for s in _select_tools_for_message("Cek agenda calendar saya besok", FRIDAY_TOOL_SCHEMAS)}
+    assert "get_aoi_schedule" in cal_names

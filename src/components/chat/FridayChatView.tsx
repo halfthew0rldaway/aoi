@@ -1441,8 +1441,14 @@ export function FridayChatView({
         return (
           <ChatReferenceDialog key={reference.id} reference={reference} details={details} error={error}
             onClose={closeReference}
-            onAsk={() => askAboutReference("Read this Gmail message and explain it: " + reference.title
-              + " (source account " + reference.account_key + ", message ID " + reference.source_id + ").")}
+            onAsk={() =>
+              askAboutReference(
+                reference.kind === "gmail_message"
+                  ? "Read this Gmail message and explain it: " + reference.title
+                    + " (source account " + reference.account_key + ", message ID " + reference.source_id + ")."
+                  : `Summarize and help me use this ${reference.kind.replaceAll("_", " ")}: ${reference.title}.`,
+              )
+            }
             onCalendar={calendarDate && onOpenCalendarEvent ? () => {
               closeReference();
               onOpenCalendarEvent({

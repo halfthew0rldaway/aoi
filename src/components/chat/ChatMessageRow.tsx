@@ -247,7 +247,7 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
                   {[featuredFile.account_label,
                     featuredFile.kind === "google_doc" ? "Google Docs" : featuredFile.mime_type,
                     featuredFile.size_bytes == null ? undefined : formatArtifactFileSize(featuredFile.size_bytes),
-                    featuredFile.modified_time?.slice(0, 10)].filter(Boolean).join(" ? ")}
+                    featuredFile.modified_time?.slice(0, 10)].filter(Boolean).join(" · ")}
                 </span>
               </span>
             </button>

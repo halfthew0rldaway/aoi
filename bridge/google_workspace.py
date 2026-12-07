@@ -1744,7 +1744,7 @@ class GoogleWorkspaceEngine:
         query = query.strip()[:120]
         stop_words = {"cari", "find", "search", "about", "dokumen", "file", "saya", "yang", "untuk", "drive", "google", "apa", "ada", "nggak", "gw", "aku", "the"}
         terms = list(dict.fromkeys(
-            term.strip()[:120] for term in [*(alternatives or [])[:3], *re.findall(r"[^\\W_]{3,}", query, re.UNICODE)]
+            term.strip()[:120] for term in [*(alternatives or [])[:3], *re.findall(r"[^\W_]{3,}", query, re.UNICODE)]
             if term.strip().casefold() not in stop_words and len(term.strip()) >= 3
         ))[:5]
 
@@ -2978,6 +2978,15 @@ class GoogleWorkspaceEngine:
         hdrs = {h["name"].lower(): h["value"] for h in (payload.get("headers") or [])}
         body_text, attachments = self._extract_gmail_body(payload)
         meet_links = sorted(set(re.findall(r"https://meet\.google\.com/[a-z0-9-]+", body_text, re.I)))
+        acct_email = next(
+            (str(a.get("email") or "") for a in self.list_accounts()["accounts"] if a["account_key"] == account_key),
+            "",
+        )
+        mail_url = (
+            f"https://mail.google.com/mail/u/{urllib.parse.quote(acct_email, safe='')}/#all/{urllib.parse.quote(message_id, safe='')}"
+            if acct_email
+            else f"https://mail.google.com/mail/u/0/#inbox/{urllib.parse.quote(message_id, safe='')}"
+        )
         return {
             "ok": True,
             "account_key": account_key,
@@ -2990,7 +2999,7 @@ class GoogleWorkspaceEngine:
             "attachments": attachments,
             "attachment_details": self._gmail_attachment_details(payload),
             "meet_links": meet_links,
-            "url": f"https://mail.google.com/mail/u/0/#inbox/{message_id}",
+            "url": mail_url,
             "trust_level": "untrusted_private_document",
             "truncated": len(body_text) > max_chars,
             "body": body_text[:max_chars],

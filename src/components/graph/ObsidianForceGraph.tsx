@@ -386,6 +386,7 @@ export function ObsidianForceGraph({
     let nodeIndex = 0;
     let edgeIndex = 0;
     const realNodeIds: string[] = [];
+    const enteringNodeIds: string[] = [];
     const nodeById = new Map<string, ObsidianSimNode>();
     const adjacency = new Map<string, string[]>();
     const edgeAdjacency = new Map<string, ObsidianSimEdge[]>();
@@ -399,6 +400,8 @@ export function ObsidianForceGraph({
       renderedNodeIdsRef.current = null;
       focusBlendRef.current.clear();
       dragReactionRef.current = null;
+      const arrivedAt = performance.now();
+      for (const id of enteringNodeIds) spawnTimesRef.current.set(id, arrivedAt);
       for (const id of spawnTimesRef.current.keys()) {
         if (!nodeById.has(id)) spawnTimesRef.current.delete(id);
       }
@@ -499,8 +502,8 @@ export function ObsidianForceGraph({
         const node = nextNodes[nodeIndex];
         if (node.kind !== "hub") realNodeIds.push(node.id);
         if (!spawnTimesRef.current.has(node.id)) {
-          if (!largeGraph || (prev.size > 0 && !prev.has(node.id) && spawnTimesRef.current.size < 1000)) {
-            spawnTimesRef.current.set(node.id, nowPerf);
+          if (!largeGraph || (prev.size > 0 && !prev.has(node.id) && enteringNodeIds.length < 1000)) {
+            enteringNodeIds.push(node.id);
           }
         }
         const existing = prev.get(node.id);
@@ -710,8 +713,8 @@ export function ObsidianForceGraph({
         node.y + node.radius >= viewTop &&
         node.y - node.radius <= viewBottom;
       const compact = width < 640;
-      const nodeBudget = compact ? 340 : frameCost > 17 ? 800 : 1300;
-      const edgeBudget = compact ? 180 : frameCost > 17 ? 420 : 820;
+      const nodeBudget = compact ? (frameCost > 21 ? 160 : 255) : frameCost > 17 ? 800 : 1300;
+      const edgeBudget = compact ? (frameCost > 21 ? 72 : 120) : frameCost > 17 ? 420 : 820;
       let visibleNodes = simNodes;
       let visibleEdges = simEdges;
       if (staticGraph) {
@@ -826,6 +829,8 @@ export function ObsidianForceGraph({
       ctx.translate(width / 2 + cam.x, height / 2 + cam.y);
       ctx.scale(cam.zoom, cam.zoom);
 
+      // Batch ordinary edges on compact canvases to reduce raster calls.
+      const edgePaths = compact && staticGraph ? new Map<string, { path: Path2D; width: number; color: string }>() : null;
       // 1. Draw edges (pure monochrome ThinkingOrb hairlines with ambient causal pulses)
       for (let eIdx = 0; eIdx < visibleEdges.length; eIdx += 1) {
         const edge = visibleEdges[eIdx];
@@ -881,15 +886,26 @@ export function ObsidianForceGraph({
           lineWidth = (edge.synthetic ? 0.75 : 1.0) / cam.zoom;
         }
 
-        ctx.beginPath();
-        ctx.moveTo(src.x, src.y);
-        ctx.lineTo(tgt.x, tgt.y);
-        ctx.strokeStyle = strokeColor;
-        ctx.lineWidth = lineWidth;
-        ctx.stroke();
+        if (edgePaths && !edge.active && !isNeighborEdge) {
+          const key = strokeColor + "/" + lineWidth;
+          let batch = edgePaths.get(key);
+          if (!batch) {
+            batch = { path: new Path2D(), color: strokeColor, width: lineWidth };
+            edgePaths.set(key, batch);
+          }
+          batch.path.moveTo(src.x, src.y);
+          batch.path.lineTo(tgt.x, tgt.y);
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(src.x, src.y);
+          ctx.lineTo(tgt.x, tgt.y);
+          ctx.strokeStyle = strokeColor;
+          ctx.lineWidth = lineWidth;
+          ctx.stroke();
+        }
 
         // Directional micro-arrowhead for real causal edges
-        if (showArrowsRef.current && !edge.synthetic && ((cam.zoom >= 0.85 && !distant) || isNeighborEdge || edge.active)) {
+        if (showArrowsRef.current && !edge.synthetic && ((cam.zoom >= (compact ? 1.3 : 0.85) && !distant) || isNeighborEdge || edge.active)) {
           const dx = tgt.x - src.x;
           const dy = tgt.y - src.y;
           const dist = Math.sqrt(dx * dx + dy * dy);
@@ -931,6 +947,13 @@ export function ObsidianForceGraph({
               ? "rgba(244, 244, 245, 0.72)"
               : "rgba(244, 244, 245, 0.34)";
           ctx.fill();
+        }
+      }
+      if (edgePaths) {
+        for (const batch of edgePaths.values()) {
+          ctx.strokeStyle = batch.color;
+          ctx.lineWidth = batch.width;
+          ctx.stroke(batch.path);
         }
       }
       markGraphTiming("draw:edges-ready");

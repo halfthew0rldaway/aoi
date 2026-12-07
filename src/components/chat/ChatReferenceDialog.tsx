@@ -98,7 +98,11 @@ export function ChatReferenceDialog({
               <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-3">
                 {onCalendar && <Button size="sm" variant="secondary" onClick={onCalendar}>Open in Calendar</Button>}
                 {details.url && <a href={details.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-xs text-[var(--accent-soft)]"><ExternalLink className="size-3.5" /> Open original</a>}
-                {reference.kind === "gmail_message" && <Button size="sm" variant="ghost" onClick={onAsk}>Ask Friday about this email</Button>}
+                {(reference.kind === "gmail_message" || reference.kind === "note" || reference.kind === "saved_content" || reference.kind === "knowledge" || reference.kind === "dossier" || reference.kind === "research") && (
+                  <Button size="sm" variant="ghost" onClick={onAsk}>
+                    {reference.kind === "gmail_message" ? "Ask Friday about this email" : "Ask Friday about this"}
+                  </Button>
+                )}
               </div>
             </div>
           )}

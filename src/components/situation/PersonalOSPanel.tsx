@@ -400,7 +400,7 @@ export function PersonalOSPanel({ onAuthRequired, onAskFriday }: PersonalOSPanel
               <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-[var(--text-muted)]">
                 {googleUpdates.statuses.map((status) => (
                   <span key={status.account_key + status.service}>
-                    {status.account_key === "college_workspace" ? "College" : "Personal"} {status.service === "gmail" ? "Gmail" : status.service === "drive" ? "Drive" : "Calendar"} ? {
+                    {status.account_key === "college_workspace" ? "College" : "Personal"} {status.service === "gmail" ? "Gmail" : status.service === "drive" ? "Drive" : "Calendar"} · {
                       status.error ? "Sync will retry" : status.last_success ? formatDeadline(new Date(status.last_success * 1000).toISOString()) : "Waiting for sync"
                     }
                   </span>

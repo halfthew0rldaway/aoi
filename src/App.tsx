@@ -417,6 +417,8 @@ export function App() {
     if (surface !== "graph") {
       setKnowledgeFilter("all");
     }
+    setFolderTarget(undefined);
+    setCalendarTarget(undefined);
     setSelectedNodeName(null);
     setActiveSurface(surface);
     setMobileNavOpen(false);
@@ -884,11 +886,15 @@ export function App() {
                       onOpenCouncil={() => handleSelectSurface("council")}
                       onOpenFolder={(target) => {
                         setFolderTarget(target);
-                        handleSelectSurface("drive");
+                        setSelectedNodeName(null);
+                        setActiveSurface("drive");
+                        setMobileNavOpen(false);
                       }}
                       onOpenCalendarEvent={(target) => {
                         setCalendarTarget(target);
-                        handleSelectSurface("situation");
+                        setSelectedNodeName(null);
+                        setActiveSurface("situation");
+                        setMobileNavOpen(false);
                       }}
                       onTasksPushed={() => void loadAll()}
                       initialDraft={chatSeed}

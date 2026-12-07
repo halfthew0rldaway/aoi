@@ -83,6 +83,11 @@ export function SituationView({
   const [radarSyncing, setRadarSyncing] = React.useState(false);
   const [healingDoctor, setHealingDoctor] = React.useState(false);
   const [commandTab, setCommandTab] = React.useState<"workers" | "calendar">(calendarTarget ? "calendar" : "workers");
+  React.useEffect(() => {
+    if (calendarTarget) {
+      setCommandTab("calendar");
+    }
+  }, [calendarTarget]);
   const [runningWorkerJobId, setRunningWorkerJobId] = React.useState<string | null>(null);
   const [activityDays, setActivityDays] = React.useState<WorkerActivityDay[]>([]);
   const autoSyncedRef = React.useRef(false);

@@ -726,5 +726,28 @@ describe("classifyDomain (neural graph categorization)", () => {
     };
     expect(classifyDomain(unmatchedNode).id).toBe("hub:general");
   });
+
+  it("exposes graph motion preference (adaptive default) and disables force sliders when switched to static", async () => {
+    const { ObsidianForceGraph } = await import("@/components/graph/ObsidianForceGraph");
+    const layout = buildConstellationLayout(SAMPLE_GRAPH_DATA);
+    render(
+      <ObsidianForceGraph
+        nodes={layout.nodes}
+        edges={layout.edges}
+        selectedNodeId={null}
+        onSelectNode={vi.fn()}
+      />,
+    );
+
+    const motionSelect = screen.getByLabelText(/Motion/i) as HTMLSelectElement;
+    expect(motionSelect.value).toBe("adaptive");
+
+    const centerSlider = screen.getByLabelText(/Center force/i) as HTMLInputElement;
+    expect(centerSlider.disabled).toBe(false);
+
+    fireEvent.change(motionSelect, { target: { value: "static" } });
+    expect(centerSlider.disabled).toBe(true);
+    expect(screen.getByText(/Motion and force adjustments are paused\./i)).toBeInTheDocument();
+  });
 });
 

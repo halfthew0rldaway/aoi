@@ -768,4 +768,154 @@ describe("FridayChatView (Main Room, Live Preview, Voice & Fallbacks)", () => {
     });
     expect(ttsSpy.mock.calls[0]?.[1]?.voice_id).toBe("gemini:Aoede");
   });
+
+  it("renders interactive Drive file, folder, and Gmail references, resolves them cleanly, and restores them from storage", async () => {
+    vi.spyOn(nexusApi, "fetchChatStatus").mockResolvedValue(SAMPLE_STATUS);
+    const onOpenFolder = vi.fn();
+    const resolveSpy = vi
+      .spyOn(nexusApi, "resolveChatReference")
+      .mockImplementation(async (ref) => {
+        if (ref.kind === "drive_folder") {
+          return {
+            ok: true,
+            account_label: "College Workspace",
+            breadcrumbs: [{ id: "root", name: "My Drive" }, { id: "parent-1", name: "UNDIRA" }],
+            file: {
+              id: "folder-1",
+              name: "Capstone",
+              mime_type: "application/vnd.google-apps.folder",
+              is_folder: true,
+              parents: ["parent-1"],
+              indexable: true,
+              selected_for_index: false,
+              indexed: false,
+            },
+          };
+        }
+        return {
+          ok: true,
+          account_label: "College Workspace",
+          subject: "Capstone Proposal Feedback",
+          from: "lecturer@undira.ac.id",
+          date: "2026-12-07",
+          body: "Please revise section 2 before Friday.",
+          url: "https://mail.google.com/mail/u/college%40example.test/#all/msg-1",
+        };
+      });
+
+    vi.spyOn(nexusApi, "streamChat").mockImplementation(async (payload, onEvent) => {
+      const threadId = payload.thread_id || "thread-ref";
+      onEvent({
+        type: "meta",
+        data: {
+          engine: "local_brain",
+          model: "friday-local-brain",
+          fallback: false,
+          recall_count: 0,
+          recalled_rules: [],
+          recalled_edges: [],
+          latency_ms: 5,
+          turn_id: "turn-ref-1",
+        },
+      });
+      onEvent({
+        type: "reference",
+        data: {
+          turn_id: "turn-ref-1",
+          id: "a".repeat(20),
+          kind: "drive_file",
+          title: "Proposal.pdf",
+          source_id: "file-1",
+          account_key: "college_workspace",
+          account_label: "College Workspace",
+          mime_type: "application/pdf",
+          size_bytes: 2048,
+          modified_time: "2026-12-07T08:00:00Z",
+          calendar_id: "",
+          conversation_id: threadId,
+          signature: "b".repeat(64),
+        },
+      });
+      onEvent({
+        type: "reference",
+        data: {
+          turn_id: "turn-ref-1",
+          id: "c".repeat(20),
+          kind: "drive_folder",
+          title: "Capstone",
+          source_id: "folder-1",
+          account_key: "college_workspace",
+          calendar_id: "",
+          conversation_id: threadId,
+          signature: "d".repeat(64),
+        },
+      });
+      onEvent({
+        type: "reference",
+        data: {
+          turn_id: "turn-ref-1",
+          id: "e".repeat(20),
+          kind: "gmail_message",
+          title: "Capstone Proposal Feedback",
+          source_id: "msg-1",
+          account_key: "college_workspace",
+          calendar_id: "",
+          conversation_id: threadId,
+          signature: "f".repeat(64),
+        },
+      });
+      onEvent({
+        type: "done",
+        data: {
+          full_text: "Checked your Drive and Gmail.",
+          engine: "local_brain",
+          model: "friday-local-brain",
+          fallback: false,
+          latency_ms: 8,
+        },
+      });
+    });
+
+    const { unmount } = render(
+      <FridayChatView
+        pulse={SAMPLE_PULSE}
+        onAuthRequired={vi.fn()}
+        onOpenFolder={onOpenFolder}
+      />,
+    );
+
+    const input = screen.getByLabelText(/Message Friday/i);
+    fireEvent.change(input, { target: { value: "Cek proposal capstone gw" } });
+    fireEvent.click(screen.getByRole("button", { name: /Send message to Friday/i }));
+
+    const fileCard = await screen.findByRole("button", { name: /Preview Proposal\.pdf/i });
+    expect(fileCard).toHaveTextContent("College Workspace · application/pdf · 2 KB · 2026-12-07");
+
+    fireEvent.click(screen.getByRole("button", { name: "Capstone" }));
+    await waitFor(() => {
+      expect(onOpenFolder).toHaveBeenCalledWith({
+        accountKey: "college_workspace",
+        breadcrumbs: [
+          { id: "root", name: "My Drive" },
+          { id: "parent-1", name: "UNDIRA" },
+          { id: "folder-1", name: "Capstone" },
+        ],
+      });
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Capstone Proposal Feedback" }));
+    expect(await screen.findByText(/Please revise section 2 before Friday\./i)).toBeInTheDocument();
+    expect(resolveSpy).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole("button", { name: /Close reference/i }));
+
+    unmount();
+    render(
+      <FridayChatView
+        pulse={SAMPLE_PULSE}
+        onAuthRequired={vi.fn()}
+        onOpenFolder={onOpenFolder}
+      />,
+    );
+    expect(await screen.findByRole("button", { name: /Preview Proposal\.pdf/i })).toBeInTheDocument();
+  });
 });

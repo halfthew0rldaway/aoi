@@ -83,7 +83,8 @@ def collect_references(tool: str, result_json: str) -> list[dict[str, Any]]:
             add("drive_file", row.get("file_id"), row.get("file_name"), row.get("account_key"))
     elif tool == "save_shared_content":
         row = data.get("item") or {}
-        add("saved_content", row.get("id"), "Saved content")
+        label = str(row.get("title") or "").strip() or str(row.get("raw_content") or "").strip()[:80] or "Saved content"
+        add("saved_content", row.get("id"), label)
     else:
         kinds = {"note": "note", "artifact": "artifact", "external_intel": "knowledge",
                  "saved_content": "saved_content", "research_dossier": "dossier", "web_research_session": "research"}

@@ -118,7 +118,15 @@ def build_router(ctx: AppContext) -> APIRouter:
                 record = {"ok": True, "title": node.get("title"), "body": node.get("summary")} if node else None
             elif body.kind == "saved_content":
                 item = await asyncio.to_thread(personal_os.get_inbox_item, fid)
-                record = {"ok": True, "body": str(item["raw_content"])[:12000]} if item and item.get("status") != "discarded" else None
+                if item and item.get("status") != "discarded":
+                    raw_url = str(item.get("source_url") or item.get("url") or "").strip()
+                    safe_url = raw_url if urllib.parse.urlsplit(raw_url).scheme in {"http", "https"} else None
+                    record = {
+                        "ok": True,
+                        "title": item.get("title") or "Saved content",
+                        "body": str(item["raw_content"])[:12000],
+                        "url": safe_url,
+                    }
             elif body.kind == "research":
                 session = await asyncio.to_thread(web_intel.get_research_session, fid)
                 record = {"ok": True, "title": session.get("topic"), "body": session.get("summary") or session.get("status")} if session else None
