@@ -790,6 +790,14 @@ export type ArtifactRecord = {
   validation: Record<string, unknown>;
 };
 
+export type ArtifactLibraryResponse = {
+  ok: boolean;
+  artifacts: ArtifactRecord[];
+  total: number;
+  limit: number;
+  offset: number;
+};
+
 export type ChatArtifactMeta = Pick<
   ArtifactRecord,
   | "id"
@@ -1576,6 +1584,27 @@ export type PersonalOSSearchResponse = {
   count: number;
   hits: PersonalOSSearchHit[];
   gmail_searched?: boolean;
+};
+
+export type WebResearchSessionSummary = {
+  id: string;
+  topic: string;
+  mode: string;
+  status: string;
+  stage: string;
+  note_key: string;
+  dossier_id: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type WebResearchSessionDetail = WebResearchSessionSummary & {
+  queries: Array<{ query: string; locale?: string; purpose?: string }>;
+  sources: WebResearchSourceItem[];
+  contradictions: string[];
+  report_markdown: string;
+  claims?: Array<Record<string, unknown>>;
+  error?: string;
 };
 
 export type ContentResolution = {

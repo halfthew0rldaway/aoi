@@ -2697,6 +2697,7 @@ class WebIntelligenceEngine:
             raise ValueError("Research topic must be at least 3 characters")
 
         sid = research_session_id or session_id or f"res-{uuid.uuid4().hex[:10]}"
+        self._cancelled_sessions.discard(sid)
         queries = plan_search_queries(clean_topic, category=category, max_queries=max(1, min(max_queries, 4)))
         sources: list[dict[str, Any]] = []
         contradictions: list[str] = []

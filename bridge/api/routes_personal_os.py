@@ -478,6 +478,12 @@ def build_router(ctx: AppContext) -> APIRouter:
         include_gmail: bool = Query(default=False),
     ) -> dict[str, Any]:
         source_types = [part.strip().lower() for part in (sources or "").split(",") if part.strip()]
+        artifact_service = None
+        if not source_types or "artifact" in source_types:
+            try:
+                artifact_service = _get_artifact_service()
+            except Exception:
+                artifact_service = None
         result = await asyncio.to_thread(
             personal_os.unified_search,
             q,
@@ -487,6 +493,9 @@ def build_router(ctx: AppContext) -> APIRouter:
             vector_engine=vector_engine,
             ops_engine=ops_engine,
             google_workspace=google_workspace,
+            proactive_engine=proactive_engine,
+            web_intel=web_intel,
+            artifact_service=artifact_service,
             limit=limit,
             mode=mode,
             source_types=source_types,

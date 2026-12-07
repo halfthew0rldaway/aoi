@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 import httpx
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
@@ -128,16 +128,49 @@ def build_router(ctx: AppContext) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    @router.get("/api/web/research/sessions")
+    @router.get("/api/web/research/sessions", dependencies=[Depends(require_access)])
     async def get_web_research_sessions(limit: int = Query(default=20, ge=1, le=50)) -> dict[str, Any]:
         return {"ok": True, "sessions": web_intel.list_research_sessions(limit=limit)}
 
-    @router.get("/api/web/research/sessions/{session_id}")
+    @router.get("/api/web/research/sessions/{session_id}", dependencies=[Depends(require_access)])
     async def get_web_research_session(session_id: str) -> dict[str, Any]:
         sess = web_intel.get_research_session(session_id)
         if not sess:
             raise HTTPException(status_code=404, detail="Research session not found")
         return {"ok": True, "session": sess}
+
+    resuming_sessions: set[str] = set()
+
+    @router.post("/api/web/research/sessions/{session_id}/resume", dependencies=[Depends(require_access)])
+    async def post_web_research_resume(session_id: str, background_tasks: BackgroundTasks) -> dict[str, Any]:
+        sess = web_intel.get_research_session(session_id)
+        if not sess:
+            raise HTTPException(status_code=404, detail="Research session not found")
+        if str(sess.get("status") or "") == "running" or session_id in resuming_sessions:
+            raise HTTPException(status_code=409, detail="Research session is already running")
+        topic = str(sess.get("topic") or "").strip()
+        if len(topic) < 3:
+            raise HTTPException(status_code=422, detail="Research session topic is unavailable")
+        resuming_sessions.add(session_id)
+
+        async def resume_task() -> None:
+            try:
+                await web_intel.research_topic(
+                    topic=topic,
+                    category="general",
+                    max_queries=3,
+                    max_pages=3,
+                    session_id=session_id,
+                    second_brain=second_brain,
+                    vector_engine=vector_engine if resolved_live else None,
+                    personal_os=personal_os,
+                    assimilate=True,
+                )
+            finally:
+                resuming_sessions.discard(session_id)
+
+        background_tasks.add_task(resume_task)
+        return {"ok": True, "session_id": session_id, "status": "queued"}
 
     @router.post("/api/web/research/sessions/{session_id}/cancel", dependencies=[Depends(require_access)])
     async def post_web_research_cancel(session_id: str) -> dict[str, Any]:

@@ -1,9 +1,11 @@
 import * as React from "react";
-import { Activity, Bell, BookmarkCheck, Compass, ExternalLink, Inbox, Plus, RefreshCw, ShieldCheck, Sparkles, Target } from "lucide-react";
+import { Activity, Bell, BookmarkCheck, Compass, ExternalLink, Inbox, Library, Plus, RefreshCw, ShieldCheck, Sparkles, Target } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { PaginationControls } from "@/components/ui/pagination-controls";
 import { ApiAuthError, nexusApi } from "@/lib/api";
+import { ArtifactPreviewDrawer } from "@/components/chat/ArtifactPreviewDrawer";
+import { toChatArtifactMeta, type StoredArtifactPreview } from "@/components/chat/chat-storage";
 import { cn } from "@/lib/utils";
 import type {
   AutomationRuleItem,
@@ -17,6 +19,9 @@ import type {
   PersonalResearchDossier,
   PersonalTaskSession,
   PersonalTimelineEvent,
+  ArtifactRecord,
+  WebResearchSessionSummary,
+  WebResearchSessionDetail,
 } from "@/types/nexus";
 
 export interface PersonalOSPanelProps {
@@ -24,7 +29,7 @@ export interface PersonalOSPanelProps {
   onAskFriday?: (prompt: string) => void;
 }
 
-type OsTab = "today" | "world" | "goals" | "proactive" | "inbox";
+type OsTab = "today" | "world" | "goals" | "proactive" | "inbox" | "library";
 
 const IS_JSDOM =
   typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
@@ -42,6 +47,14 @@ export function PersonalOSPanel({ onAuthRequired, onAskFriday }: PersonalOSPanel
   const [timeline, setTimeline] = React.useState<PersonalTimelineEvent[]>([]);
   const [integrationHealth, setIntegrationHealth] = React.useState<PersonalOSIntegrationHealth | null>(null);
   const [inboxItems, setInboxItems] = React.useState<ContentInboxItem[]>([]);
+  const [researchSessions, setResearchSessions] = React.useState<WebResearchSessionSummary[]>([]);
+  const [researchDetail, setResearchDetail] = React.useState<WebResearchSessionDetail | null>(null);
+  const [libraryArtifacts, setLibraryArtifacts] = React.useState<ArtifactRecord[]>([]);
+  const [artifactVersions, setArtifactVersions] = React.useState<Record<string, ArtifactRecord[]>>({});
+  const [artifactLibraryAvailable, setArtifactLibraryAvailable] = React.useState(true);
+  const [previewArtifact, setPreviewArtifact] = React.useState<StoredArtifactPreview | null>(null);
+  const [artifactQuery, setArtifactQuery] = React.useState("");
+  const [libraryStatus, setLibraryStatus] = React.useState<string | null>(null);
   const [studyTopic, setStudyTopic] = React.useState("");
   const [studyPack, setStudyPack] = React.useState<Awaited<ReturnType<typeof nexusApi.createStudyPack>> | null>(null);
   const [loading, setLoading] = React.useState(false);
@@ -59,11 +72,13 @@ export function PersonalOSPanel({ onAuthRequired, onAskFriday }: PersonalOSPanel
     if (IS_JSDOM) return;
     setLoading(true);
     try {
-      const [ws, gl, pr, no, au, day, sessions, research, events, health, saved] = await Promise.all([
+      const [ws, gl, pr, no, au, day, sessions, research, events, health, saved, webSessions, artifacts] = await Promise.all([
         nexusApi.fetchWorldState(refreshWorld), nexusApi.fetchGoals(), nexusApi.fetchProjects(),
         nexusApi.fetchProactive(), nexusApi.fetchOsAutomations(), nexusApi.fetchOsBriefing(),
         nexusApi.fetchOsTaskSessions(), nexusApi.fetchOsDossiers(), nexusApi.fetchOsTimeline(),
         nexusApi.fetchOsHealth(), nexusApi.fetchContentInbox(),
+        nexusApi.fetchWebResearchSessions().catch(() => ({ ok: false, sessions: [] as WebResearchSessionSummary[] })),
+        nexusApi.fetchArtifactLibrary({ limit: 50 }).catch(() => ({ ok: false, artifacts: [] as ArtifactRecord[], total: 0, limit: 50, offset: 0 })),
       ]);
       setWorld(ws);
       setGoals(gl.goals ?? []);
@@ -76,6 +91,9 @@ export function PersonalOSPanel({ onAuthRequired, onAskFriday }: PersonalOSPanel
       setTimeline(events.events ?? []);
       setIntegrationHealth(health);
       setInboxItems(saved.items ?? []);
+      setResearchSessions(webSessions.sessions ?? []);
+      setLibraryArtifacts(artifacts.artifacts ?? []);
+      setArtifactLibraryAvailable(artifacts.ok);
       setAmbientOn((ws.ambient_sessions ?? []).length > 0);
     } catch (err) {
       if (err instanceof ApiAuthError) onAuthRequired();
@@ -190,6 +208,69 @@ export function PersonalOSPanel({ onAuthRequired, onAskFriday }: PersonalOSPanel
     }
   };
 
+  const handleInspectResearch = async (id: string) => {
+    try {
+      const result = await nexusApi.fetchWebResearchSession(id);
+      setResearchDetail(result.session);
+      setLibraryStatus(null);
+    } catch (err) {
+      if (err instanceof ApiAuthError) onAuthRequired();
+      else setLibraryStatus(err instanceof Error ? err.message : "Could not load this research session.");
+    }
+  };
+
+  const handleResumeResearch = async (session: WebResearchSessionSummary) => {
+    try {
+      await nexusApi.resumeWebResearchSession(session.id);
+      setLibraryStatus("Research resumed. Friday is refreshing its sources in the background.");
+      setResearchSessions((current) => current.map((saved) => saved.id === session.id
+        ? { ...saved, status: "running", stage: "queued" }
+        : saved));
+    } catch (err) {
+      if (err instanceof ApiAuthError) onAuthRequired();
+      else setLibraryStatus(err instanceof Error ? err.message : "Could not resume this research session.");
+    }
+  };
+
+  const handleCancelResearch = async (id: string) => {
+    try {
+      const result = await nexusApi.cancelWebResearchSession(id);
+      setResearchSessions((current) => current.map((saved) => saved.id === id
+        ? { ...saved, status: result.status, stage: result.status }
+        : saved));
+      setLibraryStatus("Research session cancelled.");
+    } catch (err) {
+      if (err instanceof ApiAuthError) onAuthRequired();
+      else setLibraryStatus(err instanceof Error ? err.message : "Could not cancel this research session.");
+    }
+  };
+
+  const handleShowArtifact = (record: ArtifactRecord) => {
+    setPreviewArtifact({ ...toChatArtifactMeta(record), source: "stored" });
+  };
+
+  const handleShowArtifactVersions = async (id: string) => {
+    try {
+      const response = await nexusApi.fetchArtifactVersions(id);
+      setArtifactVersions((current) => ({ ...current, [id]: response.artifacts }));
+    } catch (err) {
+      if (err instanceof ApiAuthError) onAuthRequired();
+      else setLibraryStatus(err instanceof Error ? err.message : "Could not load artifact versions.");
+    }
+  };
+
+  const handleSearchArtifacts = async (event: React.FormEvent) => {
+    event.preventDefault();
+    try {
+      const result = await nexusApi.fetchArtifactLibrary({ query: artifactQuery.trim(), limit: 50 });
+      setLibraryArtifacts(result.artifacts);
+      setArtifactLibraryAvailable(result.ok);
+    } catch (err) {
+      if (err instanceof ApiAuthError) onAuthRequired();
+      else setLibraryStatus(err instanceof Error ? err.message : "Could not search generated artifacts.");
+    }
+  };
+
   const handleCreateStudyPack = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!studyTopic.trim()) return;
@@ -249,6 +330,7 @@ export function PersonalOSPanel({ onAuthRequired, onAskFriday }: PersonalOSPanel
               ["goals", "Goals & Projects", Target],
               ["proactive", "Proactive & Rules", Bell],
               ["inbox", "Inbox & Ambient", Inbox],
+              ["library", "Research & Files", Library],
             ] as const
           ).map(([id, label, Icon]) => (
             <button
@@ -604,6 +686,102 @@ export function PersonalOSPanel({ onAuthRequired, onAskFriday }: PersonalOSPanel
           </div>
         </div>
       )}
+
+      {tab === "library" && (
+        <div className="mt-3 space-y-3">
+          {libraryStatus && <p role="status" className="text-[11px] text-emerald-400">{libraryStatus}</p>}
+          <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+            <section className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-xs font-semibold text-[var(--text-primary)]">Web research history ({researchSessions.length})</h4>
+                <span className="text-[10px] text-[var(--text-muted)]">Stored reports, sources, and resumable sessions</span>
+              </div>
+              {researchSessions.length === 0 ? (
+                <p className="rounded-md border border-dashed border-[var(--border-subtle)] p-3 text-xs text-[var(--text-muted)]">No saved web research sessions yet.</p>
+              ) : researchSessions.map((session) => (
+                <article key={session.id} className="space-y-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-[var(--text-primary)]">{session.topic}</div>
+                      <div className="mt-0.5 flex flex-wrap gap-1.5 text-[10px] text-[var(--text-muted)]">
+                        <Badge variant="neutral" className="text-[10px]">{session.status}</Badge>
+                        <span>{session.stage.replaceAll("_", " ")}</span>
+                        <span>{formatDeadline(session.updated_at || session.created_at)}</span>
+                      </div>
+                    </div>
+                    <button type="button" onClick={() => void handleInspectResearch(session.id)} className="text-[10px] text-[var(--accent-soft)] hover:underline">Inspect</button>
+                  </div>
+                  <div className="flex items-center gap-3 border-t border-[var(--border-subtle)] pt-1.5">
+                    {session.status === "running" ? (
+                      <button type="button" onClick={() => void handleCancelResearch(session.id)} className="text-[10px] text-rose-300 hover:underline">Cancel</button>
+                    ) : (
+                      <button type="button" onClick={() => void handleResumeResearch(session)} className="text-[10px] text-[var(--accent-soft)] hover:underline">Resume research</button>
+                    )}
+                    {session.dossier_id && <span className="text-[10px] text-[var(--text-muted)]">Linked dossier</span>}
+                  </div>
+                </article>
+              ))}
+              {researchDetail && (
+                <div className="space-y-2 rounded-md border border-[var(--accent-signal)]/30 bg-[var(--bg-base)] p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h5 className="text-xs font-semibold text-[var(--text-primary)]">{researchDetail.topic}</h5>
+                    <button type="button" onClick={() => setResearchDetail(null)} className="text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)]">Close</button>
+                  </div>
+                  <div className="max-h-56 overflow-auto whitespace-pre-wrap text-[11px] text-[var(--text-secondary)]">{researchDetail.report_markdown || "No report text was stored for this session."}</div>
+                  {researchDetail.sources.length > 0 && <div className="space-y-1 border-t border-[var(--border-subtle)] pt-2">
+                    <div className="text-[10px] font-medium uppercase tracking-wide text-[var(--text-muted)]">Sources ({researchDetail.sources.length})</div>
+                    {researchDetail.sources.slice(0, 8).map((source) => (
+                      <a key={source.index + "-" + source.url} href={source.url} target="_blank" rel="noreferrer" className="block truncate text-[10px] text-[var(--accent-soft)] hover:underline">{source.title || source.url}</a>
+                    ))}
+                  </div>}
+                </div>
+              )}
+            </section>
+
+            <section className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-xs font-semibold text-[var(--text-primary)]">Generated artifacts ({libraryArtifacts.length})</h4>
+                <span className="text-[10px] text-[var(--text-muted)]">Private files and revision history</span>
+              </div>
+              <form onSubmit={(event) => void handleSearchArtifacts(event)} className="flex gap-2">
+                <input value={artifactQuery} onChange={(event) => setArtifactQuery(event.target.value)} maxLength={120}
+                  placeholder="Search file name, format, or conversation..."
+                  className="h-8 min-w-0 flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]" />
+                <button type="submit" className="inline-flex h-8 items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]">Search</button>
+              </form>
+              {!artifactLibraryAvailable ? (
+                <p className="rounded-md border border-dashed border-[var(--border-subtle)] p-3 text-xs text-[var(--text-muted)]">Artifact library access is unavailable in this deployment.</p>
+              ) : libraryArtifacts.length === 0 ? (
+                <p className="rounded-md border border-dashed border-[var(--border-subtle)] p-3 text-xs text-[var(--text-muted)]">No generated artifacts are stored yet.</p>
+              ) : libraryArtifacts.map((artifact) => (
+                <article key={artifact.id} className="space-y-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-medium text-[var(--text-primary)]">{artifact.filename}</div>
+                      <div className="mt-0.5 flex flex-wrap gap-1.5 text-[10px] text-[var(--text-muted)]">
+                        <Badge variant="neutral" className="text-[10px]">{artifact.format.toUpperCase()}</Badge>
+                        <span>v{artifact.version}</span>
+                        <span>{formatDeadline(artifact.created_at)}</span>
+                      </div>
+                    </div>
+                    <button type="button" onClick={() => handleShowArtifact(artifact)} className="text-[10px] text-[var(--accent-soft)] hover:underline">Preview</button>
+                  </div>
+                  <button type="button" onClick={() => void handleShowArtifactVersions(artifact.id)} className="text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]">Show version history</button>
+                  {(artifactVersions[artifact.id] ?? []).length > 0 && (
+                    <div className="flex flex-wrap gap-x-3 gap-y-1 border-t border-[var(--border-subtle)] pt-1.5">
+                      {(artifactVersions[artifact.id] ?? []).map((version) => (
+                        <button key={version.id} type="button" onClick={() => handleShowArtifact(version)} className="text-[10px] text-[var(--accent-soft)] hover:underline">Preview v{version.version}</button>
+                      ))}
+                    </div>
+                  )}
+                </article>
+              ))}
+            </section>
+          </div>
+        </div>
+      )}
+
+      <ArtifactPreviewDrawer artifact={previewArtifact} onClose={() => setPreviewArtifact(null)} />
     </section>
   );
 }

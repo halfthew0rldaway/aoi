@@ -167,6 +167,33 @@ export const nexusApi = {
     );
   },
 
+  fetchArtifactLibrary(options: {
+    query?: string;
+    format?: string;
+    limit?: number;
+    offset?: number;
+    signal?: AbortSignal;
+  } = {}): Promise<import("@/types/nexus").ArtifactLibraryResponse> {
+    const params = new URLSearchParams({
+      q: options.query ?? "",
+      format: options.format ?? "",
+      limit: String(options.limit ?? 40),
+      offset: String(options.offset ?? 0),
+    });
+    return requestJson("/api/artifacts?" + params.toString(), { signal: options.signal }, true);
+  },
+
+  fetchArtifactVersions(artifactId: string, signal?: AbortSignal): Promise<{
+    ok: boolean;
+    artifacts: ArtifactRecord[];
+  }> {
+    return requestJson(
+      `/api/artifacts/${encodeURIComponent(artifactId)}/versions`,
+      { signal },
+      true,
+    );
+  },
+
   previewArtifact(artifactId: string, signal?: AbortSignal): Promise<Blob> {
     return requestArtifactBlob(`/api/artifacts/${encodeURIComponent(artifactId)}/preview`, signal);
   },
@@ -1260,6 +1287,36 @@ export const nexusApi = {
 
   fetchOsDossiers(): Promise<{ ok: boolean; dossiers: import("@/types/nexus").PersonalResearchDossier[] }> {
     return requestJson("/api/os/dossiers?limit=8", {}, true);
+  },
+
+  fetchWebResearchSessions(limit = 20): Promise<{
+    ok: boolean;
+    sessions: import("@/types/nexus").WebResearchSessionSummary[];
+  }> {
+    return requestJson(`/api/web/research/sessions?limit=${Math.max(1, Math.min(50, limit))}`, {}, true);
+  },
+
+  fetchWebResearchSession(id: string): Promise<{
+    ok: boolean;
+    session: import("@/types/nexus").WebResearchSessionDetail;
+  }> {
+    return requestJson(`/api/web/research/sessions/${encodeURIComponent(id)}`, {}, true);
+  },
+
+  resumeWebResearchSession(id: string): Promise<{
+    ok: boolean;
+    session_id: string;
+    status: string;
+  }> {
+    return requestJson(`/api/web/research/sessions/${encodeURIComponent(id)}/resume`, { method: "POST" });
+  },
+
+  cancelWebResearchSession(id: string): Promise<{
+    ok: boolean;
+    session_id: string;
+    status: string;
+  }> {
+    return requestJson(`/api/web/research/sessions/${encodeURIComponent(id)}/cancel`, { method: "POST" });
   },
 
   fetchOsTimeline(): Promise<{ ok: boolean; events: import("@/types/nexus").PersonalTimelineEvent[] }> {

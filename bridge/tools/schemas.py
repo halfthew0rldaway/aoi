@@ -594,14 +594,14 @@ FRIDAY_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "search_second_brain",
-            "description": "Search Bleu's personal sources across AOI: conversations, tasks, staged links, Second Brain notes, projects, research dossiers, timeline, personal facts, indexed Google Drive, and hybrid semantic memory. This stays local and offline; Gmail is searched only through an explicit connected Gmail capability.",
+            "description": "Search Bleu's personal sources across AOI: conversations, tasks, staged links, Second Brain notes, projects, research dossiers and sessions, calendar events, generated artifacts, timeline, personal facts, indexed Google Drive, and hybrid semantic memory. This searches stored local data; Gmail is searched only through an explicit connected Gmail capability.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "description": "Topic, phrase, course code, or keyword to search across personal sources"},
                     "limit": {"type": "integer", "description": "Maximum results (1-15)"},
                     "mode": {"type": "string", "enum": ["exact", "hybrid", "semantic"], "description": "Search strategy; hybrid is the default"},
-                    "sources": {"type": "array", "items": {"type": "string"}, "description": "Optional source-type filters such as conversation, task, note, saved_content, google_drive"},
+                    "sources": {"type": "array", "items": {"type": "string"}, "description": "Optional source-type filters such as conversation, task, note, saved_content, google_drive, calendar_event, google_calendar_event, web_research_session, or artifact"},
                 },
                 "required": ["query"],
             },

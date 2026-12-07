@@ -281,6 +281,44 @@ def test_auth_session_endpoint_reports_state(tmp_path: Path) -> None:
         assert owner.json()["level"] == "owner_ingress"
 
 
+def test_research_history_requires_owner_access_and_can_resume(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    app = _app(tmp_path)
+    web_intel = app.state.ctx.web_intel
+    web_intel.ensure_schema()
+    web_intel._save_session(
+        session_id="res-owner-check",
+        topic="AOI personal intelligence",
+        mode="deep_research",
+        status="cancelled",
+        stage="cancelled",
+        queries=[],
+        sources=[],
+        contradictions=[],
+    )
+    resumed: list[str] = []
+
+    async def fake_research_topic(**kwargs):
+        resumed.append(kwargs["session_id"])
+        return {"ok": True, "session_id": kwargs["session_id"], "status": "completed"}
+
+    monkeypatch.setattr(web_intel, "research_topic", fake_research_topic)
+    with TestClient(app) as client:
+        anonymous = client.get("/api/web/research/sessions")
+        owner = client.get("/api/web/research/sessions", headers={"Authorization": "Bearer secret123"})
+        detail = client.get("/api/web/research/sessions/res-owner-check")
+        resumed_response = client.post(
+            "/api/web/research/sessions/res-owner-check/resume",
+            headers={"Authorization": "Bearer secret123"},
+        )
+
+    assert anonymous.status_code == 401
+    assert owner.status_code == 200
+    assert detail.status_code == 401
+    assert resumed_response.status_code == 200
+    assert resumed_response.json()["status"] == "queued"
+    assert resumed == ["res-owner-check"]
+
+
 def test_disabling_identity_trust_ignores_even_verified_ingress(tmp_path: Path) -> None:
     app = _app(tmp_path, trust=False)
     with TestClient(app) as client:

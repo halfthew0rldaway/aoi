@@ -101,6 +101,44 @@ def test_parent_version_keeps_both_records_in_turn_catalogue(tmp_path: Path) -> 
     assert store.resolve_path(revision.id).read_bytes() == b"revised"
 
 
+def test_catalogue_search_is_bounded_and_returns_revision_lineage(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    original = store.save_file(
+        _source(tmp_path, "original.txt", b"original"),
+        filename="Weekly Raft Notes.txt",
+        mime_type="text/plain",
+        format="txt",
+        conversation_id="conversation-raft",
+        turn_id="turn-1",
+    )
+    revision = store.save_file(
+        _source(tmp_path, "revision.txt", b"revised"),
+        filename="Weekly Raft Notes.txt",
+        mime_type="text/plain",
+        format="txt",
+        conversation_id="conversation-raft",
+        turn_id="turn-2",
+        parent_id=original.id,
+    )
+    unrelated = store.save_file(
+        _source(tmp_path, "other.csv", b"x,y\n1,2"),
+        filename="Budget.csv",
+        mime_type="text/csv",
+        format="csv",
+        conversation_id="conversation-budget",
+        turn_id="turn-3",
+    )
+
+    page, total = store.search(query="raft", limit=1, offset=0)
+    assert total == 2
+    assert len(page) == 1
+    assert page[0].filename == "Weekly Raft Notes.txt"
+    assert store.search(file_format="csv")[0] == [unrelated]
+    assert store.search(conversation_id="conversation-budget")[0] == [unrelated]
+    assert [record.id for record in store.list_versions(revision.id)] == [original.id, revision.id]
+    assert store.list_versions("invalid") == []
+
+
 def test_unknown_or_traversal_shaped_ids_do_not_resolve(tmp_path: Path) -> None:
     store = _store(tmp_path)
 

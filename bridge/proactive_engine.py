@@ -1787,15 +1787,16 @@ class ProactiveEngine:
                 if remaining <= 0:
                     return {"ok": False, "url": clean_url, "error": "execution time limit reached"}
                 meta = await asyncio.wait_for(
-                    analyze_media(clean_url, "Extract key takeaways and main points."),
+                    analyze_media(clean_url, "Extract key takeaways and main points.", web_intel=web_intel),
                     timeout=remaining,
                 )
             else:
-                meta = await analyze_media(clean_url, "Extract key takeaways and main points.")
+                meta = await analyze_media(clean_url, "Extract key takeaways and main points.", web_intel=web_intel)
             title = str(meta.get("title") or clean_url)
             raw_text = (
                 f"Title: {title}\nCreator: {meta.get('creator')}\nUploaded: {meta.get('upload_date')}\n"
-                f"Description:\n{meta.get('description')}\n\nTranscript:\n{meta.get('transcript_excerpt') or meta.get('analysis')}"
+                f"Description: {meta.get('description')}\n\nAvailable public text (no audiovisual media retrieved):\n"
+                f"{meta.get('text_excerpt') or meta.get('analysis')}"
             )
         else:
             if os.getenv("PYTEST_CURRENT_TEST"):

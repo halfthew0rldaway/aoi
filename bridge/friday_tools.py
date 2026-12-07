@@ -1171,7 +1171,7 @@ async def _execute_friday_tool_body(
 
             target_url = str(args.get("url") or "").strip()
             question = str(args.get("question") or "Explain what this video or audio is about in detail.").strip()
-            out = await analyze_media(target_url, question=question)
+            out = await analyze_media(target_url, question=question, web_intel=_web_engine())
             return json.dumps(out, ensure_ascii=False)
 
         if name == "run_domino_sim":
@@ -1413,11 +1413,18 @@ async def _execute_friday_tool_body(
             from learning_engine import SelfLearningEngine
             from ops_engine import OpsEngine
             from personal_os import PersonalOSEngine
+            from proactive_engine import ProactiveEngine
 
             q = str(args.get("query") or "").strip()
             limit = max(1, min(int(args.get("limit") or 8), 15))
             sources = args.get("sources")
             source_types = [str(source) for source in sources[:20] if isinstance(source, str)] if isinstance(sources, list) else None
+            searchable_artifacts = None
+            if (not source_types or "artifact" in source_types) and artifact_service is not None:
+                try:
+                    searchable_artifacts = artifact_service() if callable(artifact_service) else artifact_service
+                except Exception:
+                    searchable_artifacts = None
             personal_os = PersonalOSEngine(store.workspace_dir, auto_init=False)
             result = personal_os.unified_search(
                 q,
@@ -1427,6 +1434,9 @@ async def _execute_friday_tool_body(
                 vector_engine=vector_engine,
                 ops_engine=OpsEngine(store.workspace_dir, auto_init=False),
                 google_workspace=GoogleWorkspaceEngine(store.workspace_dir, auto_init=False),
+                proactive_engine=ProactiveEngine(store.workspace_dir, auto_init=False),
+                web_intel=_web_engine(),
+                artifact_service=searchable_artifacts,
                 limit=limit,
                 mode=str(args.get("mode") or "hybrid"),
                 source_types=source_types,

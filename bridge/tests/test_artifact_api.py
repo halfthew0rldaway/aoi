@@ -203,6 +203,30 @@ def test_revision_creates_a_parent_linked_version(tmp_path: Path, monkeypatch) -
     assert client.get(f"/api/artifacts/{revised['id']}/download", headers=headers).content == b"Updated content"
 
 
+def test_artifact_library_and_version_history_require_owner_access(tmp_path: Path, monkeypatch) -> None:
+    client = _client(tmp_path, monkeypatch)
+    headers = {"Authorization": "Bearer api-secret"}
+    original = _create(client)
+    revision_response = client.post(
+        f"/api/artifacts/{original['id']}/revise",
+        headers=headers,
+        json={"turn_id": "turn-2", "spec": {"format": "txt", "title": "Revised Notes", "content": [{"type": "paragraph", "text": "Updated notes"}]}},
+    )
+    assert revision_response.status_code == 201
+    revision = revision_response.json()
+
+    assert client.get("/api/artifacts").status_code == 401
+    assert client.get(f"/api/artifacts/{revision['id']}/versions").status_code == 401
+
+    page = client.get("/api/artifacts", params={"q": "notes", "limit": 1}, headers=headers)
+    assert page.status_code == 200, page.text
+    assert page.json()["total"] == 2
+    assert len(page.json()["artifacts"]) == 1
+    history = client.get(f"/api/artifacts/{revision['id']}/versions", headers=headers)
+    assert history.status_code == 200
+    assert [item["id"] for item in history.json()["artifacts"]] == [original["id"], revision["id"]]
+
+
 def test_conversion_creates_a_parent_linked_native_text_file(tmp_path: Path, monkeypatch) -> None:
     client = _client(tmp_path, monkeypatch)
     headers = {"Authorization": "Bearer api-secret"}

@@ -316,6 +316,79 @@ class ArtifactStore:
             ).fetchall()
         return [self._record_from_row(row) for row in rows]
 
+    def search(
+        self,
+        *,
+        query: str = "",
+        file_format: str = "",
+        conversation_id: str = "",
+        limit: int = 20,
+        offset: int = 0,
+    ) -> tuple[list[ArtifactRecord], int]:
+        """Return a bounded private artifact catalogue page and its total match count."""
+        filters = ["status = ?"]
+        parameters: list[object] = [ArtifactStatus.COMPLETE.value]
+        clean_query = str(query or "").strip()[:120]
+        clean_format = str(file_format or "").strip().lower()[:16]
+        clean_conversation = str(conversation_id or "").strip()[:256]
+        if clean_query:
+            filters.append(
+                "(instr(lower(filename), lower(?)) > 0 OR instr(lower(format), lower(?)) > 0 "
+                "OR instr(lower(conversation_id), lower(?)) > 0 OR instr(lower(turn_id), lower(?)) > 0)"
+            )
+            parameters.extend([clean_query] * 4)
+        if clean_format:
+            filters.append("format = ?")
+            parameters.append(clean_format)
+        if clean_conversation:
+            filters.append("conversation_id = ?")
+            parameters.append(clean_conversation)
+        where_clause = " AND ".join(filters)
+        page_limit = max(1, min(100, int(limit)))
+        page_offset = max(0, min(100_000, int(offset)))
+        with self._connect() as connection:
+            count_row = connection.execute(
+                f"SELECT COUNT(*) AS total FROM artifacts WHERE {where_clause}", parameters
+            ).fetchone()
+            rows = connection.execute(
+                f"SELECT * FROM artifacts WHERE {where_clause} ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?",
+                [*parameters, page_limit, page_offset],
+            ).fetchall()
+        return [self._record_from_row(row) for row in rows], int(count_row["total"] if count_row else 0)
+
+    def list_versions(self, artifact_id: str) -> list[ArtifactRecord]:
+        """Return one artifact's complete ancestry and all revisions derived from it."""
+        if not self._valid_id(artifact_id):
+            return []
+        with self._connect() as connection:
+            current = connection.execute("SELECT id, parent_id FROM artifacts WHERE id = ?", (artifact_id,)).fetchone()
+            if current is None:
+                return []
+            root_id = str(current["id"])
+            while current["parent_id"]:
+                parent_id = str(current["parent_id"])
+                parent = connection.execute("SELECT id, parent_id FROM artifacts WHERE id = ?", (parent_id,)).fetchone()
+                if parent is None:
+                    break
+                root_id = str(parent["id"])
+                current = parent
+            rows = connection.execute(
+                """
+                WITH RECURSIVE versions(id) AS (
+                    SELECT id FROM artifacts WHERE id = ?
+                    UNION
+                    SELECT artifact.id FROM artifacts AS artifact
+                    JOIN versions ON artifact.parent_id = versions.id
+                )
+                SELECT artifact.* FROM artifacts AS artifact
+                JOIN versions ON versions.id = artifact.id
+                WHERE artifact.status = ?
+                ORDER BY artifact.version ASC, artifact.created_at ASC, artifact.id ASC
+                """,
+                (root_id, ArtifactStatus.COMPLETE.value),
+            ).fetchall()
+        return [self._record_from_row(row) for row in rows]
+
     def delete_temporary(self, path: Path) -> None:
         candidate = Path(path)
         try:

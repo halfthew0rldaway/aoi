@@ -11,7 +11,6 @@ import shutil
 import socket
 import time
 import urllib.parse
-from pathlib import Path
 from typing import Any
 
 import httpx
@@ -23,7 +22,6 @@ _USER_AGENT = (
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
-_GEMINI_MEDIA_COOLDOWN_UNTIL = 0.0
 
 # YouTube &sp= protobuf filters for recency & sort order
 _YT_SP_FILTERS: dict[str, str] = {
@@ -62,27 +60,6 @@ def is_safe_public_media_url(raw_url: str) -> tuple[bool, str]:
         except OSError:
             pass
     return True, ""
-
-
-def _read_gemini_key() -> str:
-    env_val = os.getenv("GEMINI_API_KEY", "").strip()
-    if env_val:
-        return env_val
-    if os.getenv("PYTEST_CURRENT_TEST"):
-        return ""
-    env_path = Path(__file__).resolve().parent / ".env"
-    if not env_path.is_file():
-        return ""
-    try:
-        for raw_line in env_path.read_text(encoding="utf-8").splitlines():
-            line = raw_line.strip()
-            if line and not line.startswith("#") and "=" in line:
-                k, _, v = line.partition("=")
-                if k.strip() == "GEMINI_API_KEY":
-                    return v.strip().strip('"').strip("'")
-    except OSError:
-        return ""
-    return ""
 
 
 def _extract_youtube_id(url: str) -> str | None:
@@ -167,7 +144,7 @@ async def _run_ytdlp_json(target: str, *, flat: bool = False, timeout: float = 1
     ytdlp = shutil.which("yt-dlp")
     if not ytdlp or os.getenv("PYTEST_CURRENT_TEST"):
         return []
-    args = [ytdlp, "--dump-json", "--skip-download", "--no-warnings", "--no-check-certificates"]
+    args = [ytdlp, "--dump-json", "--skip-download", "--no-warnings"]
     if flat:
         args.append("--flat-playlist")
     args.append(target)
@@ -610,124 +587,20 @@ async def search_media(
     }
 
 
-async def _fetch_youtube_transcript_text(
-    client: httpx.AsyncClient, info: dict[str, Any]
-) -> str:
-    """Download lightweight YouTube JSON3/VTT subtitle track when available."""
-    for bucket_name in ("subtitles", "automatic_captions"):
-        bucket = info.get(bucket_name)
-        if not isinstance(bucket, dict):
-            continue
-        for lang_key in ("id", "en", "en-US", "en-orig"):
-            tracks = bucket.get(lang_key)
-            if not isinstance(tracks, list):
-                continue
-            vtt_track = next(
-                (t for t in tracks if t.get("ext") in {"vtt", "srv1", "ttml"} and t.get("url")),
-                tracks[0] if tracks and tracks[0].get("url") else None,
-            )
-            if not vtt_track:
-                continue
-            try:
-                r = await client.get(str(vtt_track["url"]), headers={"User-Agent": _USER_AGENT})
-                if r.status_code != 200 or not r.text:
-                    continue
-                cleaned_lines: list[str] = []
-                last_line = ""
-                for raw_line in r.text.splitlines():
-                    line = re.sub(r"<[^>]+>", "", html_lib.unescape(raw_line)).strip()
-                    if (
-                        not line
-                        or line.startswith(("WEBVTT", "Kind:", "Language:", "NOTE"))
-                        or "-->" in line
-                        or line.isdigit()
-                    ):
-                        continue
-                    if line != last_line:
-                        cleaned_lines.append(line)
-                        last_line = line
-                    if sum(len(x) for x in cleaned_lines) >= 5000:
-                        break
-                if cleaned_lines:
-                    return " ".join(cleaned_lines)[:5000]
-            except httpx.RequestError:
-                continue
-    return ""
-
-
-async def _analyze_youtube_with_gemini(url: str, question: str, api_key: str) -> str | None:
-    global _GEMINI_MEDIA_COOLDOWN_UNTIL
-
-    if time.monotonic() < _GEMINI_MEDIA_COOLDOWN_UNTIL:
-        return None
-
-    payload = {
-        "contents": [
-            {
-                "parts": [
-                    {"fileData": {"fileUri": url}},
-                    {"text": f"{question}\nProvide a concise, well-structured answer in the user's language (Indonesian/English). Include key points and timestamps if clear."},
-                ]
-            }
-        ]
-    }
-    try:
-        async with httpx.AsyncClient(timeout=22.0) as client:
-            r = await client.post(
-                f"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key={api_key}",
-                json=payload,
-            )
-            if r.status_code in (401, 403, 429):
-                _GEMINI_MEDIA_COOLDOWN_UNTIL = time.monotonic() + 90.0
-                return None
-            if r.status_code != 200:
-                return None
-            cands = r.json().get("candidates") or []
-            if not cands:
-                return None
-            parts = (cands[0].get("content") or {}).get("parts") or []
-            txt = "".join(str(p.get("text") or "") for p in parts).strip()
-            return txt or None
-    except Exception:
-        return None
-
-
-async def _scrape_og_metadata(client: httpx.AsyncClient, url: str) -> dict[str, str]:
-    out: dict[str, str] = {}
-    try:
-        r = await client.get(url, headers={"User-Agent": _USER_AGENT})
-        if r.status_code != 200:
-            return out
-        raw = r.text[:250000]
-        title_m = re.search(r"<title[^>]*>([^<]{1,220})</title>", raw, re.I)
-        if title_m:
-            out["title"] = html_lib.unescape(title_m.group(1)).strip()
-        for prop in ("og:title", "og:description", "description", "og:site_name", "music:musician", "author", "article:published_time", "og:updated_time"):
-            m = re.search(
-                rf'<meta[^>]+(?:property|name)=["\']{re.escape(prop)}["\'][^>]+content=["\']([^"\']{{1,600}})["\']',
-                raw,
-                re.I,
-            ) or re.search(
-                rf'<meta[^>]+content=["\']([^"\']{{1,600}})["\'][^>]+(?:property|name)=["\']{re.escape(prop)}["\']',
-                raw,
-                re.I,
-            )
-            if m:
-                out[prop] = html_lib.unescape(m.group(1)).strip()
-        date_m = re.search(r'"(?:uploadDate|datePublished)"\s*:\s*"([^"]{8,32})"', raw)
-        if date_m:
-            out["uploadDate"] = date_m.group(1)
-    except httpx.RequestError:
-        pass
-    return out
-
-
-async def analyze_media(url: str, question: str = "Explain what this video or track is about.") -> dict[str, Any]:
-    """Understand ANY video/audio URL with rich metadata, exact upload dates, transcripts, and Gemini multimodal fallback."""
+async def analyze_media(
+    url: str,
+    question: str = "Explain what this video or track is about.",
+    *,
+    web_intel: Any = None,
+) -> dict[str, Any]:
+    """Inspect provider metadata and guarded public page text without retrieving media bytes."""
     clean_url = url.strip()
-    safe, err = is_safe_public_media_url(clean_url)
+    from web_intel.security import validate_public_url
+
+    safe, err = validate_public_url(clean_url)
     if not safe:
         return {"ok": False, "error": err, "url": clean_url}
+    clean_url = err
 
     platform, embed_url = _build_embed_url(clean_url)
     crawled_wib = datetime.now(WIB).strftime("%Y-%m-%d %H:%M WIB")
@@ -747,100 +620,64 @@ async def analyze_media(url: str, question: str = "Explain what this video or tr
             "fallbacks_used": ["pytest_stub"],
         }
 
-    fallbacks_used: list[str] = []
     yt_id = _extract_youtube_id(clean_url)
+    oembed_target = _oembed_endpoint(platform, clean_url)
+    if platform == "spotify":
+        oembed_target = f"https://open.spotify.com/oembed?url={urllib.parse.quote_plus(clean_url)}"
 
-    async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
-        ytdlp_task = _run_ytdlp_json(clean_url, flat=False, timeout=10.0)
-        og_task = _scrape_og_metadata(client, clean_url)
+    oembed_meta: dict[str, Any] = {}
+    if oembed_target:
+        try:
+            async with httpx.AsyncClient(timeout=8.0, follow_redirects=False) as client:
+                oembed_meta = await _fetch_oembed(client, oembed_target) or {}
+        except (httpx.RequestError, ValueError):
+            oembed_meta = {}
 
-        oembed_target: str | None = None
-        if platform == "tiktok":
-            oembed_target = f"https://www.tiktok.com/oembed?url={urllib.parse.quote_plus(clean_url)}"
-        elif platform == "spotify":
-            oembed_target = f"https://open.spotify.com/oembed?url={urllib.parse.quote_plus(clean_url)}"
-        elif yt_id:
-            oembed_target = f"https://www.youtube.com/oembed?url={urllib.parse.quote_plus(clean_url)}&format=json"
+    page: dict[str, Any] = {}
+    if web_intel is not None:
+        try:
+            page = await web_intel.fetch_url(clean_url, allow_browser_escalation=False, max_chars=5000)
+        except Exception:
+            page = {}
 
-        oembed_task = (
-            _fetch_oembed(client, oembed_target)
-            if oembed_target
-            else asyncio.sleep(0, result=None)
-        )
-
-        ytdlp_rows, og_meta, oembed_meta = await asyncio.gather(
-            ytdlp_task, og_task, oembed_task
-        )
-
-        info = ytdlp_rows[0] if ytdlp_rows else {}
-        transcript = ""
-        if yt_id and info:
-            transcript = await _fetch_youtube_transcript_text(client, info)
-
-    if info:
-        fallbacks_used.append("ytdlp_metadata")
-    if transcript:
-        fallbacks_used.append("subtitles_transcript")
+    fallbacks_used = []
     if oembed_meta:
-        fallbacks_used.append("oembed")
-    if og_meta:
-        fallbacks_used.append("opengraph")
-
-    raw_up = str(info.get("upload_date") or "")
-    upload_date = (
-        f"{raw_up[:4]}-{raw_up[4:6]}-{raw_up[6:8]}"
-        if len(raw_up) == 8
-        else str(og_meta.get("uploadDate") or og_meta.get("article:published_time") or "")[:19]
-    )
-
-    title = str(
-        info.get("title")
-        or (oembed_meta or {}).get("title")
-        or og_meta.get("og:title")
-        or og_meta.get("title")
-        or ""
-    ).strip()
-    creator = str(
-        info.get("channel")
-        or info.get("uploader")
-        or (oembed_meta or {}).get("author_name")
-        or og_meta.get("music:musician")
-        or og_meta.get("author")
-        or ""
-    ).strip()
-    description = str(
-        info.get("description")
-        or og_meta.get("og:description")
-        or og_meta.get("description")
-        or ""
-    ).strip()[:1800]
-    chapters = [
-        {"title": c.get("title"), "start_sec": c.get("start_time")}
-        for c in (info.get("chapters") or [])[:15]
-        if isinstance(c, dict)
-    ]
-
+        fallbacks_used.append("official_oembed")
+    if page.get("ok"):
+        fallbacks_used.append("guarded_public_page_text")
+    title = str(oembed_meta.get("title") or page.get("title") or "").strip()[:240]
+    creator = str(oembed_meta.get("author_name") or page.get("author") or "").strip()[:160]
+    description = str(page.get("description") or "").strip()[:1800]
+    text_excerpt = str(page.get("text") or "").strip()[:3000]
+    published_at = str(page.get("published_at") or "")[:64]
+    accessible_text = bool(text_excerpt or description)
+    evidence = "accessible_text" if accessible_text else "metadata_only" if (title or creator) else "unavailable"
     return {
-        "ok": bool(title or description or transcript),
+        "ok": bool(title or creator or description or text_excerpt),
         "platform": platform,
         "source_domain": domain,
         "url": clean_url,
         "embed_url": embed_url,
         "title": title,
         "creator": creator,
-        "channel_url": info.get("channel_url") or (oembed_meta or {}).get("author_url"),
-        "upload_date": upload_date or "unknown",
+        "channel_url": oembed_meta.get("author_url"),
+        "upload_date": published_at or "unknown",
         "crawled_at_wib": crawled_wib,
-        "duration_sec": info.get("duration"),
-        "duration_text": info.get("duration_string"),
-        "view_count": info.get("view_count"),
-        "like_count": info.get("like_count"),
-        "comment_count": info.get("comment_count"),
-        "tags": list(info.get("tags") or [])[:12],
+        "duration_sec": None,
+        "duration_text": None,
+        "view_count": None,
+        "like_count": None,
+        "comment_count": None,
+        "tags": [],
         "description": description,
-        "chapters": chapters,
-        "transcript_excerpt": transcript[:3000] if transcript else "",
-        "analysis": transcript[:2200] or description or title or "Metadata unavailable for this source.",
+        "text_excerpt": text_excerpt,
+        "chapters": [],
+        "transcript_excerpt": "",
+        "actual_retrieved_media": False,
+        "evidence_completeness": evidence,
+        "access_restrictions": ["Audiovisual content was not retrieved; only provider metadata and guarded public page text were inspected."],
+        "analysis": text_excerpt or description or title or "Metadata unavailable for this source.",
+        "question": question[:500],
         "fallbacks_used": fallbacks_used or ["embed_only"],
     }
 def _shared_content_platform(url: str) -> tuple[str, str]:
@@ -941,7 +778,7 @@ async def resolve_shared_content_url(url: str, *, web_intel: Any = None) -> dict
         try:
             page = await web_intel.fetch_url(
                 canonical_url,
-                allow_browser_escalation=False,
+                allow_browser_escalation=True,
                 max_chars=7000,
             )
             if page.get("ok"):

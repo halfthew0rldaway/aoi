@@ -2217,11 +2217,14 @@ class PersonalOSEngine:
         vector_engine: Any = None,
         ops_engine: Any = None,
         google_workspace: Any = None,
+        proactive_engine: Any = None,
+        web_intel: Any = None,
+        artifact_service: Any = None,
         limit: int = 12,
         mode: str = "hybrid",
         source_types: list[str] | None = None,
     ) -> dict[str, Any]:
-        """Search local personal sources, connected Drive indexes, and optional semantic recall."""
+        """Search personal sources, connected Drive indexes, saved research, artifacts, and semantic recall."""
         q = query.strip()
         search_mode = mode if mode in {"exact", "hybrid", "semantic"} else "hybrid"
         selected_sources = {str(source).strip().lower() for source in (source_types or []) if str(source).strip()}
@@ -2389,6 +2392,54 @@ class PersonalOSEngine:
                  "platform": str(metadata.get("platform") or "")},
             )
 
+        if proactive_engine is not None and hasattr(proactive_engine, "list_calendar_events"):
+            try:
+                for event in proactive_engine.list_calendar_events()[:250]:
+                    title = str(event.get("title") or "Calendar event")
+                    details = str(event.get("notes") or event.get("description") or "")
+                    start_at = str(event.get("start_iso") or event.get("start") or "")
+                    blob = f"{title} {details} {start_at}"
+                    add_hit(
+                        f"calendar:{event.get('id')}", "calendar_event", title,
+                        f"{start_at} {details}".strip(), "user_calendar", start_at,
+                        score_text(blob), {"url": str(event.get("url") or "")},
+                    )
+            except Exception:
+                pass
+
+        if web_intel is not None and hasattr(web_intel, "list_research_sessions"):
+            try:
+                for session in web_intel.list_research_sessions(limit=50):
+                    topic = str(session.get("topic") or "Research session")
+                    status = str(session.get("status") or "")
+                    stage = str(session.get("stage") or "")
+                    blob = f"{topic} {status} {stage}"
+                    add_hit(
+                        f"web_research:{session.get('id')}", "web_research_session", topic,
+                        f"{status} · {stage}".strip(" ·"), "user_research", str(session.get("updated_at") or session.get("created_at") or ""),
+                        score_text(blob) + 0.06,
+                        {"session_id": str(session.get("id") or ""), "status": status,
+                         "dossier_id": str(session.get("dossier_id") or "")},
+                    )
+            except Exception:
+                pass
+
+        if artifact_service is not None:
+            try:
+                records, _total = artifact_service.store.search(query=q, limit=12, offset=0)
+                for record in records:
+                    title = str(record.filename)
+                    blob = f"{title} {record.format.value} {record.conversation_id} {record.turn_id}"
+                    add_hit(
+                        f"artifact:{record.id}", "artifact", title,
+                        f"{record.format.value.upper()} · version {record.version} · {record.size_bytes} bytes",
+                        "user_generated_artifact", record.created_at.isoformat(), score_text(blob) + 0.1,
+                        {"artifact_id": record.id, "format": record.format.value,
+                         "version": record.version, "parent_id": record.parent_id},
+                    )
+            except Exception:
+                pass
+
         if google_workspace is not None and hasattr(google_workspace, "search_indexed_knowledge"):
             try:
                 drive = google_workspace.search_indexed_knowledge(q, limit=8)
@@ -2403,6 +2454,24 @@ class PersonalOSEngine:
                         {"account_key": str(document.get("account_key") or ""),
                          "url": str(document.get("source_url") or ""),
                          "section_ref": str(document.get("section_ref") or "")},
+                    )
+            except Exception:
+                pass
+        if google_workspace is not None and hasattr(google_workspace, "list_selected_calendar_events"):
+            try:
+                calendar_snapshot = google_workspace.list_selected_calendar_events()
+                for event in (calendar_snapshot.get("events") or [])[:250]:
+                    title = str(event.get("title") or "Google Calendar event")
+                    start_at = str(event.get("start_iso") or "")
+                    details = str(event.get("schedule_detail") or event.get("notes") or "")
+                    blob = f"{title} {start_at} {details} {event.get('calendar_name', '')}"
+                    add_hit(
+                        f"google_calendar:{event.get('id')}", "google_calendar_event", title,
+                        f"{start_at} {details}".strip(), "user_calendar", start_at,
+                        score_text(blob),
+                        {"url": str(event.get("url") or ""),
+                         "account_key": str(event.get("account_key") or ""),
+                         "stale": bool(event.get("stale"))},
                     )
             except Exception:
                 pass

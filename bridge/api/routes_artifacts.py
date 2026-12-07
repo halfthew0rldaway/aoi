@@ -74,6 +74,33 @@ def build_router(ctx: AppContext) -> APIRouter:
     _artifact_error = ctx.artifact_error
     _artifact_file = ctx.artifact_file
 
+    @router.get("/api/artifacts", dependencies=[Depends(require_private_artifact_auth)])
+    async def list_artifacts(
+        q: str = Query(default="", max_length=120),
+        format: str = Query(default="", max_length=16),
+        conversation_id: str = Query(default="", max_length=256),
+        limit: int = Query(default=20, ge=1, le=100),
+        offset: int = Query(default=0, ge=0, le=100_000),
+    ) -> dict[str, Any]:
+        try:
+            records, total = await asyncio.to_thread(
+                _get_artifact_service().store.search,
+                query=q,
+                file_format=format,
+                conversation_id=conversation_id,
+                limit=limit,
+                offset=offset,
+            )
+        except Exception as exc:
+            raise _artifact_error(exc) from exc
+        return jsonable_encoder({
+            "ok": True,
+            "artifacts": records,
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+        })
+
     @router.get("/api/artifacts/capabilities", dependencies=[Depends(require_private_artifact_auth)])
     async def get_artifact_capabilities() -> dict[str, Any]:
         return jsonable_encoder(_get_artifact_service().capabilities())
@@ -91,6 +118,13 @@ def build_router(ctx: AppContext) -> APIRouter:
         except Exception as exc:
             raise _artifact_error(exc) from exc
         return jsonable_encoder(record)
+
+    @router.get("/api/artifacts/{artifact_id}/versions", dependencies=[Depends(require_private_artifact_auth)])
+    async def list_artifact_versions(artifact_id: str) -> dict[str, Any]:
+        records = await asyncio.to_thread(_get_artifact_service().store.list_versions, artifact_id)
+        if not records:
+            raise HTTPException(status_code=404, detail="Artifact not found")
+        return jsonable_encoder({"ok": True, "artifacts": records})
 
     @router.get("/api/artifacts/{artifact_id}", dependencies=[Depends(require_private_artifact_auth)])
     async def get_artifact_metadata(artifact_id: str) -> dict[str, Any]:
