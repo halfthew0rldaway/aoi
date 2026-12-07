@@ -462,28 +462,88 @@ export const ChatComposer = React.memo(function ChatComposer({
           </div>
         )}
 
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            submitDraft();
-          }}
-          onDragOver={(e) => {
-            e.preventDefault();
-            setDraggingOver(true);
-          }}
-          onDragLeave={() => setDraggingOver(false)}
-          onDrop={(e) => {
-            e.preventDefault();
-            setDraggingOver(false);
-            if (e.dataTransfer?.files?.length) {
-              void appendFiles(e.dataTransfer.files);
-            }
-          }}
-          className={cn(
-            "sculpted-composer flex items-end gap-2 p-2.5 transition-all",
-            draggingOver && "border-[var(--accent-signal)] bg-[var(--accent-muted)]/30",
-          )}
-        >
+        <div className="relative">
+          {/* Fanned Quick-Action Tabs peeking cleanly from top-right of the sculpted composer */}
+          <div className="pointer-events-none hidden justify-end pr-4 sm:flex">
+            <div className="pointer-events-auto -mb-1.5 flex items-end gap-1">
+              <button
+                type="button"
+                disabled={isStreaming}
+                onClick={() => {
+                  if (fileInputRef.current) {
+                    fileInputRef.current.accept = "image/*";
+                    fileInputRef.current.click();
+                  }
+                }}
+                style={{ transform: "rotate(-4deg)" }}
+                className="fanned-tab rounded-t-lg border border-b-0 border-white/[0.12] bg-[#16161d] px-2.5 pb-1.5 pt-1 font-mono text-[10px] text-[var(--text-secondary)] hover:border-white/30 hover:text-white disabled:opacity-40"
+              >
+                Foto
+              </button>
+              <button
+                type="button"
+                disabled={isStreaming}
+                onClick={() => {
+                  setDraft((prev) => (prev ? `${prev}\n` : "Catat poin penting ini: "));
+                  textareaRef.current?.focus();
+                }}
+                style={{ transform: "rotate(-1deg)" }}
+                className="fanned-tab rounded-t-lg border border-b-0 border-amber-300/25 bg-[#1c1a16] px-2.5 pb-1.5 pt-1 font-mono text-[10px] text-amber-200/90 hover:border-amber-300/60 hover:text-amber-100 disabled:opacity-40"
+              >
+                Catatan
+              </button>
+              <button
+                type="button"
+                disabled={isStreaming}
+                onClick={() => {
+                  setDraft("Cek jadwal & deadline terdekat gw hari ini.");
+                  textareaRef.current?.focus();
+                }}
+                style={{ transform: "rotate(2deg)" }}
+                className="fanned-tab rounded-t-lg border border-b-0 border-rose-300/25 bg-[#1d1518] px-2.5 pb-1.5 pt-1 font-mono text-[10px] text-rose-200/90 hover:border-rose-300/60 hover:text-rose-100 disabled:opacity-40"
+              >
+                Jadwal
+              </button>
+              <button
+                type="button"
+                disabled={isStreaming}
+                onClick={() => {
+                  if (fileInputRef.current) {
+                    fileInputRef.current.accept =
+                      "image/*,video/*,audio/*,.pdf,.md,.txt,.csv,.json,.py,.ts,.tsx,.js,.sql,.yaml,.yml,.log";
+                    fileInputRef.current.click();
+                  }
+                }}
+                style={{ transform: "rotate(5deg)" }}
+                className="fanned-tab rounded-t-lg border border-b-0 border-white/[0.12] bg-[#16161d] px-2.5 pb-1.5 pt-1 font-mono text-[10px] text-[var(--text-secondary)] hover:border-white/30 hover:text-white disabled:opacity-40"
+              >
+                Berkas
+              </button>
+            </div>
+          </div>
+
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              submitDraft();
+            }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDraggingOver(true);
+            }}
+            onDragLeave={() => setDraggingOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDraggingOver(false);
+              if (e.dataTransfer?.files?.length) {
+                void appendFiles(e.dataTransfer.files);
+              }
+            }}
+            className={cn(
+              "sculpted-composer relative z-10 flex items-end gap-2 p-2.5 transition-all",
+              draggingOver && "border-[var(--accent-signal)] bg-[var(--accent-muted)]/30",
+            )}
+          >
           <input
             ref={fileInputRef}
             type="file"
@@ -570,6 +630,7 @@ export const ChatComposer = React.memo(function ChatComposer({
             </button>
           )}
         </form>
+        </div>
       </div>
     </div>
   );

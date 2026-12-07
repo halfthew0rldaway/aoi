@@ -13,6 +13,7 @@ import {
   Folder,
   Mail,
   Maximize2,
+  Pin,
   FileText,
   RefreshCw,
   Scale,
@@ -20,6 +21,7 @@ import {
   Volume2,
 } from "lucide-react";
 
+import type { PinnableCardPayload } from "@/components/chat/AdaptiveResponseBlocks";
 import {
   formatArtifactFileSize,
   type ArtifactPreviewSelection,
@@ -44,6 +46,7 @@ export interface ChatMessageRowProps {
   onRegenerate: () => void;
   onPushToPocketDock: (msg: ChatMessageRecord) => void;
   onSaveToBrain?: (msg: ChatMessageRecord) => void;
+  onPinCard?: (card: PinnableCardPayload) => void;
   onOpenReference?: (reference: ChatReference) => void;
   onOpenArtifact: (artifact: ArtifactPreviewSelection, messageId?: string) => void;
   onOpenLightbox?: (media: { url: string; name: string; mimeType?: string; sizeBytes?: number }) => void;
@@ -73,6 +76,7 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
   onRegenerate,
   onPushToPocketDock,
   onSaveToBrain,
+  onPinCard,
   onOpenArtifact,
   onOpenReference,
   onOpenLightbox,
@@ -104,13 +108,13 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
       transition={{ duration: 0.16, ease: "easeOut" }}
       className={cn(
         "flex flex-col gap-2",
-        isUser ? "items-end" : "items-start",
+        isUser ? "items-start pt-3" : "items-start",
       )}
     >
       {isUser ? (
-        <div className="flex max-w-[85%] flex-col items-end gap-2">
+        <div className="flex w-full flex-col items-start gap-2.5">
           {msg.attachments && msg.attachments.length > 0 && (
-            <div className="flex flex-wrap justify-end gap-2">
+            <div className="flex flex-wrap justify-start gap-2">
               {msg.attachments.map((att) =>
                 att.previewUrl && att.mimeType.startsWith("video/") ? (
                   <div
@@ -198,7 +202,7 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
             </div>
           )}
           {msg.content && (
-            <div className="rounded-2xl border border-[var(--border-default)] bg-[var(--surface-2)] px-4 py-2.5 text-[14px] leading-relaxed text-[var(--text-primary)]">
+            <div className="handwritten-prompt w-full max-w-4xl whitespace-pre-wrap break-words py-1">
               {msg.content}
             </div>
           )}
@@ -244,8 +248,8 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
             {msg.status === "error" && <Badge variant="danger">Error</Badge>}
           </div>
 
-          {/* Rich Markdown + Live Artifacts + Clickable Links */}
-          <div className="rounded-2xl border border-white/[0.085] bg-[#0d0d11]/90 px-4 py-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] sm:px-5">
+          {/* Bubble-less Editorial Canvas Response */}
+          <div className="w-full py-1">
             {msg.content ? (
               <MessageContent
                 content={msg.content}
@@ -253,6 +257,7 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
                 onOpenArtifact={onOpenArtifact}
                 references={msg.references}
                 onOpenReference={onOpenReference}
+                onPinCard={onPinCard}
               />
             ) : (
               <div
@@ -405,6 +410,29 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
                     <BookmarkPlus className="size-3" strokeWidth={1.5} />
                   )}
                   <span>{isSavedToBrain ? "Saved to Brain" : "Save to Brain"}</span>
+                </button>
+              )}
+
+              {onPinCard && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const firstLine = msg.content
+                      .split("\n")
+                      .find((line) => line.trim() && !line.trim().startsWith("```"))
+                      ?.replace(/^[#*\-\s]+/, "")
+                      .trim()
+                      .slice(0, 90);
+                    onPinCard({
+                      title: firstLine || "Friday Insight",
+                      subtitle: msg.content.replace(/```[\s\S]*?```/g, "").trim().slice(0, 220),
+                      tag: "Chat",
+                    });
+                  }}
+                  className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
+                >
+                  <Pin className="size-3" strokeWidth={1.5} />
+                  <span>Pin to Board</span>
                 </button>
               )}
 

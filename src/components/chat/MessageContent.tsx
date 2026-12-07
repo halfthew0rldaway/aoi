@@ -6,6 +6,7 @@ import { Check, ChevronDown, ChevronUp, Copy, ExternalLink, Eye, Pin, Play } fro
 import {
   AdaptiveBlockView,
   parseValidatedAdaptiveBlock,
+  type PinnableCardPayload,
 } from "@/components/chat/AdaptiveResponseBlocks";
 import {
   normalizePreviewKind,
@@ -30,6 +31,7 @@ export interface MessageContentProps {
   onOpenArtifact?: (artifact: PreviewArtifact) => void;
   references?: ChatReference[];
   onOpenReference?: (reference: ChatReference) => void;
+  onPinCard?: (card: PinnableCardPayload) => void;
 }
 
 function CodeBlock({
@@ -198,6 +200,7 @@ export const MessageContent = React.memo(function MessageContent({
   onOpenArtifact,
   references,
   onOpenReference,
+  onPinCard,
 }: MessageContentProps) {
   const cleanContent = React.useMemo(
     () => normalizeMarkdownCodeFences(stripEmojisPreserveMarkdown(content)),
@@ -342,7 +345,7 @@ export const MessageContent = React.memo(function MessageContent({
             if (lang === "aoi-block" && !isStreaming) {
               const validated = parseValidatedAdaptiveBlock(rawText);
               if (validated) {
-                return <AdaptiveBlockView block={validated} />;
+                return <AdaptiveBlockView block={validated} onPinCard={onPinCard} />;
               }
             }
             return (

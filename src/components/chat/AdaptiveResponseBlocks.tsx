@@ -1,13 +1,95 @@
 import * as React from "react";
-import { Check, CheckCircle2, Clock, Compass, ListChecks, Table2 } from "lucide-react";
+import {
+  Check,
+  CheckCircle2,
+  Clock,
+  Compass,
+  Copy,
+  ExternalLink,
+  GitCompare,
+  LayoutGrid,
+  List,
+  ListChecks,
+  Newspaper,
+  Pin,
+  Sparkles,
+  Table2,
+} from "lucide-react";
 
 import { cn } from "@/lib/utils";
 
+export interface PinnableCardPayload {
+  title: string;
+  subtitle?: string;
+  note?: string;
+  tag?: string;
+  imageUrl?: string;
+  sourceUrl?: string;
+  lane?: string;
+}
+
 /**
- * Strictly allowlisted, schema-validated adaptive response blocks.
+ * Strictly allowlisted, schema-validated Generative UI response blocks.
  * Never executes arbitrary HTML, CSS, or JavaScript from model output.
+ * All URLs are sanitized to https?:// only.
  */
 export type AdaptiveBlock =
+  | {
+      type: "editorial_spread";
+      status?: string;
+      eyebrow?: string;
+      meta?: Array<{ label: string; value: string }>;
+      headline: string;
+      body: string;
+      imageUrl?: string;
+      imageCaption?: string;
+      highlights?: Array<{ label: string; detail?: string }>;
+    }
+  | {
+      type: "news_digest";
+      title: string;
+      subtitle?: string;
+      sources?: string[];
+      items: Array<{
+        source: string;
+        date?: string;
+        tag?: string;
+        title: string;
+        summary: string;
+        url?: string;
+        imageUrl?: string;
+      }>;
+    }
+  | {
+      type: "curated_cards";
+      title?: string;
+      items: Array<{
+        title: string;
+        description: string;
+        category?: string;
+        badge?: string;
+        imageUrl?: string;
+        url?: string;
+        stats?: Array<{ label: string; value: string }>;
+      }>;
+    }
+  | {
+      type: "code_diff";
+      filename: string;
+      before: string;
+      after: string;
+      summaryTitle?: string;
+      rootCause?: string;
+      factors?: Array<{ title: string; tag?: string; detail?: string }>;
+    }
+  | {
+      type: "key_takeaways";
+      eyebrow?: string;
+      title: string;
+      sentiment?: "positive" | "warning" | "neutral";
+      points: string[];
+      metrics?: Array<{ value: string; label: string }>;
+    }
   | {
       type: "editorial_summary";
       eyebrow?: string;
@@ -43,12 +125,167 @@ function isNonEmptyString(v: unknown): v is string {
   return typeof v === "string" && v.trim().length > 0;
 }
 
+function safeHttpUrl(v: unknown): string | undefined {
+  if (!isNonEmptyString(v)) return undefined;
+  const trimmed = v.trim();
+  return /^https?:\/\/[^\s"'<>]+$/i.test(trimmed) ? trimmed : undefined;
+}
+
 export function parseValidatedAdaptiveBlock(rawJson: string): AdaptiveBlock | null {
   try {
     const parsed = JSON.parse(rawJson) as Record<string, unknown>;
     if (!parsed || typeof parsed !== "object") return null;
 
     switch (parsed.type) {
+      case "editorial_spread": {
+        if (!isNonEmptyString(parsed.headline) || !isNonEmptyString(parsed.body)) return null;
+        const meta = Array.isArray(parsed.meta)
+          ? parsed.meta
+              .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === "object"))
+              .map((m) => ({
+                label: isNonEmptyString(m.label) ? m.label.trim().slice(0, 40) : "",
+                value: isNonEmptyString(m.value) ? m.value.trim().slice(0, 80) : "",
+              }))
+              .filter((m) => m.label && m.value)
+              .slice(0, 4)
+          : undefined;
+        const highlights = Array.isArray(parsed.highlights)
+          ? parsed.highlights
+              .filter((h): h is Record<string, unknown> => Boolean(h && typeof h === "object"))
+              .map((h) => ({
+                label: isNonEmptyString(h.label) ? h.label.trim().slice(0, 80) : "",
+                detail: isNonEmptyString(h.detail) ? h.detail.trim().slice(0, 140) : undefined,
+              }))
+              .filter((h) => h.label)
+              .slice(0, 4)
+          : undefined;
+        return {
+          type: "editorial_spread",
+          status: isNonEmptyString(parsed.status) ? parsed.status.trim().slice(0, 48) : undefined,
+          eyebrow: isNonEmptyString(parsed.eyebrow) ? parsed.eyebrow.trim().slice(0, 80) : undefined,
+          meta,
+          headline: parsed.headline.trim().slice(0, 160),
+          body: parsed.body.trim().slice(0, 1200),
+          imageUrl: safeHttpUrl(parsed.imageUrl),
+          imageCaption: isNonEmptyString(parsed.imageCaption) ? parsed.imageCaption.trim().slice(0, 140) : undefined,
+          highlights,
+        };
+      }
+
+      case "news_digest": {
+        if (!isNonEmptyString(parsed.title) || !Array.isArray(parsed.items)) return null;
+        const items = parsed.items
+          .filter((it): it is Record<string, unknown> => Boolean(it && typeof it === "object"))
+          .map((it) => ({
+            source: isNonEmptyString(it.source) ? it.source.trim().slice(0, 48) : "Source",
+            date: isNonEmptyString(it.date) ? it.date.trim().slice(0, 32) : undefined,
+            tag: isNonEmptyString(it.tag) ? it.tag.trim().slice(0, 32) : undefined,
+            title: isNonEmptyString(it.title) ? it.title.trim().slice(0, 160) : "",
+            summary: isNonEmptyString(it.summary) ? it.summary.trim().slice(0, 320) : "",
+            url: safeHttpUrl(it.url),
+            imageUrl: safeHttpUrl(it.imageUrl),
+          }))
+          .filter((it) => it.title)
+          .slice(0, 8);
+        if (items.length === 0) return null;
+        const sources = Array.isArray(parsed.sources)
+          ? parsed.sources.filter(isNonEmptyString).map((s) => s.trim().slice(0, 48)).slice(0, 10)
+          : Array.from(new Set(items.map((i) => i.source))).slice(0, 8);
+        return {
+          type: "news_digest",
+          title: parsed.title.trim().slice(0, 120),
+          subtitle: isNonEmptyString(parsed.subtitle) ? parsed.subtitle.trim().slice(0, 180) : undefined,
+          sources,
+          items,
+        };
+      }
+
+      case "curated_cards": {
+        if (!Array.isArray(parsed.items)) return null;
+        const items = parsed.items
+          .filter((it): it is Record<string, unknown> => Boolean(it && typeof it === "object"))
+          .map((it) => ({
+            title: isNonEmptyString(it.title) ? it.title.trim().slice(0, 110) : "",
+            description: isNonEmptyString(it.description) ? it.description.trim().slice(0, 320) : "",
+            category: isNonEmptyString(it.category) ? it.category.trim().slice(0, 32) : undefined,
+            badge: isNonEmptyString(it.badge) ? it.badge.trim().slice(0, 32) : undefined,
+            imageUrl: safeHttpUrl(it.imageUrl),
+            url: safeHttpUrl(it.url),
+            stats: Array.isArray(it.stats)
+              ? it.stats
+                  .filter((s): s is Record<string, unknown> => Boolean(s && typeof s === "object"))
+                  .map((s) => ({
+                    label: isNonEmptyString(s.label) ? s.label.trim().slice(0, 28) : "",
+                    value: isNonEmptyString(s.value) ? s.value.trim().slice(0, 48) : "",
+                  }))
+                  .filter((s) => s.label && s.value)
+                  .slice(0, 2)
+              : undefined,
+          }))
+          .filter((it) => it.title && it.description)
+          .slice(0, 9);
+        if (items.length === 0) return null;
+        return {
+          type: "curated_cards",
+          title: isNonEmptyString(parsed.title) ? parsed.title.trim().slice(0, 100) : undefined,
+          items,
+        };
+      }
+
+      case "code_diff": {
+        if (!isNonEmptyString(parsed.filename) || typeof parsed.before !== "string" || typeof parsed.after !== "string") {
+          return null;
+        }
+        const factors = Array.isArray(parsed.factors)
+          ? parsed.factors
+              .filter((f): f is Record<string, unknown> => Boolean(f && typeof f === "object"))
+              .map((f) => ({
+                title: isNonEmptyString(f.title) ? f.title.trim().slice(0, 80) : "",
+                tag: isNonEmptyString(f.tag) ? f.tag.trim().slice(0, 24) : undefined,
+                detail: isNonEmptyString(f.detail) ? f.detail.trim().slice(0, 180) : undefined,
+              }))
+              .filter((f) => f.title)
+              .slice(0, 6)
+          : undefined;
+        return {
+          type: "code_diff",
+          filename: parsed.filename.trim().slice(0, 100),
+          before: parsed.before.slice(0, 6000),
+          after: parsed.after.slice(0, 6000),
+          summaryTitle: isNonEmptyString(parsed.summaryTitle) ? parsed.summaryTitle.trim().slice(0, 120) : undefined,
+          rootCause: isNonEmptyString(parsed.rootCause) ? parsed.rootCause.trim().slice(0, 200) : undefined,
+          factors,
+        };
+      }
+
+      case "key_takeaways": {
+        if (!isNonEmptyString(parsed.title) || !Array.isArray(parsed.points)) return null;
+        const points = parsed.points.filter(isNonEmptyString).slice(0, 8);
+        if (points.length === 0) return null;
+        const metrics = Array.isArray(parsed.metrics)
+          ? parsed.metrics
+              .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === "object"))
+              .map((m) => ({
+                value: isNonEmptyString(m.value) ? m.value.trim().slice(0, 48) : "",
+                label: isNonEmptyString(m.label) ? m.label.trim().slice(0, 48) : "",
+              }))
+              .filter((m) => m.value && m.label)
+              .slice(0, 4)
+          : undefined;
+        const sentiment =
+          parsed.sentiment === "positive" || parsed.sentiment === "warning" || parsed.sentiment === "neutral"
+            ? parsed.sentiment
+            : undefined;
+        return {
+          type: "key_takeaways",
+          eyebrow: isNonEmptyString(parsed.eyebrow) ? parsed.eyebrow.trim().slice(0, 48) : "key takeaways",
+          title: parsed.title.trim().slice(0, 160),
+          sentiment,
+          points,
+          metrics,
+        };
+      }
+
       case "editorial_summary": {
         if (!isNonEmptyString(parsed.headline) || !Array.isArray(parsed.points)) return null;
         const points = parsed.points.filter(isNonEmptyString).slice(0, 8);
@@ -155,11 +392,572 @@ export function parseValidatedAdaptiveBlock(rawJson: string): AdaptiveBlock | nu
   }
 }
 
-export function AdaptiveBlockView({ block }: { block: AdaptiveBlock }) {
+export function AdaptiveBlockView({
+  block,
+  onPinCard,
+}: {
+  block: AdaptiveBlock;
+  onPinCard?: (card: PinnableCardPayload) => void;
+}) {
   const [checkedMap, setCheckedMap] = React.useState<Record<number, boolean>>(() => {
     if (block.type !== "checklist") return {};
     return Object.fromEntries(block.items.map((item, idx) => [idx, Boolean(item.done)]));
   });
+  const [activeCategory, setActiveCategory] = React.useState<string>("All");
+  const [cardsLayout, setCardsLayout] = React.useState<"grid" | "list">("grid");
+  const [diffMode, setDiffMode] = React.useState<"both" | "before" | "after">("both");
+  const [diffCopied, setDiffCopied] = React.useState(false);
+
+  if (block.type === "editorial_spread") {
+    return (
+      <section
+        aria-label={block.headline}
+        className="my-4 overflow-hidden rounded-2xl border border-white/[0.11] bg-[#0d0d11]"
+      >
+        {(block.status || block.eyebrow) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] bg-white/[0.02] px-4 py-2 font-mono text-[10.5px]">
+            <div className="flex items-center gap-2">
+              {block.status && (
+                <span className="inline-flex items-center gap-1.5 uppercase tracking-wider text-[var(--editorial-warm)]">
+                  <span className="size-1.5 rounded-full bg-[var(--editorial-warm)]" />
+                  {block.status}
+                </span>
+              )}
+              {block.eyebrow && <span className="text-[var(--text-secondary)]">{block.eyebrow}</span>}
+            </div>
+            {onPinCard && (
+              <button
+                type="button"
+                onClick={() =>
+                  onPinCard({
+                    title: block.headline,
+                    subtitle: block.body.slice(0, 180),
+                    tag: block.status || "Editorial",
+                    imageUrl: block.imageUrl,
+                  })
+                }
+                aria-label={`Pin ${block.headline} to Pinboard`}
+                className="inline-flex items-center gap-1 rounded border border-white/[0.1] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:border-white/25 hover:text-white"
+              >
+                <Pin className="size-2.5" />
+                <span>Pin</span>
+              </button>
+            )}
+          </div>
+        )}
+
+        {block.meta && block.meta.length > 0 && (
+          <div
+            className="grid divide-y divide-white/[0.07] border-b border-white/[0.08] sm:divide-x sm:divide-y-0"
+            style={{ gridTemplateColumns: `repeat(${Math.min(block.meta.length, 3)}, minmax(0, 1fr))` }}
+          >
+            {block.meta.map((m, idx) => (
+              <div key={idx} className="px-4 py-2.5">
+                <div className="font-mono text-[9.5px] uppercase tracking-[0.12em] text-[var(--text-muted)]">
+                  {m.label}
+                </div>
+                <div className="mt-0.5 text-[12.5px] font-medium text-[var(--text-primary)]">
+                  {m.value}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className={cn("grid gap-5 p-5", block.imageUrl ? "md:grid-cols-12 md:items-center" : "")}>
+          <div className={block.imageUrl ? "md:col-span-7" : ""}>
+            <h3 className="font-editorial text-[28px] leading-[1.12] text-[var(--text-primary)] sm:text-[34px]">
+              {block.headline}
+            </h3>
+            <p className="mt-3 text-[13.5px] leading-[1.7] text-[var(--text-secondary)]">
+              {block.body}
+            </p>
+          </div>
+          {block.imageUrl && (
+            <figure className="md:col-span-5">
+              <img
+                src={block.imageUrl}
+                alt={block.imageCaption || block.headline}
+                loading="lazy"
+                className="aspect-[16/10] w-full rounded-xl border border-white/[0.1] object-cover"
+              />
+              {block.imageCaption && (
+                <figcaption className="mt-1.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                  {block.imageCaption}
+                </figcaption>
+              )}
+            </figure>
+          )}
+        </div>
+
+        {block.highlights && block.highlights.length > 0 && (
+          <div className="grid grid-cols-1 divide-y divide-white/[0.07] border-t border-white/[0.08] sm:grid-cols-2 sm:divide-x sm:divide-y-0">
+            {block.highlights.map((hl, idx) => (
+              <div key={idx} className="flex items-start gap-2.5 px-4 py-3 text-xs">
+                <Sparkles className="mt-0.5 size-3.5 shrink-0 text-[var(--editorial-warm)]" strokeWidth={1.5} />
+                <div>
+                  <div className="font-medium text-[var(--text-primary)]">{hl.label}</div>
+                  {hl.detail && <div className="mt-0.5 text-[var(--text-muted)]">{hl.detail}</div>}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    );
+  }
+
+  if (block.type === "news_digest") {
+    return (
+      <section
+        aria-label={block.title}
+        className="my-4 grid grid-cols-1 gap-4 rounded-2xl border border-white/[0.09] bg-[#0c0c10] p-4 sm:p-5 lg:grid-cols-12"
+      >
+        <div className="space-y-3 lg:col-span-4">
+          <div className="flex items-center gap-2">
+            <Newspaper className="size-4 text-[var(--editorial-warm)]" strokeWidth={1.5} />
+            <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--text-muted)]">
+              Briefing · {block.items.length} stories
+            </span>
+          </div>
+          <h3 className="font-editorial text-[26px] leading-[1.12] text-[var(--text-primary)]">
+            {block.title}
+          </h3>
+          {block.subtitle && (
+            <p className="text-xs leading-relaxed text-[var(--text-secondary)]">{block.subtitle}</p>
+          )}
+          {block.sources && block.sources.length > 0 && (
+            <div className="pt-1">
+              <div className="mb-1.5 font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                Sources ({block.sources.length})
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {block.sources.map((src, idx) => (
+                  <span
+                    key={idx}
+                    className="rounded-md border border-white/[0.09] bg-white/[0.03] px-2 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]"
+                  >
+                    {src}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="divide-y divide-white/[0.08] rounded-xl border border-white/[0.08] bg-[#101015] lg:col-span-8">
+          {block.items.map((item, idx) => (
+            <article key={idx} className="flex items-start justify-between gap-3 p-3.5 transition-colors hover:bg-white/[0.02]">
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px] text-[var(--text-muted)]">
+                  <span className="font-medium text-[var(--text-secondary)]">{item.source}</span>
+                  {item.date && <span>· {item.date}</span>}
+                  {item.tag && (
+                    <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-[var(--editorial-warm)]">
+                      {item.tag}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {item.url ? (
+                    <a
+                      href={item.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[13.5px] font-semibold leading-snug text-[var(--text-primary)] hover:text-[var(--accent-soft)]"
+                    >
+                      {item.title}
+                    </a>
+                  ) : (
+                    <h4 className="text-[13.5px] font-semibold leading-snug text-[var(--text-primary)]">
+                      {item.title}
+                    </h4>
+                  )}
+                  {item.url && <ExternalLink className="size-3 shrink-0 text-[var(--text-muted)]" />}
+                </div>
+                {item.summary && (
+                  <p className="text-xs leading-relaxed text-[var(--text-secondary)]">{item.summary}</p>
+                )}
+              </div>
+              <div className="flex shrink-0 flex-col items-end gap-2">
+                {item.imageUrl && (
+                  <img
+                    src={item.imageUrl}
+                    alt={item.title}
+                    loading="lazy"
+                    className="h-14 w-20 rounded-lg border border-white/[0.08] object-cover"
+                  />
+                )}
+                {onPinCard && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onPinCard({
+                        title: item.title,
+                        subtitle: item.summary,
+                        tag: item.tag || item.source,
+                        imageUrl: item.imageUrl,
+                        sourceUrl: item.url,
+                      })
+                    }
+                    aria-label={`Pin ${item.title}`}
+                    className="rounded border border-white/[0.08] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)] hover:border-white/25 hover:text-white"
+                  >
+                    Pin
+                  </button>
+                )}
+              </div>
+            </article>
+          ))}
+        </div>
+      </section>
+    );
+  }
+
+  if (block.type === "curated_cards") {
+    const categories = Array.from(
+      new Set(block.items.map((i) => i.category).filter((c): c is string => Boolean(c))),
+    );
+    const filtered =
+      activeCategory === "All"
+        ? block.items
+        : block.items.filter((item) => item.category === activeCategory);
+
+    return (
+      <section aria-label={block.title || "Curated cards"} className="my-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {block.title && (
+              <h3 className="font-editorial text-[24px] leading-tight text-[var(--text-primary)]">
+                {block.title}
+              </h3>
+            )}
+            {categories.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {["All", ...categories].map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => setActiveCategory(cat)}
+                    aria-pressed={activeCategory === cat}
+                    className={cn(
+                      "rounded-full border px-2.5 py-0.5 text-[11px] transition-colors",
+                      activeCategory === cat
+                        ? "border-[var(--editorial-warm)]/60 bg-[var(--editorial-warm-soft)] text-[var(--editorial-warm)]"
+                        : "border-white/[0.09] bg-white/[0.02] text-[var(--text-secondary)] hover:text-white",
+                    )}
+                  >
+                    {cat === "All" ? `All (${block.items.length})` : cat}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+          <div className="inline-flex items-center rounded-md border border-white/[0.09] bg-[#0e0e13] p-0.5">
+            <button
+              type="button"
+              onClick={() => setCardsLayout("grid")}
+              aria-label="Grid layout"
+              className={cn(
+                "inline-flex size-6 items-center justify-center rounded",
+                cardsLayout === "grid" ? "bg-white/10 text-white" : "text-[var(--text-muted)]",
+              )}
+            >
+              <LayoutGrid className="size-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setCardsLayout("list")}
+              aria-label="List layout"
+              className={cn(
+                "inline-flex size-6 items-center justify-center rounded",
+                cardsLayout === "list" ? "bg-white/10 text-white" : "text-[var(--text-muted)]",
+              )}
+            >
+              <List className="size-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <div
+          className={cn(
+            "grid gap-3",
+            cardsLayout === "grid" ? "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3" : "grid-cols-1",
+          )}
+        >
+          {filtered.map((item, idx) => (
+            <article
+              key={idx}
+              className="group flex flex-col justify-between overflow-hidden rounded-xl border border-white/[0.09] bg-[#0e0e13] transition-colors hover:border-white/[0.2]"
+            >
+              <div>
+                {item.imageUrl && (
+                  <div className="relative aspect-[16/10] w-full overflow-hidden bg-[#09090b]">
+                    <img
+                      src={item.imageUrl}
+                      alt={item.title}
+                      loading="lazy"
+                      className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                    />
+                    {item.badge && (
+                      <span className="absolute left-2.5 top-2.5 rounded-md bg-black/75 px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-[var(--editorial-warm)] backdrop-blur-sm">
+                        {item.badge}
+                      </span>
+                    )}
+                  </div>
+                )}
+                <div className="p-3.5">
+                  {!item.imageUrl && item.badge && (
+                    <span className="mb-1.5 inline-block rounded bg-[var(--editorial-warm-soft)] px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-[var(--editorial-warm)]">
+                      {item.badge}
+                    </span>
+                  )}
+                  {item.stats && item.stats.length > 0 && (
+                    <div className="mb-2.5 grid grid-cols-2 gap-2 border-b border-white/[0.07] pb-2">
+                      {item.stats.map((st, sIdx) => (
+                        <div key={sIdx}>
+                          <div className="font-mono text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
+                            {st.label}
+                          </div>
+                          <div className="truncate text-[11.5px] font-medium text-[var(--accent-soft)]">
+                            {st.value}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <h4 className="text-[14px] font-semibold text-[var(--text-primary)]">{item.title}</h4>
+                  <p className="mt-1 text-xs leading-relaxed text-[var(--text-secondary)]">
+                    {item.description}
+                  </p>
+                </div>
+              </div>
+              {(onPinCard || item.url) && (
+                <div className="flex items-center justify-between border-t border-white/[0.07] px-3.5 py-2 text-[11px]">
+                  {item.url ? (
+                    <a
+                      href={item.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[var(--accent-soft)] hover:text-white"
+                    >
+                      <span>Open</span>
+                      <ExternalLink className="size-3" />
+                    </a>
+                  ) : (
+                    <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                      {item.category || "Curated"}
+                    </span>
+                  )}
+                  {onPinCard && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onPinCard({
+                          title: item.title,
+                          subtitle: item.description,
+                          tag: item.badge || item.category || "Card",
+                          imageUrl: item.imageUrl,
+                          sourceUrl: item.url,
+                        })
+                      }
+                      aria-label={`Pin ${item.title}`}
+                      className="inline-flex items-center gap-1 rounded border border-white/[0.09] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:border-white/25 hover:text-white"
+                    >
+                      <Pin className="size-2.5" />
+                      <span>Pin</span>
+                    </button>
+                  )}
+                </div>
+              )}
+            </article>
+          ))}
+        </div>
+      </section>
+    );
+  }
+
+  if (block.type === "code_diff") {
+    const beforeLines = block.before.split("\n");
+    const afterLines = block.after.split("\n");
+
+    const handleCopyAfter = async () => {
+      try {
+        await navigator.clipboard.writeText(block.after);
+        setDiffCopied(true);
+        window.setTimeout(() => setDiffCopied(false), 1600);
+      } catch {
+        // ignore
+      }
+    };
+
+    return (
+      <section aria-label={`Code diff ${block.filename}`} className="my-4 space-y-3">
+        <div className="overflow-hidden rounded-xl border border-white/[0.11] bg-[#0a0b0f]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] bg-[#121319] px-3.5 py-2">
+            <div className="flex items-center gap-2 font-mono text-xs">
+              <GitCompare className="size-3.5 text-[var(--text-secondary)]" />
+              <span className="font-medium text-[var(--text-primary)]">{block.filename}</span>
+              <span className="rounded bg-red-500/15 px-1.5 py-0.5 text-[10.5px] text-red-300">
+                -{beforeLines.length}
+              </span>
+              <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10.5px] text-emerald-300">
+                +{afterLines.length}
+              </span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <div className="inline-flex rounded-md border border-white/[0.09] bg-[#09090b] p-0.5 text-[11px]">
+                {(["both", "before", "after"] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => setDiffMode(mode)}
+                    aria-pressed={diffMode === mode}
+                    className={cn(
+                      "rounded px-2 py-0.5 capitalize transition-colors",
+                      diffMode === mode
+                        ? "bg-white/12 font-medium text-white"
+                        : "text-[var(--text-muted)] hover:text-white",
+                    )}
+                  >
+                    {mode}
+                  </button>
+                ))}
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleCopyAfter()}
+                aria-label="Copy updated code"
+                className="inline-flex h-7 items-center gap-1 rounded-md border border-white/[0.09] bg-[#09090b] px-2 text-[11px] text-[var(--text-secondary)] hover:text-white"
+              >
+                {diffCopied ? <Check className="size-3 text-emerald-400" /> : <Copy className="size-3" />}
+                <span>{diffCopied ? "Copied" : "Copy"}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="max-h-[420px] overflow-auto font-mono text-[12px] leading-6">
+            {(diffMode === "both" || diffMode === "before") &&
+              beforeLines.map((line, i) => (
+                <div key={`b-${i}`} className="flex bg-red-950/35 px-3 text-red-200/90">
+                  <span className="w-6 shrink-0 select-none text-red-400/75">-</span>
+                  <span className="w-7 shrink-0 select-none text-right pr-2 text-red-400/50">{i + 1}</span>
+                  <span className="whitespace-pre">{line}</span>
+                </div>
+              ))}
+            {(diffMode === "both" || diffMode === "after") &&
+              afterLines.map((line, i) => (
+                <div key={`a-${i}`} className="flex bg-emerald-950/35 px-3 text-emerald-200/95">
+                  <span className="w-6 shrink-0 select-none text-emerald-400/80">+</span>
+                  <span className="w-7 shrink-0 select-none text-right pr-2 text-emerald-400/50">{i + 1}</span>
+                  <span className="whitespace-pre">{line}</span>
+                </div>
+              ))}
+          </div>
+        </div>
+
+        {(block.rootCause || (block.factors && block.factors.length > 0)) && (
+          <div className="grid grid-cols-1 gap-3 rounded-xl border border-white/[0.09] bg-[#0c0c10] p-4 md:grid-cols-12">
+            {block.summaryTitle && (
+              <div className="md:col-span-4">
+                <h4 className="font-editorial text-[22px] leading-tight text-[var(--text-primary)]">
+                  {block.summaryTitle}
+                </h4>
+              </div>
+            )}
+            <div className={cn("space-y-2.5", block.summaryTitle ? "md:col-span-8" : "md:col-span-12")}>
+              {block.rootCause && (
+                <div className="rounded-lg border-l-2 border-[var(--editorial-warm)] bg-white/[0.025] px-3 py-2">
+                  <div className="font-mono text-[9.5px] uppercase tracking-wider text-[var(--text-muted)]">
+                    Root Cause
+                  </div>
+                  <div className="mt-0.5 text-[13px] font-medium text-[var(--text-primary)]">
+                    {block.rootCause}
+                  </div>
+                </div>
+              )}
+              {block.factors && block.factors.length > 0 && (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  {block.factors.map((f, idx) => (
+                    <div key={idx} className="rounded-lg border border-white/[0.07] bg-[#111116] px-3 py-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-medium text-[var(--text-primary)]">
+                          {idx + 1}. {f.title}
+                        </span>
+                        {f.tag && (
+                          <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--text-secondary)]">
+                            {f.tag}
+                          </span>
+                        )}
+                      </div>
+                      {f.detail && (
+                        <p className="mt-1 text-[11.5px] text-[var(--text-muted)]">{f.detail}</p>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </section>
+    );
+  }
+
+  if (block.type === "key_takeaways") {
+    return (
+      <section aria-label={block.title} className="my-4 space-y-3 border-b border-white/[0.08] pb-4">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div>
+            <span className="font-hand text-[20px] leading-none text-[var(--editorial-warm)]">
+              {block.eyebrow || "key takeaways"}
+            </span>
+            <h3 className="mt-1 font-editorial text-[26px] leading-[1.14] text-[var(--text-primary)] sm:text-[30px]">
+              {block.title}
+            </h3>
+          </div>
+          {block.sentiment && (
+            <span
+              className={cn(
+                "rounded-full border px-2.5 py-0.5 font-mono text-[10px] uppercase tracking-wider",
+                block.sentiment === "positive"
+                  ? "border-[var(--editorial-warm)]/40 bg-[var(--editorial-warm-soft)] text-[var(--editorial-warm)]"
+                  : block.sentiment === "warning"
+                    ? "border-amber-400/40 bg-amber-500/10 text-amber-300"
+                    : "border-white/15 bg-white/5 text-[var(--text-secondary)]",
+              )}
+            >
+              {block.sentiment}
+            </span>
+          )}
+        </div>
+
+        <ul className="space-y-1.5 text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
+          {block.points.map((pt, idx) => (
+            <li key={idx} className="flex items-start gap-2">
+              <span className="mt-2 size-1 shrink-0 rounded-full bg-[var(--editorial-warm)]" />
+              <span>{pt}</span>
+            </li>
+          ))}
+        </ul>
+
+        {block.metrics && block.metrics.length > 0 && (
+          <div className="flex flex-wrap items-baseline gap-x-7 gap-y-2 pt-2">
+            {block.metrics.map((m, idx) => (
+              <div key={idx}>
+                <div className="text-lg font-semibold tracking-tight text-[var(--text-primary)]">
+                  {m.value}
+                </div>
+                <div className="font-mono text-[9.5px] uppercase tracking-wider text-[var(--text-muted)]">
+                  {m.label}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    );
+  }
 
   if (block.type === "editorial_summary") {
     return (
@@ -167,12 +965,32 @@ export function AdaptiveBlockView({ block }: { block: AdaptiveBlock }) {
         aria-label={block.headline}
         className="my-3.5 overflow-hidden rounded-xl border border-white/[0.11] bg-[#0c0c10] p-4 sm:p-5"
       >
-        {block.eyebrow && (
-          <div className="mb-1.5 flex items-center gap-1.5 font-mono text-[10.5px] uppercase tracking-[0.14em] text-[var(--accent-soft)]">
-            <Compass className="size-3" strokeWidth={1.5} />
-            <span>{block.eyebrow}</span>
-          </div>
-        )}
+        <div className="flex items-center justify-between gap-2">
+          {block.eyebrow ? (
+            <div className="mb-1.5 flex items-center gap-1.5 font-hand text-[19px] leading-none text-[var(--editorial-warm)]">
+              <Compass className="size-3.5" strokeWidth={1.5} />
+              <span>{block.eyebrow}</span>
+            </div>
+          ) : (
+            <span />
+          )}
+          {onPinCard && (
+            <button
+              type="button"
+              onClick={() =>
+                onPinCard({
+                  title: block.headline,
+                  subtitle: block.dek || block.points[0],
+                  tag: block.eyebrow || "Summary",
+                })
+              }
+              className="inline-flex items-center gap-1 rounded border border-white/[0.09] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] hover:text-white"
+            >
+              <Pin className="size-2.5" />
+              <span>Pin</span>
+            </button>
+          )}
+        </div>
         <h3 className="font-editorial text-[24px] leading-[1.15] text-[var(--text-primary)] sm:text-[28px]">
           {block.headline}
         </h3>
@@ -185,7 +1003,7 @@ export function AdaptiveBlockView({ block }: { block: AdaptiveBlock }) {
         <ul className="space-y-2">
           {block.points.map((point, idx) => (
             <li key={idx} className="flex items-start gap-2.5 text-[13.5px] leading-relaxed text-[var(--text-primary)]">
-              <span className="mt-1 font-mono text-[11px] text-[var(--accent-soft)]">
+              <span className="mt-1 font-mono text-[11px] text-[var(--editorial-warm)]">
                 {String(idx + 1).padStart(2, "0")}
               </span>
               <span>{point}</span>
@@ -219,7 +1037,7 @@ export function AdaptiveBlockView({ block }: { block: AdaptiveBlock }) {
       >
         <div className="mb-3 flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--text-secondary)]">
-            <CheckCircle2 className="size-3.5 text-[var(--accent-soft)]" strokeWidth={1.5} />
+            <CheckCircle2 className="size-3.5 text-[var(--editorial-warm)]" strokeWidth={1.5} />
             <span>{block.title || "Key Findings"}</span>
           </div>
           <span className="font-mono text-[10.5px] text-[var(--text-muted)]">
@@ -237,7 +1055,7 @@ export function AdaptiveBlockView({ block }: { block: AdaptiveBlock }) {
                   {item.label}
                 </span>
                 {item.tag && (
-                  <span className="rounded bg-[var(--accent-muted)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--accent-soft)]">
+                  <span className="rounded bg-[var(--editorial-warm-soft)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--editorial-warm)]">
                     {item.tag}
                   </span>
                 )}
@@ -259,7 +1077,7 @@ export function AdaptiveBlockView({ block }: { block: AdaptiveBlock }) {
         className="my-3.5 rounded-xl border border-white/[0.1] bg-[#0c0c10] p-4"
       >
         <div className="mb-3 flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--text-secondary)]">
-          <Clock className="size-3.5 text-[var(--accent-soft)]" strokeWidth={1.5} />
+          <Clock className="size-3.5 text-[var(--editorial-warm)]" strokeWidth={1.5} />
           <span>{block.title || "Timeline"}</span>
         </div>
         <ol className="relative space-y-3 border-l border-white/[0.12] pl-4">
@@ -267,10 +1085,10 @@ export function AdaptiveBlockView({ block }: { block: AdaptiveBlock }) {
             <li key={idx} className="relative">
               <span
                 aria-hidden="true"
-                className="absolute -left-[21px] top-1.5 size-2 rounded-full border border-[var(--accent-soft)] bg-[#09090b]"
+                className="absolute -left-[21px] top-1.5 size-2 rounded-full border border-[var(--editorial-warm)] bg-[#09090b]"
               />
               <div className="flex flex-wrap items-baseline gap-x-2">
-                <span className="font-mono text-[11px] text-[var(--accent-soft)]">{step.when}</span>
+                <span className="font-mono text-[11px] text-[var(--editorial-warm)]">{step.when}</span>
                 <span className="text-[13px] font-medium text-[var(--text-primary)]">
                   {step.title}
                 </span>
@@ -295,7 +1113,7 @@ export function AdaptiveBlockView({ block }: { block: AdaptiveBlock }) {
       >
         {block.title && (
           <div className="flex items-center gap-1.5 border-b border-white/[0.08] bg-[var(--surface-2)]/60 px-3.5 py-2 font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--text-secondary)]">
-            <Table2 className="size-3.5 text-[var(--accent-soft)]" strokeWidth={1.5} />
+            <Table2 className="size-3.5 text-[var(--editorial-warm)]" strokeWidth={1.5} />
             <span>{block.title}</span>
           </div>
         )}
@@ -309,7 +1127,7 @@ export function AdaptiveBlockView({ block }: { block: AdaptiveBlock }) {
                     className={cn(
                       "px-3.5 py-2.5 font-mono text-[11px] font-medium",
                       idx === block.highlightColumn
-                        ? "bg-[var(--accent-muted)]/60 text-[var(--accent-soft)]"
+                        ? "bg-[var(--editorial-warm-soft)] text-[var(--editorial-warm)]"
                         : "text-[var(--text-secondary)]",
                     )}
                   >
@@ -329,7 +1147,7 @@ export function AdaptiveBlockView({ block }: { block: AdaptiveBlock }) {
                         cIdx === 0
                           ? "font-medium text-[var(--text-primary)]"
                           : cIdx === block.highlightColumn
-                            ? "bg-[var(--accent-muted)]/20 text-[var(--text-primary)]"
+                            ? "bg-[var(--editorial-warm-soft)]/30 text-[var(--text-primary)]"
                             : "text-[var(--text-secondary)]",
                       )}
                     >
@@ -352,7 +1170,7 @@ export function AdaptiveBlockView({ block }: { block: AdaptiveBlock }) {
       className="my-3.5 rounded-xl border border-white/[0.1] bg-[#0c0c10] p-4"
     >
       <div className="mb-2.5 flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--text-secondary)]">
-        <ListChecks className="size-3.5 text-[var(--accent-soft)]" strokeWidth={1.5} />
+        <ListChecks className="size-3.5 text-[var(--editorial-warm)]" strokeWidth={1.5} />
         <span>{block.title || "Action Steps"}</span>
       </div>
       <ul className="space-y-1.5">
@@ -371,7 +1189,7 @@ export function AdaptiveBlockView({ block }: { block: AdaptiveBlock }) {
                   className={cn(
                     "mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded border",
                     isDone
-                      ? "border-[var(--accent-signal)] bg-[var(--accent-signal)] text-black"
+                      ? "border-[var(--editorial-warm)] bg-[var(--editorial-warm)] text-black"
                       : "border-white/25 bg-transparent",
                   )}
                 >

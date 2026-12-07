@@ -18,10 +18,12 @@
   --text-secondary: #a1a1aa;
   --text-muted: #7a7a85;
 
-  /* Single Accent */
+  /* Single Accent + Selective Warm Editorial Note Accent */
   --accent-signal: #3b82f6;
   --accent-soft: #60a5fa;
   --accent-muted: rgba(59, 130, 246, 0.14);
+  --editorial-warm: #e8a88a;
+  --editorial-warm-soft: rgba(232, 168, 138, 0.14);
 
   /* Semantic Status Tokens (Strictly for Status & Alerts) */
   --status-success: #22c55e;
@@ -198,6 +200,29 @@
     font-family: var(--font-hand);
     letter-spacing: 0.01em;
     font-weight: 500;
+  }
+
+  .handwritten-prompt {
+    font-family: var(--font-hand);
+    font-size: clamp(1.55rem, 1.25rem + 1.1vw, 2.05rem);
+    line-height: 1.24;
+    letter-spacing: 0.005em;
+    color: #f4f4f2;
+  }
+
+  [data-visual-style="classic"] .handwritten-prompt {
+    font-family: var(--font-sans);
+    font-size: 0.875rem;
+    line-height: 1.55;
+    letter-spacing: normal;
+  }
+
+  .fanned-tab {
+    transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 150ms ease, background-color 150ms ease;
+  }
+
+  .fanned-tab:hover {
+    transform: translateY(-5px) rotate(0deg) !important;
   }
 
   [data-visual-style="classic"] .font-editorial {

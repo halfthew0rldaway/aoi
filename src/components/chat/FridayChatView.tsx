@@ -5,6 +5,7 @@ import {
   AudioLines,
   Eye,
   History,
+  LayoutGrid,
   MessageSquarePlus,
   Sliders,
   Trash2,
@@ -12,10 +13,17 @@ import {
   X,
 } from "lucide-react";
 
+import type { PinnableCardPayload } from "@/components/chat/AdaptiveResponseBlocks";
 import { ArtifactPreviewDrawer } from "@/components/chat/ArtifactPreviewDrawer";
 import { ChatComposer, type DraftAttachment } from "@/components/chat/ChatComposer";
 import { ChatReferenceDialog } from "@/components/chat/ChatReferenceDialog";
 import { ChatMessageRow } from "@/components/chat/ChatMessageRow";
+import {
+  loadPinboardCards,
+  PinboardView,
+  savePinboardCards,
+  type PinboardCard,
+} from "@/components/chat/PinboardView";
 export type { DraftAttachment };
 import {
   clearChatThreadsStorage,
@@ -166,6 +174,34 @@ export function FridayChatView({
     }
   });
   const [savedBrainMsgId, setSavedBrainMsgId] = React.useState<string | null>(null);
+  const [surfaceMode, setSurfaceMode] = React.useState<"chat" | "pinboard">("chat");
+  const [pinboardCards, setPinboardCards] = React.useState<PinboardCard[]>(() =>
+    loadPinboardCards(),
+  );
+  const [pinToast, setPinToast] = React.useState<string | null>(null);
+
+  const handleUpdatePinboard = React.useCallback((next: PinboardCard[]) => {
+    setPinboardCards(next);
+    savePinboardCards(next);
+  }, []);
+
+  const handlePinCard = React.useCallback((payload: PinnableCardPayload) => {
+    setPinboardCards((prev) => {
+      const nextCard: PinboardCard = {
+        ...payload,
+        id: `pin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        lane: payload.lane || "Explore",
+        priority: false,
+        done: false,
+        createdAt: Date.now(),
+      };
+      const next = [nextCard, ...prev].slice(0, 120);
+      savePinboardCards(next);
+      return next;
+    });
+    setPinToast(`Pinned "${payload.title.slice(0, 36)}"`);
+    window.setTimeout(() => setPinToast(null), 2200);
+  }, []);
 
   React.useEffect(() => {
     if (typeof document === "undefined") return;
@@ -1200,6 +1236,50 @@ export function FridayChatView({
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            <div className="inline-flex h-8 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => setSurfaceMode("chat")}
+                aria-pressed={surfaceMode === "chat"}
+                className={cn(
+                  "rounded-md px-2.5 py-1 transition-colors",
+                  surfaceMode === "chat"
+                    ? "bg-[var(--surface-2)] font-medium text-[var(--text-primary)]"
+                    : "text-[var(--text-secondary)] hover:text-white",
+                )}
+              >
+                Chat
+              </button>
+              <button
+                type="button"
+                onClick={() => setSurfaceMode("pinboard")}
+                aria-pressed={surfaceMode === "pinboard"}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition-colors",
+                  surfaceMode === "pinboard"
+                    ? "bg-[var(--editorial-warm-soft)] font-medium text-[var(--editorial-warm)]"
+                    : "text-[var(--text-secondary)] hover:text-white",
+                )}
+              >
+                <LayoutGrid className="size-3" />
+                <span>Pinboard</span>
+                {pinboardCards.length > 0 && (
+                  <span className="font-mono text-[10px] opacity-80">
+                    {pinboardCards.length}
+                  </span>
+                )}
+              </button>
+            </div>
+
+            {pinToast && (
+              <span
+                role="status"
+                className="hidden rounded-md border border-[var(--editorial-warm)]/40 bg-[var(--editorial-warm-soft)] px-2 py-1 font-mono text-[10.5px] text-[var(--editorial-warm)] xl:inline-flex"
+              >
+                {pinToast}
+              </span>
+            )}
+
             <button
               type="button"
               onClick={() =>
@@ -1395,23 +1475,74 @@ export function FridayChatView({
           </div>
         )}
 
+        {surfaceMode === "pinboard" ? (
+          <PinboardView
+            cards={pinboardCards}
+            onChangeCards={handleUpdatePinboard}
+            onAskFriday={(prompt) => void handleSendMessage(prompt)}
+            onBackToChat={() => setSurfaceMode("chat")}
+          />
+        ) : (
+        <>
         {/* Messages Viewport — editorial studio canvas */}
         <ScrollArea className={cn("min-h-0 flex-1", messages.length === 0 && "bg-studio-grid")}>
           <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-6 sm:px-6">
             {messages.length === 0 ? (() => {
               const greeting = getTimeAwareGreeting();
               const latestJourney = pulse?.journey?.[0];
+              const starterArt = [
+                // 01: Compass / research orbit
+                <svg key="a0" viewBox="0 0 160 54" className="h-12 w-full" fill="none" aria-hidden="true">
+                  <path d="M18 36 Q80 14 142 36" stroke="rgba(232,168,138,0.35)" strokeWidth="1" strokeDasharray="3 4" />
+                  <circle cx="80" cy="26" r="13" stroke="rgba(232,168,138,0.45)" strokeWidth="1" strokeDasharray="2 3" />
+                  <path d="M80 17 L83 24 L90 26 L83 28 L80 35 L77 28 L70 26 L77 24 Z" stroke="#e8a88a" strokeWidth="1.2" />
+                </svg>,
+                // 02: Rhythm / plan bars
+                <svg key="a1" viewBox="0 0 160 54" className="h-12 w-full" fill="none" aria-hidden="true">
+                  <path d="M36 27 L46 17 L56 27 L46 37 Z" stroke="#e8a88a" strokeWidth="1.2" />
+                  <line x1="62" y1="27" x2="78" y2="27" stroke="rgba(255,255,255,0.22)" strokeDasharray="2 3" />
+                  {[14, 24, 32, 20, 28, 16].map((h, i) => (
+                    <line
+                      key={i}
+                      x1={84 + i * 9}
+                      y1={27 - h / 2}
+                      x2={84 + i * 9}
+                      y2={27 + h / 2}
+                      stroke={i === 2 ? "#e8a88a" : "rgba(255,255,255,0.35)"}
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                    />
+                  ))}
+                </svg>,
+                // 03: Route / exploration curve
+                <svg key="a2" viewBox="0 0 160 54" className="h-12 w-full" fill="none" aria-hidden="true">
+                  <path d="M24 34 C54 34, 68 18, 98 24 C116 27, 126 20, 136 18" stroke="#e8a88a" strokeWidth="1.3" strokeDasharray="4 3" />
+                  <circle cx="24" cy="34" r="3.5" stroke="#e8a88a" strokeWidth="1.3" fill="#09090b" />
+                  <circle cx="82" cy="24" r="2.2" fill="rgba(255,255,255,0.45)" />
+                  <circle cx="136" cy="18" r="4.5" stroke="#e8a88a" strokeWidth="1.3" fill="rgba(232,168,138,0.25)" />
+                </svg>,
+                // 04: Signal / causal constellation
+                <svg key="a3" viewBox="0 0 160 54" className="h-12 w-full" fill="none" aria-hidden="true">
+                  <polyline points="26,34 56,20 88,32 118,22 134,30" stroke="rgba(255,255,255,0.32)" strokeWidth="1.1" />
+                  <circle cx="26" cy="34" r="2.2" fill="rgba(255,255,255,0.5)" />
+                  <circle cx="56" cy="20" r="2.6" fill="#e8a88a" />
+                  <circle cx="88" cy="32" r="2.4" fill="#e8a88a" />
+                  <circle cx="118" cy="22" r="8" stroke="rgba(232,168,138,0.45)" strokeWidth="1" strokeDasharray="2 3" />
+                  <circle cx="118" cy="22" r="3" fill="#e8a88a" />
+                </svg>,
+              ];
+              const starterTags = ["RISET", "RENCANA", "EKSPLORASI", "ANALISIS"];
               return (
                 <motion.div
                   initial={reducedMotion ? false : { opacity: 0, y: 10 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ duration: 0.28, ease: "easeOut" }}
-                  className="mx-auto flex w-full max-w-4xl flex-col py-6 sm:py-12"
+                  className="mx-auto flex w-full max-w-4xl flex-col py-6 sm:py-10"
                 >
                   <div className="flex flex-col items-start gap-5 sm:flex-row sm:items-center sm:justify-between">
                     <div className="space-y-2 text-left">
                       <div className="flex flex-wrap items-center gap-2.5">
-                        <span className="font-hand text-[20px] leading-none text-[var(--accent-soft)]">
+                        <span className="font-hand text-[22px] leading-none text-[var(--editorial-warm)]">
                           {greeting.headline} — {greeting.note}
                         </span>
                         {pulse?.mood?.mood_name && (
@@ -1420,13 +1551,13 @@ export function FridayChatView({
                           </span>
                         )}
                       </div>
-                      <h1 className="font-editorial text-[34px] leading-[1.08] text-[var(--text-primary)] sm:text-[46px]">
+                      <h1 className="font-editorial text-[36px] leading-[1.06] text-[var(--text-primary)] sm:text-[48px]">
                         Friday is listening, Bleu.
                       </h1>
                       <p className="max-w-xl text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
                         {latestJourney?.title
                           ? `Continuing from "${latestJourney.title}". Your memory, Drive, causal graph, and live canvas are ready.`
-                          : "Direct personal intelligence studio grounded in your memory, Google Workspace, causal graph, and live preview canvas."}
+                          : "Ask anything — Friday composes structured visual briefs, caches them for zero-token reuse, and lets you pin any card to your Pinboard."}
                       </p>
                     </div>
 
@@ -1445,41 +1576,46 @@ export function FridayChatView({
 
                   <div className="editorial-rule my-6" />
 
-                  {/* Asymmetric editorial starter grid */}
-                  <div className="grid w-full grid-cols-1 gap-3 text-left md:grid-cols-12">
-                    {STARTER_PROMPTS.map((item, idx) => {
-                      const spanClass =
-                        idx === 0
-                          ? "md:col-span-7"
-                          : idx === 1
-                            ? "md:col-span-5"
-                            : idx === 2
-                              ? "md:col-span-5"
-                              : "md:col-span-7";
-                      return (
-                        <button
-                          key={item.title}
-                          type="button"
-                          onClick={() => void handleSendMessage(item.prompt)}
-                          className={cn(
-                            spanClass,
-                            "group flex flex-col justify-between gap-2 rounded-xl border border-white/[0.09] bg-[#0e0e13]/95 p-4 text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-[var(--accent-signal)]/45 hover:bg-[#121218]",
-                          )}
-                        >
-                          <div className="flex items-start justify-between gap-3">
-                            <span className="text-[13.5px] font-medium text-[var(--text-primary)]">
-                              {item.title}
+                  {/* 4 Studio Explore Cards with minimal geometric line-art & handwritten footer */}
+                  <div className="grid w-full grid-cols-1 gap-3 text-left sm:grid-cols-2 lg:grid-cols-4">
+                    {STARTER_PROMPTS.map((item, idx) => (
+                      <button
+                        key={item.title}
+                        type="button"
+                        onClick={() => void handleSendMessage(item.prompt)}
+                        className="group flex flex-col justify-between gap-3 rounded-2xl border border-white/[0.09] bg-[#101015]/95 p-4 text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-[var(--editorial-warm)]/45 hover:bg-[#14141b]"
+                      >
+                        <div className="space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-[9.5px] uppercase tracking-[0.14em] text-[var(--text-muted)]">
+                              {starterTags[idx] || "STUDIO"}
                             </span>
-                            <span className="font-mono text-[10px] text-[var(--text-muted)] transition-colors group-hover:text-[var(--accent-soft)]">
+                            <span className="rounded-full border border-white/[0.1] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--text-muted)]">
                               0{idx + 1}
                             </span>
                           </div>
-                          <span className="text-xs leading-relaxed text-[var(--text-secondary)]">
-                            {item.subtitle}
+                          <div className="text-[13.5px] font-medium leading-snug text-[var(--text-primary)]">
+                            {item.title}
+                          </div>
+                        </div>
+
+                        <div className="my-1 opacity-85 transition-opacity group-hover:opacity-100">
+                          {starterArt[idx % starterArt.length]}
+                        </div>
+
+                        <div className="flex items-center justify-between border-t border-dashed border-white/[0.09] pt-2">
+                          <span className="font-hand text-[17px] leading-none text-[var(--editorial-warm)]">
+                            mulai
                           </span>
-                        </button>
-                      );
-                    })}
+                          <span
+                            aria-hidden="true"
+                            className="inline-flex size-6 items-center justify-center rounded-full border border-white/[0.12] text-xs text-[var(--text-secondary)] transition-colors group-hover:border-[var(--editorial-warm)]/60 group-hover:text-white"
+                          >
+                            ↗
+                          </span>
+                        </div>
+                      </button>
+                    ))}
                   </div>
                 </motion.div>
               );
@@ -1501,6 +1637,7 @@ export function FridayChatView({
                   onRegenerate={handleRegenerate}
                   onPushToPocketDock={handlePushMessageToPocketDock}
                   onSaveToBrain={(m) => void handleSaveMessageToBrain(m)}
+                  onPinCard={handlePinCard}
                   onOpenArtifact={handleOpenArtifact}
                   onOpenReference={handleOpenReference}
                   onOpenLightbox={setLightboxMedia}
@@ -1541,6 +1678,8 @@ export function FridayChatView({
           onOpenLightbox={setLightboxMedia}
           onToggleDictation={handleToggleDictation}
         />
+        </>
+        )}
       </div>
 
       {/* Live Split-Screen Artifact Preview Canvas */}
