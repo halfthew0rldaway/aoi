@@ -7,7 +7,6 @@ import {
   History,
   MessageSquarePlus,
   Sliders,
-  Sparkles,
   Trash2,
   WifiOff,
   X,
@@ -35,6 +34,10 @@ import {
   type StoredArtifactPreview,
 } from "@/components/chat/chat-storage";
 import { EngineSettingsDrawer } from "@/components/chat/EngineSettingsDrawer";
+import {
+  FridayCompanion,
+  type FridayCompanionState,
+} from "@/components/chat/FridayCompanion";
 import { useFridayVoice } from "@/components/chat/useFridayVoice";
 import { VoiceSessionOverlay } from "@/components/chat/VoiceSessionOverlay";
 import {
@@ -43,7 +46,6 @@ import {
   type LightboxMediaItem,
 } from "@/components/media/AdvancedMediaLightbox";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import { OrbComposing } from "@/components/ui/thinking-orb";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
 import { nexusApi, requiresCredentialPrompt, type ChatAttachmentPayload } from "@/lib/api";
 import { parseMoodDisplay, stripEmojis } from "@/lib/humanize";
@@ -108,6 +110,23 @@ function makeMessageId(): string {
 }
 
 
+function getTimeAwareGreeting(): { headline: string; note: string } {
+  const hour = new Date().getHours();
+  if (hour >= 5 && hour < 12) {
+    return { headline: "Good morning, Bleu.", note: "Fresh morning canvas" };
+  }
+  if (hour >= 12 && hour < 17) {
+    return { headline: "Good afternoon, Bleu.", note: "Midday studio check-in" };
+  }
+  if (hour >= 17 && hour < 22) {
+    return { headline: "Good evening, Bleu.", note: "Evening wind-down & synthesis" };
+  }
+  return { headline: "Late night clarity, Bleu.", note: "Quiet deep-focus hours" };
+}
+
+const VISUAL_STYLE_KEY = "aoi.visualStyle.v1";
+const COMPANION_HIDDEN_KEY = "aoi.companionHidden.v1";
+
 export function FridayChatView({
   pulse,
   onAuthRequired,
@@ -135,6 +154,39 @@ export function FridayChatView({
     null,
   );
   const [lightboxMedia, setLightboxMedia] = React.useState<LightboxMediaItem | null>(null);
+  const [visualStyle, setVisualStyle] = React.useState<"editorial" | "classic">(() => {
+    try {
+      return window.localStorage.getItem(VISUAL_STYLE_KEY) === "classic" ? "classic" : "editorial";
+    } catch {
+      return "editorial";
+    }
+  });
+  const [companionHidden, setCompanionHidden] = React.useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(COMPANION_HIDDEN_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [savedBrainMsgId, setSavedBrainMsgId] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    if (typeof document === "undefined") return;
+    document.documentElement.dataset.visualStyle = visualStyle;
+    try {
+      window.localStorage.setItem(VISUAL_STYLE_KEY, visualStyle);
+    } catch {
+      // ignore storage errors
+    }
+  }, [visualStyle]);
+
+  React.useEffect(() => {
+    try {
+      window.localStorage.setItem(COMPANION_HIDDEN_KEY, companionHidden ? "1" : "0");
+    } catch {
+      // ignore storage errors
+    }
+  }, [companionHidden]);
 
   const [isStreaming, setIsStreaming] = React.useState(false);
   const [streamError, setStreamError] = React.useState<string | null>(null);
@@ -906,6 +958,38 @@ export function FridayChatView({
     saveChatExecutionLimits(next);
   };
 
+  const handleSaveMessageToBrain = React.useCallback(
+    async (msg: ChatMessageRecord) => {
+      const clean = stripEmojis(msg.content).trim();
+      if (!clean) return;
+      try {
+        const firstLine = clean
+          .split("\n")[0]
+          .replace(/^[#*\-\s]+/, "")
+          .replace(/[^a-zA-Z0-9\s_-]/g, "")
+          .trim()
+          .slice(0, 48);
+        const filename = `${(firstLine || "friday-note").toLowerCase().replace(/\s+/g, "-")}.md`;
+        const b64 = btoa(unescape(encodeURIComponent(clean)));
+        await nexusApi.uploadBrainNote({
+          filename,
+          data_base64: `data:text/markdown;base64,${b64}`,
+          folder_label: "Friday Saves",
+        });
+        setSavedBrainMsgId(msg.id);
+        window.setTimeout(
+          () => setSavedBrainMsgId((prev) => (prev === msg.id ? null : prev)),
+          2400,
+        );
+      } catch (err) {
+        if (requiresCredentialPrompt(err)) {
+          onAuthRequired();
+        }
+      }
+    },
+    [onAuthRequired],
+  );
+
   const handleToggleMemory = React.useCallback(
     () => setIncludeMemory((p) => !p),
     [],
@@ -1085,6 +1169,20 @@ export function FridayChatView({
             <span className="hidden h-4 w-px bg-[var(--border-subtle)] md:block" />
 
             <div className="hidden min-w-0 items-center gap-2 md:flex">
+              {!companionHidden && (
+                <FridayCompanion
+                  size="sm"
+                  state={
+                    streamError
+                      ? "error"
+                      : voice.isListening
+                        ? "listening"
+                        : isStreaming
+                          ? "responding"
+                          : "idle"
+                  }
+                />
+              )}
               <span className="truncate text-[13px] font-medium text-[var(--text-primary)]">
                 Friday
               </span>
@@ -1093,7 +1191,7 @@ export function FridayChatView({
               </span>
               <span
                 title={`Active AI: ${activeModelTitle} (${engineLabel}) · Active Voice: ${voice.activeVoiceLabel} [${voice.ttsBackend.toUpperCase()}]${voice.openclawSynced ? " · Synced with OpenClaw" : ""}`}
-                className="inline-flex max-w-[420px] items-center gap-1.5 truncate rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 py-0.5 text-[11px] text-[var(--text-secondary)] xl:max-w-[520px]"
+                className="inline-flex max-w-[380px] items-center gap-1.5 truncate rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 py-0.5 text-[11px] text-[var(--text-secondary)] xl:max-w-[480px]"
               >
                 <span className="font-mono text-[10px] text-[var(--accent-soft)]">
                   ACTIVE
@@ -1110,6 +1208,27 @@ export function FridayChatView({
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                setVisualStyle((prev) => (prev === "editorial" ? "classic" : "editorial"))
+              }
+              title={`Visual style: ${visualStyle === "editorial" ? "Editorial Studio" : "Classic Compact"} (click to switch)`}
+              aria-label={`Switch visual style (current: ${visualStyle})`}
+              className="hidden h-8 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 font-mono text-[10.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:text-[var(--text-primary)] lg:inline-flex"
+            >
+              {visualStyle === "editorial" ? "Studio" : "Classic"}
+            </button>
+            <button
+              type="button"
+              onClick={() => setCompanionHidden((prev) => !prev)}
+              title={companionHidden ? "Show Friday companion" : "Minimize Friday companion"}
+              aria-label={companionHidden ? "Show Friday companion" : "Minimize Friday companion"}
+              aria-pressed={!companionHidden}
+              className="hidden h-8 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 font-mono text-[10.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:text-[var(--text-primary)] xl:inline-flex"
+            >
+              {companionHidden ? "Core: Off" : "Core: On"}
+            </button>
             {latestThreadArtifact && !activeArtifact && (
               <button
                 type="button"
@@ -1284,60 +1403,96 @@ export function FridayChatView({
           </div>
         )}
 
-        {/* Messages Viewport — comfortable balanced width */}
-        <ScrollArea className="min-h-0 flex-1">
+        {/* Messages Viewport — editorial studio canvas */}
+        <ScrollArea className={cn("min-h-0 flex-1", messages.length === 0 && "bg-studio-grid")}>
           <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-6 sm:px-6">
-            {messages.length === 0 ? (
-              <motion.div
-                initial={reducedMotion ? false : { opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.28, ease: "easeOut" }}
-                className="flex flex-col items-center py-6 text-center sm:py-10"
-              >
-                <div className="mb-4">
-                  <OrbComposing
-                    size={112}
-                    surface="dark"
-                    showCaption={false}
-                    speed={0.75}
-                    caption="Friday"
-                  />
-                </div>
-
-                <h1 className="heading-page text-[var(--text-primary)]">
-                  Friday is listening, Bleu.
-                </h1>
-                <p className="mt-2 max-w-lg text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
-                  Direct neural channel loaded with your SOUL, FTS5 memory,
-                  causal graph, and live preview canvas. Speak hands-free or
-                  type a command below.
-                </p>
-
-                <div className="mt-6 grid w-full grid-cols-1 gap-3 text-left sm:grid-cols-2 lg:grid-cols-4">
-                  {STARTER_PROMPTS.map((item) => (
-                    <button
-                      key={item.title}
-                      type="button"
-                      onClick={() => void handleSendMessage(item.prompt)}
-                      className="surface-card group flex flex-col gap-1 p-3.5 text-left transition-[border-color,transform] duration-200 hover:-translate-y-0.5 hover:border-[var(--border-default)]"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-[13px] font-medium text-[var(--text-primary)]">
-                          {item.title}
+            {messages.length === 0 ? (() => {
+              const greeting = getTimeAwareGreeting();
+              const companionState: FridayCompanionState = streamError
+                ? "error"
+                : voice.isListening
+                  ? "listening"
+                  : isStreaming
+                    ? "responding"
+                    : "idle";
+              const latestJourney = pulse?.journey?.[0];
+              return (
+                <motion.div
+                  initial={reducedMotion ? false : { opacity: 0, y: 10 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.28, ease: "easeOut" }}
+                  className="mx-auto flex w-full max-w-4xl flex-col py-6 sm:py-12"
+                >
+                  <div className="flex flex-col items-start gap-5 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="space-y-2 text-left">
+                      <div className="flex flex-wrap items-center gap-2.5">
+                        <span className="font-hand text-[20px] leading-none text-[var(--accent-soft)]">
+                          {greeting.headline} — {greeting.note}
                         </span>
-                        <Sparkles
-                          className="size-3.5 text-[var(--text-muted)] transition-colors group-hover:text-[var(--accent-soft)]"
-                          strokeWidth={1.5}
-                        />
+                        {pulse?.mood?.mood_name && (
+                          <span className="rounded-full border border-white/[0.1] bg-[var(--surface-1)] px-2.5 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
+                            {pulse.mood.mood_name}
+                          </span>
+                        )}
                       </div>
-                      <span className="text-xs text-[var(--text-secondary)]">
-                        {item.subtitle}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </motion.div>
-            ) : (
+                      <h1 className="font-editorial text-[34px] leading-[1.08] text-[var(--text-primary)] sm:text-[46px]">
+                        Friday is listening, Bleu.
+                      </h1>
+                      <p className="max-w-xl text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
+                        {latestJourney?.title
+                          ? `Continuing from "${latestJourney.title}". Your memory, Drive, causal graph, and live canvas are ready.`
+                          : "Direct personal intelligence studio grounded in your memory, Google Workspace, causal graph, and live preview canvas."}
+                      </p>
+                    </div>
+
+                    {!companionHidden && (
+                      <div className="shrink-0 self-center sm:self-auto">
+                        <FridayCompanion state={companionState} size="lg" />
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="editorial-rule my-6" />
+
+                  {/* Asymmetric editorial starter grid */}
+                  <div className="grid w-full grid-cols-1 gap-3 text-left md:grid-cols-12">
+                    {STARTER_PROMPTS.map((item, idx) => {
+                      const spanClass =
+                        idx === 0
+                          ? "md:col-span-7"
+                          : idx === 1
+                            ? "md:col-span-5"
+                            : idx === 2
+                              ? "md:col-span-5"
+                              : "md:col-span-7";
+                      return (
+                        <button
+                          key={item.title}
+                          type="button"
+                          onClick={() => void handleSendMessage(item.prompt)}
+                          className={cn(
+                            spanClass,
+                            "group flex flex-col justify-between gap-2 rounded-xl border border-white/[0.09] bg-[#0e0e13]/95 p-4 text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-[var(--accent-signal)]/45 hover:bg-[#121218]",
+                          )}
+                        >
+                          <div className="flex items-start justify-between gap-3">
+                            <span className="text-[13.5px] font-medium text-[var(--text-primary)]">
+                              {item.title}
+                            </span>
+                            <span className="font-mono text-[10px] text-[var(--text-muted)] transition-colors group-hover:text-[var(--accent-soft)]">
+                              0{idx + 1}
+                            </span>
+                          </div>
+                          <span className="text-xs leading-relaxed text-[var(--text-secondary)]">
+                            {item.subtitle}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </motion.div>
+              );
+            })() : (
               messages.map((msg, idx) => (
                 <ChatMessageRow
                   key={msg.id}
@@ -1345,6 +1500,7 @@ export function FridayChatView({
                   isLast={idx === messages.length - 1}
                   isCopied={copiedMsgId === msg.id}
                   isPushed={pushedMsgId === msg.id}
+                  isSavedToBrain={savedBrainMsgId === msg.id}
                   reducedMotion={reducedMotion}
                   ttsSupported={voice.ttsSupported}
                   isSpeaking={voice.isSpeaking}
@@ -1353,6 +1509,7 @@ export function FridayChatView({
                   onStopSpeaking={voice.stopSpeaking}
                   onRegenerate={handleRegenerate}
                   onPushToPocketDock={handlePushMessageToPocketDock}
+                  onSaveToBrain={(m) => void handleSaveMessageToBrain(m)}
                   onOpenArtifact={handleOpenArtifact}
                   onOpenReference={handleOpenReference}
                   onOpenLightbox={setLightboxMedia}

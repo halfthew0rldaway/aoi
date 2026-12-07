@@ -293,7 +293,7 @@ export function IntelFeedView({
               className="size-5 shrink-0 text-[var(--accent-soft)]"
               strokeWidth={1.5}
             />
-            <h1 className="heading-page text-[var(--text-primary)]">
+            <h1 className="font-editorial text-[28px] leading-[1.12] text-[var(--text-primary)] sm:text-[32px]">
               Intel Feed &amp; Autonomous Learning
             </h1>
             <Badge
@@ -871,6 +871,8 @@ export function IntelFeedView({
                       : null;
                   const isLinked = Boolean(linkedIds[node.id]);
 
+                  const isLeadStory = safePage === 1 && idx === 0 && pagedNodes.length > 1;
+
                   return (
                     <motion.li
                       key={node.topic_key}
@@ -884,7 +886,12 @@ export function IntelFeedView({
                         duration: 0.2,
                         delay: Math.min(idx * 0.03, 0.15),
                       }}
-                      className="surface-card flex flex-col justify-between gap-3 p-4 transition-colors hover:border-[var(--border-default)]"
+                      className={cn(
+                        "surface-card flex flex-col justify-between gap-3 transition-colors hover:border-[var(--border-default)]",
+                        isLeadStory
+                          ? "border-white/[0.13] bg-[#0f0f14] p-5 lg:col-span-2"
+                          : "p-4",
+                      )}
                     >
                       <div className="space-y-2.5">
                         <div className="flex flex-wrap items-center justify-between gap-2">

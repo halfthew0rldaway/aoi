@@ -36,6 +36,8 @@
   /* Typography */
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-editorial: "Instrument Serif", Georgia, "Times New Roman", serif;
+  --font-hand: "Caveat", "Segoe Print", cursive;
 
   /* Radius Scale (8px / 12px) */
   --radius-sm: 0.5rem;
@@ -184,6 +186,96 @@
   .font-mono-tabular {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
+  }
+
+  .font-editorial {
+    font-family: var(--font-editorial);
+    letter-spacing: -0.015em;
+    font-weight: 400;
+  }
+
+  .font-hand {
+    font-family: var(--font-hand);
+    letter-spacing: 0.01em;
+    font-weight: 500;
+  }
+
+  [data-visual-style="classic"] .font-editorial {
+    font-family: var(--font-sans);
+    font-weight: 600;
+    letter-spacing: -0.02em;
+  }
+
+  [data-visual-style="classic"] .font-hand {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+  }
+
+  .bg-studio-grid {
+    background-image: radial-gradient(rgba(255, 255, 255, 0.055) 1px, transparent 1px);
+    background-size: 24px 24px;
+  }
+
+  [data-visual-style="classic"] .bg-studio-grid {
+    background-image: none;
+  }
+
+  .sculpted-composer {
+    position: relative;
+    background: linear-gradient(180deg, rgba(20, 20, 26, 0.96) 0%, rgba(12, 12, 16, 0.99) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 1.125rem;
+    box-shadow:
+      0 1px 0 rgba(255, 255, 255, 0.06) inset,
+      0 18px 40px -24px rgba(0, 0, 0, 0.85);
+  }
+
+  .sculpted-composer:focus-within {
+    border-color: rgba(96, 165, 250, 0.52);
+    box-shadow:
+      0 1px 0 rgba(255, 255, 255, 0.08) inset,
+      0 0 0 1px rgba(59, 130, 246, 0.22),
+      0 18px 42px -22px rgba(0, 0, 0, 0.9);
+  }
+
+  .editorial-rule {
+    background: linear-gradient(90deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.04) 75%, transparent 100%);
+    height: 1px;
+  }
+
+  @keyframes companion-breathe {
+    0%, 100% { transform: scale(1); opacity: 0.9; }
+    50% { transform: scale(1.045); opacity: 1; }
+  }
+
+  @keyframes companion-orbit {
+    0% { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
+  }
+
+  @keyframes companion-pulse-ring {
+    0%, 100% { transform: scale(0.95); opacity: 0.35; }
+    50% { transform: scale(1.12); opacity: 0.8; }
+  }
+
+  .animate-companion-breathe {
+    animation: companion-breathe 4.4s ease-in-out infinite;
+    transform-origin: center;
+  }
+
+  .animate-companion-orbit {
+    animation: companion-orbit 11s linear infinite;
+    transform-origin: center;
+  }
+
+  .animate-companion-orbit-fast {
+    animation: companion-orbit 3.2s linear infinite;
+    transform-origin: center;
+  }
+
+  .animate-companion-pulse {
+    animation: companion-pulse-ring 1.8s ease-in-out infinite;
+    transform-origin: center;
   }
 
   .heading-page {

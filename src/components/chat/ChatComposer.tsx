@@ -480,10 +480,8 @@ export const ChatComposer = React.memo(function ChatComposer({
             }
           }}
           className={cn(
-            "flex items-end gap-2 rounded-xl border bg-[var(--bg-base)] p-2 transition-colors focus-within:border-[var(--accent-signal)]",
-            draggingOver
-              ? "border-[var(--accent-signal)] bg-[var(--accent-muted)]/30"
-              : "border-[var(--border-default)]",
+            "sculpted-composer flex items-end gap-2 p-2.5 transition-all",
+            draggingOver && "border-[var(--accent-signal)] bg-[var(--accent-muted)]/30",
           )}
         >
           <input

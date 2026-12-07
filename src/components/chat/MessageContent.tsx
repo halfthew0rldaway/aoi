@@ -4,6 +4,10 @@ import remarkGfm from "remark-gfm";
 import { Check, ChevronDown, ChevronUp, Copy, ExternalLink, Eye, Pin, Play } from "lucide-react";
 
 import {
+  AdaptiveBlockView,
+  parseValidatedAdaptiveBlock,
+} from "@/components/chat/AdaptiveResponseBlocks";
+import {
   normalizePreviewKind,
   type PreviewArtifact,
 } from "@/components/chat/chat-storage";
@@ -214,38 +218,38 @@ export const MessageContent = React.memo(function MessageContent({
         skipHtml
         components={{
           h1: ({ children }) => (
-            <h1 className="pt-1 text-base font-semibold tracking-tight text-[var(--text-primary)]">
+            <h1 className="font-editorial pt-1.5 text-[26px] leading-[1.18] text-[var(--text-primary)]">
               {children}
             </h1>
           ),
           h2: ({ children }) => (
-            <h2 className="pt-1 text-[15px] font-semibold tracking-tight text-[var(--text-primary)]">
+            <h2 className="font-editorial pt-1.5 text-[21px] leading-[1.22] text-[var(--text-primary)]">
               {children}
             </h2>
           ),
           h3: ({ children }) => (
-            <h3 className="pt-1 text-sm font-semibold text-[var(--text-primary)]">
+            <h3 className="pt-1 text-sm font-semibold tracking-tight text-[var(--text-primary)]">
               {children}
             </h3>
           ),
           p: ({ children }) => (
-            <p className="text-[14px] leading-relaxed text-[var(--text-primary)]">
+            <p className="text-[14.5px] leading-[1.7] text-[var(--text-primary)]">
               {children}
             </p>
           ),
           ul: ({ children }) => (
-            <ul className="list-disc space-y-1 pl-5 text-[14px] text-[var(--text-primary)]">
+            <ul className="list-disc space-y-1.5 pl-5 text-[14px] text-[var(--text-primary)]">
               {children}
             </ul>
           ),
           ol: ({ children }) => (
-            <ol className="list-decimal space-y-1 pl-5 text-[14px] text-[var(--text-primary)]">
+            <ol className="list-decimal space-y-1.5 pl-5 text-[14px] text-[var(--text-primary)]">
               {children}
             </ol>
           ),
-          li: ({ children }) => <li className="leading-relaxed">{children}</li>,
+          li: ({ children }) => <li className="leading-[1.65]">{children}</li>,
           blockquote: ({ children }) => (
-            <blockquote className="rounded-r-lg border-l-2 border-[var(--accent-signal)]/60 bg-[var(--surface-2)]/50 px-3.5 py-2 text-[13px] text-[var(--text-secondary)]">
+            <blockquote className="rounded-r-lg border-l-2 border-[var(--accent-soft)]/70 bg-white/[0.025] px-4 py-2.5 text-[13.5px] italic leading-relaxed text-[var(--text-secondary)]">
               {children}
             </blockquote>
           ),
@@ -325,6 +329,7 @@ export const MessageContent = React.memo(function MessageContent({
           pre: ({ children }) => <>{children}</>,
           code: ({ className, children }) => {
             const match = /language-([a-zA-Z0-9_-]+)/.exec(className || "");
+            const lang = (match?.[1] || "").toLowerCase();
             const rawText = String(children).replace(/\n$/, "");
             const isBlock = Boolean(match) || rawText.includes("\n");
             if (!isBlock) {
@@ -333,6 +338,12 @@ export const MessageContent = React.memo(function MessageContent({
                   {children}
                 </code>
               );
+            }
+            if (lang === "aoi-block" && !isStreaming) {
+              const validated = parseValidatedAdaptiveBlock(rawText);
+              if (validated) {
+                return <AdaptiveBlockView block={validated} />;
+              }
             }
             return (
               <CodeBlock

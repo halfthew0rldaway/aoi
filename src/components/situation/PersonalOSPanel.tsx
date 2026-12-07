@@ -379,20 +379,49 @@ export function PersonalOSPanel({ onAuthRequired, onAskFriday }: PersonalOSPanel
         </div>
       </div>
 
-      {tab === "today" && (
-        <div className="mt-3 space-y-3">
-          <div className="grid grid-cols-2 gap-2 md:grid-cols-4">
-            {[
-              ["Open tasks", String(briefing?.open_tasks_count ?? 0)],
-              ["Active goals", String(briefing?.active_goals?.length ?? goals.length)],
-              ["Projects", String(briefing?.active_projects?.length ?? projects.length)],
-              ["Needs review", String(inboxItems.filter((item) => item.status === "pending_review" || item.status === "resolved").length)],
-            ].map(([label, value]) => (
-              <div key={label} className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-2.5">
-                <div className="text-[10px] uppercase tracking-wide text-[var(--text-muted)]">{label}</div>
-                <div className="mt-1 text-lg font-semibold text-[var(--text-primary)]">{value}</div>
-              </div>
-            ))}
+      {tab === "today" && (() => {
+        const todayLabel = new Intl.DateTimeFormat("en-GB", {
+          weekday: "long",
+          day: "numeric",
+          month: "long",
+          timeZone: "Asia/Jakarta",
+        }).format(new Date());
+        const openTasksCount = briefing?.open_tasks_count ?? 0;
+        const reviewCount = inboxItems.filter(
+          (item) => item.status === "pending_review" || item.status === "resolved",
+        ).length;
+        const continuityNote =
+          visibleDeadlines.length > 0
+            ? `${visibleDeadlines.length} deadline${visibleDeadlines.length === 1 ? "" : "s"} on the radar`
+            : openTasksCount > 0
+              ? `${openTasksCount} open thread${openTasksCount === 1 ? "" : "s"} in motion`
+              : "Clear desk — steady focus";
+        return (
+        <div className="mt-3 space-y-4">
+          <div className="flex flex-col gap-3 rounded-xl border border-white/[0.09] bg-[#0c0c10] p-4 sm:flex-row sm:items-end sm:justify-between">
+            <div className="space-y-1">
+              <span className="font-hand text-[18px] leading-none text-[var(--accent-soft)]">
+                {continuityNote}
+              </span>
+              <h4 className="font-editorial text-[26px] leading-[1.12] text-[var(--text-primary)] sm:text-[30px]">
+                {todayLabel}
+              </h4>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-white/[0.07] pt-2.5 sm:border-t-0 sm:pt-0">
+              {[
+                ["Open tasks", String(openTasksCount)],
+                ["Goals", String(briefing?.active_goals?.length ?? goals.length)],
+                ["Projects", String(briefing?.active_projects?.length ?? projects.length)],
+                ["Review", String(reviewCount)],
+              ].map(([label, value]) => (
+                <div key={label} className="flex items-baseline gap-1.5">
+                  <span className="font-mono-tabular text-base font-semibold text-[var(--text-primary)]">
+                    {value}
+                  </span>
+                  <span className="text-[11px] text-[var(--text-muted)]">{label}</span>
+                </div>
+              ))}
+            </div>
           </div>
           {googleUpdates && (googleUpdates.statuses.length > 0 || googleUpdates.items.length > 0 || Boolean(googleUpdates.upcoming?.length)) && (
             <section aria-label="Google Workspace updates" className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
@@ -529,7 +558,8 @@ export function PersonalOSPanel({ onAuthRequired, onAskFriday }: PersonalOSPanel
             </div>
           </div>
         </div>
-      )}
+        );
+      })()}
 
       {tab === "world" && (
         <div className="mt-3 grid grid-cols-1 gap-2.5 md:grid-cols-2 xl:grid-cols-3">

@@ -2,6 +2,7 @@ import * as React from "react";
 import { motion } from "motion/react";
 import {
   Activity,
+  BookmarkPlus,
   Brain,
   Check,
   CheckSquare,
@@ -33,6 +34,7 @@ export interface ChatMessageRowProps {
   isLast: boolean;
   isCopied: boolean;
   isPushed: boolean;
+  isSavedToBrain?: boolean;
   reducedMotion: boolean;
   ttsSupported: boolean;
   isSpeaking: boolean;
@@ -41,6 +43,7 @@ export interface ChatMessageRowProps {
   onStopSpeaking: () => void;
   onRegenerate: () => void;
   onPushToPocketDock: (msg: ChatMessageRecord) => void;
+  onSaveToBrain?: (msg: ChatMessageRecord) => void;
   onOpenReference?: (reference: ChatReference) => void;
   onOpenArtifact: (artifact: ArtifactPreviewSelection, messageId?: string) => void;
   onOpenLightbox?: (media: { url: string; name: string; mimeType?: string; sizeBytes?: number }) => void;
@@ -60,6 +63,7 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
   isLast,
   isCopied,
   isPushed,
+  isSavedToBrain = false,
   reducedMotion,
   ttsSupported,
   isSpeaking,
@@ -68,6 +72,7 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
   onStopSpeaking,
   onRegenerate,
   onPushToPocketDock,
+  onSaveToBrain,
   onOpenArtifact,
   onOpenReference,
   onOpenLightbox,
@@ -240,7 +245,7 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
           </div>
 
           {/* Rich Markdown + Live Artifacts + Clickable Links */}
-          <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-1)]/80 px-4 py-3.5">
+          <div className="rounded-2xl border border-white/[0.085] bg-[#0d0d11]/90 px-4 py-4 shadow-[inset_0_1px_0_rgba(255,255,255,0.04)] sm:px-5">
             {msg.content ? (
               <MessageContent
                 content={msg.content}
@@ -387,6 +392,21 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
                 <CheckSquare className="size-3" strokeWidth={1.5} />
                 <span>{isPushed ? "Saved to PocketDock" : "Save Task"}</span>
               </button>
+
+              {onSaveToBrain && (
+                <button
+                  type="button"
+                  onClick={() => onSaveToBrain(msg)}
+                  className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
+                >
+                  {isSavedToBrain ? (
+                    <Check className="size-3 text-[#4ade80]" strokeWidth={1.5} />
+                  ) : (
+                    <BookmarkPlus className="size-3" strokeWidth={1.5} />
+                  )}
+                  <span>{isSavedToBrain ? "Saved to Brain" : "Save to Brain"}</span>
+                </button>
+              )}
 
               {onOpenCouncil && isLast && (
                 <button
