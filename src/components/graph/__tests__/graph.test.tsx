@@ -259,6 +259,53 @@ describe("NeuralLabView & MemoryInspector", () => {
     expect(screen.queryByRole("button", { name: /Load more/i })).not.toBeInTheDocument();
   });
 
+  it("loads pages and slices displayed items using the graph load slider", async () => {
+    const firstPage: MemoryGraphData = {
+      ...SAMPLE_GRAPH_DATA,
+      rules: SAMPLE_GRAPH_DATA.rules.slice(0, 1),
+      edges: SAMPLE_GRAPH_DATA.edges.slice(0, 1),
+      rules_page: { total: 2, limit: 1, has_more: true, next_cursor: 1 },
+      edges_page: { total: 2, limit: 1, has_more: true, next_cursor: 10 },
+    };
+    const nextPage: MemoryGraphData = {
+      ...SAMPLE_GRAPH_DATA,
+      rules: SAMPLE_GRAPH_DATA.rules.slice(1),
+      edges: SAMPLE_GRAPH_DATA.edges.slice(1),
+      rules_page: { total: 2, limit: 1, has_more: false, next_cursor: null },
+      edges_page: { total: 2, limit: 1, has_more: false, next_cursor: null },
+      intel_nodes: [],
+      intel_nodes_page: { total: 0, limit: 100, has_more: false, next_cursor: null },
+      notes: [],
+      notes_page: { total: 0, limit: 100, has_more: false, next_cursor: null },
+    };
+    const fetchGraphSpy = vi
+      .spyOn(nexusApi, "fetchMemoryGraph")
+      .mockResolvedValue(nextPage);
+
+    render(<NeuralLabView graphData={firstPage} />);
+
+    const slider = screen.getByRole("slider", { name: /Graph items to load/i });
+    expect(slider).toHaveAttribute("max", "4");
+    expect(slider).toHaveValue("2");
+
+    fireEvent.change(slider, { target: { value: "4" } });
+    fireEvent.pointerUp(slider);
+
+    await waitFor(() => {
+      expect(fetchGraphSpy).toHaveBeenCalledTimes(1);
+      expect(
+        screen.getByRole("button", { name: /Sync UNDIRA kulon deadlines/i }),
+      ).toBeInTheDocument();
+    });
+
+    // Sliding down slices displayed items in memory without refetching
+    fireEvent.change(slider, { target: { value: "1" } });
+    await waitFor(() => {
+      expect(screen.getByText("1/4")).toBeInTheDocument();
+    });
+    expect(fetchGraphSpy).toHaveBeenCalledTimes(1);
+  });
+
   it("filters nodes via search input, inspects rule, triggers Forget Rule and Link Edge", async () => {
     const forgetSpy = vi
       .spyOn(nexusApi, "forgetRule")

@@ -98,6 +98,57 @@ function resolveGraphNodeRaw(node: GraphNode3D, data: MemoryGraphData): unknown 
   }
 }
 
+function countGraphItems(graph: MemoryGraphData): number {
+  return (
+    graph.rules.length +
+    graph.edges.length +
+    (graph.intel_nodes?.length ?? 0) +
+    (graph.notes?.length ?? 0)
+  );
+}
+
+function graphHasMorePages(graph: MemoryGraphData): boolean {
+  return Boolean(
+    graph.rules_page?.has_more ||
+      graph.edges_page?.has_more ||
+      graph.intel_nodes_page?.has_more ||
+      graph.notes_page?.has_more,
+  );
+}
+
+function sliceGraphToLimit(graph: MemoryGraphData, targetCount: number): MemoryGraphData {
+  const totalLoaded = countGraphItems(graph);
+  if (targetCount >= totalLoaded) return graph;
+  const safeTarget = Math.max(1, Math.floor(targetCount));
+  const lengths = [
+    graph.rules.length,
+    graph.edges.length,
+    graph.intel_nodes?.length ?? 0,
+    graph.notes?.length ?? 0,
+  ];
+  const ratio = safeTarget / Math.max(1, totalLoaded);
+  const quotas = lengths.map((len) => Math.min(len, Math.floor(len * ratio)));
+  let assigned = quotas.reduce((sum, q) => sum + q, 0);
+  while (assigned < safeTarget) {
+    let progressed = false;
+    for (let i = 0; i < quotas.length && assigned < safeTarget; i += 1) {
+      if (quotas[i] < lengths[i]) {
+        quotas[i] += 1;
+        assigned += 1;
+        progressed = true;
+      }
+    }
+    if (!progressed) break;
+  }
+  return {
+    ...graph,
+    rules: graph.rules.slice(0, quotas[0]),
+    edges: graph.edges.slice(0, quotas[1]),
+    intel_nodes: graph.intel_nodes ? graph.intel_nodes.slice(0, quotas[2]) : graph.intel_nodes,
+    notes: graph.notes ? graph.notes.slice(0, quotas[3]) : graph.notes,
+  };
+}
+
 export function NeuralLabView({
   graphData,
   graphLoading = false,
@@ -131,8 +182,11 @@ export function NeuralLabView({
   const [noteStatusMsg, setNoteStatusMsg] = React.useState<string | null>(null);
   const [graphPageLoading, setGraphPageLoading] = React.useState(false);
   const [graphPageError, setGraphPageError] = React.useState<string | null>(null);
+  const [graphDisplayLimit, setGraphDisplayLimit] = React.useState<number | null>(null);
+  const [sliderDraftCount, setSliderDraftCount] = React.useState<number | null>(null);
   const noteUploadRef = React.useRef<HTMLInputElement>(null);
   const graphPageAbortRef = React.useRef<AbortController | null>(null);
+  const sliderFetchTimerRef = React.useRef<number | null>(null);
 
   const searchTokenRef = React.useRef(0);
   const onAuthRequiredRef = React.useRef(onAuthRequired);
@@ -150,8 +204,14 @@ export function NeuralLabView({
     const trimmed = searchQuery.trim();
     const requestToken = ++searchTokenRef.current;
     graphPageAbortRef.current?.abort();
+    if (sliderFetchTimerRef.current !== null) {
+      window.clearTimeout(sliderFetchTimerRef.current);
+      sliderFetchTimerRef.current = null;
+    }
     setGraphPageLoading(false);
     setGraphPageError(null);
+    setGraphDisplayLimit(null);
+    setSliderDraftCount(null);
 
     if (!trimmed) {
       setRemoteGraph(null);
@@ -184,9 +244,25 @@ export function NeuralLabView({
     };
   }, [searchQuery]);
 
-  React.useEffect(() => () => graphPageAbortRef.current?.abort(), []);
+  React.useEffect(
+    () => () => {
+      graphPageAbortRef.current?.abort();
+      if (sliderFetchTimerRef.current !== null) {
+        window.clearTimeout(sliderFetchTimerRef.current);
+      }
+    },
+    [],
+  );
 
   const effectiveGraph = remoteGraph ?? baseGraph;
+  const loadedGraphCount = countGraphItems(effectiveGraph);
+  const displayedGraph = React.useMemo(
+    () =>
+      graphDisplayLimit === null || graphDisplayLimit >= loadedGraphCount
+        ? effectiveGraph
+        : sliceGraphToLimit(effectiveGraph, graphDisplayLimit),
+    [effectiveGraph, graphDisplayLimit, loadedGraphCount],
+  );
   const [layout, setLayout] = React.useState<{
     nodes: GraphNode3D[];
     edges: GraphEdge3D[];
@@ -205,17 +281,17 @@ export function NeuralLabView({
     const buildOnMainThread = () => {
       if (layoutRequestRef.current !== requestId) return;
       markLayoutTiming("sync-start");
-      setLayout(buildConstellationLayout(effectiveGraph, options));
+      setLayout(buildConstellationLayout(displayedGraph, options));
       markLayoutTiming("sync-ready");
       setLayoutLoading(false);
     };
     const itemCount =
-      effectiveGraph.rules.length +
-      effectiveGraph.edges.length +
-      effectiveGraph.skills.length +
-      effectiveGraph.dreams.length +
-      (effectiveGraph.intel_nodes?.length ?? 0) +
-      (effectiveGraph.notes?.length ?? 0);
+      displayedGraph.rules.length +
+      displayedGraph.edges.length +
+      displayedGraph.skills.length +
+      displayedGraph.dreams.length +
+      (displayedGraph.intel_nodes?.length ?? 0) +
+      (displayedGraph.notes?.length ?? 0);
 
     if (itemCount < 800 || typeof Worker === "undefined") {
       buildOnMainThread();
@@ -231,10 +307,10 @@ export function NeuralLabView({
     const workerNodes: GraphNode3D[] = [];
     const workerEdges: GraphEdge3D[] = [];
     const collections: Array<{ collection: GraphLayoutWorkerCollection; items: unknown[] }> = [
-      { collection: "rules", items: effectiveGraph.rules },
-      { collection: "edges", items: effectiveGraph.edges },
-      { collection: "intel_nodes", items: effectiveGraph.intel_nodes ?? [] },
-      { collection: "notes", items: effectiveGraph.notes ?? [] },
+      { collection: "rules", items: displayedGraph.rules },
+      { collection: "edges", items: displayedGraph.edges },
+      { collection: "intel_nodes", items: displayedGraph.intel_nodes ?? [] },
+      { collection: "notes", items: displayedGraph.notes ?? [] },
     ];
     let collectionIndex = 0;
     let offset = 0;
@@ -306,7 +382,7 @@ export function NeuralLabView({
       if (inputTimer !== null) window.clearTimeout(inputTimer);
       worker.terminate();
     };
-  }, [activeFilter, deferredSearchQuery, effectiveGraph, remoteGraph]);
+  }, [activeFilter, deferredSearchQuery, displayedGraph, remoteGraph]);
 
   const selectedNode = React.useMemo(() => {
     if (!selectedNodeId) return null;
@@ -353,59 +429,139 @@ export function NeuralLabView({
     await onRefreshGraph?.();
   }, [searchQuery, onRefreshGraph, onAuthRequired]);
 
-  const graphHasMore = Boolean(
-    effectiveGraph.rules_page?.has_more ||
-      effectiveGraph.edges_page?.has_more ||
-      effectiveGraph.intel_nodes_page?.has_more ||
-      effectiveGraph.notes_page?.has_more,
-  );
-  const loadedGraphCount =
-    effectiveGraph.rules.length +
-    effectiveGraph.edges.length +
-    (effectiveGraph.intel_nodes?.length ?? 0) +
-    (effectiveGraph.notes?.length ?? 0);
+  const graphHasMore = graphHasMorePages(effectiveGraph);
   const totalGraphCount =
     (effectiveGraph.rules_page?.total ?? effectiveGraph.rules.length) +
     (effectiveGraph.edges_page?.total ?? effectiveGraph.edges.length) +
     (effectiveGraph.intel_nodes_page?.total ?? effectiveGraph.intel_nodes?.length ?? 0) +
     (effectiveGraph.notes_page?.total ?? effectiveGraph.notes?.length ?? 0);
+  const minGraphSliderCount =
+    totalGraphCount <= 1 ? 1 : totalGraphCount <= 40 ? 1 : Math.min(25, totalGraphCount - 1);
+  const visibleGraphCount =
+    graphDisplayLimit !== null ? Math.min(graphDisplayLimit, loadedGraphCount) : loadedGraphCount;
+  const sliderDisplayValue = Math.max(
+    minGraphSliderCount,
+    Math.min(totalGraphCount, sliderDraftCount ?? visibleGraphCount),
+  );
+  const sliderStep =
+    totalGraphCount > 2000 ? 100 : totalGraphCount > 400 ? 25 : totalGraphCount > 80 ? 10 : 1;
+  const showLoadSlider =
+    totalGraphCount > minGraphSliderCount &&
+    (graphHasMore || graphDisplayLimit !== null || loadedGraphCount > minGraphSliderCount);
+
+  const handleLoadToTargetCount = React.useCallback(
+    async (rawTarget: number) => {
+      const targetCount = Math.max(
+        minGraphSliderCount,
+        Math.min(totalGraphCount, Math.round(rawTarget)),
+      );
+      if (sliderFetchTimerRef.current !== null) {
+        window.clearTimeout(sliderFetchTimerRef.current);
+        sliderFetchTimerRef.current = null;
+      }
+      if (targetCount <= loadedGraphCount) {
+        graphPageAbortRef.current?.abort();
+        setGraphPageLoading(false);
+        setGraphDisplayLimit(targetCount >= loadedGraphCount ? null : targetCount);
+        setSliderDraftCount(null);
+        return;
+      }
+      if (!graphHasMore) {
+        setGraphDisplayLimit(null);
+        setSliderDraftCount(null);
+        return;
+      }
+
+      graphPageAbortRef.current?.abort();
+      const controller = new AbortController();
+      graphPageAbortRef.current = controller;
+      setGraphPageLoading(true);
+      setGraphPageError(null);
+      setGraphDisplayLimit(null);
+
+      let current = effectiveGraph;
+      let pagesFetched = 0;
+      const maxPagesPerDrag = 25;
+      try {
+        while (
+          !controller.signal.aborted &&
+          countGraphItems(current) < targetCount &&
+          graphHasMorePages(current) &&
+          pagesFetched < maxPagesPerDrag
+        ) {
+          const prevCount = countGraphItems(current);
+          const next = await nexusApi.fetchMemoryGraph(
+            searchQuery.trim() || undefined,
+            {
+              limit: 100,
+              rules_after_id:
+                current.rules_page?.next_cursor ?? current.rules.at(-1)?.id ?? null,
+              edges_after_id:
+                current.edges_page?.next_cursor ?? current.edges.at(-1)?.id ?? null,
+              intel_after_id:
+                current.intel_nodes_page?.next_cursor ?? current.intel_nodes?.at(-1)?.id ?? null,
+              notes_after_id:
+                current.notes_page?.next_cursor ?? current.notes?.at(-1)?.id ?? 0,
+              signal: controller.signal,
+            },
+          );
+          if (controller.signal.aborted) return;
+          current = appendGraphPage(current, next);
+          pagesFetched += 1;
+          setRemoteGraph(current);
+          if (countGraphItems(current) <= prevCount) break;
+        }
+        if (!controller.signal.aborted) {
+          const finalLoaded = countGraphItems(current);
+          setGraphDisplayLimit(targetCount < finalLoaded ? targetCount : null);
+          setSliderDraftCount(null);
+        }
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        if (error instanceof ApiAuthError) onAuthRequired?.();
+        setGraphPageError(
+          error instanceof Error ? error.message : "Could not load more graph items.",
+        );
+        setSliderDraftCount(null);
+      } finally {
+        if (!controller.signal.aborted) setGraphPageLoading(false);
+      }
+    },
+    [
+      effectiveGraph,
+      graphHasMore,
+      loadedGraphCount,
+      minGraphSliderCount,
+      onAuthRequired,
+      searchQuery,
+      totalGraphCount,
+    ],
+  );
 
   const handleLoadMoreGraph = React.useCallback(async () => {
     if (graphPageLoading || !graphHasMore) return;
-    graphPageAbortRef.current?.abort();
-    const controller = new AbortController();
-    graphPageAbortRef.current = controller;
-    setGraphPageLoading(true);
-    setGraphPageError(null);
-    const current = effectiveGraph;
-    try {
-      const next = await nexusApi.fetchMemoryGraph(
-        searchQuery.trim() || undefined,
-        {
-          limit: 100,
-          rules_after_id:
-            current.rules_page?.next_cursor ?? current.rules.at(-1)?.id ?? null,
-          edges_after_id:
-            current.edges_page?.next_cursor ?? current.edges.at(-1)?.id ?? null,
-          intel_after_id:
-            current.intel_nodes_page?.next_cursor ?? current.intel_nodes?.at(-1)?.id ?? null,
-          notes_after_id:
-            current.notes_page?.next_cursor ?? current.notes?.at(-1)?.id ?? 0,
-          signal: controller.signal,
-        },
-      );
-      if (controller.signal.aborted) return;
-      setRemoteGraph(appendGraphPage(current, next));
-    } catch (error) {
-      if (controller.signal.aborted) return;
-      if (error instanceof ApiAuthError) onAuthRequired?.();
-      setGraphPageError(
-        error instanceof Error ? error.message : "Could not load more graph items.",
-      );
-    } finally {
-      if (!controller.signal.aborted) setGraphPageLoading(false);
-    }
-  }, [effectiveGraph, graphHasMore, graphPageLoading, onAuthRequired, searchQuery]);
+    await handleLoadToTargetCount(Math.min(totalGraphCount, loadedGraphCount + 100));
+  }, [graphHasMore, graphPageLoading, handleLoadToTargetCount, loadedGraphCount, totalGraphCount]);
+
+  const handleLoadSliderChange = React.useCallback(
+    (nextValue: number) => {
+      const clamped = Math.max(minGraphSliderCount, Math.min(totalGraphCount, nextValue));
+      setSliderDraftCount(clamped);
+      if (sliderFetchTimerRef.current !== null) {
+        window.clearTimeout(sliderFetchTimerRef.current);
+        sliderFetchTimerRef.current = null;
+      }
+      if (clamped <= loadedGraphCount) {
+        setGraphDisplayLimit(clamped >= loadedGraphCount ? null : clamped);
+        return;
+      }
+      sliderFetchTimerRef.current = window.setTimeout(() => {
+        sliderFetchTimerRef.current = null;
+        void handleLoadToTargetCount(clamped);
+      }, 160);
+    },
+    [handleLoadToTargetCount, loadedGraphCount, minGraphSliderCount, totalGraphCount],
+  );
 
   const loadBrainFolders = React.useCallback(async () => {
     try {
@@ -632,19 +788,44 @@ export function NeuralLabView({
             <span>Refresh</span>
           </button>
 
-          {graphHasMore && (
-            <button
-              type="button"
-              onClick={() => void handleLoadMoreGraph()}
-              disabled={graphPageLoading}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--accent-signal)]/40 bg-[var(--accent-muted)] px-3 text-[13px] text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--accent-signal)] disabled:cursor-wait disabled:opacity-60"
-            >
-              <span>
-                {graphPageLoading
-                  ? "Loading…"
-                  : `Load more (${loadedGraphCount}/${totalGraphCount})`}
+          {showLoadSlider && (
+            <div className="inline-flex h-9 items-center gap-2 rounded-lg border border-[var(--accent-signal)]/35 bg-[var(--accent-muted)] px-2.5 text-[12px] text-[var(--text-primary)]">
+              <span className="font-mono text-[11px] text-[var(--text-secondary)]">
+                {graphPageLoading ? "Loading…" : `${sliderDisplayValue}/${totalGraphCount}`}
               </span>
-            </button>
+              <input
+                type="range"
+                aria-label="Graph items to load"
+                min={minGraphSliderCount}
+                max={totalGraphCount}
+                step={sliderStep}
+                value={sliderDisplayValue}
+                onChange={(e) => handleLoadSliderChange(Number(e.target.value))}
+                onPointerUp={() => {
+                  if (sliderDraftCount !== null && sliderDraftCount > loadedGraphCount) {
+                    void handleLoadToTargetCount(sliderDraftCount);
+                  }
+                }}
+                onKeyUp={() => {
+                  if (sliderDraftCount !== null && sliderDraftCount > loadedGraphCount) {
+                    void handleLoadToTargetCount(sliderDraftCount);
+                  }
+                }}
+                className="h-1.5 w-24 cursor-pointer accent-[var(--accent-signal)] sm:w-28"
+              />
+              {graphHasMore && (
+                <button
+                  type="button"
+                  onClick={() => void handleLoadMoreGraph()}
+                  disabled={graphPageLoading}
+                  aria-label={`Load more (${loadedGraphCount}/${totalGraphCount})`}
+                  title={`Load next page (${loadedGraphCount}/${totalGraphCount})`}
+                  className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)]/80 px-1.5 py-0.5 font-mono text-[11px] text-[var(--text-primary)] transition-colors hover:border-[var(--accent-signal)] disabled:cursor-wait disabled:opacity-60"
+                >
+                  +
+                </button>
+              )}
+            </div>
           )}
         </div>
       </header>

@@ -43,6 +43,20 @@ const STATIC_GRAPH_THRESHOLD = 320;
 const SPATIAL_CELL_SIZE = 128;
 type MotionPreference = "adaptive" | "full" | "static";
 type Point = { x: number; y: number };
+interface LocalSpringNode {
+  id: string;
+  node: ObsidianSimNode;
+  hop: 0 | 1 | 2;
+  ox: number;
+  oy: number;
+  vx: number;
+  vy: number;
+}
+interface LocalSpringEdge {
+  a: LocalSpringNode;
+  b: LocalSpringNode;
+  restLen: number;
+}
 const GROUP_PHASE = Object.fromEntries(OBSIDIAN_GROUP_META.map(({ kind }, i) => [kind, i * 1.05]));
 
 const EMPTY_GRAPH_COUNTS: Record<ObsidianNodeKind, number> = {
@@ -215,7 +229,9 @@ export function ObsidianForceGraph({
   // Build Obsidian topology while preserving existing node coordinates across minor updates
   const renderedPositionsRef = React.useRef(new Map<string, Point>());
   const renderedNodeIdsRef = React.useRef<Set<string> | null>(null);
-  const dragReactionRef = React.useRef<{ start: Point; neighbors: Set<string>; domainIndex?: number; offset: Point; target: Point } | null>(null);
+  const localPhysicsRef = React.useRef(new Map<string, LocalSpringNode>());
+  const localEdgesRef = React.useRef<LocalSpringEdge[]>([]);
+  const dragTargetRef = React.useRef<Point | null>(null);
   const spawnTimesRef = React.useRef<Map<string, number>>(new Map());
   const entranceStartedAtRef = React.useRef<number>(0);
   const activeFlashUntilRef = React.useRef<number>(0);
@@ -418,7 +434,9 @@ export function ObsidianForceGraph({
       renderedPositionsRef.current.clear();
       renderedNodeIdsRef.current = null;
       focusBlendRef.current.clear();
-      dragReactionRef.current = null;
+      localPhysicsRef.current.clear();
+      localEdgesRef.current = [];
+      dragTargetRef.current = null;
       const arrivedAt = performance.now();
       if (prev.size === 0) {
         // Every time the Neural Graph section opens, run gravitational pull-in + staggered pop/fade-in
@@ -700,7 +718,7 @@ export function ObsidianForceGraph({
       if (reducedMotion) {
         Object.assign(cam, targetCam);
       } else if (dragStateRef.current.mode !== "pan") {
-        const lerp = 0.14;
+        const lerp = 0.18;
         cam.x += (targetCam.x - cam.x) * lerp;
         cam.y += (targetCam.y - cam.y) * lerp;
         cam.zoom += (targetCam.zoom - cam.zoom) * lerp;
@@ -717,11 +735,20 @@ export function ObsidianForceGraph({
           ? dragStateRef.current.nodeId
           : null;
 
-      // Small graphs keep their ambient force animation; large graphs use their
-      // seeded layout and only redraw when content or interaction changes.
+      // Small graphs keep their live force simulation; smooth pointer follow makes
+      // dragging feel elastic and interconnected rather than rigid.
       if (!reducedMotion && !staticGraph) {
+        if (pinnedId && dragTargetRef.current) {
+          const draggedNode = simNodeByIdRef.current.get(pinnedId);
+          if (draggedNode) {
+            draggedNode.x += (dragTargetRef.current.x - draggedNode.x) * 0.44;
+            draggedNode.y += (dragTargetRef.current.y - draggedNode.y) * 0.44;
+            draggedNode.vx = 0;
+            draggedNode.vy = 0;
+          }
+        }
         const liveAlpha = Math.max(
-          pinnedId !== null ? 0.38 : 0.045,
+          pinnedId !== null ? 0.64 : 0.068,
           alphaRef.current,
         );
         stepForceSimulation(
@@ -731,7 +758,7 @@ export function ObsidianForceGraph({
           liveAlpha,
           pinnedId,
         );
-        alphaRef.current = Math.max(0.045, alphaRef.current * 0.978);
+        alphaRef.current = Math.max(0.068, alphaRef.current * 0.982);
       }
 
       // Build 1-hop hover/selection neighborhood for Obsidian spotlight
@@ -817,13 +844,98 @@ export function ObsidianForceGraph({
         visibleEdges = Array.from(edgeSet);
       }
       lastPositions.clear();
-      const reaction = dragReactionRef.current;
+      const localNodes = localPhysicsRef.current;
+      const localEdges = localEdgesRef.current;
       let reactionSettling = false;
-      if (reaction && !reducedMotion) {
-        reaction.offset.x += (reaction.target.x - reaction.offset.x) * 0.26;
-        reaction.offset.y += (reaction.target.y - reaction.offset.y) * 0.26;
-        reactionSettling = Math.hypot(reaction.target.x - reaction.offset.x, reaction.target.y - reaction.offset.y) > 0.15;
-        if (!pinnedId && !reactionSettling) dragReactionRef.current = null;
+      if (staticGraph && localNodes.size > 0 && !reducedMotion) {
+        const dragTarget = dragTargetRef.current;
+        const centerPull = Math.max(0.012, Math.min(0.055, forcesRef.current.centerForce * 1.15));
+        const repelScale = Math.sqrt(forcesRef.current.repelForce / DEFAULT_FORCE_PARAMS.repelForce);
+
+        if (pinnedId && dragTarget) {
+          const head = localNodes.get(pinnedId);
+          if (head) {
+            const targetOx = dragTarget.x - head.node.x;
+            const targetOy = dragTarget.y - head.node.y;
+            head.vx = (targetOx - head.ox) * 0.44;
+            head.vy = (targetOy - head.oy) * 0.44;
+            head.ox += head.vx;
+            head.oy += head.vy;
+          }
+        }
+
+        // Elastic 2-hop spring chain along actual graph edges
+        for (let i = 0; i < localEdges.length; i += 1) {
+          const edge = localEdges[i];
+          const a = edge.a;
+          const b = edge.b;
+          const ax = a.node.x + a.ox;
+          const ay = a.node.y + a.oy;
+          const bx = b.node.x + b.ox;
+          const by = b.node.y + b.oy;
+          const dx = bx - ax;
+          const dy = by - ay;
+          const dist = Math.hypot(dx, dy) || 0.001;
+          const stretch = dist - edge.restLen;
+          const springK = a.hop === 0 || b.hop === 0 ? 0.115 : 0.072;
+          const fx = (dx / dist) * stretch * springK;
+          const fy = (dy / dist) * stretch * springK;
+          if (a.id !== pinnedId) {
+            a.vx += fx;
+            a.vy += fy;
+          }
+          if (b.id !== pinnedId) {
+            b.vx -= fx;
+            b.vy -= fy;
+          }
+        }
+
+        // Soft local repulsion among pulled neighbors so they glide around each other
+        const activeList: LocalSpringNode[] = [];
+        for (const entry of localNodes.values()) {
+          if (entry.id !== pinnedId && activeList.length < 56) activeList.push(entry);
+        }
+        const minGap = 32 * Math.max(0.75, Math.min(1.4, repelScale));
+        for (let i = 0; i < activeList.length; i += 1) {
+          const a = activeList[i];
+          const ax = a.node.x + a.ox;
+          const ay = a.node.y + a.oy;
+          for (let j = i + 1; j < activeList.length; j += 1) {
+            const b = activeList[j];
+            const dx = b.node.x + b.ox - ax;
+            const dy = b.node.y + b.oy - ay;
+            const dSq = dx * dx + dy * dy;
+            if (dSq > 0.01 && dSq < minGap * minGap) {
+              const d = Math.sqrt(dSq);
+              const push = (minGap - d) * 0.016;
+              const px = (dx / d) * push;
+              const py = (dy / d) * push;
+              a.vx -= px;
+              a.vy -= py;
+              b.vx += px;
+              b.vy += py;
+            }
+          }
+        }
+
+        let localEnergy = 0;
+        const restore = pinnedId !== null ? centerPull * 0.42 : centerPull * 1.12;
+        for (const entry of localNodes.values()) {
+          if (entry.id !== pinnedId) {
+            entry.vx = (entry.vx - entry.ox * restore) * 0.86;
+            entry.vy = (entry.vy - entry.oy * restore) * 0.86;
+            entry.ox += entry.vx;
+            entry.oy += entry.vy;
+          }
+          localEnergy +=
+            Math.abs(entry.vx) + Math.abs(entry.vy) + Math.abs(entry.ox) + Math.abs(entry.oy);
+        }
+
+        reactionSettling = pinnedId !== null || localEnergy > 0.35;
+        if (!reactionSettling) {
+          localNodes.clear();
+          localEdgesRef.current = [];
+        }
       }
       let forceSettling = false;
       if (!reducedMotion) {
@@ -839,12 +951,9 @@ export function ObsidianForceGraph({
         forceSettling = Math.abs(desiredSpread - clusterSpread) > 0.15;
         const entranceStart = entranceStartedAtRef.current;
         for (const node of visibleNodes) {
-          if (node.id === pinnedId) continue;
+          if (!staticGraph && node.id === pinnedId) continue;
           const starSeed = node.driftPhase ?? 0;
-          const pull = (reaction && (
-            (reaction.domainIndex !== undefined && node.domainIndex === reaction.domainIndex)
-            || reaction.neighbors.has(node.id)
-          )) ? reaction.offset : null;
+          const localSpring = staticGraph ? localNodes.get(node.id) : undefined;
           const domainHub = node.domainIndex !== undefined ? domainHubsRef.current.get(node.domainIndex) : null;
           const hubPhase = (node.domainIndex ?? GROUP_PHASE[node.kind]) * 1.15;
           const hubDriftX = staticGraph ? Math.sin(timeSec * 0.24 + hubPhase) * 4.2 * tension : 0;
@@ -852,8 +961,8 @@ export function ObsidianForceGraph({
 
           if (node.kind === "hub") {
             lastPositions.set(node.id, {
-              x: node.x + hubDriftX + (pull?.x ?? 0),
-              y: node.y + hubDriftY + (pull?.y ?? 0),
+              x: node.x + hubDriftX + (localSpring?.ox ?? 0),
+              y: node.y + hubDriftY + (localSpring?.oy ?? 0),
             });
             continue;
           }
@@ -887,8 +996,8 @@ export function ObsidianForceGraph({
           const radialScale = 1 + radialShift + radialBreath / (distToHub + 32);
 
           lastPositions.set(node.id, {
-            x: hx + hubDriftX + rx * radialScale + gravX + (pull?.x ?? 0),
-            y: hy + hubDriftY + ry * radialScale + gravY + (pull?.y ?? 0),
+            x: hx + hubDriftX + rx * radialScale + gravX + (localSpring?.ox ?? 0),
+            y: hy + hubDriftY + ry * radialScale + gravY + (localSpring?.oy ?? 0),
           });
         }
       }
@@ -1246,8 +1355,12 @@ export function ObsidianForceGraph({
         || (!reducedMotion && !staticGraph && simNodes.length > 0)) {
         scheduleDraw();
       } else if (!reducedMotion && visibleNodes.length > 0) {
-        const interval = Math.max(33, Math.min(130, Math.ceil(frameCost * 3.8)));
-        idleTimer = window.setTimeout(scheduleDraw, interval);
+        if (frameCost <= 12) {
+          scheduleDraw();
+        } else {
+          const interval = Math.max(16, Math.min(60, Math.ceil(frameCost * 2.2)));
+          idleTimer = window.setTimeout(scheduleDraw, interval);
+        }
       }
     };
 
@@ -1328,14 +1441,84 @@ export function ObsidianForceGraph({
     event.currentTarget.setPointerCapture(event.pointerId);
 
     if (hit) {
+      dragTargetRef.current = { x, y };
       if (adaptiveLayout && !reducedMotion) {
-        dragReactionRef.current = {
-          start: { x: hit.x, y: hit.y },
-          neighbors: new Set((adjacencyRef.current.get(hit.id) ?? []).slice(0, 48)),
-          domainIndex: hit.kind === "hub" ? hit.domainIndex : undefined,
-          offset: { x: 0, y: 0 },
-          target: { x: 0, y: 0 },
+        const prevLocal = localPhysicsRef.current;
+        const nextLocal = new Map<string, LocalSpringNode>();
+        const nodeById = simNodeByIdRef.current;
+        const adjacency = adjacencyRef.current;
+        const addLocal = (node: ObsidianSimNode, hop: 0 | 1 | 2): LocalSpringNode => {
+          const existing = nextLocal.get(node.id);
+          if (existing) {
+            if (hop < existing.hop) existing.hop = hop;
+            return existing;
+          }
+          const prior = prevLocal.get(node.id);
+          const created: LocalSpringNode = prior
+            ? { ...prior, node, hop }
+            : { id: node.id, node, hop, ox: 0, oy: 0, vx: 0, vy: 0 };
+          nextLocal.set(node.id, created);
+          return created;
         };
+
+        const headEntry = addLocal(hit, 0);
+        const hop1List: LocalSpringNode[] = [];
+        const directNeighbors = adjacency.get(hit.id) ?? [];
+        for (let i = 0; i < Math.min(directNeighbors.length, 96); i += 1) {
+          const n = nodeById.get(directNeighbors[i]);
+          if (n && nextLocal.size < 180) {
+            hop1List.push(addLocal(n, 1));
+          }
+        }
+        // When grabbing a hub head, also pull its visible dandelion cluster spokes smoothly
+        if (hit.kind === "hub" && hit.domainIndex !== undefined && nextLocal.size < 160) {
+          for (const candidateId of renderedPositionsRef.current.keys()) {
+            if (nextLocal.size >= 160) break;
+            const n = nodeById.get(candidateId);
+            if (n && n.id !== hit.id && n.domainIndex === hit.domainIndex && !nextLocal.has(n.id)) {
+              hop1List.push(addLocal(n, 1));
+            }
+          }
+        }
+        for (let i = 0; i < hop1List.length && nextLocal.size < 180; i += 1) {
+          const secondHop = adjacency.get(hop1List[i].id) ?? [];
+          for (let j = 0; j < Math.min(secondHop.length, 24) && nextLocal.size < 180; j += 1) {
+            const n = nodeById.get(secondHop[j]);
+            if (n && !nextLocal.has(n.id)) addLocal(n, 2);
+          }
+        }
+
+        const edgePairs = new Set<string>();
+        const springs: LocalSpringEdge[] = [];
+        const addSpring = (a: LocalSpringNode, b: LocalSpringNode) => {
+          if (a.id === b.id) return;
+          const key = a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`;
+          if (edgePairs.has(key)) return;
+          edgePairs.add(key);
+          springs.push({
+            a,
+            b,
+            restLen: Math.hypot(a.node.x - b.node.x, a.node.y - b.node.y),
+          });
+        };
+        const edgeAdj = edgeAdjacencyRef.current;
+        for (const entry of nextLocal.values()) {
+          if (entry.node.kind === "hub") continue;
+          const incident = edgeAdj.get(entry.id) ?? [];
+          for (let i = 0; i < incident.length; i += 1) {
+            const e = incident[i];
+            const otherId = e.sourceId === entry.id ? e.targetId : e.sourceId;
+            const other = nextLocal.get(otherId);
+            if (other) addSpring(entry, other);
+          }
+        }
+        // Guarantee direct elastic tethers between dragged node and its 1-hop neighbors/cluster spokes
+        for (let i = 0; i < hop1List.length; i += 1) {
+          addSpring(headEntry, hop1List[i]);
+        }
+
+        localPhysicsRef.current = nextLocal;
+        localEdgesRef.current = springs;
       }
       dragStateRef.current = {
         mode: "node",
@@ -1346,7 +1529,7 @@ export function ObsidianForceGraph({
         startCamY: cameraRef.current.y,
         moved: false,
       };
-      alphaRef.current = Math.max(alphaRef.current, 0.45);
+      alphaRef.current = Math.max(alphaRef.current, 0.58);
     } else {
       dragStateRef.current = {
         mode: "pan",
@@ -1371,24 +1554,22 @@ export function ObsidianForceGraph({
 
     if (drag.mode === "node" && drag.nodeId) {
       const { x, y } = screenToWorld(event.clientX, event.clientY);
+      dragTargetRef.current = { x, y };
       const target = simNodeByIdRef.current.get(drag.nodeId);
       if (target) {
-        const oldX = target.x;
-        const oldY = target.y;
-        target.x = x;
-        target.y = y;
-        if (adaptiveLayout) {
-          moveSpatialIndexNode(spatialIndexRef.current, target, oldX, oldY);
+        if (reducedMotion) {
+          const oldX = target.x;
+          const oldY = target.y;
+          target.x = x;
+          target.y = y;
+          if (adaptiveLayout) {
+            moveSpatialIndexNode(spatialIndexRef.current, target, oldX, oldY);
+          }
+          target.vx = 0;
+          target.vy = 0;
+        } else if (!adaptiveLayout) {
+          alphaRef.current = Math.max(alphaRef.current, 0.58);
         }
-        const reaction = dragReactionRef.current;
-        if (reaction) {
-          const gain = 0.27 / (1 + forcesRef.current.centerForce * 10);
-          reaction.target.x = Math.max(-24, Math.min(24, (x - reaction.start.x) * gain));
-          reaction.target.y = Math.max(-24, Math.min(24, (y - reaction.start.y) * gain));
-        }
-        target.vx = 0;
-        target.vy = 0;
-        alphaRef.current = Math.max(alphaRef.current, 0.35);
       }
       renderGraphRef.current?.();
       return;
@@ -1449,7 +1630,10 @@ export function ObsidianForceGraph({
       }
     }
 
-    if (dragReactionRef.current) dragReactionRef.current.target = { x: 0, y: 0 };
+    dragTargetRef.current = null;
+    if (drag.mode === "node" && !adaptiveLayout && !reducedMotion) {
+      alphaRef.current = Math.max(alphaRef.current, 0.42);
+    }
     dragStateRef.current = {
       mode: "none",
       nodeId: null,
