@@ -3,6 +3,7 @@ import { motion } from "motion/react";
 import {
   Activity,
   AudioLines,
+  Disc3,
   Eye,
   History,
   LayoutGrid,
@@ -49,6 +50,7 @@ import {
   type CroppedInspectPayload,
   type LightboxMediaItem,
 } from "@/components/media/AdvancedMediaLightbox";
+import { StudioMediaDeck } from "@/components/media/StudioMediaDeck";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { OrbComposing } from "@/components/ui/thinking-orb";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
@@ -174,7 +176,7 @@ export function FridayChatView({
     }
   });
   const [savedBrainMsgId, setSavedBrainMsgId] = React.useState<string | null>(null);
-  const [surfaceMode, setSurfaceMode] = React.useState<"chat" | "pinboard">("chat");
+  const [surfaceMode, setSurfaceMode] = React.useState<"chat" | "pinboard" | "deck">("chat");
   const [pinboardCards, setPinboardCards] = React.useState<PinboardCard[]>(() =>
     loadPinboardCards(),
   );
@@ -1289,6 +1291,20 @@ export function FridayChatView({
                   </span>
                 )}
               </button>
+              <button
+                type="button"
+                onClick={() => setSurfaceMode("deck")}
+                aria-pressed={surfaceMode === "deck"}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition-colors",
+                  surfaceMode === "deck"
+                    ? "bg-[var(--accent-muted)] font-medium text-[var(--accent-soft)]"
+                    : "text-[var(--text-secondary)] hover:text-white",
+                )}
+              >
+                <Disc3 className="size-3" />
+                <span>Deck</span>
+              </button>
             </div>
 
             {pinToast && (
@@ -1503,6 +1519,8 @@ export function FridayChatView({
             onAskFriday={(prompt) => void handleSendMessage(prompt)}
             onBackToChat={() => setSurfaceMode("chat")}
           />
+        ) : surfaceMode === "deck" ? (
+          <StudioMediaDeck />
         ) : (
         <>
         {/* Messages Viewport — editorial studio canvas */}

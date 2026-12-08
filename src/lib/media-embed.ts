@@ -3,6 +3,7 @@ import { buildYouTubeEmbedUrl } from "@/lib/youtube-player";
 export type MediaEmbedPlatform =
   | "youtube"
   | "youtube_shorts"
+  | "youtube_playlist"
   | "tiktok"
   | "spotify"
   | "deezer"
@@ -49,7 +50,7 @@ export function parseMediaEmbedUrl(
     const host = u.hostname.toLowerCase().replace(/^www\./, "");
     const path = u.pathname;
 
-    // 1. YouTube (watch, youtu.be, shorts, live, embed)
+    // 1. YouTube (playlist, watch, youtu.be, shorts, live, embed)
     if (
       host === "youtube.com" ||
       host === "m.youtube.com" ||
@@ -57,6 +58,7 @@ export function parseMediaEmbedUrl(
       host === "youtu.be" ||
       host === "youtube-nocookie.com"
     ) {
+      const listId = u.searchParams.get("list");
       let ytId: string | null = null;
       let isShorts = false;
       if (host === "youtu.be") {
@@ -69,15 +71,31 @@ export function parseMediaEmbedUrl(
       } else if (path === "/watch") {
         ytId = u.searchParams.get("v");
       }
-      if (ytId && /^[A-Za-z0-9_-]{11}$/.test(ytId)) {
+      if (path === "/playlist" && listId && /^[A-Za-z0-9_-]{10,}$/.test(listId)) {
         return {
-          id: `yt-${ytId}`,
-          platform: isShorts ? "youtube_shorts" : "youtube",
-          label: isShorts ? "YouTube Shorts" : "YouTube",
+          id: `yt-pl-${listId}`,
+          platform: "youtube_playlist",
+          label: "YouTube Playlist",
           originalUrl: clean,
-          embedUrl: buildYouTubeEmbedUrl(ytId),
+          embedUrl: `https://www.youtube-nocookie.com/embed/videoseries?list=${encodeURIComponent(listId)}`,
+          title: titleHint?.trim() || "YouTube Playlist",
+          aspect: "video",
+        };
+      }
+      if (ytId && /^[A-Za-z0-9_-]{11}$/.test(ytId)) {
+        const baseEmbed = buildYouTubeEmbedUrl(ytId);
+        const embedWithList =
+          listId && /^[A-Za-z0-9_-]{10,}$/.test(listId)
+            ? `${baseEmbed}${baseEmbed.includes("?") ? "&" : "?"}list=${encodeURIComponent(listId)}`
+            : baseEmbed;
+        return {
+          id: listId ? `yt-${ytId}-${listId}` : `yt-${ytId}`,
+          platform: isShorts ? "youtube_shorts" : "youtube",
+          label: listId ? "YouTube Playlist" : isShorts ? "YouTube Shorts" : "YouTube",
+          originalUrl: clean,
+          embedUrl: embedWithList,
           thumbnailUrl: `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg`,
-          title: titleHint?.trim() || (isShorts ? "YouTube Short" : "YouTube Video"),
+          title: titleHint?.trim() || (listId ? "YouTube Playlist" : isShorts ? "YouTube Short" : "YouTube Video"),
           aspect: isShorts ? "portrait" : "video",
         };
       }
