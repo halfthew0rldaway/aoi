@@ -864,168 +864,255 @@ export function IntelFeedView({
           ) : (
             <>
               <ul className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-                {pagedNodes.map((node, idx) => {
-                  const conflictNote =
-                    typeof node.metrics?.conflict_note === "string"
-                      ? node.metrics.conflict_note
-                      : null;
-                  const isLinked = Boolean(linkedIds[node.id]);
+                {(() => {
+                  const hasLead = safePage === 1 && pagedNodes.length >= 3;
+                  const remainingAfterLead = hasLead
+                    ? pagedNodes.length - 1
+                    : pagedNodes.length;
+                  const hasClosingFeature = remainingAfterLead % 2 === 1;
+                  const pageOffset = (safePage - 1) * PAGE_SIZE;
 
-                  const isLeadStory = safePage === 1 && idx === 0 && pagedNodes.length > 1;
+                  return pagedNodes.map((node, idx) => {
+                    const conflictNote =
+                      typeof node.metrics?.conflict_note === "string"
+                        ? node.metrics.conflict_note
+                        : null;
+                    const isLinked = Boolean(linkedIds[node.id]);
 
-                  return (
-                    <motion.li
-                      key={node.topic_key}
-                      initial={
-                        reducedMotion
-                          ? false
-                          : { opacity: 0, y: 8, scale: 0.99 }
-                      }
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
-                      transition={{
-                        duration: 0.2,
-                        delay: Math.min(idx * 0.03, 0.15),
-                      }}
-                      className={cn(
-                        "surface-card flex flex-col justify-between gap-3 transition-colors hover:border-[var(--border-default)]",
-                        isLeadStory
-                          ? "border-white/[0.13] bg-[#0f0f14] p-5 lg:col-span-2"
-                          : "p-4",
-                      )}
-                    >
-                      <div className="space-y-2.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <Badge variant={badgeForStatus(node.status)}>
-                              {node.status}
-                            </Badge>
-                            <Badge variant="neutral">{node.category}</Badge>
-                            <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
-                              {Math.round(node.confidence * 100)}% conf ·{" "}
-                              {node.corroboration_count}× src
+                    const isLeadStory = hasLead && idx === 0;
+                    const isClosingFeature =
+                      hasClosingFeature && idx === pagedNodes.length - 1 && !isLeadStory;
+                    const isWideSpread = isLeadStory || isClosingFeature;
+                    const issueNum = String(pageOffset + idx + 1).padStart(2, "0");
+
+                    return (
+                      <motion.li
+                        key={node.topic_key}
+                        initial={
+                          reducedMotion
+                            ? false
+                            : { opacity: 0, y: 8, scale: 0.99 }
+                        }
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        transition={{
+                          duration: 0.2,
+                          delay: Math.min(idx * 0.03, 0.15),
+                        }}
+                        className={cn(
+                          "surface-card group relative flex flex-col justify-between gap-4 overflow-hidden transition-colors hover:border-[var(--accent-signal)]/35",
+                          isWideSpread
+                            ? "border-white/[0.12] bg-gradient-to-br from-[#101118] via-[#0d0e14] to-[#0a0b10] p-5 sm:p-6 lg:col-span-2"
+                            : "border-white/[0.08] bg-[#0c0d12]/92 p-4 sm:p-5",
+                        )}
+                      >
+                        {/* Subtle architectural registration mark on featured spreads */}
+                        {isWideSpread && (
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute right-3.5 top-2.5 select-none font-mono text-[11px] text-white/15"
+                          >
+                            +
+                          </span>
+                        )}
+
+                        <div className="space-y-3">
+                          {/* Editorial Dateline & Issue Number */}
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] pb-2.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="font-mono text-[10px] tracking-[0.16em] text-[var(--accent-soft)]/80">
+                                NO. {issueNum}
+                              </span>
+                              {isLeadStory && (
+                                <span className="font-hand text-[17px] leading-none text-[var(--accent-soft)]">
+                                  lead dispatch
+                                </span>
+                              )}
+                              {isClosingFeature && (
+                                <span className="font-hand text-[17px] leading-none text-[var(--accent-soft)]">
+                                  featured brief
+                                </span>
+                              )}
+                              <Badge variant={badgeForStatus(node.status)}>
+                                {node.status}
+                              </Badge>
+                              <Badge variant="neutral">{node.category}</Badge>
+                              <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                                {Math.round(node.confidence * 100)}% conf ·{" "}
+                                {node.corroboration_count}× src
+                              </span>
+                            </div>
+                            <span className="font-mono-tabular text-[10.5px] tracking-wide text-[var(--text-muted)]">
+                              {node.last_updated}
                             </span>
                           </div>
-                          <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
-                            {node.last_updated}
-                          </span>
-                        </div>
 
-                        <h2 className="break-words text-sm font-semibold leading-snug text-[var(--text-primary)]">
-                          {node.title}
-                        </h2>
+                          {/* Wide magazine spread vs balanced paired column */}
+                          <div
+                            className={cn(
+                              isWideSpread
+                                ? "grid grid-cols-1 gap-5 lg:grid-cols-[1.35fr_1fr] lg:items-start"
+                                : "space-y-3",
+                            )}
+                          >
+                            <div className="space-y-2.5">
+                              <h2
+                                className={cn(
+                                  "font-editorial break-words font-normal text-[var(--text-primary)] transition-colors group-hover:text-white",
+                                  isLeadStory
+                                    ? "text-[25px] leading-[1.12] tracking-[-0.015em] sm:text-[29px]"
+                                    : isClosingFeature
+                                      ? "text-[22px] leading-[1.16] tracking-[-0.012em] sm:text-[25px]"
+                                      : "text-[21px] leading-[1.18] tracking-[-0.01em]",
+                                )}
+                              >
+                                {node.title}
+                              </h2>
 
-                        <p className="break-words text-[13px] leading-relaxed text-[var(--text-secondary)]">
-                          {node.summary}
-                        </p>
+                              <p
+                                className={cn(
+                                  "break-words text-[var(--text-secondary)]",
+                                  isLeadStory
+                                    ? "text-[14px] leading-[1.68]"
+                                    : "text-[13px] leading-[1.62]",
+                                )}
+                              >
+                                {node.summary}
+                              </p>
 
-                        {conflictNote && (
-                          <div className="rounded-md bg-[var(--status-warning-bg)] px-2.5 py-1.5 text-xs text-[#fcd34d]">
-                            Contested Spec Diff: {conflictNote}
-                          </div>
-                        )}
+                              {conflictNote && (
+                                <div className="rounded-md border border-[var(--status-warning)]/25 bg-[var(--status-warning-bg)] px-2.5 py-1.5 text-xs text-[#fcd34d]">
+                                  Contested Spec Diff: {conflictNote}
+                                </div>
+                              )}
 
-                        {node.personal_relevance && (
-                          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/55 px-2.5 py-1.5 text-xs text-[var(--text-secondary)]">
-                            <span className="font-medium text-[var(--text-primary)]">Personal impact:</span>{" "}
-                            {node.personal_relevance}
-                          </div>
-                        )}
-
-                        {node.key_facts.length > 0 && (
-                          <ul className="space-y-1 border-t border-[var(--border-subtle)] pt-2 text-xs text-[var(--text-secondary)]">
-                            {node.key_facts.slice(0, 3).map((kf, fi) => (
-                              <li key={fi} className="leading-snug">
-                                <span className="mr-1.5 font-mono-tabular text-[11px] text-[var(--text-muted)]">
-                                  [{kf.date || "—"}]
-                                </span>
-                                <span className="break-words">{kf.fact}</span>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-
-                        {node.sources.length > 0 && (
-                          <ul className="space-y-1 border-t border-[var(--border-subtle)] pt-2 text-xs">
-                            {node.sources.slice(0, 2).map((src, si) => (
-                              <li key={`${src.url}-${si}`} className="min-w-0">
-                                <a
-                                  href={src.url}
-                                  target="_blank"
-                                  rel="noreferrer"
-                                  className="inline-flex max-w-full items-center gap-1.5 font-medium text-[var(--accent-soft)] hover:underline"
-                                >
-                                  <ExternalLink className="size-3 shrink-0" />
-                                  <span className="truncate">
-                                    {src.domain} — {src.title}
+                              {node.personal_relevance && (
+                                <div className="border-l-2 border-[var(--accent-signal)]/55 bg-white/[0.02] py-1.5 pl-3 pr-2.5 text-xs leading-relaxed text-[var(--text-secondary)]">
+                                  <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--accent-soft)]">
+                                    Personal impact
                                   </span>
-                                </a>
-                              </li>
-                            ))}
-                          </ul>
-                        )}
-                      </div>
+                                  <p className="mt-0.5 text-[var(--text-primary)]/90">
+                                    {node.personal_relevance}
+                                  </p>
+                                </div>
+                              )}
+                            </div>
 
-                      {/* Balanced Action Footer */}
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => void updateNodeStatus(node.id, "verified")}
-                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 text-[11px] font-medium text-[#86efac] transition-colors hover:border-[var(--status-success)]/60"
-                          >
-                            <Check className="size-3" />
-                            <span>Verify</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void updateNodeStatus(node.id, "contested")}
-                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 text-[11px] font-medium text-[#fcd34d] transition-colors hover:border-[var(--status-warning)]/60"
-                          >
-                            <ShieldAlert className="size-3" />
-                            <span>Contest</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setLinkedIds((prev) => ({ ...prev, [node.id]: true }));
-                              void linkNodeEdge(node.id);
-                            }}
-                            className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-signal)] hover:text-[var(--text-primary)]"
-                          >
-                            <GitCommitHorizontal className="size-3" />
-                            <span>{isLinked ? "Linked" : "Link Edge"}</span>
-                          </button>
+                            {(node.key_facts.length > 0 || node.sources.length > 0) && (
+                              <div
+                                className={cn(
+                                  "space-y-2.5",
+                                  isWideSpread
+                                    ? "lg:border-l lg:border-white/[0.07] lg:pl-5"
+                                    : "border-t border-white/[0.06] pt-2.5",
+                                )}
+                              >
+                                {node.key_facts.length > 0 && (
+                                  <div className="space-y-1.5">
+                                    <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--text-muted)]">
+                                      Key Signals
+                                    </span>
+                                    <ul className="space-y-1.5 text-xs text-[var(--text-secondary)]">
+                                      {node.key_facts.slice(0, 3).map((kf, fi) => (
+                                        <li key={fi} className="flex items-start gap-2 leading-snug">
+                                          <span className="mt-1.5 size-1 shrink-0 rounded-full bg-[var(--accent-signal)]/75" />
+                                          <span className="min-w-0 break-words">
+                                            <span className="mr-1.5 font-mono-tabular text-[10.5px] text-[var(--text-muted)]">
+                                              [{kf.date || "—"}]
+                                            </span>
+                                            {kf.fact}
+                                          </span>
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  </div>
+                                )}
+
+                                {node.sources.length > 0 && (
+                                  <ul className="space-y-1 border-t border-white/[0.06] pt-2 text-xs">
+                                    {node.sources.slice(0, 2).map((src, si) => (
+                                      <li key={`${src.url}-${si}`} className="min-w-0">
+                                        <a
+                                          href={src.url}
+                                          target="_blank"
+                                          rel="noreferrer"
+                                          className="inline-flex max-w-full items-center gap-1.5 font-medium text-[var(--accent-soft)] hover:text-white hover:underline"
+                                        >
+                                          <ExternalLink className="size-3 shrink-0 opacity-75" />
+                                          <span className="truncate">
+                                            {src.domain} — {src.title}
+                                          </span>
+                                        </a>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                )}
+                              </div>
+                            )}
+                          </div>
                         </div>
 
-                        <div className="flex items-center gap-1.5">
-                          {onAskFriday && (
+                        {/* Balanced Action Footer */}
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-3">
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <button
                               type="button"
-                              onClick={() =>
-                                onAskFriday(
-                                  `Analyze this crawled briefing and what it means for my setup:\nTitle: ${node.title}\nSummary: ${node.summary}\nPersonal impact: ${node.personal_relevance}`,
-                                )
-                              }
-                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--accent-signal)]/40 bg-[var(--accent-signal)]/12 px-2.5 text-[11px] font-medium text-[var(--accent-soft)] transition-colors hover:bg-[var(--accent-signal)]/22"
+                              onClick={() => void updateNodeStatus(node.id, "verified")}
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/[0.08] bg-[var(--bg-base)]/80 px-2.5 text-[11px] font-medium text-[#86efac] transition-colors hover:border-[var(--status-success)]/60"
                             >
-                              <MessageSquare className="size-3" />
-                              <span>Ask Friday</span>
+                              <Check className="size-3" />
+                              <span>Verify</span>
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => void updateNodeStatus(node.id, "archived")}
-                            title="Archive (reversible)"
-                            aria-label={`Archive ${node.title}`}
-                            className="inline-flex size-8 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-muted)] transition-colors hover:border-amber-500/50 hover:text-amber-300"
-                          >
-                            <Archive className="size-3.5" />
-                          </button>
+                            <button
+                              type="button"
+                              onClick={() => void updateNodeStatus(node.id, "contested")}
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/[0.08] bg-[var(--bg-base)]/80 px-2.5 text-[11px] font-medium text-[#fcd34d] transition-colors hover:border-[var(--status-warning)]/60"
+                            >
+                              <ShieldAlert className="size-3" />
+                              <span>Contest</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setLinkedIds((prev) => ({ ...prev, [node.id]: true }));
+                                void linkNodeEdge(node.id);
+                              }}
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/[0.08] bg-[var(--bg-base)]/80 px-2.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-signal)] hover:text-[var(--text-primary)]"
+                            >
+                              <GitCommitHorizontal className="size-3" />
+                              <span>{isLinked ? "Linked" : "Link Edge"}</span>
+                            </button>
+                          </div>
+
+                          <div className="flex items-center gap-1.5">
+                            {onAskFriday && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onAskFriday(
+                                    `Analyze this crawled briefing and what it means for my setup:\nTitle: ${node.title}\nSummary: ${node.summary}\nPersonal impact: ${node.personal_relevance}`,
+                                  )
+                                }
+                                className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--accent-signal)]/40 bg-[var(--accent-signal)]/12 px-2.5 text-[11px] font-medium text-[var(--accent-soft)] transition-colors hover:bg-[var(--accent-signal)]/22"
+                              >
+                                <MessageSquare className="size-3" />
+                                <span>Ask Friday</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => void updateNodeStatus(node.id, "archived")}
+                              title="Archive (reversible)"
+                              aria-label={`Archive ${node.title}`}
+                              className="inline-flex size-8 items-center justify-center rounded-lg border border-white/[0.08] bg-[var(--bg-base)]/80 text-[var(--text-muted)] transition-colors hover:border-white/25 hover:text-white"
+                            >
+                              <Archive className="size-3.5" />
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    </motion.li>
-                  );
-                })}
+                      </motion.li>
+                    );
+                  });
+                })()}
               </ul>
 
               <PaginationControls

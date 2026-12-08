@@ -298,25 +298,25 @@ export const SpiderCrawlerCursor = React.memo(function SpiderCrawlerCursor() {
         const excess = distToPtr - standoff;
         const dirX = dxToPtr / distToPtr;
         const dirY = dyToPtr / distToPtr;
-        // Critically damped agile steering
-        const pull = Math.min(1250, excess * 14.5);
-        vx += (dirX * pull - vx * 9.5) * dt;
-        vy += (dirY * pull - vy * 9.5) * dt;
+        // Brisk, agile critically-damped steering
+        const pull = Math.min(2150, excess * 24.5);
+        vx += (dirX * pull - vx * 8.2) * dt;
+        vy += (dirY * pull - vy * 8.2) * dt;
 
         // Subtle silk dragline when sprinting across the viewport
         if (distToPtr > 120) {
-          silkAlpha = Math.min(0.24, silkAlpha + dt * 1.2);
+          silkAlpha = Math.min(0.24, silkAlpha + dt * 1.4);
         } else {
-          silkAlpha = Math.max(0, silkAlpha - dt * 1.4);
+          silkAlpha = Math.max(0, silkAlpha - dt * 1.6);
           if (silkAlpha <= 0.01) {
             silkAnchorX = bodyX;
             silkAnchorY = bodyY;
           }
         }
       } else {
-        vx *= Math.exp(-14 * dt);
-        vy *= Math.exp(-14 * dt);
-        silkAlpha = Math.max(0, silkAlpha - dt * 1.8);
+        vx *= Math.exp(-15 * dt);
+        vy *= Math.exp(-15 * dt);
+        silkAlpha = Math.max(0, silkAlpha - dt * 2.0);
       }
 
       bodyX += vx * dt;
@@ -326,14 +326,14 @@ export const SpiderCrawlerCursor = React.memo(function SpiderCrawlerCursor() {
       if (distToPtr > 8) {
         const desiredHeading = Math.atan2(dyToPtr, dxToPtr);
         const diff = wrapAngle(desiredHeading - heading);
-        heading = wrapAngle(heading + diff * Math.min(1, dt * (speed > 20 ? 11 : 5.5)));
+        heading = wrapAngle(heading + diff * Math.min(1, dt * (speed > 20 ? 16 : 8)));
       }
 
       palpFlare = Math.max(0, palpFlare - dt * 4.5);
 
-      // Update alternating tetrapod gait
-      const strideLeadX = Math.max(-14, Math.min(14, vx * 0.075));
-      const strideLeadY = Math.max(-14, Math.min(14, vy * 0.075));
+      // Update alternating tetrapod gait (snappy scurry cadence)
+      const strideLeadX = Math.max(-18, Math.min(18, vx * 0.08));
+      const strideLeadY = Math.max(-18, Math.min(18, vy * 0.08));
       const groupStepping = [false, false];
       for (const leg of legs) {
         if (leg.stepping) groupStepping[leg.spec.gaitGroup] = true;
@@ -360,13 +360,13 @@ export const SpiderCrawlerCursor = React.memo(function SpiderCrawlerCursor() {
           }
         } else {
           const drift = Math.hypot(ix - leg.footX, iy - leg.footY);
-          const threshold = 13.5 + (leg.spec.index === 0 || leg.spec.index === 3 ? 2.5 : 0);
+          const threshold = 11.5 + (leg.spec.index === 0 || leg.spec.index === 3 ? 2 : 0);
           const oppositeGroup = leg.spec.gaitGroup === 0 ? 1 : 0;
-          const emergency = drift > threshold * 1.75;
+          const emergency = drift > threshold * 1.6;
           if ((drift > threshold && !groupStepping[oppositeGroup]) || emergency) {
             leg.stepping = true;
             leg.stepProgress = 0;
-            leg.stepDuration = Math.max(0.06, Math.min(0.125, 0.12 - speed * 0.00012));
+            leg.stepDuration = Math.max(0.04, Math.min(0.086, 0.084 - speed * 0.00009));
             leg.startX = leg.footX;
             leg.startY = leg.footY;
             leg.targetX = ix;
