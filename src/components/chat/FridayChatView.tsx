@@ -1023,6 +1023,25 @@ export function FridayChatView({
     [onAuthRequired],
   );
 
+  const handleUpdateMessageNote = React.useCallback(
+    (msgId: string, note: string) => {
+      if (!activeThread) return;
+      setThreads((prev) =>
+        prev.map((th) =>
+          th.id !== activeThread.id
+            ? th
+            : {
+                ...th,
+                messages: th.messages.map((m) =>
+                  m.id === msgId ? { ...m, personalNote: note || undefined } : m,
+                ),
+              },
+        ),
+      );
+    },
+    [activeThread],
+  );
+
   const handleToggleMemory = React.useCallback(
     () => setIncludeMemory((p) => !p),
     [],
@@ -1177,8 +1196,9 @@ export function FridayChatView({
 
       {/* Main Chat Column */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {/* Main Room Sub-Header */}
-        <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-1)]/60 px-3 sm:px-5">
+        {/* Floating Sculpted Studio Top Dock */}
+        <header className="flex shrink-0 items-center justify-between gap-2 px-3 py-2 sm:px-5">
+          <div className="floating-studio-dock flex min-w-0 flex-1 items-center justify-between gap-2 rounded-2xl px-2.5 py-1.5">
           <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
@@ -1399,6 +1419,7 @@ export function FridayChatView({
               <span>Voice</span>
             </button>
           </div>
+          </div>
         </header>
 
         {/* Collapsible Persistent Token Usage Strip */}
@@ -1532,13 +1553,31 @@ export function FridayChatView({
                 </svg>,
               ];
               const starterTags = ["RISET", "RENCANA", "EKSPLORASI", "ANALISIS"];
+              const editionStamp = new Intl.DateTimeFormat("en-GB", {
+                day: "2-digit",
+                month: "short",
+                timeZone: "Asia/Jakarta",
+              })
+                .format(new Date())
+                .toUpperCase();
               return (
                 <motion.div
                   initial={reducedMotion ? false : { opacity: 0, y: 10 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ duration: 0.28, ease: "easeOut" }}
-                  className="mx-auto flex w-full max-w-4xl flex-col py-6 sm:py-10"
+                  className="relative mx-auto flex w-full max-w-4xl flex-col py-6 sm:py-10"
                 >
+                  {/* Subtle architectural registration marks */}
+                  <span aria-hidden="true" className="pointer-events-none absolute -left-2 top-2 select-none font-mono text-[11px] text-white/15">
+                    +
+                  </span>
+                  <span aria-hidden="true" className="pointer-events-none absolute -right-2 top-2 select-none font-mono text-[11px] text-white/15">
+                    +
+                  </span>
+                  <div className="mb-3 flex items-center justify-between font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--text-muted)]">
+                    <span>AOI STUDIO · EDITION {editionStamp}</span>
+                    <span>WIB · PERSONAL INTELLIGENCE</span>
+                  </div>
                   <div className="flex flex-col items-start gap-5 sm:flex-row sm:items-center sm:justify-between">
                     <div className="space-y-2 text-left">
                       <div className="flex flex-wrap items-center gap-2.5">
@@ -1637,6 +1676,7 @@ export function FridayChatView({
                   onRegenerate={handleRegenerate}
                   onPushToPocketDock={handlePushMessageToPocketDock}
                   onSaveToBrain={(m) => void handleSaveMessageToBrain(m)}
+                  onUpdateNote={handleUpdateMessageNote}
                   onPinCard={handlePinCard}
                   onOpenArtifact={handleOpenArtifact}
                   onOpenReference={handleOpenReference}

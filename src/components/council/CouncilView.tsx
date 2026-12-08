@@ -1,6 +1,11 @@
 import * as React from "react";
-import { ArrowRight, Play, Users } from "lucide-react";
+import { ArrowRight, Check, Pin, Play, Users } from "lucide-react";
 
+import {
+  loadPinboardCards,
+  savePinboardCards,
+  type PinboardCard,
+} from "@/components/chat/PinboardView";
 import { CouncilArena } from "@/components/council/CouncilArena";
 import { VerdictPushDrawer } from "@/components/council/VerdictPushDrawer";
 import { ApiAuthError, nexusApi } from "@/lib/api";
@@ -34,6 +39,7 @@ export function CouncilView({
   );
   const [errorMessage, setErrorMessage] = React.useState<string | null>(null);
   const [drawerOpen, setDrawerOpen] = React.useState(false);
+  const [pinnedVerdict, setPinnedVerdict] = React.useState(false);
 
   const mountedRef = React.useRef(true);
   const onAuthRequiredRef = React.useRef(onAuthRequired);
@@ -62,6 +68,7 @@ export function CouncilView({
     setRedTeam(null);
     setVerdict(null);
     setDrawerOpen(false);
+    setPinnedVerdict(false);
 
     try {
       await nexusApi.streamCouncil(
@@ -111,7 +118,27 @@ export function CouncilView({
 
   const handleCloseDrawer = React.useCallback(() => {
     setDrawerOpen(false);
+    setPinnedVerdict(false);
   }, []);
+
+  const handlePinVerdictToBoard = React.useCallback(() => {
+    if (!verdict) return;
+    const existing = loadPinboardCards();
+    const nextCard: PinboardCard = {
+      id: `pin-council-${Date.now()}`,
+      title: topic.trim().slice(0, 90) || "Council Verdict",
+      subtitle: verdict.response.slice(0, 240),
+      note: `Council verdict (${verdict.model})`,
+      lane: "Prioritas",
+      tag: "Council",
+      priority: true,
+      done: false,
+      createdAt: Date.now(),
+    };
+    savePinboardCards([nextCard, ...existing]);
+    setPinnedVerdict(true);
+    window.setTimeout(() => setPinnedVerdict(false), 2600);
+  }, [topic, verdict]);
 
   const contextChips = [
     {
@@ -136,11 +163,14 @@ export function CouncilView({
 
   return (
     <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-5 p-4 sm:p-6">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0 space-y-0.5">
-          <h1 className="heading-page flex items-center gap-2 text-[var(--text-primary)]">
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-white/[0.08] pb-4">
+        <div className="min-w-0 space-y-1">
+          <span className="font-hand text-[20px] leading-none text-[var(--accent-soft)]">
+            adversarial symposium
+          </span>
+          <h1 className="font-editorial flex items-center gap-2.5 text-[30px] leading-[1.08] text-[var(--text-primary)] sm:text-[36px]">
             <Users
-              className="size-5 shrink-0 text-[var(--text-secondary)]"
+              className="size-5 shrink-0 text-[var(--accent-soft)]"
               strokeWidth={1.5}
             />
             <span>Council War Room</span>
@@ -152,17 +182,31 @@ export function CouncilView({
         </div>
 
         {verdict && (
-          <button
-            type="button"
-            onClick={() => setDrawerOpen(true)}
-            className="inline-flex h-9 items-center gap-2 rounded-lg border border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] px-3.5 text-[13px] font-medium text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--accent-signal)]"
-          >
-            <span>Push Verdict → PocketDock</span>
-            <ArrowRight
-              className="size-4 text-[var(--accent-soft)]"
-              strokeWidth={1.5}
-            />
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handlePinVerdictToBoard}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/[0.14] bg-[#121319] px-3 text-[12.5px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-signal)]/60"
+            >
+              {pinnedVerdict ? (
+                <Check className="size-3.5 text-emerald-400" strokeWidth={1.8} />
+              ) : (
+                <Pin className="size-3.5 text-[var(--accent-soft)]" strokeWidth={1.6} />
+              )}
+              <span>{pinnedVerdict ? "Pinned to Board" : "Pin Verdict → Board"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(true)}
+              className="inline-flex h-9 items-center gap-2 rounded-lg border border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] px-3.5 text-[13px] font-medium text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--accent-signal)]"
+            >
+              <span>Push Verdict → PocketDock</span>
+              <ArrowRight
+                className="size-4 text-[var(--accent-soft)]"
+                strokeWidth={1.5}
+              />
+            </button>
+          </div>
         )}
       </div>
 

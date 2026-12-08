@@ -106,25 +106,29 @@ export function CouncilArena({
       aria-label="Council Broadsheet Arena"
       className="grid grid-cols-1 gap-4 lg:grid-cols-3 lg:items-stretch"
     >
-      {COLUMNS.map((col) => {
+      {COLUMNS.map((col, idx) => {
         const stage = stageMap[col.key];
         const modelInfo = models[col.modelIndex];
         const isPending = isStreaming && stage === null;
         const activeModelId = stage?.model ?? modelInfo?.id ?? "unassigned";
         const latencyLabel = formatLatency(stage, modelInfo, isStreaming);
         const Icon = col.Icon;
+        const isVerdictCol = col.key === "verdict";
 
         return (
           <article
             key={col.key}
             aria-label={col.title}
-            className="surface-card flex min-h-[300px] min-w-0 flex-col overflow-hidden lg:h-[460px]"
+            className={cn(
+              "surface-card flex min-h-[300px] min-w-0 flex-col overflow-hidden lg:h-[460px]",
+              isVerdictCol && "border-[var(--accent-signal)]/30 bg-[#0e1017]",
+            )}
           >
             <header className="flex shrink-0 items-start gap-3 border-b border-[var(--border-subtle)] p-4">
               <div
                 className={cn(
                   "flex size-9 shrink-0 items-center justify-center rounded-lg border transition-colors duration-150",
-                  isPending
+                  isPending || isVerdictCol
                     ? "border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
                     : stage
                       ? "border-[var(--border-default)] bg-[var(--surface-2)] text-[var(--text-primary)]"
@@ -136,14 +140,14 @@ export function CouncilArena({
 
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs text-[var(--text-muted)]">
-                    {col.roleLabel}
+                  <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[var(--text-muted)]">
+                    0{idx + 1} · {col.roleLabel}
                   </span>
                   {stage?.preview === true && (
                     <Badge variant="warning">[LOCAL PREVIEW]</Badge>
                   )}
                 </div>
-                <h2 className="truncate text-sm font-medium text-[var(--text-primary)]">
+                <h2 className="font-editorial truncate text-[21px] leading-[1.15] text-[var(--text-primary)]">
                   {col.title}
                 </h2>
                 <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono-tabular text-xs">
@@ -168,7 +172,7 @@ export function CouncilArena({
             <ScrollArea className="min-h-0 flex-1">
               <div className="p-4">
                 {stage ? (
-                  <div className="whitespace-pre-wrap text-[13px] leading-relaxed text-[var(--text-primary)]">
+                  <div className="whitespace-pre-wrap text-[13.5px] leading-[1.7] text-[var(--text-primary)]">
                     {stripEmojis(stage.response)}
                   </div>
                 ) : isPending ? (

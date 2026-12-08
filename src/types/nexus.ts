@@ -808,6 +808,7 @@ export type ChatMessageRecord = {
   recallCount?: number;
   latencyMs?: number;
   usage?: ChatExecutionUsage;
+  personalNote?: string;
   status?: "streaming" | "done" | "interrupted" | "error";
 };
 

@@ -276,8 +276,16 @@ export const MessageContent = React.memo(function MessageContent({
     [cleanContent, isStreaming],
   );
 
+  const isLongForm = !isStreaming && cleanContent.length >= 160;
+
   return (
-    <div className="min-w-0 space-y-2.5 text-[14px] leading-relaxed text-[var(--text-primary)]">
+    <div
+      className={
+        isLongForm
+          ? "editorial-longform min-w-0 space-y-3 text-[14px] leading-relaxed text-[var(--text-primary)]"
+          : "min-w-0 space-y-2.5 text-[14px] leading-relaxed text-[var(--text-primary)]"
+      }
+    >
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         // Model and tool output is untrusted: never let it contribute raw HTML nodes.

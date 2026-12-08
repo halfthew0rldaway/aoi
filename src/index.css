@@ -264,8 +264,28 @@
   }
 
   .editorial-rule {
-    background: linear-gradient(90deg, rgba(255, 255, 255, 0.16) 0%, rgba(255, 255, 255, 0.04) 75%, transparent 100%);
+    background: linear-gradient(90deg, rgba(96, 165, 250, 0.28) 0%, rgba(255, 255, 255, 0.06) 65%, transparent 100%);
     height: 1px;
+  }
+
+  .editorial-longform > p:first-of-type {
+    font-size: 15.25px;
+    line-height: 1.74;
+    color: #fafafa;
+  }
+
+  [data-visual-style="classic"] .editorial-longform > p:first-of-type {
+    font-size: 14px;
+    line-height: 1.6;
+    color: var(--text-primary);
+  }
+
+  .floating-studio-dock {
+    background: linear-gradient(180deg, rgba(19, 20, 27, 0.94) 0%, rgba(12, 12, 16, 0.96) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    box-shadow:
+      0 1px 0 rgba(255, 255, 255, 0.06) inset,
+      0 10px 28px -18px rgba(0, 0, 0, 0.9);
   }
 
   @keyframes companion-breathe {

@@ -13,6 +13,7 @@ import {
   Folder,
   Mail,
   Maximize2,
+  PenLine,
   Pin,
   FileText,
   RefreshCw,
@@ -46,6 +47,7 @@ export interface ChatMessageRowProps {
   onRegenerate: () => void;
   onPushToPocketDock: (msg: ChatMessageRecord) => void;
   onSaveToBrain?: (msg: ChatMessageRecord) => void;
+  onUpdateNote?: (msgId: string, note: string) => void;
   onPinCard?: (card: PinnableCardPayload) => void;
   onOpenReference?: (reference: ChatReference) => void;
   onOpenArtifact: (artifact: ArtifactPreviewSelection, messageId?: string) => void;
@@ -76,6 +78,7 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
   onRegenerate,
   onPushToPocketDock,
   onSaveToBrain,
+  onUpdateNote,
   onPinCard,
   onOpenArtifact,
   onOpenReference,
@@ -85,6 +88,11 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
   const isUser = msg.role === "user";
   const isStreamingMsg = msg.status === "streaming";
   const [usageExpanded, setUsageExpanded] = React.useState(false);
+  const [editingNote, setEditingNote] = React.useState(false);
+  const [noteDraft, setNoteDraft] = React.useState(msg.personalNote ?? "");
+  React.useEffect(() => {
+    setNoteDraft(msg.personalNote ?? "");
+  }, [msg.personalNote]);
   const sourceReferences = msg.references?.filter((reference) => !msg.content.includes("#aoi-ref-" + reference.id)) ?? [];
   const featuredFile = !isStreamingMsg ? sourceReferences.find((reference) => (
     (reference.kind === "drive_file" || reference.kind === "google_doc") && reference.mime_type
@@ -290,12 +298,18 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
             </button>
           )}
           {onOpenReference && msg.references && msg.references.length > 0 && (
-            <div aria-label="Source references" className="flex min-w-0 flex-wrap gap-1.5">
+            <div
+              aria-label="Source references"
+              className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-xl border border-white/[0.07] bg-[#0c0d12]/80 px-3 py-2"
+            >
+              <span className="mr-1 font-mono text-[9.5px] uppercase tracking-[0.14em] text-[var(--text-muted)]">
+                Sources ({msg.references.length})
+              </span>
               {(isStreamingMsg ? msg.references : sourceReferences.filter((ref) => ref.id !== featuredFile?.id))
                 .slice(0, 6).map((reference) => (
                 <button key={reference.id} type="button" onClick={() => onOpenReference(reference)}
                   title={reference.title}
-                  className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-[var(--border-subtle)] px-2 py-1 text-xs text-[var(--accent-soft)] hover:text-white">
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-white/[0.09] bg-white/[0.025] px-2 py-1 text-xs text-[var(--accent-soft)] transition-colors hover:border-[var(--accent-signal)]/50 hover:text-white">
                   {reference.kind === "drive_folder" ? <Folder className="size-3 shrink-0" aria-hidden="true" />
                     : reference.kind === "gmail_message" ? <Mail className="size-3 shrink-0" aria-hidden="true" />
                       : <FileText className="size-3 shrink-0" aria-hidden="true" />}
@@ -347,6 +361,45 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
                 </div>
               ))}
             </section>
+          )}
+
+          {/* Inline Personal Handwritten Margin Note */}
+          {!isStreamingMsg && (editingNote || msg.personalNote) && (
+            <div className="border-l-2 border-[var(--accent-signal)]/45 pl-3">
+              {editingNote ? (
+                <input
+                  type="text"
+                  autoFocus
+                  value={noteDraft}
+                  onChange={(e) => setNoteDraft(e.target.value)}
+                  placeholder="Jot a margin note (Enter to save)..."
+                  aria-label="Personal margin note"
+                  onBlur={() => {
+                    onUpdateNote?.(msg.id, noteDraft.trim());
+                    setEditingNote(false);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      onUpdateNote?.(msg.id, noteDraft.trim());
+                      setEditingNote(false);
+                    } else if (e.key === "Escape") {
+                      setNoteDraft(msg.personalNote ?? "");
+                      setEditingNote(false);
+                    }
+                  }}
+                  className="w-full max-w-xl rounded-md border border-[var(--accent-signal)]/40 bg-[#0c0e15] px-2.5 py-1 text-xs text-[var(--accent-soft)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                />
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setEditingNote(true)}
+                  title="Click to edit margin note"
+                  className="text-left font-hand text-[19px] leading-snug text-[var(--accent-soft)] hover:text-[#93c5fd]"
+                >
+                  ↳ {msg.personalNote}
+                </button>
+              )}
+            </div>
           )}
 
           {/* Message Actions */}
@@ -413,6 +466,17 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
                 </button>
               )}
 
+              {onUpdateNote && (
+                <button
+                  type="button"
+                  onClick={() => setEditingNote(true)}
+                  className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
+                >
+                  <PenLine className="size-3" strokeWidth={1.5} />
+                  <span>{msg.personalNote ? "Edit Note" : "Add Note"}</span>
+                </button>
+              )}
+
               {onPinCard && (
                 <button
                   type="button"
@@ -426,6 +490,7 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
                     onPinCard({
                       title: firstLine || "Friday Insight",
                       subtitle: msg.content.replace(/```[\s\S]*?```/g, "").trim().slice(0, 220),
+                      note: msg.personalNote,
                       tag: "Chat",
                     });
                   }}

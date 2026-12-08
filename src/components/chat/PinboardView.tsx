@@ -419,7 +419,13 @@ export function PinboardView({
       )}
 
       {/* Board Canvas / Grid */}
-      <div className="min-h-0 flex-1 overflow-auto p-4 sm:p-6">
+      <div className="relative min-h-0 flex-1 overflow-auto p-4 sm:p-6">
+        <span aria-hidden="true" className="pointer-events-none absolute left-3 top-2 select-none font-mono text-[11px] text-white/15">
+          +
+        </span>
+        <span aria-hidden="true" className="pointer-events-none absolute right-3 top-2 select-none font-mono text-[11px] text-white/15">
+          +
+        </span>
         {filteredCards.length === 0 ? (
           <div className="mx-auto flex max-w-md flex-col items-center justify-center rounded-2xl border border-dashed border-white/[0.12] bg-[#0e0e13]/70 p-8 text-center">
             <span className="font-hand text-[24px] text-[var(--editorial-warm)]">
