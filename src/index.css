@@ -245,6 +245,10 @@
     background-image: none;
   }
 
+  [data-visual-style="classic"] .ascii-dither-backdrop {
+    display: none;
+  }
+
   .sculpted-composer {
     position: relative;
     background: linear-gradient(180deg, rgba(20, 20, 26, 0.96) 0%, rgba(12, 12, 16, 0.99) 100%);

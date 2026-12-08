@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 
 import { MediaEmbedFrame } from "@/components/media/MediaEmbedFrame";
+import { AsciiDitherBackdrop } from "@/components/ui/AsciiDitherBackdrop";
 import {
   DitherBackground,
   MusicPlayer,
@@ -235,8 +236,9 @@ export function StudioMediaDeck() {
       onDragLeave={() => setDragging(false)}
       onDrop={handleDrop}
       onPaste={handlePaste}
-      className="bg-studio-grid flex min-h-0 flex-1 flex-col overflow-auto p-4 sm:p-6"
+      className="bg-studio-grid relative flex min-h-0 flex-1 flex-col overflow-auto p-4 sm:p-6"
     >
+      <AsciiDitherBackdrop imageUrl={activeSlot?.artwork} opacity={0.34} />
       <input
         ref={fileInputRef}
         type="file"
@@ -249,7 +251,7 @@ export function StudioMediaDeck() {
         }}
       />
 
-      <div className="mx-auto flex w-full max-w-5xl flex-col gap-5">
+      <div className="relative z-10 mx-auto flex w-full max-w-5xl flex-col gap-5">
         {/* Editorial Deck Masthead */}
         <div className="flex flex-wrap items-end justify-between gap-3 border-b border-white/[0.08] pb-3.5">
           <div className="space-y-0.5">

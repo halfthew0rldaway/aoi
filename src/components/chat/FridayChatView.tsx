@@ -43,6 +43,7 @@ import {
   type StoredArtifactPreview,
 } from "@/components/chat/chat-storage";
 import { EngineSettingsDrawer } from "@/components/chat/EngineSettingsDrawer";
+import { AsciiDitherBackdrop } from "@/components/ui/AsciiDitherBackdrop";
 import { useFridayVoice } from "@/components/chat/useFridayVoice";
 import { VoiceSessionOverlay } from "@/components/chat/VoiceSessionOverlay";
 import {
@@ -1524,7 +1525,9 @@ export function FridayChatView({
         ) : (
         <>
         {/* Messages Viewport — editorial studio canvas */}
-        <ScrollArea className={cn("min-h-0 flex-1", messages.length === 0 && "bg-studio-grid")}>
+        <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+        <AsciiDitherBackdrop opacity={messages.length === 0 ? 0.36 : 0.18} />
+        <ScrollArea className={cn("relative z-10 min-h-0 flex-1", messages.length === 0 && "bg-studio-grid")}>
           <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-6 sm:px-6">
             {messages.length === 0 ? (() => {
               const greeting = getTimeAwareGreeting();
@@ -1706,6 +1709,7 @@ export function FridayChatView({
             <div ref={bottomRef} />
           </div>
         </ScrollArea>
+        </div>
 
         {/* Composer — isolated draft state prevents typing lag across chat history */}
         <ChatComposer

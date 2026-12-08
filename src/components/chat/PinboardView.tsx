@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 
 import type { PinnableCardPayload } from "@/components/chat/AdaptiveResponseBlocks";
+import { AsciiDitherBackdrop } from "@/components/ui/AsciiDitherBackdrop";
 import { cn } from "@/lib/utils";
 
 export interface PinboardCard extends PinnableCardPayload {
@@ -273,9 +274,10 @@ export function PinboardView({
   );
 
   return (
-    <div className="bg-studio-grid flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div className="bg-studio-grid relative flex min-h-0 flex-1 flex-col overflow-hidden">
+      <AsciiDitherBackdrop opacity={0.28} />
       {/* Pinboard Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] bg-[#0c0c10]/90 px-4 py-3 sm:px-6">
+      <div className="relative z-10 flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] bg-[#0c0c10]/90 px-4 py-3 sm:px-6">
         <div className="space-y-0.5">
           <div className="flex items-center gap-2">
             <h2 className="font-hand text-[26px] leading-none text-[var(--editorial-warm)]">
@@ -348,7 +350,7 @@ export function PinboardView({
       </div>
 
       {/* Filter Pills + Quick Creator */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-2 sm:px-6">
+      <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-2 sm:px-6">
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
           {(
             [
@@ -379,7 +381,7 @@ export function PinboardView({
       {adding && (
         <form
           onSubmit={handleAddCard}
-          className="flex flex-wrap items-center gap-2 border-b border-white/[0.08] bg-[#101016] px-4 py-3 sm:px-6"
+          className="relative z-10 flex flex-wrap items-center gap-2 border-b border-white/[0.08] bg-[#101016] px-4 py-3 sm:px-6"
         >
           <input
             type="text"
@@ -419,7 +421,7 @@ export function PinboardView({
       )}
 
       {/* Board Canvas / Grid */}
-      <div className="relative min-h-0 flex-1 overflow-auto p-4 sm:p-6">
+      <div className="relative z-10 min-h-0 flex-1 overflow-auto p-4 sm:p-6">
         <span aria-hidden="true" className="pointer-events-none absolute left-3 top-2 select-none font-mono text-[11px] text-white/15">
           +
         </span>
