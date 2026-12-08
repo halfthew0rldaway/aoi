@@ -61,6 +61,7 @@ const IS_JSDOM =
 
 export const DEFAULT_BACKDROP_IMAGE = "/backdrops/minato-obito.jpg";
 export const CUSTOM_BACKDROP_STORAGE_KEY = "aoi.backdropImage.v1";
+export const BACKDROP_INTENSITY_STORAGE_KEY = "aoi.backdropIntensity.v1";
 const BACKDROP_EVENT = "aoi:backdrop-change";
 
 export function getCustomBackdropImage(): string | null {
@@ -81,6 +82,27 @@ export function setCustomBackdropImage(url: string | null): void {
     window.dispatchEvent(new Event(BACKDROP_EVENT));
   } catch {
     // ignore storage quota errors
+  }
+}
+
+export function getBackdropIntensity(): number {
+  try {
+    const raw = window.localStorage.getItem(BACKDROP_INTENSITY_STORAGE_KEY);
+    if (raw === null) return 1;
+    const parsed = Number(raw);
+    return Number.isFinite(parsed) ? Math.max(0, Math.min(1.4, parsed)) : 1;
+  } catch {
+    return 1;
+  }
+}
+
+export function setBackdropIntensity(val: number): void {
+  try {
+    const clamped = Math.max(0, Math.min(1.4, val));
+    window.localStorage.setItem(BACKDROP_INTENSITY_STORAGE_KEY, String(clamped));
+    window.dispatchEvent(new Event(BACKDROP_EVENT));
+  } catch {
+    // ignore storage errors
   }
 }
 
@@ -198,9 +220,15 @@ export const AsciiDitherBackdrop = React.memo(function AsciiDitherBackdrop({
   const [customUrl, setCustomUrl] = React.useState<string | null>(() =>
     typeof window !== "undefined" ? getCustomBackdropImage() : null,
   );
+  const [intensity, setIntensity] = React.useState<number>(() =>
+    typeof window !== "undefined" ? getBackdropIntensity() : 1,
+  );
 
   React.useEffect(() => {
-    const sync = () => setCustomUrl(getCustomBackdropImage());
+    const sync = () => {
+      setCustomUrl(getCustomBackdropImage());
+      setIntensity(getBackdropIntensity());
+    };
     window.addEventListener(BACKDROP_EVENT, sync);
     window.addEventListener("storage", sync);
     return () => {
@@ -208,6 +236,8 @@ export const AsciiDitherBackdrop = React.memo(function AsciiDitherBackdrop({
       window.removeEventListener("storage", sync);
     };
   }, []);
+
+  const effectiveOpacity = Math.max(0, Math.min(0.95, opacity * intensity));
 
   const effectiveImageUrl = imageUrl || customUrl || DEFAULT_BACKDROP_IMAGE;
   const cfg = React.useMemo(
@@ -384,7 +414,7 @@ export const AsciiDitherBackdrop = React.memo(function AsciiDitherBackdrop({
   return (
     <div
       aria-hidden="true"
-      style={{ opacity }}
+      style={{ opacity: effectiveOpacity }}
       className={cn(
         "ascii-dither-backdrop pointer-events-none absolute inset-0 overflow-hidden",
         className,

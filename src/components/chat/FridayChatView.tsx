@@ -43,7 +43,13 @@ import {
   type StoredArtifactPreview,
 } from "@/components/chat/chat-storage";
 import { EngineSettingsDrawer } from "@/components/chat/EngineSettingsDrawer";
-import { AsciiDitherBackdrop } from "@/components/ui/AsciiDitherBackdrop";
+import {
+  AsciiDitherBackdrop,
+  getBackdropIntensity,
+  getCustomBackdropImage,
+  setBackdropIntensity,
+  setCustomBackdropImage,
+} from "@/components/ui/AsciiDitherBackdrop";
 import {
   getSpiderCursorEnabled,
   setSpiderCursorEnabled,
@@ -183,6 +189,64 @@ export function FridayChatView({
   const [spiderEnabled, setSpiderEnabled] = React.useState<boolean>(() =>
     typeof window !== "undefined" ? getSpiderCursorEnabled() : true,
   );
+  const [atelierOpen, setAtelierOpen] = React.useState(false);
+  const [backdropIntensity, setBackdropIntensityState] = React.useState<number>(() =>
+    typeof window !== "undefined" ? getBackdropIntensity() : 1,
+  );
+  const [hasCustomBackdrop, setHasCustomBackdrop] = React.useState<boolean>(() =>
+    typeof window !== "undefined" ? Boolean(getCustomBackdropImage()) : false,
+  );
+  const atelierRef = React.useRef<HTMLDivElement | null>(null);
+  const atelierFileRef = React.useRef<HTMLInputElement | null>(null);
+
+  // Sync cross-surface events (Ctrl+K Studio toggles, Open in Deck, Pinboard external pins)
+  React.useEffect(() => {
+    const onSurfaceMode = (e: Event) => {
+      const mode = (e as CustomEvent<"chat" | "pinboard" | "deck">).detail;
+      if (mode === "chat" || mode === "pinboard" || mode === "deck") {
+        setSurfaceMode(mode);
+      }
+    };
+    const onVisualStyleToggle = () => {
+      setVisualStyle((prev) => (prev === "editorial" ? "classic" : "editorial"));
+    };
+    const onSpiderChange = () => setSpiderEnabled(getSpiderCursorEnabled());
+    const onBackdropChange = () => {
+      setBackdropIntensityState(getBackdropIntensity());
+      setHasCustomBackdrop(Boolean(getCustomBackdropImage()));
+    };
+    const onPinboardSync = () => setPinboardCards(loadPinboardCards());
+    window.addEventListener("aoi:chat-surface-mode", onSurfaceMode);
+    window.addEventListener("aoi:toggle-visual-style", onVisualStyleToggle);
+    window.addEventListener("aoi:spider-cursor-change", onSpiderChange);
+    window.addEventListener("aoi:backdrop-change", onBackdropChange);
+    window.addEventListener("aoi:pinboard-change", onPinboardSync);
+    return () => {
+      window.removeEventListener("aoi:chat-surface-mode", onSurfaceMode);
+      window.removeEventListener("aoi:toggle-visual-style", onVisualStyleToggle);
+      window.removeEventListener("aoi:spider-cursor-change", onSpiderChange);
+      window.removeEventListener("aoi:backdrop-change", onBackdropChange);
+      window.removeEventListener("aoi:pinboard-change", onPinboardSync);
+    };
+  }, []);
+
+  React.useEffect(() => {
+    if (!atelierOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (atelierRef.current && !atelierRef.current.contains(e.target as Node)) {
+        setAtelierOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setAtelierOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [atelierOpen]);
   const [savedBrainMsgId, setSavedBrainMsgId] = React.useState<string | null>(null);
   const [surfaceMode, setSurfaceMode] = React.useState<"chat" | "pinboard" | "deck">("chat");
   const [pinboardCards, setPinboardCards] = React.useState<PinboardCard[]>(() =>
@@ -1324,41 +1388,161 @@ export function FridayChatView({
               </span>
             )}
 
-            <button
-              type="button"
-              onClick={() =>
-                setVisualStyle((prev) => (prev === "editorial" ? "classic" : "editorial"))
-              }
-              title={`Visual style: ${visualStyle === "editorial" ? "Editorial Studio" : "Classic Compact"} (click to switch)`}
-              aria-label={`Switch visual style (current: ${visualStyle})`}
-              className="hidden h-8 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 font-mono text-[10.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:text-[var(--text-primary)] lg:inline-flex"
-            >
-              {visualStyle === "editorial" ? "Studio" : "Classic"}
-            </button>
-            <button
-              type="button"
-              onClick={() => setCompanionHidden((prev) => !prev)}
-              title={companionHidden ? "Show Friday companion" : "Minimize Friday companion"}
-              aria-label={companionHidden ? "Show Friday companion" : "Minimize Friday companion"}
-              aria-pressed={!companionHidden}
-              className="hidden h-8 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 font-mono text-[10.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:text-[var(--text-primary)] xl:inline-flex"
-            >
-              {companionHidden ? "Core: Off" : "Core: On"}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                const next = !spiderEnabled;
-                setSpiderEnabled(next);
-                setSpiderCursorEnabled(next);
-              }}
-              title={spiderEnabled ? "Disable procedural IK spider cursor" : "Enable procedural IK spider cursor"}
-              aria-label={spiderEnabled ? "Disable spider crawler cursor" : "Enable spider crawler cursor"}
-              aria-pressed={spiderEnabled}
-              className="hidden h-8 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 font-mono text-[10.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:text-[var(--text-primary)] xl:inline-flex"
-            >
-              {spiderEnabled ? "Crawler: On" : "Crawler: Off"}
-            </button>
+            <div ref={atelierRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setAtelierOpen((o) => !o)}
+                aria-expanded={atelierOpen}
+                aria-label="Open Studio Atelier controls"
+                title="Studio style, Friday Core, Spider Crawler & Backdrop controls"
+                className={cn(
+                  "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 font-mono text-[10.5px] transition-colors",
+                  atelierOpen
+                    ? "border-[var(--accent-signal)]/55 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]",
+                )}
+              >
+                <span>{visualStyle === "editorial" ? "Studio" : "Classic"}</span>
+                <span className="text-[9px] opacity-70">▾</span>
+              </button>
+
+              {atelierOpen && (
+                <div
+                  role="dialog"
+                  aria-label="Studio Atelier controls"
+                  className="absolute right-0 top-10 z-50 w-64 rounded-xl border border-white/[0.12] bg-[#0d0e14]/98 p-3 shadow-2xl backdrop-blur-md"
+                >
+                  <input
+                    ref={atelierFileRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (file && file.type.startsWith("image/")) {
+                        const reader = new FileReader();
+                        reader.onload = () => {
+                          if (typeof reader.result === "string") {
+                            setCustomBackdropImage(reader.result);
+                            setHasCustomBackdrop(true);
+                          }
+                        };
+                        reader.readAsDataURL(file);
+                      }
+                      e.target.value = "";
+                    }}
+                  />
+                  <div className="mb-2.5 flex items-center justify-between border-b border-white/[0.06] pb-2">
+                    <span className="font-hand text-[18px] leading-none text-[var(--accent-soft)]">
+                      studio atelier
+                    </span>
+                    <span className="font-mono text-[9.5px] uppercase tracking-[0.14em] text-[var(--text-muted)]">
+                      Ctrl+K
+                    </span>
+                  </div>
+
+                  <div className="space-y-2 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[var(--text-secondary)]">Visual Style</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setVisualStyle((prev) =>
+                            prev === "editorial" ? "classic" : "editorial",
+                          )
+                        }
+                        className="rounded-md border border-white/[0.1] bg-[#09090b] px-2 py-0.5 font-mono text-[10.5px] text-[var(--text-primary)] hover:border-[var(--accent-signal)]/50"
+                      >
+                        {visualStyle === "editorial" ? "Editorial" : "Classic"}
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[var(--text-secondary)]">Friday Core</span>
+                      <button
+                        type="button"
+                        onClick={() => setCompanionHidden((prev) => !prev)}
+                        aria-pressed={!companionHidden}
+                        className={cn(
+                          "rounded-md border px-2 py-0.5 font-mono text-[10.5px]",
+                          !companionHidden
+                            ? "border-[var(--accent-signal)]/45 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
+                            : "border-white/[0.1] bg-[#09090b] text-[var(--text-muted)]",
+                        )}
+                      >
+                        {companionHidden ? "Off" : "On"}
+                      </button>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[var(--text-secondary)]">Spider Crawler</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = !spiderEnabled;
+                          setSpiderEnabled(next);
+                          setSpiderCursorEnabled(next);
+                        }}
+                        aria-pressed={spiderEnabled}
+                        className={cn(
+                          "rounded-md border px-2 py-0.5 font-mono text-[10.5px]",
+                          spiderEnabled
+                            ? "border-[var(--accent-signal)]/45 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
+                            : "border-white/[0.1] bg-[#09090b] text-[var(--text-muted)]",
+                        )}
+                      >
+                        {spiderEnabled ? "On" : "Off"}
+                      </button>
+                    </div>
+
+                    <div className="border-t border-white/[0.06] pt-2">
+                      <div className="mb-1 flex items-center justify-between">
+                        <span className="text-[var(--text-secondary)]">Backdrop Intensity</span>
+                        <span className="font-mono-tabular text-[10.5px] text-[var(--text-muted)]">
+                          {Math.round(backdropIntensity * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={140}
+                        step={5}
+                        aria-label="Backdrop intensity"
+                        value={Math.round(backdropIntensity * 100)}
+                        onChange={(e) => {
+                          const next = Number(e.target.value) / 100;
+                          setBackdropIntensityState(next);
+                          setBackdropIntensity(next);
+                        }}
+                        className="h-1.5 w-full cursor-pointer accent-[#3b82f6]"
+                      />
+                    </div>
+
+                    <div className="flex items-center gap-1.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => atelierFileRef.current?.click()}
+                        className="flex-1 rounded-md border border-white/[0.1] bg-[#09090b] px-2 py-1 font-mono text-[10.5px] text-[var(--text-secondary)] hover:border-white/25 hover:text-white"
+                      >
+                        Swap Photo
+                      </button>
+                      {hasCustomBackdrop && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCustomBackdropImage(null);
+                            setHasCustomBackdrop(false);
+                          }}
+                          className="rounded-md border border-white/[0.1] bg-[#09090b] px-2 py-1 font-mono text-[10.5px] text-[var(--text-muted)] hover:text-white"
+                        >
+                          Reset
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </div>
             {latestThreadArtifact && !activeArtifact && (
               <button
                 type="button"

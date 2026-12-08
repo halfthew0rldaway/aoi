@@ -3,11 +3,20 @@ import {
   Activity,
   Brain,
   Compass,
+  Disc3,
+  LayoutGrid,
+  RotateCcw,
   Search,
   Server,
+  Sparkles,
   Stethoscope,
 } from "lucide-react";
 
+import { setCustomBackdropImage } from "@/components/ui/AsciiDitherBackdrop";
+import {
+  getSpiderCursorEnabled,
+  setSpiderCursorEnabled,
+} from "@/components/ui/SpiderCrawlerCursor";
 import { stripEmojis } from "@/lib/humanize";
 import { ApiAuthError, nexusApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
@@ -207,6 +216,92 @@ export function CommandPalette({
           closePalette();
         },
       });
+    }
+
+    const studioActions: Array<{
+      id: string;
+      label: string;
+      meta: string;
+      keywords: string;
+      icon: React.ComponentType<{ className?: string }>;
+      run: () => void;
+    }> = [
+      {
+        id: "action-open-pinboard",
+        label: "Open Session Pinboard",
+        meta: "Studio spatial board (local, 0 tokens)",
+        keywords: "pinboard board cards studio kanvas",
+        icon: LayoutGrid,
+        run: () => {
+          onSelectSurface("chat");
+          window.setTimeout(() => {
+            window.dispatchEvent(new CustomEvent("aoi:chat-surface-mode", { detail: "pinboard" }));
+          }, 0);
+        },
+      },
+      {
+        id: "action-open-deck",
+        label: "Open Studio Media Deck",
+        meta: "Bayer dither player · Spotify & YouTube drop deck",
+        keywords: "media deck music spotify youtube playlist dither",
+        icon: Disc3,
+        run: () => {
+          onSelectSurface("chat");
+          window.setTimeout(() => {
+            window.dispatchEvent(new CustomEvent("aoi:chat-surface-mode", { detail: "deck" }));
+          }, 0);
+        },
+      },
+      {
+        id: "action-toggle-spider",
+        label: "Toggle Spider Crawler Cursor",
+        meta: "Procedural 2-bone IK cursor overlay",
+        keywords: "spider crawler cursor ik toggle",
+        icon: Sparkles,
+        run: () => {
+          setSpiderCursorEnabled(!getSpiderCursorEnabled());
+        },
+      },
+      {
+        id: "action-toggle-style",
+        label: "Switch Studio / Classic Visual Style",
+        meta: "Toggle editorial typography & ambient canvas",
+        keywords: "studio classic editorial theme style toggle",
+        icon: Sparkles,
+        run: () => {
+          window.dispatchEvent(new Event("aoi:toggle-visual-style"));
+        },
+      },
+      {
+        id: "action-reset-backdrop",
+        label: "Reset ASCII Dither Backdrop",
+        meta: "Restore default Minato vs. Obito artwork",
+        keywords: "reset backdrop ascii dither minato obito wallpaper",
+        icon: RotateCcw,
+        run: () => {
+          setCustomBackdropImage(null);
+        },
+      },
+    ];
+
+    for (const action of studioActions) {
+      if (
+        !normalizedQuery ||
+        action.label.toLowerCase().includes(normalizedQuery) ||
+        action.keywords.includes(normalizedQuery)
+      ) {
+        result.push({
+          id: action.id,
+          group: "Actions",
+          label: action.label,
+          meta: action.meta,
+          icon: action.icon,
+          onSelect: () => {
+            action.run();
+            closePalette();
+          },
+        });
+      }
     }
 
     for (const node of nodes) {

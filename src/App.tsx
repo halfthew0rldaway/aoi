@@ -1012,7 +1012,16 @@ export function App() {
           onSubmit={handleTokenSubmit}
           onClose={handleTokenClose}
         />
-        <DockedMediaPlayer />
+        <DockedMediaPlayer
+          onOpenDeck={() => {
+            handleSelectSurface("chat");
+            window.setTimeout(() => {
+              window.dispatchEvent(
+                new CustomEvent("aoi:chat-surface-mode", { detail: "deck" }),
+              );
+            }, 0);
+          }}
+        />
         <SpiderCrawlerCursor />
       </div>
     </TooltipProvider>

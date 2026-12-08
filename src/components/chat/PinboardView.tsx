@@ -46,9 +46,24 @@ export function loadPinboardCards(): PinboardCard[] {
 export function savePinboardCards(cards: PinboardCard[]): void {
   try {
     window.localStorage.setItem(PINBOARD_STORAGE_KEY, JSON.stringify(cards.slice(0, 120)));
+    window.dispatchEvent(new Event("aoi:pinboard-change"));
   } catch {
     // ignore quota errors
   }
+}
+
+export function appendPinboardCard(payload: PinnableCardPayload): PinboardCard {
+  const existing = loadPinboardCards();
+  const nextCard: PinboardCard = {
+    ...payload,
+    id: `pin-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    lane: payload.lane || "Explore",
+    priority: false,
+    done: false,
+    createdAt: Date.now(),
+  };
+  savePinboardCards([nextCard, ...existing]);
+  return nextCard;
 }
 
 export interface PinboardViewProps {
@@ -74,6 +89,8 @@ export function PinboardView({
   const [hasCustomBackdrop, setHasCustomBackdrop] = React.useState<boolean>(() =>
     typeof window !== "undefined" ? Boolean(getCustomBackdropImage()) : false,
   );
+  const [draggingCardId, setDraggingCardId] = React.useState<string | null>(null);
+  const [dragOverLane, setDragOverLane] = React.useState<string | null>(null);
   const backdropInputRef = React.useRef<HTMLInputElement | null>(null);
 
   const handleBackdropFile = (file: File | undefined) => {
@@ -138,8 +155,19 @@ export function PinboardView({
   const renderCard = (card: PinboardCard) => (
     <article
       key={card.id}
+      draggable
+      onDragStart={(e) => {
+        setDraggingCardId(card.id);
+        e.dataTransfer.setData("text/plain", card.id);
+        e.dataTransfer.effectAllowed = "move";
+      }}
+      onDragEnd={() => {
+        setDraggingCardId(null);
+        setDragOverLane(null);
+      }}
       className={cn(
-        "group relative flex flex-col gap-2.5 rounded-xl border bg-[#111116] p-3.5 transition-colors",
+        "group relative flex cursor-grab flex-col gap-2.5 rounded-xl border bg-[#111116] p-3.5 transition-all active:cursor-grabbing",
+        draggingCardId === card.id && "scale-[0.98] opacity-55",
         card.done
           ? "border-white/[0.06] opacity-70"
           : card.priority
@@ -512,7 +540,29 @@ export function PinboardView({
                 <section
                   key={lane}
                   aria-label={`Lane ${lane}`}
-                  className="flex w-[300px] shrink-0 flex-col gap-3 rounded-2xl border border-white/[0.08] bg-[#0d0d12]/85 p-3"
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = "move";
+                    if (dragOverLane !== lane) setDragOverLane(lane);
+                  }}
+                  onDragLeave={() => {
+                    if (dragOverLane === lane) setDragOverLane(null);
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    const droppedId = draggingCardId || e.dataTransfer.getData("text/plain");
+                    if (droppedId) {
+                      updateCard(droppedId, { lane });
+                    }
+                    setDraggingCardId(null);
+                    setDragOverLane(null);
+                  }}
+                  className={cn(
+                    "flex w-[300px] shrink-0 flex-col gap-3 rounded-2xl border bg-[#0d0d12]/85 p-3 transition-colors",
+                    dragOverLane === lane
+                      ? "border-[var(--accent-signal)]/75 bg-[#111522]/90"
+                      : "border-white/[0.08]",
+                  )}
                 >
                   <div className="flex items-center justify-between px-1">
                     <h3 className="font-editorial text-[21px] leading-none text-[var(--text-primary)]">

@@ -13,6 +13,7 @@ import {
   MessageSquare,
   Network,
   Newspaper,
+  Pin,
   RefreshCw,
   Search,
   ShieldAlert,
@@ -21,6 +22,7 @@ import {
 
 import { KnowledgeReviewPanel } from "@/components/intel/KnowledgeReviewPanel";
 import { AiLandscapePanel } from "@/components/intel/AiLandscapePanel";
+import { appendPinboardCard } from "@/components/chat/PinboardView";
 import { IntelOperationsPanel } from "@/components/situation/IntelOperationsPanel";
 import { Badge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -121,6 +123,7 @@ export function IntelFeedView({
   const [customTopic, setCustomTopic] = React.useState("");
   const [page, setPage] = React.useState(1);
   const [linkedIds, setLinkedIds] = React.useState<Record<number, boolean>>({});
+  const [pinnedIds, setPinnedIds] = React.useState<Record<number, boolean>>({});
   const [markets, setMarkets] = React.useState<LiveMarketsResponse | null>(null);
   const [marketsLoading, setMarketsLoading] = React.useState(false);
   const [pendingReviewCount, setPendingReviewCount] = React.useState(0);
@@ -1084,6 +1087,29 @@ export function IntelFeedView({
                           </div>
 
                           <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                appendPinboardCard({
+                                  title: node.title,
+                                  subtitle: node.summary,
+                                  tag: node.category,
+                                  lane: "Riset",
+                                  note: node.personal_relevance || undefined,
+                                  sourceUrl: node.sources[0]?.url,
+                                });
+                                setPinnedIds((prev) => ({ ...prev, [node.id]: true }));
+                              }}
+                              className={cn(
+                                "inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium transition-colors",
+                                pinnedIds[node.id]
+                                  ? "border-[var(--accent-signal)]/55 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
+                                  : "border-white/[0.08] bg-[var(--bg-base)]/80 text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-[var(--accent-soft)]",
+                              )}
+                            >
+                              <Pin className="size-3" />
+                              <span>{pinnedIds[node.id] ? "Pinned" : "Pin → Board"}</span>
+                            </button>
                             {onAskFriday && (
                               <button
                                 type="button"

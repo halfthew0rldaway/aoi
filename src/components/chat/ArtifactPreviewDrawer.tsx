@@ -10,6 +10,7 @@ import {
   Eye,
   FileText,
   Monitor,
+  Pin,
   RotateCcw,
   Smartphone,
   Tablet,
@@ -22,6 +23,7 @@ import {
   type PreviewArtifact,
   type StoredArtifactPreview,
 } from "@/components/chat/chat-storage";
+import { appendPinboardCard } from "@/components/chat/PinboardView";
 import { MediaEmbedFrame } from "@/components/media/MediaEmbedFrame";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -92,10 +94,12 @@ function InlineArtifactPreviewDrawer({
   const [tab, setTab] = React.useState<"preview" | "source">("preview");
   const [viewport, setViewport] = React.useState<ViewportPreset>("desktop");
   const [copied, setCopied] = React.useState(false);
+  const [pinned, setPinned] = React.useState(false);
   const [frameKey, setFrameKey] = React.useState(0);
 
   React.useEffect(() => {
     setTab("preview");
+    setPinned(false);
     setFrameKey((k) => k + 1);
   }, [artifact?.id, artifact?.content]);
 
@@ -301,20 +305,47 @@ function InlineArtifactPreviewDrawer({
       animate={{ x: 0, opacity: 1 }}
       transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
       aria-label="Live artifact preview"
-      className="fixed inset-0 z-40 flex flex-col border-l border-[var(--border-subtle)] bg-[var(--surface-1)] lg:static lg:z-auto lg:h-full lg:w-[48%] lg:min-w-[400px] lg:max-w-[680px] lg:shrink-0"
+      className="fixed inset-0 z-40 flex flex-col border-l border-white/[0.1] bg-[#0c0d12] lg:static lg:z-auto lg:h-full lg:w-[48%] lg:min-w-[400px] lg:max-w-[680px] lg:shrink-0"
     >
       {/* Header */}
-      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4">
-        <div className="flex min-w-0 items-center gap-2">
+      <header className="flex h-13 shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-[#0f1016]/95 px-4">
+        <div className="flex min-w-0 items-center gap-2.5">
           <Badge variant="accent" className="uppercase">
             {artifact.kind}
           </Badge>
-          <h2 className="truncate text-[13px] font-medium text-[var(--text-primary)]">
+          <h2 className="font-editorial truncate text-[20px] leading-none text-[var(--text-primary)]">
             {artifact.title}
           </h2>
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              appendPinboardCard({
+                title: artifact.title,
+                subtitle:
+                  artifact.kind === "url"
+                    ? artifact.content
+                    : artifact.content.slice(0, 180).replace(/\s+/g, " "),
+                tag: `ARTIFACT · ${artifact.kind.toUpperCase()}`,
+                lane: "Explore",
+                sourceUrl: artifact.kind === "url" ? artifact.content : undefined,
+              });
+              setPinned(true);
+            }}
+            aria-label="Pin artifact to Pinboard"
+            title="Pin to Pinboard"
+            className={cn(
+              "inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-xs transition-colors duration-150",
+              pinned
+                ? "border-[var(--accent-signal)]/55 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-[var(--accent-soft)]",
+            )}
+          >
+            <Pin className="size-3.5" strokeWidth={1.5} />
+            <span className="hidden sm:inline">{pinned ? "Pinned" : "Pin"}</span>
+          </button>
           <button
             type="button"
             onClick={() => setFrameKey((k) => k + 1)}
@@ -733,15 +764,31 @@ function StoredArtifactPreviewDrawer({
       animate={{ x: 0, opacity: 1 }}
       transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
       aria-label="Stored artifact preview"
-      className="fixed inset-0 z-40 flex flex-col border-l border-[var(--border-subtle)] bg-[var(--surface-1)] lg:static lg:z-auto lg:h-full lg:w-[48%] lg:min-w-[400px] lg:max-w-[680px] lg:shrink-0"
+      className="fixed inset-0 z-40 flex flex-col border-l border-white/[0.1] bg-[#0c0d12] lg:static lg:z-auto lg:h-full lg:w-[48%] lg:min-w-[400px] lg:max-w-[680px] lg:shrink-0"
     >
-      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4">
-        <div className="flex min-w-0 items-center gap-2">
+      <header className="flex h-13 shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-[#0f1016]/95 px-4">
+        <div className="flex min-w-0 items-center gap-2.5">
           <Badge variant="accent" className="uppercase">{metadata?.format ?? artifact.format}</Badge>
-          <h2 className="truncate text-[13px] font-medium text-[var(--text-primary)]">{metadata?.filename ?? artifact.filename}</h2>
-          {metadata && <span className="hidden shrink-0 text-[11px] text-[var(--text-muted)] sm:inline">{metadata.version > 1 ? `v${metadata.version}` : ""}</span>}
+          <h2 className="font-editorial truncate text-[20px] leading-none text-[var(--text-primary)]">{metadata?.filename ?? artifact.filename}</h2>
+          {metadata && <span className="hidden shrink-0 font-mono text-[10.5px] text-[var(--text-muted)] sm:inline">{metadata.version > 1 ? `v${metadata.version}` : ""}</span>}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => {
+              appendPinboardCard({
+                title: metadata?.filename ?? artifact.filename,
+                subtitle: `Stored ${(metadata?.format ?? artifact.format).toUpperCase()} artifact`,
+                tag: `ARTIFACT · ${(metadata?.format ?? artifact.format).toUpperCase()}`,
+                lane: "Explore",
+              });
+            }}
+            aria-label="Pin stored artifact to Pinboard"
+            title="Pin to Pinboard"
+            className="inline-flex size-8 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-signal)]/50 hover:text-[var(--accent-soft)]"
+          >
+            <Pin className="size-3.5" strokeWidth={1.5} />
+          </button>
           {canUseActions && (
             <>
               {onRequestRevision && <button type="button" onClick={() => onRequestRevision({ ...toChatArtifactMeta(metadata!), source: "stored", messageId: artifact.messageId, threadId: artifact.threadId })} className="hidden h-8 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 text-xs text-[var(--text-secondary)] hover:border-[var(--accent-signal)] hover:text-[var(--text-primary)] sm:inline-flex">Ask Friday to revise</button>}
