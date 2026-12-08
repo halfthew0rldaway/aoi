@@ -59,6 +59,31 @@ const BAYER_8X8 = [
 const IS_JSDOM =
   typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
 
+export const DEFAULT_BACKDROP_IMAGE = "/backdrops/minato-obito.jpg";
+export const CUSTOM_BACKDROP_STORAGE_KEY = "aoi.backdropImage.v1";
+const BACKDROP_EVENT = "aoi:backdrop-change";
+
+export function getCustomBackdropImage(): string | null {
+  try {
+    return window.localStorage.getItem(CUSTOM_BACKDROP_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setCustomBackdropImage(url: string | null): void {
+  try {
+    if (url) {
+      window.localStorage.setItem(CUSTOM_BACKDROP_STORAGE_KEY, url);
+    } else {
+      window.localStorage.removeItem(CUSTOM_BACKDROP_STORAGE_KEY);
+    }
+    window.dispatchEvent(new Event(BACKDROP_EVENT));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export interface AsciiDitherBackdropProps {
   /** Optional subject image URL; falls back to sculptural chiaroscuro light field. */
   imageUrl?: string;
@@ -90,9 +115,12 @@ function buildLuminanceField(
     sample.height = rows;
     const sctx = sample.getContext("2d", { willReadFrequently: true });
     if (sctx) {
+      sctx.fillStyle = "#000000";
+      sctx.fillRect(0, 0, cols, rows);
       const iw = sourceImage.naturalWidth;
       const ih = sourceImage.naturalHeight;
-      const scale = Math.max(cols / iw, rows / ih);
+      // Fit the full subject cleanly inside the viewport (pure black fills outer edges seamlessly)
+      const scale = Math.min(cols / iw, rows / ih) * 1.04;
       const dw = iw * scale;
       const dh = ih * scale;
       sctx.drawImage(sourceImage, (cols - dw) / 2, (rows - dh) / 2, dw, dh);
@@ -102,7 +130,8 @@ function buildLuminanceField(
           const p = i * 4;
           let lum = (0.2126 * data[p] + 0.7152 * data[p + 1] + 0.0722 * data[p + 2]) / 255;
           lum = (lum - 0.5) * contrastFactor + 0.5 + brightOffset;
-          base[i] = Math.max(0, Math.min(1, cfg.invert ? 1 - lum : lum));
+          // Suppress deep black background noise so pure negative space stays clean
+          base[i] = lum < 0.06 ? 0 : Math.max(0, Math.min(1, cfg.invert ? 1 - lum : lum));
         }
       } catch {
         sourceImage = null;
@@ -160,12 +189,27 @@ function buildLuminanceField(
 
 export const AsciiDitherBackdrop = React.memo(function AsciiDitherBackdrop({
   imageUrl,
-  opacity = 0.28,
+  opacity = 0.45,
   config,
   className,
 }: AsciiDitherBackdropProps) {
   const reducedMotion = usePrefersReducedMotion();
   const canvasRef = React.useRef<HTMLCanvasElement | null>(null);
+  const [customUrl, setCustomUrl] = React.useState<string | null>(() =>
+    typeof window !== "undefined" ? getCustomBackdropImage() : null,
+  );
+
+  React.useEffect(() => {
+    const sync = () => setCustomUrl(getCustomBackdropImage());
+    window.addEventListener(BACKDROP_EVENT, sync);
+    window.addEventListener("storage", sync);
+    return () => {
+      window.removeEventListener(BACKDROP_EVENT, sync);
+      window.removeEventListener("storage", sync);
+    };
+  }, []);
+
+  const effectiveImageUrl = imageUrl || customUrl || DEFAULT_BACKDROP_IMAGE;
   const cfg = React.useMemo(
     () => ({ ...MINATO_OBITO_RECIPE, ...config }),
     [config],
@@ -219,9 +263,10 @@ export const AsciiDitherBackdrop = React.memo(function AsciiDitherBackdrop({
       if (cols === 0 || rows === 0) rebuildGrid();
       const cell = Math.max(4, cfg.cellSize);
       const tSec = nowMs * 0.001 * (cfg.animSpeed / 100);
-      const rippleAmp = (cfg.animIntensity / 100) * 1.9;
-      const cx = cols * 0.56;
-      const cy = rows * 0.44;
+      const rippleAmp = (cfg.animIntensity / 100) * 1.85;
+      // Anchor ripple on the central Rasengan energy vortex
+      const cx = cols * 0.49;
+      const cy = rows * 0.5;
       const coverageRatio = Math.max(0, Math.min(1, cfg.coverage / 100));
 
       ctx.clearRect(0, 0, width, height);
@@ -230,32 +275,33 @@ export const AsciiDitherBackdrop = React.memo(function AsciiDitherBackdrop({
       ctx.fillStyle = `rgba(9, 9, 11, ${(cfg.bgOpacity / 100).toFixed(2)})`;
       ctx.fillRect(0, 0, width, height);
 
-      // 3-bucket batched Bayer ordered dither cells (monochrome silver-slate + subtle blue edge highlight)
+      // 3-bucket batched Bayer ordered dither cells (crisp monochrome silver-white + AOI ice-blue highlights)
       const buckets: Array<{ fill: string; rects: number[] }> = [
-        { fill: "rgba(128, 138, 156, 0.24)", rects: [] },
-        { fill: "rgba(176, 190, 214, 0.44)", rects: [] },
-        { fill: "rgba(147, 197, 253, 0.66)", rects: [] },
+        { fill: "rgba(148, 163, 184, 0.42)", rects: [] },
+        { fill: "rgba(226, 232, 240, 0.78)", rects: [] },
+        { fill: "rgba(147, 197, 253, 0.96)", rects: [] },
       ];
 
-      const dotSize = Math.max(2, cell - 2);
+      const dotSize = Math.max(2, cell - 1.5);
       for (let y = 0; y < rows; y += 1) {
         const bRow = (y & 7) << 3;
-        const py = y * cell + 1;
+        const py = y * cell + 0.75;
         for (let x = 0; x < cols; x += 1) {
           const idx = y * cols + x;
           let lum = field[idx];
+          if (lum <= 0.01) continue;
 
           if (cfg.animated && !reducedMotion) {
             const dist = Math.hypot(x - cx, y - cy);
-            const ripple = Math.sin(dist * 0.26 - tSec * 2.15) * rippleAmp;
+            const ripple = Math.sin(dist * 0.24 - tSec * 2.15) * rippleAmp;
             lum = Math.max(0, Math.min(1, lum + ripple));
           }
 
           const threshold = BAYER_8X8[bRow | (x & 7)];
           if (lum <= threshold * (2 - coverageRatio)) continue;
 
-          const tier = lum > 0.72 ? 2 : lum > 0.42 ? 1 : 0;
-          buckets[tier].rects.push(x * cell + 1, py);
+          const tier = lum > 0.74 ? 2 : lum > 0.40 ? 1 : 0;
+          buckets[tier].rects.push(x * cell + 0.75, py);
         }
       }
 
@@ -291,7 +337,7 @@ export const AsciiDitherBackdrop = React.memo(function AsciiDitherBackdrop({
     rebuildGrid();
     schedule();
 
-    if (imageUrl) {
+    if (effectiveImageUrl) {
       const img = new Image();
       img.crossOrigin = "anonymous";
       img.onload = () => {
@@ -301,7 +347,7 @@ export const AsciiDitherBackdrop = React.memo(function AsciiDitherBackdrop({
         lastDrawMs = 0;
         schedule();
       };
-      img.src = imageUrl;
+      img.src = effectiveImageUrl;
     }
 
     const ro = typeof ResizeObserver !== "undefined"
@@ -333,7 +379,7 @@ export const AsciiDitherBackdrop = React.memo(function AsciiDitherBackdrop({
       document.removeEventListener("visibilitychange", onVis);
       if (rafId !== null) window.cancelAnimationFrame(rafId);
     };
-  }, [cfg, imageUrl, reducedMotion]);
+  }, [cfg, effectiveImageUrl, reducedMotion]);
 
   return (
     <div
@@ -349,7 +395,7 @@ export const AsciiDitherBackdrop = React.memo(function AsciiDitherBackdrop({
         className="absolute inset-0"
         style={{
           background:
-            "radial-gradient(ellipse at 55% 42%, transparent 25%, rgba(9, 9, 11, 0.88) 100%)",
+            "radial-gradient(ellipse at 50% 50%, transparent 52%, rgba(9, 9, 11, 0.72) 100%)",
         }}
       />
     </div>

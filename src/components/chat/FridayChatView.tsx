@@ -1526,7 +1526,7 @@ export function FridayChatView({
         <>
         {/* Messages Viewport — editorial studio canvas */}
         <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-        <AsciiDitherBackdrop opacity={messages.length === 0 ? 0.36 : 0.18} />
+        <AsciiDitherBackdrop opacity={messages.length === 0 ? 0.50 : 0.22} />
         <ScrollArea className={cn("relative z-10 min-h-0 flex-1", messages.length === 0 && "bg-studio-grid")}>
           <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-6 sm:px-6">
             {messages.length === 0 ? (() => {

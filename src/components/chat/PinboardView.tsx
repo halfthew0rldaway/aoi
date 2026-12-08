@@ -3,6 +3,7 @@ import {
   Check,
   ExternalLink,
   Heart,
+  ImagePlus,
   LayoutGrid,
   Columns3,
   Plus,
@@ -12,7 +13,11 @@ import {
 } from "lucide-react";
 
 import type { PinnableCardPayload } from "@/components/chat/AdaptiveResponseBlocks";
-import { AsciiDitherBackdrop } from "@/components/ui/AsciiDitherBackdrop";
+import {
+  AsciiDitherBackdrop,
+  getCustomBackdropImage,
+  setCustomBackdropImage,
+} from "@/components/ui/AsciiDitherBackdrop";
 import { cn } from "@/lib/utils";
 
 export interface PinboardCard extends PinnableCardPayload {
@@ -66,6 +71,22 @@ export function PinboardView({
   const [draftTitle, setDraftTitle] = React.useState("");
   const [draftNote, setDraftNote] = React.useState("");
   const [draftLane, setDraftLane] = React.useState<string>("Explore");
+  const [hasCustomBackdrop, setHasCustomBackdrop] = React.useState<boolean>(() =>
+    typeof window !== "undefined" ? Boolean(getCustomBackdropImage()) : false,
+  );
+  const backdropInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  const handleBackdropFile = (file: File | undefined) => {
+    if (!file || !file.type.startsWith("image/")) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setCustomBackdropImage(reader.result);
+        setHasCustomBackdrop(true);
+      }
+    };
+    reader.readAsDataURL(file);
+  };
   const [editingNoteId, setEditingNoteId] = React.useState<string | null>(null);
 
   const filteredCards = React.useMemo(() => {
@@ -275,7 +296,7 @@ export function PinboardView({
 
   return (
     <div className="bg-studio-grid relative flex min-h-0 flex-1 flex-col overflow-hidden">
-      <AsciiDitherBackdrop opacity={0.28} />
+      <AsciiDitherBackdrop opacity={0.52} />
       {/* Pinboard Header */}
       <div className="relative z-10 flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] bg-[#0c0c10]/90 px-4 py-3 sm:px-6">
         <div className="space-y-0.5">
@@ -375,6 +396,40 @@ export function PinboardView({
               {label}
             </button>
           ))}
+        </div>
+
+        <div className="flex items-center gap-1.5 text-[11px]">
+          <input
+            ref={backdropInputRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(e) => {
+              handleBackdropFile(e.target.files?.[0]);
+              e.target.value = "";
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => backdropInputRef.current?.click()}
+            title="Upload custom photo for the ASCII dither backdrop"
+            className="inline-flex items-center gap-1 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-0.5 text-[var(--text-secondary)] transition-colors hover:border-white/20 hover:text-white"
+          >
+            <ImagePlus className="size-3" />
+            <span>Swap Backdrop</span>
+          </button>
+          {hasCustomBackdrop && (
+            <button
+              type="button"
+              onClick={() => {
+                setCustomBackdropImage(null);
+                setHasCustomBackdrop(false);
+              }}
+              className="rounded-full border border-white/[0.08] px-2 py-0.5 text-[var(--text-muted)] hover:text-white"
+            >
+              Reset
+            </button>
+          )}
         </div>
       </div>
 

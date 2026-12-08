@@ -238,7 +238,7 @@ export function StudioMediaDeck() {
       onPaste={handlePaste}
       className="bg-studio-grid relative flex min-h-0 flex-1 flex-col overflow-auto p-4 sm:p-6"
     >
-      <AsciiDitherBackdrop imageUrl={activeSlot?.artwork} opacity={0.34} />
+      <AsciiDitherBackdrop imageUrl={activeSlot?.artwork} opacity={0.48} />
       <input
         ref={fileInputRef}
         type="file"
