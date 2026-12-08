@@ -44,6 +44,10 @@ import {
 } from "@/components/chat/chat-storage";
 import { EngineSettingsDrawer } from "@/components/chat/EngineSettingsDrawer";
 import { AsciiDitherBackdrop } from "@/components/ui/AsciiDitherBackdrop";
+import {
+  getSpiderCursorEnabled,
+  setSpiderCursorEnabled,
+} from "@/components/ui/SpiderCrawlerCursor";
 import { useFridayVoice } from "@/components/chat/useFridayVoice";
 import { VoiceSessionOverlay } from "@/components/chat/VoiceSessionOverlay";
 import {
@@ -176,6 +180,9 @@ export function FridayChatView({
       return false;
     }
   });
+  const [spiderEnabled, setSpiderEnabled] = React.useState<boolean>(() =>
+    typeof window !== "undefined" ? getSpiderCursorEnabled() : true,
+  );
   const [savedBrainMsgId, setSavedBrainMsgId] = React.useState<string | null>(null);
   const [surfaceMode, setSurfaceMode] = React.useState<"chat" | "pinboard" | "deck">("chat");
   const [pinboardCards, setPinboardCards] = React.useState<PinboardCard[]>(() =>
@@ -1337,6 +1344,20 @@ export function FridayChatView({
               className="hidden h-8 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 font-mono text-[10.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:text-[var(--text-primary)] xl:inline-flex"
             >
               {companionHidden ? "Core: Off" : "Core: On"}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const next = !spiderEnabled;
+                setSpiderEnabled(next);
+                setSpiderCursorEnabled(next);
+              }}
+              title={spiderEnabled ? "Disable procedural IK spider cursor" : "Enable procedural IK spider cursor"}
+              aria-label={spiderEnabled ? "Disable spider crawler cursor" : "Enable spider crawler cursor"}
+              aria-pressed={spiderEnabled}
+              className="hidden h-8 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 font-mono text-[10.5px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:text-[var(--text-primary)] xl:inline-flex"
+            >
+              {spiderEnabled ? "Crawler: On" : "Crawler: Off"}
             </button>
             {latestThreadArtifact && !activeArtifact && (
               <button

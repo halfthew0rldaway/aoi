@@ -11,6 +11,7 @@ import { TopBar } from "@/components/shell/TopBar";
 import { MediaPlayerProvider } from "@/contexts/MediaPlayerContext";
 import { useIntelOperations } from "@/hooks/useIntelOperations";
 import { Skeleton } from "@/components/ui/skeleton";
+import { SpiderCrawlerCursor } from "@/components/ui/SpiderCrawlerCursor";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
 import { ApiAuthError, nexusApi, requiresCredentialPrompt, setAuthToken } from "@/lib/api";
@@ -1012,6 +1013,7 @@ export function App() {
           onClose={handleTokenClose}
         />
         <DockedMediaPlayer />
+        <SpiderCrawlerCursor />
       </div>
     </TooltipProvider>
     </MediaPlayerProvider>
