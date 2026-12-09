@@ -32,13 +32,16 @@ Run the following in PowerShell as your usual Windows user. The repository is as
 Set-Location D:\dev\aoi\aoi
 $install = 'D:\dev\aoi\kulon-worker'
 New-Item -ItemType Directory -Force -Path $install | Out-Null
-py -3.11 -m venv "$install\.venv"
-& "$install\.venv\Scripts\python.exe" -m pip install --no-cache-dir httpx psutil keyring requests beautifulsoup4
+$env:UV_CACHE_DIR = "$install\uv-cache"
+$env:UV_PYTHON_INSTALL_DIR = "$install\python"
+uv python install 3.12
+uv venv --python 3.12 "$install\runtime"
+uv pip install --python "$install\runtime\Scripts\python.exe" httpx psutil keyring requests beautifulsoup4
 scp -o StrictHostKeyChecking=yes -o HostKeyAlias=43.134.84.144 ubuntu@100.111.24.88:/usr/local/bin/kulon "$install\kulon.py"
 (Get-FileHash "$install\kulon.py" -Algorithm SHA256).Hash.ToLowerInvariant()
 ```
 
-The deployed crawler was observed at SHA-256 `bc56a261fe8a65cb39cea8af1b8604759f97c7c5888f7d28f1839e6c5137f9dd`. Confirm a changed hash against `sha256sum /usr/local/bin/kulon` over the trusted VPS SSH connection before using it. This crawler uses HTTP requests and HTML parsing, so the worker needs no Chromium installation or imported browser profile.
+The deployed crawler requires Python 3.12 or later and was observed at SHA-256 `bc56a261fe8a65cb39cea8af1b8604759f97c7c5888f7d28f1839e6c5137f9dd`. Confirm a changed hash against `sha256sum /usr/local/bin/kulon` over the trusted VPS SSH connection before using it. This crawler uses HTTP requests and HTML parsing, so the worker needs no Chromium installation or imported browser profile.
 
 Issue a device-only token on the VPS through `POST http://127.0.0.1:18895/api/mesh/campus/devices/campus-windows` using the existing operator Bearer token. Run the following from a private VPS terminal where `FRIDAY_API_TOKEN` is already available from the operator configuration. The response contains the device token once. Keep it out of chat, screenshots and shell history. Reissuing it revokes the previous token and lease.
 
@@ -51,7 +54,7 @@ curl --fail --silent --show-error -X POST \
 Enter the device token and your current KULON login at the hidden prompts. Stop and restart the worker after changing either vault entry.
 
 ```powershell
-$python = 'D:\dev\aoi\kulon-worker\.venv\Scripts\python.exe'
+$python = 'D:\dev\aoi\kulon-worker\runtime\Scripts\python.exe'
 $crawler = 'D:\dev\aoi\kulon-worker\kulon.py'
 $hash = 'bc56a261fe8a65cb39cea8af1b8604759f97c7c5888f7d28f1839e6c5137f9dd'
 & $python worker\kulon_worker.py pair --worker-id campus-windows

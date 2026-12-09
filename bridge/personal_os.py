@@ -2600,6 +2600,15 @@ class PersonalOSEngine:
         deadlines.sort(key=lambda item: (_parse_deadline(item["due_at"]) or _now_wib(), str(item["title"])))
         overdue_deadlines = [item for item in deadlines if item["overdue"]]
         upcoming_deadlines = [item for item in deadlines if not item["overdue"]]
+        campus_preparation: list[dict[str, Any]] = []
+        if store is not None and hasattr(store, "get_campus"):
+            from campus_engine import campus_preparation_candidates
+            from snapshot_store import SnapshotStore
+
+            campus_data = store.get_campus()
+            campus_preparation = campus_preparation_candidates(
+                campus_data, last_success=SnapshotStore.campus_sync_timestamp(campus_data), now=_now_wib(),
+            )
 
         return {
             "ok": True,
@@ -2612,6 +2621,7 @@ class PersonalOSEngine:
             "top_tasks": [task.get("title", task.get("name", "")) for task in open_tasks[:5]],
             "overdue_deadlines": overdue_deadlines[:8],
             "upcoming_deadlines": upcoming_deadlines[:8],
+            "campus_preparation": campus_preparation,
             "overnight_learning": overnight,
             "top_intel": [{"title": n.get("title", ""), "category": n.get("category", "")} for n in intel[:3]],
         }

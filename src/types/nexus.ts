@@ -1770,6 +1770,15 @@ export type PersonalDailyBriefing = {
   top_tasks: string[];
   overdue_deadlines: Array<{ title: string; due_at: string; source_type: string; overdue: boolean }>;
   upcoming_deadlines: Array<{ title: string; due_at: string; source_type: string; overdue: boolean }>;
+  campus_preparation?: Array<{
+    title: string;
+    source_url: string;
+    due_at: string;
+    course: string;
+    observed_at: string;
+    reason: string;
+    suggested_action: string;
+  }>;
   top_intel: Array<{ title: string; category: string }>;
 };
 

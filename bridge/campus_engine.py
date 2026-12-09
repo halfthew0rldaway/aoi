@@ -447,16 +447,23 @@ def evaluate_course_meeting_for_date(
     }
 
 
-def find_campus_activity(campus_data: dict[str, Any] | None, url: str) -> dict[str, Any] | None:
-    from urllib.parse import urlsplit
+def is_campus_activity_url(url: str) -> bool:
+    from urllib.parse import parse_qs, urlsplit
 
     try:
         address = urlsplit(url)
     except ValueError:
-        return None
+        return False
     if address.scheme != "https" or address.netloc != "kuliahonline.undira.ac.id":
-        return None
+        return False
     if address.path not in {"/mod/assign/view.php", "/mod/forum/view.php", "/mod/quiz/view.php"}:
+        return False
+    ids = parse_qs(address.query).get("id", [])
+    return len(ids) == 1 and re.fullmatch(r"[0-9]+", ids[0]) is not None
+
+
+def find_campus_activity(campus_data: dict[str, Any] | None, url: str) -> dict[str, Any] | None:
+    if not is_campus_activity_url(url):
         return None
     for course in (campus_data or {}).get("courses") or []:
         if not isinstance(course, dict):
@@ -505,6 +512,42 @@ def collect_pending_tasks(campus_data: dict[str, Any] | None) -> list[dict[str, 
     # Sort items with explicit ISO deadlines first
     pending.sort(key=lambda x: (0 if x.get("due_iso") else 1, str(x.get("due_iso") or "9999"), x["course"]))
     return pending
+
+
+def campus_preparation_candidates(
+    campus_data: dict[str, Any] | None, *, last_success: float, now: datetime,
+) -> list[dict[str, Any]]:
+    """Offer short-lived preparation using only a recent, dated campus snapshot."""
+    age = now.timestamp() - last_success
+    if not 0 <= age <= 48 * 3600:
+        return []
+    by_url: dict[str, dict[str, Any]] = {}
+    conflicting_urls: set[str] = set()
+    for item in collect_pending_tasks(campus_data):
+        url = item["url"]
+        if not is_campus_activity_url(url):
+            continue
+        try:
+            deadline = datetime.fromisoformat(str(item["due_iso"] or ""))
+        except ValueError:
+            continue
+        if deadline.tzinfo is None:
+            continue
+        current = by_url.get(url)
+        if current and current["due_at"] != deadline:
+            conflicting_urls.add(url)
+        by_url[url] = {"title": item["title"], "source_url": url, "due_at": deadline, "course": item["course"]}
+    due_soon = [
+        item for url, item in by_url.items()
+        if url not in conflicting_urls and now < item["due_at"] <= now + timedelta(hours=48)
+    ]
+    due_soon.sort(key=lambda item: (item["due_at"], item["source_url"]))
+    return [
+        {**item, "due_at": item["due_at"].isoformat(), "observed_at": datetime.fromtimestamp(last_success, WIB).isoformat(),
+         "reason": "KULON reports an open activity due within 48 hours.",
+         "suggested_action": "Review the requirements and prepare a checklist."}
+        for item in due_soon[:3]
+    ]
 
 
 def build_campus_briefing(

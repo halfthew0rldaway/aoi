@@ -549,7 +549,7 @@ def build_router(ctx: AppContext) -> APIRouter:
             compute_mesh=compute_mesh,
         )
 
-    @router.get("/api/os/briefing")
+    @router.get("/api/os/briefing", dependencies=[Depends(require_auth)])
     async def get_os_briefing() -> dict[str, Any]:
         return await asyncio.to_thread(
             personal_os.generate_daily_briefing,

@@ -1639,8 +1639,6 @@ def _discover_openclaw_provider() -> tuple[str, str, list[str]] | None:
         Path.home() / ".openclaw" / "openclaw.json",
     ]
     for path in candidates:
-        if not path.is_file():
-            continue
         try:
             cfg = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
@@ -2046,20 +2044,26 @@ def _build_system_prompt(
             episodes = learner.recall_episodes(last_user_message, limit=3, now=temporal_now)
             if episodes:
                 episode_lines = []
+                seen_episodes = {episode["episode_id"] for episode in episodes}
                 for episode in episodes:
                     source = str(episode.get("source_platform") or "conversation")
                     task_status = str(episode.get("task_temporal_status") or "")
                     temporal_note = f"; {task_status}" if task_status else ""
                     linked = episode.get("related") if isinstance(episode.get("related"), list) else []
                     linked_note = ""
-                    if linked:
-                        related = linked[0]
+                    related = next((item for item in linked if item["episode_id"] not in seen_episodes), None)
+                    if related:
+                        seen_episodes.add(related["episode_id"])
                         related_time = (
                             f"{related.get('source_timestamp')}"
                             if related.get("source_timestamp")
                             else "waktu asli tidak tersedia"
                         )
-                        linked_note = f" Related development ({related_time}): {str(related.get('summary') or '')[:160]}"
+                        linked_note = (
+                            f" Related development ({related.get('relation') or 'related'}; "
+                            f"{related.get('source_platform') or 'conversation'}; {related_time}): "
+                            f"{str(related.get('summary') or '')[:160]}"
+                        )
                     episode_lines.append(
                         f"- {episode.get('discussed_when') or 'waktu kita pernah bahas sebelumnya'} "
                         f"[{source}; prior episode{temporal_note}]: {str(episode.get('summary') or '')[:360]}{linked_note}"
@@ -2815,7 +2819,6 @@ async def _inspect_inline_with_router(
     override_key: str | None = None,
     override_model: str | None = None,
     execution_budget: ExecutionBudget | None = None,
-    selected_evidence: dict[str, Any] | None = None,
     additional_images: list[tuple[str, str, str]] | None = None,
 ) -> str:
     """Analyze uploaded image frames via Ariaseta with high-detail visual inspection; audio stays in Voice."""
@@ -3437,6 +3440,7 @@ async def stream_friday_chat(
     turn_id: str | None = None,
     execution_limits: TurnLimits | None = None,
     execution_budget: ExecutionBudget | None = None,
+    selected_evidence: dict[str, Any] | None = None,
 ) -> AsyncIterator[tuple[str, dict[str, Any]]]:
     """Yields (event_name, payload) SSE tuples with 4-tier failover:
     1. Explicit/env OpenAI-compatible router (true token streaming)
@@ -5018,7 +5022,7 @@ async def stream_friday_chat(
     # Tier 2: Live paired OpenClaw Friday Gateway (real VPS LLMs + Friday SOUL + tools!)
     gw_ok, _, oc_bin = (
         await probe_openclaw_gateway()
-        if execution_budget.remaining_seconds() >= 1.5
+        if execution_budget.remaining_seconds() >= 1.5 and not selected_evidence
         else (False, "", None)
     )
     if (
@@ -5693,6 +5697,25 @@ async def stream_friday_chat(
                 "usage": usage_report(),
             },
         )
+        return
+
+    if selected_evidence:
+        offer = selected_evidence.get("reference")
+        if offer:
+            reply_text = (
+                f"I found the [selected source](#aoi-ref-{offer['id']}). "
+                "A model response was unavailable for this turn."
+            )
+        elif selected_evidence.get("availability") == "resolved":
+            reply_text = "I found the selected source. A model response was unavailable for this turn."
+        else:
+            reply_text = "I couldn’t retrieve the selected source. Check its access or select it again."
+        elapsed_ms = int((time.monotonic() - t0) * 1000)
+        status = {"engine": "local_brain", "model": "friday-local-brain", "fallback": True,
+                  "turn_id": turn_id, "latency_ms": elapsed_ms}
+        yield ("meta", status)
+        yield ("delta", {"text": reply_text})
+        yield ("done", {**status, "full_text": reply_text, "usage": usage_report()})
         return
 
     if captured_web_outputs:

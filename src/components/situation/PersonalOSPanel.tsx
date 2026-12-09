@@ -26,7 +26,7 @@ import type {
 
 export interface PersonalOSPanelProps {
   onAuthRequired: () => void;
-  onAskFriday?: (prompt: string) => void;
+  onAskFriday?: import("@/types/nexus").AskFriday;
 }
 
 type OsTab = "today" | "world" | "goals" | "proactive" | "inbox" | "library";
@@ -473,6 +473,28 @@ export function PersonalOSPanel({ onAuthRequired, onAskFriday }: PersonalOSPanel
                         <div key={deadline.source_type + "-" + deadline.title + "-" + index} className="flex items-center justify-between gap-2 text-[11px]">
                           <span className={deadline.overdue ? "text-rose-300" : "text-[var(--text-secondary)]"}>{deadline.overdue ? "Overdue: " : ""}{deadline.title}</span>
                           <span className="shrink-0 text-[10px] text-[var(--text-muted)]">{formatDeadline(deadline.due_at)}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  {!!briefing?.campus_preparation?.length && (
+                    <div className="space-y-2 border-t border-[var(--border-subtle)] pt-2">
+                      <h5 className="text-[11px] font-medium text-[var(--text-primary)]">Prepare for upcoming KULON deadlines</h5>
+                      {briefing.campus_preparation.map((item) => (
+                        <div key={item.source_url} className="space-y-1 text-[11px]">
+                          <a className="break-words text-[var(--accent-soft)] hover:underline"
+                            href={item.source_url} target="_blank" rel="noreferrer">{item.title}</a>
+                          <p className="text-[var(--text-muted)]">
+                            {item.course} · Due {formatDeadline(item.due_at)} · Checked {formatDeadline(item.observed_at)}
+                          </p>
+                          {onAskFriday && (
+                            <button type="button" className="text-[var(--accent-soft)] hover:underline"
+                              onClick={() => onAskFriday(item.suggested_action, {
+                                kind: "kulon_activity", source_id: item.source_url, label: item.title,
+                              })}>
+                              Ask Friday for a checklist
+                            </button>
+                          )}
                         </div>
                       ))}
                     </div>

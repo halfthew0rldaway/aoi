@@ -231,6 +231,8 @@ def main() -> None:
     args = parser.parse_args()
     import re
 
+    if sys.version_info < (3, 12):
+        parser.error("KULON requires Python 3.12 or later to load the deployed crawler")
     if not re.fullmatch(r"campus-[a-z0-9-]{1,56}", args.worker_id):
         parser.error("Use a campus- worker ID containing lowercase letters, numbers or hyphens")
     if args.command == "pair":

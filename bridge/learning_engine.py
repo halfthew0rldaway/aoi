@@ -2059,10 +2059,6 @@ class SelfLearningEngine:
                     overlap = len(kws & terms)
                     if not overlap:
                         continue
-                    linked = conn.execute(
-                        "SELECT e.episode_id, e.source_timestamp, e.topic, e.summary, e.conversation_id, e.message_id FROM episode_links l JOIN episodes e ON e.episode_id=l.related_episode_id WHERE l.episode_id=? AND e.status='active' LIMIT 4",
-                        (row["episode_id"],),
-                    ).fetchall()
                     stamp = row.get("source_timestamp")
                     row["discussed_when"] = relative_time_expression(stamp, now, language="id") if stamp else "waktu asli tidak tersedia"
                     row["source_timestamp_known"] = bool(stamp)
@@ -2084,11 +2080,21 @@ class SelfLearningEngine:
                             )
                         except ValueError:
                             row["task_temporal_status"] = "date unclear"
-                    row["related"] = [dict(item) for item in linked]
-                    score = overlap * 2.0 + float(row.get("confidence") or 0.7) * 0.2 + min(len(linked), 3) * 0.15
+                    score = overlap * 2.0 + float(row.get("confidence") or 0.7) * 0.2
                     scored.append((score, row))
                 scored.sort(key=lambda item: (item[0], item[1].get("source_timestamp") or "", item[1]["id"]), reverse=True)
-                return [row for _, row in scored[:max(1, min(int(limit), 5))]]
+                selected = [row for _, row in scored[:max(1, min(int(limit), 5))]]
+                for row in selected:
+                    linked = conn.execute(
+                        """SELECT e.episode_id, e.source_timestamp, e.topic, e.summary, e.source_platform,
+                                  e.conversation_id, e.message_id, l.relation, l.confidence
+                           FROM episode_links l JOIN episodes e ON e.episode_id=l.related_episode_id
+                           WHERE l.episode_id=? AND e.status='active'
+                           ORDER BY l.confidence DESC, e.source_timestamp DESC, e.id DESC LIMIT 3""",
+                        (row["episode_id"],),
+                    ).fetchall()
+                    row["related"] = [dict(item) for item in linked]
+                return selected
             finally:
                 conn.close()
 

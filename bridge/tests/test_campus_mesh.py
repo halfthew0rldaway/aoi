@@ -1,9 +1,10 @@
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta
 
 import pytest
 
 import compute_mesh
-from campus_engine import find_campus_activity
+from campus_engine import WIB, campus_preparation_candidates, find_campus_activity
 from compute_mesh import CAMPUS_JOB, ComputeMeshStore
 from snapshot_store import SnapshotStore
 
@@ -95,6 +96,19 @@ def test_legacy_completion_rejects_missing_token_or_revoked_lease(tmp_path):
         mesh.complete_job(job["job_id"], "cpu", ok=True, lease_token=job["lease_token"])
 
 
+def test_preparation_requires_fresh_snapshot_and_skips_conflicting_dates():
+    now = datetime(2026, 12, 9, 8, tzinfo=WIB)
+    deadline = now + timedelta(hours=8)
+    assignment = {"title": "Fixture assignment", "url": URL, "needs_action": True, "due_date_iso": deadline.isoformat()}
+    assignments = [assignment, dict(assignment)]
+    snapshot = {"courses": [{"subject": "Fixture course", "assignments": assignments}]}
+    result = campus_preparation_candidates(snapshot, last_success=now.timestamp(), now=now)
+    assert len(result) == 1 and result[0]["due_at"] == deadline.isoformat()
+    assert campus_preparation_candidates(snapshot, last_success=now.timestamp() - 49 * 3600, now=now) == []
+    assignments[1]["due_date_iso"] = (deadline + timedelta(hours=1)).isoformat()
+    assert campus_preparation_candidates(snapshot, last_success=now.timestamp(), now=now) == []
+
+
 def test_campus_routes_scope_device_credential_and_context(tmp_path, monkeypatch):
     pytest.importorskip("fcntl")
     from fastapi.testclient import TestClient
@@ -143,3 +157,31 @@ def test_campus_routes_scope_device_credential_and_context(tmp_path, monkeypatch
         client.post("/api/chat/stream", headers=headers, json=body)
         assert capture["selected_evidence"]["availability"] == "source unavailable"
         assert "body" not in capture["selected_evidence"]
+
+
+def test_context_fallback_keeps_the_resolved_reference(tmp_path, monkeypatch):
+    pytest.importorskip("fcntl")
+    import asyncio
+
+    import friday_chat
+
+    async def ollama_unavailable():
+        return False, []
+
+    monkeypatch.setattr(friday_chat, "probe_ollama", ollama_unavailable)
+    monkeypatch.setattr(friday_chat, "resolve_provider_config", lambda *_: None)
+    monkeypatch.setenv("FRIDAY_DISABLE_OPENCLAW_CHAT", "1")
+
+    async def run():
+        async for event, payload in friday_chat.stream_friday_chat(
+            SnapshotStore(tmp_path), [{"role": "user", "content": "Explain the selected source."}],
+            include_memory=False, include_pulse=False, include_graph=False, include_tasks=False,
+            selected_evidence={"kind": "note", "availability": "resolved", "body": "Fixture document",
+                               "reference": {"id": "a" * 20, "title": "Fixture note"}},
+        ):
+            if event == "done":
+                return payload
+
+    result = asyncio.run(run())
+    assert result["fallback"] is True
+    assert "#aoi-ref-" + "a" * 20 in result["full_text"]
