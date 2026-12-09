@@ -447,6 +447,33 @@ def evaluate_course_meeting_for_date(
     }
 
 
+def find_campus_activity(campus_data: dict[str, Any] | None, url: str) -> dict[str, Any] | None:
+    from urllib.parse import urlsplit
+
+    try:
+        address = urlsplit(url)
+    except ValueError:
+        return None
+    if address.scheme != "https" or address.netloc != "kuliahonline.undira.ac.id":
+        return None
+    if address.path not in {"/mod/assign/view.php", "/mod/forum/view.php", "/mod/quiz/view.php"}:
+        return None
+    for course in (campus_data or {}).get("courses") or []:
+        if not isinstance(course, dict):
+            continue
+        for kind in ("assignments", "quizzes", "forums"):
+            for item in course.get(kind) or []:
+                if isinstance(item, dict) and item.get("url") == url:
+                    return {
+                        "ok": True, "title": item.get("title") or "KULON activity", "url": url,
+                        "course": course.get("subject") or course.get("fullname"),
+                        "status": item.get("status"), "due": item.get("due_date_iso") or item.get("due_date_display"),
+                        "body": str(item.get("description") or item.get("prompt_text") or "")[:6000],
+                        "last_synced": (campus_data or {}).get("last_synced"),
+                    }
+    return None
+
+
 def collect_pending_tasks(campus_data: dict[str, Any] | None) -> list[dict[str, Any]]:
     """Extract all pending/unsubmitted Kulon assignments, quizzes, and forums."""
     if not isinstance(campus_data, dict):

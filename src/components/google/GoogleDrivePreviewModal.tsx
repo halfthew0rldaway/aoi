@@ -43,7 +43,7 @@ export interface GoogleDrivePreviewModalProps {
   onSelectFile: (file: GoogleDriveFileItem) => void;
   onClose: () => void;
   onToggleIndex: (file: GoogleDriveFileItem) => void;
-  onAskFriday?: (prompt: string) => void;
+  onAskFriday?: import("@/types/nexus").AskFriday;
   onAuthRequired: () => void;
 }
 
@@ -160,7 +160,9 @@ export function GoogleDrivePreviewModal({
   const askAboutFile = (instruction: string) => {
     if (!onAskFriday) return;
     onClose();
-    onAskFriday(`${instruction} Google Drive file "${file.name}" (account: ${accountKey}, file_id: ${file.id}).`);
+    onAskFriday(`${instruction} this Drive file.`, {
+      kind: "drive_file", source_id: file.id, account_key: accountKey, label: file.name,
+    });
   };
 
   const kindIcon = () => {

@@ -55,7 +55,7 @@ const LazyGoogleDrivePreviewModal = React.lazy(
 export interface GoogleDriveViewProps {
   onAuthRequired: () => void;
   folderTarget?: import("@/types/nexus").DriveFolderTarget;
-  onAskFriday?: (prompt: string) => void;
+  onAskFriday?: import("@/types/nexus").AskFriday;
 }
 
 type DriveSubTab = "explorer" | "indexed" | "college";
@@ -1652,7 +1652,9 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday, folderTarget }: G
                         variant="secondary"
                         size="sm"
                         onClick={() =>
-                          onAskFriday(`Summarize and extract key info from Google Drive file "${detailItem.name}" (account: ${activeAccount.account_key}, file_id: ${detailItem.id}).`)
+                          onAskFriday("Summarize this Drive file and extract its key points.", {
+                            kind: "drive_file", source_id: detailItem.id, account_key: activeAccount.account_key, label: detailItem.name,
+                          })
                         }
                       >
                         <span>Ask Friday about this file</span>

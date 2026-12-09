@@ -3,10 +3,15 @@
 from __future__ import annotations
 
 import json
+import hashlib
+import hmac
+import re
+import secrets
 import sqlite3
 import threading
 import time
 import uuid
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -20,6 +25,9 @@ ALLOWED_JOB_TYPES = frozenset({
     "ocr_chunk",
     "intel_classify",
 })
+CAMPUS_JOB = "kulon_sync"
+CAMPUS_WORKER_ID = re.compile(r"campus-[a-z0-9-]{1,56}")
+CAMPUS_FAILURES = {"reauth_required", "crawler_unavailable", "campus_unreachable", "resource_paused", "sync_timeout"}
 
 ALLOWED_PROFILES = frozenset({"disabled", "eco", "balanced", "performance"})
 ALLOWED_SCOPES = frozenset({"session", "15m", "30m", "1h", "manual"})
@@ -53,7 +61,7 @@ class ComputeMeshStore:
         self.workspace_dir = Path(workspace_dir)
         self.mem_dir = self.workspace_dir / "memory"
         self.db_path = self.mem_dir / "compute_mesh.db"
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._schema_ready = False
         if auto_init:
             self.ensure_schema()
@@ -137,6 +145,14 @@ class ComputeMeshStore:
                         detail TEXT NOT NULL DEFAULT '',
                         created_at TEXT NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS mesh_campus_credentials (
+                        worker_id TEXT PRIMARY KEY,
+                        token_hash TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS mesh_campus_snapshot (
+                        id INTEGER PRIMARY KEY CHECK (id = 1),
+                        snapshot_json TEXT NOT NULL
+                    );
                     """
                 )
                 w_cols = {r[1] for r in conn.execute("PRAGMA table_info(mesh_workers)").fetchall()}
@@ -169,7 +185,7 @@ class ComputeMeshStore:
         worker_id = str(info.get("worker_id") or "").strip()[:64]
         if not worker_id:
             raise ValueError("worker_id is required")
-        caps = [c for c in (info.get("capabilities") or []) if c in ALLOWED_JOB_TYPES]
+        caps = [c for c in (info.get("capabilities") or []) if c in ALLOWED_JOB_TYPES | {CAMPUS_JOB}]
         now_ts = time.time()
         now_str = _now_wib_str()
 
@@ -355,6 +371,89 @@ class ComputeMeshStore:
             finally:
                 conn.close()
 
+    def _release_worker_jobs(self, conn: sqlite3.Connection, worker_id: str, reason: str) -> None:
+        conn.execute(
+            """UPDATE mesh_jobs SET status = CASE WHEN attempts >= max_attempts THEN 'dead_letter' ELSE 'queued' END,
+               assigned_worker_id = NULL, lease_token = '', lease_until_ts = 0, error = ?, updated_at = ?
+               WHERE assigned_worker_id = ? AND status = 'leased'""",
+            (reason, _now_wib_str(), worker_id),
+        )
+        conn.execute("UPDATE mesh_workers SET active_job_id = '' WHERE worker_id = ?", (worker_id,))
+
+    def _expire_jobs(self, conn: sqlite3.Connection, now: float) -> None:
+        conn.execute(
+            """UPDATE mesh_jobs SET status = CASE WHEN attempts >= max_attempts THEN 'dead_letter' ELSE 'queued' END,
+               assigned_worker_id = NULL, lease_token = '', lease_until_ts = 0, error = 'lease_expired', updated_at = ?
+               WHERE status = 'leased' AND (lease_until_ts <= ? OR NOT EXISTS (
+                   SELECT 1 FROM mesh_leases WHERE worker_id = mesh_jobs.assigned_worker_id
+                   AND revoked = 0 AND expires_at_ts > ?
+               ))""",
+            (_now_wib_str(), now, now),
+        )
+        conn.execute(
+            """UPDATE mesh_workers SET active_job_id = '' WHERE active_job_id != '' AND NOT EXISTS (
+               SELECT 1 FROM mesh_jobs WHERE job_id = mesh_workers.active_job_id AND status = 'leased'
+                  AND assigned_worker_id = mesh_workers.worker_id)"""
+        )
+
+    def set_campus_credential(self, worker_id: str, *, revoke: bool = False) -> str | None:
+        if not CAMPUS_WORKER_ID.fullmatch(worker_id):
+            raise ValueError("Use a campus- worker ID containing lowercase letters, numbers or hyphens")
+        self.ensure_schema()
+        token = None if revoke else secrets.token_urlsafe(32)
+        with self._lock, closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if token is None:
+                conn.execute("DELETE FROM mesh_campus_credentials WHERE worker_id = ?", (worker_id,))
+            else:
+                conn.execute("INSERT OR REPLACE INTO mesh_campus_credentials VALUES (?, ?)",
+                             (worker_id, hashlib.sha256(token.encode()).hexdigest()))
+            conn.execute("UPDATE mesh_leases SET revoked = 1, revoke_reason = 'credential_changed' WHERE worker_id = ?", (worker_id,))
+            conn.execute("UPDATE mesh_workers SET status = 'standby', profile = 'disabled' WHERE worker_id = ?", (worker_id,))
+            self._release_worker_jobs(conn, worker_id, "credential_changed")
+            self._audit(conn, "campus_credential_revoked" if revoke else "campus_credential_issued", worker_id, "")
+        return token
+
+    def verify_campus_credential(self, worker_id: str, token: str) -> bool:
+        if not CAMPUS_WORKER_ID.fullmatch(worker_id) or len(token) != 43:
+            return False
+        self.ensure_schema()
+        with closing(self._connect()) as conn:
+            row = conn.execute("SELECT token_hash FROM mesh_campus_credentials WHERE worker_id = ?", (worker_id,)).fetchone()
+        return bool(row and hmac.compare_digest(row["token_hash"], hashlib.sha256(token.encode()).hexdigest()))
+
+    def campus_is_configured(self) -> bool:
+        self.ensure_schema()
+        with closing(self._connect()) as conn:
+            return conn.execute("SELECT 1 FROM mesh_campus_credentials LIMIT 1").fetchone() is not None
+
+    def get_campus_snapshot(self) -> dict[str, Any] | None:
+        if not self.db_path.is_file():
+            return None
+        self.ensure_schema()
+        with closing(self._connect()) as conn:
+            row = conn.execute("SELECT snapshot_json FROM mesh_campus_snapshot WHERE id = 1").fetchone()
+        return json.loads(row["snapshot_json"]) if row else None
+
+    def cancel_campus_job(self) -> bool:
+        self.ensure_schema()
+        with self._lock, closing(self._connect()) as conn, conn:
+            count = conn.execute(
+                """UPDATE mesh_jobs SET status = 'cancelled', error = 'user_cancelled',
+                   assigned_worker_id = NULL, lease_token = '', lease_until_ts = 0, updated_at = ?
+                   WHERE job_type = ? AND status IN ('queued', 'leased')""",
+                (_now_wib_str(), CAMPUS_JOB),
+            ).rowcount
+            self._expire_jobs(conn, time.time())
+            return bool(count)
+
+    @contextmanager
+    def campus_worker(self, worker_id: str, token: str):
+        with self._lock:
+            if not self.verify_campus_credential(worker_id, token):
+                raise PermissionError("Invalid campus device credential")
+            yield
+
     def revoke_worker(self, worker_id: str, reason: str = "manual_revoke") -> dict[str, Any]:
         self.ensure_schema()
         with self._lock:
@@ -368,10 +467,7 @@ class ComputeMeshStore:
                     "UPDATE mesh_workers SET status = 'standby', profile = 'disabled', pause_reason = ? WHERE worker_id = ?",
                     (reason[:120], worker_id),
                 )
-                conn.execute(
-                    "UPDATE mesh_jobs SET status = 'queued', assigned_worker_id = NULL, lease_until_ts = 0, updated_at = ? WHERE assigned_worker_id = ? AND status = 'leased'",
-                    (_now_wib_str(), worker_id),
-                )
+                self._release_worker_jobs(conn, worker_id, reason)
                 self._audit(conn, "revoke", worker_id, reason)
                 conn.commit()
                 return {"ok": True, "worker_id": worker_id, "revoked_leases": cur.rowcount}
@@ -393,7 +489,7 @@ class ComputeMeshStore:
                     (reason[:120], now_str),
                 )
                 conn.execute(
-                    "UPDATE mesh_workers SET status = 'revoked', profile = 'disabled', pause_reason = ?",
+                    "UPDATE mesh_workers SET status = 'revoked', profile = 'disabled', active_job_id = '', pause_reason = ?",
                     (reason[:120],),
                 )
                 self._audit(conn, "emergency_stop", "user", f"revoked_leases={cur_l.rowcount}, cancelled_jobs={cur_j.rowcount}")
@@ -417,17 +513,26 @@ class ComputeMeshStore:
         max_attempts: int = 3,
     ) -> dict[str, Any]:
         self.ensure_schema()
-        if job_type not in ALLOWED_JOB_TYPES:
+        if job_type not in ALLOWED_JOB_TYPES | {CAMPUS_JOB}:
             raise ValueError(f"Unsupported job_type: {job_type}")
         pri = max(0, min(4, int(priority)))
         now_str = _now_wib_str()
         with self._lock:
             conn = self._connect()
             try:
+                conn.execute("BEGIN IMMEDIATE")
+                if job_type == CAMPUS_JOB:
+                    existing = conn.execute(
+                        "SELECT * FROM mesh_jobs WHERE job_type = ? AND status IN ('queued', 'leased') LIMIT 1",
+                        (CAMPUS_JOB,),
+                    ).fetchone()
+                    if existing:
+                        return {"ok": True, "deduped": True, "job": dict(existing)}
                 if dedup_key:
                     existing = conn.execute(
-                        "SELECT * FROM mesh_jobs WHERE dedup_key = ? AND status IN ('queued', 'leased', 'completed') LIMIT 1",
-                        (dedup_key,),
+                        """SELECT * FROM mesh_jobs WHERE dedup_key = ? AND job_type = ?
+                           AND (job_type = 'kulon_sync' OR status IN ('queued', 'leased', 'completed')) LIMIT 1""",
+                        (dedup_key, job_type),
                     ).fetchone()
                     if existing:
                         return {"ok": True, "deduped": True, "job": dict(existing)}
@@ -471,24 +576,16 @@ class ComputeMeshStore:
         with self._lock:
             conn = self._connect()
             try:
-                # Reclaim expired job leases first
-                conn.execute(
-                    """
-                    UPDATE mesh_jobs
-                    SET status = CASE WHEN attempts >= max_attempts THEN 'dead_letter' ELSE 'queued' END,
-                        assigned_worker_id = NULL,
-                        lease_until_ts = 0,
-                        error = 'lease_expired',
-                        updated_at = ?
-                    WHERE status = 'leased' AND lease_until_ts < ?
-                    """,
-                    (now_str, now_ts),
-                )
-
+                conn.execute("BEGIN IMMEDIATE")
+                self._expire_jobs(conn, now_ts)
+                conn.commit()
+                conn.execute("BEGIN IMMEDIATE")
                 worker = conn.execute("SELECT * FROM mesh_workers WHERE worker_id = ?", (worker_id,)).fetchone()
                 if not worker:
                     return None
                 if worker["profile"] == "disabled" or worker["status"] in PAUSED_WORKER_STATES:
+                    return None
+                if worker["active_job_id"] or float(worker["last_heartbeat_ts"]) <= now_ts - 90:
                     return None
 
                 active_lease = conn.execute(
@@ -499,6 +596,9 @@ class ComputeMeshStore:
                     return None
 
                 caps = set(json.loads(worker["capabilities_json"] or "[]")) & ALLOWED_JOB_TYPES
+                if CAMPUS_WORKER_ID.fullmatch(worker_id):
+                    telemetry = json.loads(worker["telemetry_json"] or "{}")
+                    caps = {CAMPUS_JOB} if telemetry.get("campus_auth") in {"credentials_ready", "authenticated"} else set()
                 if not caps:
                     return None
 
@@ -507,10 +607,14 @@ class ComputeMeshStore:
                     f"""
                     SELECT * FROM mesh_jobs
                     WHERE status = 'queued' AND job_type IN ({placeholders})
+                      AND CASE WHEN job_type = ? THEN (
+                        COALESCE(json_extract(payload_json, '$.worker_id'), '') IN ('', ?)
+                        AND COALESCE(json_extract(payload_json, '$.platform'), '') IN ('', ?)
+                      ) ELSE 1 END
                     ORDER BY priority ASC, created_at ASC
                     LIMIT 1
                     """,
-                    tuple(caps),
+                    (*caps, CAMPUS_JOB, worker_id, worker["platform"]),
                 ).fetchone()
                 if not job:
                     conn.commit()
@@ -540,6 +644,22 @@ class ComputeMeshStore:
             finally:
                 conn.close()
 
+    def renew_campus_job(self, job_id: str, worker_id: str, lease_token: str) -> bool:
+        self.ensure_schema()
+        now = time.time()
+        with self._lock, closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            self._expire_jobs(conn, now)
+            renewed = conn.execute(
+                """UPDATE mesh_jobs SET lease_until_ts = ?, updated_at = ? WHERE job_id = ?
+                   AND job_type = ? AND status = 'leased' AND assigned_worker_id = ? AND lease_token = ?""",
+                (now + 45, _now_wib_str(), job_id, CAMPUS_JOB, worker_id, lease_token),
+            ).rowcount
+            if renewed:
+                conn.execute("UPDATE mesh_workers SET last_heartbeat_ts = ?, last_heartbeat_at = ? WHERE worker_id = ?",
+                             (now, _now_wib_str(), worker_id))
+            return bool(renewed)
+
     def complete_job(
         self,
         job_id: str,
@@ -549,24 +669,50 @@ class ComputeMeshStore:
         lease_token: str | None = None,
         result: dict[str, Any] | None = None,
         error: str | None = None,
+        campus_only: bool = False,
     ) -> dict[str, Any]:
         self.ensure_schema()
         now_str = _now_wib_str()
         with self._lock:
             conn = self._connect()
             try:
+                conn.execute("BEGIN IMMEDIATE")
                 job = conn.execute("SELECT * FROM mesh_jobs WHERE job_id = ?", (job_id,)).fetchone()
                 if not job:
                     raise ValueError(f"Unknown job: {job_id}")
-                # Idempotent guard against duplicate submission
+                if campus_only != (job["job_type"] == CAMPUS_JOB):
+                    raise ValueError("Incompatible job capability")
+                if job["assigned_worker_id"] != worker_id or not lease_token or not hmac.compare_digest(lease_token, job["lease_token"]):
+                    raise ValueError("Stale lease_token: job was reassigned or expired")
                 if job["status"] == "completed":
                     return {"ok": True, "already_completed": True, "job": dict(job)}
-                if job["assigned_worker_id"] not in (None, worker_id):
-                    raise ValueError("Job is assigned to a different worker")
-                if lease_token and job["lease_token"] and lease_token != job["lease_token"]:
-                    raise ValueError("Stale lease_token: job was reassigned or expired")
+                now = time.time()
+                if job["status"] != "leased" or job["lease_until_ts"] <= now or not conn.execute(
+                    "SELECT 1 FROM mesh_leases WHERE worker_id = ? AND revoked = 0 AND expires_at_ts > ?",
+                    (worker_id, now),
+                ).fetchone():
+                    raise ValueError("Job is no longer authorized or leased")
 
                 res_dict = dict(result or {})
+                if campus_only and ok:
+                    snapshot = res_dict.pop("snapshot", None)
+                    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("courses"), list):
+                        raise ValueError("Expected a campus snapshot with courses")
+                    snapshot.pop("user", None)
+                    snapshot.pop("new_items", None)
+                    snapshot.update(last_synced=now_str, source_worker_id=worker_id)
+                    serialized = json.dumps(snapshot, ensure_ascii=False, allow_nan=False)
+                    if len(serialized.encode()) > 1_500_000:
+                        raise ValueError("Campus snapshot exceeds 1.5 MB")
+                    conn.execute("INSERT OR REPLACE INTO mesh_campus_snapshot VALUES (1, ?)", (serialized,))
+                    res_dict = {"course_count": len(snapshot["courses"]), "execution_provider": "kulon"}
+                if campus_only and not ok:
+                    error = error if error in CAMPUS_FAILURES else "worker_error"
+                    if error in CAMPUS_FAILURES:
+                        worker = conn.execute("SELECT telemetry_json FROM mesh_workers WHERE worker_id = ?", (worker_id,)).fetchone()
+                        telemetry = json.loads(worker["telemetry_json"] or "{}")
+                        telemetry["campus_auth"] = error
+                        conn.execute("UPDATE mesh_workers SET telemetry_json = ? WHERE worker_id = ?", (json.dumps(telemetry), worker_id))
                 if ok and job["job_type"] == "embed_batch" and "vectors" in res_dict:
                     vecs = res_dict["vectors"]
                     if not isinstance(vecs, list) or any(
@@ -651,7 +797,8 @@ class ComputeMeshStore:
     def enqueue_diagnostic_job(self) -> dict[str, Any]:
         """Enqueue a small 3-text embedding diagnostic to verify real local acceleration."""
         st = self.get_status()
-        if st["mode"] != "hybrid_active":
+        if not any(worker["online"] and worker["status"] == "authorized" and "embed_batch" in worker["capabilities"]
+                   for worker in st["workers"]):
             raise ValueError("No authorized online worker available for diagnostic")
         return self.enqueue_job(
             job_type="embed_batch",
@@ -678,6 +825,7 @@ class ComputeMeshStore:
                     "UPDATE mesh_leases SET revoked = 1, revoke_reason = 'expired' WHERE revoked = 0 AND expires_at_ts <= ?",
                     (now_ts,),
                 )
+                self._expire_jobs(conn, now_ts)
                 workers = [
                     self._row_to_worker(r, now_ts)
                     for r in conn.execute("SELECT * FROM mesh_workers ORDER BY last_heartbeat_ts DESC").fetchall()

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -285,6 +285,13 @@ class ChatMessageItem(BaseModel):
         return value
 
 
+class ChatContextSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["drive_file", "note", "knowledge", "kulon_activity"]
+    source_id: str = Field(min_length=1, max_length=300)
+    account_key: str = Field(default="", max_length=64)
+
+
 class ChatStreamRequest(BaseModel):
     messages: list[ChatMessageItem] = Field(min_length=1, max_length=120)
     include_memory: bool = True
@@ -300,6 +307,7 @@ class ChatStreamRequest(BaseModel):
     is_regenerate: bool = False
     model: str | None = Field(default=None, max_length=120)
     attachments: list[ChatAttachmentItem] = Field(default_factory=list, max_length=6)
+    selected_context: ChatContextSelection | None = None
 
 
 class BomTargetBudgetRequest(BaseModel):
@@ -321,7 +329,7 @@ class BrainUploadRequest(BaseModel):
 
 class ChatReferenceRequest(BaseModel):
     id: str = Field(pattern=r"^[a-f0-9]{20}$")
-    kind: str = Field(pattern=r"^(drive_file|drive_folder|google_doc|gmail_message|google_calendar_event|calendar_event|artifact|note|saved_content|knowledge|dossier|research)$")
+    kind: str = Field(pattern=r"^(drive_file|drive_folder|google_doc|gmail_message|google_calendar_event|calendar_event|artifact|note|saved_content|knowledge|dossier|research|kulon_activity)$")
     source_id: str = Field(min_length=1, max_length=300)
     account_key: str = Field(default="", max_length=64)
     calendar_id: str = Field(default="", max_length=256)

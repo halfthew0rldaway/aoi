@@ -119,12 +119,22 @@ def build_router(ctx: AppContext) -> APIRouter:
         return {"ok": True, **resource_coordinator.get_stats()}
 
     @router.get("/api/pulse")
-    async def get_pulse() -> dict[str, Any]:
+    async def get_pulse(
+        request: Request, authorization: str | None = Header(default=None),
+        ingress: str | None = Header(default=None, alias="X-AOI-Ingress"),
+    ) -> dict[str, Any]:
+        try:
+            await require_auth(request, authorization, ingress)
+            campus = store.get_campus() or telemetry_service.radar_cache.get("campus")
+        except HTTPException as exc:
+            if exc.status_code != 401:
+                raise
+            campus = None
         return {
             "mood": store.get_mood(),
             "protocol": store.get_protocol(),
             "profile": store.get_profile(),
-            "campus": store.get_campus() or telemetry_service.radar_cache.get("campus"),
+            "campus": campus,
             "gaming": store.get_gaming() or telemetry_service.radar_cache.get("gaming"),
             "github": store.get_github() or telemetry_service.radar_cache.get("github"),
             "journey": store.get_journey(),

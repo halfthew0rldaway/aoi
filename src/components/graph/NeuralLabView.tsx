@@ -27,7 +27,7 @@ export interface NeuralLabViewProps {
   knowledgeFilter?: KnowledgeFilter;
   onRefreshGraph?: () => void | Promise<void>;
   onAuthRequired?: () => void;
-  onAskFriday?: (prompt: string) => void;
+  onAskFriday?: import("@/types/nexus").AskFriday;
 }
 
 const EMPTY_GRAPH_DATA: MemoryGraphData = {

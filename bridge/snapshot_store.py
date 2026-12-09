@@ -10,6 +10,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from compute_mesh import ComputeMeshStore
+
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
@@ -115,7 +117,9 @@ def _parse_dreams_markdown(text: str) -> list[dict[str, Any]]:
 class SnapshotStore:
     """Read-only workspace reader with an ephemeral in-memory overlay for snapshot mode."""
 
-    def __init__(self, workspace_dir: Path | str, live_mode: bool = False) -> None:
+    def __init__(self, workspace_dir: Path | str, live_mode: bool = False,
+                 campus_mesh: ComputeMeshStore | None = None) -> None:
+        self.campus_mesh = campus_mesh
         self.workspace_dir = Path(workspace_dir)
         self.live_mode = live_mode
 
@@ -193,7 +197,24 @@ class SnapshotStore:
 
     def get_campus(self) -> dict[str, Any] | None:
         data = self._read_json(["campus_cache.json", "cache/campus_cache.json", "brain/campus_cache.json"])
-        return data if isinstance(data, dict) else None
+        legacy = data if isinstance(data, dict) else None
+        worker = self.campus_mesh.get_campus_snapshot() if self.campus_mesh else None
+        if worker and self.campus_sync_timestamp(worker) >= self.campus_sync_timestamp(legacy):
+            return worker
+        return legacy
+
+    @staticmethod
+    def campus_sync_timestamp(data: dict[str, Any] | None) -> float:
+        stamp = str((data or {}).get("last_synced") or "")
+        try:
+            if stamp.endswith(" WIB"):
+                return datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S WIB").replace(
+                    tzinfo=timezone(timedelta(hours=7))
+                ).timestamp()
+            parsed = datetime.fromisoformat(stamp)
+            return parsed.timestamp() if parsed.tzinfo else 0
+        except ValueError:
+            return 0
 
     def get_gaming(self) -> dict[str, Any] | None:
         data = self._read_json(["gaming_cache.json", "cache/gaming_cache.json", "brain/gaming_cache.json"])

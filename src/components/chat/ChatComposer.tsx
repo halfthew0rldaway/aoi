@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 
 import { cn } from "@/lib/utils";
+import type { ChatContextSelection, ChatDraft } from "@/types/nexus";
 
 function makeMessageId(): string {
   return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -129,7 +130,7 @@ async function fileToDraftAttachment(file: File): Promise<DraftAttachment | null
 
 export interface ChatComposerProps {
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
-  initialDraft: { id: string; text: string } | null;
+  initialDraft: ChatDraft | null;
   onInitialDraftConsumed?: () => void;
   isStreaming: boolean;
   streamError: string | null;
@@ -142,7 +143,7 @@ export interface ChatComposerProps {
   onTogglePulse: () => void;
   onToggleGraph: () => void;
   onToggleTasks: () => void;
-  onSendMessage: (text: string, attachments?: DraftAttachment[]) => void;
+  onSendMessage: (text: string, attachments?: DraftAttachment[], context?: ChatContextSelection) => void;
   onStopGeneration: () => void;
   onRegenerate: () => void;
   onOpenEngineDrawer: () => void;
@@ -173,6 +174,7 @@ export const ChatComposer = React.memo(function ChatComposer({
   onToggleDictation,
 }: ChatComposerProps) {
   const [draft, setDraft] = React.useState("");
+  const [context, setContext] = React.useState<ChatContextSelection>();
   const [attachments, setAttachments] = React.useState<DraftAttachment[]>([]);
   const [draggingOver, setDraggingOver] = React.useState(false);
   const consumedDraftIdRef = React.useRef<string | null>(null);
@@ -190,6 +192,7 @@ export const ChatComposer = React.memo(function ChatComposer({
     }
     consumedDraftIdRef.current = initialDraft.id;
     setDraft(initialDraft.text);
+    setContext(initialDraft.context);
     onInitialDraftConsumed?.();
     const el = textareaRef.current;
     el?.focus();
@@ -244,11 +247,12 @@ export const ChatComposer = React.memo(function ChatComposer({
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
     }
-    onSendMessage(trimmed, outgoingAtts);
+    onSendMessage(trimmed, outgoingAtts, context);
+    setContext(undefined);
     window.requestAnimationFrame(() => {
       textareaRef.current?.focus({ preventScroll: true });
     });
-  }, [attachments, draft, isStreaming, onSendMessage, textareaRef]);
+  }, [attachments, context, draft, isStreaming, onSendMessage, textareaRef]);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === "Enter" && !event.shiftKey) {
@@ -316,6 +320,14 @@ export const ChatComposer = React.memo(function ChatComposer({
           </div>
         )}
 
+        {context && (
+          <div className="flex w-fit max-w-full items-center gap-2 rounded-md border border-[var(--border-default)] px-2 py-1 text-xs">
+            <span className="truncate">{context.label}</span>
+            <button type="button" aria-label="Remove selected context" onClick={() => setContext(undefined)}>
+              <X className="size-3.5" />
+            </button>
+          </div>
+        )}
         {/* Context Injection Pills */}
         <div
           role="group"

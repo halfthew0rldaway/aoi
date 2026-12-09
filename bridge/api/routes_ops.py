@@ -155,11 +155,11 @@ def build_router(ctx: AppContext) -> APIRouter:
             raise HTTPException(status_code=404, detail="Drop not found")
         return {"ok": True, "removed": True}
 
-    @router.get("/api/ops/kulon")
+    @router.get("/api/ops/kulon", dependencies=[Depends(require_auth)])
     async def get_ops_kulon() -> dict[str, Any]:
         return ops_engine.get_kulon_studio(campus_cache=store.get_campus())
 
-    @router.get("/api/ops/campus/briefing")
+    @router.get("/api/ops/campus/briefing", dependencies=[Depends(require_auth)])
     async def get_ops_campus_briefing(
         q: str = Query(default="", max_length=160),
     ) -> dict[str, Any]:
@@ -258,6 +258,21 @@ def build_router(ctx: AppContext) -> APIRouter:
             intel_engine=intel_engine,
             web_intel=web_intel,
         )
+        mesh = await asyncio.to_thread(compute_mesh.get_status)
+        campus_jobs = [job for job in mesh["recent_jobs"] if job["job_type"] == "kulon_sync"]
+        if campus_jobs:
+            latest = campus_jobs[0]
+            last_success = next((job["updated_at"] for job in campus_jobs if job["status"] == "completed"), None)
+            stage = latest["status"]
+            status = {"queued": "queued", "leased": "running", "completed": "completed",
+                      "dead_letter": "failed", "cancelled": "cancelled"}.get(stage, "unknown")
+            payload["workers"].append({
+                "id": "mesh_kulon_sync", "name": "KULON Sync", "purpose": "Refresh campus data using a paired device",
+                "status": status, "stage": stage,
+                "activity": latest["error"] or f"Attempts: {latest['attempts']}",
+                "last_success": last_success, "source": latest["assigned_worker_id"], "run_available": False,
+                "recent_errors": [{"summary": latest["error"], "at": latest["updated_at"]}] if latest["error"] else [],
+            })
         if ctx.google_workspace is not None:
             try:
                 gw_snap = ctx.google_workspace.get_worker_activity_snapshot()

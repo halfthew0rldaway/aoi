@@ -88,6 +88,7 @@ def create_app(
         else env_bool("AOI_TRUST_TAILSCALE_IDENTITY", True)
     )
     resource_coordinator = ResourceCoordinator()
+    compute_mesh = ComputeMeshStore(workspace_dir=resolved_workspace, auto_init=False)
 
     ctx = AppContext(
         workspace_dir=resolved_workspace,
@@ -96,7 +97,7 @@ def create_app(
         pocketdock_key=resolved_pd_key,
         api_token=resolved_token,
         dist_dir=resolved_dist,
-        store=SnapshotStore(workspace_dir=resolved_workspace, live_mode=resolved_live),
+        store=SnapshotStore(workspace_dir=resolved_workspace, live_mode=resolved_live, campus_mesh=compute_mesh),
         telemetry_service=LiveTelemetryService(workspace_dir=resolved_workspace),
         intel_engine=IntelEngine(workspace_dir=resolved_workspace, auto_init=False),
         second_brain=SecondBrainStore(
@@ -116,7 +117,7 @@ def create_app(
             resource_coordinator=resource_coordinator,
             auto_init=False,
         ),
-        compute_mesh=ComputeMeshStore(workspace_dir=resolved_workspace, auto_init=False),
+        compute_mesh=compute_mesh,
         personal_os=PersonalOSEngine(workspace_dir=resolved_workspace, auto_init=False),
         web_intel=WebIntelligenceEngine(
             workspace_dir=resolved_workspace,

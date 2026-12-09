@@ -455,7 +455,7 @@ def build_router(ctx: AppContext) -> APIRouter:
             raise HTTPException(status_code=404, detail="Hardware target not found")
         return {"ok": True, "target": updated}
 
-    @router.get("/api/intel/morning-brief")
+    @router.get("/api/intel/morning-brief", dependencies=[Depends(require_auth)])
     async def get_intel_morning_brief() -> dict[str, Any]:
         campus = store.get_campus() or telemetry_service.radar_cache.get("campus")
         return {"ok": True, "brief": intel_engine.generate_morning_brief(campus_data=campus, force=False)}

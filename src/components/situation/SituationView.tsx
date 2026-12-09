@@ -46,7 +46,7 @@ export interface SituationViewProps {
   onRefreshAll: () => void;
   onAuthRequired: () => void;
   onOpenIntel?: () => void;
-  onAskFriday?: (prompt: string) => void;
+  onAskFriday?: import("@/types/nexus").AskFriday;
 }
 
 const IS_JSDOM =
@@ -154,6 +154,28 @@ export function SituationView({
     }
   }, [loadIntelStatus, onAuthRequired]);
 
+  const [campusSyncBusy, setCampusSyncBusy] = React.useState(false);
+  const [campusSyncFeedback, setCampusSyncFeedback] = React.useState<string | null>(null);
+  const changeCampusSync = async (cancel: boolean) => {
+    setCampusSyncBusy(true);
+    try {
+      if (cancel) {
+        const result = await nexusApi.cancelCampusSync();
+        setCampusSyncFeedback(result.cancelled ? "KULON sync cancelled." : "No KULON sync is pending.");
+      } else {
+        const result = await nexusApi.queueCampusSync();
+        setCampusSyncFeedback(result.deduped
+          ? "A KULON sync is already pending. See Worker Activity for progress."
+          : "KULON sync queued. It will run when an authorized campus worker is ready.");
+      }
+    } catch (error) {
+      if (error instanceof ApiAuthError) onAuthRequired();
+      else setCampusSyncFeedback(error instanceof Error ? error.message : "KULON sync request failed.");
+    } finally {
+      setCampusSyncBusy(false);
+    }
+  };
+
   const handleHealDoctor = React.useCallback(async () => {
     setHealingDoctor(true);
     try {
@@ -235,7 +257,7 @@ export function SituationView({
     if (!pulse) return null;
     return {
       ...pulse,
-      campus: radarData?.campus ?? pulse.campus,
+      campus: pulse.campus ?? radarData?.campus ?? null,
       gaming: radarData?.gaming ?? pulse.gaming,
       github: radarData?.github ?? pulse.github,
     };
@@ -248,11 +270,6 @@ export function SituationView({
           null)
         : null,
     [effectiveNodes, selectedNodeName],
-  );
-
-  const hasFedoraNode = React.useMemo(
-    () => effectiveNodes.some((node) => node.name === "fedora"),
-    [effectiveNodes],
   );
 
   return (
@@ -473,9 +490,11 @@ export function SituationView({
         campusError={radarData?.errors?.campus ?? null}
         onRefresh={onRefreshAll}
         onSyncRadar={() => void handleSyncRadar()}
-        onSyncCampus={
-          hasFedoraNode ? () => onSelectNode("fedora") : undefined
-        }
+        onSyncCampus={() => void changeCampusSync(false)}
+        onCancelCampus={() => void changeCampusSync(true)}
+        onAskFriday={onAskFriday}
+        syncFeedback={campusSyncFeedback}
+        campusSyncBusy={campusSyncBusy}
       />
 
       <NodeInspectorDrawer

@@ -753,10 +753,20 @@ export type ArtifactCapabilities = {
   max_artifact_bytes: number;
 };
 
+export type ChatContextLocator = {
+  kind: "drive_file" | "note" | "knowledge" | "kulon_activity";
+  source_id: string;
+  account_key?: string;
+};
+
+export type ChatContextSelection = ChatContextLocator & { label: string };
+export type AskFriday = (prompt: string, context?: ChatContextSelection) => void;
+export type ChatDraft = { id: string; text: string; context?: ChatContextSelection };
+
 export type ChatReference = {
   id: string;
   kind: "drive_file" | "drive_folder" | "google_doc" | "gmail_message" | "google_calendar_event"
-    | "calendar_event" | "artifact" | "note" | "saved_content" | "knowledge" | "dossier" | "research";
+    | "calendar_event" | "artifact" | "note" | "saved_content" | "knowledge" | "dossier" | "research" | "kulon_activity";
   title: string;
   source_id: string;
   account_key: string;
@@ -800,6 +810,7 @@ export type ChatMessageRecord = {
   attachments?: ChatAttachmentMeta[];
   artifacts?: ChatArtifactMeta[];
   references?: ChatReference[];
+  selectedContext?: ChatContextLocator;
   createdAt: number;
   engine?: ChatEngineId;
   model?: string;

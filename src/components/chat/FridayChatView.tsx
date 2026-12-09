@@ -94,7 +94,7 @@ export interface FridayChatViewProps {
   onOpenFolder?: (target: DriveFolderTarget) => void;
   onOpenCalendarEvent?: (target: CalendarReferenceTarget) => void;
   onTasksPushed?: () => void;
-  initialDraft?: { id: string; text: string } | null;
+  initialDraft?: import("@/types/nexus").ChatDraft | null;
   onInitialDraftConsumed?: () => void;
 }
 
@@ -314,7 +314,7 @@ export function FridayChatView({
   const [handsFree, setHandsFree] = React.useState(true);
   const [activeArtifact, setActiveArtifact] =
     React.useState<ArtifactPreviewSelection | null>(null);
-  const [artifactDraft, setArtifactDraft] = React.useState<{ id: string; text: string } | null>(null);
+  const [artifactDraft, setArtifactDraft] = React.useState<import("@/types/nexus").ChatDraft | null>(null);
   const [copiedMsgId, setCopiedMsgId] = React.useState<string | null>(null);
   const [pushedMsgId, setPushedMsgId] = React.useState<string | null>(null);
   const [cloudSyncState, setCloudSyncState] = React.useState<"synced" | "local">("local");
@@ -526,9 +526,9 @@ export function FridayChatView({
     }
   }, [closeReference, handleOpenArtifact, onAuthRequired, onOpenFolder]);
 
-  const askAboutReference = (text: string) => {
+  const askAboutReference: import("@/types/nexus").AskFriday = (text, context) => {
     closeReference();
-    setArtifactDraft({ id: makeMessageId(), text });
+    setArtifactDraft({ id: makeMessageId(), text, context });
   };
 
   const handleRequestArtifactRevision = React.useCallback((artifact: StoredArtifactPreview) => {
@@ -616,6 +616,7 @@ export function FridayChatView({
         fromVoice?: boolean;
         replaceLastAssistant?: boolean;
         attachments?: DraftAttachment[];
+        selectedContext?: import("@/types/nexus").ChatContextLocator;
       },
     ) => {
       const trimmed = rawText.trim();
@@ -670,6 +671,7 @@ export function FridayChatView({
             role: "user",
             content: displayPrompt,
             attachments: attMetas,
+            selectedContext: opts?.selectedContext,
             createdAt: Date.now(),
             status: "done",
           };
@@ -761,6 +763,7 @@ export function FridayChatView({
           {
             messages: apiMessages,
             attachments: apiAttachments,
+            selected_context: opts?.selectedContext,
             include_memory: includeMemory,
             include_pulse: includePulse,
             include_graph: includeGraph,
@@ -945,7 +948,7 @@ export function FridayChatView({
   const handleRegenerate = React.useCallback(() => {
     const lastUser = [...messages].reverse().find((m) => m.role === "user");
     if (!lastUser) return;
-    void handleSendMessage(lastUser.content, { replaceLastAssistant: true });
+    void handleSendMessage(lastUser.content, { replaceLastAssistant: true, selectedContext: lastUser.selectedContext });
   }, [handleSendMessage, messages]);
 
   const handleCreateThread = () => {
@@ -1137,8 +1140,9 @@ export function FridayChatView({
     [],
   );
   const handleComposerSend = React.useCallback(
-    (text: string, attachments?: DraftAttachment[]) => {
-      void handleSendMessage(text, { attachments });
+    (text: string, attachments?: DraftAttachment[], context?: import("@/types/nexus").ChatContextSelection) => {
+      const selectedContext = context && { kind: context.kind, source_id: context.source_id, account_key: context.account_key };
+      void handleSendMessage(text, { attachments, selectedContext });
     },
     [handleSendMessage],
   );
@@ -1994,14 +1998,20 @@ export function FridayChatView({
         return (
           <ChatReferenceDialog key={reference.id} reference={reference} details={details} error={error}
             onClose={closeReference}
-            onAsk={() =>
+            onAsk={() => {
+              if (reference.kind === "kulon_activity" || reference.kind === "note" || reference.kind === "knowledge") {
+                askAboutReference("Summarize this source and help me use it.", {
+                  kind: reference.kind, source_id: reference.source_id, label: reference.title,
+                });
+                return;
+              }
               askAboutReference(
                 reference.kind === "gmail_message"
                   ? "Read this Gmail message and explain it: " + reference.title
                     + " (source account " + reference.account_key + ", message ID " + reference.source_id + ")."
                   : `Summarize and help me use this ${reference.kind.replaceAll("_", " ")}: ${reference.title}.`,
-              )
-            }
+              );
+            }}
             onCalendar={calendarDate && onOpenCalendarEvent ? () => {
               closeReference();
               onOpenCalendarEvent({

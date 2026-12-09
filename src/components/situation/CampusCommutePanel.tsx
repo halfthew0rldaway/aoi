@@ -55,12 +55,28 @@ export interface CampusCommutePanelProps {
   campusError?: string | null;
   onRefresh?: () => void;
   onSyncCampus?: () => void;
+  onCancelCampus?: () => void;
+  onAskFriday?: import("@/types/nexus").AskFriday;
+  syncFeedback?: string | null;
+  campusSyncBusy?: boolean;
   onSyncRadar?: () => void;
 }
 
 type RadarTab = "journey" | "deals" | "github";
 
 const JOURNEY_PAGE_SIZE = 5;
+
+function campusLink(value: string | undefined, kind: "activity" | "course"): string | undefined {
+  if (!value) return;
+  try {
+    const url = new URL(value);
+    if (url.origin !== "https://kuliahonline.undira.ac.id" || url.username || url.password) return;
+    const supportedPath = kind === "course" ? /^\/course\/view\.php$/ : /^\/mod\/(assign|quiz|forum)\/view\.php$/;
+    return supportedPath.test(url.pathname) ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 function formatGenericItem(item: unknown): {
   primary: string;
@@ -145,6 +161,10 @@ export function CampusCommutePanel({
   campusError,
   onRefresh,
   onSyncCampus,
+  onCancelCampus,
+  onAskFriday,
+  syncFeedback,
+  campusSyncBusy,
   onSyncRadar,
 }: CampusCommutePanelProps) {
   const reducedMotion = usePrefersReducedMotion();
@@ -256,16 +276,24 @@ export function CampusCommutePanel({
     };
   }, [ageNum, dailyDeficitKcal, healthBaseline, targetWeightKg]);
 
-  const campusSchedule = extractArray(pulse?.campus ?? null, [
+  const legacySchedule = extractArray(pulse?.campus ?? null, [
     "schedule",
     "classes",
     "today",
   ]);
-  const campusTasks = extractArray(pulse?.campus ?? null, [
+  const legacyTasks = extractArray(pulse?.campus ?? null, [
     "tasks",
     "assignments",
     "pending",
   ]);
+  const courses = extractArray(pulse?.campus ?? null, ["courses"]);
+  const campusSchedule = legacySchedule.length ? legacySchedule : courses;
+  const campusTasks = legacyTasks.length ? legacyTasks : courses.flatMap((course) => {
+    const record = asRecord(course);
+    return ["assignments", "quizzes", "forums"].flatMap((group) =>
+      extractArray(record, [group]).filter((activity) => asRecord(activity)?.needs_action === true),
+    );
+  });
   const gamingDeals = extractArray(pulse?.gaming ?? null, [
     "deals",
     "items",
@@ -621,7 +649,20 @@ export function CampusCommutePanel({
                 <h3 className="text-[13px] font-medium text-[var(--text-secondary)]">
                   Campus Schedule &amp; Tasks
                 </h3>
-                {pulse?.campus ? (
+                {onSyncCampus ? (
+                  <div className="flex items-center gap-2">
+                    <button type="button" onClick={onSyncCampus} disabled={campusSyncBusy}
+                      className="text-xs font-medium text-[var(--accent-soft)] hover:underline disabled:opacity-50">
+                      Sync KULON
+                    </button>
+                    {onCancelCampus && (
+                      <button type="button" onClick={onCancelCampus} disabled={campusSyncBusy}
+                        className="text-xs font-medium text-[var(--text-secondary)] hover:underline disabled:opacity-50">
+                        Cancel sync
+                      </button>
+                    )}
+                  </div>
+                ) : pulse?.campus ? (
                   <span className="font-mono-tabular text-xs text-[var(--text-muted)]">
                     {campusSchedule.length + campusTasks.length} items
                   </span>
@@ -640,6 +681,7 @@ export function CampusCommutePanel({
                   </button>
                 ) : null}
               </div>
+              {syncFeedback && <p role="status" className="text-xs text-[var(--text-secondary)]">{syncFeedback}</p>}
 
               {!pulse?.campus ? (
                 <EmptyState
@@ -651,19 +693,10 @@ export function CampusCommutePanel({
                     "Live UNDIRA classes and assignment deadlines appear when the VPS bridge syncs."
                   }
                   action={
-                    onSyncCampus || onSyncRadar || onRefresh
+                    !onSyncCampus && (onSyncRadar || onRefresh)
                       ? {
-                          label: onSyncCampus
-                            ? "Inspect Fedora Sync"
-                            : onSyncRadar
-                              ? "Sync Kulon"
-                              : "Refresh",
-                          onClick: () =>
-                            onSyncCampus
-                              ? onSyncCampus()
-                              : onSyncRadar
-                                ? onSyncRadar()
-                                : onRefresh?.(),
+                          label: onSyncRadar ? "Refresh campus cache" : "Refresh",
+                          onClick: () => (onSyncRadar ?? onRefresh)?.(),
                         }
                       : undefined
                   }
@@ -681,13 +714,14 @@ export function CampusCommutePanel({
                     <ul className="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/50">
                       {campusSchedule.map((entry, idx) => {
                         const row = formatGenericItem(entry);
+                        const url = campusLink(row.url, "course");
                         return (
                           <li
                             key={`${row.primary}-${idx}`}
                             className="px-3 py-2.5"
                           >
                             <div className="text-[13px] font-medium text-[var(--text-primary)]">
-                              {row.primary}
+                              {url ? <a href={url} target="_blank" rel="noreferrer" className="hover:underline">{row.primary}</a> : row.primary}
                             </div>
                             {row.secondary && (
                               <div className="mt-0.5 font-mono-tabular text-xs text-[var(--text-secondary)]">
@@ -704,18 +738,27 @@ export function CampusCommutePanel({
                     <ul className="divide-y divide-[var(--border-subtle)] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/50">
                       {campusTasks.map((task, idx) => {
                         const row = formatGenericItem(task);
+                        const url = campusLink(row.url, "activity");
                         return (
                           <li
                             key={`${row.primary}-${idx}`}
                             className="px-3 py-2.5"
                           >
                             <div className="text-[13px] font-medium text-[var(--text-primary)]">
-                              {row.primary}
+                              {url ? <a href={url} target="_blank" rel="noreferrer" className="hover:underline">{row.primary}</a> : row.primary}
                             </div>
                             {row.secondary && (
                               <div className="mt-0.5 font-mono-tabular text-xs text-[var(--text-secondary)]">
                                 {row.secondary}
                               </div>
+                            )}
+                            {url && onAskFriday && (
+                              <button type="button" className="mt-1 text-xs text-[var(--accent-soft)] hover:underline"
+                                onClick={() => onAskFriday("Jelaskan tugas ini dan bantu buat checklist pengerjaannya.", {
+                                  kind: "kulon_activity", source_id: url, label: row.primary,
+                                })}>
+                                Ask Friday
+                              </button>
                             )}
                           </li>
                         );

@@ -342,7 +342,8 @@ FRIDAY_TOOL_SCHEMAS: list[dict[str, Any]] = [
             "description": (
                 "Fetch date-exact UNDIRA Kulon schedule, verified Google Meet link status (detects stale/unposted meetings), "
                 "and pending assignments/quizzes/forums. Always pass `date_query` when Bleu asks about a specific day "
-                "(e.g. 'hari ini', 'besok', 'lusa', 'senin', 'sabtu', 'minggu', '30 nov', 'minggu ini')."
+                "(e.g. 'hari ini', 'besok', 'lusa', 'senin', 'sabtu', 'minggu', '30 nov', 'minggu ini'). "
+                "Also call for an explicit request to sync KULON on a device. Report the returned job state and cached data separately."
             ),
             "parameters": {
                 "type": "object",
@@ -353,7 +354,7 @@ FRIDAY_TOOL_SCHEMAS: list[dict[str, Any]] = [
                     },
                     "refresh": {
                         "type": "boolean",
-                        "description": "Set true to force a fresh live crawl from Kulon UNDIRA portal.",
+                        "description": "Request a cache refresh. Device sync is only queued for a direct user command.",
                     },
                 },
                 "required": [],

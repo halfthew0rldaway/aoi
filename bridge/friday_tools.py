@@ -1085,18 +1085,30 @@ async def _execute_friday_tool_body(
 
         if name == "get_campus_schedule":
             from campus_engine import build_campus_briefing
+            from compute_mesh import CAMPUS_JOB
 
             date_query = str(args.get("date_query") or "").strip()
             force_refresh = bool(args.get("refresh"))
             campus_raw = store.get_campus()
+            campus_mesh = store.campus_mesh
+            mesh_configured = campus_mesh is not None and await asyncio.to_thread(campus_mesh.campus_is_configured)
+            explicit_sync = re.fullmatch(
+                r"(?i)(?:friday[, ]+)?(?:(?:please|coba|tolong)s+)?(?:sync|sinkronkan|sinkronisasi)s+kulon"
+                r"(?:s+(?:via|lewat|pakai|using)s+(pc|desktop|windows|laptop|fedora)(?:s+(?:gw|saya|aja))?)?[.! ]*",
+                user_message.strip(),
+            )
+            sync_job = None
+            if explicit_sync and campus_mesh is not None and not _is_test_or_disabled():
+                device = (explicit_sync.group(1) or "").lower()
+                platform = {"pc": "win32", "desktop": "win32", "windows": "win32", "laptop": "linux", "fedora": "linux"}.get(device, "")
+                try:
+                    queued = await asyncio.to_thread(campus_mesh.enqueue_job, job_type=CAMPUS_JOB, payload={"platform": platform})
+                    sync_job = {"job_id": queued["job"]["job_id"], "deduped": queued["deduped"],
+                                "status": queued["job"]["status"], "requested_platform": platform}
+                except ValueError:
+                    sync_job = {"status": "unavailable", "reason": "compute_queue_full"}
 
-            cache_path = store.workspace_dir / "campus_cache.json"
-            cache_mtime = None
-            try:
-                if cache_path.is_file():
-                    cache_mtime = cache_path.stat().st_mtime
-            except OSError:
-                cache_mtime = None
+            cache_mtime = store.campus_sync_timestamp(campus_raw) or None
 
             # Auto-refresh if cache is missing or older than 90 minutes (live VPS only)
             cache_stale = not campus_raw
@@ -1107,7 +1119,7 @@ async def _execute_friday_tool_body(
             sync_ok = False
             sync_error: str | None = None
             sync_attempted_at = None
-            if (force_refresh or cache_stale) and not _is_test_or_disabled():
+            if (force_refresh or cache_stale) and not mesh_configured and not explicit_sync and not _is_test_or_disabled():
                 sync_attempted = True
                 sync_attempted_at = datetime.now(WIB).strftime("%Y-%m-%d %H:%M:%S WIB")
                 rc, out, err = await _exec_allowlisted_cli(
@@ -1117,8 +1129,12 @@ async def _execute_friday_tool_body(
                     try:
                         parsed = json.loads(out)
                         if isinstance(parsed, dict) and parsed.get("courses"):
-                            campus_raw = parsed
-                            sync_ok = True
+                            if store.campus_sync_timestamp(parsed) > (cache_mtime or 0):
+                                campus_raw = parsed
+                                cache_mtime = store.campus_sync_timestamp(parsed)
+                                sync_ok = True
+                            else:
+                                sync_error = "Legacy CLI returned its existing snapshot"
                         else:
                             sync_error = "Kulon returned no courses"
                     except json.JSONDecodeError:
@@ -1128,7 +1144,8 @@ async def _execute_friday_tool_body(
 
             if not campus_raw:
                 radar = await _get_fast_radar(store, force=force_refresh)
-                campus_raw = radar.get("campus") or store.get_campus()
+                campus_raw = store.get_campus() or radar.get("campus")
+                cache_mtime = store.campus_sync_timestamp(campus_raw) or None
 
             if not isinstance(campus_raw, dict):
                 return json.dumps(
@@ -1139,6 +1156,7 @@ async def _execute_friday_tool_body(
                         "sync_attempted": sync_attempted,
                         "sync_attempted_at": sync_attempted_at,
                         "sync_error": sync_error,
+                        "sync_job": sync_job,
                         "error": "Kulon schedule not synced locally yet. Run kulon sync.",
                     },
                     ensure_ascii=False,
@@ -1171,7 +1189,10 @@ async def _execute_friday_tool_body(
                 "sync_error": sync_error,
                 "timezone": "Asia/Jakarta",
                 "source": "kulon",
+                "source_worker_id": campus_raw.get("source_worker_id"),
             }
+            if sync_job:
+                briefing["sync_job"] = sync_job
             return json.dumps(briefing, ensure_ascii=False)
 
         if name == "search_media":

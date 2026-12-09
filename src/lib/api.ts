@@ -134,6 +134,7 @@ export type ChatStreamRequestPayload = {
     created_at_ms?: number;
   }>;
   attachments?: ChatAttachmentPayload[];
+  selected_context?: import("@/types/nexus").ChatContextLocator;
   include_memory?: boolean;
   include_pulse?: boolean;
   include_graph?: boolean;
@@ -286,6 +287,14 @@ export const nexusApi = {
   fetchGmailAttachment(accountKey: string, messageId: string, attachmentId: string, signal?: AbortSignal) {
     const base = "/api/google/gmail/" + encodeURIComponent(accountKey) + "/messages/" + encodeURIComponent(messageId);
     return requestArtifactBlob(base + "/attachments/" + encodeURIComponent(attachmentId), signal);
+  },
+
+  queueCampusSync() {
+    return requestJson<{ ok: boolean; job_id: string; deduped: boolean }>("/api/mesh/campus/sync", { method: "POST" });
+  },
+
+  cancelCampusSync() {
+    return requestJson<{ ok: boolean; cancelled: boolean }>("/api/mesh/campus/sync", { method: "DELETE" });
   },
 
   fetchHealth(): Promise<HealthStatus> {

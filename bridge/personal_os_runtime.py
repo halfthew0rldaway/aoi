@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import os
+from datetime import datetime
 from typing import Any
+from zoneinfo import ZoneInfo
+
+from compute_mesh import CAMPUS_JOB
 
 
 async def run_autonomous_personal_os_cycle(
@@ -36,6 +41,16 @@ async def run_autonomous_personal_os_cycle(
             try:
                 await asyncio.wait_for(poll_workspace(google_workspace), timeout=75)
             except TimeoutError:
+                pass
+        now = datetime.now(ZoneInfo("Asia/Jakarta"))
+        if os.getenv("AOI_KULON_AUTO_SYNC") == "1" and 7 <= now.hour < 21 and await asyncio.to_thread(compute_mesh.campus_is_configured):
+            try:
+                await asyncio.to_thread(
+                    compute_mesh.enqueue_job, job_type=CAMPUS_JOB, payload={}, priority=4,
+                    dedup_key=f"kulon:{now.date()}:{now.hour // 4}",
+                )
+            except ValueError:
+                # A full mesh queue can defer this slot without interrupting other maintenance.
                 pass
         reminder_result = proactive_engine.queue_calendar_reminders(personal_os)
         personal_os.evaluate_proactive_triggers(ops_engine=ops_engine, store=store)

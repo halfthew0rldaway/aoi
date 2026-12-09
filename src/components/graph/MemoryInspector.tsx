@@ -28,7 +28,7 @@ export interface MemoryInspectorProps {
   onClose: () => void;
   onRefreshGraph: () => void | Promise<void>;
   onAuthRequired: () => void;
-  onAskFriday?: (prompt: string) => void;
+  onAskFriday?: import("@/types/nexus").AskFriday;
 }
 
 export function MemoryInspector({
@@ -354,6 +354,14 @@ export function MemoryInspector({
             <p className="break-words text-[13px] leading-relaxed text-[var(--text-secondary)]">
               {stripEmojis(canon.summary)}
             </p>
+            {onAskFriday && (
+              <button type="button" className="text-xs font-medium text-[var(--accent-soft)] hover:underline"
+                onClick={() => onAskFriday("Apakah informasi ini masih valid?", {
+                  kind: "knowledge", source_id: String(canon.id), label: canon.title,
+                })}>
+                Ask Friday
+              </button>
+            )}
             {intelLoading && (
               <p role="status" className="text-xs text-[var(--text-secondary)]">
                 Loading source details…
@@ -686,7 +694,8 @@ export function MemoryInspector({
                 type="button"
                 onClick={() =>
                   onAskFriday(
-                    `Gunakan catatan kuliah/second-brain berikut untuk membantu saya belajar atau merangkum poin utamanya:\nJudul: ${note.title}\nFolder: ${note.folder_label}\nIsi:\n${(note.content ?? note.excerpt ?? "").slice(0, 3000)}`,
+                    "Bantu saya memahami dan merangkum catatan ini.",
+                    { kind: "note", source_id: String(note.id), label: note.title },
                   )
                 }
                 className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] px-3 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-signal)]"

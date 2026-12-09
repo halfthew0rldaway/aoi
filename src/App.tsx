@@ -257,10 +257,7 @@ export function App() {
   );
   const [folderTarget, setFolderTarget] = React.useState<import("@/types/nexus").DriveFolderTarget>();
   const [calendarTarget, setCalendarTarget] = React.useState<import("@/types/nexus").CalendarReferenceTarget>();
-  const [chatSeed, setChatSeed] = React.useState<{
-    id: string;
-    text: string;
-  } | null>(null);
+  const [chatSeed, setChatSeed] = React.useState<import("@/types/nexus").ChatDraft | null>(null);
   const [mobileNavOpen, setMobileNavOpen] = React.useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = React.useState(false);
   const [tokenModalOpen, setTokenModalOpen] = React.useState(false);
@@ -741,8 +738,8 @@ export function App() {
           onRefreshAll={() => void loadAll()}
           onAuthRequired={handleAuthRequired}
           onOpenIntel={() => handleSelectSurface("intel")}
-          onAskFriday={(prompt) => {
-            setChatSeed({ id: `ops-${Date.now()}`, text: prompt });
+          onAskFriday={(prompt, context) => {
+            setChatSeed({ id: `ops-${Date.now()}`, text: prompt, context });
             handleSelectSurface("chat");
           }}
         />
@@ -770,8 +767,8 @@ export function App() {
           knowledgeFilter={knowledgeFilter}
           onRefreshGraph={refreshMemoryGraph}
           onAuthRequired={handleAuthRequired}
-          onAskFriday={(prompt) => {
-            setChatSeed({ id: `note-${Date.now()}`, text: prompt });
+          onAskFriday={(prompt, context) => {
+            setChatSeed({ id: `note-${Date.now()}`, text: prompt, context });
             handleSelectSurface("chat");
           }}
         />
@@ -783,8 +780,8 @@ export function App() {
         <GoogleDriveView
           folderTarget={folderTarget}
           onAuthRequired={handleAuthRequired}
-          onAskFriday={(prompt) => {
-            setChatSeed({ id: `drive-${Date.now()}`, text: prompt });
+          onAskFriday={(prompt, context) => {
+            setChatSeed({ id: `drive-${Date.now()}`, text: prompt, context });
             handleSelectSurface("chat");
           }}
         />

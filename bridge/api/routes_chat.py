@@ -8,6 +8,7 @@ import copy
 import json
 import hmac
 import os
+import re
 import time
 import uuid
 import urllib.parse
@@ -23,7 +24,8 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from api.context import AppContext, sse_event as _sse_event
 from api.schemas import *  # noqa: F401,F403
 from chat_execution import TurnLimits
-from chat_references import sign_reference
+from campus_engine import find_campus_activity
+from chat_references import reference_offer, sign_reference
 from cli_runner import (
     ALLOWED_PROTOCOLS,
     DEFAULT_NODES,
@@ -138,6 +140,8 @@ def build_router(ctx: AppContext) -> APIRouter:
                 event = next((item for item in events if str(item.get("id")) == fid), None)
                 record = {"ok": True, "title": event.get("title"), "body": event.get("notes"),
                           "start_iso": event.get("start_iso"), "end_iso": event.get("end_iso")} if event else None
+            elif body.kind == "kulon_activity":
+                record = await asyncio.to_thread(lambda: find_campus_activity(store.get_campus(), fid))
         except httpx.HTTPError:
             raise HTTPException(status_code=503, detail="Google is temporarily unavailable. Try this reference again.") from None
         if not record or not record.get("ok"):
@@ -160,10 +164,15 @@ def build_router(ctx: AppContext) -> APIRouter:
     @router.post("/api/chat/stream", dependencies=[Depends(require_auth)])
     async def post_friday_chat_stream(
         body: ChatStreamRequest,
+        request: Request,
         x_friday_provider_url: str | None = Header(default=None),
         x_friday_provider_key: str | None = Header(default=None),
         x_friday_model: str | None = Header(default=None),
     ) -> StreamingResponse:
+        if body.selected_context:
+            await require_private_artifact_auth(
+                request, request.headers.get("authorization"), request.headers.get("x-aoi-ingress"),
+            )
         serialized = [m.model_dump(exclude_none=True) for m in body.messages]
         attachments_payload = [a.model_dump() for a in body.attachments]
         # A browser thread is the stable conversation boundary; the provider
@@ -179,6 +188,48 @@ def build_router(ctx: AppContext) -> APIRouter:
             _fa = _sys.modules.get("friday_api")
             _stream_fn = getattr(_fa, "stream_friday_chat", stream_friday_chat) if _fa is not None else stream_friday_chat
             injected_nodes: list[dict[str, Any]] = []
+            selection = body.selected_context
+            selected_evidence = None
+            selected_offer = None
+            if selection:
+                selected_evidence = {"kind": selection.kind, "availability": "source unavailable"}
+                fid = selection.source_id
+                try:
+                    async with asyncio.timeout(15):
+                        if selection.kind == "drive_file" and ctx.google_workspace is not None and re.fullmatch(r"[A-Za-z0-9_-]+", fid):
+                            account_before = await asyncio.to_thread(connected_account, selection.account_key)
+                            if account_before:
+                                source = await ctx.google_workspace.preview_drive_file(selection.account_key, fid, max_chars=6000)
+                                account_after = await asyncio.to_thread(connected_account, selection.account_key)
+                                if source.get("ok") and account_after and account_before["google_sub"] == account_after["google_sub"]:
+                                    selected_evidence.update(availability="resolved", title=source.get("name"), body=source.get("preview"),
+                                                             observed_modified_time=source.get("modified_time"), truncated=source.get("truncated"))
+                        elif selection.kind == "note" and fid.isascii() and fid.isdecimal() and len(fid) <= 18:
+                            note = await asyncio.to_thread(second_brain.get_note, int(fid))
+                            if note:
+                                selected_evidence.update(availability="resolved", title=note["title"], body=note["content"][:6000])
+                        elif selection.kind == "knowledge" and fid.isascii() and fid.isdecimal() and len(fid) <= 18:
+                            node = await asyncio.to_thread(intel_engine.get_node, int(fid))
+                            if node:
+                                selected_evidence.update(
+                                    availability="resolved", title=node.get("title"), body=str(node.get("summary") or "")[:6000],
+                                    status=node.get("status"), last_updated=node.get("last_updated"),
+                                    ttl_expires_at=node.get("ttl_expires_at"),
+                                )
+                        elif selection.kind == "kulon_activity":
+                            activity = await asyncio.to_thread(lambda: find_campus_activity(store.get_campus(), fid))
+                            if activity:
+                                selected_evidence.update(activity, availability="resolved")
+                except (TimeoutError, httpx.HTTPError):
+                    selected_evidence["availability"] = "temporarily unavailable"
+                if selected_evidence["availability"] == "resolved":
+                    offer = reference_offer(selection.kind, fid, selected_evidence.get("title"), selection.account_key)
+                    key = reference_key()
+                    account = await asyncio.to_thread(connected_account, selection.account_key) if selection.account_key else None
+                    if offer and key and (not selection.account_key or account):
+                        selected_evidence["reference"] = offer
+                        selected_offer = {**offer, "conversation_id": conversation_id, "turn_id": turn_id,
+                                          "signature": sign_reference(key, conversation_id, offer, str(account["google_sub"]) if account else "")}
             async for event_name, payload in _stream_fn(
                 store=store,
                 messages=serialized,
@@ -204,6 +255,7 @@ def build_router(ctx: AppContext) -> APIRouter:
                 artifact_service=_get_artifact_service_factory(),
                 conversation_id=conversation_id,
                 turn_id=turn_id,
+                **({"selected_evidence": selected_evidence} if selection else {}),
             ):
                 if event_name == "reference":
                     key = reference_key()
@@ -270,6 +322,9 @@ def build_router(ctx: AppContext) -> APIRouter:
                             pass
                 payload.setdefault("turn_id", turn_id)
                 yield _sse_event(event_name, payload)
+                if event_name == "meta" and selected_offer:
+                    yield _sse_event("reference", selected_offer)
+                    selected_offer = None
 
         return StreamingResponse(
             _event_gen(),
