@@ -169,7 +169,7 @@ def test_context_fallback_keeps_the_resolved_reference(tmp_path, monkeypatch):
         return False, []
 
     monkeypatch.setattr(friday_chat, "probe_ollama", ollama_unavailable)
-    monkeypatch.setattr(friday_chat, "resolve_provider_config", lambda *_: None)
+    monkeypatch.setattr(friday_chat, "resolve_provider_config", lambda *_: {"configured": False})
     monkeypatch.setenv("FRIDAY_DISABLE_OPENCLAW_CHAT", "1")
 
     async def run():
