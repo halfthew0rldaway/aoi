@@ -139,3 +139,25 @@ def test_inspect_aoi_capabilities_tool_executes_cleanly(tmp_path: Path) -> None:
     assert out["openclaw_reconciliation"]["document-extract"]["status"] == "redundant"
     assert out["openclaw_reconciliation"]["google"]["status"] == "redundant"
 
+
+def test_unified_registry_handles_dict_google_accounts_payload() -> None:
+    class _GoogleDictStub:
+        def list_accounts(self) -> dict[str, object]:
+            return {
+                "ok": True,
+                "accounts": [
+                    {"account_key": "college_workspace", "status": "connected"},
+                    {"account_key": "personal_drive", "status": "disconnected"},
+                ],
+            }
+
+    reg = build_unified_capability_registry(
+        compute_mesh=_OfflineMeshStub(),
+        google_workspace=_GoogleDictStub(),
+        checked_at="2026-12-10T01:25:00+07:00",
+    )
+    gw = next(c for c in reg["capabilities"] if c["id"] == "google_workspace")
+    assert gw["state"] == "operational"
+    assert gw["details"]["accounts_connected"] == 1
+    assert gw["details"]["accounts_configured"] == 2
+

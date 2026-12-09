@@ -789,7 +789,11 @@ def build_unified_capability_registry(
     google_accounts: list[dict[str, Any]] = []
     if google_workspace is not None and hasattr(google_workspace, "list_accounts"):
         try:
-            google_accounts = list(google_workspace.list_accounts() or [])
+            raw_acc = google_workspace.list_accounts()
+            if isinstance(raw_acc, dict):
+                raw_acc = raw_acc.get("accounts") or []
+            if isinstance(raw_acc, list):
+                google_accounts = [a for a in raw_acc if isinstance(a, dict)]
         except Exception:
             google_accounts = []
 
@@ -807,7 +811,10 @@ def build_unified_capability_registry(
             )
             item["details"] = {"workers_total": len(mesh_workers), "workers_online": len(online_workers)}
         elif cid == "google_workspace":
-            connected = [a for a in google_accounts if a.get("connected")]
+            connected = [
+                a for a in google_accounts
+                if a.get("connected") or str(a.get("status") or "").lower() == "connected"
+            ]
             item["state"] = "operational" if connected else ("configured" if google_accounts else "unverified")
             item["available"] = bool(connected)
             item["details"] = {"accounts_configured": len(google_accounts), "accounts_connected": len(connected)}
