@@ -1791,35 +1791,29 @@ export function FridayChatView({
                   initial={reducedMotion ? false : { opacity: 0, y: 10 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ duration: 0.28, ease: "easeOut" }}
-                  className="relative mx-auto flex w-full max-w-4xl flex-col py-6 sm:py-10"
+                  className="relative mx-auto flex w-full max-w-5xl flex-col justify-between gap-10 py-6 sm:py-10 lg:min-h-[520px]"
                 >
-                  {/* Subtle architectural registration marks */}
-                  <span aria-hidden="true" className="pointer-events-none absolute -left-2 top-2 select-none font-mono text-[11px] text-white/15">
-                    +
-                  </span>
-                  <span aria-hidden="true" className="pointer-events-none absolute -right-2 top-2 select-none font-mono text-[11px] text-white/15">
-                    +
-                  </span>
-                  <div className="mb-3 flex items-center justify-between font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--text-muted)]">
-                    <span>AOI STUDIO · EDITION {editionStamp}</span>
-                    <span>WIB · PERSONAL INTELLIGENCE</span>
+                  {/* Zone 1: Top Edition Dateline (cleanly separated from hero) */}
+                  <div className="flex items-center justify-between gap-4 border-b border-white/[0.06] pb-3 font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--text-muted)]">
+                    <span className="inline-flex items-center gap-2">
+                      <span aria-hidden="true" className="text-white/25">+</span>
+                      <span>AOI STUDIO · EDITION {editionStamp}</span>
+                    </span>
+                    <span className="rounded-full bg-[#09090b]/70 px-2.5 py-0.5 backdrop-blur-xs">
+                      WIB · PERSONAL INTELLIGENCE
+                    </span>
                   </div>
-                  <div className="flex flex-col items-start gap-5 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="space-y-2 text-left">
-                      <div className="flex flex-wrap items-center gap-2.5">
-                        <span className="font-hand text-[22px] leading-none text-[var(--editorial-warm)]">
-                          {greeting.headline} — {greeting.note}
-                        </span>
-                        {pulse?.mood?.mood_name && (
-                          <span className="rounded-full border border-white/[0.1] bg-[var(--surface-1)] px-2.5 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
-                            {pulse.mood.mood_name}
-                          </span>
-                        )}
-                      </div>
-                      <h1 className="font-editorial text-[36px] leading-[1.06] text-[var(--text-primary)] sm:text-[48px]">
+
+                  {/* Zone 2: Hero Masthead (Left) + Friday Core Orb & Mode Badge (Right) */}
+                  <div className="flex flex-col items-start gap-8 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="max-w-xl space-y-3.5 text-left drop-shadow-[0_2px_14px_rgba(9,9,11,0.95)]">
+                      <span className="block font-hand text-[22px] leading-none text-[var(--editorial-warm)]">
+                        {greeting.headline} — {greeting.note}
+                      </span>
+                      <h1 className="font-editorial text-[38px] leading-[1.05] tracking-[-0.015em] text-[var(--text-primary)] sm:text-[52px]">
                         Friday is listening, Bleu.
                       </h1>
-                      <p className="max-w-xl text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
+                      <p className="max-w-lg text-[13.5px] leading-[1.68] text-[var(--text-secondary)]">
                         {latestJourney?.title
                           ? `Continuing from "${latestJourney.title}". Your memory, Drive, causal graph, and live canvas are ready.`
                           : "Ask anything — Friday composes structured visual briefs, caches them for zero-token reuse, and lets you pin any card to your Pinboard."}
@@ -1827,7 +1821,7 @@ export function FridayChatView({
                     </div>
 
                     {!companionHidden && (
-                      <div className="shrink-0 self-center sm:self-auto">
+                      <div className="flex shrink-0 flex-col items-center gap-2.5 self-center sm:self-auto">
                         <OrbComposing
                           size={112}
                           surface="dark"
@@ -1835,52 +1829,65 @@ export function FridayChatView({
                           speed={voice.isListening || isStreaming ? 1.45 : 0.75}
                           caption="Friday"
                         />
+                        {pulse?.mood?.mood_name && (
+                          <span className="rounded-full border border-white/[0.1] bg-[#0b0c11]/85 px-3 py-1 font-mono text-[10px] tracking-wide text-[var(--text-secondary)] backdrop-blur-xs">
+                            {pulse.mood.mood_name}
+                          </span>
+                        )}
                       </div>
                     )}
                   </div>
 
-                  <div className="editorial-rule my-6" />
+                  {/* Zone 3: Separated Starter Deck (anchored cleanly at bottom with breathing room) */}
+                  <div className="space-y-3.5 pt-2">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="editorial-rule flex-1" />
+                      <span className="shrink-0 font-mono text-[9.5px] uppercase tracking-[0.18em] text-[var(--text-muted)]">
+                        Quick Explorations
+                      </span>
+                      <div className="editorial-rule flex-1 rotate-180" />
+                    </div>
 
-                  {/* 4 Studio Explore Cards with minimal geometric line-art & handwritten footer */}
-                  <div className="grid w-full grid-cols-1 gap-3 text-left sm:grid-cols-2 lg:grid-cols-4">
-                    {STARTER_PROMPTS.map((item, idx) => (
-                      <button
-                        key={item.title}
-                        type="button"
-                        onClick={() => void handleSendMessage(item.prompt)}
-                        className="group flex flex-col justify-between gap-3 rounded-2xl border border-white/[0.09] bg-[#101015]/95 p-4 text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-[var(--editorial-warm)]/45 hover:bg-[#14141b]"
-                      >
-                        <div className="space-y-1">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-mono text-[9.5px] uppercase tracking-[0.14em] text-[var(--text-muted)]">
-                              {starterTags[idx] || "STUDIO"}
+                    <div className="grid w-full grid-cols-1 gap-4 text-left sm:grid-cols-2 lg:grid-cols-4">
+                      {STARTER_PROMPTS.map((item, idx) => (
+                        <button
+                          key={item.title}
+                          type="button"
+                          onClick={() => void handleSendMessage(item.prompt)}
+                          className="group flex flex-col justify-between gap-3.5 rounded-2xl border border-white/[0.09] bg-[#0d0e14]/88 p-4 text-left backdrop-blur-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-[var(--editorial-warm)]/45 hover:bg-[#13141d]/95"
+                        >
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-mono text-[9.5px] uppercase tracking-[0.14em] text-[var(--text-muted)]">
+                                {starterTags[idx] || "STUDIO"}
+                              </span>
+                              <span className="rounded-full border border-white/[0.1] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--text-muted)]">
+                                0{idx + 1}
+                              </span>
+                            </div>
+                            <div className="text-[13.5px] font-medium leading-snug text-[var(--text-primary)]">
+                              {item.title}
+                            </div>
+                          </div>
+
+                          <div className="my-1 opacity-85 transition-opacity group-hover:opacity-100">
+                            {starterArt[idx % starterArt.length]}
+                          </div>
+
+                          <div className="flex items-center justify-between border-t border-dashed border-white/[0.09] pt-2.5">
+                            <span className="font-hand text-[17px] leading-none text-[var(--editorial-warm)]">
+                              mulai
                             </span>
-                            <span className="rounded-full border border-white/[0.1] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--text-muted)]">
-                              0{idx + 1}
+                            <span
+                              aria-hidden="true"
+                              className="inline-flex size-6 items-center justify-center rounded-full border border-white/[0.12] text-xs text-[var(--text-secondary)] transition-colors group-hover:border-[var(--editorial-warm)]/60 group-hover:text-white"
+                            >
+                              ↗
                             </span>
                           </div>
-                          <div className="text-[13.5px] font-medium leading-snug text-[var(--text-primary)]">
-                            {item.title}
-                          </div>
-                        </div>
-
-                        <div className="my-1 opacity-85 transition-opacity group-hover:opacity-100">
-                          {starterArt[idx % starterArt.length]}
-                        </div>
-
-                        <div className="flex items-center justify-between border-t border-dashed border-white/[0.09] pt-2">
-                          <span className="font-hand text-[17px] leading-none text-[var(--editorial-warm)]">
-                            mulai
-                          </span>
-                          <span
-                            aria-hidden="true"
-                            className="inline-flex size-6 items-center justify-center rounded-full border border-white/[0.12] text-xs text-[var(--text-secondary)] transition-colors group-hover:border-[var(--editorial-warm)]/60 group-hover:text-white"
-                          >
-                            ↗
-                          </span>
-                        </div>
-                      </button>
-                    ))}
+                        </button>
+                      ))}
+                    </div>
                   </div>
                 </motion.div>
               );
