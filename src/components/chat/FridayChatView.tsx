@@ -28,6 +28,7 @@ import {
 export type { DraftAttachment };
 import {
   clearChatThreadsStorage,
+  createBranchThread,
   createNewThread,
   deriveThreadTitle,
   exportThreadAsMarkdown,
@@ -258,6 +259,28 @@ export function FridayChatView({
     setPinboardCards(next);
     savePinboardCards(next);
   }, []);
+
+  const handleBranchFromMessage = React.useCallback(
+    (msgId: string) => {
+      const current = threads.find((t) => t.id === activeThreadId);
+      if (!current) return;
+      const branched = createBranchThread(current, msgId, true);
+      setThreads((prev) => [branched, ...prev]);
+      setActiveThreadId(branched.id);
+      setPinToast("Created hypothetical branch (original thread preserved)");
+      window.setTimeout(() => setPinToast(null), 2400);
+    },
+    [activeThreadId, threads],
+  );
+
+  const handleOpenParentThread = React.useCallback(() => {
+    const current = threads.find((t) => t.id === activeThreadId);
+    if (!current?.parentThreadId) return;
+    const exists = threads.some((t) => t.id === current.parentThreadId);
+    if (exists) {
+      setActiveThreadId(current.parentThreadId);
+    }
+  }, [activeThreadId, threads]);
 
   const handlePinCard = React.useCallback((payload: PinnableCardPayload) => {
     setPinboardCards((prev) => {
@@ -1722,6 +1745,27 @@ export function FridayChatView({
           </div>
         )}
 
+        {/* Active Branch Banner (Memory-safe hypothetical exploration indicator) */}
+        {activeThread?.parentThreadId && surfaceMode === "chat" && (
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--accent-signal)]/25 bg-[var(--accent-muted)]/40 px-4 py-1.5 text-xs">
+            <span className="flex items-center gap-2 text-[var(--accent-soft)]">
+              <span className="font-mono text-[10px] uppercase tracking-[0.14em]">Branch</span>
+              <span className="text-[var(--text-secondary)]">
+                {activeThread.isHypothetical
+                  ? "Hypothetical exploration — original thread preserved"
+                  : "Branched thread — original preserved"}
+              </span>
+            </span>
+            <button
+              type="button"
+              onClick={handleOpenParentThread}
+              className="rounded-md border border-white/[0.12] bg-[#09090b]/80 px-2.5 py-0.5 font-mono text-[10.5px] text-[var(--text-primary)] hover:border-[var(--accent-signal)]/60"
+            >
+              ← Back to Parent
+            </button>
+          </div>
+        )}
+
         {surfaceMode === "pinboard" ? (
           <PinboardView
             cards={pinboardCards}
@@ -1919,6 +1963,7 @@ export function FridayChatView({
                   onOpenReference={handleOpenReference}
                   onOpenLightbox={setLightboxMedia}
                   onOpenCouncil={onOpenCouncil}
+                  onBranchFromMessage={handleBranchFromMessage}
                 />
               ))
             )}

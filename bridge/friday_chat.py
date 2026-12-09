@@ -2293,6 +2293,18 @@ def _build_system_prompt(
                 ws_block = pos.format_world_state_prompt_block()
                 if ws_block:
                     sections.append(ws_block)
+                # Selective, token-bounded continuity rehydration & personal vocabulary
+                from cognitive_continuity import classify_user_command, resolve_personal_vocabulary
+
+                cmd_meta = classify_user_command(last_user_message)
+                if cmd_meta.get("needs_rehydration"):
+                    rehydrated = pos.rehydrate_context(last_user_message, max_chars=750)
+                    if rehydrated.get("prompt_block"):
+                        sections.append(f"[CONTINUITY & OPEN LOOPS]\n{rehydrated['prompt_block']}")
+                vocab_hits = resolve_personal_vocabulary(last_user_message)
+                if vocab_hits:
+                    vocab_line = "; ".join(f"{v['term']}={v['canonical']}" for v in vocab_hits[:5])
+                    sections.append(f"[PERSONAL VOCABULARY] {vocab_line[:220]}")
             except Exception:
                 pass
 
@@ -3365,6 +3377,15 @@ def _record_turn_learning(
         )
         if len(clean_u) < 6:
             return
+        try:
+            from cognitive_continuity import classify_user_command
+
+            turn_cmd = classify_user_command(clean_u)
+            if turn_cmd.get("suppress_memory_write"):
+                # Respect explicit opt-out ("jangan disimpen") and hypothetical explorations
+                return
+        except Exception:
+            pass
         learner.record_episode(
             user_message=clean_u,
             source_platform=source_platform,

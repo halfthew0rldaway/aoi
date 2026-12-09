@@ -559,4 +559,209 @@ def build_router(ctx: AppContext) -> APIRouter:
             store=store,
         )
 
+    # --- Intent Continuity, Open Loops, Outcomes, Dependencies, Rehydration ---
+
+    @router.get("/api/os/intentions", dependencies=[Depends(require_auth)])
+    async def get_os_intentions(
+        status: str | None = Query(default=None),
+        project_id: str | None = Query(default=None),
+        limit: int = Query(default=30, ge=1, le=100),
+    ) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "intentions": personal_os.list_intentions(status=status, project_id=project_id, limit=limit),
+        }
+
+    @router.post("/api/os/intentions", dependencies=[Depends(require_auth)])
+    async def post_os_intention(body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            item = personal_os.upsert_intention(
+                objective=str(body.get("objective") or ""),
+                intention_id=body.get("intention_id"),
+                status=str(body.get("status") or "exploring"),
+                project_id=str(body.get("project_id") or ""),
+                entities=list(body.get("entities") or []),
+                conversation_id=body.get("conversation_id"),
+                requirements=list(body.get("requirements") or []),
+                constraints=list(body.get("constraints") or []),
+                unresolved_questions=body.get("unresolved_questions"),
+                decisions=body.get("decisions"),
+                evidence=body.get("evidence"),
+                review_conditions=str(body.get("review_conditions") or ""),
+                completion_criteria=str(body.get("completion_criteria") or ""),
+                confidence=float(body.get("confidence", 0.72)),
+            )
+            return {"ok": True, "intention": item}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.post("/api/os/intentions/{intention_id}/reassess", dependencies=[Depends(require_auth)])
+    async def post_os_intention_reassess(intention_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        updated = personal_os.reassess_intention(
+            intention_id,
+            new_evidence=str(body.get("new_evidence") or ""),
+            changed_circumstances=str(body.get("changed_circumstances") or ""),
+            suggest_reconsideration=bool(body.get("suggest_reconsideration", True)),
+        )
+        if not updated:
+            raise HTTPException(status_code=404, detail="Intention not found.")
+        return {"ok": True, "intention": updated}
+
+    @router.get("/api/os/open-loops", dependencies=[Depends(require_auth)])
+    async def get_os_open_loops(
+        status: str | None = Query(default="open"),
+        intention_id: str | None = Query(default=None),
+        limit: int = Query(default=30, ge=1, le=100),
+    ) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "open_loops": personal_os.list_open_loops(status=status, intention_id=intention_id, limit=limit),
+        }
+
+    @router.post("/api/os/open-loops", dependencies=[Depends(require_auth)])
+    async def post_os_open_loop(body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            loop = personal_os.upsert_open_loop(
+                title=str(body.get("title") or ""),
+                loop_id=body.get("loop_id"),
+                loop_type=str(body.get("loop_type") or "question"),
+                intention_id=str(body.get("intention_id") or ""),
+                project_id=str(body.get("project_id") or ""),
+                conversation_id=str(body.get("conversation_id") or ""),
+                source_ref=str(body.get("source_ref") or ""),
+                pending_dependency=str(body.get("pending_dependency") or ""),
+                follow_up_condition=str(body.get("follow_up_condition") or ""),
+            )
+            return {"ok": True, "open_loop": loop}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.post("/api/os/open-loops/{loop_id}/resolve", dependencies=[Depends(require_auth)])
+    async def post_os_open_loop_resolve(loop_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        updated = personal_os.resolve_open_loop(
+            loop_id,
+            status=str(body.get("status") or "resolved"),
+            note=str(body.get("note") or ""),
+        )
+        if not updated:
+            raise HTTPException(status_code=404, detail="Open loop not found.")
+        return {"ok": True, "open_loop": updated}
+
+    @router.get("/api/os/outcomes", dependencies=[Depends(require_auth)])
+    async def get_os_outcomes(
+        ref_type: str | None = Query(default=None),
+        outcome_status: str | None = Query(default=None),
+        limit: int = Query(default=30, ge=1, le=100),
+    ) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "outcomes": personal_os.list_outcomes(ref_type=ref_type, outcome_status=outcome_status, limit=limit),
+        }
+
+    @router.post("/api/os/outcomes", dependencies=[Depends(require_auth)])
+    async def post_os_outcome(body: dict[str, Any]) -> dict[str, Any]:
+        record = personal_os.record_outcome(
+            ref_type=str(body.get("ref_type") or "task_session"),
+            ref_id=str(body.get("ref_id") or ""),
+            objective=str(body.get("objective") or ""),
+            success_criteria=str(body.get("success_criteria") or ""),
+            execution_status=str(body.get("execution_status") or "succeeded"),
+            outcome_status=str(body.get("outcome_status") or "awaiting_feedback"),
+            actions=list(body.get("actions") or []),
+            evidence=list(body.get("evidence") or []),
+        )
+        return {"ok": True, "outcome": record}
+
+    @router.post("/api/os/outcomes/{outcome_id}/feedback", dependencies=[Depends(require_auth)])
+    async def post_os_outcome_feedback(outcome_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        updated = personal_os.update_outcome_feedback(
+            outcome_id,
+            outcome_status=str(body.get("outcome_status") or "awaiting_feedback"),
+            user_feedback=str(body.get("user_feedback") or ""),
+            evidence=list(body.get("evidence") or []),
+            lesson_learned=str(body.get("lesson_learned") or ""),
+            learning_engine=learning_engine,
+        )
+        if not updated:
+            raise HTTPException(status_code=404, detail="Outcome record not found.")
+        return {"ok": True, "outcome": updated}
+
+    @router.get("/api/os/dependencies", dependencies=[Depends(require_auth)])
+    async def get_os_dependencies(
+        subject_id: str | None = Query(default=None),
+        status: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "dependencies": personal_os.list_dependencies(subject_id=subject_id, status=status),
+        }
+
+    @router.post("/api/os/dependencies", dependencies=[Depends(require_auth)])
+    async def post_os_dependency(body: dict[str, Any]) -> dict[str, Any]:
+        dep = personal_os.upsert_dependency(
+            subject_type=str(body.get("subject_type") or "task"),
+            subject_id=str(body.get("subject_id") or ""),
+            depends_on_type=str(body.get("depends_on_type") or "task"),
+            depends_on_id=str(body.get("depends_on_id") or ""),
+            status=str(body.get("status") or "waiting_dependency"),
+            reason=str(body.get("reason") or ""),
+        )
+        return {"ok": True, "dependency": dep}
+
+    @router.post("/api/os/dossiers/{dossier_id}/evolve", dependencies=[Depends(require_auth)])
+    async def post_os_dossier_evolve(dossier_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        updated = personal_os.evolve_research_dossier(
+            dossier_id,
+            finding=str(body.get("finding") or ""),
+            source_url=str(body.get("source_url") or ""),
+            classification=str(body.get("classification") or "new_info"),
+            revised_conclusion=str(body.get("revised_conclusion") or ""),
+        )
+        if not updated:
+            raise HTTPException(status_code=404, detail="Research dossier not found.")
+        return {"ok": True, "dossier": updated}
+
+    @router.post("/api/os/rehydrate", dependencies=[Depends(require_auth)])
+    async def post_os_rehydrate(body: dict[str, Any]) -> dict[str, Any]:
+        from cognitive_continuity import classify_user_command, resolve_personal_vocabulary, select_research_depth
+
+        q = str(body.get("query") or "")
+        cmd = classify_user_command(q)
+        vocab = resolve_personal_vocabulary(q)
+        depth = select_research_depth(q, cmd["command_kind"])
+        ctx_bundle = personal_os.rehydrate_context(
+            q,
+            conversation_id=body.get("conversation_id"),
+            project_id=body.get("project_id"),
+        )
+        return {
+            "ok": True,
+            "command": cmd,
+            "vocabulary": vocab,
+            "research_depth": depth,
+            "rehydration": ctx_bundle,
+        }
+
+    @router.post("/api/os/counterfactual", dependencies=[Depends(require_auth)])
+    async def post_os_counterfactual(body: dict[str, Any]) -> dict[str, Any]:
+        from cognitive_continuity import evaluate_counterfactual
+
+        result = evaluate_counterfactual(
+            str(body.get("scenario_type") or ""),
+            dict(body.get("params") or {}),
+        )
+        return {"ok": True, "result": result}
+
+    @router.post("/api/os/semantic-diff", dependencies=[Depends(require_auth)])
+    async def post_os_semantic_diff(body: dict[str, Any]) -> dict[str, Any]:
+        from cognitive_continuity import compute_semantic_diff
+
+        diff = compute_semantic_diff(
+            str(body.get("old_text") or ""),
+            str(body.get("new_text") or ""),
+            old_meta=body.get("old_meta"),
+            new_meta=body.get("new_meta"),
+        )
+        return {"ok": True, "diff": diff}
+
     return router

@@ -119,6 +119,23 @@ export type AdaptiveBlock =
       type: "checklist";
       title?: string;
       items: Array<{ label: string; done?: boolean; note?: string }>;
+    }
+  | {
+      type: "scenario_calculator";
+      title: string;
+      subtitle?: string;
+      unit?: string;
+      budgetLimit?: number;
+      assumptions?: string[];
+      parameters: Array<{
+        key: string;
+        label: string;
+        value: number;
+        min: number;
+        max: number;
+        step?: number;
+        multiplier?: number;
+      }>;
     };
 
 function isNonEmptyString(v: unknown): v is string {
@@ -381,6 +398,47 @@ export function parseValidatedAdaptiveBlock(rawJson: string): AdaptiveBlock | nu
           type: "checklist",
           title: isNonEmptyString(parsed.title) ? parsed.title.trim().slice(0, 100) : undefined,
           items,
+        };
+      }
+
+      case "scenario_calculator": {
+        if (!isNonEmptyString(parsed.title) || !Array.isArray(parsed.parameters)) return null;
+        const parameters = parsed.parameters
+          .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === "object"))
+          .map((p, idx) => {
+            const val = Number(p.value);
+            const min = Number(p.min ?? 0);
+            const max = Number(p.max ?? Math.max(val * 2, 100));
+            const step = Number(p.step ?? 1);
+            const multiplier = p.multiplier != null ? Number(p.multiplier) : 1;
+            return {
+              key: isNonEmptyString(p.key) ? p.key.trim().slice(0, 40) : `p${idx}`,
+              label: isNonEmptyString(p.label) ? p.label.trim().slice(0, 80) : "",
+              value: Number.isFinite(val) ? val : 0,
+              min: Number.isFinite(min) ? min : 0,
+              max: Number.isFinite(max) && max > min ? max : min + 100,
+              step: Number.isFinite(step) && step > 0 ? step : 1,
+              multiplier: Number.isFinite(multiplier) ? multiplier : 1,
+            };
+          })
+          .filter((p) => p.label)
+          .slice(0, 8);
+        if (parameters.length === 0) return null;
+        const budgetLimit =
+          typeof parsed.budgetLimit === "number" && Number.isFinite(parsed.budgetLimit)
+            ? parsed.budgetLimit
+            : undefined;
+        const assumptions = Array.isArray(parsed.assumptions)
+          ? parsed.assumptions.filter(isNonEmptyString).map((a) => a.trim().slice(0, 160)).slice(0, 5)
+          : undefined;
+        return {
+          type: "scenario_calculator",
+          title: parsed.title.trim().slice(0, 110),
+          subtitle: isNonEmptyString(parsed.subtitle) ? parsed.subtitle.trim().slice(0, 200) : undefined,
+          unit: isNonEmptyString(parsed.unit) ? parsed.unit.trim().slice(0, 16) : "",
+          budgetLimit,
+          assumptions,
+          parameters,
         };
       }
 
@@ -1163,6 +1221,10 @@ export function AdaptiveBlockView({
     );
   }
 
+  if (block.type === "scenario_calculator") {
+    return <ScenarioCalculatorBlock block={block} onPinCard={onPinCard} />;
+  }
+
   // checklist
   return (
     <section
@@ -1213,6 +1275,129 @@ export function AdaptiveBlockView({
           );
         })}
       </ul>
+    </section>
+  );
+}
+
+function ScenarioCalculatorBlock({
+  block,
+  onPinCard,
+}: {
+  block: Extract<AdaptiveBlock, { type: "scenario_calculator" }>;
+  onPinCard?: (card: PinnableCardPayload) => void;
+}) {
+  const [values, setValues] = React.useState<Record<string, number>>(() => {
+    const initial: Record<string, number> = {};
+    for (const p of block.parameters) initial[p.key] = p.value;
+    return initial;
+  });
+
+  const total = block.parameters.reduce(
+    (acc, p) => acc + (values[p.key] ?? p.value) * (p.multiplier ?? 1),
+    0,
+  );
+  const remaining = block.budgetLimit != null ? block.budgetLimit - total : null;
+  const unit = block.unit || "";
+  const fmt = (n: number) =>
+    `${unit}${n.toLocaleString(undefined, { maximumFractionDigits: 2 })}`;
+
+  return (
+    <section
+      aria-label={block.title}
+      className="my-4 rounded-2xl border border-white/[0.1] bg-[#0c0d12] p-4 sm:p-5"
+    >
+      <div className="mb-3 flex flex-wrap items-start justify-between gap-2 border-b border-white/[0.07] pb-3">
+        <div>
+          <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--accent-soft)]">
+            Interactive Counterfactual · Local Math (0 Tokens)
+          </span>
+          <h3 className="font-editorial mt-0.5 text-[23px] leading-tight text-[var(--text-primary)]">
+            {block.title}
+          </h3>
+          {block.subtitle && (
+            <p className="mt-0.5 text-xs text-[var(--text-secondary)]">{block.subtitle}</p>
+          )}
+        </div>
+        {onPinCard && (
+          <button
+            type="button"
+            onClick={() =>
+              onPinCard({
+                title: block.title,
+                subtitle: `Scenario total: ${fmt(total)}${remaining != null ? ` (remaining: ${fmt(remaining)})` : ""}`,
+                tag: "SCENARIO",
+                lane: "Rencana",
+              })
+            }
+            className="inline-flex h-7 items-center gap-1 rounded-lg border border-white/[0.1] bg-[#09090b] px-2.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-[var(--accent-soft)]"
+          >
+            <Pin className="size-3" />
+            <span>Pin Scenario</span>
+          </button>
+        )}
+      </div>
+
+      <div className="space-y-3">
+        {block.parameters.map((param) => {
+          const val = values[param.key] ?? param.value;
+          return (
+            <label key={param.key} className="block space-y-1">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-[var(--text-secondary)]">{param.label}</span>
+                <span className="font-mono-tabular font-medium text-[var(--text-primary)]">
+                  {fmt(val)}
+                </span>
+              </div>
+              <input
+                type="range"
+                min={param.min}
+                max={param.max}
+                step={param.step ?? 1}
+                value={val}
+                aria-label={param.label}
+                onChange={(e) =>
+                  setValues((prev) => ({ ...prev, [param.key]: Number(e.target.value) }))
+                }
+                className="h-1.5 w-full cursor-pointer accent-[#3b82f6]"
+              />
+            </label>
+          );
+        })}
+      </div>
+
+      <div className="mt-4 grid grid-cols-1 gap-2 rounded-xl border border-white/[0.08] bg-[#09090b]/80 p-3 sm:grid-cols-2">
+        <div>
+          <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+            Calculated Total
+          </div>
+          <div className="font-mono-tabular mt-0.5 text-lg font-semibold text-[var(--text-primary)]">
+            {fmt(total)}
+          </div>
+        </div>
+        {remaining != null && (
+          <div>
+            <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+              {remaining >= 0 ? "Remaining Within Limit" : "Over Limit By"}
+            </div>
+            <div
+              className={cn(
+                "font-mono-tabular mt-0.5 text-lg font-semibold",
+                remaining >= 0 ? "text-[#86efac]" : "text-[#fca5a5]",
+              )}
+            >
+              {fmt(Math.abs(remaining))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {block.assumptions && block.assumptions.length > 0 && (
+        <ul className="mt-3 space-y-0.5 border-t border-white/[0.06] pt-2.5 text-[11px] text-[var(--text-muted)]">
+          {block.assumptions.map((a, idx) => (
+            <li key={idx}>• {a}</li>
+          ))}
+        </ul>
+      )}
     </section>
   );
 }

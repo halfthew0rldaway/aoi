@@ -311,6 +311,74 @@ class PersonalOSEngine:
                         created_at TEXT NOT NULL,
                         updated_at TEXT NOT NULL
                     );
+
+                    CREATE TABLE IF NOT EXISTS intentions (
+                        id TEXT PRIMARY KEY,
+                        objective TEXT NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'exploring',
+                        project_id TEXT NOT NULL DEFAULT '',
+                        entities_json TEXT NOT NULL DEFAULT '[]',
+                        conversation_ids_json TEXT NOT NULL DEFAULT '[]',
+                        requirements_json TEXT NOT NULL DEFAULT '[]',
+                        constraints_json TEXT NOT NULL DEFAULT '[]',
+                        unresolved_questions_json TEXT NOT NULL DEFAULT '[]',
+                        decisions_json TEXT NOT NULL DEFAULT '[]',
+                        evidence_json TEXT NOT NULL DEFAULT '[]',
+                        review_conditions TEXT NOT NULL DEFAULT '',
+                        completion_criteria TEXT NOT NULL DEFAULT '',
+                        confidence REAL NOT NULL DEFAULT 0.7,
+                        created_at TEXT NOT NULL,
+                        last_development_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_intentions_status ON intentions(status, last_development_at DESC);
+
+                    CREATE TABLE IF NOT EXISTS open_loops (
+                        id TEXT PRIMARY KEY,
+                        title TEXT NOT NULL,
+                        loop_type TEXT NOT NULL DEFAULT 'question',
+                        status TEXT NOT NULL DEFAULT 'open',
+                        intention_id TEXT NOT NULL DEFAULT '',
+                        project_id TEXT NOT NULL DEFAULT '',
+                        conversation_id TEXT NOT NULL DEFAULT '',
+                        source_ref TEXT NOT NULL DEFAULT '',
+                        pending_dependency TEXT NOT NULL DEFAULT '',
+                        follow_up_condition TEXT NOT NULL DEFAULT '',
+                        resolution_note TEXT NOT NULL DEFAULT '',
+                        last_progress_at TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        resolved_at TEXT NOT NULL DEFAULT ''
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_open_loops_status ON open_loops(status, last_progress_at DESC);
+
+                    CREATE TABLE IF NOT EXISTS outcome_records (
+                        id TEXT PRIMARY KEY,
+                        ref_type TEXT NOT NULL,
+                        ref_id TEXT NOT NULL,
+                        objective TEXT NOT NULL,
+                        success_criteria TEXT NOT NULL DEFAULT '',
+                        execution_status TEXT NOT NULL DEFAULT 'succeeded',
+                        outcome_status TEXT NOT NULL DEFAULT 'awaiting_feedback',
+                        actions_json TEXT NOT NULL DEFAULT '[]',
+                        evidence_json TEXT NOT NULL DEFAULT '[]',
+                        user_feedback TEXT NOT NULL DEFAULT '',
+                        lesson_learned TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_outcomes_ref ON outcome_records(ref_type, ref_id, updated_at DESC);
+
+                    CREATE TABLE IF NOT EXISTS entity_dependencies (
+                        id TEXT PRIMARY KEY,
+                        subject_type TEXT NOT NULL,
+                        subject_id TEXT NOT NULL,
+                        depends_on_type TEXT NOT NULL,
+                        depends_on_id TEXT NOT NULL,
+                        status TEXT NOT NULL DEFAULT 'waiting_dependency',
+                        reason TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_dependencies_subject ON entity_dependencies(subject_id, status);
                     """
                 )
                 conn.commit()
@@ -2624,4 +2692,690 @@ class PersonalOSEngine:
             "campus_preparation": campus_preparation,
             "overnight_learning": overnight,
             "top_intel": [{"title": n.get("title", ""), "category": n.get("category", "")} for n in intel[:3]],
+            "active_intentions": self.list_intentions(limit=5),
+            "open_loops": self.list_open_loops(status="open", limit=5),
+        }
+
+    # ------------------------------------------------------------------
+    # PHASE A/B/C: Intentions, Open Loops, Outcomes, Dependencies, Rehydration
+    # ------------------------------------------------------------------
+
+    INTENTION_STATUSES = {
+        "exploring",
+        "considering",
+        "active",
+        "waiting",
+        "blocked",
+        "decided",
+        "executing",
+        "completed",
+        "paused",
+        "abandoned",
+        "superseded",
+        "reconsideration_suggested",
+    }
+
+    OUTCOME_STATUSES = {
+        "not_evaluated",
+        "awaiting_feedback",
+        "partially_achieved",
+        "achieved_with_evidence",
+        "not_achieved",
+        "invalidated",
+        "abandoned",
+        "unable_to_verify",
+    }
+
+    DEPENDENCY_STATUSES = {
+        "ready",
+        "waiting_dependency",
+        "waiting_device",
+        "waiting_approval",
+        "blocked_info",
+        "blocked_integration",
+        "completed",
+    }
+
+    def _row_to_intention(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "objective": row["objective"],
+            "status": row["status"],
+            "project_id": row["project_id"],
+            "entities": _json_loads(row["entities_json"], []),
+            "conversation_ids": _json_loads(row["conversation_ids_json"], []),
+            "requirements": _json_loads(row["requirements_json"], []),
+            "constraints": _json_loads(row["constraints_json"], []),
+            "unresolved_questions": _json_loads(row["unresolved_questions_json"], []),
+            "decisions": _json_loads(row["decisions_json"], []),
+            "evidence": _json_loads(row["evidence_json"], []),
+            "review_conditions": row["review_conditions"],
+            "completion_criteria": row["completion_criteria"],
+            "confidence": float(row["confidence"]),
+            "created_at": row["created_at"],
+            "last_development_at": row["last_development_at"],
+        }
+
+    def upsert_intention(
+        self,
+        *,
+        objective: str,
+        intention_id: str | None = None,
+        status: str = "exploring",
+        project_id: str = "",
+        entities: list[str] | None = None,
+        conversation_id: str | None = None,
+        requirements: list[str] | None = None,
+        constraints: list[str] | None = None,
+        unresolved_questions: list[str] | None = None,
+        decisions: list[dict[str, Any]] | None = None,
+        evidence: list[dict[str, Any]] | None = None,
+        review_conditions: str = "",
+        completion_criteria: str = "",
+        confidence: float = 0.72,
+    ) -> dict[str, Any]:
+        clean_obj = (objective or "").strip()
+        if not clean_obj:
+            raise ValueError("Intention objective is required.")
+        safe_status = status if status in self.INTENTION_STATUSES else "exploring"
+        iid = intention_id or f"int-{_hash_key(clean_obj.lower(), project_id)[:12]}"
+        now = _now_iso()
+
+        with self._lock:
+            with self._connect() as conn:
+                existing = conn.execute("SELECT * FROM intentions WHERE id = ?", (iid,)).fetchone()
+                if existing:
+                    prev = self._row_to_intention(existing)
+                    merged_conv = list(dict.fromkeys([*prev["conversation_ids"], *([conversation_id] if conversation_id else [])]))
+                    merged_ent = list(dict.fromkeys([*prev["entities"], *(entities or [])]))
+                    merged_req = list(dict.fromkeys([*prev["requirements"], *(requirements or [])]))
+                    merged_con = list(dict.fromkeys([*prev["constraints"], *(constraints or [])]))
+                    merged_q = unresolved_questions if unresolved_questions is not None else prev["unresolved_questions"]
+                    merged_dec = [*prev["decisions"], *(decisions or [])][-20:]
+                    merged_ev = [*prev["evidence"], *(evidence or [])][-25:]
+                    conn.execute(
+                        """
+                        UPDATE intentions
+                        SET objective = ?, status = ?, project_id = ?,
+                            entities_json = ?, conversation_ids_json = ?,
+                            requirements_json = ?, constraints_json = ?,
+                            unresolved_questions_json = ?, decisions_json = ?,
+                            evidence_json = ?, review_conditions = ?,
+                            completion_criteria = ?, confidence = ?, last_development_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            clean_obj,
+                            safe_status,
+                            project_id or prev["project_id"],
+                            _json_dumps(merged_ent),
+                            _json_dumps(merged_conv),
+                            _json_dumps(merged_req),
+                            _json_dumps(merged_con),
+                            _json_dumps(merged_q),
+                            _json_dumps(merged_dec),
+                            _json_dumps(merged_ev),
+                            review_conditions or prev["review_conditions"],
+                            completion_criteria or prev["completion_criteria"],
+                            max(0.0, min(1.0, float(confidence))),
+                            now,
+                            iid,
+                        ),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        INSERT INTO intentions (
+                            id, objective, status, project_id, entities_json,
+                            conversation_ids_json, requirements_json, constraints_json,
+                            unresolved_questions_json, decisions_json, evidence_json,
+                            review_conditions, completion_criteria, confidence,
+                            created_at, last_development_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            iid,
+                            clean_obj,
+                            safe_status,
+                            project_id,
+                            _json_dumps(entities or []),
+                            _json_dumps([conversation_id] if conversation_id else []),
+                            _json_dumps(requirements or []),
+                            _json_dumps(constraints or []),
+                            _json_dumps(unresolved_questions or []),
+                            _json_dumps(decisions or []),
+                            _json_dumps(evidence or []),
+                            review_conditions,
+                            completion_criteria,
+                            max(0.0, min(1.0, float(confidence))),
+                            now,
+                            now,
+                        ),
+                    )
+                row = conn.execute("SELECT * FROM intentions WHERE id = ?", (iid,)).fetchone()
+        return self._row_to_intention(row)
+
+    def get_intention(self, intention_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM intentions WHERE id = ?", (intention_id,)).fetchone()
+        return self._row_to_intention(row) if row else None
+
+    def list_intentions(
+        self,
+        *,
+        status: str | None = None,
+        project_id: str | None = None,
+        limit: int = 30,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        if project_id:
+            clauses.append("project_id = ?")
+            params.append(project_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(100, int(limit))))
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM intentions {where} ORDER BY last_development_at DESC LIMIT ?",
+                params,
+            ).fetchall()
+        return [self._row_to_intention(r) for r in rows]
+
+    def reassess_intention(
+        self,
+        intention_id: str,
+        *,
+        new_evidence: str,
+        changed_circumstances: str = "",
+        suggest_reconsideration: bool = True,
+    ) -> dict[str, Any] | None:
+        """Evaluate whether a settled intention/decision warrants reassessment without auto-reversing it."""
+        existing = self.get_intention(intention_id)
+        if not existing:
+            return None
+        next_status = (
+            "reconsideration_suggested"
+            if suggest_reconsideration and existing["status"] in {"decided", "executing", "active"}
+            else existing["status"]
+        )
+        return self.upsert_intention(
+            intention_id=intention_id,
+            objective=existing["objective"],
+            status=next_status,
+            project_id=existing["project_id"],
+            evidence=[
+                {
+                    "summary": new_evidence.strip(),
+                    "changed_circumstances": changed_circumstances.strip(),
+                    "observed_at": _now_iso(),
+                    "kind": "reassessment_trigger",
+                }
+            ],
+            confidence=existing["confidence"],
+        )
+
+    def _row_to_open_loop(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "title": row["title"],
+            "loop_type": row["loop_type"],
+            "status": row["status"],
+            "intention_id": row["intention_id"],
+            "project_id": row["project_id"],
+            "conversation_id": row["conversation_id"],
+            "source_ref": row["source_ref"],
+            "pending_dependency": row["pending_dependency"],
+            "follow_up_condition": row["follow_up_condition"],
+            "resolution_note": row["resolution_note"],
+            "last_progress_at": row["last_progress_at"],
+            "created_at": row["created_at"],
+            "resolved_at": row["resolved_at"],
+        }
+
+    def upsert_open_loop(
+        self,
+        *,
+        title: str,
+        loop_id: str | None = None,
+        loop_type: str = "question",
+        intention_id: str = "",
+        project_id: str = "",
+        conversation_id: str = "",
+        source_ref: str = "",
+        pending_dependency: str = "",
+        follow_up_condition: str = "",
+    ) -> dict[str, Any]:
+        clean = (title or "").strip()
+        if not clean:
+            raise ValueError("Open loop title is required.")
+        lid = loop_id or f"loop-{_hash_key(clean.lower(), intention_id, conversation_id)[:12]}"
+        now = _now_iso()
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO open_loops (
+                        id, title, loop_type, status, intention_id, project_id,
+                        conversation_id, source_ref, pending_dependency,
+                        follow_up_condition, resolution_note, last_progress_at,
+                        created_at, resolved_at
+                    ) VALUES (?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, '', ?, ?, '')
+                    ON CONFLICT(id) DO UPDATE SET
+                        title = excluded.title,
+                        loop_type = excluded.loop_type,
+                        intention_id = COALESCE(NULLIF(excluded.intention_id, ''), open_loops.intention_id),
+                        project_id = COALESCE(NULLIF(excluded.project_id, ''), open_loops.project_id),
+                        conversation_id = COALESCE(NULLIF(excluded.conversation_id, ''), open_loops.conversation_id),
+                        source_ref = COALESCE(NULLIF(excluded.source_ref, ''), open_loops.source_ref),
+                        pending_dependency = excluded.pending_dependency,
+                        follow_up_condition = excluded.follow_up_condition,
+                        last_progress_at = excluded.last_progress_at
+                    """,
+                    (
+                        lid,
+                        clean,
+                        loop_type,
+                        intention_id,
+                        project_id,
+                        conversation_id,
+                        source_ref,
+                        pending_dependency,
+                        follow_up_condition,
+                        now,
+                        now,
+                    ),
+                )
+                row = conn.execute("SELECT * FROM open_loops WHERE id = ?", (lid,)).fetchone()
+        return self._row_to_open_loop(row)
+
+    def list_open_loops(
+        self,
+        *,
+        status: str | None = "open",
+        intention_id: str | None = None,
+        limit: int = 30,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status and status != "all":
+            clauses.append("status = ?")
+            params.append(status)
+        if intention_id:
+            clauses.append("intention_id = ?")
+            params.append(intention_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(100, int(limit))))
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM open_loops {where} ORDER BY last_progress_at DESC LIMIT ?",
+                params,
+            ).fetchall()
+        return [self._row_to_open_loop(r) for r in rows]
+
+    def resolve_open_loop(
+        self,
+        loop_id: str,
+        *,
+        status: str = "resolved",
+        note: str = "",
+    ) -> dict[str, Any] | None:
+        safe_status = status if status in {"resolved", "dismissed", "archived", "open"} else "resolved"
+        now = _now_iso()
+        resolved_at = "" if safe_status == "open" else now
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    UPDATE open_loops
+                    SET status = ?, resolution_note = ?, last_progress_at = ?, resolved_at = ?
+                    WHERE id = ?
+                    """,
+                    (safe_status, note.strip(), now, resolved_at, loop_id),
+                )
+                row = conn.execute("SELECT * FROM open_loops WHERE id = ?", (loop_id,)).fetchone()
+        return self._row_to_open_loop(row) if row else None
+
+    def _row_to_outcome(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": row["id"],
+            "ref_type": row["ref_type"],
+            "ref_id": row["ref_id"],
+            "objective": row["objective"],
+            "success_criteria": row["success_criteria"],
+            "execution_status": row["execution_status"],
+            "outcome_status": row["outcome_status"],
+            "actions": _json_loads(row["actions_json"], []),
+            "evidence": _json_loads(row["evidence_json"], []),
+            "user_feedback": row["user_feedback"],
+            "lesson_learned": row["lesson_learned"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def record_outcome(
+        self,
+        *,
+        ref_type: str,
+        ref_id: str,
+        objective: str,
+        success_criteria: str = "",
+        execution_status: str = "succeeded",
+        outcome_status: str = "awaiting_feedback",
+        actions: list[str] | None = None,
+        evidence: list[str] | None = None,
+        outcome_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Record execution status separately from verified real-world outcome status."""
+        safe_outcome = outcome_status if outcome_status in self.OUTCOME_STATUSES else "awaiting_feedback"
+        oid = outcome_id or f"out-{_hash_key(ref_type, ref_id, objective)[:12]}"
+        now = _now_iso()
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO outcome_records (
+                        id, ref_type, ref_id, objective, success_criteria,
+                        execution_status, outcome_status, actions_json, evidence_json,
+                        user_feedback, lesson_learned, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        execution_status = excluded.execution_status,
+                        outcome_status = excluded.outcome_status,
+                        actions_json = excluded.actions_json,
+                        evidence_json = excluded.evidence_json,
+                        updated_at = excluded.updated_at
+                    """,
+                    (
+                        oid,
+                        ref_type,
+                        ref_id,
+                        objective.strip(),
+                        success_criteria.strip(),
+                        execution_status,
+                        safe_outcome,
+                        _json_dumps(actions or []),
+                        _json_dumps(evidence or []),
+                        now,
+                        now,
+                    ),
+                )
+                row = conn.execute("SELECT * FROM outcome_records WHERE id = ?", (oid,)).fetchone()
+        return self._row_to_outcome(row)
+
+    def update_outcome_feedback(
+        self,
+        outcome_id: str,
+        *,
+        outcome_status: str,
+        user_feedback: str = "",
+        evidence: list[str] | None = None,
+        lesson_learned: str = "",
+        learning_engine: Any = None,
+    ) -> dict[str, Any] | None:
+        """Record verified outcome or user feedback and optionally feed a bounded reflexion."""
+        safe_outcome = outcome_status if outcome_status in self.OUTCOME_STATUSES else "awaiting_feedback"
+        now = _now_iso()
+        with self._lock:
+            with self._connect() as conn:
+                existing = conn.execute("SELECT * FROM outcome_records WHERE id = ?", (outcome_id,)).fetchone()
+                if not existing:
+                    return None
+                prev_ev = _json_loads(existing["evidence_json"], [])
+                merged_ev = [*prev_ev, *(evidence or [])][-20:]
+                conn.execute(
+                    """
+                    UPDATE outcome_records
+                    SET outcome_status = ?, user_feedback = ?, evidence_json = ?,
+                        lesson_learned = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        safe_outcome,
+                        user_feedback.strip() or existing["user_feedback"],
+                        _json_dumps(merged_ev),
+                        lesson_learned.strip() or existing["lesson_learned"],
+                        now,
+                        outcome_id,
+                    ),
+                )
+                row = conn.execute("SELECT * FROM outcome_records WHERE id = ?", (outcome_id,)).fetchone()
+
+        updated = self._row_to_outcome(row)
+        # Feed verified failures / successes into Reflective Lessons without mutating durable skills
+        if learning_engine is not None and hasattr(learning_engine, "add_reflexion"):
+            if safe_outcome in {"not_achieved", "invalidated"} and (user_feedback or lesson_learned):
+                learning_engine.add_reflexion(
+                    symptom=updated["objective"][:240],
+                    root_cause=f"Execution succeeded ({updated['execution_status']}) but outcome was {safe_outcome}: {user_feedback[:240]}",
+                    preventive_rule=lesson_learned or f"Do not blindly repeat prior approach for '{updated['objective'][:120]}'; incorporate new evidence.",
+                    trigger_keywords=[updated["ref_type"]],
+                    source="outcome_feedback",
+                )
+        return updated
+
+    def list_outcomes(
+        self,
+        *,
+        ref_type: str | None = None,
+        outcome_status: str | None = None,
+        limit: int = 30,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if ref_type:
+            clauses.append("ref_type = ?")
+            params.append(ref_type)
+        if outcome_status:
+            clauses.append("outcome_status = ?")
+            params.append(outcome_status)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(100, int(limit))))
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM outcome_records {where} ORDER BY updated_at DESC LIMIT ?",
+                params,
+            ).fetchall()
+        return [self._row_to_outcome(r) for r in rows]
+
+    def upsert_dependency(
+        self,
+        *,
+        subject_type: str,
+        subject_id: str,
+        depends_on_type: str,
+        depends_on_id: str,
+        status: str = "waiting_dependency",
+        reason: str = "",
+    ) -> dict[str, Any]:
+        safe_status = status if status in self.DEPENDENCY_STATUSES else "waiting_dependency"
+        dep_id = f"dep-{_hash_key(subject_type, subject_id, depends_on_type, depends_on_id)[:12]}"
+        now = _now_iso()
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO entity_dependencies (
+                        id, subject_type, subject_id, depends_on_type, depends_on_id,
+                        status, reason, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        status = excluded.status,
+                        reason = excluded.reason,
+                        updated_at = excluded.updated_at
+                    """,
+                    (dep_id, subject_type, subject_id, depends_on_type, depends_on_id, safe_status, reason.strip(), now, now),
+                )
+                row = conn.execute("SELECT * FROM entity_dependencies WHERE id = ?", (dep_id,)).fetchone()
+        return dict(row)
+
+    def list_dependencies(
+        self,
+        *,
+        subject_id: str | None = None,
+        status: str | None = None,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if subject_id:
+            clauses.append("subject_id = ?")
+            params.append(subject_id)
+        if status:
+            clauses.append("status = ?")
+            params.append(status)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM entity_dependencies {where} ORDER BY updated_at DESC LIMIT 60",
+                params,
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def evolve_research_dossier(
+        self,
+        dossier_id: str,
+        *,
+        finding: str,
+        source_url: str = "",
+        classification: str = "new_info",
+        revised_conclusion: str = "",
+    ) -> dict[str, Any] | None:
+        """Incrementally evolve a living research dossier while rejecting redundant duplicates."""
+        self.ensure_schema()
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM research_dossiers WHERE id = ?", (dossier_id,)).fetchone()
+        if not row:
+            return None
+        dossier = {
+            "id": row["id"],
+            "topic": row["topic"],
+            "goal_id": row["goal_id"],
+            "summary": row["summary"],
+            "findings": _json_loads(row["findings_json"], []),
+            "open_questions": _json_loads(row["open_questions_json"], []),
+            "sources": _json_loads(row["sources_json"], []),
+            "next_actions": _json_loads(row["next_actions_json"], []),
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+        clean_finding = (finding or "").strip()
+        if not clean_finding:
+            return dossier
+
+        findings = list(dossier["findings"])
+        sources = list(dossier["sources"])
+        existing_norm = {
+            (str(f.get("text") if isinstance(f, dict) else f)).strip().lower()
+            for f in findings
+        }
+        if classification == "redundant" or clean_finding.lower() in existing_norm:
+            return {**dossier, "delta_applied": False, "delta_reason": "redundant"}
+
+        now = _now_iso()
+        findings.append(
+            {
+                "text": clean_finding,
+                "classification": classification,
+                "source_url": source_url,
+                "observed_at": now,
+            }
+        )
+        if source_url and source_url not in sources:
+            sources.append(source_url)
+
+        next_summary = dossier["summary"] or ""
+        if revised_conclusion.strip():
+            # Preserve historical conclusion before recording revision
+            next_summary = f"{revised_conclusion.strip()}\n[Previous conclusion preserved: {next_summary[:260]}]"
+
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    UPDATE research_dossiers
+                    SET summary = ?, findings_json = ?, sources_json = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (next_summary, _json_dumps(findings[-40:]), _json_dumps(sources[-40:]), now, dossier_id),
+                )
+        return {
+            **dossier,
+            "summary": next_summary,
+            "findings": findings[-40:],
+            "sources": sources[-40:],
+            "updated_at": now,
+            "delta_applied": True,
+            "delta_reason": classification,
+        }
+
+    def rehydrate_context(
+        self,
+        query: str = "",
+        *,
+        conversation_id: str | None = None,
+        project_id: str | None = None,
+        max_chars: int = 850,
+    ) -> dict[str, Any]:
+        """Reconstruct a compact, token-bounded continuation packet without injecting full chat logs."""
+        tokens = [
+            t.lower()
+            for t in re.findall(r"[a-zA-Z0-9_-]{3,}", query or "")
+            if t.lower() not in {"yang", "kemarin", "lanjut", "tadi", "the", "and", "for", "with", "that", "this", "dari", "untuk"}
+        ]
+
+        all_intentions = self.list_intentions(limit=25)
+        active_intentions = [
+            i for i in all_intentions
+            if i["status"] not in {"completed", "abandoned", "superseded"}
+        ]
+        scored_intentions: list[tuple[int, dict[str, Any]]] = []
+        for item in active_intentions:
+            score = 0
+            if conversation_id and conversation_id in item["conversation_ids"]:
+                score += 6
+            if project_id and item["project_id"] == project_id:
+                score += 5
+            hay = f"{item['objective']} {' '.join(item['entities'])} {' '.join(item['requirements'])}".lower()
+            for tok in tokens:
+                if tok in hay:
+                    score += 2
+            if score > 0 or not tokens:
+                scored_intentions.append((score, item))
+        scored_intentions.sort(key=lambda pair: (pair[0], pair[1]["last_development_at"]), reverse=True)
+        matched_intentions = [pair[1] for pair in scored_intentions[:3]]
+
+        open_loops = self.list_open_loops(status="open", limit=15)
+        matched_loops = [
+            lp for lp in open_loops
+            if not tokens
+            or any(tok in f"{lp['title']} {lp['pending_dependency']}".lower() for tok in tokens)
+            or (conversation_id and lp["conversation_id"] == conversation_id)
+        ][:3]
+
+        unresolved_outcomes = [
+            o for o in self.list_outcomes(limit=15)
+            if o["outcome_status"] in {"not_achieved", "awaiting_feedback", "partially_achieved"}
+            and (not tokens or any(tok in f"{o['objective']} {o['user_feedback']}".lower() for tok in tokens))
+        ][:2]
+
+        lines: list[str] = []
+        for it in matched_intentions:
+            reqs = f" | reqs: {', '.join(it['requirements'][:3])}" if it["requirements"] else ""
+            lines.append(f"- Intention [{it['status']}] ({it['last_development_at'][:10]}): {it['objective']}{reqs}")
+        for lp in matched_loops:
+            dep = f" (waiting: {lp['pending_dependency']})" if lp["pending_dependency"] else ""
+            lines.append(f"- Open loop [{lp['loop_type']}] ({lp['last_progress_at'][:10]}): {lp['title']}{dep}")
+        for oc in unresolved_outcomes:
+            fb = f" — feedback: {oc['user_feedback'][:90]}" if oc["user_feedback"] else ""
+            lines.append(f"- Prior outcome [{oc['outcome_status']}]: {oc['objective']}{fb}")
+
+        prompt_block = "\n".join(lines)[:max_chars]
+        return {
+            "intentions": matched_intentions,
+            "open_loops": matched_loops,
+            "unresolved_outcomes": unresolved_outcomes,
+            "prompt_block": prompt_block,
+            "ambiguous": len(matched_intentions) > 1 and not tokens,
         }

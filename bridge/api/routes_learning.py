@@ -347,4 +347,60 @@ def build_router(ctx: AppContext) -> APIRouter:
     async def get_cognitive_soak() -> dict[str, Any]:
         return learning_engine.get_soak_metrics()
 
+    @router.get("/api/learning/contradictions", dependencies=[Depends(require_auth)])
+    async def get_learning_contradictions(
+        status: str | None = Query(default="open"),
+        limit: int = Query(default=30, ge=1, le=100),
+    ) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "contradictions": learning_engine.list_contradictions(status=status, limit=limit),
+        }
+
+    @router.post("/api/learning/contradictions", dependencies=[Depends(require_auth)])
+    async def post_learning_contradiction(body: dict[str, Any]) -> dict[str, Any]:
+        item = learning_engine.record_contradiction(
+            domain=str(body.get("domain") or "general"),
+            claim_a=str(body.get("claim_a") or ""),
+            claim_b=str(body.get("claim_b") or ""),
+            source_a=str(body.get("source_a") or ""),
+            date_a=str(body.get("date_a") or ""),
+            source_b=str(body.get("source_b") or ""),
+            date_b=str(body.get("date_b") or ""),
+            explanation=str(body.get("explanation") or ""),
+            suggested_resolution=str(body.get("suggested_resolution") or ""),
+        )
+        return {"ok": True, "contradiction": item}
+
+    @router.post("/api/learning/contradictions/{contradiction_id}/resolve", dependencies=[Depends(require_auth)])
+    async def post_resolve_contradiction(contradiction_id: int, body: dict[str, Any]) -> dict[str, Any]:
+        updated = learning_engine.resolve_contradiction(
+            contradiction_id,
+            action=str(body.get("action") or "superseded"),
+            note=str(body.get("note") or ""),
+        )
+        if not updated:
+            raise HTTPException(status_code=404, detail="Contradiction not found.")
+        return {"ok": True, "contradiction": updated}
+
+    @router.get("/api/learning/source-trust", dependencies=[Depends(require_auth)])
+    async def get_source_trust(
+        domain: str | None = Query(default=None),
+        limit: int = Query(default=40, ge=1, le=100),
+    ) -> dict[str, Any]:
+        return {"ok": True, "sources": learning_engine.list_source_trust(domain=domain, limit=limit)}
+
+    @router.post("/api/learning/source-trust", dependencies=[Depends(require_auth)])
+    async def post_source_trust(body: dict[str, Any]) -> dict[str, Any]:
+        try:
+            row = learning_engine.record_source_trust(
+                domain=str(body.get("domain") or ""),
+                topic_scope=str(body.get("topic_scope") or "general"),
+                outcome=str(body.get("outcome") or "verified"),
+                notes=str(body.get("notes") or ""),
+            )
+            return {"ok": True, "source": row}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     return router

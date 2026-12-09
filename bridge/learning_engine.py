@@ -551,6 +551,36 @@ class SelfLearningEngine:
                         skipped_reason TEXT NOT NULL DEFAULT '',
                         ran_at TEXT NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS source_trust (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        domain TEXT NOT NULL,
+                        topic_scope TEXT NOT NULL DEFAULT 'general',
+                        verified_hits INTEGER NOT NULL DEFAULT 0,
+                        contradictions INTEGER NOT NULL DEFAULT 0,
+                        retractions INTEGER NOT NULL DEFAULT 0,
+                        trust_tier TEXT NOT NULL DEFAULT 'unrated',
+                        notes TEXT NOT NULL DEFAULT '',
+                        updated_at TEXT NOT NULL,
+                        UNIQUE(domain, topic_scope)
+                    );
+                    CREATE TABLE IF NOT EXISTS knowledge_contradictions (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        domain TEXT NOT NULL DEFAULT 'general',
+                        claim_a TEXT NOT NULL,
+                        source_a TEXT NOT NULL DEFAULT '',
+                        date_a TEXT NOT NULL DEFAULT '',
+                        claim_b TEXT NOT NULL,
+                        source_b TEXT NOT NULL DEFAULT '',
+                        date_b TEXT NOT NULL DEFAULT '',
+                        explanation TEXT NOT NULL DEFAULT '',
+                        suggested_resolution TEXT NOT NULL DEFAULT '',
+                        status TEXT NOT NULL DEFAULT 'open',
+                        resolution_note TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL,
+                        resolved_at TEXT NOT NULL DEFAULT ''
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_contradictions_status
+                        ON knowledge_contradictions(status, created_at DESC);
                     """
                 )
                 pf_cols = {r[1] for r in conn.execute("PRAGMA table_info(personal_facts)").fetchall()}
@@ -573,6 +603,8 @@ class SelfLearningEngine:
                     ("message_id", "TEXT NOT NULL DEFAULT ''"),
                     ("last_discussed_at", "TEXT"),
                     ("valid_from", "TEXT"),
+                    ("evidence_quality", "TEXT NOT NULL DEFAULT 'explicit_user'"),
+                    ("salience_score", "REAL NOT NULL DEFAULT 0.60"),
                     ("valid_to", "TEXT"),
                     ("tier", "INTEGER NOT NULL DEFAULT 2"),
                 ):
@@ -3424,5 +3456,236 @@ class SelfLearningEngine:
                 "total_personal_facts": total_facts,
                 "total_web_learnings": total_web,
             },
+            "open_contradictions_count": len(self.list_contradictions(status="open", limit=50)),
             "checked_at": _now_wib_str(),
         }
+
+    # ------------------------------------------------------------------
+    # PHASE D/E: Salience, Evidence Quality, Source Trust & Contradictions
+    # ------------------------------------------------------------------
+
+    EVIDENCE_QUALITY_WEIGHTS: dict[str, float] = {
+        "directly_observed": 0.96,
+        "explicit_user": 0.92,
+        "official_doc": 0.90,
+        "independently_verified": 0.88,
+        "supported_unverified": 0.68,
+        "community_experience": 0.55,
+        "subjective_opinion": 0.45,
+        "model_inference": 0.42,
+        "hypothesis": 0.35,
+        "conflicting": 0.30,
+        "outdated": 0.20,
+        "retracted": 0.05,
+    }
+
+    def compute_memory_salience(
+        self,
+        fact: dict[str, Any],
+        *,
+        active_project_terms: list[str] | None = None,
+    ) -> float:
+        """Compute retention salience without relying solely on access frequency."""
+        sensitivity = str(fact.get("sensitivity") or "normal").lower()
+        category = str(fact.get("category") or "context").lower()
+        status = str(fact.get("status") or "active").lower()
+        quality = str(fact.get("evidence_quality") or "explicit_user").lower()
+
+        if sensitivity in {"protected", "tier0", "tier1", "sensitive"}:
+            return 1.0
+        if status in {"archived", "superseded"}:
+            return 0.25
+
+        score = self.EVIDENCE_QUALITY_WEIGHTS.get(quality, 0.65) * 0.55
+        if category in {"identity", "decision", "constraint", "project", "preference"}:
+            score += 0.28
+        else:
+            score += 0.14
+
+        text = f"{fact.get('fact', '')} {fact.get('evidence', '')}".lower()
+        if active_project_terms and any(t.lower() in text for t in active_project_terms if t):
+            score += 0.15
+
+        # Gentle bounded frequency boost (capped at +0.08 so rare decisions remain protected)
+        recalls = int(fact.get("times_recalled") or 0)
+        score += min(0.08, recalls * 0.015)
+        return round(max(0.05, min(1.0, score)), 3)
+
+    def record_source_trust(
+        self,
+        *,
+        domain: str,
+        topic_scope: str = "general",
+        outcome: str = "verified",
+        notes: str = "",
+    ) -> dict[str, Any]:
+        """Track claim-specific and domain-specific source accuracy."""
+        clean_domain = (domain or "").strip().lower()
+        clean_scope = (topic_scope or "general").strip().lower()
+        if not clean_domain:
+            raise ValueError("Source domain is required.")
+        now = _now_wib_str()
+        v_inc = 1 if outcome == "verified" else 0
+        c_inc = 1 if outcome == "contradicted" else 0
+        r_inc = 1 if outcome == "retracted" else 0
+
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO source_trust (
+                        domain, topic_scope, verified_hits, contradictions,
+                        retractions, trust_tier, notes, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, 'unrated', ?, ?)
+                    ON CONFLICT(domain, topic_scope) DO UPDATE SET
+                        verified_hits = verified_hits + excluded.verified_hits,
+                        contradictions = contradictions + excluded.contradictions,
+                        retractions = retractions + excluded.retractions,
+                        notes = COALESCE(NULLIF(excluded.notes, ''), source_trust.notes),
+                        updated_at = excluded.updated_at
+                    """,
+                    (clean_domain, clean_scope, v_inc, c_inc, r_inc, notes.strip(), now),
+                )
+                row = conn.execute(
+                    "SELECT * FROM source_trust WHERE domain = ? AND topic_scope = ?",
+                    (clean_domain, clean_scope),
+                ).fetchone()
+                v, c, r = int(row["verified_hits"]), int(row["contradictions"]), int(row["retractions"])
+                total = v + c + r
+                if r >= 2 or (total >= 3 and (c + r) / total >= 0.5):
+                    tier = "low_reliability"
+                elif v >= 3 and c == 0 and r == 0:
+                    tier = "high_authority"
+                elif v >= 1:
+                    tier = "corroborated"
+                else:
+                    tier = "caution"
+                conn.execute(
+                    "UPDATE source_trust SET trust_tier = ? WHERE id = ?",
+                    (tier, row["id"]),
+                )
+                row = conn.execute("SELECT * FROM source_trust WHERE id = ?", (row["id"],)).fetchone()
+        return dict(row)
+
+    def list_source_trust(self, *, domain: str | None = None, limit: int = 40) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            if domain:
+                rows = conn.execute(
+                    "SELECT * FROM source_trust WHERE domain = ? ORDER BY updated_at DESC LIMIT ?",
+                    (domain.strip().lower(), max(1, min(100, limit))),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM source_trust ORDER BY updated_at DESC LIMIT ?",
+                    (max(1, min(100, limit)),),
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def record_contradiction(
+        self,
+        *,
+        domain: str = "general",
+        claim_a: str,
+        claim_b: str,
+        source_a: str = "",
+        date_a: str = "",
+        source_b: str = "",
+        date_b: str = "",
+        explanation: str = "",
+        suggested_resolution: str = "",
+    ) -> dict[str, Any]:
+        """Surface an unresolved knowledge contradiction for review or resolution."""
+        now = _now_wib_str()
+        with self._lock:
+            with self._connect() as conn:
+                cur = conn.execute(
+                    """
+                    INSERT INTO knowledge_contradictions (
+                        domain, claim_a, source_a, date_a, claim_b, source_b, date_b,
+                        explanation, suggested_resolution, status, resolution_note, created_at, resolved_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', '', ?, '')
+                    """,
+                    (
+                        domain.strip() or "general",
+                        claim_a.strip(),
+                        source_a.strip(),
+                        date_a.strip(),
+                        claim_b.strip(),
+                        source_b.strip(),
+                        date_b.strip(),
+                        explanation.strip(),
+                        suggested_resolution.strip(),
+                        now,
+                    ),
+                )
+                row = conn.execute(
+                    "SELECT * FROM knowledge_contradictions WHERE id = ?",
+                    (cur.lastrowid,),
+                ).fetchone()
+        return dict(row)
+
+    def list_contradictions(self, *, status: str | None = "open", limit: int = 30) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            if status and status != "all":
+                rows = conn.execute(
+                    "SELECT * FROM knowledge_contradictions WHERE status = ? ORDER BY created_at DESC LIMIT ?",
+                    (status, max(1, min(100, limit))),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM knowledge_contradictions ORDER BY created_at DESC LIMIT ?",
+                    (max(1, min(100, limit)),),
+                ).fetchall()
+        return [dict(r) for r in rows]
+
+    def resolve_contradiction(
+        self,
+        contradiction_id: int,
+        *,
+        action: str = "superseded",
+        note: str = "",
+    ) -> dict[str, Any] | None:
+        safe_status = action if action in {"superseded", "consolidated", "dismissed", "open"} else "superseded"
+        now = _now_wib_str()
+        resolved_at = "" if safe_status == "open" else now
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute(
+                    """
+                    UPDATE knowledge_contradictions
+                    SET status = ?, resolution_note = ?, resolved_at = ?
+                    WHERE id = ?
+                    """,
+                    (safe_status, note.strip(), resolved_at, contradiction_id),
+                )
+                row = conn.execute(
+                    "SELECT * FROM knowledge_contradictions WHERE id = ?",
+                    (contradiction_id,),
+                ).fetchone()
+        return dict(row) if row else None
+
+    def prioritize_knowledge_gaps(
+        self,
+        *,
+        active_project_terms: list[str] | None = None,
+        limit: int = 10,
+    ) -> list[dict[str, Any]]:
+        """Rank open knowledge gaps by active-project relevance and practical priority."""
+        terms = [t.lower().strip() for t in (active_project_terms or []) if t and t.strip()]
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM knowledge_gaps WHERE status = 'open' ORDER BY priority ASC, created_at DESC LIMIT 60"
+            ).fetchall()
+        ranked: list[tuple[float, dict[str, Any]]] = []
+        for row in rows:
+            item = dict(row)
+            base_priority = max(1, min(5, int(item.get("priority") or 2)))
+            score = (6 - base_priority) * 2.0
+            hay = f"{item.get('topic', '')} {item.get('reason', '')} {item.get('source_ref', '')}".lower()
+            matches = sum(1 for t in terms if t in hay)
+            score += matches * 3.0
+            item["curiosity_score"] = round(score, 2)
+            item["project_relevant"] = matches > 0
+            ranked.append((score, item))
+        ranked.sort(key=lambda pair: pair[0], reverse=True)
+        return [pair[1] for pair in ranked[: max(1, min(30, limit))]]

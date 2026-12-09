@@ -215,6 +215,25 @@ export function createNewThread(): ChatThread {
   };
 }
 
+export function createBranchThread(
+  parent: ChatThread,
+  fromMessageId: string,
+  isHypothetical = true,
+): ChatThread {
+  const cutIdx = parent.messages.findIndex((m) => m.id === fromMessageId);
+  const sliced = cutIdx >= 0 ? parent.messages.slice(0, cutIdx + 1) : [...parent.messages];
+  const baseTitle = parent.title.replace(/^Branch · /, "").slice(0, 36);
+  return {
+    id: `branch-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    title: `Branch · ${baseTitle || "Session"}`,
+    updatedAt: Date.now(),
+    messages: sliced.map((m) => ({ ...m })),
+    parentThreadId: parent.id,
+    branchFromMessageId: fromMessageId,
+    isHypothetical,
+  };
+}
+
 export function deriveThreadTitle(firstUserMessage: string): string {
   const clean = firstUserMessage.replace(/\s+/g, " ").trim();
   if (!clean) return "New conversation";

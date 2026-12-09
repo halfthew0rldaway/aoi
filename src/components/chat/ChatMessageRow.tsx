@@ -11,6 +11,7 @@ import {
   Copy,
   Eye,
   Folder,
+  GitBranch,
   Mail,
   Maximize2,
   PenLine,
@@ -53,6 +54,7 @@ export interface ChatMessageRowProps {
   onOpenArtifact: (artifact: ArtifactPreviewSelection, messageId?: string) => void;
   onOpenLightbox?: (media: { url: string; name: string; mimeType?: string; sizeBytes?: number }) => void;
   onOpenCouncil?: () => void;
+  onBranchFromMessage?: (msgId: string) => void;
 }
 
 function formatCompactTokens(n?: number | null): string {
@@ -84,6 +86,7 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
   onOpenReference,
   onOpenLightbox,
   onOpenCouncil,
+  onBranchFromMessage,
 }: ChatMessageRowProps) {
   const isUser = msg.role === "user";
   const isStreamingMsg = msg.status === "streaming";
@@ -498,6 +501,18 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
                 >
                   <Pin className="size-3" strokeWidth={1.5} />
                   <span>Pin to Board</span>
+                </button>
+              )}
+
+              {onBranchFromMessage && (
+                <button
+                  type="button"
+                  onClick={() => onBranchFromMessage(msg.id)}
+                  title="Explore an alternative direction from this message without altering the original thread"
+                  className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs text-[var(--text-muted)] transition-colors hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
+                >
+                  <GitBranch className="size-3" strokeWidth={1.5} />
+                  <span>Branch</span>
                 </button>
               )}
 
