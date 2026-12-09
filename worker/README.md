@@ -46,9 +46,9 @@ The deployed crawler requires Python 3.12 or later and was observed at SHA-256 `
 Issue a device-only token on the VPS through `POST http://127.0.0.1:18895/api/mesh/campus/devices/campus-windows` using the existing operator Bearer token. Run the following from a private VPS terminal where `FRIDAY_API_TOKEN` is already available from the operator configuration. The response contains the device token once. Keep it out of chat, screenshots and shell history. Reissuing it revokes the previous token and lease.
 
 ```bash
-curl --fail --silent --show-error -X POST \
-  -H "Authorization: Bearer ${FRIDAY_API_TOKEN}" \
-  http://127.0.0.1:18895/api/mesh/campus/devices/campus-windows
+printf 'header = "Authorization: Bearer %s"\n' "${FRIDAY_API_TOKEN}" |
+  curl --config - --fail --silent --show-error -X POST \
+    http://127.0.0.1:18895/api/mesh/campus/devices/campus-windows
 ```
 
 Enter the device token and your current KULON login at the hidden prompts. Stop and restart the worker after changing either vault entry.
@@ -62,7 +62,11 @@ $hash = 'bc56a261fe8a65cb39cea8af1b8604759f97c7c5888f7d28f1839e6c5137f9dd'
 & $python worker\kulon_worker.py run --worker-id campus-windows --crawler $crawler --sha256 $hash
 ```
 
-Open AOI through its verified owner access. In **Situation → Compute Mesh**, choose an authorization duration and enable the campus worker. Use **Campus Schedule & Tasks → Sync KULON** and check **Worker Activity**. A successful run shows a completed job, the execution device, and a newer campus snapshot. Check that an assignment reference opens the intended item. If KULON challenges or rejects the login, complete the institution's normal authentication steps and update the local login. The worker defers when those steps or network access prevent it from authenticating.
+Open AOI through its verified owner access. In **Situation → Compute Mesh**, choose an authorization duration and enable the campus worker. Use **Campus Schedule & Tasks → Sync KULON** and check **Worker Activity**. A successful run shows a completed job, the execution device, and a newer campus snapshot. Check that an assignment reference opens the intended item.
+
+An online worker can be in standby, ready to try its stored login, or authenticated after a real sync. If it reports `reauth_required`, verify your current credentials on the official KULON login page and rerun the local `login` command. The current worker checks for changes to the vault entry on its next heartbeat. Restart a worker launched before the login recovery update. After a worker revision changes, restart any running process to load the new main loop. A network failure leaves the previous snapshot available while the queue waits for a retry or another authorized device.
+
+On December 9, 2026, the Windows worker completed a live sync and AOI's campus briefing read the published snapshot. The first lease of that job ended when the desktop hit its memory guard. The job waited through the worker's five-minute recovery interval and completed on the next lease. If you see a memory pause, leave the worker running and free RAM if convenient. The existing authorization must still be active when the worker retries.
 
 To opt in to sign-in startup after a successful foreground run, create a shortcut in `shell:startup`. Set the target to the venv's `pythonw.exe`, with arguments `"D:\dev\aoi\aoi\worker\kulon_worker.py" run --worker-id campus-windows --crawler "D:\dev\aoi\kulon-worker\kulon.py" --sha256 <verified-sha256>`. Set **Start in** to `D:\dev\aoi\aoi`. Remove the shortcut to disable startup. Startup registers the worker in standby until AOI authorizes execution.
 

@@ -88,6 +88,12 @@ Then update your local `ACCESS_CREDENTIALS.local.md`.
 
 ---
 
+## KULON device access
+
+Campus workers use a revocable device credential scoped to KULON jobs. Pairing keeps this credential in the device's OS vault. Enter the separate campus login through the local worker prompt. See the [worker runbook](../worker/README.md) for Windows and Fedora setup, authorization and revocation.
+
+Worker Activity distinguishes a waiting job, an active lease and a completed snapshot. A worker can be online while campus authentication or resource admission is pending. Confirm the execution device and snapshot freshness when checking a real sync. Report job state and dates without including campus account details or private course data.
+
 ## Security Hardening Summary
 
 - **Loopback Isolation:** AOI (`127.0.0.1:18895`) and Caddy auth gateway (`127.0.0.1:18896`) never bind to public interfaces; OpenClaw (`18789`) is strictly Tailscale/loopback only.
