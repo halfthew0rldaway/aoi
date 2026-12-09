@@ -46,6 +46,7 @@ def config_key(worker_id: str) -> str:
 
 def campus_crawl(crawler: Path, digest: str, credentials: dict) -> dict:
     import requests
+    from bs4 import BeautifulSoup
 
     if hashlib.sha256(crawler.read_bytes()).hexdigest() != digest:
         raise RuntimeError("crawler_unavailable")
@@ -65,6 +66,10 @@ def campus_crawl(crawler: Path, digest: str, credentials: dict) -> dict:
                 raise
             if response.status_code == 429 or response.status_code >= 500:
                 transport_failed = True
+            if url.path == "/my/courses.php" and response.ok:
+                returned_to_login = urlsplit(response.url).path == "/login/index.php"
+                if returned_to_login or BeautifulSoup(response.text, "html.parser").find("input", {"name": "logintoken"}):
+                    raise RuntimeError("reauth_required")
             return response
 
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -184,6 +189,7 @@ def run(args: argparse.Namespace) -> None:
     base = f"/api/mesh/campus/devices/{args.worker_id}/"
     registered = False
     state = "credentials_ready"
+    last_credentials = None
     retry_after = 0.0
     with httpx.Client(base_url=args.server, headers={"X-AOI-Device-Token": token}, timeout=8, trust_env=False) as client:
         def post(action, body):
@@ -197,6 +203,9 @@ def run(args: argparse.Namespace) -> None:
                     post("register", {"device_name": platform.node(), "platform": sys.platform})
                     registered = True
                 local_credentials = vault().get_password(VAULT_SERVICE, config_key(args.worker_id))
+                if local_credentials and local_credentials != last_credentials:
+                    state = "credentials_ready"
+                last_credentials = local_credentials
                 if not local_credentials:
                     state = "reauth_required"
                 elif not args.crawler.is_file() or hashlib.sha256(args.crawler.read_bytes()).hexdigest() != args.sha256:
