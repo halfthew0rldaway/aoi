@@ -1981,39 +1981,23 @@ class PersonalOSEngine:
         vector_engine: Any = None,
         compute_mesh: Any = None,
         ops_engine: Any = None,
+        intel_engine: Any = None,
+        learning_engine: Any = None,
+        google_workspace: Any = None,
+        openclaw_bridge: Any = None,
     ) -> dict[str, Any]:
-        caps: list[dict[str, Any]] = [
-            {"id": "world_state", "label": "World State Engine", "available": True, "category": "awareness"},
-            {"id": "proactive_engine", "label": "Proactive Intelligence", "available": True, "category": "proactivity"},
-            {"id": "automation_engine", "label": "Allowlisted Event Automations", "available": True, "category": "automation"},
-            {"id": "universal_inbox", "label": "Universal Inbox", "available": True, "category": "capture"},
-            {"id": "research_dossiers", "label": "Research Dossiers & Study Pack", "available": True, "category": "knowledge"},
-        ]
-        if vector_engine is not None:
-            caps.append({
-                "id": "hybrid_retrieval",
-                "label": "Hybrid Vector + Rerank + FTS5",
-                "available": True,
-                "category": "memory",
-                "details": {"qdrant": bool(getattr(vector_engine, "_qdrant_ok", False))},
-            })
-        if compute_mesh is not None and hasattr(compute_mesh, "list_workers"):
-            workers = compute_mesh.list_workers()
-            caps.append({
-                "id": "compute_mesh",
-                "label": "Hybrid Compute Mesh",
-                "available": any(w.get("status") == "online" for w in workers),
-                "category": "compute",
-                "details": {"workers": len(workers)},
-            })
-        if ops_engine is not None:
-            caps.append({
-                "id": "telegram_bridge",
-                "label": "Telegram Two-Way Sync",
-                "available": True,
-                "category": "comms",
-            })
-        return {"ok": True, "checked_at": _now_iso(), "capabilities": caps}
+        from cognitive_continuity import build_unified_capability_registry
+
+        return build_unified_capability_registry(
+            vector_engine=vector_engine,
+            compute_mesh=compute_mesh,
+            ops_engine=ops_engine,
+            intel_engine=intel_engine,
+            learning_engine=learning_engine,
+            google_workspace=google_workspace,
+            openclaw_bridge=openclaw_bridge,
+            checked_at=_now_iso(),
+        )
 
     def preview_action(self, action_type: str, target: str = "", params: dict[str, Any] | None = None) -> dict[str, Any]:
         act = action_type.strip().lower()

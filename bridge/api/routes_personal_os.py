@@ -348,6 +348,10 @@ def build_router(ctx: AppContext) -> APIRouter:
             vector_engine=vector_engine,
             compute_mesh=compute_mesh,
             ops_engine=ops_engine,
+            intel_engine=intel_engine,
+            learning_engine=learning_engine,
+            google_workspace=getattr(ctx, "google_workspace", None),
+            openclaw_bridge=getattr(ctx, "openclaw_bridge", None),
         )
 
     @router.post("/api/os/preview-action", dependencies=[Depends(require_auth)])

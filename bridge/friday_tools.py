@@ -1902,6 +1902,72 @@ async def _execute_friday_tool_body(
 
             return OpenClawBridge(store.workspace_dir)
 
+        if name == "inspect_aoi_capabilities":
+            from personal_os import PersonalOSEngine
+            from intel_engine import IntelEngine
+            from learning_engine import SelfLearningEngine
+            from compute_mesh import ComputeMeshEngine
+
+            pos = PersonalOSEngine(workspace_dir, auto_init=False)
+            intel_eng = None
+            learn_eng = None
+            mesh_eng = None
+            oc_br = None
+            try:
+                intel_eng = IntelEngine(workspace_dir)
+            except Exception:
+                pass
+            try:
+                learn_eng = SelfLearningEngine(workspace_dir)
+            except Exception:
+                pass
+            try:
+                mesh_eng = ComputeMeshEngine(workspace_dir)
+            except Exception:
+                pass
+            try:
+                oc_br = _oc_bridge()
+            except Exception:
+                pass
+
+            registry = await asyncio.to_thread(
+                pos.get_capability_registry,
+                compute_mesh=mesh_eng,
+                intel_engine=intel_eng,
+                learning_engine=learn_eng,
+                openclaw_bridge=oc_br,
+            )
+            section = str(args.get("section") or "all").strip().lower()
+            cap_id = str(args.get("capability_id") or "").strip().lower()
+            if cap_id:
+                matched = [c for c in registry.get("capabilities", []) if c.get("id") == cap_id]
+                return json.dumps(
+                    {
+                        "ok": True,
+                        "capability": matched[0] if matched else None,
+                        "openclaw_reconciliation": registry.get("openclaw_reconciliation", {}).get(cap_id),
+                        "execution_readiness": registry.get("execution_readiness"),
+                    },
+                    ensure_ascii=False,
+                )
+            if section != "all" and section in {
+                "capabilities",
+                "execution_readiness",
+                "watchlist_audit",
+                "skill_telemetry",
+            }:
+                return json.dumps({"ok": True, section: registry.get(section)}, ensure_ascii=False)
+            if section == "reconciliation":
+                return json.dumps(
+                    {
+                        "ok": True,
+                        "openclaw_reconciliation": registry.get("openclaw_reconciliation"),
+                        "openclaw_status": registry.get("openclaw_status"),
+                    },
+                    ensure_ascii=False,
+                )
+            return json.dumps(registry, ensure_ascii=False)
+
         if name == "list_openclaw_capabilities":
             br = _oc_bridge()
             snap = await asyncio.to_thread(br.discover_capabilities, force=bool(args.get("refresh")))
@@ -1909,6 +1975,11 @@ async def _execute_friday_tool_body(
                 "ok": True,
                 "gateway_reachable": snap.get("gateway_reachable"),
                 "callable_count": snap.get("callable_count"),
+                "native_reconciliation_note": (
+                    "OpenClaw plugins are only a subset of AOI. Unconfigured plugins like document-extract, "
+                    "web-readability, agntdata-youtube, and google are REDUNDANT because native AOI already "
+                    "provides them. Use inspect_aoi_capabilities for authoritative AOI capability & VPS readiness."
+                ),
                 "enabled_plugins": [
                     {
                         "id": p["id"],

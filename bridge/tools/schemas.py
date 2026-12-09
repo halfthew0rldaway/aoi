@@ -1053,6 +1053,33 @@ FRIDAY_TOOL_SCHEMAS.extend(
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "inspect_aoi_capabilities",
+                "description": (
+                    "Inspect AOI's authoritative unified capability registry, architectural intent (why each feature exists), "
+                    "Native AOI vs. OpenClaw plugin reconciliation (identifying redundant/intentionally disabled plugins), "
+                    "VPS vs. opportunistic Compute Mesh execution readiness, and Watchtower/skill telemetry. "
+                    "Use this whenever asked what Friday can actually do, which capabilities are working, why a feature exists, "
+                    "worker/mesh readiness, or system limitations."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "section": {
+                            "type": "string",
+                            "enum": ["all", "capabilities", "reconciliation", "execution_readiness", "watchlist_audit", "skill_telemetry"],
+                            "description": "Optional section filter to keep output compact (default 'all').",
+                        },
+                        "capability_id": {
+                            "type": "string",
+                            "description": "Optional specific capability ID (e.g. 'compute_mesh', 'kulon_campus_sync', 'web_intelligence', 'resource_coordinator').",
+                        },
+                    },
+                },
+            },
+        },
     ]
 )
 

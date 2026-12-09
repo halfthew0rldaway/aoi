@@ -763,9 +763,30 @@ def _select_tools_for_message(
     if any(w in raw for w in ("task", "todo", "pocketdock", "remind")):
         wanted.add("manage_pocketdock_tasks")
     if any(w in raw for w in ("openclaw", "plugin", "plugins", "workboard", "wiki", "marketplace", "extension")):
-        wanted.update({"list_openclaw_capabilities", "delegate_openclaw_agent"})
+        wanted.update({"list_openclaw_capabilities", "inspect_aoi_capabilities", "delegate_openclaw_agent"})
     if any(w in raw for w in ("skill", "skills", "skill.md")):
-        wanted.update({"list_openclaw_capabilities", "read_openclaw_skill"})
+        wanted.update({"list_openclaw_capabilities", "inspect_aoi_capabilities", "read_openclaw_skill"})
+    if any(
+        p in raw
+        for p in (
+            "what can you",
+            "which capabilities",
+            "your capabilities",
+            "your limitations",
+            "self-assessment",
+            "self assessment",
+            "why do you have",
+            "compute mesh",
+            "worker",
+            "watchlist",
+            "kemampuan",
+            "bisa apa",
+            "keterbatasan",
+            "kenapa ada",
+            "audit",
+        )
+    ):
+        wanted.add("inspect_aoi_capabilities")
     if any(w in raw for w in ("leaderboard", "benchmark", "livebench", "swe-bench", "swebench", "best model", "best coding", "open-weight", "model terbaik", "ai landscape", "aider")):
         wanted.add("query_ai_leaderboard")
     if _contains_phrase(raw, ("google workspace", "google accounts", "akun google", "sync google", "monitoring google")):

@@ -546,3 +546,379 @@ def evaluate_contextual_dnd(
         return {"action": "group_briefing", "reason": "notification_budget_reached"}
 
     return {"action": "deliver", "reason": "available"}
+
+
+# ---------------------------------------------------------------------------
+# 7. Operational Self-Awareness: Architectural Intent & OpenClaw Reconciliation
+# ---------------------------------------------------------------------------
+
+ARCHITECTURAL_INTENT_CATALOG: list[dict[str, Any]] = [
+    {
+        "id": "friday_chat_orchestration",
+        "label": "Friday Chat & Dynamic Tool Orchestration",
+        "category": "core",
+        "execution_environment": "vps_immediate",
+        "authoritative_owner": "bridge/friday_chat.py + bridge/friday_tools.py",
+        "purpose": "Primary conversational interface with selective tool discovery (92-100% schema savings), SSE streaming, Context Lens, and signed references.",
+        "original_problem": "Static prompt stuffing wasted tokens and caused weak tool routing on a 4 GB VPS.",
+        "user_benefit": "Fast, grounded responses with low token cost and truthful fallback reporting.",
+        "associated_tools": ["discover_capabilities", "inspect_aoi_capabilities"],
+        "constraints": ["Ariaseta LLM router primary; GEMINI_API_KEY reserved strictly for voice."],
+        "fallback": "Ariaseta -> paired OpenClaw gateway -> Ollama -> evidence_summary -> offline brain.",
+        "non_goals": ["Unbounded autonomous code modification", "Injecting every tool schema on every turn"],
+    },
+    {
+        "id": "continuous_intelligence",
+        "label": "Continuous Intelligence (Intentions, Open Loops, Outcomes, Counterfactuals)",
+        "category": "cognitive",
+        "execution_environment": "vps_immediate",
+        "authoritative_owner": "bridge/personal_os.py + bridge/cognitive_continuity.py",
+        "purpose": "Track ongoing multi-week user intentions, non-task open loops, execution vs. real-world outcome separation, dependencies, and deterministic counterfactual scenarios.",
+        "original_problem": "Separate chats lost thread continuity, equated tool execution with user success, and risked promoting hypotheticals to facts.",
+        "user_benefit": "Friday resumes unfinished work cleanly ('lanjut yang kemarin') and learns from real outcomes without token bloat.",
+        "associated_tools": ["manage_friday_memory", "manage_pocketdock_tasks"],
+        "constraints": ["Selective rehydration <= 750 chars only when relevant; hypotheticals never mutate durable facts."],
+        "fallback": "Deterministic local SQLite queries + zero-LLM calculators.",
+        "non_goals": ["Separate database", "Running a critic LLM on every reply"],
+    },
+    {
+        "id": "cognitive_memory",
+        "label": "Cognitive Memory, Episodic FTS5 & Salience",
+        "category": "memory",
+        "execution_environment": "vps_immediate",
+        "authoritative_owner": "bridge/learning_engine.py (aoi_learning.db)",
+        "purpose": "Authoritative store for personal facts (with evidence quality & salience), episodic FTS5 history, reflective lessons, source trust, and contradiction review.",
+        "original_problem": "Flat chat history mixed stale claims, hypotheticals, and protected identity.",
+        "user_benefit": "Accurate temporal recall, reversible archive/restore, and Tier 0/1 protected identity safety.",
+        "associated_tools": ["manage_friday_memory", "search_second_brain"],
+        "constraints": ["Tier 0 identity and Tier 1 sensitive facts cannot be mutated autonomously."],
+        "fallback": "SQLite FTS5 remains authoritative even when Qdrant vector recall is offline.",
+        "non_goals": ["Permanent autonomous deletion", "Model fine-tuning"],
+    },
+    {
+        "id": "web_intelligence",
+        "label": "Native Web Intelligence & On-Demand Headless Browser",
+        "category": "research",
+        "execution_environment": "vps_immediate",
+        "authoritative_owner": "bridge/web_intelligence.py + bridge/web_intel/browser.py",
+        "purpose": "Multi-provider web search, ETag/304 cached HTTP extraction, persistent research sessions, and on-demand sandboxed Playwright browsing.",
+        "original_problem": "Single-provider search failed frequently and JS-rendered pages returned empty HTML.",
+        "user_benefit": "Reliable grounded research with hop-by-hop SSRF protection and bounded browser memory (~230 MB peak, never resident).",
+        "associated_tools": ["web_search", "fetch_webpage", "browse_page", "research_grounded", "run_deep_research", "digest_url"],
+        "constraints": ["All URLs pass hop-by-hop SSRF validation; rendered web text is untrusted evidence."],
+        "fallback": "When daily browser budget is exhausted, browse_page degrades cleanly to lightweight HTTP fetch.",
+        "non_goals": ["Resident headless Chromium daemon", "Bypassing SSRF or CAPTCHA gates"],
+    },
+    {
+        "id": "document_extraction",
+        "label": "Native Document Extraction & Local OCR",
+        "category": "documents",
+        "execution_environment": "vps_immediate",
+        "authoritative_owner": "bridge/ocr_engine.py + bridge/friday_chat.py + bridge/google_workspace.py",
+        "purpose": "Extract text and visual evidence from PDFs, DOCX, Google Docs, images (with tiled OCR + vision), audio, and short videos directly in AOI.",
+        "original_problem": "Needed reliable private document & attachment analysis without third-party SaaS plugins.",
+        "user_benefit": "Works natively in chat uploads and Google Drive previews with 6 MB in-memory safety bounds.",
+        "associated_tools": ["discover_google_drive", "search_google_drive_knowledge"],
+        "constraints": ["Encoded uploads capped at 6 MB; processed in memory."],
+        "fallback": "Local OCR + PyPDF/DOCX extraction works even if remote vision is unavailable.",
+        "non_goals": ["Installing redundant OpenClaw document-extract plugin"],
+    },
+    {
+        "id": "media_intelligence",
+        "label": "Native Media Intelligence & oEmbed Deck",
+        "category": "media",
+        "execution_environment": "vps_immediate",
+        "authoritative_owner": "bridge/media_engine.py + src/lib/media-embed.ts",
+        "purpose": "Search and analyze media links, YouTube/Spotify embeds, and public oEmbed metadata cleanly.",
+        "original_problem": "Heavy third-party scrapers broke frequently and bloated responses.",
+        "user_benefit": "Fast, safe YouTube/Spotify previews and metadata without downloading audiovisual streams.",
+        "associated_tools": ["search_media", "analyze_media"],
+        "constraints": ["Metadata-only oEmbed for inbox resolver; never downloads protected audiovisual streams."],
+        "fallback": "Direct public oEmbed + lazy click-to-play embeds.",
+        "non_goals": ["Configuring redundant agntdata-youtube OpenClaw plugin"],
+    },
+    {
+        "id": "artifact_generation",
+        "label": "Native Artifact Generation & Signed Delivery",
+        "category": "artifacts",
+        "execution_environment": "vps_immediate",
+        "authoritative_owner": "bridge/artifacts/",
+        "purpose": "Generate, validate, convert, preview, and deliver native PDF, DOCX, XLSX, PPTX, charts, and QR artifacts.",
+        "original_problem": "Raw markdown chat output could not be handed in directly as polished academic or project deliverables.",
+        "user_benefit": "Downloadable, revision-tracked files with private signed auth and optional Drive upload.",
+        "associated_tools": ["create_artifact", "revise_artifact", "convert_artifact", "deliver_artifact", "get_artifact_capabilities"],
+        "constraints": ["Private artifact bytes always require require_private_artifact_auth."],
+        "fallback": "Markdown/HTML inline preview drawer when binary conversion is unavailable.",
+        "non_goals": ["Public unauthenticated artifact hosting"],
+    },
+    {
+        "id": "google_workspace",
+        "label": "Native Multi-Account Google Workspace (OAuth 2.0 + PKCE)",
+        "category": "workspace",
+        "execution_environment": "external_oauth_api",
+        "authoritative_owner": "bridge/google_workspace.py",
+        "purpose": "Isolated college_workspace and personal_drive OAuth 2.0 + PKCE integration for Drive Explorer, Docs, read-only Gmail, opt-in Calendar, and selective FTS5 indexing.",
+        "original_problem": "Needed strict separation between university and personal Google accounts with sealed server-side tokens.",
+        "user_benefit": "Actionable signed chat references to real Drive files, emails, and calendar events.",
+        "associated_tools": ["discover_google_drive", "search_google_drive_knowledge", "get_college_workspace_updates", "google_workspace_status", "google_drive_action", "google_gmail_search", "google_calendar_manage"],
+        "constraints": ["Server-side sealed tokens; Gmail stays read-only and explicit per query."],
+        "fallback": "Cached FTS5 index for selected files; prompts reauth cleanly if Testing-mode token expires.",
+        "non_goals": ["Enabling redundant OpenClaw Google provider plugin"],
+    },
+    {
+        "id": "kulon_campus_sync",
+        "label": "KULON Academic Synchronization",
+        "category": "academic",
+        "execution_environment": "opportunistic_local_mesh",
+        "authoritative_owner": "bridge/campus_engine.py + worker/kulon_worker.py",
+        "purpose": "Maintain accurate awareness of UNDIRA KULON assignments, deadlines, and schedules to prevent missed coursework.",
+        "original_problem": "Moodle portal requires authenticated local/campus session and credentials stay in OS vault.",
+        "user_benefit": "Deadlines surface in Today Workbench and briefings even when local devices later go offline.",
+        "associated_tools": ["get_campus_schedule"],
+        "constraints": ["Hash-verified crawler + OS-vault credentials; redirects to login report reauth_required."],
+        "fallback": "SnapshotStore preserves the most recent successful campus snapshot when workers are offline.",
+        "non_goals": ["Storing raw campus passwords in VPS .env or CI logs"],
+    },
+    {
+        "id": "compute_mesh",
+        "label": "Hybrid Compute Mesh (Opportunistic Local Workers)",
+        "category": "compute",
+        "execution_environment": "opportunistic_local_mesh",
+        "authoritative_owner": "bridge/compute_mesh.py",
+        "purpose": "Opportunistically offload local-only or heavyweight jobs to authorized Windows Desktop / Fedora laptop workers without requiring them to stay powered on.",
+        "original_problem": "4 GB VPS cannot run local-OS commands or local-vault crawlers directly, yet personal PCs are not on 24/7.",
+        "user_benefit": "Seamless lease-based local execution when a PC is awake, with zero impact on VPS availability when offline.",
+        "associated_tools": ["check_all_devices_health", "control_desktop_pc", "control_fedora"],
+        "constraints": ["Separately revocable device credentials; offline workers never block VPS-immediate tasks."],
+        "fallback": "VPS executes all ordinary chat, web research, browser, vector, artifact, and Google tasks independently.",
+        "non_goals": ["Requiring local PCs to remain online for ordinary Friday assistance"],
+    },
+    {
+        "id": "knowledge_curation_intel",
+        "label": "Intel Feed, Knowledge Curation & Watchtower",
+        "category": "knowledge",
+        "execution_environment": "vps_immediate",
+        "authoritative_owner": "bridge/intel_engine.py (intel_brain.db)",
+        "purpose": "Curate verified, deduplicated briefings and monitor high-signal topics, hardware prices, and host safety thresholds.",
+        "original_problem": "Raw RSS/search feeds caused noisy duplicates and unverified claims.",
+        "user_benefit": "Quality-focused editorial briefings, tombstoned retention, and disk/RAM safety guards.",
+        "associated_tools": ["query_intel_nodes", "list_intel_nodes", "trigger_intel_crawl", "manage_watchlist", "crawl_custom_topic"],
+        "constraints": ["Quality over node count; user watchlists are never silently deleted."],
+        "fallback": "Manual crawl or targeted web_search when scheduled feeds are paused.",
+        "non_goals": ["Maximizing raw node count or spamming alerts"],
+    },
+    {
+        "id": "resource_coordinator",
+        "label": "VPS ResourceCoordinator & Workload Admission",
+        "category": "operations",
+        "execution_environment": "vps_immediate",
+        "authoritative_owner": "bridge/runtime_resources.py",
+        "purpose": "Preserve 4 GB RAM / 2 vCPU VPS stability during concurrent Playwright, ONNX vector, and background crawl workloads.",
+        "original_problem": "Concurrent browser + embedding + crawl spikes risked OOM kills on the 4 GB VPS.",
+        "user_benefit": "Responsive Friday chat even under load, with graceful admission control and idle ONNX reclamation.",
+        "associated_tools": ["run_friday_doctor", "run_sentinel_scan"],
+        "constraints": ["Never add permanent heavy daemons or Redis without measured justification."],
+        "fallback": "Defers background dreaming/indexing before throttling interactive chat.",
+        "non_goals": ["Unbounded parallel heavyweight workers"],
+    },
+]
+
+
+OPENCLAW_RECONCILIATION_MAP: dict[str, dict[str, str]] = {
+    "document-extract": {
+        "status": "redundant",
+        "preferred_implementation": "Native AOI document_extraction (bridge/ocr_engine.py + PDF/DOCX/Google Docs extractor)",
+        "reason": "AOI already extracts PDFs, DOCX, images (with tiled OCR + vision), audio, and Google Docs natively in memory.",
+        "action": "Keep unconfigured; do not enable redundant plugin.",
+    },
+    "web-readability": {
+        "status": "redundant",
+        "preferred_implementation": "Native AOI web_intelligence (bridge/web_intelligence.py + web_intel/extract.py + Playwright browse_page)",
+        "reason": "AOI already performs SSRF-guarded extraction, ETag/304 caching, and on-demand Playwright rendering natively.",
+        "action": "Keep unconfigured; do not enable redundant plugin.",
+    },
+    "agntdata-youtube": {
+        "status": "redundant",
+        "preferred_implementation": "Native AOI media_intelligence (bridge/media_engine.py + public oEmbed + Studio Media Deck)",
+        "reason": "AOI already supports YouTube search, video/playlist embeds, and metadata natively without third-party API keys.",
+        "action": "Keep unconfigured; do not enable redundant plugin.",
+    },
+    "google": {
+        "status": "redundant",
+        "preferred_implementation": "Native AOI google_workspace (bridge/google_workspace.py multi-account OAuth 2.0 + PKCE)",
+        "reason": "AOI has dedicated isolated college_workspace + personal_drive OAuth2/PKCE with Drive, Docs, Gmail, Calendar, and FTS5.",
+        "action": "Keep unconfigured; native AOI Google Workspace is authoritative.",
+    },
+    "code-mode-quickjs": {
+        "status": "intentionally_disabled",
+        "preferred_implementation": "Native AOI deterministic Python calculators (cognitive_continuity.evaluate_counterfactual) + Artifacts",
+        "reason": "Optional JS sandbox not needed for current personal workflows; avoids extra attack surface.",
+        "action": "Leave disabled unless an explicit JS-sandbox task requires it.",
+    },
+    "microsoft": {
+        "status": "intentionally_disabled",
+        "preferred_implementation": "Native AOI google_workspace + kulon_campus_sync",
+        "reason": "No Microsoft 365 account is configured in Bleu's workflow.",
+        "action": "Leave disabled until explicitly requested.",
+    },
+}
+
+
+def build_unified_capability_registry(
+    *,
+    vector_engine: Any = None,
+    compute_mesh: Any = None,
+    ops_engine: Any = None,
+    intel_engine: Any = None,
+    learning_engine: Any = None,
+    google_workspace: Any = None,
+    openclaw_bridge: Any = None,
+    checked_at: str = "",
+) -> dict[str, Any]:
+    """Assemble the authoritative unified AOI capability registry + reconciliation report."""
+    mesh_workers: list[dict[str, Any]] = []
+    if compute_mesh is not None and hasattr(compute_mesh, "list_workers"):
+        try:
+            mesh_workers = list(compute_mesh.list_workers() or [])
+        except Exception:
+            mesh_workers = []
+    online_workers = [w for w in mesh_workers if w.get("status") == "online"]
+
+    qdrant_ok = bool(getattr(vector_engine, "_qdrant_ok", False)) if vector_engine is not None else False
+
+    google_accounts: list[dict[str, Any]] = []
+    if google_workspace is not None and hasattr(google_workspace, "list_accounts"):
+        try:
+            google_accounts = list(google_workspace.list_accounts() or [])
+        except Exception:
+            google_accounts = []
+
+    capabilities: list[dict[str, Any]] = []
+    for entry in ARCHITECTURAL_INTENT_CATALOG:
+        item = dict(entry)
+        cid = item["id"]
+        if cid == "compute_mesh":
+            item["state"] = "operational" if online_workers else "offline"
+            item["available"] = bool(online_workers)
+            item["runtime_note"] = (
+                f"{len(online_workers)}/{len(mesh_workers)} local worker(s) online."
+                if online_workers
+                else f"0/{len(mesh_workers)} local worker(s) online (opportunistic only — VPS execution remains 100% operational)."
+            )
+            item["details"] = {"workers_total": len(mesh_workers), "workers_online": len(online_workers)}
+        elif cid == "google_workspace":
+            connected = [a for a in google_accounts if a.get("connected")]
+            item["state"] = "operational" if connected else ("configured" if google_accounts else "unverified")
+            item["available"] = bool(connected)
+            item["details"] = {"accounts_configured": len(google_accounts), "accounts_connected": len(connected)}
+        elif cid == "kulon_campus_sync":
+            item["state"] = "operational" if online_workers else "degraded"
+            item["available"] = True  # Cached SnapshotStore remains readable even when local worker is offline
+            item["runtime_note"] = (
+                "Local worker online for live KULON sync."
+                if online_workers
+                else "Cached KULON snapshot readable; live sync resumes when Windows/Fedora worker is online."
+            )
+        else:
+            item["state"] = "operational"
+            item["available"] = True
+        capabilities.append(item)
+
+    if vector_engine is not None:
+        capabilities.append(
+            {
+                "id": "hybrid_retrieval",
+                "label": "Hybrid Vector + Rerank + FTS5",
+                "category": "memory",
+                "execution_environment": "vps_immediate",
+                "authoritative_owner": "bridge/vector_engine.py + bridge/brain_notes.py",
+                "purpose": "Combine Qdrant semantic recall, FlashRank reranking, and authoritative SQLite FTS5.",
+                "state": "operational" if qdrant_ok else "degraded",
+                "available": True,
+                "fallback": "SQLite FTS5 remains authoritative when Qdrant is unavailable.",
+                "details": {"qdrant": qdrant_ok},
+            }
+        )
+
+    if ops_engine is not None:
+        capabilities.append(
+            {
+                "id": "telegram_bridge",
+                "label": "Telegram Two-Way Sync",
+                "category": "comms",
+                "execution_environment": "vps_immediate",
+                "authoritative_owner": "bridge/ops_engine.py",
+                "purpose": "Owner-verified Telegram notifications, document delivery, and mobile capture.",
+                "state": "operational",
+                "available": True,
+            }
+        )
+
+    # Watchlist relevance audit (read-only, never auto-deletes user watches)
+    watchlist_audit: dict[str, Any] = {"available": False, "watches": [], "summary": "Intel engine not attached."}
+    if intel_engine is not None and hasattr(intel_engine, "audit_watchlists"):
+        try:
+            watchlist_audit = intel_engine.audit_watchlists()
+        except Exception as exc:
+            watchlist_audit = {"available": False, "error": str(exc), "watches": []}
+
+    # Skill & learning telemetry (honest coverage reporting — never fabricates counts)
+    skill_telemetry: dict[str, Any] = {"telemetry_coverage": "unavailable"}
+    if learning_engine is not None:
+        try:
+            reflexions = learning_engine.list_reflexions(limit=20) if hasattr(learning_engine, "list_reflexions") else []
+            gaps = learning_engine.list_knowledge_gaps(limit=20) if hasattr(learning_engine, "list_knowledge_gaps") else []
+            contradictions = learning_engine.list_contradictions(status="open", limit=20) if hasattr(learning_engine, "list_contradictions") else []
+            skill_telemetry = {
+                "telemetry_coverage": "partial_persisted_records",
+                "reflexions_count": len(reflexions),
+                "open_knowledge_gaps": sum(1 for g in gaps if g.get("status") == "open"),
+                "open_contradictions": len(contradictions),
+            }
+        except Exception:
+            skill_telemetry = {"telemetry_coverage": "unavailable"}
+
+    openclaw_status: dict[str, Any] = {"connected": False, "note": "OpenClaw bridge not attached."}
+    if openclaw_bridge is not None and hasattr(openclaw_bridge, "get_status"):
+        try:
+            st = openclaw_bridge.get_status()
+            openclaw_status = {
+                "connected": bool(st.get("connected") or st.get("gateway_reachable")),
+                "authorized_plugins": st.get("authorized_plugins_count", 0),
+                "note": "Unconfigured OpenClaw plugins do NOT imply missing AOI capabilities; see openclaw_reconciliation.",
+            }
+        except Exception:
+            openclaw_status = {"connected": False, "note": "OpenClaw status check unavailable."}
+
+    return {
+        "ok": True,
+        "checked_at": checked_at,
+        "execution_readiness": {
+            "vps_immediate": {
+                "status": "operational",
+                "capabilities": [
+                    "Friday Chat & Dynamic Tooling",
+                    "Web Search & On-Demand Playwright Browser",
+                    "Native Document Extraction & OCR",
+                    "Native Artifact Generation (PDF/DOCX/XLSX/PPTX)",
+                    "Cognitive Memory, Second Brain & Continuous Intelligence",
+                    "Google Workspace OAuth2 (when connected)",
+                    "Durable Task Sessions & Intel Watchtower",
+                ],
+                "note": "Runs independently on the 4 GB VPS even when 0 local Compute Mesh workers are online.",
+            },
+            "opportunistic_local_mesh": {
+                "status": "online" if online_workers else "offline",
+                "workers_online": len(online_workers),
+                "workers_total": len(mesh_workers),
+                "requires_local_device": ["Live KULON crawl (Windows/Fedora vault)", "Local desktop/Fedora OS commands"],
+                "note": "Local PCs are opportunistic and never required to stay powered on.",
+            },
+        },
+        "capabilities": capabilities,
+        "openclaw_reconciliation": OPENCLAW_RECONCILIATION_MAP,
+        "openclaw_status": openclaw_status,
+        "watchlist_audit": watchlist_audit,
+        "skill_telemetry": skill_telemetry,
+    }
+

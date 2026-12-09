@@ -2290,18 +2290,26 @@ class IntelEngine:
                             hit_msg = f"Memory usage at {mem_pct}% (> {thresh}%)"
 
                     if hit_msg:
-                        conn.execute(
-                            "UPDATE watchlists SET last_triggered = ?, trigger_count = trigger_count + 1, last_hit_summary = ? WHERE id = ?",
-                            (now_str, hit_msg, wl["id"]),
-                        )
                         sev = "critical" if kind in {"disk_gb", "ram_pct"} else "info"
-                        # 4h cooldown per watchlist_id before logging/dispatching another alert
+                        # Deduplicate identical headline hits & enforce 4h cooldown before incrementing/dispatching
                         recent = conn.execute(
                             "SELECT created_ts FROM alerts_log WHERE watchlist_id = ? ORDER BY id DESC LIMIT 1",
                             (wl["id"],),
                         ).fetchone()
                         now_ts = time.time()
-                        should_alert = recent is None or (now_ts - float(recent["created_ts"])) > 14400
+                        is_duplicate_summary = (
+                            kind == "topic"
+                            and str(wl["last_hit_summary"] or "").strip() == hit_msg.strip()
+                        )
+                        should_alert = (
+                            not is_duplicate_summary
+                            and (recent is None or (now_ts - float(recent["created_ts"])) > 14400)
+                        )
+                        if not is_duplicate_summary:
+                            conn.execute(
+                                "UPDATE watchlists SET last_triggered = ?, trigger_count = trigger_count + 1, last_hit_summary = ? WHERE id = ?",
+                                (now_str, hit_msg, wl["id"]),
+                            )
                         dispatched = 0
                         channel = "hud"
                         if should_alert:
@@ -2321,12 +2329,72 @@ class IntelEngine:
                                 "severity": sev,
                                 "channel": channel,
                                 "dispatched": bool(dispatched),
+                                "deduplicated": is_duplicate_summary,
                             }
                         )
                 conn.commit()
             finally:
                 conn.close()
         return hits
+
+    def audit_watchlists(self) -> dict[str, Any]:
+        """Audit watchlist signal-to-noise ratio without silently removing user watches."""
+        with self._file_lock():
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT id, label, kind, pattern, threshold, enabled, trigger_count, last_triggered, last_hit_summary FROM watchlists ORDER BY trigger_count DESC"
+                ).fetchall()
+                alert_counts = {
+                    r["watchlist_id"]: int(r["cnt"])
+                    for r in conn.execute(
+                        "SELECT watchlist_id, COUNT(*) AS cnt FROM alerts_log GROUP BY watchlist_id"
+                    ).fetchall()
+                }
+            finally:
+                conn.close()
+
+        watches: list[dict[str, Any]] = []
+        noisy_count = 0
+        healthy_guards = 0
+        for r in rows:
+            kind = str(r["kind"] or "topic")
+            triggers = int(r["trigger_count"] or 0)
+            alerts_logged = alert_counts.get(r["id"], 0)
+            if kind in {"disk_gb", "ram_pct"} and triggers == 0:
+                classification = "healthy_guard_silent"
+                recommendation = "Healthy safety guard — 0 triggers means resource stayed safely within bounds."
+                healthy_guards += 1
+            elif kind == "topic" and triggers >= 50:
+                classification = "noisy_candidate"
+                recommendation = "High trigger volume; consider narrowing regex pattern or increasing cooldown (preserved until owner edits)."
+                noisy_count += 1
+            elif not r["enabled"]:
+                classification = "disabled"
+                recommendation = "Disabled by user."
+            else:
+                classification = "active_balanced"
+                recommendation = "Operating within normal signal volume."
+            watches.append(
+                {
+                    "id": r["id"],
+                    "label": r["label"],
+                    "kind": kind,
+                    "enabled": bool(r["enabled"]),
+                    "trigger_count": triggers,
+                    "alerts_logged": alerts_logged,
+                    "last_triggered": r["last_triggered"] or "",
+                    "classification": classification,
+                    "recommendation": recommendation,
+                }
+            )
+        return {
+            "available": True,
+            "total_watchlists": len(watches),
+            "noisy_candidates": noisy_count,
+            "healthy_silent_guards": healthy_guards,
+            "watches": watches,
+        }
 
     def _try_dispatch_alert(self, title: str, message: str, severity: str) -> tuple[int, str]:
         """Best-effort Telegram / OpenClaw CLI alert push without blocking or failing tests."""
