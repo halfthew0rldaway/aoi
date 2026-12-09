@@ -123,3 +123,19 @@ def test_unified_registry_integrates_learning_and_intel_telemetry(tmp_path: Path
     assert reg["watchlist_audit"]["healthy_silent_guards"] >= 1
     assert reg["skill_telemetry"]["open_contradictions"] == 1
     assert reg["skill_telemetry"]["telemetry_coverage"] == "partial_persisted_records"
+
+
+def test_inspect_aoi_capabilities_tool_executes_cleanly(tmp_path: Path) -> None:
+    import asyncio
+    import json
+    from friday_tools import execute_friday_tool
+    from snapshot_store import SnapshotStore
+
+    store = SnapshotStore(tmp_path, live_mode=False)
+    out = json.loads(
+        asyncio.run(execute_friday_tool("inspect_aoi_capabilities", {"section": "reconciliation"}, store))
+    )
+    assert out["ok"] is True
+    assert out["openclaw_reconciliation"]["document-extract"]["status"] == "redundant"
+    assert out["openclaw_reconciliation"]["google"]["status"] == "redundant"
+

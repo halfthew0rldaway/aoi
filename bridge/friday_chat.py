@@ -777,13 +777,12 @@ def _select_tools_for_message(
             "self assessment",
             "why do you have",
             "compute mesh",
-            "worker",
-            "watchlist",
+            "mesh worker",
+            "watchlist audit",
             "kemampuan",
             "bisa apa",
             "keterbatasan",
             "kenapa ada",
-            "audit",
         )
     ):
         wanted.add("inspect_aoi_capabilities")

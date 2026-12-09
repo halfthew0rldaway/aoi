@@ -1906,23 +1906,24 @@ async def _execute_friday_tool_body(
             from personal_os import PersonalOSEngine
             from intel_engine import IntelEngine
             from learning_engine import SelfLearningEngine
-            from compute_mesh import ComputeMeshEngine
+            from compute_mesh import ComputeMeshStore
 
-            pos = PersonalOSEngine(workspace_dir, auto_init=False)
+            ws_dir = store.workspace_dir if store is not None else Path.cwd()
+            pos = PersonalOSEngine(ws_dir, auto_init=False)
             intel_eng = None
             learn_eng = None
             mesh_eng = None
             oc_br = None
             try:
-                intel_eng = IntelEngine(workspace_dir)
+                intel_eng = IntelEngine(ws_dir)
             except Exception:
                 pass
             try:
-                learn_eng = SelfLearningEngine(workspace_dir)
+                learn_eng = SelfLearningEngine(ws_dir)
             except Exception:
                 pass
             try:
-                mesh_eng = ComputeMeshEngine(workspace_dir)
+                mesh_eng = ComputeMeshStore(ws_dir)
             except Exception:
                 pass
             try:
