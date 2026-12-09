@@ -828,6 +828,9 @@ export type ChatThread = {
   title: string;
   updatedAt: number;
   messages: ChatMessageRecord[];
+  parentThreadId?: string;
+  branchFromMessageId?: string;
+  isHypothetical?: boolean;
 };
 
 export type ChatProviderOverride = {
