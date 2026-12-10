@@ -11,6 +11,7 @@ from typing import AsyncIterator
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -185,8 +186,19 @@ def create_app(
             ctx.vector_engine.close()
 
     app = FastAPI(title="AOI Bridge", version="0.1.0", lifespan=_lifespan)
+    app.add_middleware(GZipMiddleware, minimum_size=500)
     app.add_middleware(ArtifactRequestSizeLimitMiddleware)
     app.add_middleware(SessionCookieMiddleware)
+
+    @app.middleware("http")
+    async def _static_cache_headers(request: Request, call_next):
+        resp = await call_next(request)
+        p = request.url.path
+        if p.startswith("/assets/"):
+            resp.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
+        elif p.startswith("/backdrops/") or p.endswith((".svg", ".webp", ".png", ".jpg", ".woff2")):
+            resp.headers.setdefault("Cache-Control", "public, max-age=604800, stale-while-revalidate=86400")
+        return resp
     app.state.artifact_service = artifact_service
     app.state.ctx = ctx
     ctx._app_state = app.state

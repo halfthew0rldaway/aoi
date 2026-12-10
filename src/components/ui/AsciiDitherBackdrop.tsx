@@ -59,7 +59,7 @@ const BAYER_8X8 = [
 const IS_JSDOM =
   typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
 
-export const DEFAULT_BACKDROP_IMAGE = "/backdrops/minato-obito.jpg";
+export const DEFAULT_BACKDROP_IMAGE = "/backdrops/minato-obito.webp";
 export const CUSTOM_BACKDROP_STORAGE_KEY = "aoi.backdropImage.v1";
 export const BACKDROP_INTENSITY_STORAGE_KEY = "aoi.backdropIntensity.v1";
 const BACKDROP_EVENT = "aoi:backdrop-change";

@@ -552,7 +552,7 @@ export const ChatComposer = React.memo(function ChatComposer({
               }
             }}
             className={cn(
-              "sculpted-composer relative z-10 flex items-end gap-2 p-2.5 transition-all",
+              "sculpted-composer relative z-10 flex items-end gap-2 p-2.5 transition-opacity",
               draggingOver && "border-[var(--accent-signal)] bg-[var(--accent-muted)]/30",
             )}
           >

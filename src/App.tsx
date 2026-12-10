@@ -652,7 +652,14 @@ export function App() {
     pendingRetryRef.current = null;
   }, []);
 
+  const [intelDeferredReady, setIntelDeferredReady] = React.useState(false);
+  React.useEffect(() => {
+    const id = window.setTimeout(() => setIntelDeferredReady(true), 1800);
+    return () => window.clearTimeout(id);
+  }, []);
+
   const intelOps = useIntelOperations({
+    enabled: activeSurface === "intel" || activeSurface === "situation" || intelDeferredReady,
     onRefreshAll: () => void loadAll(),
     onAuthRequired: handleAuthRequired,
   });
