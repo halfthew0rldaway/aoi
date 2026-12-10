@@ -22,6 +22,7 @@ DOMAIN_ENGINES = [
     "personal_os.py",
     "proactive_engine.py",
     "token_ledger.py",
+    "vault_engine.py",
     "vector_engine.py",
     "web_intelligence.py",
 ]
@@ -70,6 +71,11 @@ REQUIRED_API_CONTRACTS: set[tuple[str, str]] = {
     ("/api/chat/usage", "GET"),
     ("/api/intel/ai-landscape", "GET"),
     ("/api/google/accounts", "GET"),
+    ("/api/vault/status", "GET"),
+    ("/api/vault/items", "GET"),
+    ("/api/vault/items", "POST"),
+    ("/api/vault/items/{item_id}/reveal", "POST"),
+    ("/api/vault/audit", "GET"),
 }
 
 

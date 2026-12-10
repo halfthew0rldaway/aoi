@@ -35,7 +35,7 @@ NODE_ALLOWED_ACTIONS: dict[str, frozenset[str]] = {
 DEFAULT_NODES: list[dict[str, Any]] = [
     {
         "name": "vps",
-        "ip": "100.111.24.88",
+        "ip": "100.103.133.90",
         "role": "gateway",
         "os": "linux",
         "online": True,

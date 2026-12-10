@@ -2071,4 +2071,101 @@ export const nexusApi = {
   fetchGoogleCollegeOverview(gmailQ = "newer_than:14d"): Promise<import("@/types/nexus").GoogleCollegeOverviewResponse> {
     return requestJson(`/api/google/college/overview?gmail_q=${encodeURIComponent(gmailQ)}`, {}, true);
   },
+
+  // ── Encrypted Credentials Vault ─────────────────────────────────────────
+  fetchVaultStatus(): Promise<import("@/types/nexus").VaultStatusResponse> {
+    return requestJson("/api/vault/status", {}, true);
+  },
+
+  fetchVaultItems(params?: {
+    q?: string;
+    category?: string;
+    environment?: string;
+    trash?: boolean;
+    pinned?: boolean;
+  }): Promise<{ items: import("@/types/nexus").VaultItemMetadata[]; total: number }> {
+    const sp = new URLSearchParams();
+    if (params?.q) sp.set("q", params.q);
+    if (params?.category && params.category !== "all") sp.set("category", params.category);
+    if (params?.environment && params.environment !== "all") sp.set("environment", params.environment);
+    if (params?.trash) sp.set("trash", "true");
+    if (params?.pinned) sp.set("pinned", "true");
+    const qs = sp.toString();
+    return requestJson(`/api/vault/items${qs ? `?${qs}` : ""}`, {}, true);
+  },
+
+  createVaultItem(payload: Record<string, unknown>): Promise<{ ok: boolean; item: import("@/types/nexus").VaultItemMetadata }> {
+    return requestJson("/api/vault/items", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  updateVaultItem(
+    itemId: string,
+    payload: Record<string, unknown>,
+  ): Promise<{ ok: boolean; item: import("@/types/nexus").VaultItemMetadata }> {
+    return requestJson(`/api/vault/items/${encodeURIComponent(itemId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  revealVaultItem(itemId: string): Promise<import("@/types/nexus").VaultRevealResponse> {
+    return requestJson(`/api/vault/items/${encodeURIComponent(itemId)}/reveal`, {
+      method: "POST",
+    });
+  },
+
+  revealVaultHistory(
+    itemId: string,
+    versionId: number,
+  ): Promise<{ id: string; version_id: number; created_at: string; secrets: import("@/types/nexus").VaultSecretsPayload }> {
+    return requestJson(
+      `/api/vault/items/${encodeURIComponent(itemId)}/history/${versionId}/reveal`,
+      { method: "POST" },
+    );
+  },
+
+  deleteVaultItem(itemId: string, permanent = false): Promise<{ ok: boolean; id: string; purged: boolean }> {
+    return requestJson(
+      `/api/vault/items/${encodeURIComponent(itemId)}${permanent ? "?permanent=true" : ""}`,
+      { method: "DELETE" },
+    );
+  },
+
+  restoreVaultItem(itemId: string): Promise<{ ok: boolean; item: import("@/types/nexus").VaultItemMetadata }> {
+    return requestJson(`/api/vault/items/${encodeURIComponent(itemId)}/restore`, {
+      method: "POST",
+    });
+  },
+
+  fetchVaultAudit(limit = 80): Promise<{ events: import("@/types/nexus").VaultAuditEvent[] }> {
+    return requestJson(`/api/vault/audit?limit=${limit}`, {}, true);
+  },
+
+  generateVaultSecret(payload: {
+    length?: number;
+    mode?: "password" | "hex" | "urlsafe";
+    include_symbols?: boolean;
+  }): Promise<{ value: string; length: number; entropy_bits: number; strength: string }> {
+    return requestJson("/api/vault/generate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  exportVaultBundle(passphrase: string): Promise<Record<string, unknown>> {
+    return requestJson("/api/vault/export", {
+      method: "POST",
+      body: JSON.stringify({ passphrase }),
+    });
+  },
+
+  importVaultBundle(bundle: Record<string, unknown>, passphrase: string): Promise<{ ok: boolean; imported: number }> {
+    return requestJson("/api/vault/import", {
+      method: "POST",
+      body: JSON.stringify({ bundle, passphrase }),
+    });
+  },
 };

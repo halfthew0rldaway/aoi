@@ -51,6 +51,7 @@ const SURFACES: readonly { id: ActiveSurface; label: string; meta: string }[] = 
   { id: "graph", label: "Neural Graph", meta: "Obsidian & 3D Memory Constellation" },
   { id: "council", label: "Council", meta: "Multi-Brain War Room" },
   { id: "drive", label: "Google Drive & Workspace", meta: "College Workspace & Personal 5 TB Drive" },
+  { id: "vault", label: "Credentials Vault", meta: "Encrypted VPS, Emails, API Keys, SSH & Backups" },
   { id: "capabilities", label: "Capabilities & Plugins", meta: "AOI Native, OpenClaw Plugins, Skills & Policy" },
 ];
 

@@ -238,6 +238,9 @@ export function App() {
       GoogleDriveView: React.lazy(
         () => import("@/components/google/GoogleDriveView"),
       ),
+      VaultView: React.lazy(
+        () => import("@/components/vault/VaultView"),
+      ),
     }),
     [surfaceLoadAttempt],
   );
@@ -248,6 +251,7 @@ export function App() {
     CouncilView,
     CapabilitiesManagerView,
     GoogleDriveView,
+    VaultView,
   } = secondarySurfaces;
   const [knowledgeFilter, setKnowledgeFilter] =
     React.useState<KnowledgeFilter>("all");
@@ -718,6 +722,7 @@ export function App() {
     graph: "Neural Graph",
     council: "Council",
     drive: "Google Drive",
+    vault: "Vault",
     capabilities: "Capabilities",
   }[activeSurface === "chat" ? "situation" : activeSurface];
 
@@ -786,6 +791,10 @@ export function App() {
           }}
         />
       );
+    }
+
+    if (activeSurface === "vault") {
+      return <VaultView onAuthRequired={handleAuthRequired} />;
     }
 
     if (activeSurface === "capabilities") {

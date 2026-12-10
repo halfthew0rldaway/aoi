@@ -75,6 +75,7 @@ from proactive_engine import ProactiveEngine
 from runtime_resources import ResourceAdmissionDenied, ResourceCoordinator
 from snapshot_store import SnapshotStore
 from token_ledger import TokenUsageLedger
+from vault_engine import CredentialsVaultEngine
 from vector_engine import VectorRecallEngine
 from web_intelligence import WebIntelligenceEngine
 from web_intel.weather import WeatherIntelligence
@@ -172,6 +173,7 @@ class AppContext:
     token_ledger: TokenUsageLedger | None = None
     ai_leaderboard: AiLeaderboardEngine | None = None
     google_workspace: GoogleWorkspaceEngine | None = None
+    vault_engine: CredentialsVaultEngine | None = None
     resource_coordinator: ResourceCoordinator = field(default_factory=ResourceCoordinator)
     artifact_service: ArtifactService | None = None
     _app_state: Any = field(default=None, repr=False)
@@ -185,6 +187,8 @@ class AppContext:
             self.token_ledger = TokenUsageLedger(self.workspace_dir, auto_init=False)
         if self.ai_leaderboard is None:
             self.ai_leaderboard = AiLeaderboardEngine(self.workspace_dir, auto_init=False)
+        if self.vault_engine is None:
+            self.vault_engine = CredentialsVaultEngine(self.workspace_dir, auto_init=False)
         if self.google_workspace is None:
             self.google_workspace = GoogleWorkspaceEngine(
                 self.workspace_dir,

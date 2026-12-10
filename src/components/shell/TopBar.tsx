@@ -97,6 +97,7 @@ const SURFACE_TITLES: Record<ActiveSurface, string> = {
   graph: "Neural Graph",
   council: "Council War Room",
   drive: "Google Drive & Workspace",
+  vault: "Credentials Vault",
   capabilities: "Capabilities & Plugins",
 };
 
@@ -107,6 +108,7 @@ const SURFACE_SHORT_TITLES: Record<ActiveSurface, string> = {
   graph: "Neural Graph",
   council: "Council",
   drive: "Drive",
+  vault: "Vault",
   capabilities: "Capabilities",
 };
 

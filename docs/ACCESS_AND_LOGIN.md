@@ -9,7 +9,7 @@
 ```
 Public Internet (HTTPS)
  ├── Cloudflare Tunnel (aoi-tunnel.service) ──► Caddy Auth Gateway (127.0.0.1:18896)
- ├── Direct HTTPS (43-134-84-144.sslip.io:443) ─► Caddy Auth Gateway (Let's Encrypt TLS)
+ ├── Direct HTTPS (168-110-201-48.sslip.io:443) ─► Caddy Auth Gateway (Let's Encrypt TLS)
  └── Optional Tailscale Funnel (ts.net:443) ────► Caddy Auth Gateway (127.0.0.1:18896)
                                                         │
                                                         ▼ (bcrypt Basic Auth + Security Headers)
@@ -19,7 +19,7 @@ Public Internet (HTTPS)
                                             /home/openclaw/.openclaw/workspace
 
 Private Tailscale Mesh (WireGuard)
- └── http://100.111.24.88:18895 ──► Caddy Tailscale Proxy ──► 127.0.0.1:18895
+ └── http://100.103.133.90:18895 ──► Caddy Tailscale Proxy ──► 127.0.0.1:18895
 ```
 
 ---
@@ -36,27 +36,24 @@ Private Tailscale Mesh (WireGuard)
   ```
 - **Login:** Browser prompts for HTTP Basic Auth (`Username: aoi` + password from `ACCESS_CREDENTIALS.local.md`). Save it in your browser password manager on desktop & phone.
 
-### 2. Permanent Direct HTTPS — No Domain Purchase (`https://43-134-84-144.sslip.io`)
-- Caddy has already obtained and auto-renews a real **Let's Encrypt TLS certificate** for `43-134-84-144.sslip.io`.
+### 2. Permanent Direct HTTPS — No Domain Purchase (`https://168-110-201-48.sslip.io`)
+- Caddy has already obtained and auto-renews a real **Let's Encrypt TLS certificate** for `168-110-201-48.sslip.io`.
 - Uses the exact same Caddy bcrypt Basic Auth credentials (`aoi` + password).
-- **One-time activation:** Allow inbound **TCP `443`** in your **Tencent Cloud Lighthouse Firewall** console. (UFW on the VPS already permits `443/tcp`.)
+- Active on Oracle Cloud Batam (`ap-batam-1`) with TCP `80`/`443` open in OCI Security List and UFW.
 
-### 3. Permanent Zero-Open-Port HTTPS via Tailscale Funnel (`https://vm-0-4-ubuntu.taila787fd.ts.net`)
-- Works from any browser/device on the public internet **without** Tailscale installed on the client and **without** opening port 443 on Tencent Cloud.
-- Uses the exact same Caddy bcrypt Basic Auth credentials (`aoi` + password).
-- **One-time activation:**
-  1. Enable Funnel on your tailnet in the Tailscale Admin Console.
-  2. On the VPS, run:
-     ```bash
-     sudo tailscale funnel --bg http://127.0.0.1:18896
-     ```
+### 3. Permanent Zero-Open-Port HTTPS via Tailscale Serve (`https://aoi-batam.taila787fd.ts.net`)
+- Works from any device on your Tailscale tailnet with automatic Tailscale identity authentication (no Basic Auth prompt needed).
+- Enabled via:
+  ```bash
+  sudo tailscale serve --bg http://127.0.0.1:18897
+  ```
 
-### 4. Private Tailscale Mesh Access (No Basic Auth Friction)
+### 4. Private Tailscale Mesh Access (Fallback)
 - When connected to Tailscale, visit:
   ```
-  http://100.111.24.88:18895
+  http://100.103.133.90:18895
   ```
-- Strictly bound to `100.111.24.88` and restricted by UFW to `tailscale0` — completely unreachable from the public internet.
+- Strictly bound to `100.103.133.90` and restricted by UFW to `tailscale0` — completely unreachable from the public internet.
 
 ### 5. Local Development Access (Workstation)
 ```bash
@@ -110,8 +107,8 @@ Worker Activity distinguishes a waiting job, an active lease and a completed sna
 
 ```bash
 # SSH into VPS (pubkey only)
-ssh ubuntu@100.111.24.88        # via Tailscale
-ssh ubuntu@43.134.84.144        # via Public IP
+ssh ubuntu@100.103.133.90       # via Tailscale (aoi-batam)
+ssh ubuntu@168.110.201.48       # via Public IP (Oracle Batam)
 
 # Print active Cloudflare Tunnel URL
 aoi-url
@@ -149,8 +146,7 @@ sudo -u openclaw bash -lc 'cd /opt/aoi && git pull --ff-only && npm ci --no-audi
      sudo systemctl start aoi
      ```
 3. **Multi-Path Access Fallback Order:**
-   - Primary (no Tailscale needed): Cloudflare Tunnel (`aoi-url`, auto-messaged to Telegram on change)
-   - Permanent Fallback A (no domain): `https://43-134-84-144.sslip.io` (open TCP 443 in Tencent Cloud once)
-   - Permanent Fallback B (zero open ports): `https://vm-0-4-ubuntu.taila787fd.ts.net` (enable Tailscale Funnel once)
-   - Emergency Direct Mesh Fallback: `http://100.111.24.88:18895` (Tailscale WireGuard)
+   - Primary (Tailscale): `https://aoi-batam.taila787fd.ts.net` (auto-authenticated HTTPS)
+   - Permanent Public HTTPS (no domain): `https://168-110-201-48.sslip.io` (Caddy + Let's Encrypt)
+   - Emergency Direct Mesh Fallback: `http://100.103.133.90:18895` (Tailscale WireGuard)
 

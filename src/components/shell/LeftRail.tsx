@@ -9,6 +9,7 @@ import {
   EyeOff,
   Gamepad2,
   HardDrive,
+  KeyRound,
   Laptop,
   LayoutDashboard,
   Lock,
@@ -93,6 +94,7 @@ const SURFACE_ITEMS: readonly {
   { id: "graph", label: "Neural Graph", icon: Network },
   { id: "council", label: "Council", icon: Scale },
   { id: "drive", label: "Google Drive", icon: HardDrive },
+  { id: "vault", label: "Vault", icon: KeyRound },
   { id: "capabilities", label: "Capabilities", icon: Blocks },
 ];
 

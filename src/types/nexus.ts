@@ -5,7 +5,8 @@ export type ActiveSurface =
   | "graph"
   | "council"
   | "capabilities"
-  | "drive";
+  | "drive"
+  | "vault";
 
 export type KnowledgeFilter = "all" | "rules" | "edges" | "skills" | "dreams" | "notes";
 
@@ -2587,3 +2588,110 @@ export type GoogleCollegeOverviewResponse = {
   assignments: Array<{ id: string; course: string; title: string; due_date?: string | null; link?: string | null }>;
   warnings?: string[];
 };
+
+export type VaultCategory =
+  | "vps_server"
+  | "email"
+  | "api_key"
+  | "cloud_account"
+  | "database"
+  | "web_login"
+  | "ssh_key"
+  | "domain_dns"
+  | "finance_billing"
+  | "software_license"
+  | "wifi_network"
+  | "other";
+
+export type VaultEnvironment = "prod" | "staging" | "dev" | "personal" | "work";
+
+export interface VaultCustomField {
+  label: string;
+  value: string;
+  is_secret: boolean;
+}
+
+export interface VaultSecretsPayload {
+  password?: string;
+  api_key?: string;
+  token?: string;
+  private_key?: string;
+  recovery_codes?: string;
+  totp_secret?: string;
+  connection_string?: string;
+  secret_notes?: string;
+  custom_fields?: VaultCustomField[];
+}
+
+export interface VaultItemMetadata {
+  id: string;
+  title: string;
+  category: VaultCategory;
+  provider: string;
+  environment: VaultEnvironment;
+  username: string;
+  email: string;
+  host: string;
+  private_ip: string;
+  tailscale_ip: string;
+  port: string;
+  url: string;
+  tags: string[];
+  public_fields: VaultCustomField[];
+  secret_keys: string[];
+  has_secret: boolean;
+  notes: string;
+  password_strength: "none" | "weak" | "good" | "strong";
+  password_reused: boolean;
+  pinned: boolean;
+  expires_at: string;
+  rotate_every_days: number;
+  last_rotated_at: string;
+  history_count: number;
+  expiry_status: "none" | "ok" | "expiring_soon" | "expired" | "invalid";
+  days_until_expiry: number | null;
+  rotation_overdue: boolean;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string;
+}
+
+export interface VaultStatusResponse {
+  ok: boolean;
+  total_active: number;
+  trash_count: number;
+  by_category: Record<string, number>;
+  by_environment: Record<string, number>;
+  encryption_backend: string;
+  key_source: string;
+  categories: VaultCategory[];
+  environments: VaultEnvironment[];
+  health: {
+    expired: number;
+    expiring_soon: number;
+    rotation_overdue: number;
+    weak_passwords: number;
+    reused_passwords: number;
+  };
+}
+
+export interface VaultRevealResponse {
+  id: string;
+  title: string;
+  secrets: VaultSecretsPayload;
+  history: Array<{
+    version_id: number;
+    secret_keys: string[];
+    created_at: string;
+  }>;
+}
+
+export interface VaultAuditEvent {
+  id: number;
+  item_id: string;
+  item_title: string;
+  action: string;
+  actor: string;
+  detail: string;
+  created_at: string;
+}

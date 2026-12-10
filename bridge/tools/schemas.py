@@ -54,7 +54,7 @@ FRIDAY_TOOL_SCHEMAS: list[dict[str, Any]] = [
             "name": "check_all_devices_health",
             "description": (
                 "Inspect live telemetry across all devices: Fedora laptop (CPU, RAM, swap, disk, battery, media, volume, Glass :8443, top processes), "
-                "OpenClaw VPS (100.111.24.88 SSH uptime/RAM/disk/docker + /health), Monitor VPS (100.76.190.18 Beszel + Glances), "
+                "OpenClaw VPS (100.103.133.90 Oracle Batam SSH uptime/RAM/disk/docker + /health), Monitor VPS (100.76.190.18 Beszel + Glances), "
                 "Infinix phone Tailscale ping, and Windows PC DESKTOP-8M96RAT status."
             ),
             "parameters": {"type": "object", "properties": {}, "required": []},

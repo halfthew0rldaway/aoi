@@ -70,6 +70,7 @@ py-modules = [
   "research_context",
   "runtime_resources",
   "snapshot_store",
+  "vault_engine",
   "vector_engine",
   "vector_worker",
   "voice_engine",

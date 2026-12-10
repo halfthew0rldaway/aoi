@@ -863,7 +863,7 @@ async def _execute_friday_tool_body(
             )
             vps_auth_proc = await asyncio.create_subprocess_exec(
                 "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", "-o", "StrictHostKeyChecking=no",
-                "ubuntu@100.111.24.88",
+                "ubuntu@100.103.133.90",
                 "ss -tulpnH | head -n 20; echo '---AUTH---'; journalctl -u ssh -n 80 --no-pager 2>/dev/null | grep -iE 'Failed|Invalid' | wc -l || true",
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
