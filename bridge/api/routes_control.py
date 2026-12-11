@@ -81,9 +81,25 @@ def build_router(ctx: AppContext) -> APIRouter:
         """Trigger a real on-demand cycle for a runnable core feature and record actual telemetry."""
         assert ctx.control_center is not None
         try:
-            ctx.control_center.get_feature(feature_id)
+            feat = ctx.control_center.get_feature(feature_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        if not feat.get("can_run_now", False):
+            raise HTTPException(
+                status_code=409,
+                detail=f"'{feat.get('human_name', feature_id)}' is a continuous/on-demand service and already live.",
+            )
+        if not feat.get("enabled", True):
+            raise HTTPException(
+                status_code=409,
+                detail=f"'{feat.get('human_name', feature_id)}' is paused — click Start / Resume first.",
+            )
+        if feat.get("live_state") == "running":
+            raise HTTPException(
+                status_code=409,
+                detail=f"'{feat.get('human_name', feature_id)}' is already running.",
+            )
 
         start_ts = ctx.control_center.mark_run_started(feature_id)
         try:
@@ -130,11 +146,22 @@ def build_router(ctx: AppContext) -> APIRouter:
                 )
                 note = "Qdrant vector sync completed"
             elif feature_id == "intel_crawler":
-                res = await asyncio.to_thread(ctx.intel_engine.run_crawl_cycle)
-                note = f"intel crawl finished ({type(res).__name__})"
+                res = await ctx.intel_engine.run_tracked_cycle(source="manual_control", force=True)
+                if isinstance(res, dict):
+                    fetched = res.get("items_fetched", res.get("fetched", res.get("new_items", 0)))
+                    stored = res.get("items_stored", res.get("stored", res.get("saved", 0)))
+                    status_lbl = res.get("status") or ("ok" if res.get("ok", True) else "done")
+                    note = f"intel crawl {status_lbl} (fetched={fetched}, stored={stored})"
+                else:
+                    note = "intel crawl cycle finished"
             elif feature_id == "learning_dream":
-                res = await asyncio.to_thread(ctx.learning_engine.run_dream_consolidation)
-                note = str(res.get("summary") or "dream consolidation completed")[:180]
+                res = await asyncio.to_thread(
+                    ctx.learning_engine.run_dream_consolidation,
+                    ops_engine=ctx.ops_engine,
+                    second_brain=ctx.second_brain,
+                    intel_engine=ctx.intel_engine,
+                )
+                note = str(res.get("summary") or f"rules={res.get('rules_proposed', 0)} edges={res.get('edges_proposed', 0)}")[:180]
             else:
                 note = "triggered"
             ctx.control_center.mark_run_finished(feature_id, start_ts, ok=True, note=note)

@@ -198,6 +198,21 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
 
   const pausedCount = (data?.features ?? []).filter((f) => f.live_state === "paused").length;
   const activeCount = (data?.features ?? []).filter((f) => f.live_state === "active" || f.live_state === "running").length;
+  const backgroundFeatures = React.useMemo(
+    () => (data?.features ?? []).filter((f) => f.feature_id !== "friday_chat"),
+    [data],
+  );
+  const allBgPaused = backgroundFeatures.length > 0 && backgroundFeatures.every((f) => !f.enabled);
+  const allBgActive = backgroundFeatures.length > 0 && backgroundFeatures.every((f) => f.enabled);
+  const anyRunningNow = (data?.features ?? []).some((f) => f.live_state === "running");
+
+  React.useEffect(() => {
+    const intervalMs = anyRunningNow ? 4000 : 20000;
+    const timer = window.setInterval(() => {
+      void load();
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [anyRunningNow, load]);
 
   return (
     <div className="flex min-h-full w-full flex-1 flex-col gap-5 p-5 sm:p-6 lg:px-8">
@@ -228,21 +243,31 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            disabled={busyId === "global"}
+            disabled={busyId === "global" || allBgPaused}
+            title={allBgPaused ? "Semua background engine sudah dalam kondisi PAUSED" : "Pause semua background engine sekaligus"}
             onClick={() => void handleGlobalFreeze(true)}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/15 px-3.5 text-[13px] font-medium text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
+            className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3.5 text-[13px] font-medium transition-colors ${
+              allBgPaused
+                ? "cursor-not-allowed border-white/[0.08] bg-white/[0.04] text-[#636366]"
+                : "border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
+            }`}
           >
             <Pause className="size-3.5" />
-            <span>Freeze All Background</span>
+            <span>{allBgPaused ? "All Background Paused" : "Freeze All Background"}</span>
           </button>
           <button
             type="button"
-            disabled={busyId === "global"}
+            disabled={busyId === "global" || allBgActive}
+            title={allBgActive ? "Semua background engine sudah berjalan aktif" : "Jalankan kembali semua background engine"}
             onClick={() => void handleGlobalFreeze(false)}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3.5 text-[13px] font-medium text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50"
+            className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3.5 text-[13px] font-medium transition-colors ${
+              allBgActive
+                ? "cursor-not-allowed border-white/[0.08] bg-white/[0.04] text-[#636366]"
+                : "border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50"
+            }`}
           >
             <Play className="size-3.5" />
-            <span>Resume All</span>
+            <span>{allBgActive ? "All Active" : "Resume All"}</span>
           </button>
           <button
             type="button"
@@ -450,38 +475,96 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
                         : "Waiting for next cycle"}
                   </div>
                   <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={busyId === f.feature_id}
-                      onClick={() => void handleToggle(f)}
-                      className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium ${
-                        isPaused
-                          ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
-                          : "border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25"
-                      }`}
-                    >
-                      {isPaused ? <Play className="size-3.5" /> : <Pause className="size-3.5" />}
-                      <span>{isPaused ? "Start / Resume" : "Pause"}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setEditing({ ...f })}
-                      className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#141419] px-3 text-xs text-[#ededec] hover:border-white/[0.25]"
-                    >
-                      <Sliders className="size-3.5" />
-                      <span>Schedule</span>
-                    </button>
-                    {f.can_run_now && (
-                      <button
-                        type="button"
-                        disabled={busyId === `run:${f.feature_id}`}
-                        onClick={() => void handleRunNow(f)}
-                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-sky-500/35 bg-sky-500/10 px-3 text-xs text-sky-200 hover:bg-sky-500/20 disabled:opacity-50"
-                      >
-                        <Zap className="size-3.5" />
-                        <span>{busyId === `run:${f.feature_id}` ? "Running..." : "Run Now"}</span>
-                      </button>
-                    )}
+                    {(() => {
+                      const isRunningNow = f.live_state === "running" || busyId === `run:${f.feature_id}`;
+                      const isCapped = f.live_state === "budget_capped";
+                      const runDisabled = isRunningNow || isPaused || isCapped;
+                      const runTitle = isRunningNow
+                        ? "Sedang berjalan sekarang — tunggu siklus selesai"
+                        : isPaused
+                          ? "Fitur sedang di-pause — klik Start / Resume dulu sebelum Run Now"
+                          : isCapped
+                            ? "Daily token cap tercapai — naikkan cap di Schedule untuk menjalankan"
+                            : "Jalankan 1 siklus secara manual sekarang";
+                      return (
+                        <>
+                          <button
+                            type="button"
+                            disabled={busyId === f.feature_id || isRunningNow}
+                            title={
+                              isRunningNow
+                                ? "Tunggu run selesai sebelum mengubah status"
+                                : isPaused
+                                  ? "Aktifkan kembali engine ini"
+                                  : "Hentikan sementara engine ini"
+                            }
+                            onClick={() => void handleToggle(f)}
+                            className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors ${
+                              isRunningNow
+                                ? "cursor-not-allowed border-white/[0.08] bg-white/[0.04] text-[#636366]"
+                                : isPaused
+                                  ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
+                                  : "border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25"
+                            }`}
+                          >
+                            {isPaused ? <Play className="size-3.5" /> : <Pause className="size-3.5" />}
+                            <span>{isPaused ? "Start / Resume" : "Pause"}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setEditing({ ...f })}
+                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#141419] px-3 text-xs text-[#ededec] hover:border-white/[0.25]"
+                          >
+                            <Sliders className="size-3.5" />
+                            <span>Schedule</span>
+                          </button>
+                          {f.can_run_now ? (
+                            <button
+                              type="button"
+                              disabled={runDisabled}
+                              title={runTitle}
+                              onClick={() => void handleRunNow(f)}
+                              className={`inline-flex h-8 items-center gap-1 rounded-lg border px-3 text-xs font-medium transition-colors ${
+                                runDisabled
+                                  ? "cursor-not-allowed border-white/[0.08] bg-white/[0.04] text-[#636366]"
+                                  : "border-sky-500/35 bg-sky-500/10 text-sky-200 hover:bg-sky-500/20"
+                              }`}
+                            >
+                              {isRunningNow ? (
+                                <RefreshCw className="size-3.5 animate-spin text-sky-400" />
+                              ) : (
+                                <Zap className="size-3.5" />
+                              )}
+                              <span>
+                                {isRunningNow
+                                  ? "Running..."
+                                  : isCapped
+                                    ? "Cap Reached"
+                                    : isPaused
+                                      ? "Paused"
+                                      : "Run Now"}
+                              </span>
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled
+                              title={
+                                isPaused
+                                  ? "Service ini sedang di-pause. Klik Start / Resume untuk mengaktifkan."
+                                  : "Service ini selalu aktif (on-demand / live) — tidak perlu tombol Run manual."
+                              }
+                              className="inline-flex h-8 cursor-not-allowed items-center gap-1.5 rounded-lg border border-white/[0.07] bg-white/[0.03] px-3 text-xs text-[#636366]"
+                            >
+                              <span
+                                className={`size-1.5 rounded-full ${isPaused ? "bg-amber-500/50" : "bg-emerald-500/60"}`}
+                              />
+                              <span>{isPaused ? "Stopped" : "Already Live"}</span>
+                            </button>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                 </div>
               </div>
