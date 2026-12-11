@@ -140,6 +140,7 @@ export type ChatStreamRequestPayload = {
   include_graph?: boolean;
   include_tasks?: boolean;
   voice_mode?: boolean;
+  response_mode?: "simple" | "auto" | "thinking";
   max_model_calls?: number;
   max_output_tokens?: number;
   max_seconds?: number;

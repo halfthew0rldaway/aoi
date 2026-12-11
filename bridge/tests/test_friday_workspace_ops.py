@@ -226,3 +226,36 @@ def test_selective_tool_discovery_triggers() -> None:
     assert "manage_beam" in _names("masukin file ini ke beam dan kirim ke telegram")
     assert "manage_aoi_control_and_hub" in _names("cek token usage hari ini sama status fleet radar beszel")
     assert _names("halo") == set()
+
+
+def test_adaptive_style_mirroring_and_response_mode_directives() -> None:
+    from cognitive_continuity import (
+        build_response_mode_and_citation_directive,
+        detect_user_style_profile,
+    )
+
+    mix = detect_user_style_profile("also make sure friday could match my style misal gw lagi ngetik mix eng-indo dong")
+    assert mix["language_mode"] == "mix_id_en"
+    assert mix["is_casual"] is True
+
+    id_cas = detect_user_style_profile("eh gimana nih vps gw kok lemot banget ya dong")
+    assert id_cas["language_mode"] == "id_casual"
+
+    en_form = detect_user_style_profile("Please explain the architectural tradeoffs between SQLite and PostgreSQL.")
+    assert en_form["language_mode"] == "en_formal"
+
+    en_cas = detect_user_style_profile("bruh wdyt about this setup tbh its kinda wild")
+    assert en_cas["language_mode"] == "en_casual"
+
+    thinking_dir = build_response_mode_and_citation_directive(
+        "thinking",
+        mix,
+        recall_meta={"injected_intel_nodes": [{"title": "Oracle ARM64 Migration Notes"}]},
+    )
+    assert "COMPLEX / DEEP THINKING" in thinking_dir
+    assert "Oracle ARM64 Migration Notes" in thinking_dir
+    assert "GROUNDED SOURCES & PROVENANCE" in thinking_dir
+
+    simple_dir = build_response_mode_and_citation_directive("simple", en_form)
+    assert "SIMPLE / FAST" in simple_dir
+

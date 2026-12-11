@@ -3496,6 +3496,7 @@ async def stream_friday_chat(
     include_graph: bool = True,
     include_tasks: bool = True,
     voice_mode: bool = False,
+    response_mode: str = "auto",
     session_id: str | None = None,
     override_url: str | None = None,
     override_key: str | None = None,
@@ -3840,6 +3841,27 @@ async def stream_friday_chat(
             },
         )
         return
+
+    # Adaptive Style Mirroring + Simple/Thinking Response Mode + Grounded Sources Directive
+    try:
+        from cognitive_continuity import (
+            build_response_mode_and_citation_directive,
+            detect_user_style_profile,
+        )
+
+        recent_user_msgs = [
+            str(m.get("content") or "")
+            for m in messages[-8:]
+            if m.get("role") == "user" and str(m.get("content") or "").strip()
+        ]
+        style_profile = detect_user_style_profile(effective_user_query, recent_user_msgs[:-1])
+        system_prompt += build_response_mode_and_citation_directive(
+            response_mode=response_mode,
+            style_profile=style_profile,
+            recall_meta=recall_meta if isinstance(recall_meta, dict) else None,
+        )
+    except Exception:
+        pass
 
     # Closed-loop Mistake Reflexion: auto-capture user corrections & inject matching guardrails
     if effective_user_query:

@@ -230,6 +230,17 @@ def build_router(ctx: AppContext) -> APIRouter:
                         selected_evidence["reference"] = offer
                         selected_offer = {**offer, "conversation_id": conversation_id, "turn_id": turn_id,
                                           "signature": sign_reference(key, conversation_id, offer, str(account["google_sub"]) if account else "")}
+            req_mode = str(body.response_mode or "auto").strip().lower()
+            eff_calls = body.max_model_calls
+            eff_tokens = body.max_output_tokens
+            eff_secs = body.max_seconds
+            if req_mode == "thinking":
+                eff_calls = max(eff_calls, 7)
+                eff_tokens = max(eff_tokens, 10240)
+                eff_secs = max(eff_secs, 220)
+            elif req_mode == "simple":
+                eff_calls = min(eff_calls, 3)
+                eff_tokens = min(eff_tokens, 1600)
             async for event_name, payload in _stream_fn(
                 store=store,
                 messages=serialized,
@@ -238,10 +249,11 @@ def build_router(ctx: AppContext) -> APIRouter:
                 include_graph=body.include_graph,
                 include_tasks=body.include_tasks,
                 voice_mode=body.voice_mode,
+                response_mode=req_mode,
                 execution_limits=TurnLimits(
-                    max_model_calls=body.max_model_calls,
-                    max_output_tokens=body.max_output_tokens,
-                    max_seconds=body.max_seconds,
+                    max_model_calls=eff_calls,
+                    max_output_tokens=eff_tokens,
+                    max_seconds=eff_secs,
                 ),
                 session_id=body.session_id,
                 override_url=x_friday_provider_url,

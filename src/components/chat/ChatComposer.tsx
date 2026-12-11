@@ -1,13 +1,16 @@
 import * as React from "react";
 import {
   AlertTriangle,
+  Brain,
   FileText,
   Mic,
   MicOff,
   Paperclip,
   Send,
+  Sparkles,
   Square,
   X,
+  Zap,
 } from "lucide-react";
 
 import { cn } from "@/lib/utils";
@@ -135,6 +138,8 @@ export interface ChatComposerProps {
   isStreaming: boolean;
   streamError: string | null;
   isListening: boolean;
+  responseMode?: "simple" | "auto" | "thinking";
+  onChangeResponseMode?: (mode: "simple" | "auto" | "thinking") => void;
   includeMemory: boolean;
   includePulse: boolean;
   includeGraph: boolean;
@@ -158,6 +163,8 @@ export const ChatComposer = React.memo(function ChatComposer({
   isStreaming,
   streamError,
   isListening,
+  responseMode = "auto",
+  onChangeResponseMode,
   includeMemory,
   includePulse,
   includeGraph,
@@ -475,9 +482,65 @@ export const ChatComposer = React.memo(function ChatComposer({
         )}
 
         <div className="relative">
-          {/* Fanned Quick-Action Tabs peeking cleanly from top-right of the sculpted composer */}
-          <div className="pointer-events-none hidden justify-end pr-4 sm:flex">
-            <div className="pointer-events-auto -mb-1.5 flex items-end gap-1">
+          {/* Top Composer Strip: Simple/Auto/Thinking Mode Pill (Left) + Fanned Quick-Action Tabs (Right) */}
+          <div className="pointer-events-none flex items-end justify-between gap-2 px-1 sm:px-3">
+            {onChangeResponseMode ? (
+              <div
+                role="group"
+                aria-label="Friday response depth mode"
+                className="pointer-events-auto -mb-1 inline-flex items-center gap-0.5 rounded-t-lg border border-b-0 border-white/[0.1] bg-[#11131a] p-0.5 font-mono text-[10px]"
+              >
+                {(
+                  [
+                    {
+                      id: "simple" as const,
+                      label: "Simple",
+                      icon: Zap,
+                      title: "Simple / Fast — jawaban singkat, cepat, langsung ke inti",
+                      activeCls: "bg-sky-500/20 text-sky-200 border-sky-400/40",
+                    },
+                    {
+                      id: "auto" as const,
+                      label: "Auto",
+                      icon: Sparkles,
+                      title: "Auto — menyesuaikan kedalaman jawaban dengan pertanyaan",
+                      activeCls: "bg-white/[0.1] text-[#ededec] border-white/[0.18]",
+                    },
+                    {
+                      id: "thinking" as const,
+                      label: "Thinking",
+                      icon: Brain,
+                      title: "Complex / Thinking — analisis mendalam multi-paragraf + cross-check sumber",
+                      activeCls: "bg-violet-500/25 text-violet-200 border-violet-400/50",
+                    },
+                  ]
+                ).map((opt) => {
+                  const Icon = opt.icon;
+                  const active = responseMode === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={isStreaming}
+                      title={opt.title}
+                      onClick={() => onChangeResponseMode(opt.id)}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-md border px-2 py-1 transition-colors disabled:opacity-45",
+                        active
+                          ? opt.activeCls
+                          : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]",
+                      )}
+                    >
+                      <Icon className="size-3" />
+                      <span>{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div />
+            )}
+            <div className="pointer-events-auto -mb-1.5 hidden items-end gap-1 sm:flex">
               <button
                 type="button"
                 disabled={isStreaming}

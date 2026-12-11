@@ -929,3 +929,173 @@ def build_unified_capability_registry(
         "skill_telemetry": skill_telemetry,
     }
 
+
+# ---------------------------------------------------------------------------
+# Adaptive Typing-Style Mirroring, Response Modes & Grounded Source Attribution
+# ---------------------------------------------------------------------------
+
+_ID_CASUAL_MARKERS: frozenset[str] = frozenset(
+    {
+        "gw", "gue", "gua", "lu", "lo", "yg", "bgt", "banget", "gak", "ga", "ngga",
+        "nggak", "dong", "nih", "sih", "jirs", "njir", "kocak", "udah", "udh",
+        "wkwk", "bro", "cuy", "gass", "taro", "taruh", "masukin", "masukkin",
+        "bikin", "bikinin", "gimana", "gmn", "kenapa", "knp", "biar", "kayak",
+        "kaya", "misal", "trus", "trs", "aja", "doang", "kalo", "kalau", "mending",
+    }
+)
+_ID_COMMON_WORDS: frozenset[str] = frozenset(
+    {
+        "dan", "yang", "dari", "untuk", "dengan", "ini", "itu", "bisa", "tidak",
+        "sudah", "belum", "akan", "atau", "juga", "saya", "anda", "tolong",
+        "mohon", "bagaimana", "apakah", "berapa", "dimana", "kapan", "karena",
+        "semua", "setiap", "seluruh", "pada", "dalam", "ke", "di", "ya", "yak",
+        "buat", "cek", "cari", "simpan", "kirim", "rapihin", "rapikan",
+    }
+)
+_EN_CASUAL_MARKERS: frozenset[str] = frozenset(
+    {
+        "bruh", "wdyt", "tbh", "ngl", "gonna", "wanna", "kinda", "sorta",
+        "bro", "alr", "lol", "lmao", "wtf", "idk", "imo", "imho", "btw",
+        "cuz", "tho", "yep", "nope", "aight", "pls", "plz",
+    }
+)
+_EN_COMMON_WORDS: frozenset[str] = frozenset(
+    {
+        "the", "and", "that", "this", "with", "from", "have", "what", "when",
+        "where", "which", "would", "could", "should", "about", "there", "their",
+        "make", "sure", "also", "just", "like", "need", "want", "please",
+        "explain", "compare", "check", "give", "show", "build", "create",
+        "how", "why", "can", "you", "your", "our", "into", "more", "some",
+    }
+)
+
+
+def detect_user_style_profile(
+    user_message: str,
+    recent_user_messages: list[str] | None = None,
+) -> dict[str, Any]:
+    """Deterministically detect Bleu's language (EN / ID / Mix) & tone (casual vs formal) with zero LLM cost."""
+    current = (user_message or "").strip()
+    # Weight the current message 2x, plus up to 2 recent user messages for stability on very short replies
+    sample_parts = [current, current]
+    if len(current.split()) <= 4 and recent_user_messages:
+        sample_parts.extend(recent_user_messages[-2:])
+    combined = " ".join(p for p in sample_parts if p).lower()
+    tokens = re.findall(r"[a-z]{2,}", combined)
+    tok_set = set(tokens)
+
+    id_casual_hits = sum(1 for t in tokens if t in _ID_CASUAL_MARKERS)
+    id_common_hits = sum(1 for t in tokens if t in _ID_COMMON_WORDS)
+    en_casual_hits = sum(1 for t in tokens if t in _EN_CASUAL_MARKERS)
+    en_common_hits = sum(1 for t in tokens if t in _EN_COMMON_WORDS)
+
+    id_score = id_casual_hits * 1.6 + id_common_hits
+    en_score = en_casual_hits * 1.4 + en_common_hits
+    is_casual = (id_casual_hits > 0) or (en_casual_hits > 0) or bool(re.search(r"\b(u|ur)\b", combined))
+
+    if id_score >= 2.0 and en_score >= 2.0:
+        language_mode = "mix_id_en"
+        style_rule = (
+            "Bleu is writing in a natural Indonesian–English mix. Mirror that exact relaxed Indo–Eng developer mix "
+            "naturally (e.g. Indonesian conversational flow with natural English technical terms), warm and personal "
+            "without sounding forced or robotic."
+        )
+    elif id_score > en_score and id_score >= 1.5:
+        if is_casual:
+            language_mode = "id_casual"
+            style_rule = (
+                "Bleu is writing in casual Indonesian. Reply in natural, relaxed Indonesian matching Bleu's vibe "
+                "(santai, langsung ke inti, akrab tapi tetap tajam & akurat — hindari bahasa buku yang kaku)."
+            )
+        else:
+            language_mode = "id_formal"
+            style_rule = (
+                "Bleu is writing in clean/formal Indonesian. Reply in clear, polite, well-structured Indonesian."
+            )
+    elif en_score > id_score and en_score >= 1.5:
+        if is_casual:
+            language_mode = "en_casual"
+            style_rule = (
+                "Bleu is writing in casual English. Reply in sharp, relaxed, conversational developer English — "
+                "natural and direct, no stiff corporate phrasing."
+            )
+        else:
+            language_mode = "en_formal"
+            style_rule = (
+                "Bleu is writing in clear English. Reply in crisp, natural, well-structured English."
+            )
+    else:
+        language_mode = "mix_id_en" if is_casual else "adaptive"
+        style_rule = (
+            "Match Bleu's exact language and register from the current message (English, Indonesian, or natural Indo–Eng mix)."
+        )
+
+    return {
+        "language_mode": language_mode,
+        "is_casual": is_casual,
+        "id_score": round(id_score, 2),
+        "en_score": round(en_score, 2),
+        "style_rule": style_rule,
+        "token_count": len(tok_set),
+    }
+
+
+def build_response_mode_and_citation_directive(
+    response_mode: str,
+    style_profile: dict[str, Any],
+    recall_meta: dict[str, Any] | None = None,
+) -> str:
+    """Build compact prompt instructions for style mirroring, Simple/Thinking depth, and grounded citations."""
+    mode = (response_mode or "auto").strip().lower()
+    if mode not in {"simple", "auto", "thinking"}:
+        mode = "auto"
+
+    if mode == "simple":
+        mode_block = (
+            "[RESPONSE MODE: SIMPLE / FAST]\n"
+            "- Give a crisp, direct, easy-to-scan answer (1–2 short paragraphs or tight bullet points).\n"
+            "- Skip long preambles or unnecessary tangents; get straight to the actionable answer."
+        )
+    elif mode == "thinking":
+        mode_block = (
+            "[RESPONSE MODE: COMPLEX / DEEP THINKING]\n"
+            "- Do the full analytical heavy lifting. Do NOT give a shallow 2-sentence reply.\n"
+            "- Break down the problem thoroughly across multiple well-structured paragraphs/sections: root causes, "
+            "architecture/mechanics, tradeoffs, edge cases, concrete examples or commands, and a clear recommendation.\n"
+            "- When facts depend on current info or AOI data, actively cross-check tools (web search/browse, Intel nodes, "
+            "Second Brain, Vault/Beam/Control Hub) before synthesizing."
+        )
+    else:
+        mode_block = (
+            "[RESPONSE MODE: AUTO (ADAPTIVE)]\n"
+            "- Scale depth naturally to the question: quick & snappy for simple asks, structured & thorough for complex ones."
+        )
+
+    injected_nodes = (recall_meta or {}).get("injected_intel_nodes") or []
+    node_hints = ""
+    if injected_nodes:
+        titles = [str(n.get("title") or n.get("id") or "").strip() for n in injected_nodes[:6] if isinstance(n, dict)]
+        titles = [t for t in titles if t]
+        if titles:
+            node_hints = f"\n- Active AOI Knowledge Nodes in context this turn: {', '.join(titles)}."
+
+    citation_block = (
+        "[GROUNDED SOURCES & PROVENANCE]\n"
+        "- Whenever you use information from web tools OR AOI's internal knowledge (Intel Nodes, Second Brain, Vault, Beam, "
+        "Beszel Fleet, Token Ledger, Kulon), ALWAYS cite your actual sources clearly.\n"
+        "- End substantive/research/knowledge answers with a compact **Sources** section distinguishing:\n"
+        "  - 🌐 **Web**: clickable markdown links `[Page Title](https://...)` for exact URLs returned by tools.\n"
+        "  - 🧠 **AOI Knowledge**: exact Intel Node title, Second Brain note title, or AOI module name.\n"
+        "- NEVER fabricate URLs, domains, or node titles that were not present in tool results or context."
+        f"{node_hints}"
+    )
+
+    style_block = (
+        f"[PERSONAL STYLE MIRRORING — {style_profile.get('language_mode', 'adaptive')}]\n"
+        f"- {style_profile.get('style_rule', '')}\n"
+        "- Address the user as Bleu naturally when appropriate; be personal, sharp, and genuine."
+    )
+
+    return f"\n\n{style_block}\n\n{mode_block}\n\n{citation_block}"
+
+

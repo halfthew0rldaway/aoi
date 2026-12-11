@@ -254,6 +254,24 @@ export function FridayChatView({
     loadPinboardCards(),
   );
   const [pinToast, setPinToast] = React.useState<string | null>(null);
+  const [responseMode, setResponseMode] = React.useState<"simple" | "auto" | "thinking">(() => {
+    try {
+      const saved = window.localStorage.getItem("aoi_chat_response_mode");
+      if (saved === "simple" || saved === "auto" || saved === "thinking") return saved;
+    } catch {
+      // ignore storage errors
+    }
+    return "auto";
+  });
+
+  const handleChangeResponseMode = React.useCallback((next: "simple" | "auto" | "thinking") => {
+    setResponseMode(next);
+    try {
+      window.localStorage.setItem("aoi_chat_response_mode", next);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   const handleUpdatePinboard = React.useCallback((next: PinboardCard[]) => {
     setPinboardCards(next);
@@ -792,9 +810,10 @@ export function FridayChatView({
             include_graph: includeGraph,
             include_tasks: includeTasks,
             voice_mode: voiceOpen || Boolean(opts?.fromVoice),
-            max_model_calls: executionLimits.max_model_calls,
-            max_output_tokens: executionLimits.max_output_tokens,
-            max_seconds: executionLimits.max_seconds,
+            response_mode: responseMode,
+            max_model_calls: responseMode === "thinking" ? 7 : responseMode === "simple" ? 3 : executionLimits.max_model_calls,
+            max_output_tokens: responseMode === "thinking" ? 10240 : responseMode === "simple" ? 1600 : executionLimits.max_output_tokens,
+            max_seconds: responseMode === "thinking" ? 220 : executionLimits.max_seconds,
             session_id: `aoi-${threadId.slice(0, 24)}`,
             thread_id: threadId,
             is_regenerate: Boolean(opts?.replaceLastAssistant),
@@ -1986,6 +2005,8 @@ export function FridayChatView({
           isStreaming={isStreaming}
           streamError={streamError}
           isListening={voice.isListening}
+          responseMode={responseMode}
+          onChangeResponseMode={handleChangeResponseMode}
           includeMemory={includeMemory}
           includePulse={includePulse}
           includeGraph={includeGraph}
