@@ -8,7 +8,8 @@ export type ActiveSurface =
   | "drive"
   | "vault"
   | "beam"
-  | "control";
+  | "control"
+  | "awareness";
 
 export type KnowledgeFilter = "all" | "rules" | "edges" | "skills" | "dreams" | "notes";
 
@@ -2868,4 +2869,138 @@ export interface ControlOverviewResponse {
   events: Array<{ id: number; feature_id: string; action: string; detail: string; created_at: string }>;
   intel_scheduler_running: boolean;
   browser_enabled: boolean;
+}
+
+export interface AwarenessFact<T = unknown> {
+  value: T;
+  source: string;
+  verified_at: string;
+  verification_method: string;
+  confidence: string;
+}
+
+export interface AwarenessCapabilityItem {
+  id: string;
+  label: string;
+  category: string;
+  purpose: string;
+  authoritative_owner: string;
+  execution_environment: string;
+  operational_state:
+    | "installed"
+    | "registered"
+    | "configured"
+    | "authorized"
+    | "enabled"
+    | "healthy"
+    | "degraded"
+    | "unavailable"
+    | "disabled"
+    | "awaiting_approval";
+  state_reason: string;
+  verification_method: string;
+  verified_at: string;
+  associated_tools: string[];
+  constraints: string[];
+  fallback: string;
+}
+
+export interface AwarenessChangelogEntry {
+  id: number;
+  change_id: string;
+  created_at: string;
+  source: string;
+  change_type: string;
+  git_commit: string;
+  summary: string;
+  why: string;
+  affected_components: string[];
+  added_capabilities: string[];
+  removed_capabilities: string[];
+  config_changes: string[];
+  verification_status: string;
+  deployment_status: string;
+  known_issues: string;
+}
+
+export interface AwarenessOverviewResponse {
+  ok: boolean;
+  changes_detected?: number;
+  manifest: {
+    generated_at: string;
+    trigger: string;
+    app_version: string;
+    git: {
+      available: boolean;
+      commit: string;
+      branch: string;
+      subject?: string;
+      commit_date?: string;
+      recent_commits?: Array<{ commit: string; date: string; subject: string }>;
+    };
+    identity: {
+      name: string;
+      platform: string;
+      role: string;
+      system_boundaries: Record<string, string>;
+      llm_configuration: Record<string, unknown>;
+      auth_model: string;
+    };
+    infrastructure: {
+      verified_at: string;
+      summary: string;
+      hosting_provider: AwarenessFact<string>;
+      hostname: AwarenessFact<string>;
+      os_distro: AwarenessFact<string>;
+      kernel: AwarenessFact<string>;
+      architecture: AwarenessFact<string>;
+      cpu: {
+        allocated_vcpus: AwarenessFact<number>;
+        model: AwarenessFact<string>;
+        load_avg_1m_5m_15m: AwarenessFact<number[]>;
+      };
+      memory: {
+        allocated_ram_gb: AwarenessFact<number>;
+        available_ram_gb: AwarenessFact<number>;
+        used_pct: AwarenessFact<number>;
+        pressure: AwarenessFact<string>;
+        swap_total_gb: AwarenessFact<number>;
+        swap_used_gb: AwarenessFact<number>;
+      };
+      storage: {
+        total_gb: AwarenessFact<number>;
+        free_gb: AwarenessFact<number>;
+        used_pct: AwarenessFact<number>;
+      };
+      runtimes: Record<string, string>;
+      services: AwarenessFact<Record<string, string>>;
+      containers: AwarenessFact<string[]>;
+      network_topology: Record<string, unknown>;
+    };
+    installed_components: {
+      verified_at: string;
+      python_packages: Array<{ name: string; version: string | null; installed: boolean }>;
+      cli_utilities: Record<string, boolean>;
+      active_sqlite_databases: Array<{ name: string; size_kb: number }>;
+      frontend_dependencies_count: number;
+      note: string;
+    };
+    capabilities: AwarenessCapabilityItem[];
+    registered_tools: string[];
+    api_routes_count: number;
+    architecture_relationships: Array<{ id: string; title: string; flow: string[] }>;
+    known_limitations: string[];
+  };
+  awareness_health: {
+    last_manifest_refresh: string | null;
+    last_sync_duration_ms: number;
+    last_sync_trigger: string;
+    failed_syncs_24h: number;
+    last_error: string;
+    snapshots_retained: number;
+    changelog_entries: number;
+    stale_warning: boolean;
+    stale_reason: string;
+  };
+  recent_changelog: AwarenessChangelogEntry[];
 }

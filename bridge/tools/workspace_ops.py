@@ -524,3 +524,89 @@ async def handle_manage_aoi_control_and_hub(
         return json.dumps({"ok": True, **res}, ensure_ascii=False)
 
     return json.dumps({"ok": False, "error": f"Unknown control/hub action '{action}'."}, ensure_ascii=False)
+
+
+async def handle_inspect_system_awareness(
+    args: dict[str, Any],
+    *,
+    system_awareness: Any | None,
+    control_center: Any | None = None,
+    openclaw_bridge: Any | None = None,
+    vault_engine: Any | None = None,
+    beam_engine: Any | None = None,
+    automation_hub: Any | None = None,
+    intel_engine: Any | None = None,
+) -> str:
+    """Read-only operational self-inspection tool for Friday."""
+    if system_awareness is None:
+        return json.dumps({"ok": False, "error": "SystemAwarenessEngine is not initialized."}, ensure_ascii=False)
+
+    section = str(args.get("section") or "overview").strip().lower()
+    do_refresh = bool(args.get("refresh", False))
+
+    if do_refresh or system_awareness.get_current_manifest() is None:
+        await asyncio.to_thread(
+            system_awareness.reconcile,
+            trigger="friday_tool_refresh" if do_refresh else "friday_tool_lazy_init",
+            control_center=control_center,
+            openclaw_bridge=openclaw_bridge,
+            vault_engine=vault_engine,
+            beam_engine=beam_engine,
+            automation_hub=automation_hub,
+            intel_engine=intel_engine,
+        )
+
+    overview = await asyncio.to_thread(system_awareness.get_overview)
+    manifest = overview.get("manifest") or {}
+    health = overview.get("awareness_health") or {}
+
+    if section == "identity":
+        return json.dumps({"ok": True, "identity": manifest.get("identity"), "git": manifest.get("git")}, ensure_ascii=False)
+    if section in {"infrastructure", "resources"}:
+        live_infra = await asyncio.to_thread(system_awareness.collect_infrastructure_manifest)
+        return json.dumps({"ok": True, "infrastructure": live_infra}, ensure_ascii=False)
+    if section == "installed":
+        return json.dumps({"ok": True, "installed_components": manifest.get("installed_components")}, ensure_ascii=False)
+    if section == "capabilities":
+        return json.dumps(
+            {
+                "ok": True,
+                "capabilities": manifest.get("capabilities"),
+                "registered_tools_count": len(manifest.get("registered_tools") or []),
+                "awareness_health": health,
+            },
+            ensure_ascii=False,
+        )
+    if section == "changelog":
+        lim = max(1, min(50, int(args.get("limit") or 15)))
+        ctype = str(args.get("change_type") or "").strip()
+        entries = await asyncio.to_thread(system_awareness.list_changelog, limit=lim, change_type=ctype)
+        return json.dumps({"ok": True, "count": len(entries), "changelog": entries}, ensure_ascii=False)
+    if section == "relationships":
+        return json.dumps({"ok": True, "architecture_relationships": manifest.get("architecture_relationships")}, ensure_ascii=False)
+    if section == "limitations":
+        return json.dumps({"ok": True, "known_limitations": manifest.get("known_limitations"), "awareness_health": health}, ensure_ascii=False)
+    if section == "health":
+        return json.dumps({"ok": True, "awareness_health": health}, ensure_ascii=False)
+
+    # Compact overview
+    caps = manifest.get("capabilities") or []
+    return json.dumps(
+        {
+            "ok": True,
+            "app_version": manifest.get("app_version"),
+            "git": manifest.get("git"),
+            "identity": manifest.get("identity"),
+            "infrastructure_summary": (manifest.get("infrastructure") or {}).get("summary"),
+            "infrastructure": manifest.get("infrastructure"),
+            "capabilities_summary": [
+                {"id": c["id"], "label": c["label"], "state": c["operational_state"], "reason": c["state_reason"]}
+                for c in caps
+            ],
+            "registered_tools_count": len(manifest.get("registered_tools") or []),
+            "recent_changelog": (overview.get("recent_changelog") or [])[:8],
+            "awareness_health": health,
+        },
+        ensure_ascii=False,
+    )
+

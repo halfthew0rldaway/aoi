@@ -99,6 +99,7 @@ const SURFACE_ITEMS: readonly {
   { id: "vault", label: "Vault", icon: KeyRound },
   { id: "beam", label: "Beam", icon: Radio },
   { id: "control", label: "Token & Ops", icon: Gauge },
+  { id: "awareness", label: "Self-Model", icon: Cpu },
   { id: "capabilities", label: "Capabilities", icon: Blocks },
 ];
 

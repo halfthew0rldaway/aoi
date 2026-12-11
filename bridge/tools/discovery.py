@@ -89,6 +89,7 @@ TOOL_DOMAIN_MAP: dict[str, str] = {
     "manage_vault": "operations",
     "manage_beam": "personal_os",
     "manage_aoi_control_and_hub": "operations",
+    "inspect_system_awareness": "operations",
 }
 
 DISCOVER_CAPABILITIES_SCHEMA: dict[str, Any] = {

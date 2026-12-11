@@ -17,6 +17,7 @@ DOMAIN_ENGINES = [
     "campus_engine.py",
     "compute_mesh.py",
     "control_center.py",
+    "system_awareness.py",
     "google_workspace.py",
     "intel_engine.py",
     "learning_engine.py",
@@ -86,6 +87,9 @@ REQUIRED_API_CONTRACTS: set[tuple[str, str]] = {
     ("/api/hub/overview", "GET"),
     ("/api/hub/watchers", "GET"),
     ("/api/control/overview", "GET"),
+    ("/api/awareness/overview", "GET"),
+    ("/api/awareness/changelog", "GET"),
+    ("/api/awareness/refresh", "POST"),
     ("/api/control/freeze-all", "POST"),
     ("/api/control/resume-all", "POST"),
 }

@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from api import (
-    routes_artifacts, routes_beam, routes_chat, routes_control, routes_core, routes_google,
+    routes_artifacts, routes_awareness, routes_beam, routes_chat, routes_control, routes_core, routes_google,
     routes_hub, routes_intel, routes_learning, routes_mesh, routes_ops,
     routes_personal_os, routes_vault, routes_web,
 )
@@ -170,6 +170,7 @@ def create_app(
 
             if env_bool("FRIDAY_WARM_VECTORS_ON_STARTUP", False):
                 bg_tasks.append(asyncio.create_task(_warm_vectors()))
+            bg_tasks.append(asyncio.create_task(asyncio.to_thread(routes_awareness.reconcile_ctx, ctx, trigger="startup_deploy")))
             bg_tasks.append(asyncio.create_task(_autonomous_personal_os_loop()))
         try:
             yield
@@ -207,7 +208,7 @@ def create_app(
         )
 
     for module in (
-        routes_artifacts, routes_beam, routes_chat, routes_control, routes_core, routes_google,
+        routes_artifacts, routes_awareness, routes_beam, routes_chat, routes_control, routes_core, routes_google,
         routes_hub, routes_intel, routes_ops, routes_learning, routes_mesh,
         routes_vault, routes_web, routes_personal_os,
     ):

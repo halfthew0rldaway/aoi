@@ -1231,6 +1231,52 @@ FRIDAY_TOOL_SCHEMAS.extend(
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "inspect_system_awareness",
+                "description": (
+                    "Read-only operational self-inspection of AOI & Friday's verified persistent Self-Model: "
+                    "identity & architecture, live hosting environment & hardware resources (CPU/RAM/Swap/Disk/OS/services), "
+                    "installed software & dependencies, explicit 10-state capability registry (installed/configured/authorized/enabled/healthy/degraded/unavailable), "
+                    "chronological deployment & feature changelog, architecture component relationships, known limitations, and awareness health. "
+                    "Use whenever asked where Friday runs, what changed recently, what new capabilities exist, why the system is slow, or how components connect."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "section": {
+                            "type": "string",
+                            "enum": [
+                                "overview",
+                                "identity",
+                                "infrastructure",
+                                "resources",
+                                "installed",
+                                "capabilities",
+                                "changelog",
+                                "relationships",
+                                "limitations",
+                                "health",
+                            ],
+                            "description": "Which slice of the self-model to inspect (default 'overview').",
+                        },
+                        "refresh": {
+                            "type": "boolean",
+                            "description": "Set true to trigger a fresh deterministic reconciliation before reading (default false).",
+                        },
+                        "change_type": {
+                            "type": "string",
+                            "description": "Optional changelog filter (e.g. new_feature, infrastructure_change, bug_fix).",
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "Max changelog entries (default 15).",
+                        },
+                    },
+                },
+            },
+        },
     ]
 )
 

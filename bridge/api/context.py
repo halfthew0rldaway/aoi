@@ -77,6 +77,7 @@ from personal_os import PersonalOSEngine
 from proactive_engine import ProactiveEngine
 from runtime_resources import ResourceAdmissionDenied, ResourceCoordinator
 from snapshot_store import SnapshotStore
+from system_awareness import SystemAwarenessEngine
 from token_ledger import TokenUsageLedger
 from vault_engine import CredentialsVaultEngine
 from vector_engine import VectorRecallEngine
@@ -180,6 +181,7 @@ class AppContext:
     beam_engine: BeamTransferEngine | None = None
     automation_hub: AutomationHubEngine | None = None
     control_center: ControlCenterEngine | None = None
+    system_awareness: SystemAwarenessEngine | None = None
     resource_coordinator: ResourceCoordinator = field(default_factory=ResourceCoordinator)
     artifact_service: ArtifactService | None = None
     _app_state: Any = field(default=None, repr=False)
@@ -201,6 +203,11 @@ class AppContext:
             self.automation_hub = AutomationHubEngine(self.workspace_dir, auto_init=False)
         if self.control_center is None:
             self.control_center = ControlCenterEngine(self.workspace_dir, auto_init=False)
+        if self.system_awareness is None:
+            self.system_awareness = SystemAwarenessEngine(
+                self.workspace_dir / "memory" / "system_awareness.db",
+                workspace_dir=self.workspace_dir,
+            )
         if self.google_workspace is None:
             self.google_workspace = GoogleWorkspaceEngine(
                 self.workspace_dir,

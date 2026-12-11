@@ -691,6 +691,17 @@ def _select_tools_for_message(
         )
     ):
         wanted.add("manage_aoi_control_and_hub")
+    if any(
+        w in raw
+        for w in (
+            "where are you running", "jalan dimana", "hosting", "spek vps", "spec vps",
+            "what changed", "apa yang baru", "baru ditambahin", "new capabilities",
+            "fitur baru", "changelog", "arsitektur", "architecture", "system manifest",
+            "self-awareness", "self model", "kenapa lemot", "why is the system slow",
+            "resource", "installed packages", "capabilities", "what can you do", "bisa apa aja",
+        )
+    ):
+        wanted.add("inspect_system_awareness")
     if _contains_phrase(raw, ("ingat", "remember", "lupa", "forget", "memory", "memori", "catatan pribadi", "personal fact")):
         wanted.add("manage_friday_memory")
     if any(w in raw for w in ("catatan", "note", "notes", "obsidian", "pdf", "materi", "rangkuman", "modul", "slide", "second brain")) or any(
@@ -3513,6 +3524,7 @@ async def stream_friday_chat(
     token_ledger: Any | None = None,
     automation_hub: Any | None = None,
     intel_engine: Any | None = None,
+    system_awareness: Any | None = None,
     conversation_id: str | None = None,
     turn_id: str | None = None,
     execution_limits: TurnLimits | None = None,
@@ -3680,6 +3692,7 @@ async def stream_friday_chat(
                     token_ledger=token_ledger,
                     automation_hub=automation_hub,
                     intel_engine=intel_engine,
+                    system_awareness=system_awareness,
                     attachments=attachments,
                     correlation_id=turn_id,
                     delegation_depth=0,
@@ -3860,6 +3873,16 @@ async def stream_friday_chat(
             style_profile=style_profile,
             recall_meta=recall_meta if isinstance(recall_meta, dict) else None,
         )
+        # Targeted self-model injection ONLY when user asks about system/infra/changes/capabilities
+        if system_awareness is not None and any(
+            k in effective_user_query.lower()
+            for k in (
+                "where are you", "jalan dimana", "hosting", "vps", "spek", "spec",
+                "what changed", "baru", "changelog", "arsitektur", "architecture",
+                "capabilit", "bisa apa", "slow", "lemot", "deploy", "upgrade",
+            )
+        ):
+            system_prompt += system_awareness.build_targeted_prompt_summary()
     except Exception:
         pass
 

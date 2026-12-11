@@ -270,6 +270,7 @@ def build_router(ctx: AppContext) -> APIRouter:
                 token_ledger=ctx.token_ledger,
                 automation_hub=ctx.automation_hub,
                 intel_engine=ctx.intel_engine,
+                system_awareness=ctx.system_awareness,
                 artifact_service=_get_artifact_service_factory(),
                 conversation_id=conversation_id,
                 turn_id=turn_id,

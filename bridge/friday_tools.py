@@ -543,6 +543,7 @@ async def execute_friday_tool(
     token_ledger: Any | None = None,
     automation_hub: Any | None = None,
     intel_engine: Any | None = None,
+    system_awareness: Any | None = None,
     attachments: list[dict[str, Any]] | None = None,
     correlation_id: str | None = None,
     delegation_depth: int = 0,
@@ -587,6 +588,7 @@ async def execute_friday_tool(
         token_ledger=token_ledger,
         automation_hub=automation_hub,
         intel_engine=intel_engine,
+        system_awareness=system_awareness,
         attachments=attachments,
         correlation_id=correlation_id,
         delegation_depth=delegation_depth,
@@ -634,6 +636,7 @@ async def _execute_friday_tool_body(
     token_ledger: Any | None = None,
     automation_hub: Any | None = None,
     intel_engine: Any | None = None,
+    system_awareness: Any | None = None,
     attachments: list[dict[str, Any]] | None = None,
     correlation_id: str | None = None,
     delegation_depth: int = 0,
@@ -2301,6 +2304,20 @@ async def _execute_friday_tool_body(
                 automation_hub=automation_hub,
                 intel_engine=intel_engine,
                 vault_engine=vault_engine,
+            )
+
+        if name == "inspect_system_awareness":
+            from tools.workspace_ops import handle_inspect_system_awareness
+
+            return await handle_inspect_system_awareness(
+                args,
+                system_awareness=system_awareness,
+                control_center=control_center,
+                openclaw_bridge=openclaw_bridge,
+                vault_engine=vault_engine,
+                beam_engine=beam_engine,
+                automation_hub=automation_hub,
+                intel_engine=intel_engine,
             )
 
         if name.startswith("openclaw__"):

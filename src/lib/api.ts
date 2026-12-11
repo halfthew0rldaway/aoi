@@ -2336,4 +2336,12 @@ export const nexusApi = {
   resumeAllBackground(): Promise<{ ok: boolean; paused: boolean; affected: string[] }> {
     return requestJson("/api/control/resume-all", { method: "POST" });
   },
+
+  fetchAwarenessOverview(): Promise<import("@/types/nexus").AwarenessOverviewResponse> {
+    return requestJson("/api/awareness/overview", {});
+  },
+
+  refreshAwareness(trigger = "ui_manual_refresh"): Promise<import("@/types/nexus").AwarenessOverviewResponse> {
+    return requestJson(`/api/awareness/refresh?trigger=${encodeURIComponent(trigger)}`, { method: "POST" });
+  },
 };

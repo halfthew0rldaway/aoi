@@ -100,6 +100,7 @@ const SURFACE_TITLES: Record<ActiveSurface, string> = {
   vault: "Credentials Vault",
   beam: "AOI Beam & Autopilot",
   control: "Token Usage & Core Ops Control",
+  awareness: "Operational Self-Awareness",
   capabilities: "Capabilities & Plugins",
 };
 
@@ -113,6 +114,7 @@ const SURFACE_SHORT_TITLES: Record<ActiveSurface, string> = {
   vault: "Vault",
   beam: "Beam",
   control: "Token & Ops",
+  awareness: "Self-Model",
   capabilities: "Capabilities",
 };
 

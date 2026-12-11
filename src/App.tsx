@@ -247,6 +247,9 @@ export function App() {
       ControlCenterView: React.lazy(
         () => import("@/components/control/ControlCenterView"),
       ),
+      SystemAwarenessView: React.lazy(
+        () => import("@/components/awareness/SystemAwarenessView"),
+      ),
     }),
     [surfaceLoadAttempt],
   );
@@ -260,6 +263,7 @@ export function App() {
     VaultView,
     BeamView,
     ControlCenterView,
+    SystemAwarenessView,
   } = secondarySurfaces;
   const [knowledgeFilter, setKnowledgeFilter] =
     React.useState<KnowledgeFilter>("all");
@@ -740,6 +744,7 @@ export function App() {
     vault: "Vault",
     beam: "Beam",
     control: "Token & Ops",
+    awareness: "Self-Model",
     capabilities: "Capabilities",
   }[activeSurface === "chat" ? "situation" : activeSurface];
 
@@ -822,6 +827,10 @@ export function App() {
       return <ControlCenterView onAuthRequired={handleAuthRequired} />;
     }
 
+    if (activeSurface === "awareness") {
+      return <SystemAwarenessView onAuthRequired={handleAuthRequired} />;
+    }
+
     if (activeSurface === "capabilities") {
       return (
         <CapabilitiesManagerView
@@ -889,7 +898,7 @@ export function App() {
 
           <main
             className={`safe-area-inset flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-[var(--bg-base)] ${
-              activeSurface === "vault" || activeSurface === "beam" || activeSurface === "control"
+              activeSurface === "vault" || activeSurface === "beam" || activeSurface === "control" || activeSurface === "awareness"
                 ? "overflow-y-auto lg:overflow-hidden"
                 : "overflow-y-auto"
             }`}
