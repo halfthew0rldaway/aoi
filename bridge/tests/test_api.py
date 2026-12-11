@@ -664,9 +664,9 @@ def test_chat_stream_rejects_limits_above_server_ceiling(
     base_payload = {"messages": [{"role": "user", "content": "Check the execution limits"}]}
 
     for field, value in (
-        ("max_model_calls", 6),
-        ("max_output_tokens", 8193),
-        ("max_seconds", 181),
+        ("max_model_calls", 9),
+        ("max_output_tokens", 12289),
+        ("max_seconds", 241),
     ):
         response = client.post("/api/chat/stream", json={**base_payload, field: value})
         assert response.status_code == 422, f"Expected {field}={value} to be rejected"
