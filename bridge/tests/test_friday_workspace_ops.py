@@ -259,3 +259,20 @@ def test_adaptive_style_mirroring_and_response_mode_directives() -> None:
     simple_dir = build_response_mode_and_citation_directive("simple", en_form)
     assert "SIMPLE / FAST" in simple_dir
 
+
+def test_live_self_scan_and_capability_registry_has_no_stale_specs() -> None:
+    from cognitive_continuity import build_unified_capability_registry
+
+    reg = build_unified_capability_registry()
+    assert reg["ok"] is True
+    scan = reg["self_scan"]
+    assert scan["cpu_cores"] >= 1
+    assert scan["ram_total_gb"] > 0
+    assert scan["native_tools_count"] >= 10
+    all_tools = {t for ts in scan["native_tools_by_domain"].values() for t in ts}
+    assert {"manage_vault", "manage_beam", "manage_aoi_control_and_hub"}.issubset(all_tools)
+    cap_ids = {c["id"] for c in reg["capabilities"]}
+    assert {"credentials_vault", "aoi_beam", "token_ops_control", "automation_hub"}.issubset(cap_ids)
+    assert "4 GB VPS" not in json.dumps(reg)
+
+

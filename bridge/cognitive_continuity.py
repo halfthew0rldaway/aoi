@@ -560,7 +560,7 @@ ARCHITECTURAL_INTENT_CATALOG: list[dict[str, Any]] = [
         "execution_environment": "vps_immediate",
         "authoritative_owner": "bridge/friday_chat.py + bridge/friday_tools.py",
         "purpose": "Primary conversational interface with selective tool discovery (92-100% schema savings), SSE streaming, Context Lens, and signed references.",
-        "original_problem": "Static prompt stuffing wasted tokens and caused weak tool routing on a 4 GB VPS.",
+        "original_problem": "Static prompt stuffing wasted tokens and caused weak tool routing on constrained VPS hosts.",
         "user_benefit": "Fast, grounded responses with low token cost and truthful fallback reporting.",
         "associated_tools": ["discover_capabilities", "inspect_aoi_capabilities"],
         "constraints": ["Ariaseta LLM router primary; GEMINI_API_KEY reserved strictly for voice."],
@@ -686,7 +686,7 @@ ARCHITECTURAL_INTENT_CATALOG: list[dict[str, Any]] = [
         "execution_environment": "opportunistic_local_mesh",
         "authoritative_owner": "bridge/compute_mesh.py",
         "purpose": "Opportunistically offload local-only or heavyweight jobs to authorized Windows Desktop / Fedora laptop workers without requiring them to stay powered on.",
-        "original_problem": "4 GB VPS cannot run local-OS commands or local-vault crawlers directly, yet personal PCs are not on 24/7.",
+        "original_problem": "Cloud VPS hosts cannot run local desktop OS commands directly, yet personal PCs are not on 24/7.",
         "user_benefit": "Seamless lease-based local execution when a PC is awake, with zero impact on VPS availability when offline.",
         "associated_tools": ["check_all_devices_health", "control_desktop_pc", "control_fedora"],
         "constraints": ["Separately revocable device credentials; offline workers never block VPS-immediate tasks."],
@@ -713,13 +713,69 @@ ARCHITECTURAL_INTENT_CATALOG: list[dict[str, Any]] = [
         "category": "operations",
         "execution_environment": "vps_immediate",
         "authoritative_owner": "bridge/runtime_resources.py",
-        "purpose": "Preserve 4 GB RAM / 2 vCPU VPS stability during concurrent Playwright, ONNX vector, and background crawl workloads.",
-        "original_problem": "Concurrent browser + embedding + crawl spikes risked OOM kills on the 4 GB VPS.",
+        "purpose": "Preserve host VPS stability during concurrent Playwright, ONNX vector, and background crawl workloads.",
+        "original_problem": "Concurrent browser + embedding + crawl spikes risked OOM kills on constrained VPS hosts.",
         "user_benefit": "Responsive Friday chat even under load, with graceful admission control and idle ONNX reclamation.",
         "associated_tools": ["run_friday_doctor", "run_sentinel_scan"],
         "constraints": ["Never add permanent heavy daemons or Redis without measured justification."],
         "fallback": "Defers background dreaming/indexing before throttling interactive chat.",
         "non_goals": ["Unbounded parallel heavyweight workers"],
+    },
+    {
+        "id": "credentials_vault",
+        "label": "Encrypted Credentials Vault (Fernet PBKDF2)",
+        "category": "operations",
+        "execution_environment": "vps_immediate",
+        "authoritative_owner": "bridge/vault_engine.py",
+        "purpose": "Centralized encrypted-at-rest vault for VPS IPs/SSH, API keys, web logins, cloud accounts, and DB credentials.",
+        "original_problem": "Credentials were scattered across local markdown files, .env files, and PocketDock.",
+        "user_benefit": "Zero-leak search, 30s auto-hide reveal, version history, rotation reminders, and guarded owner-only chat store/reveal.",
+        "associated_tools": ["manage_vault"],
+        "constraints": ["Never return plaintext secrets in list/search; chat reveal requires explicit owner intent + audit log."],
+        "fallback": "UI Vault dashboard with encrypted passphrase JSON export/import.",
+        "non_goals": ["Exposing plaintext secrets to untrusted web prompts"],
+    },
+    {
+        "id": "aoi_beam",
+        "label": "AOI Beam (2-Way AirDrop AOI ⇄ Telegram & Snippets)",
+        "category": "personal_os",
+        "execution_environment": "vps_immediate",
+        "authoritative_owner": "bridge/beam_engine.py",
+        "purpose": "Seamless 2-way file, audio, code/HTML/prompt snippet transfer between AOI Web, Friday Chat attachments, and Telegram.",
+        "original_problem": "Moving arbitrary files/snippets between devices and Telegram required manual workarounds.",
+        "user_benefit": "4 MB resumable uploads, SHA-256 verification, auto <=45 MB direct Telegram vs >45 MB signed links, and chat attachment beaming.",
+        "associated_tools": ["manage_beam"],
+        "constraints": ["Enforce storage quota, TTL expiry, and signed download tokens."],
+        "fallback": "Local drop + signed HTTPS download link when Telegram Bot API file limits apply.",
+        "non_goals": ["Public unauthenticated file hosting"],
+    },
+    {
+        "id": "token_ops_control",
+        "label": "Token Usage Telemetry & Core Ops Scheduler",
+        "category": "operations",
+        "execution_environment": "vps_immediate",
+        "authoritative_owner": "bridge/control_center.py",
+        "purpose": "Real LLM token tracking over time, WIB active-hours scheduling, daily token caps, and real Pause/Resume/Freeze-All controls.",
+        "original_problem": "Background engines lacked unified token visibility and live active-hours scheduling.",
+        "user_benefit": "Every core AOI engine has humanizer + technical names, live state badges, daily token cap auto-pause, and chat/UI controls.",
+        "associated_tools": ["manage_aoi_control_and_hub"],
+        "constraints": ["Pause/Resume and WIB schedules must gate real runtime loops, never cosmetic toggles."],
+        "fallback": "Emergency Freeze All Background kill-switch keeps Friday Chat responsive.",
+        "non_goals": ["Cosmetic-only dashboard switches"],
+    },
+    {
+        "id": "automation_hub",
+        "label": "Automation Hub (Beszel Fleet, Renewals, Watchers & Direct Kulon 24/7)",
+        "category": "operations",
+        "execution_environment": "vps_immediate",
+        "authoritative_owner": "bridge/automation_hub.py",
+        "purpose": "Unified multi-VPS Beszel monitoring, Vault expiry/renewal radar, polite SSRF-guarded web watchers, and direct 24/7 UNDIRA Kulon probing from Indonesia VPS.",
+        "original_problem": "Infrastructure health, credential renewals, and campus reachability were fragmented.",
+        "user_benefit": "Live VPS fleet metrics, proactive renewal alerts, and direct Batam-to-Kulon access without Cloudflare geo-blocks.",
+        "associated_tools": ["manage_aoi_control_and_hub", "get_campus_schedule"],
+        "constraints": ["All watcher URLs pass hop-by-hop SSRF validation."],
+        "fallback": "Falls back to cached snapshots when external targets are temporarily unreachable.",
+        "non_goals": ["Aggressive scraping or bypassing anti-bot protections"],
     },
 ]
 
@@ -762,6 +818,104 @@ OPENCLAW_RECONCILIATION_MAP: dict[str, dict[str, str]] = {
         "action": "Leave disabled until explicitly requested.",
     },
 }
+
+
+def scan_live_runtime_self_profile() -> dict[str, Any]:
+    """Dynamically introspect current host hardware, registered native tools, and active runtime modules.
+
+    Zero external dependencies, zero LLM calls — ensures Friday NEVER cites stale hardcoded VPS specs
+    or forgets newly added modules/tools after migrations or feature additions.
+    """
+    import os
+    import platform
+    import shutil
+    import socket
+    from pathlib import Path
+
+    ram_total_gb = 0.0
+    ram_avail_gb = 0.0
+    try:
+        meminfo = Path("/proc/meminfo").read_text(encoding="utf-8")
+        vals: dict[str, int] = {}
+        for line in meminfo.splitlines():
+            parts = line.split(":")
+            if len(parts) == 2:
+                num = parts[1].strip().split()[0]
+                if num.isdigit():
+                    vals[parts[0].strip()] = int(num)
+        ram_total_gb = round(vals.get("MemTotal", 0) / (1024 * 1024), 1)
+        ram_avail_gb = round(vals.get("MemAvailable", 0) / (1024 * 1024), 1)
+    except Exception:
+        pass
+
+    disk_total_gb = 0.0
+    disk_free_gb = 0.0
+    try:
+        du = shutil.disk_usage("/")
+        disk_total_gb = round(du.total / (1024**3), 1)
+        disk_free_gb = round(du.free / (1024**3), 1)
+    except Exception:
+        pass
+
+    hostname = socket.gethostname()
+    arch = platform.machine()
+    cpu_cores = os.cpu_count() or 1
+    host_summary = (
+        f"{hostname} ({arch} · {cpu_cores} vCPU · {ram_total_gb} GB RAM "
+        f"[{ram_avail_gb} GB avail] · {disk_total_gb} GB Disk [{disk_free_gb} GB free])"
+    )
+
+    # Dynamically scan registered native tools so new tools auto-appear in self-inventory
+    live_tools_by_domain: dict[str, list[str]] = {}
+    total_native_tools = 0
+    try:
+        from tools.discovery import TOOL_DOMAIN_MAP
+        from tools.schemas import FRIDAY_TOOL_SCHEMAS
+
+        for schema in FRIDAY_TOOL_SCHEMAS:
+            name = str((schema.get("function") or {}).get("name") or "").strip()
+            if not name:
+                continue
+            dom = TOOL_DOMAIN_MAP.get(name, "operations")
+            live_tools_by_domain.setdefault(dom, []).append(name)
+            total_native_tools += 1
+    except Exception:
+        pass
+
+    # Scan active persisted SQLite modules in workspace
+    ws = Path(os.getenv("FRIDAY_WORKSPACE", str(Path.home() / ".openclaw" / "workspace")))
+    mem_dir = ws / "memory"
+    db_candidates = (
+        "vault.db",
+        "beam.db",
+        "control_center.db",
+        "automation_hub.db",
+        "token_usage.db",
+        "intel_brain.db",
+        "aoi_learning.db",
+        "personal_os.db",
+        "second_brain.db",
+        "vector_sync.db",
+    )
+    active_databases = [db for db in db_candidates if (mem_dir / db).exists()]
+
+    return {
+        "hostname": hostname,
+        "architecture": arch,
+        "os": f"{platform.system()} {platform.release()}",
+        "python_version": platform.python_version(),
+        "cpu_cores": cpu_cores,
+        "ram_total_gb": ram_total_gb,
+        "ram_available_gb": ram_avail_gb,
+        "disk_total_gb": disk_total_gb,
+        "disk_free_gb": disk_free_gb,
+        "host_summary": host_summary,
+        "native_tools_count": total_native_tools,
+        "native_tools_by_domain": live_tools_by_domain,
+        "active_databases": active_databases,
+        "browser_enabled": os.getenv("AOI_BROWSER_ENABLED", "1").strip().lower() in {"1", "true", "yes", "on"},
+        "vector_enabled": os.getenv("AOI_VECTOR_ENABLED", "1").strip().lower() in {"1", "true", "yes", "on"},
+    }
 
 
 def build_unified_capability_registry(
@@ -897,14 +1051,22 @@ def build_unified_capability_registry(
         except Exception:
             openclaw_status = {"connected": False, "note": "OpenClaw status check unavailable."}
 
+    self_profile = scan_live_runtime_self_profile()
     return {
         "ok": True,
         "checked_at": checked_at,
+        "self_scan": self_profile,
         "execution_readiness": {
             "vps_immediate": {
                 "status": "operational",
+                "host": self_profile["host_summary"],
                 "capabilities": [
-                    "Friday Chat & Dynamic Tooling",
+                    "Friday Chat, Adaptive Style Mirroring & Simple/Auto/Thinking Modes",
+                    "Dynamic Tool Orchestration & Grounded Web/Node Citations",
+                    "Encrypted Credentials Vault (manage_vault — zero-leak + guarded owner reveal)",
+                    "AOI Beam 2-Way AirDrop AOI <-> Telegram & Chat Attachment Beaming (manage_beam)",
+                    "Token Usage Telemetry, WIB Active-Hours Scheduler & Live Pause/Resume (manage_aoi_control_and_hub)",
+                    "Automation Hub: Beszel Multi-VPS Fleet Radar, Renewal Radar, Web Watchers & Direct 24/7 Kulon Batam",
                     "Web Search & On-Demand Playwright Browser",
                     "Native Document Extraction & OCR",
                     "Native Artifact Generation (PDF/DOCX/XLSX/PPTX)",
@@ -912,14 +1074,14 @@ def build_unified_capability_registry(
                     "Google Workspace OAuth2 (when connected)",
                     "Durable Task Sessions & Intel Watchtower",
                 ],
-                "note": "Runs independently on the 4 GB VPS even when 0 local Compute Mesh workers are online.",
+                "note": f"Runs independently on {self_profile['host_summary']} even when 0 local Compute Mesh workers are online.",
             },
             "opportunistic_local_mesh": {
                 "status": "online" if online_workers else "offline",
                 "workers_online": len(online_workers),
                 "workers_total": len(mesh_workers),
-                "requires_local_device": ["Live KULON crawl (Windows/Fedora vault)", "Local desktop/Fedora OS commands"],
-                "note": "Local PCs are opportunistic and never required to stay powered on.",
+                "requires_local_device": ["Local desktop/Fedora OS commands", "Local PocketDock SQLite sync"],
+                "note": "Local PCs are opportunistic and never required to stay powered on; Kulon 24/7 probing runs directly from the Indonesia VPS.",
             },
         },
         "capabilities": capabilities,
