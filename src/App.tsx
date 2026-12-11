@@ -887,7 +887,13 @@ export function App() {
             onOpenMobileNav={() => setMobileNavOpen(true)}
           />
 
-          <main className="safe-area-inset flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto overflow-x-hidden bg-[var(--bg-base)]">
+          <main
+            className={`safe-area-inset flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-[var(--bg-base)] ${
+              activeSurface === "vault" || activeSurface === "beam" || activeSurface === "control"
+                ? "overflow-y-auto lg:overflow-hidden"
+                : "overflow-y-auto"
+            }`}
+          >
             {(loadError || actionError) && (
               <div className="w-full px-4 pt-4 sm:px-6">
                 <div

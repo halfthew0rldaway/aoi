@@ -91,6 +91,13 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
   const [daysRange, setDaysRange] = React.useState(14);
   const [busyId, setBusyId] = React.useState<string | null>(null);
   const [editing, setEditing] = React.useState<ControlFeatureItem | null>(null);
+  const [stateFilter, setStateFilter] = React.useState<"all" | "active" | "paused" | "sleeping">("all");
+  const [featurePage, setFeaturePage] = React.useState(1);
+  const FEATURES_PAGE_SIZE = 4;
+
+  React.useEffect(() => {
+    setFeaturePage(1);
+  }, [stateFilter]);
 
   const load = React.useCallback(async () => {
     setLoading(true);
@@ -206,6 +213,20 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
   const allBgActive = backgroundFeatures.length > 0 && backgroundFeatures.every((f) => f.enabled);
   const anyRunningNow = (data?.features ?? []).some((f) => f.live_state === "running");
 
+  const filteredFeatures = React.useMemo(() => {
+    const all = data?.features ?? [];
+    if (stateFilter === "all") return all;
+    if (stateFilter === "active") return all.filter((f) => f.live_state === "active" || f.live_state === "running");
+    return all.filter((f) => f.live_state === stateFilter);
+  }, [data, stateFilter]);
+
+  const totalFeaturePages = Math.max(1, Math.ceil(filteredFeatures.length / FEATURES_PAGE_SIZE));
+  const safeFeaturePage = Math.min(featurePage, totalFeaturePages);
+  const pagedFeatures = React.useMemo(
+    () => filteredFeatures.slice((safeFeaturePage - 1) * FEATURES_PAGE_SIZE, safeFeaturePage * FEATURES_PAGE_SIZE),
+    [filteredFeatures, safeFeaturePage],
+  );
+
   React.useEffect(() => {
     const intervalMs = anyRunningNow ? 4000 : 20000;
     const timer = window.setInterval(() => {
@@ -215,9 +236,9 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
   }, [anyRunningNow, load]);
 
   return (
-    <div className="flex min-h-full w-full flex-1 flex-col gap-5 p-5 sm:p-6 lg:px-8">
+    <div className="flex h-full min-h-0 w-full flex-1 flex-col gap-3.5 p-4 sm:p-5 lg:overflow-hidden lg:px-7">
       {/* Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-white/[0.08] bg-[#0e0e12] p-5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0e0e12] px-4 py-3.5">
         <div className="flex items-center gap-3.5">
           <div className="flex size-11 items-center justify-center rounded-xl border border-amber-500/25 bg-amber-500/10 text-amber-400">
             <Gauge className="size-5" />
@@ -299,29 +320,29 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
 
       {/* Token Telemetry KPI Strip */}
       {data && (
-        <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] p-4">
-            <div className="text-[11px] uppercase tracking-wider text-[#8e8e93]">Tokens Today ({data.usage.date_wib})</div>
-            <div className="mt-1 font-mono text-2xl font-semibold text-[#ededec]">{fmtNum(data.usage.today.total_tokens)}</div>
-            <div className="mt-1 font-mono text-[11px] text-[#8e8e93]">
+        <div className="grid shrink-0 grid-cols-2 gap-2.5 lg:grid-cols-4">
+          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-3.5 py-2.5">
+            <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">Tokens Today ({data.usage.date_wib})</div>
+            <div className="mt-0.5 font-mono text-xl font-semibold text-[#ededec]">{fmtNum(data.usage.today.total_tokens)}</div>
+            <div className="mt-0.5 font-mono text-[10px] text-[#8e8e93]">
               {data.usage.today.turns} calls · in {fmtNum(data.usage.today.prompt_tokens)} / out {fmtNum(data.usage.today.completion_tokens)}
             </div>
           </div>
-          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] p-4">
-            <div className="text-[11px] uppercase tracking-wider text-[#8e8e93]">Tokens This Month ({data.usage.month_wib})</div>
-            <div className="mt-1 font-mono text-2xl font-semibold text-sky-300">{fmtNum(data.usage.month.total_tokens)}</div>
-            <div className="mt-1 font-mono text-[11px] text-[#8e8e93]">
+          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-3.5 py-2.5">
+            <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">Tokens This Month ({data.usage.month_wib})</div>
+            <div className="mt-0.5 font-mono text-xl font-semibold text-sky-300">{fmtNum(data.usage.month.total_tokens)}</div>
+            <div className="mt-0.5 font-mono text-[10px] text-[#8e8e93]">
               {data.usage.month.turns} calls · cached {fmtNum(data.usage.month.cached_tokens)}
             </div>
           </div>
-          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] p-4">
-            <div className="text-[11px] uppercase tracking-wider text-[#8e8e93]">All-Time Total Tokens</div>
-            <div className="mt-1 font-mono text-2xl font-semibold text-emerald-300">{fmtNum(data.usage.all_time.total_tokens)}</div>
-            <div className="mt-1 font-mono text-[11px] text-[#8e8e93]">{data.usage.all_time.turns} recorded turns</div>
+          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-3.5 py-2.5">
+            <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">All-Time Total Tokens</div>
+            <div className="mt-0.5 font-mono text-xl font-semibold text-emerald-300">{fmtNum(data.usage.all_time.total_tokens)}</div>
+            <div className="mt-0.5 font-mono text-[10px] text-[#8e8e93]">{data.usage.all_time.turns} recorded turns</div>
           </div>
-          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] p-4">
-            <div className="text-[11px] uppercase tracking-wider text-[#8e8e93]">Live Runtime Flags</div>
-            <div className="mt-1.5 flex flex-wrap gap-1.5 font-mono text-[11px]">
+          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-3.5 py-2.5">
+            <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">Live Runtime Flags</div>
+            <div className="mt-1 flex flex-wrap gap-1.5 font-mono text-[10px]">
               <span className={`rounded px-2 py-0.5 ${data.intel_scheduler_running ? "bg-emerald-500/15 text-emerald-300" : "bg-amber-500/15 text-amber-300"}`}>
                 Intel Scheduler: {data.intel_scheduler_running ? "ON" : "PAUSED"}
               </span>
@@ -333,83 +354,35 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
         </div>
       )}
 
-      {/* Over-Time Token Chart + Model Breakdown */}
-      {data && (
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] p-5 lg:col-span-8">
-            <div className="mb-4 flex items-center justify-between">
-              <div className="flex items-center gap-2 text-sm font-semibold text-[#ededec]">
-                <Activity className="size-4 text-sky-400" />
-                <span>Token Consumption Over Time (WIB)</span>
-              </div>
-              <div className="flex items-center gap-1">
-                {[7, 14, 30].map((d) => (
-                  <button
-                    key={d}
-                    type="button"
-                    onClick={() => setDaysRange(d)}
-                    className={`rounded-md px-2.5 py-1 font-mono text-[11px] ${
-                      daysRange === d ? "bg-sky-500/20 text-sky-200" : "bg-[#141419] text-[#8e8e93] hover:text-white"
-                    }`}
-                  >
-                    {d}d
-                  </button>
-                ))}
-              </div>
+      {/* Dual-Pane Cockpit: Core Engines (Left, independent scroll + pagination) & Analytics/Events (Right, independent scroll) */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-12 lg:overflow-hidden">
+        {/* Left Pane: Core Engines & Cron Schedule Grid */}
+        <div className="flex min-h-0 flex-col gap-3 overflow-hidden rounded-xl border border-white/[0.08] bg-[#0e0e12]/70 p-4 lg:col-span-8">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-semibold text-[#ededec]">
+              <Cpu className="size-4 text-emerald-400" />
+              <span>Core AOI Features & Active-Hours Scheduler ({filteredFeatures.length})</span>
             </div>
-            <div className="flex h-40 items-end gap-1.5">
-              {data.timeline.map((day) => {
-                const hPct = Math.max(4, Math.round((day.total_tokens / maxDayTokens) * 100));
-                return (
-                  <div
-                    key={day.date_wib}
-                    className="group relative flex h-full flex-1 flex-col items-center justify-end gap-1"
-                    title={`${day.date_wib}: ${day.total_tokens.toLocaleString()} tokens (${day.turns} turns)`}
-                  >
-                    <div
-                      className="w-full rounded-t bg-sky-500/60 transition-colors group-hover:bg-sky-400"
-                      style={{ height: `${day.total_tokens > 0 ? hPct : 3}%` }}
-                    />
-                    <span className="font-mono text-[9px] text-[#636366]">{day.date_wib.slice(5)}</span>
-                  </div>
-                );
-              })}
+            <div className="flex items-center gap-1">
+              {(["all", "active", "paused", "sleeping"] as const).map((st) => (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => setStateFilter(st)}
+                  className={`rounded-md px-2.5 py-1 font-mono text-[11px] capitalize ${
+                    stateFilter === st
+                      ? "bg-emerald-500/20 text-emerald-200"
+                      : "bg-[#141419] text-[#8e8e93] hover:text-white"
+                  }`}
+                >
+                  {st}
+                </button>
+              ))}
             </div>
           </div>
 
-          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] p-5 lg:col-span-4">
-            <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-[#ededec]">
-              <Sparkles className="size-4 text-amber-400" />
-              <span>Top Models This Month</span>
-            </div>
-            <div className="flex flex-col gap-2">
-              {data.usage.by_model_month.length === 0 ? (
-                <p className="text-xs text-[#636366]">No token events recorded this month yet.</p>
-              ) : (
-                data.usage.by_model_month.slice(0, 6).map((m) => (
-                  <div key={`${m.provider}:${m.model}`} className="flex items-center justify-between rounded-lg border border-white/[0.06] bg-[#141419] px-3 py-2 text-xs">
-                    <div className="min-w-0">
-                      <div className="truncate font-mono text-[#ededec]">{m.model}</div>
-                      <div className="text-[10px] text-[#8e8e93]">{m.provider} · {m.turns} calls</div>
-                    </div>
-                    <span className="shrink-0 font-mono font-semibold text-sky-300">{fmtNum(m.total_tokens)}</span>
-                  </div>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Core Engines & Cron Schedule Grid */}
-      <div className="flex flex-col gap-3">
-        <div className="flex items-center gap-2 text-sm font-semibold text-[#ededec]">
-          <Cpu className="size-4 text-emerald-400" />
-          <span>Core AOI Features, Humanizer & Active-Hours Scheduler ({data?.features.length ?? 0})</span>
-        </div>
-
-        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-          {(data?.features ?? []).map((f) => {
+          <div className="grid min-h-0 flex-1 content-start grid-cols-1 gap-3 overflow-y-auto pr-1 xl:grid-cols-2">
+            {pagedFeatures.map((f) => {
             const isPaused = f.live_state === "paused";
             return (
               <div
@@ -569,31 +542,128 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
                 </div>
               </div>
             );
-          })}
-        </div>
-      </div>
+            })}
+          </div>
 
-      {/* Recent Control Events */}
-      {data && data.events.length > 0 && (
-        <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] p-5">
-          <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-[#ededec]">
-            <Clock className="size-4 text-[#8e8e93]" />
-            <span>Recent Control & Schedule Events</span>
-          </div>
-          <div className="grid grid-cols-1 gap-1.5 md:grid-cols-2">
-            {data.events.slice(0, 10).map((ev) => (
-              <div key={ev.id} className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-[#141419] px-3 py-2 text-xs">
-                <div className="min-w-0">
-                  <span className="font-mono font-semibold text-emerald-300">{ev.action}</span>
-                  <span className="ml-2 font-mono text-[#ededec]">{ev.feature_id}</span>
-                  {ev.detail && <div className="truncate text-[11px] text-[#8e8e93]">{ev.detail}</div>}
-                </div>
-                <span className="shrink-0 font-mono text-[10px] text-[#636366]">{ev.created_at.slice(0, 19).replace("T", " ")}</span>
+          {filteredFeatures.length > FEATURES_PAGE_SIZE && (
+            <div className="flex shrink-0 items-center justify-between border-t border-white/[0.08] pt-2.5 font-mono text-[11px] text-[#8e8e93]">
+              <span>
+                Showing {(safeFeaturePage - 1) * FEATURES_PAGE_SIZE + 1}–{Math.min(safeFeaturePage * FEATURES_PAGE_SIZE, filteredFeatures.length)} of {filteredFeatures.length} features
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={safeFeaturePage <= 1}
+                  onClick={() => setFeaturePage((p) => Math.max(1, p - 1))}
+                  className="rounded border border-white/[0.1] bg-[#141419] px-2.5 py-1 text-[#ededec] hover:border-white/[0.25] disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Prev
+                </button>
+                <span className="px-1 text-[#c7c7cc]">
+                  {safeFeaturePage}/{totalFeaturePages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safeFeaturePage >= totalFeaturePages}
+                  onClick={() => setFeaturePage((p) => Math.min(totalFeaturePages, p + 1))}
+                  className="rounded border border-white/[0.1] bg-[#141419] px-2.5 py-1 text-[#ededec] hover:border-white/[0.25] disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Next
+                </button>
               </div>
-            ))}
-          </div>
+            </div>
+          )}
         </div>
-      )}
+
+        {/* Right Pane: Over-Time Chart + Top Models + Recent Events (Independent Scroll) */}
+        {data && (
+          <div className="flex min-h-0 flex-col gap-3.5 overflow-y-auto pr-1 lg:col-span-4">
+            <div className="shrink-0 rounded-xl border border-white/[0.08] bg-[#0e0e12] p-4">
+              <div className="mb-3 flex items-center justify-between">
+                <div className="flex items-center gap-2 text-xs font-semibold text-[#ededec]">
+                  <Activity className="size-4 text-sky-400" />
+                  <span>Tokens Over Time (WIB)</span>
+                </div>
+                <div className="flex items-center gap-1">
+                  {[7, 14, 30].map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      onClick={() => setDaysRange(d)}
+                      className={`rounded-md px-2 py-0.5 font-mono text-[10px] ${
+                        daysRange === d ? "bg-sky-500/20 text-sky-200" : "bg-[#141419] text-[#8e8e93] hover:text-white"
+                      }`}
+                    >
+                      {d}d
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="flex h-32 items-end gap-1">
+                {data.timeline.map((day) => {
+                  const hPct = Math.max(4, Math.round((day.total_tokens / maxDayTokens) * 100));
+                  return (
+                    <div
+                      key={day.date_wib}
+                      className="group relative flex h-full flex-1 flex-col items-center justify-end gap-1"
+                      title={`${day.date_wib}: ${day.total_tokens.toLocaleString()} tokens (${day.turns} turns)`}
+                    >
+                      <div
+                        className="w-full rounded-t bg-sky-500/60 transition-colors group-hover:bg-sky-400"
+                        style={{ height: `${day.total_tokens > 0 ? hPct : 3}%` }}
+                      />
+                      <span className="font-mono text-[8px] text-[#636366]">{day.date_wib.slice(8)}</span>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="shrink-0 rounded-xl border border-white/[0.08] bg-[#0e0e12] p-4">
+              <div className="mb-2.5 flex items-center gap-2 text-xs font-semibold text-[#ededec]">
+                <Sparkles className="size-4 text-amber-400" />
+                <span>Top Models This Month</span>
+              </div>
+              <div className="flex flex-col gap-1.5">
+                {data.usage.by_model_month.length === 0 ? (
+                  <p className="text-xs text-[#636366]">No token events recorded this month yet.</p>
+                ) : (
+                  data.usage.by_model_month.slice(0, 6).map((m) => (
+                    <div key={`${m.provider}:${m.model}`} className="flex items-center justify-between rounded-lg border border-white/[0.06] bg-[#141419] px-3 py-1.5 text-xs">
+                      <div className="min-w-0">
+                        <div className="truncate font-mono text-[#ededec]">{m.model}</div>
+                        <div className="text-[10px] text-[#8e8e93]">{m.provider} · {m.turns} calls</div>
+                      </div>
+                      <span className="shrink-0 font-mono font-semibold text-sky-300">{fmtNum(m.total_tokens)}</span>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+
+            {data.events.length > 0 && (
+              <div className="shrink-0 rounded-xl border border-white/[0.08] bg-[#0e0e12] p-4">
+                <div className="mb-2.5 flex items-center gap-2 text-xs font-semibold text-[#ededec]">
+                  <Clock className="size-4 text-[#8e8e93]" />
+                  <span>Recent Control Events</span>
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  {data.events.slice(0, 8).map((ev) => (
+                    <div key={ev.id} className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-[#141419] px-2.5 py-1.5 text-xs">
+                      <div className="min-w-0">
+                        <span className="font-mono text-[11px] font-semibold text-emerald-300">{ev.action}</span>
+                        <span className="ml-1.5 font-mono text-[11px] text-[#ededec]">{ev.feature_id}</span>
+                        {ev.detail && <div className="truncate text-[10px] text-[#8e8e93]">{ev.detail}</div>}
+                      </div>
+                      <span className="shrink-0 font-mono text-[9px] text-[#636366]">{ev.created_at.slice(11, 19)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
 
       {/* Schedule Editor Modal */}
       {editing && (

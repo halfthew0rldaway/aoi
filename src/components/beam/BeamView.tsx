@@ -120,6 +120,19 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
   const [watcherUrl, setWatcherUrl] = React.useState("");
   const [watcherKeyword, setWatcherKeyword] = React.useState("");
   const [checkingWatcherId, setCheckingWatcherId] = React.useState<string | null>(null);
+  const [beamPage, setBeamPage] = React.useState(1);
+  const BEAM_PAGE_SIZE = 6;
+
+  React.useEffect(() => {
+    setBeamPage(1);
+  }, [query, direction, showTrash]);
+
+  const totalBeamPages = Math.max(1, Math.ceil(items.length / BEAM_PAGE_SIZE));
+  const safeBeamPage = Math.min(beamPage, totalBeamPages);
+  const pagedBeamItems = React.useMemo(
+    () => items.slice((safeBeamPage - 1) * BEAM_PAGE_SIZE, safeBeamPage * BEAM_PAGE_SIZE),
+    [items, safeBeamPage],
+  );
 
   const loadBeam = React.useCallback(async () => {
     setLoading(true);
@@ -430,9 +443,9 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
   };
 
   return (
-    <div onPaste={handleUniversalPaste} className="flex min-h-full w-full flex-1 flex-col gap-5 p-5 sm:p-6 lg:px-8">
+    <div onPaste={handleUniversalPaste} className="flex h-full min-h-0 w-full flex-1 flex-col gap-3.5 p-4 sm:p-5 lg:overflow-hidden lg:px-7">
       {/* Header + Sub-Tab Switcher */}
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-white/[0.08] bg-[#0e0e12] p-5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0e0e12] px-4 py-3.5">
         <div className="flex items-center gap-3.5">
           <div className="flex size-11 items-center justify-center rounded-xl border border-sky-500/25 bg-sky-500/10 text-sky-400">
             <Radio className="size-5" />
@@ -490,31 +503,31 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
         <>
           {/* Storage & Sync Bar */}
           {status && (
-            <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-              <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-4 py-3">
-                <div className="text-[11px] uppercase tracking-wider text-[#8e8e93]">Beam Storage</div>
-                <div className="mt-1 font-mono text-base font-semibold text-[#ededec]">
+            <div className="grid shrink-0 grid-cols-2 gap-2.5 sm:grid-cols-5">
+              <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-3.5 py-2.5">
+                <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">Beam Storage</div>
+                <div className="mt-0.5 font-mono text-sm font-semibold text-[#ededec]">
                   {status.used_human} / {status.quota_human}
                 </div>
               </div>
-              <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-4 py-3">
-                <div className="text-[11px] uppercase tracking-wider text-[#8e8e93]">VPS Free Disk</div>
-                <div className="mt-1 font-mono text-base font-semibold text-emerald-400">{status.disk_free_human}</div>
+              <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-3.5 py-2.5">
+                <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">VPS Free Disk</div>
+                <div className="mt-0.5 font-mono text-sm font-semibold text-emerald-400">{status.disk_free_human}</div>
               </div>
-              <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-4 py-3">
-                <div className="text-[11px] uppercase tracking-wider text-[#8e8e93]">AOI → Telegram</div>
-                <div className="mt-1 font-mono text-xl font-semibold text-sky-300">{status.to_telegram_count}</div>
+              <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-3.5 py-2.5">
+                <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">AOI → Telegram</div>
+                <div className="mt-0.5 font-mono text-lg font-semibold text-sky-300">{status.to_telegram_count}</div>
               </div>
-              <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-4 py-3">
-                <div className="text-[11px] uppercase tracking-wider text-[#8e8e93]">From Telegram</div>
-                <div className="mt-1 font-mono text-xl font-semibold text-violet-300">{status.from_telegram_count}</div>
+              <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-3.5 py-2.5">
+                <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">From Telegram</div>
+                <div className="mt-0.5 font-mono text-lg font-semibold text-violet-300">{status.from_telegram_count}</div>
               </div>
               <div className="flex items-stretch">
                 <button
                   type="button"
                   disabled={syncingTg}
                   onClick={() => void handleSyncTelegram()}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-violet-500/35 bg-violet-500/15 px-4 py-3 text-[13px] font-medium text-violet-200 hover:bg-violet-500/25 disabled:opacity-50"
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-violet-500/35 bg-violet-500/15 px-3.5 py-2 text-[13px] font-medium text-violet-200 hover:bg-violet-500/25 disabled:opacity-50"
                 >
                   <RefreshCw className={`size-4 ${syncingTg ? "animate-spin" : ""}`} />
                   <span>{syncingTg ? "Syncing..." : "Pull from Telegram"}</span>
@@ -523,8 +536,10 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
             </div>
           )}
 
-          {/* Drag & Drop Upload Zone + Quick Snippet Beam */}
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          {/* Dual-Pane Workspace: Independent Scroll Composer (Left) + Independent Scroll & Paginated Feed (Right) */}
+          <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-12 lg:overflow-hidden">
+            {/* Left Composer Pane */}
+            <div className="flex min-h-0 flex-col gap-3.5 overflow-y-auto pr-1 lg:col-span-5 xl:col-span-4">
             <div
               onDragOver={(e) => {
                 e.preventDefault();
@@ -536,7 +551,7 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                 setDragOver(false);
                 handleFiles(e.dataTransfer.files);
               }}
-              className={`flex min-h-[260px] flex-col justify-between gap-4 rounded-xl border-2 border-dashed p-6 transition-colors lg:col-span-6 ${
+              className={`flex shrink-0 flex-col justify-between gap-3 rounded-xl border-2 border-dashed p-4 transition-colors ${
                 dragOver
                   ? "border-sky-400 bg-sky-500/10"
                   : "border-white/[0.14] bg-[#0e0e12] hover:border-white/[0.25]"
@@ -658,38 +673,40 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                 <span>{sendingSnippet ? "Beaming..." : sendToTelegram ? "Beam to AOI & Telegram" : "Save Snippet"}</span>
               </button>
             </form>
-          </div>
 
-          {/* Live Upload Progress Queue */}
-          {uploads.length > 0 && (
-            <div className="flex flex-col gap-2">
-              {uploads.map((u) => {
-                const pct = Math.round((u.uploadedChunks / Math.max(1, u.totalChunks)) * 100);
-                return (
-                  <div key={u.localId} className="rounded-md border border-sky-500/25 bg-[#0e0e12] p-3 text-xs">
-                    <div className="flex items-center justify-between">
-                      <span className="truncate font-mono text-[#ededec]">{u.filename}</span>
-                      <span className="font-mono text-sky-300">
-                        {u.status === "finalizing"
-                          ? "Verifying SHA-256 & Beaming..."
-                          : u.status === "done"
-                            ? "Done ✓"
-                            : u.status === "error"
-                              ? u.error
-                              : `${pct}% (${u.uploadedChunks}/${u.totalChunks} chunks)`}
-                      </span>
+            {/* Live Upload Progress Queue */}
+            {uploads.length > 0 && (
+              <div className="flex shrink-0 flex-col gap-2">
+                {uploads.map((u) => {
+                  const pct = Math.round((u.uploadedChunks / Math.max(1, u.totalChunks)) * 100);
+                  return (
+                    <div key={u.localId} className="rounded-md border border-sky-500/25 bg-[#0e0e12] p-3 text-xs">
+                      <div className="flex items-center justify-between">
+                        <span className="truncate font-mono text-[#ededec]">{u.filename}</span>
+                        <span className="font-mono text-sky-300">
+                          {u.status === "finalizing"
+                            ? "Verifying SHA-256 & Beaming..."
+                            : u.status === "done"
+                              ? "Done ✓"
+                              : u.status === "error"
+                                ? u.error
+                                : `${pct}% (${u.uploadedChunks}/${u.totalChunks} chunks)`}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                        <div className="h-full bg-sky-400 transition-all" style={{ width: `${pct}%` }} />
+                      </div>
                     </div>
-                    <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
-                      <div className="h-full bg-sky-400 transition-all" style={{ width: `${pct}%` }} />
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })}
+              </div>
+            )}
             </div>
-          )}
 
-          {/* Filter Bar */}
-          <div className="flex flex-wrap items-center gap-2">
+            {/* Right Beamed Feed Pane */}
+            <div className="flex min-h-0 flex-col gap-3 overflow-hidden rounded-xl border border-white/[0.08] bg-[#0e0e12]/70 p-3.5 lg:col-span-7 xl:col-span-8">
+            {/* Filter Bar */}
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
             <div className="relative min-w-[200px] flex-1">
               <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-[#8e8e93]" />
               <input
@@ -737,15 +754,15 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
             </button>
           </div>
 
-          {/* Items List */}
-          <div className="grid flex-1 content-start grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3">
+          {/* Items List (Independent Scroll + Pagination) */}
+          <div className="grid min-h-0 flex-1 content-start grid-cols-1 gap-3 overflow-y-auto pr-1 md:grid-cols-2">
             {!loading && items.length === 0 ? (
               <div className="col-span-full flex min-h-[220px] flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-white/[0.1] bg-[#0e0e12] p-10 text-center text-sm text-[#636366]">
                 <UploadCloud className="size-9 text-[#3f3f46]" />
                 <p>{showTrash ? "Beam Trash is empty." : "No beamed files or snippets yet. Drop a file, paste with Ctrl+V, or pull from Telegram!"}</p>
               </div>
             ) : (
-              items.map((item) => {
+              pagedBeamItems.map((item) => {
                 const Icon = fileIcon(item.mime_type, item.kind);
                 return (
                   <div
@@ -946,10 +963,40 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
               })
             )}
           </div>
+          {items.length > BEAM_PAGE_SIZE && (
+            <div className="flex shrink-0 items-center justify-between border-t border-white/[0.08] pt-2.5 font-mono text-[11px] text-[#8e8e93]">
+              <span>
+                {(safeBeamPage - 1) * BEAM_PAGE_SIZE + 1}–{Math.min(safeBeamPage * BEAM_PAGE_SIZE, items.length)} of {items.length} drops
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={safeBeamPage <= 1}
+                  onClick={() => setBeamPage((p) => Math.max(1, p - 1))}
+                  className="rounded border border-white/[0.1] bg-[#141419] px-2.5 py-1 text-[#ededec] hover:border-white/[0.25] disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Prev
+                </button>
+                <span className="px-1 text-[#c7c7cc]">
+                  {safeBeamPage}/{totalBeamPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safeBeamPage >= totalBeamPages}
+                  onClick={() => setBeamPage((p) => Math.min(totalBeamPages, p + 1))}
+                  className="rounded border border-white/[0.1] bg-[#141419] px-2.5 py-1 text-[#ededec] hover:border-white/[0.25] disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
+            </div>
+          </div>
         </>
       ) : (
         /* ── Autopilot & Fleet Radar Tab (Features #1-#5) ── */
-        <div className="flex flex-col gap-4">
+        <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1">
           <div className="flex items-center justify-between">
             <span className="text-xs text-[#8e8e93]">
               Live Multi-VPS Fleet (Beszel), Vault Renewal Radar, Kulon 24/7 Batam & Polite Web Watchers

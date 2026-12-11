@@ -182,6 +182,19 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
   const [backupOpen, setBackupOpen] = React.useState(false);
   const [backupPass, setBackupPass] = React.useState("");
   const [backupMsg, setBackupMsg] = React.useState<string | null>(null);
+  const [listPage, setListPage] = React.useState(1);
+  const VAULT_PAGE_SIZE = 8;
+
+  React.useEffect(() => {
+    setListPage(1);
+  }, [query, category, environment, onlyPinned, showTrash]);
+
+  const totalVaultPages = Math.max(1, Math.ceil(items.length / VAULT_PAGE_SIZE));
+  const safeVaultPage = Math.min(listPage, totalVaultPages);
+  const pagedItems = React.useMemo(
+    () => items.slice((safeVaultPage - 1) * VAULT_PAGE_SIZE, safeVaultPage * VAULT_PAGE_SIZE),
+    [items, safeVaultPage],
+  );
 
   const loadVault = React.useCallback(async () => {
     setLoading(true);
@@ -501,9 +514,9 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
   }, [selectedItem]);
 
   return (
-    <div className="flex min-h-full w-full flex-1 flex-col gap-5 p-5 sm:p-6 lg:px-8">
+    <div className="flex h-full min-h-0 w-full flex-1 flex-col gap-3.5 p-4 sm:p-5 lg:overflow-hidden lg:px-7">
       {/* Header & Security Health Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-white/[0.08] bg-[#0e0e12] p-5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0e0e12] px-4 py-3.5">
         <div className="flex items-center gap-3.5">
           <div className="flex size-11 items-center justify-center rounded-xl border border-emerald-500/25 bg-emerald-500/10 text-emerald-400">
             <KeyRound className="size-5" />
@@ -555,44 +568,44 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
 
       {/* Health Warnings */}
       {status && (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
-          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-4 py-3">
-            <div className="text-[11px] uppercase tracking-wider text-[#8e8e93]">Active Items</div>
-            <div className="mt-1 font-mono text-2xl font-semibold text-[#ededec]">{status.total_active}</div>
+        <div className="grid shrink-0 grid-cols-2 gap-2.5 sm:grid-cols-5">
+          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-3.5 py-2.5">
+            <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">Active Items</div>
+            <div className="mt-0.5 font-mono text-xl font-semibold text-[#ededec]">{status.total_active}</div>
           </div>
-          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-4 py-3">
-            <div className="text-[11px] uppercase tracking-wider text-[#8e8e93]">Expiring / Expired</div>
+          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-3.5 py-2.5">
+            <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">Expiring / Expired</div>
             <div
-              className={`mt-1 font-mono text-2xl font-semibold ${
+              className={`mt-0.5 font-mono text-xl font-semibold ${
                 status.health.expired + status.health.expiring_soon > 0 ? "text-amber-400" : "text-emerald-400"
               }`}
             >
               {status.health.expired + status.health.expiring_soon}
             </div>
           </div>
-          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-4 py-3">
-            <div className="text-[11px] uppercase tracking-wider text-[#8e8e93]">Rotation Overdue</div>
+          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-3.5 py-2.5">
+            <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">Rotation Overdue</div>
             <div
-              className={`mt-1 font-mono text-2xl font-semibold ${
+              className={`mt-0.5 font-mono text-xl font-semibold ${
                 status.health.rotation_overdue > 0 ? "text-amber-400" : "text-emerald-400"
               }`}
             >
               {status.health.rotation_overdue}
             </div>
           </div>
-          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-4 py-3">
-            <div className="text-[11px] uppercase tracking-wider text-[#8e8e93]">Weak / Reused PW</div>
+          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-3.5 py-2.5">
+            <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">Weak / Reused PW</div>
             <div
-              className={`mt-1 font-mono text-2xl font-semibold ${
+              className={`mt-0.5 font-mono text-xl font-semibold ${
                 status.health.weak_passwords + status.health.reused_passwords > 0 ? "text-rose-400" : "text-emerald-400"
               }`}
             >
               {status.health.weak_passwords} / {status.health.reused_passwords}
             </div>
           </div>
-          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-4 py-3">
-            <div className="text-[11px] uppercase tracking-wider text-[#8e8e93]">Trash (Recoverable)</div>
-            <div className="mt-1 font-mono text-2xl font-semibold text-[#c7c7cc]">{status.trash_count}</div>
+          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-3.5 py-2.5">
+            <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">Trash (Recoverable)</div>
+            <div className="mt-0.5 font-mono text-xl font-semibold text-[#c7c7cc]">{status.trash_count}</div>
           </div>
         </div>
       )}
@@ -610,7 +623,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
       )}
 
       {/* Search & Filters */}
-      <div className="flex flex-wrap items-center gap-2.5">
+      <div className="flex shrink-0 flex-wrap items-center gap-2">
         <div className="relative min-w-[260px] flex-1">
           <Search className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-[#8e8e93]" />
           <input
@@ -681,10 +694,11 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
         </button>
       </div>
 
-      {/* Main Split View: Full-Height List + Inspector */}
-      <div className="grid min-h-[520px] flex-1 grid-cols-1 gap-5 lg:grid-cols-12">
+      {/* Main Split View: Independent Scroll List + Independent Scroll Inspector */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-12 lg:overflow-hidden">
         {/* Left List */}
-        <div className="flex flex-col gap-2.5 rounded-xl border border-white/[0.08] bg-[#0e0e12] p-3.5 lg:col-span-5 xl:col-span-4">
+        <div className="flex min-h-0 flex-col gap-2.5 overflow-hidden rounded-xl border border-white/[0.08] bg-[#0e0e12] p-3.5 lg:col-span-5 xl:col-span-4">
+          <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1">
           {!loading && items.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-3.5 rounded-lg border border-dashed border-white/[0.12] bg-[#09090b]/60 p-8 text-center">
               <Lock className="size-10 text-[#636366]" />
@@ -708,7 +722,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
               )}
             </div>
           ) : (
-            items.map((item) => {
+            pagedItems.map((item) => {
               const meta = CATEGORY_META[item.category] ?? CATEGORY_META.other;
               const Icon = meta.icon;
               const active = item.id === selectedId;
@@ -761,10 +775,39 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
               );
             })
           )}
+          </div>
+          {items.length > VAULT_PAGE_SIZE && (
+            <div className="flex shrink-0 items-center justify-between border-t border-white/[0.08] pt-2.5 font-mono text-[11px] text-[#8e8e93]">
+              <span>
+                {(safeVaultPage - 1) * VAULT_PAGE_SIZE + 1}–{Math.min(safeVaultPage * VAULT_PAGE_SIZE, items.length)} of {items.length}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={safeVaultPage <= 1}
+                  onClick={() => setListPage((p) => Math.max(1, p - 1))}
+                  className="rounded border border-white/[0.1] bg-[#141419] px-2 py-1 text-[#ededec] hover:border-white/[0.25] disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Prev
+                </button>
+                <span className="px-1 text-[#c7c7cc]">
+                  {safeVaultPage}/{totalVaultPages}
+                </span>
+                <button
+                  type="button"
+                  disabled={safeVaultPage >= totalVaultPages}
+                  onClick={() => setListPage((p) => Math.min(totalVaultPages, p + 1))}
+                  className="rounded border border-white/[0.1] bg-[#141419] px-2 py-1 text-[#ededec] hover:border-white/[0.25] disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Right Detail Inspector */}
-        <div className="flex flex-col rounded-xl border border-white/[0.08] bg-[#0e0e12] p-6 lg:col-span-7 xl:col-span-8">
+        <div className="flex min-h-0 flex-col overflow-y-auto rounded-xl border border-white/[0.08] bg-[#0e0e12] p-5 lg:col-span-7 xl:col-span-8">
           {!selectedItem ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-sm text-[#636366]">
               <ShieldCheck className="size-9 text-[#3f3f46]" />
