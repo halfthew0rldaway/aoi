@@ -537,6 +537,13 @@ async def execute_friday_tool(
     vector_engine: Any | None = None,
     web_intel: Any | None = None,
     openclaw_bridge: Any | None = None,
+    vault_engine: Any | None = None,
+    beam_engine: Any | None = None,
+    control_center: Any | None = None,
+    token_ledger: Any | None = None,
+    automation_hub: Any | None = None,
+    intel_engine: Any | None = None,
+    attachments: list[dict[str, Any]] | None = None,
     correlation_id: str | None = None,
     delegation_depth: int = 0,
     user_message: str = "",
@@ -574,6 +581,13 @@ async def execute_friday_tool(
         vector_engine=vector_engine,
         web_intel=web_intel,
         openclaw_bridge=openclaw_bridge,
+        vault_engine=vault_engine,
+        beam_engine=beam_engine,
+        control_center=control_center,
+        token_ledger=token_ledger,
+        automation_hub=automation_hub,
+        intel_engine=intel_engine,
+        attachments=attachments,
         correlation_id=correlation_id,
         delegation_depth=delegation_depth,
         user_message=user_message,
@@ -614,6 +628,13 @@ async def _execute_friday_tool_body(
     vector_engine: Any | None = None,
     web_intel: Any | None = None,
     openclaw_bridge: Any | None = None,
+    vault_engine: Any | None = None,
+    beam_engine: Any | None = None,
+    control_center: Any | None = None,
+    token_ledger: Any | None = None,
+    automation_hub: Any | None = None,
+    intel_engine: Any | None = None,
+    attachments: list[dict[str, Any]] | None = None,
     correlation_id: str | None = None,
     delegation_depth: int = 0,
     user_message: str = "",
@@ -2259,6 +2280,28 @@ async def _execute_friday_tool_body(
             else:
                 res = {"ok": False, "error": f"unsupported_calendar_action:{action}"}
             return json.dumps(res, ensure_ascii=False)
+
+        if name == "manage_vault":
+            from tools.workspace_ops import handle_manage_vault
+
+            return await handle_manage_vault(args, vault_engine=vault_engine, user_message=user_message)
+
+        if name == "manage_beam":
+            from tools.workspace_ops import handle_manage_beam
+
+            return await handle_manage_beam(args, beam_engine=beam_engine, attachments=attachments)
+
+        if name == "manage_aoi_control_and_hub":
+            from tools.workspace_ops import handle_manage_aoi_control_and_hub
+
+            return await handle_manage_aoi_control_and_hub(
+                args,
+                control_center=control_center,
+                token_ledger=token_ledger,
+                automation_hub=automation_hub,
+                intel_engine=intel_engine,
+                vault_engine=vault_engine,
+            )
 
         if name.startswith("openclaw__"):
             br = _oc_bridge()

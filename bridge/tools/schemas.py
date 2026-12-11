@@ -1080,6 +1080,157 @@ FRIDAY_TOOL_SCHEMAS.extend(
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "manage_vault",
+                "description": (
+                    "Securely store, organize, update, search, or (only on explicit owner request) retrieve credentials in AOI's "
+                    "encrypted Credentials Vault (VPS IPs/SSH, API keys, web logins, emails, cloud accounts, databases). "
+                    "Use action='store' when Bleu pastes credentials and asks to save/organize them (auto-upserts by title, "
+                    "encrypts at rest, archives prior secret version, and never echoes raw secrets in logs). "
+                    "Use action='list'/'search'/'status' for zero-leak metadata lookup. "
+                    "Use action='reveal' ONLY when Bleu explicitly asks to retrieve a specific password/token/key in this message."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": ["status", "list", "search", "get_metadata", "store", "update", "reveal"],
+                        },
+                        "item_id": {"type": "string"},
+                        "query": {"type": "string", "description": "Search query for list/search"},
+                        "title": {"type": "string", "description": "Clean human-readable title (e.g. 'Oracle Cloud Batam VPS')"},
+                        "category": {
+                            "type": "string",
+                            "enum": ["vps_server", "email", "api_key", "cloud_account", "database", "web_login", "ssh_key", "domain_dns", "finance_billing", "software_license", "wifi_network", "other"],
+                        },
+                        "provider": {"type": "string"},
+                        "environment": {"type": "string", "enum": ["prod", "staging", "dev", "personal", "work"]},
+                        "username": {"type": "string"},
+                        "email": {"type": "string"},
+                        "host": {"type": "string"},
+                        "private_ip": {"type": "string"},
+                        "tailscale_ip": {"type": "string"},
+                        "port": {"type": "string"},
+                        "url": {"type": "string"},
+                        "tags": {"type": "array", "items": {"type": "string"}},
+                        "notes": {"type": "string"},
+                        "pinned": {"type": "boolean"},
+                        "expires_at": {"type": "string"},
+                        "rotate_every_days": {"type": "integer"},
+                        "secrets": {
+                            "type": "object",
+                            "properties": {
+                                "password": {"type": "string"},
+                                "api_key": {"type": "string"},
+                                "token": {"type": "string"},
+                                "private_key": {"type": "string"},
+                                "recovery_codes": {"type": "string"},
+                                "totp_secret": {"type": "string"},
+                                "connection_string": {"type": "string"},
+                                "secret_notes": {"type": "string"},
+                            },
+                        },
+                        "confirm_owner_reveal": {
+                            "type": "boolean",
+                            "description": "Must be true ONLY when Bleu explicitly asked to retrieve this secret in the current message.",
+                        },
+                        "limit": {"type": "integer"},
+                    },
+                    "required": ["action"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "manage_beam",
+                "description": (
+                    "Interact with AOI Beam (2-way AirDrop between AOI and Telegram). "
+                    "Use action='beam_chat_attachment' when Bleu uploads file(s) in chat and asks to put them into Beam or send to Telegram. "
+                    "Use action='store_snippet' to save text/code/HTML/prompts into Beam (and optionally push to Telegram). "
+                    "Use action='list'/'search'/'get_item' to inspect or read items/snippets from Beam. "
+                    "Use action='send_to_telegram' to push an existing Beam item to Telegram. "
+                    "Use action='sync_telegram' to pull new files sent from Telegram into Beam. "
+                    "Use action='create_share_link' to generate a signed download URL."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": ["status", "list", "search", "get_item", "store_snippet", "beam_chat_attachment", "send_to_telegram", "sync_telegram", "create_share_link"],
+                        },
+                        "item_id": {"type": "string"},
+                        "query": {"type": "string"},
+                        "direction": {"type": "string", "enum": ["all", "aoi_to_telegram", "telegram_to_aoi", "local_drop"]},
+                        "title": {"type": "string"},
+                        "text": {"type": "string", "description": "Snippet/code/prompt/HTML text for store_snippet"},
+                        "caption": {"type": "string"},
+                        "content_kind": {"type": "string", "enum": ["auto", "code", "html", "markdown", "prompt", "json", "link", "text"]},
+                        "language": {"type": "string"},
+                        "send_to_telegram": {"type": "boolean"},
+                        "attachment_name": {"type": "string"},
+                        "attachment_index": {"type": "integer"},
+                        "hours": {"type": "integer"},
+                        "max_downloads": {"type": "integer"},
+                        "ttl_hours": {"type": "integer"},
+                        "limit": {"type": "integer"},
+                    },
+                    "required": ["action"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "manage_aoi_control_and_hub",
+                "description": (
+                    "Monitor & control AOI's Token Usage, Core Features Scheduler (active-hours WIB, daily token cap, real Pause/Resume, Freeze All), "
+                    "and Automation Hub (Multi-VPS Beszel Fleet Radar, Vault Renewal Radar, UNDIRA Kulon 24/7 Batam status, and Web Watchers)."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": [
+                                "token_overview",
+                                "list_features",
+                                "pause_feature",
+                                "resume_feature",
+                                "update_schedule",
+                                "freeze_all_background",
+                                "resume_all_background",
+                                "fleet_radar",
+                                "renewals_radar",
+                                "kulon_status",
+                                "watchers_list",
+                                "watcher_add",
+                                "watcher_check",
+                            ],
+                        },
+                        "feature_id": {"type": "string", "description": "Feature ID (e.g. intel_crawler, personal_os_cycle, web_browser, kulon_autopilot, beam_telegram_sync, learning_dream, vector_sync, web_watchers)"},
+                        "days": {"type": "integer"},
+                        "reason": {"type": "string"},
+                        "schedule_enabled": {"type": "boolean"},
+                        "active_start_wib": {"type": "string", "description": "HH:MM WIB"},
+                        "active_end_wib": {"type": "string", "description": "HH:MM WIB"},
+                        "days_of_week": {"type": "array", "items": {"type": "string"}},
+                        "interval_minutes": {"type": "integer"},
+                        "daily_token_cap": {"type": "integer"},
+                        "probe_live": {"type": "boolean"},
+                        "label": {"type": "string"},
+                        "url": {"type": "string"},
+                        "selector_keyword": {"type": "string"},
+                        "watcher_id": {"type": "string"},
+                    },
+                    "required": ["action"],
+                },
+            },
+        },
     ]
 )
 

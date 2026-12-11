@@ -86,6 +86,9 @@ TOOL_DOMAIN_MAP: dict[str, str] = {
     "google_gmail_search": "campus",
     "google_calendar_manage": "personal_os",
     "inspect_aoi_capabilities": "operations",
+    "manage_vault": "operations",
+    "manage_beam": "personal_os",
+    "manage_aoi_control_and_hub": "operations",
 }
 
 DISCOVER_CAPABILITIES_SCHEMA: dict[str, Any] = {

@@ -662,6 +662,35 @@ def _select_tools_for_message(
         wanted.add("get_campus_schedule")
     if any(w in raw for w in ("tugas", "assignment", "todo", "to-do", "pocketdock")):
         wanted.add("manage_pocketdock_tasks")
+    if any(
+        w in raw
+        for w in (
+            "vault", "credential", "kredensial", "password", "passwd", "sandi", "api key",
+            "apikey", "secret", "ssh key", "simpan akun", "taro di vault", "taruh di vault",
+            "masukkin ke vault", "masukin ke vault", "simpan ke vault", "simpan vps", "akses vps",
+        )
+    ):
+        wanted.add("manage_vault")
+    if any(
+        w in raw
+        for w in (
+            "beam", "airdrop", "kirim ke tele", "kirim ke telegram", "send to telegram",
+            "dari telegram", "from telegram", "taro di beam", "taruh di beam",
+            "masukin ke beam", "masukkin ke beam", "simpan ke beam", "share link",
+            "drop file", "transfer file", "snippet",
+        )
+    ):
+        wanted.add("manage_beam")
+    if any(
+        w in raw
+        for w in (
+            "token usage", "pemakaian token", "berapa token", "token hari ini", "token bulan",
+            "pause crawler", "resume crawler", "freeze all", "jadwal crawler", "active hours",
+            "control center", "token & ops", "beszel", "fleet radar", "status vps",
+            "renewal", "expired", "web watcher", "pantau web", "kulon status", "kulon 24/7",
+        )
+    ):
+        wanted.add("manage_aoi_control_and_hub")
     if _contains_phrase(raw, ("ingat", "remember", "lupa", "forget", "memory", "memori", "catatan pribadi", "personal fact")):
         wanted.add("manage_friday_memory")
     if any(w in raw for w in ("catatan", "note", "notes", "obsidian", "pdf", "materi", "rangkuman", "modul", "slide", "second brain")) or any(
@@ -3477,6 +3506,12 @@ async def stream_friday_chat(
     resource_coordinator: Any | None = None,
     web_intel: Any | None = None,
     openclaw_bridge: Any | None = None,
+    vault_engine: Any | None = None,
+    beam_engine: Any | None = None,
+    control_center: Any | None = None,
+    token_ledger: Any | None = None,
+    automation_hub: Any | None = None,
+    intel_engine: Any | None = None,
     conversation_id: str | None = None,
     turn_id: str | None = None,
     execution_limits: TurnLimits | None = None,
@@ -3638,6 +3673,13 @@ async def stream_friday_chat(
                     vector_engine=vector_engine,
                     web_intel=web_intel,
                     openclaw_bridge=openclaw_bridge,
+                    vault_engine=vault_engine,
+                    beam_engine=beam_engine,
+                    control_center=control_center,
+                    token_ledger=token_ledger,
+                    automation_hub=automation_hub,
+                    intel_engine=intel_engine,
+                    attachments=attachments,
                     correlation_id=turn_id,
                     delegation_depth=0,
                     user_message=last_user_msg,
@@ -4038,6 +4080,11 @@ async def stream_friday_chat(
             "User-Agent": "aoi/1.0",
         }
         selected_tools = _select_tools_for_message(FRIDAY_TOOL_SCHEMAS, last_user_msg, voice_mode)
+        if attachments and not any((s.get("function") or {}).get("name") == "manage_beam" for s in selected_tools):
+            for s in FRIDAY_TOOL_SCHEMAS:
+                if (s.get("function") or {}).get("name") == "manage_beam":
+                    selected_tools = list(selected_tools) + [s]
+                    break
         selected_names = {str((schema.get("function") or {}).get("name") or "") for schema in selected_tools}
         for schema in FRIDAY_TOOL_SCHEMAS:
             tool_name = str((schema.get("function") or {}).get("name") or "")
@@ -5201,6 +5248,11 @@ async def stream_friday_chat(
         ollama_base = os.getenv("FRIDAY_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
         chosen_model = override_model if override_model in ollama_models else ollama_models[0]
         selected_tools = _select_tools_for_message(FRIDAY_TOOL_SCHEMAS, last_user_msg, voice_mode)
+        if attachments and not any((s.get("function") or {}).get("name") == "manage_beam" for s in selected_tools):
+            for s in FRIDAY_TOOL_SCHEMAS:
+                if (s.get("function") or {}).get("name") == "manage_beam":
+                    selected_tools = list(selected_tools) + [s]
+                    break
         selected_names = {str((schema.get("function") or {}).get("name") or "") for schema in selected_tools}
         for schema in FRIDAY_TOOL_SCHEMAS:
             tool_name = str((schema.get("function") or {}).get("name") or "")
