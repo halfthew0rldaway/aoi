@@ -17,6 +17,7 @@ import {
   Moon,
   Network,
   Newspaper,
+  Radio,
   Scale,
   Server,
   Shield,
@@ -95,6 +96,7 @@ const SURFACE_ITEMS: readonly {
   { id: "council", label: "Council", icon: Scale },
   { id: "drive", label: "Google Drive", icon: HardDrive },
   { id: "vault", label: "Vault", icon: KeyRound },
+  { id: "beam", label: "Beam", icon: Radio },
   { id: "capabilities", label: "Capabilities", icon: Blocks },
 ];
 

@@ -67,6 +67,8 @@ from intel_engine import IntelEngine
 from learning_engine import SelfLearningEngine
 from live_telemetry import LiveTelemetryService
 from ai_leaderboard import AiLeaderboardEngine
+from automation_hub import AutomationHubEngine
+from beam_engine import BeamTransferEngine
 from google_workspace import GoogleWorkspaceEngine
 from openclaw_bridge import OpenClawBridge
 from ops_engine import OpsEngine
@@ -174,6 +176,8 @@ class AppContext:
     ai_leaderboard: AiLeaderboardEngine | None = None
     google_workspace: GoogleWorkspaceEngine | None = None
     vault_engine: CredentialsVaultEngine | None = None
+    beam_engine: BeamTransferEngine | None = None
+    automation_hub: AutomationHubEngine | None = None
     resource_coordinator: ResourceCoordinator = field(default_factory=ResourceCoordinator)
     artifact_service: ArtifactService | None = None
     _app_state: Any = field(default=None, repr=False)
@@ -189,6 +193,10 @@ class AppContext:
             self.ai_leaderboard = AiLeaderboardEngine(self.workspace_dir, auto_init=False)
         if self.vault_engine is None:
             self.vault_engine = CredentialsVaultEngine(self.workspace_dir, auto_init=False)
+        if self.beam_engine is None:
+            self.beam_engine = BeamTransferEngine(self.workspace_dir, auto_init=False)
+        if self.automation_hub is None:
+            self.automation_hub = AutomationHubEngine(self.workspace_dir, auto_init=False)
         if self.google_workspace is None:
             self.google_workspace = GoogleWorkspaceEngine(
                 self.workspace_dir,

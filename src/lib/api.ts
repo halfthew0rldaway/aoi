@@ -2168,4 +2168,132 @@ export const nexusApi = {
       body: JSON.stringify({ bundle, passphrase }),
     });
   },
+
+  // ── AOI Beam (2-Way Chunked Transfer & Telegram Bridge) ─────────────────
+  fetchBeamStatus(): Promise<import("@/types/nexus").BeamStatusResponse> {
+    return requestJson("/api/beam/status", {}, true);
+  },
+
+  fetchBeamItems(params?: {
+    q?: string;
+    direction?: string;
+    kind?: string;
+    trash?: boolean;
+  }): Promise<{ items: import("@/types/nexus").BeamItem[]; total: number }> {
+    const sp = new URLSearchParams();
+    if (params?.q) sp.set("q", params.q);
+    if (params?.direction && params.direction !== "all") sp.set("direction", params.direction);
+    if (params?.kind && params.kind !== "all") sp.set("kind", params.kind);
+    if (params?.trash) sp.set("trash", "true");
+    const qs = sp.toString();
+    return requestJson(`/api/beam/items${qs ? `?${qs}` : ""}`, {}, true);
+  },
+
+  initBeamUpload(payload: {
+    filename: string;
+    total_size: number;
+    mime_type?: string;
+    caption?: string;
+    ttl_preset?: string;
+    send_to_telegram?: boolean;
+    chunk_size?: number;
+  }): Promise<{ upload_id: string; chunk_size: number; total_chunks: number; received_chunks: number[] }> {
+    return requestJson("/api/beam/uploads/init", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async uploadBeamChunk(uploadId: string, index: number, chunk: Blob): Promise<{ received_count: number; total_chunks: number }> {
+    const resp = await fetch(`/api/beam/uploads/${encodeURIComponent(uploadId)}/chunk?index=${index}`, {
+      method: "PUT",
+      credentials: "include",
+      body: chunk,
+    });
+    if (!resp.ok) {
+      throw new Error(`Chunk ${index} failed (HTTP ${resp.status})`);
+    }
+    return resp.json();
+  },
+
+  completeBeamUpload(uploadId: string): Promise<{ ok: boolean; item: import("@/types/nexus").BeamItem; telegram?: Record<string, unknown> | null }> {
+    return requestJson(`/api/beam/uploads/${encodeURIComponent(uploadId)}/complete`, { method: "POST" });
+  },
+
+  createBeamSnippet(payload: {
+    title?: string;
+    text: string;
+    send_to_telegram?: boolean;
+    ttl_preset?: string;
+  }): Promise<{ ok: boolean; item: import("@/types/nexus").BeamItem }> {
+    return requestJson("/api/beam/snippet", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  sendBeamToTelegram(itemId: string): Promise<{ ok: boolean; status: string; detail?: string }> {
+    return requestJson(`/api/beam/items/${encodeURIComponent(itemId)}/send-telegram`, { method: "POST" });
+  },
+
+  syncBeamFromTelegram(): Promise<{ ok: boolean; ingested: number }> {
+    return requestJson("/api/beam/sync-telegram", { method: "POST" });
+  },
+
+  createBeamShare(
+    itemId: string,
+    payload: { hours?: number; max_downloads?: number },
+  ): Promise<{ ok: boolean; token: string; url: string; expires_at: string; max_downloads: number }> {
+    return requestJson(`/api/beam/items/${encodeURIComponent(itemId)}/share`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  revokeBeamShare(token: string): Promise<{ ok: boolean }> {
+    return requestJson(`/api/beam/shares/${encodeURIComponent(token)}`, { method: "DELETE" });
+  },
+
+  patchBeamItem(itemId: string, payload: { pinned?: boolean; caption?: string }): Promise<{ ok: boolean; item: import("@/types/nexus").BeamItem }> {
+    return requestJson(`/api/beam/items/${encodeURIComponent(itemId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  deleteBeamItem(itemId: string, permanent = false): Promise<{ ok: boolean; purged: boolean }> {
+    return requestJson(`/api/beam/items/${encodeURIComponent(itemId)}${permanent ? "?permanent=true" : ""}`, {
+      method: "DELETE",
+    });
+  },
+
+  restoreBeamItem(itemId: string): Promise<{ ok: boolean; item: import("@/types/nexus").BeamItem }> {
+    return requestJson(`/api/beam/items/${encodeURIComponent(itemId)}/restore`, { method: "POST" });
+  },
+
+  // ── Automation Hub (Fleet Radar, Watchers, Renewals, Kulon 24/7) ────────
+  fetchHubOverview(probeKulon = false): Promise<import("@/types/nexus").HubOverviewResponse> {
+    return requestJson(`/api/hub/overview${probeKulon ? "?probe_kulon=true" : ""}`, {}, true);
+  },
+
+  createHubWatcher(payload: {
+    label: string;
+    url: string;
+    selector_keyword?: string;
+    check_interval_min?: number;
+    notify_telegram?: boolean;
+  }): Promise<{ ok: boolean; watcher: import("@/types/nexus").WebWatcherItem }> {
+    return requestJson("/api/hub/watchers", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  checkHubWatcher(watcherId: string): Promise<{ ok: boolean; changed: boolean; watcher: import("@/types/nexus").WebWatcherItem; error?: string }> {
+    return requestJson(`/api/hub/watchers/${encodeURIComponent(watcherId)}/check`, { method: "POST" });
+  },
+
+  deleteHubWatcher(watcherId: string): Promise<{ ok: boolean }> {
+    return requestJson(`/api/hub/watchers/${encodeURIComponent(watcherId)}`, { method: "DELETE" });
+  },
 };

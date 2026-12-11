@@ -16,8 +16,8 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from api import (
-    routes_artifacts, routes_chat, routes_core, routes_google,
-    routes_intel, routes_learning, routes_mesh, routes_ops,
+    routes_artifacts, routes_beam, routes_chat, routes_core, routes_google,
+    routes_hub, routes_intel, routes_learning, routes_mesh, routes_ops,
     routes_personal_os, routes_vault, routes_web,
 )
 from api.context import AppContext, env_bool, sanitize_json_value
@@ -213,8 +213,8 @@ def create_app(
         )
 
     for module in (
-        routes_artifacts, routes_chat, routes_core, routes_google,
-        routes_intel, routes_ops, routes_learning, routes_mesh,
+        routes_artifacts, routes_beam, routes_chat, routes_core, routes_google,
+        routes_hub, routes_intel, routes_ops, routes_learning, routes_mesh,
         routes_vault, routes_web, routes_personal_os,
     ):
         app.include_router(module.build_router(ctx))

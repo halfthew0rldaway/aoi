@@ -6,7 +6,8 @@ export type ActiveSurface =
   | "council"
   | "capabilities"
   | "drive"
-  | "vault";
+  | "vault"
+  | "beam";
 
 export type KnowledgeFilter = "all" | "rules" | "edges" | "skills" | "dreams" | "notes";
 
@@ -2694,4 +2695,111 @@ export interface VaultAuditEvent {
   actor: string;
   detail: string;
   created_at: string;
+}
+
+export interface BeamShareInfo {
+  token: string;
+  expires_at: string;
+  max_downloads: number;
+  downloads: number;
+}
+
+export interface BeamItem {
+  id: string;
+  kind: "file" | "snippet";
+  direction: "aoi_to_telegram" | "telegram_to_aoi" | "local_drop";
+  filename: string;
+  mime_type: string;
+  size_bytes: number;
+  size_human: string;
+  sha256: string;
+  snippet_text: string;
+  caption: string;
+  tags: string[];
+  pinned: boolean;
+  previewable: boolean;
+  telegram_status: string;
+  telegram_detail: string;
+  download_count: number;
+  expires_at: string;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string;
+  active_shares: BeamShareInfo[];
+}
+
+export interface BeamStatusResponse {
+  ok: boolean;
+  active_count: number;
+  trash_count: number;
+  from_telegram_count: number;
+  to_telegram_count: number;
+  pending_uploads: number;
+  used_bytes: number;
+  used_human: string;
+  quota_bytes: number;
+  quota_human: string;
+  disk_free_human: string;
+  chunk_size_bytes: number;
+  telegram_direct_limit_mb: number;
+  telegram_configured: boolean;
+  telegram_inbound_dedicated: boolean;
+}
+
+export interface FleetSystemInfo {
+  id: string;
+  name: string;
+  host: string;
+  status: string;
+  cpu_pct: number;
+  mem_pct: number;
+  disk_pct: number;
+  uptime_s: number;
+  cores: number;
+  agent_version: string;
+}
+
+export interface WebWatcherItem {
+  id: string;
+  label: string;
+  url: string;
+  selector_keyword: string;
+  check_interval_min: number;
+  notify_telegram: number;
+  enabled: number;
+  last_status: number;
+  last_excerpt: string;
+  last_checked_at: string;
+  last_changed_at: string;
+  change_count: number;
+  last_error: string;
+}
+
+export interface HubOverviewResponse {
+  ok: boolean;
+  fleet: {
+    ok: boolean;
+    beszel_url: string;
+    source: string;
+    error: string;
+    systems: FleetSystemInfo[];
+    alerts: Array<{ severity: string; system: string; message: string }>;
+    checked_at: string;
+  };
+  kulon: {
+    ok: boolean;
+    region: string;
+    cache: { present: boolean; updated_at: string; courses: number; pending_items: number };
+    live_probe: { checked: boolean; reachable?: boolean; http_status?: number; cloudflare_blocked?: boolean; error?: string };
+  };
+  watchers: { watchers: WebWatcherItem[]; total: number };
+  renewals: {
+    ok: boolean;
+    urgent_count: number;
+    upcoming_count: number;
+    rotation_due_count: number;
+    urgent: Array<{ id: string; title: string; category: string; expires_at: string; days_until_expiry: number | null }>;
+    upcoming: Array<{ id: string; title: string; category: string; expires_at: string; days_until_expiry: number | null }>;
+    rotation_due: Array<{ id: string; title: string; category: string }>;
+  };
 }

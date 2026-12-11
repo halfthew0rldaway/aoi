@@ -11,6 +11,8 @@ BRIDGE_DIR = Path(__file__).resolve().parents[1]
 
 DOMAIN_ENGINES = [
     "ai_leaderboard.py",
+    "automation_hub.py",
+    "beam_engine.py",
     "brain_notes.py",
     "campus_engine.py",
     "compute_mesh.py",
@@ -76,6 +78,12 @@ REQUIRED_API_CONTRACTS: set[tuple[str, str]] = {
     ("/api/vault/items", "POST"),
     ("/api/vault/items/{item_id}/reveal", "POST"),
     ("/api/vault/audit", "GET"),
+    ("/api/beam/status", "GET"),
+    ("/api/beam/items", "GET"),
+    ("/api/beam/uploads/init", "POST"),
+    ("/api/beam/snippet", "POST"),
+    ("/api/hub/overview", "GET"),
+    ("/api/hub/watchers", "GET"),
 }
 
 

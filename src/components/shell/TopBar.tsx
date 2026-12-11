@@ -98,6 +98,7 @@ const SURFACE_TITLES: Record<ActiveSurface, string> = {
   council: "Council War Room",
   drive: "Google Drive & Workspace",
   vault: "Credentials Vault",
+  beam: "AOI Beam & Autopilot",
   capabilities: "Capabilities & Plugins",
 };
 
@@ -109,6 +110,7 @@ const SURFACE_SHORT_TITLES: Record<ActiveSurface, string> = {
   council: "Council",
   drive: "Drive",
   vault: "Vault",
+  beam: "Beam",
   capabilities: "Capabilities",
 };
 
