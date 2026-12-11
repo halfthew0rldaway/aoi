@@ -353,6 +353,14 @@ export function FridayChatView({
   const [engineDrawerOpen, setEngineDrawerOpen] = React.useState(false);
   const [voiceOpen, setVoiceOpen] = React.useState(false);
   const [handsFree, setHandsFree] = React.useState(true);
+  const voiceOpenRef = React.useRef(voiceOpen);
+  const handsFreeRef = React.useRef(handsFree);
+  React.useEffect(() => {
+    voiceOpenRef.current = voiceOpen;
+  }, [voiceOpen]);
+  React.useEffect(() => {
+    handsFreeRef.current = handsFree;
+  }, [handsFree]);
   const [activeArtifact, setActiveArtifact] =
     React.useState<ArtifactPreviewSelection | null>(null);
   const [artifactDraft, setArtifactDraft] = React.useState<import("@/types/nexus").ChatDraft | null>(null);
@@ -375,6 +383,15 @@ export function FridayChatView({
       void sendMessageRef.current?.(spokenText, { fromVoice: true });
     },
   });
+
+  // Isolate voice playback sessions across conversation switches
+  const prevVoiceThreadRef = React.useRef(activeThreadId);
+  React.useEffect(() => {
+    if (prevVoiceThreadRef.current !== activeThreadId) {
+      prevVoiceThreadRef.current = activeThreadId;
+      voice.resetVoiceSession(activeThreadId);
+    }
+  }, [activeThreadId, voice.resetVoiceSession]);
 
   // Track browser online/offline status for immediate fallback UX
   React.useEffect(() => {
@@ -793,7 +810,7 @@ export function FridayChatView({
       };
 
       const finishVoiceCallback = () => {
-        if (voiceOpen && handsFree && voice.sttSupported) {
+        if (voiceOpenRef.current && handsFreeRef.current && voice.sttSupported) {
           void voice.startListening();
         }
       };
@@ -906,9 +923,12 @@ export function FridayChatView({
                 setActiveArtifact(htmlOrSvg);
               }
 
-              // Single consistent voice synthesis per reply to keep voice identity & tone steady
-              if (shouldAutoSpeak) {
-                voice.speak(finalContent, finishVoiceCallback);
+              // Single consistent voice synthesis per reply with responseId deduplication & session isolation
+              if (shouldAutoSpeak && (voiceOpenRef.current || Boolean(opts?.fromVoice))) {
+                voice.speak(finalContent, finishVoiceCallback, {
+                  responseId: assistantId,
+                  sessionId: threadId,
+                });
               }
             }
           },
@@ -2117,7 +2137,11 @@ export function FridayChatView({
         engineLabel={engineLabel}
         onSendMessage={(text) => void handleSendMessage(text, { fromVoice: true })}
         onStopGeneration={handleStopGeneration}
-        onClose={() => setVoiceOpen(false)}
+        onClose={() => {
+          voice.stopListening();
+          voice.stopSpeaking("voice_overlay_closed");
+          setVoiceOpen(false);
+        }}
       />
 
       {/* Engine, Failover & Backup Drawer */}

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
+import logging
 import os
 import re
 import shutil
@@ -41,6 +42,7 @@ _ID_HINT_RE = re.compile(
 )
 
 # Circuit breakers & short-lived TTS cache to prevent free-tier 429 voice flip-flopping
+_VOICE_LOG = logging.getLogger("aoi.voice")
 _GEMINI_TTS_COOLDOWN_UNTIL = 0.0
 _GEMINI_STT_COOLDOWN_UNTIL = 0.0
 _GEMINI_TTS_LOCK = asyncio.Lock()
@@ -160,7 +162,12 @@ async def _synthesize_gemini_tts(
                         json=payload,
                     )
                     if resp.status_code in (401, 403, 429):
-                        _GEMINI_TTS_COOLDOWN_UNTIL = time.monotonic() + 90.0
+                        _GEMINI_TTS_COOLDOWN_UNTIL = time.monotonic() + 180.0
+                        _VOICE_LOG.warning(
+                            "voice_tts_gemini_cooldown status=%s voice=%s cooldown_s=180",
+                            resp.status_code,
+                            voice_name,
+                        )
                         return None
                     if resp.status_code != 200:
                         continue
@@ -244,6 +251,11 @@ async def synthesize_speech_with_meta(
                 meta = {"engine": "edge", "voice_id": chosen_edge}
                 if fallback_from:
                     meta["fallback_from"] = fallback_from
+                    _VOICE_LOG.info(
+                        "voice_tts_fallback_activated from=%s to=%s engine=edge",
+                        fallback_from,
+                        chosen_edge,
+                    )
                 result = (bytes(buf), "audio/mpeg", meta)
                 _TTS_CACHE[cache_key] = result
                 if len(_TTS_CACHE) > _TTS_CACHE_MAX:
