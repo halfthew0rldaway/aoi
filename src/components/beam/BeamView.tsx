@@ -430,40 +430,40 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
   };
 
   return (
-    <div onPaste={handleUniversalPaste} className="mx-auto flex w-full max-w-[1440px] flex-col gap-4 p-4 sm:p-6">
+    <div onPaste={handleUniversalPaste} className="flex min-h-full w-full flex-1 flex-col gap-5 p-5 sm:p-6 lg:px-8">
       {/* Header + Sub-Tab Switcher */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-white/[0.08] bg-[#0e0e12] p-4">
-        <div className="flex items-center gap-3">
-          <div className="flex size-10 items-center justify-center rounded-lg border border-sky-500/25 bg-sky-500/10 text-sky-400">
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-white/[0.08] bg-[#0e0e12] p-5">
+        <div className="flex items-center gap-3.5">
+          <div className="flex size-11 items-center justify-center rounded-xl border border-sky-500/25 bg-sky-500/10 text-sky-400">
             <Radio className="size-5" />
           </div>
           <div>
-            <h1 className="text-base font-semibold text-[#ededec]">AOI Beam & Autopilot</h1>
-            <p className="text-xs text-[#8e8e93]">
+            <h1 className="text-lg font-semibold text-[#ededec]">AOI Beam & Autopilot</h1>
+            <p className="mt-0.5 text-[13px] text-[#8e8e93]">
               2-Way Resumable AirDrop (AOI ⇄ Telegram) · Signed Share Links · Multi-VPS Fleet & Renewal Radar
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 rounded-lg border border-white/[0.08] bg-[#141419] p-1">
+        <div className="flex items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#141419] p-1">
           <button
             type="button"
             onClick={() => setTab("beam")}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+            className={`inline-flex h-9 items-center gap-2 rounded-lg px-4 text-[13px] font-medium transition-colors ${
               tab === "beam" ? "bg-sky-500/20 text-sky-200" : "text-[#8e8e93] hover:text-white"
             }`}
           >
-            <UploadCloud className="size-3.5" />
+            <UploadCloud className="size-4" />
             <span>Beam Transfer</span>
           </button>
           <button
             type="button"
             onClick={() => setTab("radar")}
-            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+            className={`inline-flex h-9 items-center gap-2 rounded-lg px-4 text-[13px] font-medium transition-colors ${
               tab === "radar" ? "bg-emerald-500/20 text-emerald-200" : "text-[#8e8e93] hover:text-white"
             }`}
           >
-            <Server className="size-3.5" />
+            <Server className="size-4" />
             <span>Fleet, Watchers & Renewals</span>
           </button>
         </div>
@@ -490,33 +490,33 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
         <>
           {/* Storage & Sync Bar */}
           {status && (
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-              <div className="rounded-md border border-white/[0.08] bg-[#0e0e12] px-3 py-2">
-                <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">Beam Storage</div>
-                <div className="mt-0.5 font-mono text-sm font-semibold text-[#ededec]">
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+              <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-4 py-3">
+                <div className="text-[11px] uppercase tracking-wider text-[#8e8e93]">Beam Storage</div>
+                <div className="mt-1 font-mono text-base font-semibold text-[#ededec]">
                   {status.used_human} / {status.quota_human}
                 </div>
               </div>
-              <div className="rounded-md border border-white/[0.08] bg-[#0e0e12] px-3 py-2">
-                <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">VPS Free Disk</div>
-                <div className="mt-0.5 font-mono text-sm font-semibold text-emerald-400">{status.disk_free_human}</div>
+              <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-4 py-3">
+                <div className="text-[11px] uppercase tracking-wider text-[#8e8e93]">VPS Free Disk</div>
+                <div className="mt-1 font-mono text-base font-semibold text-emerald-400">{status.disk_free_human}</div>
               </div>
-              <div className="rounded-md border border-white/[0.08] bg-[#0e0e12] px-3 py-2">
-                <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">AOI → Telegram</div>
-                <div className="mt-0.5 font-mono text-sm font-semibold text-sky-300">{status.to_telegram_count}</div>
+              <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-4 py-3">
+                <div className="text-[11px] uppercase tracking-wider text-[#8e8e93]">AOI → Telegram</div>
+                <div className="mt-1 font-mono text-xl font-semibold text-sky-300">{status.to_telegram_count}</div>
               </div>
-              <div className="rounded-md border border-white/[0.08] bg-[#0e0e12] px-3 py-2">
-                <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">From Telegram</div>
-                <div className="mt-0.5 font-mono text-sm font-semibold text-violet-300">{status.from_telegram_count}</div>
+              <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-4 py-3">
+                <div className="text-[11px] uppercase tracking-wider text-[#8e8e93]">From Telegram</div>
+                <div className="mt-1 font-mono text-xl font-semibold text-violet-300">{status.from_telegram_count}</div>
               </div>
-              <div className="flex items-center justify-end">
+              <div className="flex items-stretch">
                 <button
                   type="button"
                   disabled={syncingTg}
                   onClick={() => void handleSyncTelegram()}
-                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-violet-500/35 bg-violet-500/15 px-3 py-2.5 text-xs font-medium text-violet-200 hover:bg-violet-500/25 disabled:opacity-50"
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-violet-500/35 bg-violet-500/15 px-4 py-3 text-[13px] font-medium text-violet-200 hover:bg-violet-500/25 disabled:opacity-50"
                 >
-                  <RefreshCw className={`size-3.5 ${syncingTg ? "animate-spin" : ""}`} />
+                  <RefreshCw className={`size-4 ${syncingTg ? "animate-spin" : ""}`} />
                   <span>{syncingTg ? "Syncing..." : "Pull from Telegram"}</span>
                 </button>
               </div>
@@ -524,7 +524,7 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
           )}
 
           {/* Drag & Drop Upload Zone + Quick Snippet Beam */}
-          <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
             <div
               onDragOver={(e) => {
                 e.preventDefault();
@@ -536,7 +536,7 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                 setDragOver(false);
                 handleFiles(e.dataTransfer.files);
               }}
-              className={`flex flex-col justify-between gap-3 rounded-xl border-2 border-dashed p-5 transition-colors lg:col-span-7 ${
+              className={`flex min-h-[260px] flex-col justify-between gap-4 rounded-xl border-2 border-dashed p-6 transition-colors lg:col-span-6 ${
                 dragOver
                   ? "border-sky-400 bg-sky-500/10"
                   : "border-white/[0.14] bg-[#0e0e12] hover:border-white/[0.25]"
@@ -603,7 +603,7 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
             {/* Universal Text / Code / Prompt / HTML / JSON Beam */}
             <form
               onSubmit={(e) => void handleSendSnippet(e)}
-              className="flex flex-col justify-between gap-2 rounded-xl border border-white/[0.08] bg-[#0e0e12] p-4 lg:col-span-5"
+              className="flex min-h-[260px] flex-col justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0e0e12] p-5 lg:col-span-6"
             >
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-1.5 font-medium text-[#ededec]">
@@ -738,10 +738,11 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
           </div>
 
           {/* Items List */}
-          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+          <div className="grid flex-1 content-start grid-cols-1 gap-3.5 md:grid-cols-2 xl:grid-cols-3">
             {!loading && items.length === 0 ? (
-              <div className="col-span-full rounded-lg border border-dashed border-white/[0.1] bg-[#0e0e12] p-8 text-center text-xs text-[#636366]">
-                {showTrash ? "Beam Trash is empty." : "No beamed files or snippets yet. Drop a file above or pull from Telegram!"}
+              <div className="col-span-full flex min-h-[220px] flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-white/[0.1] bg-[#0e0e12] p-10 text-center text-sm text-[#636366]">
+                <UploadCloud className="size-9 text-[#3f3f46]" />
+                <p>{showTrash ? "Beam Trash is empty." : "No beamed files or snippets yet. Drop a file, paste with Ctrl+V, or pull from Telegram!"}</p>
               </div>
             ) : (
               items.map((item) => {

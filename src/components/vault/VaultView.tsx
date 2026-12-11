@@ -501,22 +501,22 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
   }, [selectedItem]);
 
   return (
-    <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-4 p-4 sm:p-6">
+    <div className="flex min-h-full w-full flex-1 flex-col gap-5 p-5 sm:p-6 lg:px-8">
       {/* Header & Security Health Strip */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-white/[0.08] bg-[#0e0e12] p-4">
-        <div className="flex items-center gap-3">
-          <div className="flex size-10 items-center justify-center rounded-lg border border-emerald-500/25 bg-emerald-500/10 text-emerald-400">
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-white/[0.08] bg-[#0e0e12] p-5">
+        <div className="flex items-center gap-3.5">
+          <div className="flex size-11 items-center justify-center rounded-xl border border-emerald-500/25 bg-emerald-500/10 text-emerald-400">
             <KeyRound className="size-5" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-base font-semibold text-[#ededec]">Credentials Vault</h1>
-              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] text-emerald-300">
-                <ShieldCheck className="size-3" />
+            <div className="flex items-center gap-2.5">
+              <h1 className="text-lg font-semibold text-[#ededec]">Credentials Vault</h1>
+              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[11px] text-emerald-300">
+                <ShieldCheck className="size-3.5" />
                 {status?.encryption_backend ?? "encrypted"}
               </span>
             </div>
-            <p className="text-xs text-[#8e8e93]">
+            <p className="mt-0.5 text-[13px] text-[#8e8e93]">
               Encrypted at rest · Zero-leak list API · Auto-hide 30s · Secret version history · Isolated from LLM chat
             </p>
           </div>
@@ -526,9 +526,9 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
           <button
             type="button"
             onClick={() => void openAuditDrawer()}
-            className="inline-flex items-center gap-1.5 rounded-md border border-white/[0.1] bg-[#141419] px-3 py-1.5 text-xs text-[#c7c7cc] hover:border-white/[0.22] hover:text-white"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#141419] px-3.5 text-[13px] text-[#c7c7cc] hover:border-white/[0.22] hover:text-white"
           >
-            <History className="size-3.5" />
+            <History className="size-4" />
             <span>Audit Log</span>
           </button>
           <button
@@ -537,17 +537,17 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
               setBackupMsg(null);
               setBackupOpen(true);
             }}
-            className="inline-flex items-center gap-1.5 rounded-md border border-white/[0.1] bg-[#141419] px-3 py-1.5 text-xs text-[#c7c7cc] hover:border-white/[0.22] hover:text-white"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#141419] px-3.5 text-[13px] text-[#c7c7cc] hover:border-white/[0.22] hover:text-white"
           >
-            <Download className="size-3.5" />
+            <Download className="size-4" />
             <span>Encrypted Backup</span>
           </button>
           <button
             type="button"
             onClick={() => openCreateModal()}
-            className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/25"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-4 text-[13px] font-medium text-emerald-200 hover:bg-emerald-500/25"
           >
-            <Plus className="size-3.5" />
+            <Plus className="size-4" />
             <span>Add Credential</span>
           </button>
         </div>
@@ -555,44 +555,44 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
 
       {/* Health Warnings */}
       {status && (
-        <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-          <div className="rounded-md border border-white/[0.08] bg-[#0e0e12] px-3 py-2">
-            <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">Active Items</div>
-            <div className="mt-0.5 font-mono text-lg font-semibold text-[#ededec]">{status.total_active}</div>
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-5">
+          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-4 py-3">
+            <div className="text-[11px] uppercase tracking-wider text-[#8e8e93]">Active Items</div>
+            <div className="mt-1 font-mono text-2xl font-semibold text-[#ededec]">{status.total_active}</div>
           </div>
-          <div className="rounded-md border border-white/[0.08] bg-[#0e0e12] px-3 py-2">
-            <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">Expiring / Expired</div>
+          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-4 py-3">
+            <div className="text-[11px] uppercase tracking-wider text-[#8e8e93]">Expiring / Expired</div>
             <div
-              className={`mt-0.5 font-mono text-lg font-semibold ${
+              className={`mt-1 font-mono text-2xl font-semibold ${
                 status.health.expired + status.health.expiring_soon > 0 ? "text-amber-400" : "text-emerald-400"
               }`}
             >
               {status.health.expired + status.health.expiring_soon}
             </div>
           </div>
-          <div className="rounded-md border border-white/[0.08] bg-[#0e0e12] px-3 py-2">
-            <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">Rotation Overdue</div>
+          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-4 py-3">
+            <div className="text-[11px] uppercase tracking-wider text-[#8e8e93]">Rotation Overdue</div>
             <div
-              className={`mt-0.5 font-mono text-lg font-semibold ${
+              className={`mt-1 font-mono text-2xl font-semibold ${
                 status.health.rotation_overdue > 0 ? "text-amber-400" : "text-emerald-400"
               }`}
             >
               {status.health.rotation_overdue}
             </div>
           </div>
-          <div className="rounded-md border border-white/[0.08] bg-[#0e0e12] px-3 py-2">
-            <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">Weak / Reused PW</div>
+          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-4 py-3">
+            <div className="text-[11px] uppercase tracking-wider text-[#8e8e93]">Weak / Reused PW</div>
             <div
-              className={`mt-0.5 font-mono text-lg font-semibold ${
+              className={`mt-1 font-mono text-2xl font-semibold ${
                 status.health.weak_passwords + status.health.reused_passwords > 0 ? "text-rose-400" : "text-emerald-400"
               }`}
             >
               {status.health.weak_passwords} / {status.health.reused_passwords}
             </div>
           </div>
-          <div className="rounded-md border border-white/[0.08] bg-[#0e0e12] px-3 py-2">
-            <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">Trash (Recoverable)</div>
-            <div className="mt-0.5 font-mono text-lg font-semibold text-[#c7c7cc]">{status.trash_count}</div>
+          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-4 py-3">
+            <div className="text-[11px] uppercase tracking-wider text-[#8e8e93]">Trash (Recoverable)</div>
+            <div className="mt-1 font-mono text-2xl font-semibold text-[#c7c7cc]">{status.trash_count}</div>
           </div>
         </div>
       )}
@@ -610,22 +610,22 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
       )}
 
       {/* Search & Filters */}
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative min-w-[220px] flex-1">
-          <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-[#8e8e93]" />
+      <div className="flex flex-wrap items-center gap-2.5">
+        <div className="relative min-w-[260px] flex-1">
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-[#8e8e93]" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search title, IP, email, username, provider, tag..."
-            className="w-full rounded-md border border-white/[0.1] bg-[#0e0e12] py-1.5 pl-9 pr-3 text-xs text-[#ededec] placeholder:text-[#636366] focus:border-emerald-500/50 focus:outline-none"
+            className="h-10 w-full rounded-lg border border-white/[0.1] bg-[#0e0e12] pl-10 pr-3.5 text-[13px] text-[#ededec] placeholder:text-[#636366] focus:border-emerald-500/50 focus:outline-none"
           />
         </div>
         <select
           aria-label="Category filter"
           value={category}
           onChange={(e) => setCategory(e.target.value)}
-          className="rounded-md border border-white/[0.1] bg-[#0e0e12] px-2.5 py-1.5 text-xs text-[#ededec]"
+          className="h-10 rounded-lg border border-white/[0.1] bg-[#0e0e12] px-3 text-[13px] text-[#ededec]"
         >
           <option value="all">All Categories</option>
           {Object.entries(CATEGORY_META).map(([key, meta]) => (
@@ -638,7 +638,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
           aria-label="Environment filter"
           value={environment}
           onChange={(e) => setEnvironment(e.target.value)}
-          className="rounded-md border border-white/[0.1] bg-[#0e0e12] px-2.5 py-1.5 text-xs text-[#ededec]"
+          className="h-10 rounded-lg border border-white/[0.1] bg-[#0e0e12] px-3 text-[13px] text-[#ededec]"
         >
           <option value="all">All Envs</option>
           <option value="prod">prod</option>
@@ -650,49 +650,49 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
         <button
           type="button"
           onClick={() => setOnlyPinned((p) => !p)}
-          className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-xs ${
+          className={`inline-flex h-10 items-center gap-1.5 rounded-lg border px-3 text-[13px] ${
             onlyPinned
               ? "border-amber-500/40 bg-amber-500/15 text-amber-200"
               : "border-white/[0.1] bg-[#0e0e12] text-[#8e8e93] hover:text-white"
           }`}
         >
-          <Pin className="size-3" />
+          <Pin className="size-3.5" />
           <span>Pinned</span>
         </button>
         <button
           type="button"
           onClick={() => setShowTrash((t) => !t)}
-          className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-xs ${
+          className={`inline-flex h-10 items-center gap-1.5 rounded-lg border px-3 text-[13px] ${
             showTrash
               ? "border-rose-500/40 bg-rose-500/15 text-rose-200"
               : "border-white/[0.1] bg-[#0e0e12] text-[#8e8e93] hover:text-white"
           }`}
         >
-          <Trash2 className="size-3" />
+          <Trash2 className="size-3.5" />
           <span>Trash ({status?.trash_count ?? 0})</span>
         </button>
         <button
           type="button"
           onClick={() => void loadVault()}
           aria-label="Refresh vault"
-          className="rounded-md border border-white/[0.1] bg-[#0e0e12] p-1.5 text-[#8e8e93] hover:text-white"
+          className="flex size-10 items-center justify-center rounded-lg border border-white/[0.1] bg-[#0e0e12] text-[#8e8e93] hover:text-white"
         >
-          <RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />
+          <RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} />
         </button>
       </div>
 
-      {/* Main Split View: List + Inspector */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+      {/* Main Split View: Full-Height List + Inspector */}
+      <div className="grid min-h-[520px] flex-1 grid-cols-1 gap-5 lg:grid-cols-12">
         {/* Left List */}
-        <div className="flex flex-col gap-2 lg:col-span-5">
+        <div className="flex flex-col gap-2.5 rounded-xl border border-white/[0.08] bg-[#0e0e12] p-3.5 lg:col-span-5 xl:col-span-4">
           {!loading && items.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-3 rounded-lg border border-dashed border-white/[0.12] bg-[#0e0e12] p-8 text-center">
-              <Lock className="size-8 text-[#636366]" />
+            <div className="flex flex-1 flex-col items-center justify-center gap-3.5 rounded-lg border border-dashed border-white/[0.12] bg-[#09090b]/60 p-8 text-center">
+              <Lock className="size-10 text-[#636366]" />
               <div>
-                <p className="text-sm font-medium text-[#ededec]">
+                <p className="text-sm font-semibold text-[#ededec]">
                   {showTrash ? "Trash is empty" : "No credentials stored yet"}
                 </p>
-                <p className="mt-1 text-xs text-[#8e8e93]">
+                <p className="mt-1.5 max-w-xs text-[13px] leading-relaxed text-[#8e8e93]">
                   Store VPS IPs, SSH keys, emails, API tokens, DB URIs, domains, or any custom secret — encrypted at rest.
                 </p>
               </div>
@@ -700,9 +700,9 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                 <button
                   type="button"
                   onClick={() => openCreateModal("vps_server")}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs text-emerald-200 hover:bg-emerald-500/25"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-4 text-[13px] font-medium text-emerald-200 hover:bg-emerald-500/25"
                 >
-                  <Plus className="size-3.5" />
+                  <Plus className="size-4" />
                   <span>Add First Credential</span>
                 </button>
               )}
@@ -764,10 +764,11 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
         </div>
 
         {/* Right Detail Inspector */}
-        <div className="rounded-lg border border-white/[0.08] bg-[#0e0e12] p-4 lg:col-span-7">
+        <div className="flex flex-col rounded-xl border border-white/[0.08] bg-[#0e0e12] p-6 lg:col-span-7 xl:col-span-8">
           {!selectedItem ? (
-            <div className="flex h-64 items-center justify-center text-xs text-[#636366]">
-              Select a credential to inspect metadata or reveal encrypted secrets.
+            <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-sm text-[#636366]">
+              <ShieldCheck className="size-9 text-[#3f3f46]" />
+              <p>Select a credential to inspect metadata or reveal encrypted secrets.</p>
             </div>
           ) : (
             <div className="flex flex-col gap-4">
