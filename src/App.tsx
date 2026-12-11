@@ -244,6 +244,9 @@ export function App() {
       BeamView: React.lazy(
         () => import("@/components/beam/BeamView"),
       ),
+      ControlCenterView: React.lazy(
+        () => import("@/components/control/ControlCenterView"),
+      ),
     }),
     [surfaceLoadAttempt],
   );
@@ -256,6 +259,7 @@ export function App() {
     GoogleDriveView,
     VaultView,
     BeamView,
+    ControlCenterView,
   } = secondarySurfaces;
   const [knowledgeFilter, setKnowledgeFilter] =
     React.useState<KnowledgeFilter>("all");
@@ -735,6 +739,7 @@ export function App() {
     drive: "Google Drive",
     vault: "Vault",
     beam: "Beam",
+    control: "Token & Ops",
     capabilities: "Capabilities",
   }[activeSurface === "chat" ? "situation" : activeSurface];
 
@@ -811,6 +816,10 @@ export function App() {
 
     if (activeSurface === "beam") {
       return <BeamView onAuthRequired={handleAuthRequired} />;
+    }
+
+    if (activeSurface === "control") {
+      return <ControlCenterView onAuthRequired={handleAuthRequired} />;
     }
 
     if (activeSurface === "capabilities") {

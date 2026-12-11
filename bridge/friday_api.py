@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from api import (
-    routes_artifacts, routes_beam, routes_chat, routes_core, routes_google,
+    routes_artifacts, routes_beam, routes_chat, routes_control, routes_core, routes_google,
     routes_hub, routes_intel, routes_learning, routes_mesh, routes_ops,
     routes_personal_os, routes_vault, routes_web,
 )
@@ -158,21 +158,15 @@ def create_app(
                 await asyncio.sleep(45)
                 while True:
                     try:
-                        await run_autonomous_personal_os_cycle(
-                            ops_engine=ctx.ops_engine,
-                            personal_os=ctx.personal_os,
-                            proactive_engine=ctx.proactive_engine,
-                            learning_engine=ctx.learning_engine,
-                            store=ctx.store,
-                            compute_mesh=ctx.compute_mesh,
-                            intel_engine=ctx.intel_engine,
-                            second_brain=ctx.second_brain,
-                            vector_engine=ctx.vector_engine,
-                            google_workspace=ctx.google_workspace,
-                        )
+                        assert ctx.control_center is not None and ctx.token_ledger is not None
+                        allowed, _ = ctx.control_center.should_run_now("personal_os_cycle", today_tokens_by_source=ctx.token_ledger.get_today_tokens_by_source())
+                        if allowed:
+                            t0 = ctx.control_center.mark_run_started("personal_os_cycle")
+                            await run_autonomous_personal_os_cycle(ops_engine=ctx.ops_engine, personal_os=ctx.personal_os, proactive_engine=ctx.proactive_engine, learning_engine=ctx.learning_engine, store=ctx.store, compute_mesh=ctx.compute_mesh, intel_engine=ctx.intel_engine, second_brain=ctx.second_brain, vector_engine=ctx.vector_engine, google_workspace=ctx.google_workspace)
+                            ctx.control_center.mark_run_finished("personal_os_cycle", t0, ok=True, note="scheduled cycle")
                     except Exception:
                         pass
-                    await asyncio.sleep(900)
+                    await asyncio.sleep(ctx.control_center.get_interval_seconds("personal_os_cycle", 900))
 
             if env_bool("FRIDAY_WARM_VECTORS_ON_STARTUP", False):
                 bg_tasks.append(asyncio.create_task(_warm_vectors()))
@@ -213,7 +207,7 @@ def create_app(
         )
 
     for module in (
-        routes_artifacts, routes_beam, routes_chat, routes_core, routes_google,
+        routes_artifacts, routes_beam, routes_chat, routes_control, routes_core, routes_google,
         routes_hub, routes_intel, routes_ops, routes_learning, routes_mesh,
         routes_vault, routes_web, routes_personal_os,
     ):

@@ -53,6 +53,7 @@ const SURFACES: readonly { id: ActiveSurface; label: string; meta: string }[] = 
   { id: "drive", label: "Google Drive & Workspace", meta: "College Workspace & Personal 5 TB Drive" },
   { id: "vault", label: "Credentials Vault", meta: "Encrypted VPS, Emails, API Keys, SSH & Backups" },
   { id: "beam", label: "AOI Beam & Autopilot", meta: "2-Way AirDrop (AOI ⇄ Telegram), Fleet Radar, Watchers & Renewals" },
+  { id: "control", label: "Token Usage & Core Ops Control", meta: "LLM Token Analytics, Active-Hours Scheduler & Pause/Resume Engines" },
   { id: "capabilities", label: "Capabilities & Plugins", meta: "AOI Native, OpenClaw Plugins, Skills & Policy" },
 ];
 

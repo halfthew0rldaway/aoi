@@ -8,6 +8,7 @@ import {
   Cpu,
   EyeOff,
   Gamepad2,
+  Gauge,
   HardDrive,
   KeyRound,
   Laptop,
@@ -97,6 +98,7 @@ const SURFACE_ITEMS: readonly {
   { id: "drive", label: "Google Drive", icon: HardDrive },
   { id: "vault", label: "Vault", icon: KeyRound },
   { id: "beam", label: "Beam", icon: Radio },
+  { id: "control", label: "Token & Ops", icon: Gauge },
   { id: "capabilities", label: "Capabilities", icon: Blocks },
 ];
 

@@ -16,6 +16,7 @@ DOMAIN_ENGINES = [
     "brain_notes.py",
     "campus_engine.py",
     "compute_mesh.py",
+    "control_center.py",
     "google_workspace.py",
     "intel_engine.py",
     "learning_engine.py",
@@ -84,6 +85,9 @@ REQUIRED_API_CONTRACTS: set[tuple[str, str]] = {
     ("/api/beam/snippet", "POST"),
     ("/api/hub/overview", "GET"),
     ("/api/hub/watchers", "GET"),
+    ("/api/control/overview", "GET"),
+    ("/api/control/freeze-all", "POST"),
+    ("/api/control/resume-all", "POST"),
 }
 
 

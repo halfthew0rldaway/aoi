@@ -7,7 +7,8 @@ export type ActiveSurface =
   | "capabilities"
   | "drive"
   | "vault"
-  | "beam";
+  | "beam"
+  | "control";
 
 export type KnowledgeFilter = "all" | "rules" | "edges" | "skills" | "dreams" | "notes";
 
@@ -2807,4 +2808,64 @@ export interface HubOverviewResponse {
     upcoming: Array<{ id: string; title: string; category: string; expires_at: string; days_until_expiry: number | null }>;
     rotation_due: Array<{ id: string; title: string; category: string }>;
   };
+}
+
+export interface ControlFeatureItem {
+  feature_id: string;
+  function_name: string;
+  human_name: string;
+  human_desc: string;
+  category: string;
+  uses_llm_tokens: boolean;
+  token_sources: string[];
+  can_run_now: boolean;
+  enabled: boolean;
+  live_state: "running" | "active" | "sleeping" | "paused" | "budget_capped";
+  in_schedule_window: boolean;
+  schedule_enabled: boolean;
+  active_start_wib: string;
+  active_end_wib: string;
+  days_of_week: string[];
+  interval_minutes: number;
+  daily_token_cap: number;
+  tokens_today: number;
+  tokens_month: number;
+  uptime_seconds: number;
+  last_started_at: string;
+  paused_at: string;
+  paused_reason: string;
+  last_run_at: string;
+  last_run_duration_ms: number;
+  last_run_status: string;
+  last_run_note: string;
+  total_runs: number;
+  total_runtime_seconds: number;
+}
+
+export interface ControlTimelineDay {
+  date_wib: string;
+  turns: number;
+  prompt_tokens: number;
+  cached_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  total_latency_ms: number;
+}
+
+export interface ControlOverviewResponse {
+  ok: boolean;
+  usage: {
+    date_wib: string;
+    month_wib: string;
+    today: { turns: number; prompt_tokens: number; cached_tokens: number; completion_tokens: number; total_tokens: number };
+    month: { turns: number; prompt_tokens: number; cached_tokens: number; completion_tokens: number; total_tokens: number };
+    all_time: { turns: number; prompt_tokens: number; cached_tokens: number; completion_tokens: number; total_tokens: number };
+    by_source_month: Array<{ source: string; turns: number; total_tokens: number }>;
+    by_model_month: Array<{ model: string; provider: string; turns: number; total_tokens: number }>;
+  };
+  timeline: ControlTimelineDay[];
+  features: ControlFeatureItem[];
+  events: Array<{ id: number; feature_id: string; action: string; detail: string; created_at: string }>;
+  intel_scheduler_running: boolean;
+  browser_enabled: boolean;
 }

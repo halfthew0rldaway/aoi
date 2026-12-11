@@ -474,3 +474,68 @@ class TokenUsageLedger:
             "by_model_month": [dict(r) for r in by_model_rows],
             "recent_events": [dict(r) for r in recent_rows],
         }
+
+    def get_daily_timeline(self, *, days: int = 14) -> list[dict[str, Any]]:
+        """Return per-day (WIB) token usage and turns for the last `days` days."""
+        self.ensure_schema()
+        clamped = max(1, min(90, int(days)))
+        start_day = (_now_wib() - timedelta(days=clamped - 1)).strftime("%Y-%m-%d")
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT date_wib,
+                           COUNT(*) AS turns,
+                           COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens,
+                           COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                           COALESCE(SUM(completion_tokens), 0) AS completion_tokens,
+                           COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                           COALESCE(SUM(latency_ms), 0) AS total_latency_ms
+                    FROM token_usage_events
+                    WHERE date_wib >= ?
+                    GROUP BY date_wib
+                    ORDER BY date_wib ASC
+                    """,
+                    (start_day,),
+                ).fetchall()
+            finally:
+                conn.close()
+        by_day = {str(r["date_wib"]): dict(r) for r in rows}
+        out: list[dict[str, Any]] = []
+        base = _now_wib()
+        for offset in range(clamped - 1, -1, -1):
+            d = (base - timedelta(days=offset)).strftime("%Y-%m-%d")
+            row = by_day.get(d)
+            out.append(
+                {
+                    "date_wib": d,
+                    "turns": int(row["turns"]) if row else 0,
+                    "prompt_tokens": int(row["prompt_tokens"]) if row else 0,
+                    "cached_tokens": int(row["cached_tokens"]) if row else 0,
+                    "completion_tokens": int(row["completion_tokens"]) if row else 0,
+                    "total_tokens": int(row["total_tokens"]) if row else 0,
+                    "total_latency_ms": int(row["total_latency_ms"]) if row else 0,
+                }
+            )
+        return out
+
+    def get_today_tokens_by_source(self) -> dict[str, int]:
+        """Return `{source: total_tokens}` for today (WIB) for budget cap enforcement."""
+        self.ensure_schema()
+        today_str = _now_wib().strftime("%Y-%m-%d")
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT source, COALESCE(SUM(total_tokens), 0) AS total_tokens
+                    FROM token_usage_events
+                    WHERE date_wib = ?
+                    GROUP BY source
+                    """,
+                    (today_str,),
+                ).fetchall()
+            finally:
+                conn.close()
+        return {str(r["source"]): int(r["total_tokens"] or 0) for r in rows}

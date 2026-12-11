@@ -99,6 +99,7 @@ const SURFACE_TITLES: Record<ActiveSurface, string> = {
   drive: "Google Drive & Workspace",
   vault: "Credentials Vault",
   beam: "AOI Beam & Autopilot",
+  control: "Token Usage & Core Ops Control",
   capabilities: "Capabilities & Plugins",
 };
 
@@ -111,6 +112,7 @@ const SURFACE_SHORT_TITLES: Record<ActiveSurface, string> = {
   drive: "Drive",
   vault: "Vault",
   beam: "Beam",
+  control: "Token & Ops",
   capabilities: "Capabilities",
 };
 

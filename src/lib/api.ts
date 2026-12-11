@@ -2299,4 +2299,40 @@ export const nexusApi = {
   deleteHubWatcher(watcherId: string): Promise<{ ok: boolean }> {
     return requestJson(`/api/hub/watchers/${encodeURIComponent(watcherId)}`, { method: "DELETE" });
   },
+
+  // ── Token Usage & Ops Control Center ────────────────────────────────────
+  fetchControlOverview(days = 14): Promise<import("@/types/nexus").ControlOverviewResponse> {
+    return requestJson(`/api/control/overview?days=${days}`, {}, true);
+  },
+
+  patchControlFeature(
+    featureId: string,
+    payload: {
+      enabled?: boolean;
+      schedule_enabled?: boolean;
+      active_start_wib?: string;
+      active_end_wib?: string;
+      days_of_week?: string[];
+      interval_minutes?: number;
+      daily_token_cap?: number;
+      paused_reason?: string;
+    },
+  ): Promise<{ ok: boolean; feature: import("@/types/nexus").ControlFeatureItem }> {
+    return requestJson(`/api/control/features/${encodeURIComponent(featureId)}`, {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  runControlFeatureNow(featureId: string): Promise<{ ok: boolean; feature: import("@/types/nexus").ControlFeatureItem; note: string }> {
+    return requestJson(`/api/control/features/${encodeURIComponent(featureId)}/run`, { method: "POST" });
+  },
+
+  freezeAllBackground(): Promise<{ ok: boolean; paused: boolean; affected: string[] }> {
+    return requestJson("/api/control/freeze-all", { method: "POST" });
+  },
+
+  resumeAllBackground(): Promise<{ ok: boolean; paused: boolean; affected: string[] }> {
+    return requestJson("/api/control/resume-all", { method: "POST" });
+  },
 };
