@@ -30,6 +30,7 @@ import hmac
 import json
 import mimetypes
 import os
+import re
 import shutil
 import sqlite3
 import uuid
@@ -79,6 +80,130 @@ def _safe_filename(name: str) -> str:
 def _guess_mime(filename: str, fallback: str = "application/octet-stream") -> str:
     guessed, _ = mimetypes.guess_type(filename)
     return guessed or fallback
+
+
+_SCRIPT_BLOCK_RE = re.compile(r"<(script|iframe|object|embed|form|meta|base)\b[^>]*>.*?</\1>|<(script|iframe|object|embed|meta|base)\b[^>]*\/?>", re.S | re.I)
+_EVENT_ATTR_RE = re.compile(r"\s+on[a-z]+\s*=\s*(?:\"[^\"]*\"|'[^']*'|[^\s>]+)", re.I)
+_JS_URI_RE = re.compile(r"(href|src)\s*=\s*([\"'])\s*javascript:[^\"']*\2", re.I)
+_URL_ONLY_RE = re.compile(r"^(https?://\S+\s*)+$", re.I)
+
+
+def sanitize_rich_html(raw_html: str) -> str:
+    """Strip executable tags, inline event handlers, and javascript: URIs from pasted HTML."""
+    if not raw_html:
+        return ""
+    cleaned = _SCRIPT_BLOCK_RE.sub("", raw_html)
+    cleaned = _EVENT_ATTR_RE.sub("", cleaned)
+    cleaned = _JS_URI_RE.sub(r'\1="#"', cleaned)
+    return cleaned.strip()[:65536]
+
+
+def detect_snippet_format(text: str, rich_html: str = "", requested_format: str = "auto") -> tuple[str, str]:
+    """Return `(content_format, language)` for a beamed snippet.
+
+    Supported formats: `code`, `html`, `json`, `markdown`, `prompt`, `url`, `text`.
+    """
+    clean = text.strip()
+    req = (requested_format or "auto").strip().lower()
+    if req in {"code", "html", "json", "markdown", "prompt", "url", "text"}:
+        lang = _detect_code_language(clean) if req == "code" else (req if req in {"html", "json", "markdown"} else "")
+        return req, lang
+
+    if not clean:
+        return ("html", "html") if rich_html else ("text", "")
+
+    # 1. Valid JSON object/array
+    if (clean.startswith("{") and clean.endswith("}")) or (clean.startswith("[") and clean.endswith("]")):
+        try:
+            json.loads(clean)
+            return "json", "json"
+        except Exception:
+            pass
+
+    # 2. Pure URL(s)
+    if _URL_ONLY_RE.match(clean):
+        return "url", ""
+
+    # 3. Raw HTML document or snippet
+    lower = clean.lower()
+    if (
+        lower.startswith("<!doctype html")
+        or lower.startswith("<html")
+        or bool(re.search(r"<(div|section|article|main|header|footer|table|p|h[1-6]|span|style|body)\b[^>]*>", lower))
+    ):
+        return "html", "html"
+
+    # 4. Code detection
+    lang = _detect_code_language(clean)
+    if lang:
+        return "code", lang
+
+    # 5. AI Prompt / System Instruction detection
+    prompt_hits = sum(
+        1
+        for pat in (
+            r"\byou are (a|an|the)\b",
+            r"\bact as\b",
+            r"\bthink beyond\b",
+            r"\bsystem prompt\b",
+            r"\bdo not\b.*\binstead\b",
+            r"<(system|instructions|context|role)>",
+        )
+        if re.search(pat, lower)
+    )
+    if prompt_hits >= 2 or (prompt_hits >= 1 and len(clean) >= 180):
+        return "prompt", "markdown"
+
+    # 6. Markdown detection
+    if re.search(r"(^#{1,6}\s+|\n```|\n[-*]\s+\*\*|\|.+\|)", clean, re.M):
+        return "markdown", "markdown"
+
+    # 7. Rich HTML pasted from Word / Docs / Web -> preserve as formatted prose
+    if rich_html and "<" in rich_html:
+        return "html", "html"
+
+    return "text", ""
+
+
+def _detect_code_language(text: str) -> str:
+    if re.search(r"^\s*#!/usr/bin/env\s+(bash|sh|zsh|python)", text, re.M):
+        return "bash" if "sh" in text.splitlines()[0] else "python"
+    if re.search(r"^\s*(from\s+\S+\s+import|def\s+\w+\(|class\s+\w+.*:)", text, re.M):
+        return "python"
+    if re.search(r"^\s*(import\s+.*from\s+['\"]|export\s+(default\s+)?(function|const|interface|type)\s+)", text, re.M):
+        return "typescript" if re.search(r":\s*(string|number|boolean|Record<|Promise<)|\binterface\s+\w+", text) else "javascript"
+    if re.search(r"^\s*(SELECT|INSERT\s+INTO|CREATE\s+TABLE|UPDATE\s+\w+\s+SET)\b", text, re.M | re.I):
+        return "sql"
+    if re.search(r"^\s*(fn\s+\w+\(|pub\s+struct\s+|impl\s+\w+|use\s+\w+::)", text, re.M):
+        return "rust"
+    if re.search(r"^\s*(package\s+main|func\s+\w+\()", text, re.M):
+        return "go"
+    if re.search(r"^\s*(sudo\s+|docker\s+|systemctl\s+|git\s+|curl\s+|ssh\s+|npm\s+|pip\s+)", text, re.M):
+        return "bash"
+    if re.search(r"^\s*([.#]?[\w-]+\s*\{[^}]*:[^}]*;)", text, re.M | re.S):
+        return "css"
+    return ""
+
+
+def _snippet_extension(content_format: str, language: str) -> str:
+    ext_map = {
+        "python": ".py",
+        "typescript": ".ts",
+        "javascript": ".js",
+        "sql": ".sql",
+        "rust": ".rs",
+        "go": ".go",
+        "bash": ".sh",
+        "css": ".css",
+        "html": ".html",
+        "json": ".json",
+        "markdown": ".md",
+    }
+    if language in ext_map:
+        return ext_map[language]
+    if content_format in ext_map:
+        return ext_map[content_format]
+    return ".md" if content_format == "prompt" else ".txt"
 
 
 def _is_previewable(mime: str) -> bool:
@@ -175,6 +300,15 @@ class BeamTransferEngine:
                 );
                 """
             )
+            # Safe additive migrations for existing beam.db instances
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(beam_items)").fetchall()}
+            for col_name, col_def in (
+                ("content_format", "TEXT NOT NULL DEFAULT 'file'"),
+                ("language", "TEXT NOT NULL DEFAULT ''"),
+                ("rich_html", "TEXT NOT NULL DEFAULT ''"),
+            ):
+                if col_name not in cols:
+                    conn.execute(f"ALTER TABLE beam_items ADD COLUMN {col_name} {col_def}")
         self._initialized = True
 
     def _max_storage_bytes(self) -> int:
@@ -239,12 +373,19 @@ class BeamTransferEngine:
         return "https://168-110-201-48.sslip.io"
 
     def _row_to_dict(self, row: sqlite3.Row, *, shares: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+        snippet_text = row["snippet_text"] or ""
+        word_count = len(snippet_text.split()) if snippet_text else 0
         return {
             "id": row["id"],
             "kind": row["kind"],
             "direction": row["direction"],
             "filename": row["filename"],
             "mime_type": row["mime_type"],
+            "content_format": row["content_format"] if "content_format" in row.keys() else ("snippet" if row["kind"] == "snippet" else "file"),
+            "language": row["language"] if "language" in row.keys() else "",
+            "rich_html": row["rich_html"] if "rich_html" in row.keys() else "",
+            "word_count": word_count,
+            "est_tokens": max(1, round(len(snippet_text) / 4)) if snippet_text else 0,
             "size_bytes": int(row["size_bytes"] or 0),
             "size_human": _human_size(int(row["size_bytes"] or 0)),
             "sha256": row["sha256"],
@@ -596,37 +737,55 @@ class BeamTransferEngine:
         *,
         title: str,
         text: str,
+        rich_html: str = "",
+        content_format: str = "auto",
+        language: str = "",
         direction: str = "aoi_to_telegram",
         ttl_preset: str = "30d",
     ) -> dict[str, Any]:
-        """Beam a text note, command, or URL instantly across AOI & Telegram."""
+        """Beam text, code, prompts, JSON, Markdown, URLs, or sanitized rich HTML across AOI & Telegram."""
         self._ensure_init()
         clean_text = text.strip()
-        if not clean_text:
-            raise ValueError("Snippet text cannot be empty")
-        safe_title = _safe_filename(title or clean_text.splitlines()[0][:48] or "snippet.txt")
+        clean_html = sanitize_rich_html(rich_html) if rich_html else ""
+        if not clean_text and not clean_html:
+            raise ValueError("Snippet text or HTML cannot be empty")
+        detected_fmt, detected_lang = detect_snippet_format(clean_text, clean_html, content_format)
+        final_lang = language.strip()[:32] or detected_lang
+        ext = _snippet_extension(detected_fmt, final_lang)
+        default_title = (clean_text.splitlines()[0][:48] if clean_text else "rich-snippet").strip() or "snippet"
+        raw_title = (title or default_title).strip()
+        if not Path(raw_title).suffix:
+            raw_title = f"{raw_title}{ext}"
+        safe_title = _safe_filename(raw_title)
+        mime = "text/html" if detected_fmt == "html" else ("application/json" if detected_fmt == "json" else "text/plain")
         item_id = uuid.uuid4().hex[:16]
-        raw = clean_text.encode("utf-8")
+        raw = (clean_text or clean_html).encode("utf-8")
         sha = hashlib.sha256(raw).hexdigest()
         now = _now_iso()
         expires_at = self._compute_expires_at(ttl_preset)
+        tags = ["snippet", detected_fmt] + ([final_lang] if final_lang and final_lang != detected_fmt else [])
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO beam_items (
-                    id, kind, direction, filename, mime_type, size_bytes, sha256,
-                    storage_name, snippet_text, caption, tags_json, pinned,
+                    id, kind, direction, filename, mime_type, content_format, language, rich_html,
+                    size_bytes, sha256, storage_name, snippet_text, caption, tags_json, pinned,
                     telegram_status, telegram_detail, telegram_message_id,
                     download_count, expires_at, created_at, updated_at, deleted_at
-                ) VALUES (?, 'snippet', ?, ?, 'text/plain', ?, ?, '', ?, '', '["snippet"]', 0, ?, '', '', 0, ?, ?, ?, '')
+                ) VALUES (?, 'snippet', ?, ?, ?, ?, ?, ?, ?, ?, '', ?, '', ?, 0, ?, '', '', 0, ?, ?, ?, '')
                 """,
                 (
                     item_id,
                     direction,
                     safe_title,
+                    mime,
+                    detected_fmt,
+                    final_lang,
+                    clean_html,
                     len(raw),
                     sha,
-                    clean_text[:32768],
+                    clean_text[:65536],
+                    json.dumps(tags, ensure_ascii=False),
                     "pending" if direction == "aoi_to_telegram" else "none",
                     expires_at,
                     now,
@@ -657,9 +816,28 @@ class BeamTransferEngine:
         caption_extra = f"\n📝 {row['caption']}" if row["caption"] else ""
         sha_short = (row["sha256"] or "")[:12]
 
-        # Case 1: Text snippet
+        # Case 1: Text / Code / Prompt / HTML snippet
         if row["kind"] == "snippet":
-            msg = f"📡 **You've got something from AOI Beam**\n`{filename}`\n\n{row['snippet_text'][:3200]}"
+            body_text = row["snippet_text"] or row["rich_html"] or ""
+            # If snippet exceeds Telegram message length limit (~3500 chars), attach as a clean file instead of truncating!
+            if len(body_text) > 3500:
+                try:
+                    async with httpx.AsyncClient(timeout=25.0) as client:
+                        resp = await client.post(
+                            f"https://api.telegram.org/bot{out_tok}/sendDocument",
+                            data={
+                                "chat_id": chat_id,
+                                "caption": f"📡 You've got a {row['content_format']} snippet from AOI Beam\n📄 {filename}",
+                            },
+                            files={"document": (filename, body_text.encode("utf-8"), row["mime_type"] or "text/plain")},
+                        )
+                    if resp.status_code == 200 and resp.json().get("ok"):
+                        msg_id = str((resp.json().get("result") or {}).get("message_id") or "")
+                        self._set_telegram_status(item_id, "sent_file", "Long snippet delivered as file", msg_id)
+                        return {"ok": True, "status": "sent_file", "message_id": msg_id}
+                except Exception:
+                    pass
+            msg = f"📡 You've got something from AOI Beam ({row['content_format']})\n📄 {filename}\n\n{body_text[:3500]}"
             return await self._send_tg_message(item_id, out_tok, chat_id, msg)
 
         file_path = self._files_dir / row["storage_name"]

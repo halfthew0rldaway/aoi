@@ -24,7 +24,10 @@ class BeamInitUploadRequest(BaseModel):
 
 class BeamSnippetRequest(BaseModel):
     title: str = Field(default="", max_length=160)
-    text: str = Field(..., min_length=1, max_length=32768)
+    text: str = Field(default="", max_length=65536)
+    rich_html: str = Field(default="", max_length=65536)
+    content_format: str = Field(default="auto", max_length=24)
+    language: str = Field(default="", max_length=32)
     send_to_telegram: bool = True
     ttl_preset: str = Field(default="30d", max_length=16)
 
@@ -163,6 +166,9 @@ def build_router(ctx: AppContext) -> APIRouter:
                 ctx.beam_engine.create_snippet,
                 title=body.title,
                 text=body.text,
+                rich_html=body.rich_html,
+                content_format=body.content_format,
+                language=body.language,
                 direction="aoi_to_telegram" if body.send_to_telegram else "local_drop",
                 ttl_preset=body.ttl_preset,
             )

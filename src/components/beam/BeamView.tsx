@@ -1,10 +1,13 @@
 import * as React from "react";
 import {
   AlertTriangle,
+  AlignJustify,
+  AlignLeft,
   ArrowDownLeft,
   ArrowUpRight,
   CalendarClock,
   Check,
+  Code2,
   Copy,
   Download,
   Eye,
@@ -16,6 +19,7 @@ import {
   GraduationCap,
   Image as ImageIcon,
   Link2,
+  Mic,
   Music,
   Pin,
   Plus,
@@ -26,6 +30,8 @@ import {
   Send,
   Server,
   Share2,
+  Sparkles,
+  Square,
   Trash2,
   UploadCloud,
   X,
@@ -81,9 +87,24 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
   const [caption, setCaption] = React.useState("");
   const [uploads, setUploads] = React.useState<UploadTask[]>([]);
 
+  const [snippetTitle, setSnippetTitle] = React.useState("");
   const [snippetText, setSnippetText] = React.useState("");
+  const [snippetRichHtml, setSnippetRichHtml] = React.useState("");
+  const [snippetFormat, setSnippetFormat] = React.useState("auto");
   const [sendingSnippet, setSendingSnippet] = React.useState(false);
   const [syncingTg, setSyncingTg] = React.useState(false);
+
+  // Voice / Audio Recorder state
+  const [recording, setRecording] = React.useState(false);
+  const [recordSeconds, setRecordSeconds] = React.useState(0);
+  const mediaRecorderRef = React.useRef<MediaRecorder | null>(null);
+  const audioChunksRef = React.useRef<Blob[]>([]);
+
+  // Rich Snippet Reader Modal state
+  const [readerItem, setReaderItem] = React.useState<BeamItem | null>(null);
+  const [readerMode, setReaderMode] = React.useState<"rendered" | "raw">("rendered");
+  const [justifyProse, setJustifyProse] = React.useState(true);
+  const [wrapCode, setWrapCode] = React.useState(true);
 
   const [previewItem, setPreviewItem] = React.useState<BeamItem | null>(null);
   const [shareModalItem, setShareModalItem] = React.useState<BeamItem | null>(null);
@@ -228,23 +249,104 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
 
   const handleSendSnippet = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!snippetText.trim()) return;
+    if (!snippetText.trim() && !snippetRichHtml.trim()) return;
     setSendingSnippet(true);
     setError(null);
     try {
-      await nexusApi.createBeamSnippet({
+      const res = await nexusApi.createBeamSnippet({
+        title: snippetTitle.trim() || undefined,
         text: snippetText.trim(),
+        rich_html: snippetRichHtml || undefined,
+        content_format: snippetFormat,
         send_to_telegram: sendToTelegram,
         ttl_preset: ttlPreset,
       });
+      setSnippetTitle("");
       setSnippetText("");
-      setNotice(sendToTelegram ? "Snippet beamed to AOI & Telegram." : "Snippet saved to AOI Beam.");
+      setSnippetRichHtml("");
+      setSnippetFormat("auto");
+      setNotice(
+        sendToTelegram
+          ? `Beamed ${res.item.content_format ?? "snippet"} (${res.item.filename}) to AOI & Telegram.`
+          : `Saved ${res.item.content_format ?? "snippet"} (${res.item.filename}) to AOI Beam.`,
+      );
       await loadBeam();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to beam snippet.");
     } finally {
       setSendingSnippet(false);
     }
+  };
+
+  // Global Ctrl+V paste support (screenshots, files, rich HTML from Docs/Web)
+  const handleUniversalPaste = (e: React.ClipboardEvent) => {
+    const dt = e.clipboardData;
+    if (!dt) return;
+    if (dt.files && dt.files.length > 0) {
+      e.preventDefault();
+      handleFiles(dt.files);
+      setNotice(`Pasted ${dt.files.length} file(s)/image(s) — uploading to Beam...`);
+      return;
+    }
+    const html = dt.getData("text/html");
+    if (html && html.trim().length > 0 && document.activeElement?.tagName === "TEXTAREA") {
+      setSnippetRichHtml(html);
+    }
+  };
+
+  // Browser Audio / Voice Recorder -> directly beams audio file
+  React.useEffect(() => {
+    if (!recording) return;
+    const id = window.setInterval(() => setRecordSeconds((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [recording]);
+
+  const toggleRecording = async () => {
+    if (recording) {
+      mediaRecorderRef.current?.stop();
+      setRecording(false);
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
+      setError("Audio recording requires HTTPS + microphone permission in this browser.");
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+        ? "audio/webm;codecs=opus"
+        : "audio/webm";
+      const rec = new MediaRecorder(stream, { mimeType });
+      audioChunksRef.current = [];
+      rec.ondataavailable = (ev) => {
+        if (ev.data.size > 0) audioChunksRef.current.push(ev.data);
+      };
+      rec.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop());
+        const blob = new Blob(audioChunksRef.current, { type: "audio/webm" });
+        const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+        const file = new window.File([blob], `voice-note-${stamp}.webm`, { type: "audio/webm" });
+        setRecordSeconds(0);
+        void uploadSingleFile(file);
+      };
+      mediaRecorderRef.current = rec;
+      setRecordSeconds(0);
+      rec.start();
+      setRecording(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Microphone access denied.");
+    }
+  };
+
+  const downloadSnippetAsFile = (item: BeamItem) => {
+    const content = item.snippet_text || item.rich_html || "";
+    const blob = new Blob([content], { type: item.mime_type || "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = item.filename || "snippet.txt";
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const handleSyncTelegram = async () => {
@@ -328,7 +430,7 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-4 p-4 sm:p-6">
+    <div onPaste={handleUniversalPaste} className="mx-auto flex w-full max-w-[1440px] flex-col gap-4 p-4 sm:p-6">
       {/* Header + Sub-Tab Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-white/[0.08] bg-[#0e0e12] p-4">
         <div className="flex items-center gap-3">
@@ -448,11 +550,25 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                 <p className="text-xs text-[#8e8e93]">
                   ≤ 45 MB sends directly to Telegram · &gt; 45 MB stores on Oracle Batam & beams a signed download link to Telegram
                 </p>
-                <label className="mt-1 inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/15 px-4 py-1.5 text-xs font-medium text-sky-200 hover:bg-sky-500/25">
-                  <Plus className="size-3.5" />
-                  <span>Choose Files</span>
-                  <input type="file" multiple className="hidden" onChange={(e) => handleFiles(e.target.files)} />
-                </label>
+                <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/15 px-4 py-1.5 text-xs font-medium text-sky-200 hover:bg-sky-500/25">
+                    <Plus className="size-3.5" />
+                    <span>Choose Files / Paste (Ctrl+V)</span>
+                    <input type="file" multiple className="hidden" onChange={(e) => handleFiles(e.target.files)} />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => void toggleRecording()}
+                    className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium ${
+                      recording
+                        ? "border-rose-500/50 bg-rose-500/20 text-rose-200"
+                        : "border-white/[0.14] bg-[#141419] text-[#ededec] hover:border-emerald-500/40"
+                    }`}
+                  >
+                    {recording ? <Square className="size-3 fill-current" /> : <Mic className="size-3.5 text-emerald-400" />}
+                    <span>{recording ? `Stop & Beam (${recordSeconds}s)` : "Record Audio"}</span>
+                  </button>
+                </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2 border-t border-white/[0.08] pt-3 text-xs">
@@ -484,25 +600,58 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
               </div>
             </div>
 
-            {/* Quick Text / Link / Snippet Beam */}
+            {/* Universal Text / Code / Prompt / HTML / JSON Beam */}
             <form
               onSubmit={(e) => void handleSendSnippet(e)}
               className="flex flex-col justify-between gap-2 rounded-xl border border-white/[0.08] bg-[#0e0e12] p-4 lg:col-span-5"
             >
-              <div className="flex items-center gap-2 text-xs font-medium text-[#ededec]">
-                <Send className="size-3.5 text-emerald-400" />
-                <span>Quick Text / Link / Code Beam</span>
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-1.5 font-medium text-[#ededec]">
+                  <Sparkles className="size-3.5 text-emerald-400" />
+                  <span>Universal Snippet Beam (Text · Code · HTML · Prompts)</span>
+                </div>
+                <select
+                  aria-label="Snippet format"
+                  value={snippetFormat}
+                  onChange={(e) => setSnippetFormat(e.target.value)}
+                  className="rounded border border-white/[0.1] bg-[#141419] px-2 py-0.5 text-[11px] text-[#ededec]"
+                >
+                  <option value="auto">Auto-Detect</option>
+                  <option value="text">Prose / Paragraphs</option>
+                  <option value="code">Code</option>
+                  <option value="prompt">AI Prompt</option>
+                  <option value="html">HTML / Rich</option>
+                  <option value="markdown">Markdown</option>
+                  <option value="json">JSON</option>
+                  <option value="url">URL / Links</option>
+                </select>
               </div>
+              <input
+                value={snippetTitle}
+                onChange={(e) => setSnippetTitle(e.target.value)}
+                placeholder="Optional title (auto-named & extension-detected if blank)..."
+                className="rounded border border-white/[0.1] bg-[#141419] px-2.5 py-1 text-xs text-[#ededec] placeholder:text-[#636366]"
+              />
               <textarea
                 rows={4}
                 value={snippetText}
                 onChange={(e) => setSnippetText(e.target.value)}
-                placeholder="Paste a URL, command, note, or code snippet to beam instantly between laptop, phone & Telegram..."
+                placeholder="Paste prose, code, HTML, AI prompts, JSON, URLs, or screenshots (Ctrl+V)..."
                 className="flex-1 rounded-md border border-white/[0.1] bg-[#141419] p-2.5 font-mono text-xs text-[#ededec] placeholder:text-[#636366] focus:border-emerald-500/40 focus:outline-none"
               />
+              <div className="flex items-center justify-between text-[10px] font-mono text-[#8e8e93]">
+                <span>
+                  {snippetText.trim()
+                    ? `${snippetText.trim().split(/\s+/).length} words · ~${Math.max(1, Math.round(snippetText.length / 4))} tokens`
+                    : "Supports justified prose, sandboxed HTML preview, syntax & JSON"}
+                </span>
+                {snippetRichHtml && (
+                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-300">Rich HTML captured ✓</span>
+                )}
+              </div>
               <button
                 type="submit"
-                disabled={sendingSnippet || !snippetText.trim()}
+                disabled={sendingSnippet || (!snippetText.trim() && !snippetRichHtml.trim())}
                 className="inline-flex items-center justify-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-40"
               >
                 <Send className="size-3.5" />
@@ -630,10 +779,43 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                             )}
                           </div>
                           {item.caption && <p className="mt-1 text-xs text-[#c7c7cc]">{item.caption}</p>}
+                          {item.kind === "file" && item.mime_type.startsWith("audio/") && (
+                            <audio
+                              controls
+                              preload="none"
+                              src={`/api/beam/items/${encodeURIComponent(item.id)}/download?inline=true`}
+                              className="mt-2 h-8 w-full max-w-xs"
+                            />
+                          )}
                           {item.kind === "snippet" && (
-                            <pre className="mt-1.5 max-h-20 overflow-auto rounded bg-[#141419] p-2 font-mono text-[11px] text-[#c7c7cc]">
-                              {item.snippet_text}
-                            </pre>
+                            <div className="mt-1.5">
+                              <div className="mb-1 flex flex-wrap items-center gap-1 font-mono text-[10px]">
+                                {item.content_format && (
+                                  <span className="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 uppercase text-sky-300">
+                                    {item.content_format}
+                                  </span>
+                                )}
+                                {item.language && item.language !== item.content_format && (
+                                  <span className="rounded border border-white/[0.1] bg-[#141419] px-1.5 py-0.5 text-[#a1a1aa]">
+                                    {item.language}
+                                  </span>
+                                )}
+                                {(item.est_tokens ?? 0) > 0 && (
+                                  <span className="text-[#8e8e93]">
+                                    {item.word_count ?? 0}w · ~{item.est_tokens} tok
+                                  </span>
+                                )}
+                              </div>
+                              {item.content_format === "text" || item.content_format === "prompt" || item.content_format === "markdown" ? (
+                                <p className="line-clamp-3 whitespace-pre-wrap text-justify text-xs leading-relaxed text-[#d4d4d8]">
+                                  {item.snippet_text}
+                                </p>
+                              ) : (
+                                <pre className="max-h-24 overflow-auto rounded bg-[#141419] p-2 font-mono text-[11px] text-[#c7c7cc]">
+                                  {item.snippet_text}
+                                </pre>
+                              )}
+                            </div>
                           )}
                         </div>
                       </div>
@@ -647,14 +829,35 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                         {!showTrash ? (
                           <>
                             {item.kind === "snippet" ? (
-                              <button
-                                type="button"
-                                onClick={() => void copyText(item.id, item.snippet_text)}
-                                className="inline-flex items-center gap-1 rounded border border-white/[0.1] bg-[#141419] px-2 py-1 text-[11px] text-[#ededec]"
-                              >
-                                {copiedId === item.id ? <Check className="size-3 text-emerald-400" /> : <Copy className="size-3" />}
-                                <span>Copy</span>
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setReaderItem(item);
+                                    setReaderMode("rendered");
+                                  }}
+                                  className="inline-flex items-center gap-1 rounded border border-sky-500/30 bg-sky-500/10 px-2 py-1 text-[11px] text-sky-200 hover:bg-sky-500/20"
+                                >
+                                  <Eye className="size-3" />
+                                  <span>Read</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => void copyText(item.id, item.snippet_text)}
+                                  className="inline-flex items-center gap-1 rounded border border-white/[0.1] bg-[#141419] px-2 py-1 text-[11px] text-[#ededec]"
+                                >
+                                  {copiedId === item.id ? <Check className="size-3 text-emerald-400" /> : <Copy className="size-3" />}
+                                  <span>Copy</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => downloadSnippetAsFile(item)}
+                                  className="rounded border border-white/[0.1] bg-[#141419] p-1 text-[#c7c7cc] hover:text-white"
+                                  title="Export as file"
+                                >
+                                  <Download className="size-3.5" />
+                                </button>
+                              </>
                             ) : (
                               <>
                                 {item.previewable && (
@@ -953,6 +1156,126 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                     </div>
                   </div>
                 ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Universal Rich Reader / Code / HTML / Prompt Modal */}
+      {readerItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs">
+          <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-white/[0.12] bg-[#0e0e12]">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] px-4 py-3">
+              <div className="flex min-w-0 items-center gap-2">
+                <Code2 className="size-4 shrink-0 text-sky-400" />
+                <span className="truncate text-sm font-semibold text-[#ededec]">{readerItem.filename}</span>
+                {readerItem.content_format && (
+                  <span className="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] uppercase text-sky-300">
+                    {readerItem.content_format}
+                  </span>
+                )}
+                {readerItem.language && readerItem.language !== readerItem.content_format && (
+                  <span className="rounded border border-white/[0.1] bg-[#141419] px-1.5 py-0.5 font-mono text-[10px] text-[#a1a1aa]">
+                    {readerItem.language}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setReaderMode((m) => (m === "rendered" ? "raw" : "rendered"))}
+                  className="rounded border border-white/[0.12] bg-[#141419] px-2.5 py-1 text-[11px] text-[#ededec]"
+                >
+                  {readerMode === "rendered" ? "Raw Source" : "Rendered View"}
+                </button>
+                {(readerItem.content_format === "text" || readerItem.content_format === "prompt" || readerItem.content_format === "markdown") && (
+                  <button
+                    type="button"
+                    onClick={() => setJustifyProse((j) => !j)}
+                    className="inline-flex items-center gap-1 rounded border border-white/[0.12] bg-[#141419] px-2 py-1 text-[11px] text-[#ededec]"
+                    title="Toggle Justify / Left Align"
+                  >
+                    {justifyProse ? <AlignJustify className="size-3.5" /> : <AlignLeft className="size-3.5" />}
+                    <span>{justifyProse ? "Justify" : "Left"}</span>
+                  </button>
+                )}
+                {readerItem.content_format === "code" && (
+                  <button
+                    type="button"
+                    onClick={() => setWrapCode((w) => !w)}
+                    className="rounded border border-white/[0.12] bg-[#141419] px-2 py-1 text-[11px] text-[#ededec]"
+                  >
+                    {wrapCode ? "No Wrap" : "Wrap"}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void copyText("reader-copy", readerItem.snippet_text)}
+                  className="inline-flex items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-1 text-[11px] text-emerald-200"
+                >
+                  {copiedId === "reader-copy" ? <Check className="size-3" /> : <Copy className="size-3" />}
+                  <span>{copiedId === "reader-copy" ? "Copied" : "Copy All"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => downloadSnippetAsFile(readerItem)}
+                  className="inline-flex items-center gap-1 rounded border border-white/[0.12] bg-[#141419] px-2.5 py-1 text-[11px] text-[#ededec]"
+                >
+                  <Download className="size-3" />
+                  <span>Export</span>
+                </button>
+                <button type="button" onClick={() => setReaderItem(null)} className="p-1 text-[#8e8e93] hover:text-white">
+                  <X className="size-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="flex-1 overflow-auto bg-[#09090b] p-5">
+              {readerMode === "raw" ? (
+                <pre className="whitespace-pre-wrap break-all font-mono text-xs leading-relaxed text-[#d4d4d8]">
+                  {readerItem.snippet_text || readerItem.rich_html}
+                </pre>
+              ) : readerItem.content_format === "html" ? (
+                <iframe
+                  title={readerItem.filename}
+                  sandbox=""
+                  srcDoc={`<!doctype html><html><head><style>body{font-family:system-ui,-apple-system,sans-serif;background:#0e0e12;color:#ededec;padding:20px;line-height:1.7;text-align:justify;max-width:74ch;margin:0 auto;}a{color:#38bdf8;}pre,code{background:#18181b;padding:2px 6px;border-radius:4px;font-family:monospace;}img{max-width:100%;height:auto;}</style></head><body>${readerItem.rich_html || readerItem.snippet_text}</body></html>`}
+                  className="h-[65vh] w-full rounded-lg border border-white/[0.08] bg-[#0e0e12]"
+                />
+              ) : readerItem.content_format === "json" ? (
+                <pre className="whitespace-pre-wrap font-mono text-xs leading-relaxed text-emerald-200">
+                  {(() => {
+                    try {
+                      return JSON.stringify(JSON.parse(readerItem.snippet_text), null, 2);
+                    } catch {
+                      return readerItem.snippet_text;
+                    }
+                  })()}
+                </pre>
+              ) : readerItem.content_format === "code" ? (
+                <div className="rounded-lg border border-white/[0.08] bg-[#0e0e12] p-3 font-mono text-xs">
+                  {readerItem.snippet_text.split("\n").map((line, i) => (
+                    <div key={i} className="flex gap-3 leading-6">
+                      <span className="w-8 shrink-0 select-none text-right text-[#52525b]">{i + 1}</span>
+                      <span className={`flex-1 text-[#e4e4e7] ${wrapCode ? "whitespace-pre-wrap break-all" : "whitespace-pre"}`}>
+                        {line || " "}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <article
+                  className={`mx-auto max-w-[72ch] space-y-3 text-sm leading-7 text-[#e4e4e7] ${
+                    justifyProse ? "text-justify" : "text-left"
+                  }`}
+                >
+                  {readerItem.snippet_text.split(/\n{2,}/).map((para, idx) => (
+                    <p key={idx} className="whitespace-pre-wrap">
+                      {para}
+                    </p>
+                  ))}
+                </article>
               )}
             </div>
           </div>

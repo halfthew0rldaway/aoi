@@ -117,3 +117,43 @@ def test_beam_and_hub_api_routes(tmp_path: Path, monkeypatch) -> None:
     hub = AutomationHubEngine(tmp_path / "ws", auto_init=True)
     assert hub.classify_capture("pantau harga https://example.com/gpu")["route"] == "web_watcher"
     assert hub.classify_capture("ingat perpanjang VPS tanggal 20")["route"] == "vault_or_renewal"
+
+
+def test_beam_universal_snippet_auto_detection_and_html_sanitization(tmp_path: Path) -> None:
+    engine = BeamTransferEngine(tmp_path / "ws", auto_init=True)
+
+    # 1. Python code auto-detect
+    py = engine.create_snippet(
+        title="deploy helper",
+        text="from pathlib import Path\ndef hello(name: str) -> str:\n    return f'hi {name}'",
+        direction="local_drop",
+    )
+    assert py["content_format"] == "code"
+    assert py["language"] == "python"
+    assert py["filename"].endswith(".py")
+
+    # 2. JSON auto-detect
+    js = engine.create_snippet(title="config", text='{"ok": true, "port": 18895}', direction="local_drop")
+    assert js["content_format"] == "json"
+    assert js["filename"].endswith(".json")
+
+    # 3. HTML auto-detect + XSS sanitization
+    html_item = engine.create_snippet(
+        title="landing",
+        text='<div onclick="alert(1)"><p>Hello</p><script>evil()</script><a href="javascript:alert(2)">x</a></div>',
+        rich_html='<div onclick="alert(1)"><p>Hello</p><script>evil()</script><a href="javascript:alert(2)">x</a></div>',
+        direction="local_drop",
+    )
+    assert html_item["content_format"] == "html"
+    assert "<script>" not in html_item["rich_html"]
+    assert "onclick=" not in html_item["rich_html"]
+    assert "javascript:" not in html_item["rich_html"]
+
+    # 4. AI Prompt auto-detect
+    pr = engine.create_snippet(
+        title="system prompt",
+        text="You are a senior systems engineer. Think beyond my request and always validate edge cases before returning code.",
+        direction="local_drop",
+    )
+    assert pr["content_format"] == "prompt"
+    assert pr["est_tokens"] > 0

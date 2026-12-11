@@ -2223,6 +2223,9 @@ export const nexusApi = {
   createBeamSnippet(payload: {
     title?: string;
     text: string;
+    rich_html?: string;
+    content_format?: string;
+    language?: string;
     send_to_telegram?: boolean;
     ttl_preset?: string;
   }): Promise<{ ok: boolean; item: import("@/types/nexus").BeamItem }> {

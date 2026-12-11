@@ -2710,6 +2710,11 @@ export interface BeamItem {
   direction: "aoi_to_telegram" | "telegram_to_aoi" | "local_drop";
   filename: string;
   mime_type: string;
+  content_format?: string;
+  language?: string;
+  rich_html?: string;
+  word_count?: number;
+  est_tokens?: number;
   size_bytes: number;
   size_human: string;
   sha256: string;
