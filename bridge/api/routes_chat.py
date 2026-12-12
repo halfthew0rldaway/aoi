@@ -182,6 +182,23 @@ def build_router(ctx: AppContext) -> APIRouter:
         if not any(m["content"].strip() for m in serialized) and not attachments_payload:
             raise HTTPException(status_code=422, detail="Message content or attachment is required")
 
+        req_mode = str(body.response_mode or "auto").strip().lower()
+        eff_calls = body.max_model_calls
+        eff_tokens = body.max_output_tokens
+        eff_secs = body.max_seconds
+        if req_mode == "thinking":
+            eff_calls = max(eff_calls, 7)
+            eff_tokens = max(eff_tokens, 10240)
+            eff_secs = max(eff_secs, 220)
+        elif req_mode == "simple":
+            eff_calls = min(eff_calls, 3)
+            eff_tokens = min(eff_tokens, 1600)
+        execution_limits = TurnLimits(
+            max_model_calls=eff_calls,
+            max_output_tokens=eff_tokens,
+            max_seconds=eff_secs,
+        )
+
         async def _event_gen() -> AsyncIterator[str]:
             import sys as _sys
 
@@ -230,120 +247,112 @@ def build_router(ctx: AppContext) -> APIRouter:
                         selected_evidence["reference"] = offer
                         selected_offer = {**offer, "conversation_id": conversation_id, "turn_id": turn_id,
                                           "signature": sign_reference(key, conversation_id, offer, str(account["google_sub"]) if account else "")}
-            req_mode = str(body.response_mode or "auto").strip().lower()
-            eff_calls = body.max_model_calls
-            eff_tokens = body.max_output_tokens
-            eff_secs = body.max_seconds
-            if req_mode == "thinking":
-                eff_calls = max(eff_calls, 7)
-                eff_tokens = max(eff_tokens, 10240)
-                eff_secs = max(eff_secs, 220)
-            elif req_mode == "simple":
-                eff_calls = min(eff_calls, 3)
-                eff_tokens = min(eff_tokens, 1600)
-            async for event_name, payload in _stream_fn(
-                store=store,
-                messages=serialized,
-                include_memory=body.include_memory,
-                include_pulse=body.include_pulse,
-                include_graph=body.include_graph,
-                include_tasks=body.include_tasks,
-                voice_mode=body.voice_mode,
-                response_mode=req_mode,
-                execution_limits=TurnLimits(
-                    max_model_calls=eff_calls,
-                    max_output_tokens=eff_tokens,
-                    max_seconds=eff_secs,
-                ),
-                session_id=body.session_id,
-                override_url=x_friday_provider_url,
-                override_key=x_friday_provider_key,
-                override_model=body.model or x_friday_model,
-                attachments=attachments_payload,
-                vector_engine=vector_engine,
-                resource_coordinator=resource_coordinator,
-                web_intel=web_intel,
-                openclaw_bridge=ctx.openclaw_bridge,
-                vault_engine=ctx.vault_engine,
-                beam_engine=ctx.beam_engine,
-                control_center=ctx.control_center,
-                token_ledger=ctx.token_ledger,
-                automation_hub=ctx.automation_hub,
-                intel_engine=ctx.intel_engine,
-                system_awareness=ctx.system_awareness,
-                artifact_service=_get_artifact_service_factory(),
-                conversation_id=conversation_id,
-                turn_id=turn_id,
-                **({"selected_evidence": selected_evidence} if selection else {}),
-            ):
-                if event_name == "reference":
-                    key = reference_key()
-                    account_key = str(payload.get("account_key") or "")
-                    account = await asyncio.to_thread(connected_account, account_key) if account_key else None
-                    if not key or (account_key and not account):
-                        continue
-                    payload = {**payload, "conversation_id": conversation_id, "signature": sign_reference(
-                        key, conversation_id, payload, str(account["google_sub"]) if account else "",
-                    )}
-                if event_name == "meta" and isinstance(payload.get("injected_intel_nodes"), list):
-                    injected_nodes = payload["injected_intel_nodes"]
-                elif event_name == "done":
-                    if injected_nodes and payload.get("full_text"):
-                        try:
-                            from friday_chat import record_answer_knowledge_telemetry
+            try:
+                async for event_name, payload in _stream_fn(
+                    store=store,
+                    messages=serialized,
+                    include_memory=body.include_memory,
+                    include_pulse=body.include_pulse,
+                    include_graph=body.include_graph,
+                    include_tasks=body.include_tasks,
+                    voice_mode=body.voice_mode,
+                    response_mode=req_mode,
+                    execution_limits=execution_limits,
+                    session_id=body.session_id,
+                    override_url=x_friday_provider_url,
+                    override_key=x_friday_provider_key,
+                    override_model=body.model or x_friday_model,
+                    attachments=attachments_payload,
+                    vector_engine=vector_engine,
+                    resource_coordinator=resource_coordinator,
+                    web_intel=web_intel,
+                    openclaw_bridge=ctx.openclaw_bridge,
+                    vault_engine=ctx.vault_engine,
+                    beam_engine=ctx.beam_engine,
+                    control_center=ctx.control_center,
+                    token_ledger=ctx.token_ledger,
+                    automation_hub=ctx.automation_hub,
+                    intel_engine=ctx.intel_engine,
+                    system_awareness=ctx.system_awareness,
+                    artifact_service=_get_artifact_service_factory(),
+                    conversation_id=conversation_id,
+                    turn_id=turn_id,
+                    **({"selected_evidence": selected_evidence} if selection else {}),
+                ):
+                    if event_name == "reference":
+                        key = reference_key()
+                        account_key = str(payload.get("account_key") or "")
+                        account = await asyncio.to_thread(connected_account, account_key) if account_key else None
+                        if not key or (account_key and not account):
+                            continue
+                        payload = {**payload, "conversation_id": conversation_id, "signature": sign_reference(
+                            key, conversation_id, payload, str(account["google_sub"]) if account else "",
+                        )}
+                    if event_name == "meta" and isinstance(payload.get("injected_intel_nodes"), list):
+                        injected_nodes = payload["injected_intel_nodes"]
+                    elif event_name == "done":
+                        if injected_nodes and payload.get("full_text"):
+                            try:
+                                from friday_chat import record_answer_knowledge_telemetry
 
-                            await asyncio.to_thread(
-                                record_answer_knowledge_telemetry,
-                                resolved_workspace,
-                                injected_nodes,
-                                str(payload.get("full_text") or ""),
-                            )
-                        except Exception:
-                            pass
-                    if ctx.token_ledger is not None:
-                        try:
-                            raw_u = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
-                            tools_inv = payload.get("tools_invoked")
-                            t_calls = len(tools_inv) if isinstance(tools_inv, list) else raw_u.get("tool_calls")
-                            recorded = await asyncio.to_thread(
-                                ctx.token_ledger.record_event,
-                                source="friday_regenerate" if body.is_regenerate else "friday_chat",
-                                raw_usage=raw_u,
-                                thread_id=body.thread_id or body.session_id or conversation_id,
-                                turn_id=turn_id,
-                                provider=str(payload.get("engine") or "") or None,
-                                model=str(payload.get("model") or "") or None,
-                                tool_calls=t_calls,
-                                tool_rounds=raw_u.get("tool_rounds"),
-                                latency_ms=payload.get("latency_ms"),
-                            )
-                            merged_u = dict(raw_u)
-                            for k in (
-                                "prompt_tokens",
-                                "cached_tokens",
-                                "uncached_prompt_tokens",
-                                "completion_tokens",
-                                "reasoning_tokens",
-                                "total_tokens",
-                                "tool_calls",
-                                "tool_rounds",
-                                "usage_source",
-                                "cost_usd",
-                                "cost_status",
-                                "provider",
-                                "model",
-                                "latency_ms",
-                            ):
-                                if recorded.get(k) is not None or k not in merged_u:
-                                    merged_u[k] = recorded.get(k)
-                            payload["usage"] = merged_u
-                        except Exception:
-                            pass
-                payload.setdefault("turn_id", turn_id)
-                yield _sse_event(event_name, payload)
-                if event_name == "meta" and selected_offer:
-                    yield _sse_event("reference", selected_offer)
-                    selected_offer = None
+                                await asyncio.to_thread(
+                                    record_answer_knowledge_telemetry,
+                                    resolved_workspace,
+                                    injected_nodes,
+                                    str(payload.get("full_text") or ""),
+                                )
+                            except Exception:
+                                pass
+                        if ctx.token_ledger is not None:
+                            try:
+                                raw_u = payload.get("usage") if isinstance(payload.get("usage"), dict) else {}
+                                tools_inv = payload.get("tools_invoked")
+                                t_calls = len(tools_inv) if isinstance(tools_inv, list) else raw_u.get("tool_calls")
+                                recorded = await asyncio.to_thread(
+                                    ctx.token_ledger.record_event,
+                                    source="friday_regenerate" if body.is_regenerate else "friday_chat",
+                                    raw_usage=raw_u,
+                                    thread_id=body.thread_id or body.session_id or conversation_id,
+                                    turn_id=turn_id,
+                                    provider=str(payload.get("engine") or "") or None,
+                                    model=str(payload.get("model") or "") or None,
+                                    tool_calls=t_calls,
+                                    tool_rounds=raw_u.get("tool_rounds"),
+                                    latency_ms=payload.get("latency_ms"),
+                                )
+                                merged_u = dict(raw_u)
+                                for k in (
+                                    "prompt_tokens",
+                                    "cached_tokens",
+                                    "uncached_prompt_tokens",
+                                    "completion_tokens",
+                                    "reasoning_tokens",
+                                    "total_tokens",
+                                    "tool_calls",
+                                    "tool_rounds",
+                                    "usage_source",
+                                    "cost_usd",
+                                    "cost_status",
+                                    "provider",
+                                    "model",
+                                    "latency_ms",
+                                ):
+                                    if recorded.get(k) is not None or k not in merged_u:
+                                        merged_u[k] = recorded.get(k)
+                                payload["usage"] = merged_u
+                            except Exception:
+                                pass
+                    payload.setdefault("turn_id", turn_id)
+                    yield _sse_event(event_name, payload)
+                    if event_name == "meta" and selected_offer:
+                        yield _sse_event("reference", selected_offer)
+                        selected_offer = None
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                err_msg = f"Friday hit an unexpected stream error: {type(exc).__name__}: {exc}"
+                yield _sse_event("delta", {"text": err_msg, "turn_id": turn_id})
+                yield _sse_event("done", {"full_text": err_msg, "error": True, "turn_id": turn_id})
 
         return StreamingResponse(
             _event_gen(),

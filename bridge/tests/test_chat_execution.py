@@ -836,3 +836,52 @@ def test_attachment_vision_call_uses_shared_budget_and_usage(monkeypatch: pytest
     assert report["model_calls"] == 1
     assert report["per_round"][0]["call_kind"] == "attachment_vision"
     assert report["completion_tokens"] == 18
+
+
+def test_turn_limits_accepts_thinking_mode_bounds() -> None:
+    from chat_execution import TurnLimits
+
+    thinking = TurnLimits(max_model_calls=7, max_output_tokens=10240, max_seconds=220)
+    assert thinking.max_model_calls == 7
+    assert thinking.max_output_tokens == 10240
+    assert thinking.max_seconds == 220
+
+    maxed = TurnLimits(max_model_calls=8, max_output_tokens=12288, max_seconds=240)
+    assert maxed.max_model_calls == 8
+    assert maxed.max_output_tokens == 12288
+    assert maxed.max_seconds == 240
+
+
+def test_chat_stream_thinking_mode_resolves_execution_limits(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("fcntl")
+    from fastapi.testclient import TestClient
+    import friday_api
+
+    captured_limits: list[Any] = []
+
+    async def fake_stream_friday_chat(**kwargs: Any):
+        captured_limits.append(kwargs.get("execution_limits"))
+        yield ("meta", {"engine": "test", "model": "test-model", "response_mode": kwargs.get("response_mode")})
+        yield ("delta", {"text": "Deep answer."})
+        yield ("done", {"full_text": "Deep answer.", "engine": "test", "model": "test-model"})
+
+    monkeypatch.setattr(friday_api, "stream_friday_chat", fake_stream_friday_chat)
+    app = friday_api.create_app(workspace_dir=tmp_path, live_mode=False, api_token="test-token")
+    client = TestClient(app)
+
+    resp = client.post(
+        "/api/chat/stream",
+        headers={"Authorization": "Bearer test-token"},
+        json={
+            "messages": [{"role": "user", "content": "Analyze this deeply"}],
+            "response_mode": "thinking",
+        },
+    )
+    assert resp.status_code == 200
+    assert "Deep answer." in resp.text
+    assert len(captured_limits) == 1
+    assert captured_limits[0].max_model_calls == 7
+    assert captured_limits[0].max_output_tokens == 10240
+    assert captured_limits[0].max_seconds == 220

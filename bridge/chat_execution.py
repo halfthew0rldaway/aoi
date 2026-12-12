@@ -15,9 +15,9 @@ from pydantic import BaseModel, ConfigDict, Field
 class TurnLimits(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    max_model_calls: int = Field(default=5, ge=1, le=5)
-    max_output_tokens: int = Field(default=8192, ge=256, le=8192)
-    max_seconds: int = Field(default=180, ge=15, le=180)
+    max_model_calls: int = Field(default=5, ge=1, le=8)
+    max_output_tokens: int = Field(default=8192, ge=256, le=12288)
+    max_seconds: int = Field(default=180, ge=15, le=240)
 
 
 class ExecutionBudget:
