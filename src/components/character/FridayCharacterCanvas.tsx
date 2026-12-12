@@ -31,8 +31,8 @@ function hasWebGLSupport(): boolean {
 
 export function FridayCharacterCanvas({
   controller = fridayCharacterController,
-  glbUrl = "/character/friday_v2.glb",
-  fallbackUrl = "/character/friday_fallback.png",
+  glbUrl = "/character/friday_v2.glb?v=mk2-optics-2",
+  fallbackUrl = "/character/friday_fallback.png?v=mk2-optics-2",
   className,
   interactive = true,
   paused = false,
