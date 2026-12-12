@@ -2133,7 +2133,7 @@ export function FridayChatView({
       />
 
       {/* Expressive 3D Friday Companion Dock (lazy-loaded, non-obstructive, voice-synced) */}
-      {!voiceOpen && !activeArtifact && (
+      {!isJsdomEnv && !voiceOpen && !activeArtifact && (
         <div className="pointer-events-auto fixed right-4 bottom-24 z-30 hidden sm:block lg:right-6">
           <React.Suspense fallback={null}>
             <FridayCompanionDock
