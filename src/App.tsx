@@ -8,6 +8,7 @@ import { DockedMediaPlayer } from "@/components/shell/DockedMediaPlayer";
 import { LeftRail } from "@/components/shell/LeftRail";
 import { TokenPromptModal } from "@/components/shell/TokenPromptModal";
 import { TopBar } from "@/components/shell/TopBar";
+import { fridayCharacterController } from "@/character/controller";
 import { MediaPlayerProvider } from "@/contexts/MediaPlayerContext";
 import { useIntelOperations } from "@/hooks/useIntelOperations";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -483,6 +484,7 @@ export function App() {
     setSelectedNodeName(null);
     setActiveSurface(surface);
     setMobileNavOpen(false);
+    fridayCharacterController.dispatchEvent({ type: "navigation.surface_changed", surface });
   }, []);
 
   const handleSelectSearchHit = React.useCallback((hit: import("@/types/nexus").PersonalOSSearchHit) => {

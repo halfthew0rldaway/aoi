@@ -1,14 +1,35 @@
 /**
- * Single authoritative animation & personality state machine for Friday.
- * Manages state priorities, expression blending, natural idle micro-motion,
- * contextual reactions, and voice/lip-sync ownership with stale-event cancellation.
+ * Single authoritative behavioral intelligence & personality controller for Friday Mk-II.
+ *
+ * Coordinates:
+ * - Emotional state, layered temporary reactions, and smooth emotion decay
+ * - Priority-based conflict resolution across chat, voice, articles, navigation, media, and idle
+ * - Time-aware idle personality (IdleBehaviorEngine) resilient to tab suspension
+ * - Media & YouTube volume/state reactions (MediaReactionEngine)
+ * - Spatial movement intent (article approach, media glance/recoil, default rest)
+ * - Voice lip-sync ownership with stale-event cancellation
  */
 
+import {
+  DEFAULT_BEHAVIOR_CONFIG,
+  loadPersistedBehaviorConfig,
+  mergeBehaviorConfig,
+  savePersistedBehaviorConfig,
+  type BehaviorConfig,
+} from "./behaviorConfig";
 import {
   EXPRESSION_LIBRARY,
   type CharacterClipName,
   type ExpressionId,
 } from "./expressions";
+import { IdleBehaviorEngine, type IdleStage } from "./idleEngine";
+import {
+  MediaReactionEngine,
+  type MediaPlaybackSnapshot,
+  type SpatialRect,
+} from "./mediaEngine";
+
+export type { BehaviorConfig, IdleStage, MediaPlaybackSnapshot, SpatialRect };
 
 export type CharacterState =
   | "idle"
@@ -40,7 +61,7 @@ const STATE_PRIORITY: Record<CharacterState, number> = {
   thinking: 55,
   frustrated: 45,
   concerned: 45,
-  annoyed: 40,
+  annoyed: 42,
   unimpressed: 40,
   confused: 40,
   excited: 40,
@@ -82,6 +103,11 @@ const STATE_DEFAULT_CLIP: Partial<Record<CharacterState, CharacterClipName>> = {
   frustrated: "Facepalm",
 };
 
+export interface MovementIntent {
+  mode: "default" | "article" | "media_glance" | "media_recoil";
+  rect?: SpatialRect;
+}
+
 export interface CharacterFramePose {
   state: CharacterState;
   expression: ExpressionId;
@@ -102,14 +128,7 @@ export interface HoveredArticleTarget {
   summary: string;
   source?: string;
   url?: string;
-  rect: {
-    left: number;
-    top: number;
-    right: number;
-    bottom: number;
-    width: number;
-    height: number;
-  };
+  rect: SpatialRect;
 }
 
 export type MascotAppEvent =
@@ -118,10 +137,15 @@ export type MascotAppEvent =
   | { type: "chat.response_started" }
   | { type: "chat.response_completed" }
   | { type: "chat.response_interrupted" }
+  | { type: "chat.slow_response" }
   | { type: "chat.error"; reason?: string }
   | { type: "chat.listening" }
   | { type: "article.hover_enter"; article: HoveredArticleTarget }
   | { type: "article.hover_leave"; articleId: string }
+  | { type: "navigation.surface_changed"; surface: string }
+  | { type: "media.state_changed"; media: MediaPlaybackSnapshot }
+  | { type: "media.ended"; mediaId: string }
+  | { type: "user.activity"; source?: string }
   | { type: "system.offline" }
   | { type: "system.online" };
 
@@ -133,6 +157,10 @@ export interface CharacterControllerSnapshot {
   reducedMotion: boolean;
   lastReactionNote: string;
   hoveredArticle: HoveredArticleTarget | null;
+  idleStage: IdleStage;
+  movementIntent: MovementIntent;
+  isMediaLoud: boolean;
+  reactionsEnabled: boolean;
 }
 
 type Listener = (snapshot: CharacterControllerSnapshot) => void;
@@ -146,6 +174,13 @@ const CLICK_REACTIONS: Array<{ expression: ExpressionId; state: CharacterState; 
   { expression: "happy", state: "happy", note: "Warm smile" },
 ];
 
+export interface FridayControllerOptions {
+  config?: Partial<BehaviorConfig>;
+  persistConfig?: boolean;
+  rng?: () => number;
+  now?: () => number;
+}
+
 export class FridayCharacterController {
   private state: CharacterState = "idle";
   private expression: ExpressionId = "neutral";
@@ -155,8 +190,18 @@ export class FridayCharacterController {
   private speechAudioLevel = 0;
   private lastReactionNote = "Ready";
 
+  private config: BehaviorConfig;
+  private persistConfig: boolean;
+  private rng: () => number;
+  private nowFn: () => number;
+
+  private idleEngine: IdleBehaviorEngine;
+  private mediaEngine: MediaReactionEngine;
+  private movementIntent: MovementIntent = { mode: "default" };
+  private activeMediaMood: ExpressionId | null = null;
+  private tabVisible = true;
+
   private stateExpiresAt = 0;
-  private lastInteractionAt = Date.now();
   private pointerX = 0;
   private pointerY = 0;
   private clickCount = 0;
@@ -181,6 +226,43 @@ export class FridayCharacterController {
 
   private listeners = new Set<Listener>();
 
+  constructor(options?: FridayControllerOptions) {
+    this.rng = options?.rng ?? Math.random;
+    this.nowFn = options?.now ?? Date.now;
+    this.persistConfig = options?.persistConfig ?? false;
+    const baseCfg = this.persistConfig ? loadPersistedBehaviorConfig() : DEFAULT_BEHAVIOR_CONFIG;
+    this.config = options?.config ? mergeBehaviorConfig(baseCfg, options.config) : baseCfg;
+    this.idleEngine = new IdleBehaviorEngine(this.nowFn(), this.rng);
+    this.mediaEngine = new MediaReactionEngine(this.rng);
+  }
+
+  public getConfig(): BehaviorConfig {
+    return {
+      ...this.config,
+      idleStagesSec: { ...this.config.idleStagesSec },
+    };
+  }
+
+  public updateConfig(patch: Partial<BehaviorConfig>): BehaviorConfig {
+    this.config = mergeBehaviorConfig(this.config, patch);
+    if (this.persistConfig) {
+      savePersistedBehaviorConfig(this.config);
+    }
+    if (!this.config.reactionsEnabled) {
+      this.activeMediaMood = null;
+      this.reconcileMovementIntent();
+      if (this.state === "sleepy" || this.state === "annoyed" || this.state === "unimpressed") {
+        this.state = "idle";
+        this.expression = "neutral";
+        this.clip = "Idle";
+        this.stateExpiresAt = 0;
+        this.lastReactionNote = "Quiet mode";
+      }
+    }
+    this.emit();
+    return this.getConfig();
+  }
+
   public subscribe(listener: Listener): () => void {
     this.listeners.add(listener);
     listener(this.getSnapshot());
@@ -198,7 +280,25 @@ export class FridayCharacterController {
       reducedMotion: this.reducedMotion,
       lastReactionNote: this.lastReactionNote,
       hoveredArticle: this.hoveredArticle,
+      idleStage: this.idleEngine.getStage(),
+      movementIntent: { ...this.movementIntent },
+      isMediaLoud: this.mediaEngine.isLoudConditionActive(),
+      reactionsEnabled: this.config.reactionsEnabled,
     };
+  }
+
+  public handleVisibilityChange(visible: boolean): void {
+    this.tabVisible = visible;
+    if (visible) {
+      // Reconcile expired transient states immediately without stale burst animations
+      const now = this.nowFn();
+      if (this.stateExpiresAt > 0 && now >= this.stateExpiresAt && this.state !== "speaking") {
+        this.stateExpiresAt = 0;
+        this.returnToUnderlyingState();
+      }
+      this.blinkProgress = -1;
+      this.nextBlinkAt = this.clockSeconds + 1.8 + this.rng() * 2.2;
+    }
   }
 
   public getCachedArticleSummary(id: string): string | undefined {
@@ -225,47 +325,116 @@ export class FridayCharacterController {
     }
     if (this.hoveredArticle) {
       this.hoveredArticle = null;
+      this.reconcileMovementIntent();
       if (this.state === "curious" || this.state === "wondering") {
-        this.state = "idle";
-        this.expression = "neutral";
-        this.clip = "Idle";
-        this.lastReactionNote = "Ready";
+        this.returnToUnderlyingState(false);
       }
       this.emit();
     }
   }
 
+  private reconcileMovementIntent(): void {
+    // Priority: Article hover > Loud media recoil > Playing media glance > Default rest
+    if (this.hoveredArticle) {
+      this.movementIntent = { mode: "article", rect: this.hoveredArticle.rect };
+      return;
+    }
+    const activeMedia = this.mediaEngine.getActiveMedia();
+    if (
+      this.config.reactionsEnabled &&
+      this.config.mediaReactionsEnabled &&
+      activeMedia &&
+      activeMedia.state === "playing" &&
+      this.state !== "speaking" &&
+      this.state !== "thinking" &&
+      this.state !== "listening"
+    ) {
+      if (this.mediaEngine.isLoudConditionActive()) {
+        this.movementIntent = { mode: "media_recoil", rect: activeMedia.rect };
+        return;
+      }
+      if (activeMedia.rect) {
+        this.movementIntent = { mode: "media_glance", rect: activeMedia.rect };
+        return;
+      }
+    }
+    this.movementIntent = { mode: "default" };
+  }
+
+  private returnToUnderlyingState(emitUpdate = true): void {
+    this.reconcileMovementIntent();
+    if (this.activeMediaMood && this.config.reactionsEnabled && this.config.mediaReactionsEnabled) {
+      this.state = this.mediaEngine.isLoudConditionActive() ? "unimpressed" : "idle";
+      this.expression = this.activeMediaMood;
+      this.clip = "Idle";
+      this.lastReactionNote = this.mediaEngine.isLoudConditionActive()
+        ? "Still loud"
+        : "Watching media";
+    } else {
+      this.state = "idle";
+      this.expression = "neutral";
+      this.clip = "Idle";
+      this.lastReactionNote = "Ready";
+    }
+    if (emitUpdate) this.emit();
+  }
+
   public dispatchEvent(event: MascotAppEvent): void {
+    const now = this.nowFn();
     switch (event.type) {
+      case "user.activity":
+        this.idleEngine.recordMeaningfulActivity(now);
+        if (this.state === "sleepy") {
+          this.returnToUnderlyingState();
+        }
+        return;
       case "system.offline":
         this.clearHoveredArticle();
         this.transition("offline", { expression: "sleepy", force: true, note: "Offline" });
         return;
       case "system.online":
         if (this.state === "offline") {
+          this.idleEngine.recordMeaningfulActivity(now);
           this.transition("idle", { force: true, note: "Back online" });
         }
         return;
       case "chat.typing":
-        if (this.state === "idle" || this.state === "sleepy") {
-          this.transition("curious", { expression: "interested", durationMs: 2400, note: "Attentive" });
+        this.idleEngine.recordMeaningfulActivity(now);
+        if (this.state === "idle" || this.state === "sleepy" || this.state === "unimpressed") {
+          this.transition("curious", { expression: "interested", durationMs: 2600, note: "Attentive" });
         }
         return;
       case "chat.message_sent":
+        this.idleEngine.recordMeaningfulActivity(now);
         this.clearHoveredArticle();
         this.reactToUserPrompt(event.text);
         return;
       case "chat.response_started":
+        this.idleEngine.recordMeaningfulActivity(now);
         this.clearHoveredArticle();
+        this.reconcileMovementIntent();
         this.transition("thinking", { expression: "thinking", clip: "Thinking", force: true, note: "Thinking" });
         return;
+      case "chat.slow_response":
+        if (this.state === "thinking") {
+          this.transition("thinking", {
+            expression: "wondering",
+            clip: "Thinking",
+            force: true,
+            note: "Working through it",
+          });
+        }
+        return;
       case "chat.response_completed":
+        this.idleEngine.recordMeaningfulActivity(now);
         this.reactToAssistantOutcome("success");
         return;
       case "chat.response_interrupted":
+        this.idleEngine.recordMeaningfulActivity(now);
         this.stopSpeaking(undefined, "listening");
         return;
       case "chat.error":
+        this.idleEngine.recordMeaningfulActivity(now);
         this.transition("concerned", {
           expression: "concerned",
           durationMs: 3800,
@@ -274,11 +443,97 @@ export class FridayCharacterController {
         });
         return;
       case "chat.listening":
+        this.idleEngine.recordMeaningfulActivity(now);
         this.clearHoveredArticle();
         this.transition("listening", { expression: "interested", force: true, note: "Listening" });
         return;
+      case "navigation.surface_changed": {
+        this.idleEngine.recordMeaningfulActivity(now);
+        this.clearHoveredArticle();
+        const { isFirstVisit } = this.idleEngine.recordSurfaceVisit(event.surface);
+        if (
+          this.config.reactionsEnabled &&
+          isFirstVisit &&
+          (this.state === "idle" || this.state === "sleepy")
+        ) {
+          this.transition("curious", {
+            expression: "curious",
+            durationMs: 2200,
+            note: `Exploring ${event.surface}`,
+          });
+        }
+        return;
+      }
+      case "media.ended": {
+        const active = this.mediaEngine.getActiveMedia();
+        if (active && active.mediaId === event.mediaId) {
+          this.dispatchEvent({
+            type: "media.state_changed",
+            media: { ...active, state: "ended" },
+          });
+        }
+        return;
+      }
+      case "media.state_changed": {
+        const media = event.media;
+        const prevMedia = this.mediaEngine.getActiveMedia();
+        const switched =
+          media.state === "playing" && (!prevMedia || prevMedia.mediaId !== media.mediaId);
+        const switchCount = switched ? this.idleEngine.recordMediaSwitch(now) : 0;
+        if (switched || media.state === "paused") {
+          this.idleEngine.recordMeaningfulActivity(now);
+        }
+
+        const decision = this.mediaEngine.evaluate(media, now, this.config, switchCount);
+        this.activeMediaMood = this.mediaEngine.isLoudConditionActive() ? "unimpressed" : null;
+        this.reconcileMovementIntent();
+
+        if (!decision) {
+          this.emit();
+          return;
+        }
+
+        if (decision.expression === null) {
+          if (this.state === "annoyed" || this.state === "unimpressed" || this.state === "curious") {
+            this.returnToUnderlyingState();
+          } else {
+            this.emit();
+          }
+          return;
+        }
+
+        // Priority conflict resolution:
+        // Loud media can show an annoyed facial expression even during lower-priority states,
+        // without overriding critical offline/error/speaking/listening/thinking states.
+        const targetState: CharacterState = decision.isLoud
+          ? "annoyed"
+          : decision.expression === "relieved"
+            ? "happy"
+            : decision.expression === "unimpressed" || decision.expression === "side_eye"
+              ? "unimpressed"
+              : "curious";
+
+        // Allow relief when calming down from loud media annoyance to replace annoyed/unimpressed cleanly
+        const forceReplaceLoud =
+          decision.expression === "relieved" &&
+          (this.state === "annoyed" || this.state === "unimpressed");
+
+        const applied = this.transition(targetState, {
+          expression: decision.expression,
+          clip: "Idle",
+          durationMs: decision.durationMs,
+          force: forceReplaceLoud,
+          note: decision.note,
+        });
+        if (!applied) {
+          // Even if a higher-priority chat state owns the expression, emit updated spatial/loud flags
+          this.emit();
+        }
+        return;
+      }
       case "article.hover_enter": {
         if (this.state === "speaking" || this.state === "thinking" || this.state === "offline") return;
+        this.idleEngine.recordMeaningfulActivity(now);
         if (this.leaveArticleTimer) {
           clearTimeout(this.leaveArticleTimer);
           this.leaveArticleTimer = null;
@@ -295,6 +550,7 @@ export class FridayCharacterController {
           this.pendingArticleTimer = null;
           const cached = this.articleSummaryCache.get(incoming.id);
           this.hoveredArticle = cached ? { ...incoming, summary: cached } : incoming;
+          this.reconcileMovementIntent();
           this.transition("curious", {
             expression: "curious",
             clip: "Idle",
@@ -303,7 +559,6 @@ export class FridayCharacterController {
           });
         };
         if (this.hoveredArticle) {
-          // Smoothly redirect immediately when switching between articles
           activate();
         } else {
           this.pendingArticleTimer = setTimeout(activate, 260);
@@ -355,9 +610,16 @@ export class FridayCharacterController {
       note?: string;
     },
   ): boolean {
-    const now = Date.now();
+    const now = this.nowFn();
     const force = options?.force ?? false;
     if (!force && this.stateExpiresAt > now && STATE_PRIORITY[nextState] < STATE_PRIORITY[this.state]) {
+      return false;
+    }
+    if (
+      !force &&
+      (this.state === "speaking" || this.state === "listening" || this.state === "thinking" || this.state === "offline") &&
+      STATE_PRIORITY[nextState] < STATE_PRIORITY[this.state]
+    ) {
       return false;
     }
     this.state = nextState;
@@ -366,9 +628,7 @@ export class FridayCharacterController {
     this.clip = options?.clip ?? EXPRESSION_LIBRARY[expr].clip ?? STATE_DEFAULT_CLIP[nextState] ?? "Idle";
     this.stateExpiresAt = options?.durationMs ? now + options.durationMs : 0;
     if (options?.note) this.lastReactionNote = options.note;
-    if (nextState !== "idle" && nextState !== "sleepy") {
-      this.lastInteractionAt = now;
-    }
+    this.reconcileMovementIntent();
     this.emit();
     return true;
   }
@@ -376,11 +636,11 @@ export class FridayCharacterController {
   public previewExpression(expression: ExpressionId, durationMs = 5000): void {
     const recipe = EXPRESSION_LIBRARY[expression];
     if (!recipe) return;
+    this.idleEngine.recordMeaningfulActivity(this.nowFn());
     this.state = "curious";
     this.expression = expression;
     this.clip = recipe.clip ?? "Idle";
-    this.stateExpiresAt = durationMs > 0 ? Date.now() + durationMs : 0;
-    this.lastInteractionAt = Date.now();
+    this.stateExpiresAt = durationMs > 0 ? this.nowFn() + durationMs : 0;
     this.lastReactionNote = `Preview: ${recipe.label}`;
     this.emit();
   }
@@ -396,6 +656,7 @@ export class FridayCharacterController {
         // ignore storage errors
       }
     }
+    this.idleEngine.recordMeaningfulActivity(this.nowFn());
     return this.transition("greeting", {
       expression: "happy",
       clip: "Greeting",
@@ -406,7 +667,7 @@ export class FridayCharacterController {
   }
 
   public handleUserClick(): void {
-    this.lastInteractionAt = Date.now();
+    this.idleEngine.recordMeaningfulActivity(this.nowFn());
     if (this.state === "speaking") {
       this.transition("speaking", { expression: "mischievous", clip: "Speaking", force: true, note: "Still talking!" });
       return;
@@ -423,7 +684,7 @@ export class FridayCharacterController {
 
   public reactToUserPrompt(message: string): void {
     const norm = message.trim().toLowerCase().replace(/\s+/g, " ");
-    this.lastInteractionAt = Date.now();
+    this.idleEngine.recordMeaningfulActivity(this.nowFn());
     if (!norm) return;
     if (norm.length > 4 && norm === this.lastUserMessageNorm) {
       this.transition("unimpressed", {
@@ -435,6 +696,15 @@ export class FridayCharacterController {
       return;
     }
     this.lastUserMessageNorm = norm;
+    if (this.state === "thinking") {
+      this.transition("thinking", {
+        expression: "focused",
+        clip: "Thinking",
+        force: true,
+        note: "Queueing next thought",
+      });
+      return;
+    }
     if (/^(hi|halo|hello|hey|pagi|siang|sore|malam)\b/.test(norm)) {
       this.transition("greeting", {
         expression: "happy",
@@ -483,6 +753,7 @@ export class FridayCharacterController {
   // ── Voice & Lip-Sync Ownership ───────────────────────────────────────────
 
   public startSpeaking(responseId: string): void {
+    this.idleEngine.recordMeaningfulActivity(this.nowFn());
     this.activeSpeechId = responseId;
     this.speechAudioLevel = 0.25;
     this.transition("speaking", {
@@ -514,29 +785,40 @@ export class FridayCharacterController {
 
   public step(dtSeconds: number): CharacterFramePose {
     const dt = Math.min(0.1, Math.max(0.001, dtSeconds));
-    const now = Date.now();
+    const now = this.nowFn();
     this.clockSeconds += dt;
 
-    // Auto-expire transient states back to idle
+    // 1. Auto-expire transient reactions back to underlying contextual state (smooth emotion decay happens via morph lerp)
     if (this.stateExpiresAt > 0 && now >= this.stateExpiresAt && this.state !== "speaking") {
       this.stateExpiresAt = 0;
-      this.state = "idle";
-      this.expression = "neutral";
-      this.clip = "Idle";
-      this.emit();
+      this.returnToUnderlyingState();
     }
 
-    // Long idle -> sleepy (after 3 minutes of inactivity)
-    if (this.state === "idle" && now - this.lastInteractionAt > 180_000) {
-      this.state = "sleepy";
-      this.expression = "sleepy";
-      this.emit();
+    // 2. Time-aware idle personality evaluation (only when free from active chat, article, or loud media)
+    if (
+      this.tabVisible &&
+      (this.state === "idle" || this.state === "sleepy") &&
+      !this.hoveredArticle &&
+      !this.activeMediaMood &&
+      this.stateExpiresAt === 0
+    ) {
+      const idleBeat = this.idleEngine.evaluate(now, this.config);
+      if (idleBeat) {
+        const idleState: CharacterState =
+          idleBeat.stage === "sleepy" || idleBeat.stage === "deep_rest" ? "sleepy" : "idle";
+        this.state = idleState;
+        this.expression = idleBeat.expression;
+        this.clip = "Idle";
+        this.stateExpiresAt = now + idleBeat.durationMs;
+        this.lastReactionNote = idleBeat.note;
+        this.emit();
+      }
     }
 
     const recipe = EXPRESSION_LIBRARY[this.expression] ?? EXPRESSION_LIBRARY.neutral;
     const targetMorphs: Record<string, number> = { ...recipe.morphs };
 
-    // Natural blinking via direct capsule optical aperture morphs (no opacity-hiding hack)
+    // 3. Natural blinking via direct capsule optical aperture morphs
     if (!this.reducedMotion && this.expression !== "slow_blink" && this.state !== "offline") {
       if (this.clockSeconds >= this.nextBlinkAt && this.blinkProgress < 0) {
         this.blinkProgress = 0;
@@ -552,10 +834,10 @@ export class FridayCharacterController {
               : 0;
         if (this.blinkProgress >= 2) {
           this.blinkProgress = -1;
-          const isDoubleBlink = Math.random() < 0.14;
+          const isDoubleBlink = this.rng() < 0.14;
           this.nextBlinkAt = isDoubleBlink
             ? this.clockSeconds + 0.24
-            : this.clockSeconds + 2.6 + Math.random() * 3.6;
+            : this.clockSeconds + 2.6 + this.rng() * 3.6;
         } else {
           targetMorphs["Eye_L:blink"] = Math.max(targetMorphs["Eye_L:blink"] ?? 0, blinkWeight);
           targetMorphs["Eye_R:blink"] = Math.max(targetMorphs["Eye_R:blink"] ?? 0, blinkWeight);
@@ -563,7 +845,7 @@ export class FridayCharacterController {
       }
     }
 
-    // Controlled lip-sync viseme modulation when speaking
+    // 4. Controlled lip-sync viseme modulation when speaking
     if (this.state === "speaking") {
       const energy = Math.max(0.18, this.speechAudioLevel);
       const t = this.clockSeconds;
@@ -574,8 +856,11 @@ export class FridayCharacterController {
       targetMorphs["Mouth:viseme_oo"] = Math.min(0.55, Math.abs(Math.cos(t * 6.8)) * energy * 0.5);
     }
 
-    // Smoothly blend morph weights toward target
-    const blendRate = this.reducedMotion ? 1.0 : Math.min(1, dt * 10.5);
+    // 5. Smooth emotion persistence & decay via adaptive morph blending
+    // Faster onset for snappy reactions, gentler decay when relaxing back to neutral
+    const isRelaxing = this.expression === "neutral" || this.expression === "relaxed" || this.expression === "sleepy";
+    const morphRate = isRelaxing ? 6.2 : 10.5;
+    const blendRate = this.reducedMotion ? 1.0 : Math.min(1, dt * morphRate);
     const allKeys = new Set([...Object.keys(this.currentMorphs), ...Object.keys(targetMorphs)]);
     for (const key of allKeys) {
       const cur = this.currentMorphs[key] ?? 0;
@@ -588,10 +873,10 @@ export class FridayCharacterController {
       }
     }
 
-    // Idle eye saccades + pointer awareness
+    // 6. Idle eye saccades + pointer awareness
     if (!this.reducedMotion && this.clockSeconds >= this.nextSaccadeAt) {
-      this.nextSaccadeAt = this.clockSeconds + 2.4 + Math.random() * 3.2;
-      this.idleEyeTarget = [(Math.random() - 0.5) * 0.14, (Math.random() - 0.5) * 0.08];
+      this.nextSaccadeAt = this.clockSeconds + 2.4 + this.rng() * 3.2;
+      this.idleEyeTarget = [(this.rng() - 0.5) * 0.14, (this.rng() - 0.5) * 0.08];
     }
     const baseGaze = recipe.eyeGaze ?? [0, 0];
     const pointerFactor = this.reducedMotion ? 0 : 0.14;
@@ -618,10 +903,14 @@ export class FridayCharacterController {
 
     const tgtBlush = recipe.blush ?? 0;
     this.currentBlush = this.currentBlush + (tgtBlush - this.currentBlush) * blendRate;
-    // Calm, organic levitation: smooth vertical hover + gentle figure-8 horizontal drift + tiny sway roll
-    const breathY = this.reducedMotion ? 0 : Math.sin(this.clockSeconds * 1.65) * 0.044;
-    const driftX = this.reducedMotion ? 0 : Math.sin(this.clockSeconds * 0.72) * 0.032;
-    const swayRoll = this.reducedMotion ? 0 : Math.sin(this.clockSeconds * 0.95 + 0.6) * 0.032;
+
+    // 7. Calm organic levitation scaled by idle rest depth & user movement intensity
+    const motionScale = this.reducedMotion
+      ? 0
+      : this.idleEngine.getMotionScale(this.idleEngine.getStage()) * this.config.movementIntensity;
+    const breathY = Math.sin(this.clockSeconds * 1.65) * 0.044 * motionScale;
+    const driftX = Math.sin(this.clockSeconds * 0.72) * 0.032 * motionScale;
+    const swayRoll = Math.sin(this.clockSeconds * 0.95 + 0.6) * 0.032 * motionScale;
 
     return {
       state: this.state,
@@ -640,4 +929,4 @@ export class FridayCharacterController {
 }
 
 /** Singleton authoritative controller shared across AOI web companion surfaces. */
-export const fridayCharacterController = new FridayCharacterController();
+export const fridayCharacterController = new FridayCharacterController({ persistConfig: true });

@@ -119,4 +119,146 @@ describe("FridayCharacterController & Expression Library", () => {
     expect(ctrl.getSnapshot().hoveredArticle).toBeNull();
     expect(ctrl.getSnapshot().state).toBe("thinking");
   });
+
+  it("progresses through time-aware idle stages and resets on meaningful activity", () => {
+    let fakeNow = 1_000_000;
+    const ctrl = new FridayCharacterController({ now: () => fakeNow, rng: () => 0.1 });
+
+    // 0s: active neutral
+    ctrl.step(0.05);
+    expect(ctrl.getSnapshot().idleStage).toBe("active");
+
+    // 25s inactive: contemplative
+    fakeNow += 25_000;
+    ctrl.step(0.05);
+    expect(ctrl.getSnapshot().idleStage).toBe("contemplative");
+
+    // Let contemplative beat expire, then jump to 90s: mildly_bored
+    fakeNow += 65_000;
+    ctrl.step(0.05); // expires previous beat
+    ctrl.step(0.05); // evaluates mildly_bored
+    expect(ctrl.getSnapshot().idleStage).toBe("mildly_bored");
+
+    // Jump to 220s: sleepy
+    fakeNow += 130_000;
+    ctrl.step(0.05);
+    ctrl.step(0.05);
+    expect(ctrl.getSnapshot().idleStage).toBe("sleepy");
+    expect(ctrl.getSnapshot().state).toBe("sleepy");
+
+    // Jump to 400s: deep_rest with reduced motion amplitude
+    fakeNow += 180_000;
+    ctrl.step(0.05);
+    const restFrame = ctrl.step(0.05);
+    expect(ctrl.getSnapshot().idleStage).toBe("deep_rest");
+    expect(Math.abs(restFrame.breathY)).toBeLessThan(0.025);
+
+    // Meaningful user activity resets immediately back to active
+    ctrl.dispatchEvent({ type: "user.activity", source: "click" });
+    expect(ctrl.getSnapshot().idleStage).toBe("active");
+    expect(ctrl.getSnapshot().state).toBe("idle");
+  });
+
+  it("reacts to YouTube/media playback, high player volume recoil, mute relief, and rapid switching", () => {
+    let fakeNow = 2_000_000;
+    const ctrl = new FridayCharacterController({ now: () => fakeNow, rng: () => 0.05 });
+    const mediaRect = { left: 400, top: 300, right: 760, bottom: 520, width: 360, height: 220 };
+
+    // Video starts at moderate volume -> curious glance
+    ctrl.dispatchEvent({
+      type: "media.state_changed",
+      media: {
+        mediaId: "yt-1",
+        platform: "youtube",
+        title: "Lo-fi Beats",
+        state: "playing",
+        volume: 45,
+        muted: false,
+        rect: mediaRect,
+      },
+    });
+    expect(ctrl.getSnapshot().state).toBe("curious");
+    expect(ctrl.getSnapshot().movementIntent.mode).toBe("media_glance");
+    expect(ctrl.getSnapshot().isMediaLoud).toBe(false);
+
+    // User cranks player volume to 96% -> annoyed + spatial recoil
+    fakeNow += 1500;
+    ctrl.dispatchEvent({
+      type: "media.state_changed",
+      media: {
+        mediaId: "yt-1",
+        platform: "youtube",
+        title: "Lo-fi Beats",
+        state: "playing",
+        volume: 96,
+        muted: false,
+        rect: mediaRect,
+      },
+    });
+    expect(ctrl.getSnapshot().state).toBe("annoyed");
+    expect(ctrl.getSnapshot().movementIntent.mode).toBe("media_recoil");
+    expect(ctrl.getSnapshot().isMediaLoud).toBe(true);
+
+    // User mutes video -> relieved + clears loud recoil
+    fakeNow += 2000;
+    ctrl.dispatchEvent({
+      type: "media.state_changed",
+      media: {
+        mediaId: "yt-1",
+        platform: "youtube",
+        title: "Lo-fi Beats",
+        state: "playing",
+        volume: 96,
+        muted: true,
+        rect: mediaRect,
+      },
+    });
+    expect(ctrl.getSnapshot().expression).toBe("relieved");
+    expect(ctrl.getSnapshot().isMediaLoud).toBe(false);
+
+    // Rapid video switching (3 distinct videos within 18s) -> unimpressed
+    fakeNow += 1000;
+    ctrl.dispatchEvent({
+      type: "media.state_changed",
+      media: { mediaId: "yt-2", platform: "youtube", state: "playing", volume: 50, muted: false, rect: mediaRect },
+    });
+    fakeNow += 1000;
+    ctrl.dispatchEvent({
+      type: "media.state_changed",
+      media: { mediaId: "yt-3", platform: "youtube", state: "playing", volume: 50, muted: false, rect: mediaRect },
+    });
+    expect(ctrl.getSnapshot().state).toBe("unimpressed");
+  });
+
+  it("enforces priority conflict resolution, navigation memory, quiet mode, and tab visibility recovery", () => {
+    let fakeNow = 3_000_000;
+    const ctrl = new FridayCharacterController({ now: () => fakeNow, rng: () => 0.2 });
+
+    // Speaking has higher priority than loud media
+    ctrl.startSpeaking("speech-99");
+    ctrl.dispatchEvent({
+      type: "media.state_changed",
+      media: { mediaId: "yt-loud", platform: "youtube", state: "playing", volume: 100, muted: false },
+    });
+    expect(ctrl.getSnapshot().state).toBe("speaking");
+    ctrl.dispatchEvent({ type: "media.ended", mediaId: "yt-loud" });
+    ctrl.stopSpeaking("speech-99", "idle");
+
+    // First visit to a surface shows curiosity; revisiting does not repeat it
+    ctrl.dispatchEvent({ type: "navigation.surface_changed", surface: "weather" });
+    expect(ctrl.getSnapshot().state).toBe("curious");
+    fakeNow += 5000;
+    ctrl.handleVisibilityChange(true); // reconciles expired reaction
+    expect(ctrl.getSnapshot().state).toBe("idle");
+
+    ctrl.dispatchEvent({ type: "navigation.surface_changed", surface: "weather" });
+    expect(ctrl.getSnapshot().state).toBe("idle");
+
+    // Quiet mode disables autonomous idle & media reactions
+    ctrl.updateConfig({ reactionsEnabled: false });
+    expect(ctrl.getSnapshot().reactionsEnabled).toBe(false);
+    fakeNow += 120_000;
+    ctrl.step(0.05);
+    expect(ctrl.getSnapshot().state).toBe("idle");
+  });
 });

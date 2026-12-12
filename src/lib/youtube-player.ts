@@ -116,6 +116,11 @@ export interface YTPlayerInstance {
   addEventListener?: (event: string, listener: (e: { data: number }) => void) => void;
   removeEventListener?: (event: string, listener: (e: { data: number }) => void) => void;
   getPlayerState?: () => number;
+  getVolume?: () => number;
+  isMuted?: () => boolean;
+  getPlaybackRate?: () => number;
+  getCurrentTime?: () => number;
+  getDuration?: () => number;
 }
 
 export interface YTNamespace {

@@ -1,0 +1,119 @@
+/**
+ * Configurable thresholds and user preferences for Friday Mk-II autonomous behavior.
+ * Persists user-tunable controls in localStorage with safe fallbacks.
+ */
+
+export interface IdleStageThresholdsSec {
+  /** Subtle curiosity / look-around begins after this many seconds of inactivity. */
+  contemplative: number;
+  /** Mild boredom / slow blinks / side-eye begins after this many seconds. */
+  mildlyBored: number;
+  /** Obvious sleepy / yawn-like aperture droop begins after this many seconds. */
+  sleepy: number;
+  /** Deep low-motion rest state begins after this many seconds. */
+  deepRest: number;
+}
+
+export interface BehaviorConfig {
+  /** Master toggle for autonomous reactions (idle personality, media & nav reactions). */
+  reactionsEnabled: boolean;
+  /** 0..1 multiplier for idle personality expressiveness & frequency. */
+  idlePersonalityIntensity: number;
+  /** 0..1 multiplier for autonomous floating/drift movement intensity. */
+  movementIntensity: number;
+  /** Whether Friday reacts to embedded YouTube / HTML5 media playback & volume. */
+  mediaReactionsEnabled: boolean;
+  /**
+   * Embedded player volume percentage (0..100) considered loud enough to trigger
+   * a startled/annoyed reaction while playback is active.
+   * Note: Reflects the embedded player's volume setting, not OS master speaker loudness.
+   */
+  loudVolumeThreshold: number;
+  /** Embedded player volume percentage (0..100) that triggers subtle curiosity/attention. */
+  moderateVolumeThreshold: number;
+  /** Minimum cooldown (ms) between repeated non-critical reactions of the same category. */
+  reactionCooldownMs: number;
+  /** Inactivity thresholds (in seconds) for progressive idle personality stages. */
+  idleStagesSec: IdleStageThresholdsSec;
+}
+
+export const DEFAULT_BEHAVIOR_CONFIG: BehaviorConfig = {
+  reactionsEnabled: true,
+  idlePersonalityIntensity: 0.78,
+  movementIntensity: 0.85,
+  mediaReactionsEnabled: true,
+  loudVolumeThreshold: 82,
+  moderateVolumeThreshold: 65,
+  reactionCooldownMs: 6500,
+  idleStagesSec: {
+    contemplative: 20,
+    mildlyBored: 75,
+    sleepy: 195,
+    deepRest: 360,
+  },
+};
+
+const CONFIG_STORAGE_KEY = "aoi.friday.behaviorConfig.v1";
+
+export function loadPersistedBehaviorConfig(): BehaviorConfig {
+  if (typeof window === "undefined") return { ...DEFAULT_BEHAVIOR_CONFIG, idleStagesSec: { ...DEFAULT_BEHAVIOR_CONFIG.idleStagesSec } };
+  try {
+    const raw = window.localStorage.getItem(CONFIG_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_BEHAVIOR_CONFIG, idleStagesSec: { ...DEFAULT_BEHAVIOR_CONFIG.idleStagesSec } };
+    const parsed = JSON.parse(raw) as Partial<BehaviorConfig>;
+    return mergeBehaviorConfig(DEFAULT_BEHAVIOR_CONFIG, parsed);
+  } catch {
+    return { ...DEFAULT_BEHAVIOR_CONFIG, idleStagesSec: { ...DEFAULT_BEHAVIOR_CONFIG.idleStagesSec } };
+  }
+}
+
+export function savePersistedBehaviorConfig(config: BehaviorConfig): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(CONFIG_STORAGE_KEY, JSON.stringify(config));
+  } catch {
+    // ignore storage quota / privacy errors
+  }
+}
+
+export function mergeBehaviorConfig(
+  base: BehaviorConfig,
+  patch: Partial<BehaviorConfig>,
+): BehaviorConfig {
+  const clamp01 = (v: number | undefined, fallback: number) =>
+    typeof v === "number" && Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : fallback;
+  const clampPct = (v: number | undefined, fallback: number) =>
+    typeof v === "number" && Number.isFinite(v) ? Math.max(10, Math.min(100, Math.round(v))) : fallback;
+
+  return {
+    reactionsEnabled: typeof patch.reactionsEnabled === "boolean" ? patch.reactionsEnabled : base.reactionsEnabled,
+    idlePersonalityIntensity: clamp01(patch.idlePersonalityIntensity, base.idlePersonalityIntensity),
+    movementIntensity: clamp01(patch.movementIntensity, base.movementIntensity),
+    mediaReactionsEnabled:
+      typeof patch.mediaReactionsEnabled === "boolean" ? patch.mediaReactionsEnabled : base.mediaReactionsEnabled,
+    loudVolumeThreshold: clampPct(patch.loudVolumeThreshold, base.loudVolumeThreshold),
+    moderateVolumeThreshold: clampPct(patch.moderateVolumeThreshold, base.moderateVolumeThreshold),
+    reactionCooldownMs:
+      typeof patch.reactionCooldownMs === "number" && patch.reactionCooldownMs >= 500
+        ? patch.reactionCooldownMs
+        : base.reactionCooldownMs,
+    idleStagesSec: {
+      contemplative:
+        patch.idleStagesSec?.contemplative && patch.idleStagesSec.contemplative > 2
+          ? patch.idleStagesSec.contemplative
+          : base.idleStagesSec.contemplative,
+      mildlyBored:
+        patch.idleStagesSec?.mildlyBored && patch.idleStagesSec.mildlyBored > 5
+          ? patch.idleStagesSec.mildlyBored
+          : base.idleStagesSec.mildlyBored,
+      sleepy:
+        patch.idleStagesSec?.sleepy && patch.idleStagesSec.sleepy > 10
+          ? patch.idleStagesSec.sleepy
+          : base.idleStagesSec.sleepy,
+      deepRest:
+        patch.idleStagesSec?.deepRest && patch.idleStagesSec.deepRest > 20
+          ? patch.idleStagesSec.deepRest
+          : base.idleStagesSec.deepRest,
+    },
+  };
+}

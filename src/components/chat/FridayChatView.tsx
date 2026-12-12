@@ -522,6 +522,32 @@ export function FridayChatView({
     }
   }, [voice.isSpeaking, voice.audioLevel]);
 
+  // Notice long-running responses (>8s) and throttled user typing activity
+  React.useEffect(() => {
+    if (!isStreaming) return;
+    const slowTimer = window.setTimeout(() => {
+      fridayCharacterController.dispatchEvent({ type: "chat.slow_response" });
+    }, 8000);
+    return () => window.clearTimeout(slowTimer);
+  }, [isStreaming]);
+
+  // Throttled user typing awareness via DOM input event on composer textarea (zero React re-renders)
+  React.useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    let lastBeat = 0;
+    const onInput = () => {
+      if (!el.value.trim()) return;
+      const now = Date.now();
+      if (now - lastBeat >= 1500) {
+        lastBeat = now;
+        fridayCharacterController.dispatchEvent({ type: "chat.typing" });
+      }
+    };
+    el.addEventListener("input", onInput, { passive: true });
+    return () => el.removeEventListener("input", onInput);
+  }, []);
+
   // Fetch Friday chat engine status
   const refreshChatStatus = React.useCallback(
     async (override: ChatProviderOverride = providerOverride) => {
@@ -706,6 +732,7 @@ export function FridayChatView({
 
   const handleStopGeneration = React.useCallback(() => {
     abortRef.current?.abort();
+    fridayCharacterController.dispatchEvent({ type: "chat.response_interrupted" });
     abortRef.current = null;
     setIsStreaming(false);
   }, []);

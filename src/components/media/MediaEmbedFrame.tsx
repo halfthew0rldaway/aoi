@@ -1,6 +1,7 @@
 import * as React from "react";
 import { AlertTriangle, ExternalLink, RotateCcw } from "lucide-react";
 
+import { fridayCharacterController } from "@/character/controller";
 import type { MediaEmbedItem } from "@/lib/media-embed";
 import {
   getYouTubeErrorInfo,
@@ -51,14 +52,95 @@ export function MediaEmbedFrame({
 
     let cancelled = false;
     let attachedPlayer: YTPlayerInstance | null = null;
+    let pollTimer: number | null = null;
+    let lastPlaying = false;
+
+    const stopVolumePoll = () => {
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    };
+
+    const readRect = () => {
+      const el = iframeRef.current;
+      if (!el) return undefined;
+      const r = el.getBoundingClientRect();
+      return { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height };
+    };
+
+    const emitYouTubeState = (
+      player: YTPlayerInstance,
+      state: "playing" | "paused" | "buffering" | "ended",
+    ) => {
+      let volume = 50;
+      let muted = false;
+      let playbackRate: number | undefined;
+      let currentTime: number | undefined;
+      let duration: number | undefined;
+      try {
+        const rawVol = player.getVolume?.();
+        if (typeof rawVol === "number" && Number.isFinite(rawVol)) volume = rawVol;
+        muted = Boolean(player.isMuted?.());
+        playbackRate = player.getPlaybackRate?.();
+        currentTime = player.getCurrentTime?.();
+        duration = player.getDuration?.();
+      } catch {
+        // Ignore transient third-party iframe read failures
+      }
+      fridayCharacterController.dispatchEvent({
+        type: "media.state_changed",
+        media: {
+          mediaId: item.id,
+          platform: item.platform,
+          title: item.title,
+          state,
+          volume,
+          muted,
+          playbackRate,
+          currentTime,
+          duration,
+          rect: readRect(),
+        },
+      });
+    };
 
     const handleErrorCode = (code: number) => {
       if (cancelled || !Number.isInteger(code) || code <= 0) return;
+      stopVolumePoll();
       setYtError(getYouTubeErrorInfo(code));
     };
 
     const handleYtErrorEvent = (event: { data: number }) => {
       handleErrorCode(event.data);
+    };
+
+    const handleYtStateChange = (event: { data: number; target?: YTPlayerInstance }) => {
+      if (cancelled) return;
+      const player = event.target ?? attachedPlayer ?? playerRef.current;
+      if (!player) return;
+      // Official YouTube IFrame API states: 0=ended, 1=playing, 2=paused, 3=buffering
+      if (event.data === 1) {
+        lastPlaying = true;
+        emitYouTubeState(player, "playing");
+        if (pollTimer === null) {
+          pollTimer = window.setInterval(() => {
+            if (!cancelled && lastPlaying) {
+              emitYouTubeState(player, "playing");
+            }
+          }, 1000);
+        }
+      } else if (event.data === 2) {
+        lastPlaying = false;
+        stopVolumePoll();
+        emitYouTubeState(player, "paused");
+      } else if (event.data === 0) {
+        lastPlaying = false;
+        stopVolumePoll();
+        emitYouTubeState(player, "ended");
+      } else if (event.data === 3) {
+        emitYouTubeState(player, "buffering");
+      }
     };
 
     const onMessage = (evt: MessageEvent) => {
@@ -82,6 +164,7 @@ export function MediaEmbedFrame({
         attachedPlayer = new YT.Player(iframeEl, {
           events: {
             onError: handleYtErrorEvent,
+            onStateChange: handleYtStateChange,
           },
         });
         playerRef.current = attachedPlayer;
@@ -92,12 +175,17 @@ export function MediaEmbedFrame({
 
     return () => {
       cancelled = true;
+      stopVolumePoll();
+      if (lastPlaying) {
+        fridayCharacterController.dispatchEvent({ type: "media.ended", mediaId: item.id });
+      }
       window.removeEventListener("message", onMessage);
       const player = attachedPlayer ?? playerRef.current;
       playerRef.current = null;
       if (player) {
         try {
           player.removeEventListener?.("onError", handleYtErrorEvent);
+          player.removeEventListener?.("onStateChange", handleYtStateChange);
           // Only call destroy() if the iframe is already detached from the DOM,
           // preventing YouTube's destroy() from replacing React's live iframe node
           // during StrictMode/remount cleanup.
@@ -109,7 +197,7 @@ export function MediaEmbedFrame({
         }
       }
     };
-  }, [isYouTube, item.embedUrl, retryNonce, iframeLoadedNonce, ytError]);
+  }, [isYouTube, item.id, item.platform, item.title, item.embedUrl, retryNonce, iframeLoadedNonce, ytError]);
 
   const handleRetry = () => {
     setYtError(null);
@@ -195,6 +283,28 @@ export function MediaEmbedFrame({
     );
   }
 
+  const emitHtmlMediaEvent = (
+    el: HTMLMediaElement,
+    state: "playing" | "paused" | "ended",
+  ) => {
+    const r = el.getBoundingClientRect();
+    fridayCharacterController.dispatchEvent({
+      type: "media.state_changed",
+      media: {
+        mediaId: item.id,
+        platform: item.platform,
+        title: item.title,
+        state,
+        volume: Math.round((Number.isFinite(el.volume) ? el.volume : 1) * 100),
+        muted: Boolean(el.muted),
+        playbackRate: el.playbackRate,
+        currentTime: el.currentTime,
+        duration: Number.isFinite(el.duration) ? el.duration : undefined,
+        rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height },
+      },
+    });
+  };
+
   if (item.platform === "video_file") {
     return (
       <video
@@ -204,6 +314,12 @@ export function MediaEmbedFrame({
         playsInline
         preload="metadata"
         src={item.embedUrl}
+        onPlay={(e) => emitHtmlMediaEvent(e.currentTarget, "playing")}
+        onPause={(e) => emitHtmlMediaEvent(e.currentTarget, "paused")}
+        onEnded={(e) => emitHtmlMediaEvent(e.currentTarget, "ended")}
+        onVolumeChange={(e) =>
+          emitHtmlMediaEvent(e.currentTarget, e.currentTarget.paused ? "paused" : "playing")
+        }
         onError={() => setGenericFailed(true)}
         className="aspect-video w-full rounded-lg bg-black"
       />
@@ -218,6 +334,12 @@ export function MediaEmbedFrame({
         autoPlay={autoPlayDirect}
         preload="metadata"
         src={item.embedUrl}
+        onPlay={(e) => emitHtmlMediaEvent(e.currentTarget, "playing")}
+        onPause={(e) => emitHtmlMediaEvent(e.currentTarget, "paused")}
+        onEnded={(e) => emitHtmlMediaEvent(e.currentTarget, "ended")}
+        onVolumeChange={(e) =>
+          emitHtmlMediaEvent(e.currentTarget, e.currentTarget.paused ? "paused" : "playing")
+        }
         onError={() => setGenericFailed(true)}
         className="w-full"
       />

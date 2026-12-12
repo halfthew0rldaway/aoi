@@ -1,5 +1,7 @@
 import * as React from "react";
 import {
+  Bell,
+  BellOff,
   ExternalLink,
   MessageSquare,
   Minimize2,
@@ -112,6 +114,7 @@ export function FridayCompanionDock({
     h: typeof window !== "undefined" ? window.innerHeight : 800,
   }));
   const [savedRatio, setSavedRatio] = React.useState<SavedFloatRatio | null>(() => readSavedRatio());
+  const [behaviorCfg, setBehaviorCfg] = React.useState(() => controller.getConfig());
   const [dragPos, setDragPos] = React.useState<{ x: number; y: number } | null>(null);
   const [isDragging, setIsDragging] = React.useState(false);
   const [isHovered, setIsHovered] = React.useState(false);
@@ -132,9 +135,14 @@ export function FridayCompanionDock({
 
   React.useEffect(() => {
     const onResize = () => setViewport({ w: window.innerWidth, h: window.innerHeight });
+    const onVisibility = () => controller.handleVisibilityChange(document.visibilityState === "visible");
     window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [controller]);
 
   // Optional keyboard shortcut Alt+Shift+F to open/close Friday Studio playground
   React.useEffect(() => {
@@ -200,13 +208,43 @@ export function FridayCompanionDock({
 
     const art = snap.hoveredArticle;
     if (!art || expanded || viewport.w < 720) {
-      const clamped = clampToSafeBounds(restX, restY);
+      let targetX = restX;
+      let targetY = restY;
+      let orientX = 0;
+      let orientY = 0;
+
+      // Coordinated media spatial awareness: subtle recoil on loud media, gentle glance on normal playback
+      const intent = snap.movementIntent;
+      if (!expanded && intent.rect && (intent.mode === "media_recoil" || intent.mode === "media_glance")) {
+        const mediaCx = intent.rect.left + intent.rect.width * 0.5;
+        const mediaCy = intent.rect.top + intent.rect.height * 0.5;
+        const restCx = restX + mascotSize * 0.5;
+        const restCy = restY + mascotSize * 0.5;
+        const dx = mediaCx - restCx;
+        const dy = mediaCy - restCy;
+
+        if (intent.mode === "media_recoil") {
+          // Shift slightly away from the loud media player within safe bounds
+          const recoilX = dx >= 0 ? -38 : 38;
+          const recoilY = dy >= 0 ? -24 : 20;
+          targetX = restX + recoilX;
+          targetY = restY + recoilY;
+          orientX = Math.max(-0.55, Math.min(0.55, -dx / 340));
+          orientY = 0.08;
+        } else {
+          // Gentle glance toward the playing media
+          orientX = Math.max(-0.65, Math.min(0.65, dx / 320));
+          orientY = Math.max(-0.45, Math.min(0.45, -dy / 320));
+        }
+      }
+
+      const clamped = clampToSafeBounds(targetX, targetY);
       return {
         x: clamped.x,
         y: clamped.y,
         bubbleSide: clamped.x > viewport.w * 0.5 ? ("left" as const) : ("right" as const),
-        orientX: 0,
-        orientY: 0,
+        orientX,
+        orientY,
       };
     }
 
@@ -235,16 +273,33 @@ export function FridayCompanionDock({
       orientX,
       orientY,
     };
-  }, [snap.hoveredArticle, viewport.w, viewport.h, mascotSize, expanded, savedRatio, dragPos, clampToSafeBounds]);
+  }, [
+    snap.hoveredArticle,
+    snap.movementIntent,
+    viewport.w,
+    viewport.h,
+    mascotSize,
+    expanded,
+    savedRatio,
+    dragPos,
+    clampToSafeBounds,
+  ]);
 
-  // Orient Friday's gaze toward the hovered article while active
+  // Orient Friday's gaze toward the hovered article or active media target
   React.useEffect(() => {
-    if (snap.hoveredArticle) {
+    if (snap.hoveredArticle || snap.movementIntent.mode === "media_glance" || snap.movementIntent.mode === "media_recoil") {
       controller.setPointer(floatingLayout.orientX, floatingLayout.orientY);
     } else if (!isDragging) {
       controller.setPointer(0, 0);
     }
-  }, [controller, snap.hoveredArticle, floatingLayout.orientX, floatingLayout.orientY, isDragging]);
+  }, [
+    controller,
+    snap.hoveredArticle,
+    snap.movementIntent.mode,
+    floatingLayout.orientX,
+    floatingLayout.orientY,
+    isDragging,
+  ]);
 
   // Passive global proximity gaze: Friday subtly looks toward the user's cursor when nearby
   const layoutPosRef = React.useRef({ x: floatingLayout.x, y: floatingLayout.y, size: mascotSize });
@@ -358,6 +413,21 @@ export function FridayCompanionDock({
     setSavedRatio(null);
     setDragPos(null);
     writeSavedRatio(null);
+  };
+
+  const handleToggleReactions = () => {
+    const next = controller.updateConfig({ reactionsEnabled: !behaviorCfg.reactionsEnabled });
+    setBehaviorCfg(next);
+  };
+
+  const handleLoudThresholdChange = (val: number) => {
+    const next = controller.updateConfig({ loudVolumeThreshold: val });
+    setBehaviorCfg(next);
+  };
+
+  const handleToggleMediaReactions = () => {
+    const next = controller.updateConfig({ mediaReactionsEnabled: !behaviorCfg.mediaReactionsEnabled });
+    setBehaviorCfg(next);
   };
 
   if (hidden) {
@@ -541,6 +611,18 @@ export function FridayCompanionDock({
             )}
             <button
               type="button"
+              onClick={handleToggleReactions}
+              title={behaviorCfg.reactionsEnabled ? "Pause autonomous reactions (quiet mode)" : "Resume autonomous reactions"}
+              aria-label={behaviorCfg.reactionsEnabled ? "Pause autonomous reactions" : "Resume autonomous reactions"}
+              className={cn(
+                "inline-flex size-6 items-center justify-center rounded-full bg-black/55 backdrop-blur-md transition-colors hover:bg-black/80 hover:text-white",
+                behaviorCfg.reactionsEnabled ? "text-white/70" : "text-amber-300",
+              )}
+            >
+              {behaviorCfg.reactionsEnabled ? <Bell className="size-3" /> : <BellOff className="size-3" />}
+            </button>
+            <button
+              type="button"
               onClick={() => {
                 controller.clearHoveredArticle();
                 setExpanded(true);
@@ -655,34 +737,87 @@ export function FridayCompanionDock({
                 </div>
               </ScrollArea>
 
-              <div className="border-t border-white/[0.08] p-3.5">
-                <p className="mb-2 font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
-                  Robotic Gestures
-                </p>
-                <div className="flex flex-wrap gap-1.5">
-                  {GESTURE_CLIPS.map((clip) => (
+              <div className="border-t border-white/[0.08] p-3.5 space-y-3">
+                <div>
+                  <p className="mb-2 font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                    Robotic Gestures
+                  </p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {GESTURE_CLIPS.map((clip) => (
+                      <button
+                        key={clip}
+                        type="button"
+                        onClick={() =>
+                          controller.transition("curious", {
+                            expression: snap.expression,
+                            clip,
+                            durationMs: 4000,
+                            force: true,
+                            note: `Gesture: ${clip}`,
+                          })
+                        }
+                        className={cn(
+                          "rounded-md border px-2 py-1 text-[11px] transition-colors",
+                          snap.clip === clip
+                            ? "border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
+                            : "border-white/[0.1] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:text-white",
+                        )}
+                      >
+                        {clip}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="border-t border-white/[0.08] pt-3 space-y-2">
+                  <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                    Autonomous Behavior
+                  </p>
+                  <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
+                    <span>Idle &amp; contextual reactions</span>
                     <button
-                      key={clip}
                       type="button"
-                      onClick={() =>
-                        controller.transition("curious", {
-                          expression: snap.expression,
-                          clip,
-                          durationMs: 4000,
-                          force: true,
-                          note: `Gesture: ${clip}`,
-                        })
-                      }
+                      onClick={handleToggleReactions}
                       className={cn(
-                        "rounded-md border px-2 py-1 text-[11px] transition-colors",
-                        snap.clip === clip
+                        "rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors",
+                        behaviorCfg.reactionsEnabled
                           ? "border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
-                          : "border-white/[0.1] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:text-white",
+                          : "border-white/[0.1] bg-[var(--surface-1)] text-[var(--text-muted)]",
                       )}
                     >
-                      {clip}
+                      {behaviorCfg.reactionsEnabled ? "Active" : "Quiet"}
                     </button>
-                  ))}
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
+                    <span>YouTube / media reactions</span>
+                    <button
+                      type="button"
+                      onClick={handleToggleMediaReactions}
+                      className={cn(
+                        "rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors",
+                        behaviorCfg.mediaReactionsEnabled
+                          ? "border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
+                          : "border-white/[0.1] bg-[var(--surface-1)] text-[var(--text-muted)]",
+                      )}
+                    >
+                      {behaviorCfg.mediaReactionsEnabled ? "On" : "Off"}
+                    </button>
+                  </div>
+                  <label className="block space-y-1 text-[11px] text-[var(--text-muted)]">
+                    <div className="flex items-center justify-between">
+                      <span>Loud player volume trigger</span>
+                      <span className="font-mono text-[var(--text-primary)]">{behaviorCfg.loudVolumeThreshold}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={50}
+                      max={100}
+                      step={2}
+                      value={behaviorCfg.loudVolumeThreshold}
+                      onChange={(e) => handleLoudThresholdChange(Number(e.target.value))}
+                      className="w-full accent-[var(--accent-signal)]"
+                    />
+                  </label>
                 </div>
               </div>
             </div>
