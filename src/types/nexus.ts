@@ -58,6 +58,14 @@ export interface WeatherGridResponse {
   bounds: { north: number; south: number; east: number; west: number };
   grid_size: number;
   points: WeatherGridPoint[];
+  frames?: Record<
+    string,
+    {
+      valid_at: string;
+      data_kind: "historical_analysis" | "model_current" | "forecast";
+      points: WeatherGridPoint[];
+    }
+  >;
   summary?: {
     temp_min_c: number | null;
     temp_max_c: number | null;

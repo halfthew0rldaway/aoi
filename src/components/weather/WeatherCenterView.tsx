@@ -290,35 +290,75 @@ function interpolateGridPoint(
   };
 }
 
+function lerpRamp(
+  t: number,
+  stops: ReadonlyArray<[number, number, number, number]>,
+): [number, number, number, number] {
+  const clamped = Math.max(0, Math.min(1, t));
+  const scaled = clamped * (stops.length - 1);
+  const idx = Math.min(stops.length - 2, Math.floor(scaled));
+  const f = scaled - idx;
+  const a = stops[idx];
+  const b = stops[idx + 1];
+  return [
+    Math.round(a[0] + (b[0] - a[0]) * f),
+    Math.round(a[1] + (b[1] - a[1]) * f),
+    Math.round(a[2] + (b[2] - a[2]) * f),
+    Math.round(a[3] + (b[3] - a[3]) * f),
+  ];
+}
+
 function colorForLayer(layer: WeatherLayerId, val: number): [number, number, number, number] {
   if (layer === "temperature") {
-    const t = Math.max(0, Math.min(1, (val - 12) / 26));
-    if (t < 0.35) return [56, 189, 248, 85];
-    if (t < 0.65) return [234, 179, 8, 95];
-    return [239, 68, 68, 110];
+    return lerpRamp((val - 12) / 26, [
+      [37, 99, 235, 115],
+      [6, 182, 212, 110],
+      [34, 197, 94, 105],
+      [234, 179, 8, 115],
+      [249, 115, 22, 125],
+      [239, 68, 68, 135],
+    ]);
   }
   if (layer === "precipitation") {
-    if (val < 0.15) return [56, 189, 248, 0];
-    const t = Math.max(0, Math.min(1, val / 12));
-    return [37 + Math.round(t * 130), 140 - Math.round(t * 50), 248, Math.round(70 + t * 120)];
+    if (val < 0.08) return [0, 0, 0, 0];
+    return lerpRamp(val / 12, [
+      [56, 189, 248, 65],
+      [37, 99, 235, 125],
+      [139, 92, 246, 155],
+      [236, 72, 153, 175],
+    ]);
   }
   if (layer === "clouds") {
-    const t = Math.max(0, Math.min(1, val / 100));
-    return [203, 213, 225, Math.round(t * 125)];
+    return lerpRamp(val / 100, [
+      [148, 163, 184, 0],
+      [148, 163, 184, 55],
+      [226, 232, 240, 125],
+    ]);
   }
   if (layer === "pressure") {
-    const t = Math.max(0, Math.min(1, (val - 998) / 24));
-    return [Math.round(99 + t * 140), Math.round(130 + (1 - Math.abs(t - 0.5) * 2) * 80), Math.round(246 - t * 160), 75];
+    return lerpRamp((val - 998) / 24, [
+      [99, 102, 241, 100],
+      [56, 189, 248, 70],
+      [148, 163, 184, 45],
+      [245, 158, 11, 85],
+    ]);
   }
   if (layer === "humidity") {
-    const t = Math.max(0, Math.min(1, (val - 30) / 70));
-    return [34, Math.round(180 - t * 60), Math.round(160 + t * 85), Math.round(35 + t * 80)];
+    return lerpRamp((val - 30) / 70, [
+      [245, 158, 11, 70],
+      [34, 197, 94, 80],
+      [6, 182, 212, 95],
+      [37, 99, 235, 120],
+    ]);
   }
   if (layer === "uv") {
-    const t = Math.max(0, Math.min(1, val / 11));
-    if (t < 0.3) return [34, 197, 94, 65];
-    if (t < 0.65) return [249, 115, 22, 95];
-    return [168, 85, 247, 115];
+    if (val < 0.5) return [0, 0, 0, 0];
+    return lerpRamp(val / 11, [
+      [34, 197, 94, 75],
+      [234, 179, 8, 105],
+      [249, 115, 22, 125],
+      [168, 85, 247, 145],
+    ]);
   }
   return [56, 189, 248, 60];
 }
@@ -344,8 +384,9 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
 
   const [activeLayer, setActiveLayer] = React.useState<WeatherLayerId>("wind");
   const [forecastOffset, setForecastOffset] = React.useState<number>(0);
-  const [playing, setPlaying] = React.useState<boolean>(!reducedMotion);
+  const [playing, setPlaying] = React.useState<boolean>(false);
   const [playbackSpeed, setPlaybackSpeed] = React.useState<1 | 2>(1);
+  const [inspectNonce, setInspectNonce] = React.useState<number>(0);
   const [particlesPaused, setParticlesPaused] = React.useState<boolean>(reducedMotion);
   const [isFullscreen, setIsFullscreen] = React.useState<boolean>(false);
   const [basemapMode, setBasemapMode] = React.useState<BasemapMode>("osm");
@@ -373,12 +414,24 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
   const [alertsData, setAlertsData] = React.useState<WeatherAlertItem[]>([]);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
 
-  const gridRef = React.useRef<WeatherGridResponse | null>(null);
-  gridRef.current = gridData;
+  const activeFrame = React.useMemo(() => {
+    const f = gridData?.frames?.[String(forecastOffset)];
+    if (f) return f;
+    if (!gridData) return null;
+    return {
+      valid_at: gridData.valid_at,
+      data_kind: gridData.data_kind,
+      points: gridData.points,
+    };
+  }, [gridData, forecastOffset]);
+
+  const activeFrameRef = React.useRef(activeFrame);
+  activeFrameRef.current = activeFrame;
   const activeLayerRef = React.useRef<WeatherLayerId>(activeLayer);
   activeLayerRef.current = activeLayer;
   const particlesPausedRef = React.useRef<boolean>(particlesPaused);
   particlesPausedRef.current = particlesPaused;
+  const lastViewportKeyRef = React.useRef<string>("");
 
   const handleApiError = React.useCallback(
     (err: unknown) => {
@@ -460,7 +513,12 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
     setErrorMsg(null);
     nexusApi
       .fetchWeatherInspect(
-        { lat: selectedCoords.lat, lon: selectedCoords.lon, label: selectedCoords.label },
+        {
+          lat: selectedCoords.lat,
+          lon: selectedCoords.lon,
+          label: selectedCoords.label,
+          refresh: inspectNonce > 0,
+        },
         controller.signal,
       )
       .then((res) => {
@@ -473,7 +531,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
         if (!controller.signal.aborted) setInspectLoading(false);
       });
     return () => controller.abort();
-  }, [selectedCoords, handleApiError]);
+  }, [selectedCoords, inspectNonce, handleApiError]);
 
   // Fetch RainViewer radar + alerts on mount
   React.useEffect(() => {
@@ -504,22 +562,30 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
     return () => controller.abort();
   }, []);
 
-  // Fetch atmospheric grid on viewport moveend or timeline offset change (debounced)
+  // Fetch atmospheric grid ONLY on viewport moveend (returns all -24h..+48h frames in one cached call)
   const loadViewportGrid = React.useCallback(
-    (offset: number, refresh = false) => {
+    (refresh = false) => {
       const map = mapRef.current;
       if (!map) return;
       const b = map.getBounds();
+      const north = Math.round(b.getNorth() * 2) / 2;
+      const south = Math.round(b.getSouth() * 2) / 2;
+      const east = Math.round(b.getEast() * 2) / 2;
+      const west = Math.round(b.getWest() * 2) / 2;
+      const vKey = `${north}:${south}:${east}:${west}`;
+      if (!refresh && vKey === lastViewportKeyRef.current) return;
+      lastViewportKeyRef.current = vKey;
+
       const controller = new AbortController();
       setGridLoading(true);
       nexusApi
         .fetchWeatherGrid(
           {
-            north: b.getNorth(),
-            south: b.getSouth(),
-            east: b.getEast(),
-            west: b.getWest(),
-            offset,
+            north,
+            south,
+            east,
+            west,
+            offset: 0,
             size: 6,
             refresh,
           },
@@ -546,8 +612,8 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
     const scheduleFetch = () => {
       if (timer) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
-        loadViewportGrid(forecastOffset);
-      }, 320);
+        loadViewportGrid(false);
+      }, 450);
     };
     if (map.loaded()) {
       scheduleFetch();
@@ -559,7 +625,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
       if (timer) window.clearTimeout(timer);
       map.off("moveend", scheduleFetch);
     };
-  }, [forecastOffset, loadViewportGrid]);
+  }, [loadViewportGrid]);
 
   // Sync RainViewer raster tile overlay onto MapLibre when Radar or Clouds layer is active
   const radarFrames: WeatherRadarFrame[] = React.useMemo(() => {
@@ -651,17 +717,24 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
       }
     };
 
+    const offscreen = document.createElement("canvas");
+    const offCtx = offscreen.getContext("2d");
+
     const drawStaticScalarField = (w: number, h: number, layer: WeatherLayerId, points: WeatherGridPoint[]) => {
-      if (layer === "wind" || layer === "radar" || points.length === 0) return;
-      const cols = 28;
-      const rows = 18;
-      const cw = w / cols;
-      const ch = h / rows;
+      if (layer === "wind" || layer === "radar" || points.length === 0 || !offCtx) return;
+      const cols = 88;
+      const rows = 52;
+      if (offscreen.width !== cols || offscreen.height !== rows) {
+        offscreen.width = cols;
+        offscreen.height = rows;
+      }
+      const img = offCtx.createImageData(cols, rows);
+      const scalarGrid: number[] = new Array(cols * rows).fill(Number.NaN);
 
       for (let r = 0; r < rows; r++) {
+        const py = ((r + 0.5) / rows) * h;
         for (let c = 0; c < cols; c++) {
-          const px = (c + 0.5) * cw;
-          const py = (r + 0.5) * ch;
+          const px = ((c + 0.5) / cols) * w;
           const lngLat = map.unproject([px, py]);
           const interp = interpolateGridPoint(points, lngLat.lat, lngLat.lng);
           let val: number | null = null;
@@ -672,27 +745,82 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
           else if (layer === "humidity") val = interp.humidity;
           else if (layer === "uv") val = interp.uv;
           if (val === null) continue;
+          scalarGrid[r * cols + c] = val;
           const [cr, cg, cb, ca] = colorForLayer(layer, val);
-          if (ca <= 0) continue;
-          ctx.fillStyle = `rgba(${cr},${cg},${cb},${(ca / 255).toFixed(2)})`;
-          ctx.fillRect(c * cw, r * ch, cw + 1, ch + 1);
+          const idx = (r * cols + c) * 4;
+          img.data[idx] = cr;
+          img.data[idx + 1] = cg;
+          img.data[idx + 2] = cb;
+          img.data[idx + 3] = ca;
         }
       }
+      offCtx.putImageData(img, 0, 0);
 
-      // Draw crisp value badges at sampled grid nodes for pressure/temp
+      // Smooth blurred composite (zero grid seams!)
+      ctx.save();
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.filter = "blur(10px)";
+      ctx.drawImage(offscreen, 0, 0, w, h);
+      ctx.restore();
+
+      // Marching-squares isobar contour lines for Pressure (every 2 hPa)
+      if (layer === "pressure") {
+        ctx.save();
+        ctx.strokeStyle = "rgba(226, 232, 240, 0.42)";
+        ctx.lineWidth = 1.1;
+        const cw = w / cols;
+        const ch = h / rows;
+        for (let iso = 996; iso <= 1028; iso += 2) {
+          ctx.beginPath();
+          for (let r = 0; r < rows - 1; r++) {
+            for (let c = 0; c < cols - 1; c++) {
+              const v0 = scalarGrid[r * cols + c];
+              const v1 = scalarGrid[r * cols + c + 1];
+              const v2 = scalarGrid[(r + 1) * cols + c + 1];
+              const v3 = scalarGrid[(r + 1) * cols + c];
+              if (Number.isNaN(v0) || Number.isNaN(v1) || Number.isNaN(v2) || Number.isNaN(v3)) continue;
+              const pts: Array<[number, number]> = [];
+              const x0 = (c + 0.5) * cw;
+              const y0 = (r + 0.5) * ch;
+              if ((v0 < iso) !== (v1 < iso)) pts.push([x0 + ((iso - v0) / (v1 - v0)) * cw, y0]);
+              if ((v1 < iso) !== (v2 < iso)) pts.push([x0 + cw, y0 + ((iso - v1) / (v2 - v1)) * ch]);
+              if ((v2 < iso) !== (v3 < iso)) pts.push([x0 + ((iso - v3) / (v2 - v3)) * cw, y0 + ch]);
+              if ((v3 < iso) !== (v0 < iso)) pts.push([x0, y0 + ((iso - v0) / (v3 - v0)) * ch]);
+              if (pts.length >= 2) {
+                ctx.moveTo(pts[0][0], pts[0][1]);
+                ctx.lineTo(pts[1][0], pts[1][1]);
+              }
+            }
+          }
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      // Draw well-spaced non-overlapping pill badges at sampled grid nodes (min 76px apart)
       if (layer === "pressure" || layer === "temperature") {
-        ctx.font = "500 10px 'IBM Plex Mono', monospace";
+        ctx.font = "500 11px 'IBM Plex Mono', monospace";
         ctx.textAlign = "center";
+        const placed: Array<[number, number]> = [];
         for (const pt of points) {
           const val = layer === "pressure" ? pt.pressure_msl_hpa : pt.temperature_c;
           if (val === null) continue;
           const p = map.project([pt.lon, pt.lat]);
-          if (p.x < 24 || p.x > w - 24 || p.y < 24 || p.y > h - 24) continue;
-          const text = layer === "pressure" ? `${Math.round(val)}` : `${val.toFixed(0)}°`;
-          ctx.fillStyle = "rgba(9,9,11,0.72)";
-          ctx.fillRect(p.x - 16, p.y - 8, 32, 16);
-          ctx.fillStyle = "#e4e4e7";
-          ctx.fillText(text, p.x, p.y + 3);
+          if (p.x < 40 || p.x > w - 40 || p.y < 64 || p.y > h - 88) continue;
+          if (placed.some(([ox, oy]) => Math.hypot(ox - p.x, oy - p.y) < 76)) continue;
+          placed.push([p.x, p.y]);
+          const text = layer === "pressure" ? `${Math.round(val)} hPa` : `${val.toFixed(1)}°`;
+          const bw = layer === "pressure" ? 56 : 40;
+          ctx.fillStyle = "rgba(9, 9, 11, 0.78)";
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.roundRect(p.x - bw / 2, p.y - 10, bw, 20, 6);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = "#f4f4f5";
+          ctx.fillText(text, p.x, p.y + 4);
         }
       }
     };
@@ -703,8 +831,8 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
       const w = canvas.clientWidth;
       const h = canvas.clientHeight;
       const layer = activeLayerRef.current;
-      const grid = gridRef.current;
-      const points = grid?.points || [];
+      const frame = activeFrameRef.current;
+      const points = frame?.points || [];
 
       if (layer === "wind" && points.length > 0) {
         if (particlesPausedRef.current) {
@@ -762,7 +890,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
           }
         }
       } else {
-        const key = `${layer}:${grid?.valid_at || ""}:${map.getCenter().toArray().join(",")}:${map.getZoom().toFixed(2)}`;
+        const key = `${layer}:${frame?.valid_at || ""}:${map.getCenter().toArray().join(",")}:${map.getZoom().toFixed(2)}`;
         if (key !== lastRenderKey) {
           lastRenderKey = key;
           ctx.clearRect(0, 0, w, h);
@@ -905,9 +1033,9 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
   const activeRadarFrame = radarFrames[Math.min(radarFrameIdx, Math.max(0, radarFrames.length - 1))];
 
   return (
-    <div ref={containerRef} className="flex min-h-0 flex-1 flex-col bg-[#09090b] text-[var(--text-primary)]">
+    <div ref={containerRef} className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[#09090b] text-[var(--text-primary)]">
       {/* Top Command Bar */}
-      <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] bg-[#0c0d12]/95 px-4 py-2.5 sm:px-6">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] bg-[#0c0d12]/95 px-4 py-2.5 sm:px-6">
         <div className="flex items-center gap-3">
           <div>
             <div className="flex items-center gap-2">
@@ -919,9 +1047,9 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
                   ? activeRadarFrame?.data_kind === "radar_nowcast"
                     ? "Radar Nowcast"
                     : "Radar Observed"
-                  : gridData?.data_kind === "historical_analysis"
+                  : activeFrame?.data_kind === "historical_analysis"
                     ? "Historical Analysis"
-                    : gridData?.data_kind === "forecast"
+                    : activeFrame?.data_kind === "forecast"
                       ? "Model Forecast"
                       : "Model Current"}
               </Badge>
@@ -929,8 +1057,8 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
             <p className="mt-1 font-mono text-[11px] text-[var(--text-muted)]">
               {activeLayer === "radar" && activeRadarFrame?.valid_at
                 ? `RainViewer frame · ${activeRadarFrame.valid_at}`
-                : gridData?.valid_at
-                  ? `Valid ${gridData.valid_at} WIB · ${gridData.attribution || "Open-Meteo"}`
+                : activeFrame?.valid_at
+                  ? `Valid ${activeFrame.valid_at} WIB · ${gridData?.attribution || "Open-Meteo"}`
                   : "Global Open-Meteo · Indonesia BMKG · RainViewer Radar"}
             </p>
           </div>
@@ -1170,7 +1298,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
 
             <button
               type="button"
-              onClick={() => loadViewportGrid(forecastOffset, true)}
+              onClick={() => loadViewportGrid(true)}
               disabled={gridLoading}
               title="Refresh atmospheric data"
               className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/[0.1] px-2.5 text-xs text-[var(--text-secondary)] hover:text-white disabled:opacity-50"
@@ -1183,9 +1311,9 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
 
         {/* Right Inspection & Intelligence Sidebar */}
         {sidebarOpen && (
-          <aside className="flex w-full shrink-0 flex-col border-t border-white/[0.08] bg-[#0c0d12] lg:w-[390px] lg:border-t-0 lg:border-l">
+          <aside className="flex min-h-0 w-full shrink-0 flex-col overflow-hidden border-t border-white/[0.08] bg-[#0c0d12] lg:w-[370px] lg:border-t-0 lg:border-l">
             <ScrollArea className="h-full flex-1">
-              <div className="space-y-5 p-4">
+              <div className="min-w-0 space-y-5 p-4">
                 {/* Active Alerts */}
                 {alertsData.length > 0 && (
                   <section className="space-y-2">
@@ -1409,9 +1537,19 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
                       )}
                     </>
                   ) : (
-                    <p className="text-xs text-[var(--text-muted)]">
-                      Click any point on the map to inspect atmospheric conditions.
-                    </p>
+                    <div className="space-y-2 py-2">
+                      <p className="text-xs text-[var(--text-muted)]">
+                        {omProvider?.error || inspectData?.error || "Click any point on the map to inspect atmospheric conditions."}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setInspectNonce((n) => n + 1)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#09090b] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:text-white"
+                      >
+                        <RefreshCw className="size-3" />
+                        <span>Retry Inspection</span>
+                      </button>
+                    </div>
                   )}
                 </section>
 

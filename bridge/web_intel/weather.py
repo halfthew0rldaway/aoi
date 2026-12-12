@@ -1263,18 +1263,18 @@ class WeatherIntelligence:
         refresh: bool = False,
     ) -> dict[str, Any]:
         """Sample a bounded atmospheric grid across the viewport via Open-Meteo multi-point API."""
-        n = max(-80.0, min(80.0, float(north)))
-        s = max(-80.0, min(80.0, float(south)))
+        n = round(max(-80.0, min(80.0, float(north))), 1)
+        s = round(max(-80.0, min(80.0, float(south))), 1)
         if n <= s:
-            n, s = min(80.0, s + 2.0), max(-80.0, s - 2.0)
-        e = float(east)
-        w = float(west)
+            n, s = round(min(80.0, s + 2.0), 1), round(max(-80.0, s - 2.0), 1)
+        e = round(float(east), 1)
+        w = round(float(west), 1)
         if e <= w:
-            e = w + 2.0
+            e = round(w + 2.0, 1)
         span_lon = min(350.0, max(0.5, e - w))
         size = max(3, min(7, int(grid_size)))
-        lats = [round(s + (n - s) * i / (size - 1), 3) for i in range(size)]
-        lons = [round(((w + span_lon * j / (size - 1) + 180.0) % 360.0) - 180.0, 3) for j in range(size)]
+        lats = [round(s + (n - s) * i / (size - 1), 2) for i in range(size)]
+        lons = [round(((w + span_lon * j / (size - 1) + 180.0) % 360.0) - 180.0, 2) for j in range(size)]
         coords = [(lat, lon) for lat in lats for lon in lons]
         lat_csv = ",".join(str(c[0]) for c in coords)
         lon_csv = ",".join(str(c[1]) for c in coords)
@@ -1288,7 +1288,7 @@ class WeatherIntelligence:
                     "precipitation,precipitation_probability,cloud_cover,pressure_msl,"
                     "wind_speed_10m,wind_direction_10m,wind_gusts_10m,uv_index,visibility"
                 ),
-                "past_days": 1 if offset < 0 else 0,
+                "past_days": 1,
                 "forecast_days": 3,
                 "timezone": "Asia/Jakarta",
                 "wind_speed_unit": "kmh",
@@ -1301,63 +1301,79 @@ class WeatherIntelligence:
         meta = _provider_meta("Open-Meteo Grid", fetched, url)
         raw = fetched.get("data")
         if not fetched.get("ok") or raw is None:
-            return {"ok": False, **meta, "points": [], "error": fetched.get("error") or "Atmospheric grid unavailable"}
+            return {"ok": False, **meta, "points": [], "frames": {}, "error": fetched.get("error") or "Atmospheric grid unavailable"}
         entries = raw if isinstance(raw, list) else [raw]
         now_wib = datetime.now(WIB).replace(minute=0, second=0, microsecond=0)
-        target_dt = now_wib + timedelta(hours=offset)
-        target_iso_prefix = target_dt.strftime("%Y-%m-%dT%H:00")
-        data_kind = "historical_analysis" if offset < 0 else ("model_current" if offset == 0 else "forecast")
 
-        points: list[dict[str, Any]] = []
-        temps: list[float] = []
-        winds: list[float] = []
-        pressures: list[float] = []
-        precips: list[float] = []
-        valid_at_resolved = target_iso_prefix
+        def _extract_frame(off: int) -> tuple[str, str, list[dict[str, Any]], dict[str, Any]]:
+            target_dt = now_wib + timedelta(hours=off)
+            target_iso_prefix = target_dt.strftime("%Y-%m-%dT%H:00")
+            dk = "historical_analysis" if off < 0 else ("model_current" if off == 0 else "forecast")
+            pts: list[dict[str, Any]] = []
+            temps: list[float] = []
+            winds: list[float] = []
+            pressures: list[float] = []
+            precips: list[float] = []
+            resolved_ts = target_iso_prefix
 
-        for idx, item in enumerate(entries):
-            if not isinstance(item, dict):
-                continue
-            lat_pt, lon_pt = coords[idx] if idx < len(coords) else (item.get("latitude"), item.get("longitude"))
-            hourly = item.get("hourly") or {}
-            times = hourly.get("time") or []
-            t_idx = 0
-            if target_iso_prefix in times:
-                t_idx = times.index(target_iso_prefix)
-            elif times:
-                t_idx = min(len(times) - 1, max(0, (24 + offset) if offset < 0 else offset))
-            if times:
-                valid_at_resolved = str(times[t_idx])
-            temp = _at_number(hourly, "temperature_2m", t_idx)
-            wind = _at_number(hourly, "wind_speed_10m", t_idx)
-            pres = _at_number(hourly, "pressure_msl", t_idx)
-            prec = _at_number(hourly, "precipitation", t_idx)
-            if isinstance(temp, (int, float)):
-                temps.append(float(temp))
-            if isinstance(wind, (int, float)):
-                winds.append(float(wind))
-            if isinstance(pres, (int, float)):
-                pressures.append(float(pres))
-            if isinstance(prec, (int, float)):
-                precips.append(float(prec))
-            points.append(
-                {
-                    "lat": lat_pt,
-                    "lon": lon_pt,
-                    "temperature_c": temp,
-                    "apparent_temperature_c": _at_number(hourly, "apparent_temperature", t_idx),
-                    "humidity_pct": _at_number(hourly, "relative_humidity_2m", t_idx),
-                    "precipitation_mm": prec,
-                    "precipitation_probability_pct": _at_number(hourly, "precipitation_probability", t_idx),
-                    "cloud_cover_pct": _at_number(hourly, "cloud_cover", t_idx),
-                    "pressure_msl_hpa": pres,
-                    "wind_speed_kmh": wind,
-                    "wind_direction_deg": _at_number(hourly, "wind_direction_10m", t_idx),
-                    "wind_gusts_kmh": _at_number(hourly, "wind_gusts_10m", t_idx),
-                    "uv_index": _at_number(hourly, "uv_index", t_idx),
-                    "visibility_m": _at_number(hourly, "visibility", t_idx),
-                }
-            )
+            for idx, item in enumerate(entries):
+                if not isinstance(item, dict):
+                    continue
+                lat_pt, lon_pt = coords[idx] if idx < len(coords) else (item.get("latitude"), item.get("longitude"))
+                hourly = item.get("hourly") or {}
+                times = hourly.get("time") or []
+                t_idx = 0
+                if target_iso_prefix in times:
+                    t_idx = times.index(target_iso_prefix)
+                elif times:
+                    t_idx = min(len(times) - 1, max(0, 24 + off))
+                if times:
+                    resolved_ts = str(times[t_idx])
+                temp = _at_number(hourly, "temperature_2m", t_idx)
+                wind = _at_number(hourly, "wind_speed_10m", t_idx)
+                pres = _at_number(hourly, "pressure_msl", t_idx)
+                prec = _at_number(hourly, "precipitation", t_idx)
+                if isinstance(temp, (int, float)):
+                    temps.append(float(temp))
+                if isinstance(wind, (int, float)):
+                    winds.append(float(wind))
+                if isinstance(pres, (int, float)):
+                    pressures.append(float(pres))
+                if isinstance(prec, (int, float)):
+                    precips.append(float(prec))
+                pts.append(
+                    {
+                        "lat": lat_pt,
+                        "lon": lon_pt,
+                        "temperature_c": temp,
+                        "apparent_temperature_c": _at_number(hourly, "apparent_temperature", t_idx),
+                        "humidity_pct": _at_number(hourly, "relative_humidity_2m", t_idx),
+                        "precipitation_mm": prec,
+                        "precipitation_probability_pct": _at_number(hourly, "precipitation_probability", t_idx),
+                        "cloud_cover_pct": _at_number(hourly, "cloud_cover", t_idx),
+                        "pressure_msl_hpa": pres,
+                        "wind_speed_kmh": wind,
+                        "wind_direction_deg": _at_number(hourly, "wind_direction_10m", t_idx),
+                        "wind_gusts_kmh": _at_number(hourly, "wind_gusts_10m", t_idx),
+                        "uv_index": _at_number(hourly, "uv_index", t_idx),
+                        "visibility_m": _at_number(hourly, "visibility", t_idx),
+                    }
+                )
+            summ = {
+                "temp_min_c": round(min(temps), 1) if temps else None,
+                "temp_max_c": round(max(temps), 1) if temps else None,
+                "wind_max_kmh": round(max(winds), 1) if winds else None,
+                "pressure_min_hpa": round(min(pressures), 1) if pressures else None,
+                "pressure_max_hpa": round(max(pressures), 1) if pressures else None,
+                "precip_max_mm": round(max(precips), 2) if precips else None,
+            }
+            return resolved_ts, dk, pts, summ
+
+        valid_at_resolved, data_kind, points, summary = _extract_frame(offset)
+        frames: dict[str, dict[str, Any]] = {}
+        for step in range(-24, 49, 3):
+            f_ts, f_dk, f_pts, _ = _extract_frame(step)
+            frames[str(step)] = {"valid_at": f_ts, "data_kind": f_dk, "points": f_pts}
 
         return {
             "ok": True,
@@ -1368,14 +1384,8 @@ class WeatherIntelligence:
             "bounds": {"north": n, "south": s, "east": e, "west": w},
             "grid_size": size,
             "points": points,
-            "summary": {
-                "temp_min_c": round(min(temps), 1) if temps else None,
-                "temp_max_c": round(max(temps), 1) if temps else None,
-                "wind_max_kmh": round(max(winds), 1) if winds else None,
-                "pressure_min_hpa": round(min(pressures), 1) if pressures else None,
-                "pressure_max_hpa": round(max(pressures), 1) if pressures else None,
-                "precip_max_mm": round(max(precips), 2) if precips else None,
-            },
+            "frames": frames,
+            "summary": summary,
             "attribution": "Open-Meteo Atmospheric Model (CC-BY 4.0)",
         }
 
