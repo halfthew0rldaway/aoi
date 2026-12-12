@@ -2,6 +2,7 @@ export type ActiveSurface =
   | "chat"
   | "situation"
   | "intel"
+  | "weather"
   | "graph"
   | "council"
   | "capabilities"
@@ -10,6 +11,141 @@ export type ActiveSurface =
   | "beam"
   | "control"
   | "awareness";
+
+export type WeatherLayerId =
+  | "wind"
+  | "precipitation"
+  | "clouds"
+  | "temperature"
+  | "pressure"
+  | "radar"
+  | "humidity"
+  | "uv";
+
+export interface WeatherSearchLocation {
+  name: string;
+  display: string;
+  country?: string;
+  admin1?: string;
+  latitude: number;
+  longitude: number;
+  adm4?: string | null;
+  source?: string;
+}
+
+export interface WeatherGridPoint {
+  lat: number;
+  lon: number;
+  temperature_c: number | null;
+  apparent_temperature_c: number | null;
+  humidity_pct: number | null;
+  precipitation_mm: number | null;
+  precipitation_probability_pct: number | null;
+  cloud_cover_pct: number | null;
+  pressure_msl_hpa: number | null;
+  wind_speed_kmh: number | null;
+  wind_direction_deg: number | null;
+  wind_gusts_kmh: number | null;
+  uv_index: number | null;
+  visibility_m: number | null;
+}
+
+export interface WeatherGridResponse {
+  ok: boolean;
+  data_kind: "historical_analysis" | "model_current" | "forecast";
+  valid_at: string;
+  forecast_hour_offset: number;
+  bounds: { north: number; south: number; east: number; west: number };
+  grid_size: number;
+  points: WeatherGridPoint[];
+  summary?: {
+    temp_min_c: number | null;
+    temp_max_c: number | null;
+    wind_max_kmh: number | null;
+    pressure_min_hpa: number | null;
+    pressure_max_hpa: number | null;
+    precip_max_mm: number | null;
+  };
+  attribution?: string;
+  error?: string;
+}
+
+export interface WeatherRadarFrame {
+  time: number;
+  valid_at: string | null;
+  data_kind: "radar_observation" | "radar_nowcast" | "satellite_infrared";
+  tile_url: string;
+}
+
+export interface WeatherRadarResponse {
+  ok: boolean;
+  host?: string;
+  radar_past: WeatherRadarFrame[];
+  radar_nowcast: WeatherRadarFrame[];
+  satellite_infrared: WeatherRadarFrame[];
+  attribution?: string;
+  error?: string;
+}
+
+export interface WeatherAlertItem {
+  alert_key: string;
+  severity: string;
+  location: string;
+  title: string;
+  summary: string;
+  source: string;
+  valid_at?: string | null;
+  confidence?: string;
+}
+
+export interface WeatherAlertsResponse {
+  ok: boolean;
+  checked_at?: string | null;
+  locations: string[];
+  alerts: WeatherAlertItem[];
+  count: number;
+}
+
+export interface WeatherInspectResponse {
+  ok: boolean;
+  location: {
+    requested?: string;
+    name?: string;
+    display?: string;
+    latitude?: number | null;
+    longitude?: number | null;
+    adm4?: string | null;
+  };
+  in_indonesia?: boolean;
+  providers?: {
+    open_meteo?: {
+      ok: boolean;
+      source?: string;
+      source_status?: string;
+      retrieved_at?: string | null;
+      freshness?: string | null;
+      current?: Record<string, any> | null;
+      hourly?: Array<Record<string, any>> | null;
+      error?: string;
+    };
+    bmkg?: {
+      ok: boolean;
+      source?: string;
+      source_status?: string;
+      retrieved_at?: string | null;
+      freshness?: string | null;
+      hourly?: Array<Record<string, any>> | null;
+      error?: string;
+    };
+  };
+  warnings?: {
+    ok?: boolean;
+    alerts?: Array<Record<string, any>>;
+    note?: string;
+  };
+  attribution?: string;
+  error?: string;
+}
 
 export type KnowledgeFilter = "all" | "rules" | "edges" | "skills" | "dreams" | "notes";
 

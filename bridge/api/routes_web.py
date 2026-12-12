@@ -215,4 +215,72 @@ def build_router(ctx: AppContext) -> APIRouter:
     async def post_web_research_cancel(session_id: str) -> dict[str, Any]:
         return web_intel.cancel_research(session_id)
 
+    # ── Global Weather Intelligence Center ───────────────────────────────────
+
+    def _weather_engine():
+        existing = getattr(ctx.ops_engine, "weather_intelligence", None)
+        if existing is not None:
+            return existing
+        from web_intel.weather import WeatherIntelligence
+
+        return WeatherIntelligence(web_intel)
+
+    @router.get("/api/weather/inspect", dependencies=[Depends(require_access)])
+    async def get_weather_inspect(
+        lat: float | None = Query(default=None, ge=-85.0, le=85.0),
+        lon: float | None = Query(default=None, ge=-180.0, le=180.0),
+        location: str | None = Query(default=None, max_length=160),
+        label: str = Query(default="", max_length=160),
+        refresh: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        we = _weather_engine()
+        if lat is not None and lon is not None:
+            return await we.get_weather_by_coords(lat, lon, label=label, include_history=True, refresh=refresh)
+        loc_query = (location or "pekayon").strip()
+        return await we.get_weather(loc_query, refresh=refresh)
+
+    @router.get("/api/weather/search", dependencies=[Depends(require_access)])
+    async def get_weather_search(
+        q: str = Query(..., min_length=1, max_length=160),
+        limit: int = Query(default=8, ge=1, le=12),
+    ) -> dict[str, Any]:
+        we = _weather_engine()
+        results = await we.search_locations(q, limit=limit)
+        return {"ok": True, "query": q, "results": results}
+
+    @router.get("/api/weather/grid", dependencies=[Depends(require_access)])
+    async def get_weather_grid(
+        north: float = Query(default=8.0, ge=-85.0, le=85.0),
+        south: float = Query(default=-12.0, ge=-85.0, le=85.0),
+        east: float = Query(default=142.0, ge=-180.0, le=180.0),
+        west: float = Query(default=94.0, ge=-180.0, le=180.0),
+        offset: int = Query(default=0, ge=-24, le=48),
+        size: int = Query(default=6, ge=3, le=7),
+        refresh: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        we = _weather_engine()
+        return await we.get_atmospheric_grid(
+            north=north,
+            south=south,
+            east=east,
+            west=west,
+            forecast_hour_offset=offset,
+            grid_size=size,
+            refresh=refresh,
+        )
+
+    @router.get("/api/weather/radar", dependencies=[Depends(require_access)])
+    async def get_weather_radar(refresh: bool = Query(default=False)) -> dict[str, Any]:
+        we = _weather_engine()
+        return await we.get_radar_frames(refresh=refresh)
+
+    @router.get("/api/weather/alerts", dependencies=[Depends(require_access)])
+    async def get_weather_alerts(
+        locations: str = Query(default="pekayon,waluya", max_length=240),
+        refresh: bool = Query(default=False),
+    ) -> dict[str, Any]:
+        we = _weather_engine()
+        loc_list = [x.strip() for x in locations.split(",") if x.strip()][:6]
+        return await we.evaluate_weather_alerts(loc_list or None, refresh=refresh)
+
     return router

@@ -2478,4 +2478,73 @@ export const nexusApi = {
       signal: options?.signal,
     });
   },
+
+  // ── Global Weather Intelligence Center ──────────────────────────────────
+  fetchWeatherInspect(
+    params: { lat?: number; lon?: number; location?: string; label?: string; refresh?: boolean },
+    signal?: AbortSignal,
+  ): Promise<import("@/types/nexus").WeatherInspectResponse> {
+    const qs = new URLSearchParams();
+    if (params.lat !== undefined && params.lon !== undefined) {
+      qs.set("lat", String(params.lat));
+      qs.set("lon", String(params.lon));
+    } else if (params.location) {
+      qs.set("location", params.location);
+    }
+    if (params.label) qs.set("label", params.label);
+    if (params.refresh) qs.set("refresh", "true");
+    return requestJson(`/api/weather/inspect?${qs.toString()}`, { signal });
+  },
+
+  searchWeatherLocations(
+    query: string,
+    limit = 8,
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean; query: string; results: import("@/types/nexus").WeatherSearchLocation[] }> {
+    return requestJson(
+      `/api/weather/search?q=${encodeURIComponent(query)}&limit=${limit}`,
+      { signal },
+    );
+  },
+
+  fetchWeatherGrid(
+    params: {
+      north: number;
+      south: number;
+      east: number;
+      west: number;
+      offset?: number;
+      size?: number;
+      refresh?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<import("@/types/nexus").WeatherGridResponse> {
+    const qs = new URLSearchParams({
+      north: params.north.toFixed(3),
+      south: params.south.toFixed(3),
+      east: params.east.toFixed(3),
+      west: params.west.toFixed(3),
+      offset: String(params.offset ?? 0),
+      size: String(params.size ?? 6),
+    });
+    if (params.refresh) qs.set("refresh", "true");
+    return requestJson(`/api/weather/grid?${qs.toString()}`, { signal });
+  },
+
+  fetchWeatherRadar(
+    refresh = false,
+    signal?: AbortSignal,
+  ): Promise<import("@/types/nexus").WeatherRadarResponse> {
+    return requestJson(`/api/weather/radar${refresh ? "?refresh=true" : ""}`, { signal });
+  },
+
+  fetchWeatherAlerts(
+    locations: string[] = ["pekayon", "waluya"],
+    refresh = false,
+    signal?: AbortSignal,
+  ): Promise<import("@/types/nexus").WeatherAlertsResponse> {
+    const qs = new URLSearchParams({ locations: locations.join(",") });
+    if (refresh) qs.set("refresh", "true");
+    return requestJson(`/api/weather/alerts?${qs.toString()}`, { signal });
+  },
 };

@@ -226,6 +226,9 @@ export function App() {
       IntelFeedView: React.lazy(
         () => import("@/components/intel/IntelFeedView"),
       ),
+      WeatherCenterView: React.lazy(
+        () => import("@/components/weather/WeatherCenterView"),
+      ),
       NeuralLabView: React.lazy(
         () => import("@/components/graph/NeuralLabView"),
       ),
@@ -256,6 +259,7 @@ export function App() {
   const {
     SituationView,
     IntelFeedView,
+    WeatherCenterView,
     NeuralLabView,
     CouncilView,
     CapabilitiesManagerView,
@@ -738,6 +742,7 @@ export function App() {
   const activeSurfaceLabel = {
     situation: "Situation",
     intel: "Intel Feed",
+    weather: "Weather",
     graph: "Neural Graph",
     council: "Council",
     drive: "Google Drive",
@@ -780,6 +785,18 @@ export function App() {
           onOpenGraph={() => handleSelectSurface("graph")}
           onAskFriday={(prompt) => {
             setChatSeed({ id: `ask-${Date.now()}`, text: prompt });
+            handleSelectSurface("chat");
+          }}
+        />
+      );
+    }
+
+    if (activeSurface === "weather") {
+      return (
+        <WeatherCenterView
+          onAuthRequired={handleAuthRequired}
+          onAskFriday={(prompt) => {
+            setChatSeed({ id: `weather-${Date.now()}`, text: prompt });
             handleSelectSurface("chat");
           }}
         />
@@ -898,7 +915,7 @@ export function App() {
 
           <main
             className={`safe-area-inset flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-[var(--bg-base)] ${
-              activeSurface === "vault" || activeSurface === "beam" || activeSurface === "control" || activeSurface === "awareness"
+              activeSurface === "vault" || activeSurface === "beam" || activeSurface === "control" || activeSurface === "awareness" || activeSurface === "weather"
                 ? "overflow-y-auto lg:overflow-hidden"
                 : "overflow-y-auto"
             }`}

@@ -1286,3 +1286,96 @@ def test_verified_cibitung_mapping_and_city_geocode_query() -> None:
     geocode_url = web.calls[0]["url"]
     assert "Paledang%2C+Indonesia" in geocode_url
     assert "countryCode=ID" in geocode_url
+
+
+def test_global_weather_grid_radar_search_and_briefing_windows(tmp_path) -> None:
+    import asyncio
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    import sqlite3
+    from daily_briefing import DailyBriefingEngine
+    from web_intel.weather import WeatherIntelligence
+
+    class _StubIntel:
+        def __init__(self, path):
+            self._db = path / "briefing.db"
+        def _connect(self):
+            conn = sqlite3.connect(self._db)
+            conn.row_factory = sqlite3.Row
+            return conn
+
+    now_wib = datetime.now(ZoneInfo("Asia/Jakarta")).replace(minute=0, second=0, microsecond=0)
+    t0 = now_wib.strftime("%Y-%m-%dT%H:00")
+    web = _FakeWebIntelligence(
+        {
+            "api.open-meteo.com/v1/forecast": _live(
+                [
+                    {
+                        "latitude": -6.2,
+                        "longitude": 107.0,
+                        "hourly": {
+                            "time": [t0],
+                            "temperature_2m": [31.5],
+                            "apparent_temperature": [35.0],
+                            "relative_humidity_2m": [72],
+                            "precipitation": [4.2],
+                            "precipitation_probability": [82],
+                            "cloud_cover": [65],
+                            "pressure_msl": [1010.4],
+                            "wind_speed_10m": [18.5],
+                            "wind_direction_10m": [210],
+                            "wind_gusts_10m": [32.0],
+                            "uv_index": [6.0],
+                            "visibility": [14000],
+                        },
+                    }
+                ]
+            ),
+            "api.rainviewer.com/public/weather-maps.json": _live(
+                {
+                    "host": "https://tilecache.rainviewer.com",
+                    "radar": {
+                        "past": [{"time": 1765500000, "path": "/v2/radar/1765500000"}],
+                        "nowcast": [{"time": 1765500600, "path": "/v2/radar/1765500600"}],
+                    },
+                    "satellite": {
+                        "infrared": [{"time": 1765500000, "path": "/v2/satellite/1765500000"}],
+                    },
+                }
+            ),
+        }
+    )
+    wi = WeatherIntelligence(web)
+
+    coords = asyncio.run(wi.search_locations("-6.265, 106.979"))
+    assert len(coords) == 1
+    assert coords[0]["source"] == "coordinates"
+
+    grid = asyncio.run(wi.get_atmospheric_grid(north=-5.5, south=-7.0, east=108.0, west=106.0, grid_size=3))
+    assert grid["ok"] is True
+    assert grid["data_kind"] == "model_current"
+    assert len(grid["points"]) >= 1
+    assert grid["summary"]["temp_max_c"] == 31.5
+
+    radar = asyncio.run(wi.get_radar_frames())
+    assert radar["ok"] is True
+    assert len(radar["radar_past"]) == 1
+    assert len(radar["radar_nowcast"]) == 1
+    assert len(radar["satellite_infrared"]) == 1
+    assert radar["radar_past"][0]["data_kind"] == "radar_observation"
+
+    briefing = DailyBriefingEngine(_StubIntel(tmp_path))
+    b = briefing.build_briefing(
+        window="morning",
+        articles=[],
+        weather={
+            "ok": True,
+            "location": "Bekasi",
+            "windows": {"morning": "25-32°C, 80% rain risk at 16:00 WIB"},
+            "observed_at": "12 Dec 07:00 WIB",
+            "alerts": [{"title": "Heavy rain risk (82%, 4.2 mm/h)"}],
+        },
+    )
+    assert "WEATHER TODAY" in b["message_html"]
+    assert "Heavy rain risk" in b["message_html"]

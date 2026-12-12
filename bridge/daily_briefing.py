@@ -381,14 +381,26 @@ class DailyBriefingEngine:
                     lines.append(f"   {sm}{src_link}")
             lines.append("")
 
-        # Weather (only when genuinely available & fresh — never fabricate)
+        # Weather (only when genuinely available & fresh — tailored per briefing window)
         if weather and weather.get("ok") and not weather.get("stale"):
             loc = html_lib.escape(str(weather.get("location") or prefs.get("preferred_location") or "Local"))
-            cond = html_lib.escape(str(weather.get("summary") or weather.get("condition") or ""))
+            window_map = weather.get("windows") if isinstance(weather.get("windows"), dict) else {}
+            win_detail = str(window_map.get(window) or "").strip()
+            cond = html_lib.escape(win_detail or str(weather.get("summary") or weather.get("condition") or ""))
             obs = html_lib.escape(str(weather.get("observed_at") or ""))
-            if cond:
-                lines.append(f"<b>WEATHER — {loc}</b>")
-                lines.append(f"• {cond}" + (f" <i>({obs})</i>" if obs else ""))
+            alerts = [a for a in (weather.get("alerts") or []) if isinstance(a, dict) and a.get("title")]
+            if cond or alerts:
+                window_title = {
+                    "morning": "WEATHER TODAY",
+                    "midday": "AFTERNOON WEATHER UPDATE",
+                    "evening": "EVENING & TOMORROW OUTLOOK",
+                    "night": "TOMORROW MORNING WEATHER",
+                }.get(window, "WEATHER")
+                lines.append(f"<b>{window_title} — {loc}</b>")
+                if cond:
+                    lines.append(f"• {cond}" + (f" <i>({obs})</i>" if obs else ""))
+                for al in alerts[:2]:
+                    lines.append(f"• <b>Alert:</b> {html_lib.escape(str(al['title'])[:140])}")
                 lines.append("")
 
         # Commitments / Deadlines (only actionable open items)

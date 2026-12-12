@@ -14,6 +14,7 @@ OPEN_METEO_FORECAST = "https://api.open-meteo.com/v1/forecast"
 OPEN_METEO_GEOCODING = "https://geocoding-api.open-meteo.com/v1/search"
 BMKG_FORECAST = "https://api.bmkg.go.id/publik/prakiraan-cuaca"
 BMKG_NOWCAST_RSS = "https://www.bmkg.go.id/alerts/nowcast/id"
+RAINVIEWER_MAPS = "https://api.rainviewer.com/public/weather-maps.json"
 
 # These are named representative points, not exact coordinates for a user's home.
 # BMKG ADM4 codes are only used where the administrative area is verified.
@@ -635,20 +636,33 @@ class WeatherIntelligence:
         window_start: str | None,
         window_end: str | None,
         refresh: bool,
+        *,
+        include_history: bool = False,
+        forecast_days: int = 3,
     ) -> dict[str, Any]:
         if point.get("latitude") is None or point.get("longitude") is None:
             return self._provider_unavailable("Open-Meteo", OPEN_METEO_FORECAST, "location coordinates unavailable")
-        params = urllib.parse.urlencode(
-            {
-                "latitude": point["latitude"],
-                "longitude": point["longitude"],
-                "current": "temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,rain,showers,weather_code,wind_speed_10m,wind_direction_10m",
-                "hourly": "temperature_2m,relative_humidity_2m,apparent_temperature,precipitation_probability,precipitation,rain,showers,weather_code,wind_speed_10m,wind_direction_10m",
-                "timezone": "Asia/Jakarta",
-                "forecast_days": 3,
-                "wind_speed_unit": "kmh",
-            }
-        )
+        query_params: dict[str, Any] = {
+            "latitude": point["latitude"],
+            "longitude": point["longitude"],
+            "current": (
+                "temperature_2m,relative_humidity_2m,apparent_temperature,precipitation,rain,showers,"
+                "weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m,cloud_cover,"
+                "pressure_msl,uv_index,visibility,dew_point_2m"
+            ),
+            "hourly": (
+                "temperature_2m,relative_humidity_2m,apparent_temperature,precipitation_probability,"
+                "precipitation,rain,showers,weather_code,wind_speed_10m,wind_direction_10m,"
+                "wind_gusts_10m,cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,"
+                "pressure_msl,uv_index,visibility,dew_point_2m"
+            ),
+            "timezone": "Asia/Jakarta",
+            "forecast_days": max(1, min(7, int(forecast_days))),
+            "wind_speed_unit": "kmh",
+        }
+        if include_history:
+            query_params["past_days"] = 1
+        params = urllib.parse.urlencode(query_params)
         url = f"{OPEN_METEO_FORECAST}?{params}"
         fetched = await self.web_intel.fetch_structured(
             url,
@@ -683,14 +697,23 @@ class WeatherIntelligence:
             "showers_mm": _as_number(current.get("showers")),
             "wind_speed_kmh": _as_number(current.get("wind_speed_10m")),
             "wind_direction_deg": _as_number(current.get("wind_direction_10m")),
+            "wind_gusts_kmh": _as_number(current.get("wind_gusts_10m")),
+            "cloud_cover_pct": _as_number(current.get("cloud_cover")),
+            "pressure_msl_hpa": _as_number(current.get("pressure_msl")),
+            "uv_index": _as_number(current.get("uv_index")),
+            "visibility_m": _as_number(current.get("visibility")),
+            "dew_point_c": _as_number(current.get("dew_point_2m")),
             "weather_code": current_code,
             "condition": _weather_condition(current_code),
             "observation_note": "Open-Meteo model-derived current conditions; not a station observation.",
         }
         hourly_data = data.get("hourly") or {}
         time_values = hourly_data.get("time") or []
-        start_dt = _parse_datetime(window_start) or datetime.now(WIB)
-        end_dt = _parse_datetime(window_end) or start_dt + timedelta(hours=24)
+        now_wib = datetime.now(WIB)
+        default_start = now_wib - timedelta(hours=24) if include_history else now_wib
+        start_dt = _parse_datetime(window_start) or default_start
+        end_dt = _parse_datetime(window_end) or (now_wib + timedelta(hours=48 if include_history else 24))
+        max_hours = 72 if include_history else 24
         hours: list[dict[str, Any]] = []
         for index, valid_at in enumerate(time_values):
             parsed = _parse_datetime(str(valid_at))
@@ -702,12 +725,13 @@ class WeatherIntelligence:
             if not instant_in_window and not precipitation_overlaps:
                 continue
             weather_code = _at(hourly_data, "weather_code", index)
+            hour_kind = "historical_analysis" if parsed < (now_wib - timedelta(minutes=30)) else "forecast"
             hours.append(
                 {
                     "valid_at": valid_at,
                     "precipitation_interval_start": _format_datetime(precipitation_start),
                     "precipitation_interval_end": _format_datetime(parsed),
-                    "data_kind": "forecast",
+                    "data_kind": hour_kind,
                     "temperature_c": _at_number(hourly_data, "temperature_2m", index) if instant_in_window else None,
                     "apparent_temperature_c": _at_number(hourly_data, "apparent_temperature", index) if instant_in_window else None,
                     "humidity_pct": _at_number(hourly_data, "relative_humidity_2m", index) if instant_in_window else None,
@@ -718,12 +742,21 @@ class WeatherIntelligence:
                     "precipitation_validity": "preceding_hour",
                     "wind_speed_kmh": _at_number(hourly_data, "wind_speed_10m", index) if instant_in_window else None,
                     "wind_direction_deg": _at_number(hourly_data, "wind_direction_10m", index) if instant_in_window else None,
+                    "wind_gusts_kmh": _at_number(hourly_data, "wind_gusts_10m", index) if instant_in_window else None,
+                    "cloud_cover_pct": _at_number(hourly_data, "cloud_cover", index) if instant_in_window else None,
+                    "cloud_low_pct": _at_number(hourly_data, "cloud_cover_low", index) if instant_in_window else None,
+                    "cloud_mid_pct": _at_number(hourly_data, "cloud_cover_mid", index) if instant_in_window else None,
+                    "cloud_high_pct": _at_number(hourly_data, "cloud_cover_high", index) if instant_in_window else None,
+                    "pressure_msl_hpa": _at_number(hourly_data, "pressure_msl", index) if instant_in_window else None,
+                    "uv_index": _at_number(hourly_data, "uv_index", index) if instant_in_window else None,
+                    "visibility_m": _at_number(hourly_data, "visibility", index) if instant_in_window else None,
+                    "dew_point_c": _at_number(hourly_data, "dew_point_2m", index) if instant_in_window else None,
                     "weather_code": _as_number(weather_code),
                     "condition": _weather_condition(weather_code),
                     "condition_validity": "instant_and_preceding_hour_precipitation",
                 }
             )
-            if len(hours) >= 24:
+            if len(hours) >= max_hours:
                 break
         return {
             "ok": True,
@@ -1103,6 +1136,396 @@ class WeatherIntelligence:
             if any(choice in area_text for choice in choices):
                 return True
         return False
+
+    async def get_weather_by_coords(
+        self,
+        latitude: float,
+        longitude: float,
+        *,
+        label: str = "",
+        include_history: bool = True,
+        refresh: bool = False,
+    ) -> dict[str, Any]:
+        """Inspect weather at any global coordinate with Open-Meteo + Indonesia BMKG warnings when applicable."""
+        lat = max(-85.0, min(85.0, float(latitude)))
+        lon = max(-180.0, min(180.0, float(longitude)))
+        point = {
+            "requested": label or f"{lat:.3f}, {lon:.3f}",
+            "name": label or f"{lat:.3f}, {lon:.3f}",
+            "display": label or f"{lat:.3f}°, {lon:.3f}°",
+            "latitude": round(lat, 4),
+            "longitude": round(lon, 4),
+            "adm4": None,
+            "representative": False,
+        }
+        in_indonesia = -11.5 <= lat <= 6.5 and 94.5 <= lon <= 141.5
+        open_meteo_task = self._get_open_meteo(
+            point, None, None, refresh, include_history=include_history, forecast_days=3
+        )
+        warnings_task = self.get_warnings(["Indonesia"] if in_indonesia else [], refresh=refresh) if in_indonesia else None
+        if warnings_task is not None:
+            open_meteo, warnings = await asyncio.gather(open_meteo_task, warnings_task)
+        else:
+            open_meteo = await open_meteo_task
+            warnings = {"ok": False, "alerts": [], "note": "Official BMKG CAP warnings apply to Indonesia only."}
+        return {
+            "ok": bool(open_meteo.get("ok")),
+            "location": point,
+            "in_indonesia": in_indonesia,
+            "providers": {"open_meteo": open_meteo},
+            "warnings": warnings,
+            "attribution": "Weather data by Open-Meteo (CC-BY 4.0)" + (" & BMKG" if in_indonesia else ""),
+        }
+
+    async def search_locations(self, query: str, *, limit: int = 8) -> list[dict[str, Any]]:
+        """Search known Indonesian locations, coordinates, and global cities via Open-Meteo Geocoding."""
+        clean = (query or "").strip()
+        if not clean:
+            return []
+        coord_match = re.fullmatch(r"\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*", clean)
+        if coord_match:
+            lat = max(-85.0, min(85.0, float(coord_match.group(1))))
+            lon = max(-180.0, min(180.0, float(coord_match.group(2))))
+            return [
+                {
+                    "name": f"{lat:.3f}, {lon:.3f}",
+                    "display": f"Coordinates ({lat:.3f}°, {lon:.3f}°)",
+                    "country": "",
+                    "admin1": "",
+                    "latitude": lat,
+                    "longitude": lon,
+                    "source": "coordinates",
+                }
+            ]
+        results: list[dict[str, Any]] = []
+        seen: set[tuple[float, float]] = set()
+        lowered = clean.lower()
+        for loc in _KNOWN_LOCATIONS.values():
+            if loc.get("latitude") is None or loc.get("longitude") is None:
+                continue
+            haystack = " ".join([loc["name"], loc["display"], *loc["aliases"]]).lower()
+            if lowered in haystack:
+                lat_r = round(float(loc["latitude"]), 3)
+                lon_r = round(float(loc["longitude"]), 3)
+                if (lat_r, lon_r) not in seen:
+                    seen.add((lat_r, lon_r))
+                    results.append(
+                        {
+                            "name": loc["name"],
+                            "display": loc["display"],
+                            "country": "Indonesia",
+                            "admin1": "Saved AOI Location",
+                            "latitude": float(loc["latitude"]),
+                            "longitude": float(loc["longitude"]),
+                            "adm4": loc.get("adm4"),
+                            "source": "aoi_known",
+                        }
+                    )
+        search_q = _GEOCODING_ALIASES.get(lowered, clean)
+        url = f"{OPEN_METEO_GEOCODING}?{urllib.parse.urlencode({'name': search_q, 'count': min(10, max(3, limit)), 'language': 'en', 'format': 'json'})}"
+        fetched = await self.web_intel.fetch_structured(
+            url, response_format="json", ttl_seconds=86400, stale_max_age_seconds=604800
+        )
+        for item in ((fetched.get("data") or {}).get("results") or []):
+            if item.get("latitude") is None or item.get("longitude") is None:
+                continue
+            lat_f = float(item["latitude"])
+            lon_f = float(item["longitude"])
+            key = (round(lat_f, 2), round(lon_f, 2))
+            if key in seen:
+                continue
+            seen.add(key)
+            parts = [str(item.get("name") or ""), str(item.get("admin1") or ""), str(item.get("country") or "")]
+            results.append(
+                {
+                    "name": str(item.get("name") or clean),
+                    "display": ", ".join(p for p in parts if p),
+                    "country": str(item.get("country") or ""),
+                    "admin1": str(item.get("admin1") or ""),
+                    "latitude": lat_f,
+                    "longitude": lon_f,
+                    "source": "open_meteo_geocoding",
+                }
+            )
+            if len(results) >= limit:
+                break
+        return results[:limit]
+
+    async def get_atmospheric_grid(
+        self,
+        *,
+        north: float,
+        south: float,
+        east: float,
+        west: float,
+        forecast_hour_offset: int = 0,
+        grid_size: int = 6,
+        refresh: bool = False,
+    ) -> dict[str, Any]:
+        """Sample a bounded atmospheric grid across the viewport via Open-Meteo multi-point API."""
+        n = max(-80.0, min(80.0, float(north)))
+        s = max(-80.0, min(80.0, float(south)))
+        if n <= s:
+            n, s = min(80.0, s + 2.0), max(-80.0, s - 2.0)
+        e = float(east)
+        w = float(west)
+        if e <= w:
+            e = w + 2.0
+        span_lon = min(350.0, max(0.5, e - w))
+        size = max(3, min(7, int(grid_size)))
+        lats = [round(s + (n - s) * i / (size - 1), 3) for i in range(size)]
+        lons = [round(((w + span_lon * j / (size - 1) + 180.0) % 360.0) - 180.0, 3) for j in range(size)]
+        coords = [(lat, lon) for lat in lats for lon in lons]
+        lat_csv = ",".join(str(c[0]) for c in coords)
+        lon_csv = ",".join(str(c[1]) for c in coords)
+        offset = max(-24, min(48, int(forecast_hour_offset)))
+        params = urllib.parse.urlencode(
+            {
+                "latitude": lat_csv,
+                "longitude": lon_csv,
+                "hourly": (
+                    "temperature_2m,apparent_temperature,relative_humidity_2m,"
+                    "precipitation,precipitation_probability,cloud_cover,pressure_msl,"
+                    "wind_speed_10m,wind_direction_10m,wind_gusts_10m,uv_index,visibility"
+                ),
+                "past_days": 1 if offset < 0 else 0,
+                "forecast_days": 3,
+                "timezone": "Asia/Jakarta",
+                "wind_speed_unit": "kmh",
+            }
+        )
+        url = f"{OPEN_METEO_FORECAST}?{params}"
+        fetched = await self.web_intel.fetch_structured(
+            url, response_format="json", ttl_seconds=900, stale_max_age_seconds=3600, force_refresh=refresh
+        )
+        meta = _provider_meta("Open-Meteo Grid", fetched, url)
+        raw = fetched.get("data")
+        if not fetched.get("ok") or raw is None:
+            return {"ok": False, **meta, "points": [], "error": fetched.get("error") or "Atmospheric grid unavailable"}
+        entries = raw if isinstance(raw, list) else [raw]
+        now_wib = datetime.now(WIB).replace(minute=0, second=0, microsecond=0)
+        target_dt = now_wib + timedelta(hours=offset)
+        target_iso_prefix = target_dt.strftime("%Y-%m-%dT%H:00")
+        data_kind = "historical_analysis" if offset < 0 else ("model_current" if offset == 0 else "forecast")
+
+        points: list[dict[str, Any]] = []
+        temps: list[float] = []
+        winds: list[float] = []
+        pressures: list[float] = []
+        precips: list[float] = []
+        valid_at_resolved = target_iso_prefix
+
+        for idx, item in enumerate(entries):
+            if not isinstance(item, dict):
+                continue
+            lat_pt, lon_pt = coords[idx] if idx < len(coords) else (item.get("latitude"), item.get("longitude"))
+            hourly = item.get("hourly") or {}
+            times = hourly.get("time") or []
+            t_idx = 0
+            if target_iso_prefix in times:
+                t_idx = times.index(target_iso_prefix)
+            elif times:
+                t_idx = min(len(times) - 1, max(0, (24 + offset) if offset < 0 else offset))
+            if times:
+                valid_at_resolved = str(times[t_idx])
+            temp = _at_number(hourly, "temperature_2m", t_idx)
+            wind = _at_number(hourly, "wind_speed_10m", t_idx)
+            pres = _at_number(hourly, "pressure_msl", t_idx)
+            prec = _at_number(hourly, "precipitation", t_idx)
+            if isinstance(temp, (int, float)):
+                temps.append(float(temp))
+            if isinstance(wind, (int, float)):
+                winds.append(float(wind))
+            if isinstance(pres, (int, float)):
+                pressures.append(float(pres))
+            if isinstance(prec, (int, float)):
+                precips.append(float(prec))
+            points.append(
+                {
+                    "lat": lat_pt,
+                    "lon": lon_pt,
+                    "temperature_c": temp,
+                    "apparent_temperature_c": _at_number(hourly, "apparent_temperature", t_idx),
+                    "humidity_pct": _at_number(hourly, "relative_humidity_2m", t_idx),
+                    "precipitation_mm": prec,
+                    "precipitation_probability_pct": _at_number(hourly, "precipitation_probability", t_idx),
+                    "cloud_cover_pct": _at_number(hourly, "cloud_cover", t_idx),
+                    "pressure_msl_hpa": pres,
+                    "wind_speed_kmh": wind,
+                    "wind_direction_deg": _at_number(hourly, "wind_direction_10m", t_idx),
+                    "wind_gusts_kmh": _at_number(hourly, "wind_gusts_10m", t_idx),
+                    "uv_index": _at_number(hourly, "uv_index", t_idx),
+                    "visibility_m": _at_number(hourly, "visibility", t_idx),
+                }
+            )
+
+        return {
+            "ok": True,
+            **meta,
+            "data_kind": data_kind,
+            "valid_at": valid_at_resolved,
+            "forecast_hour_offset": offset,
+            "bounds": {"north": n, "south": s, "east": e, "west": w},
+            "grid_size": size,
+            "points": points,
+            "summary": {
+                "temp_min_c": round(min(temps), 1) if temps else None,
+                "temp_max_c": round(max(temps), 1) if temps else None,
+                "wind_max_kmh": round(max(winds), 1) if winds else None,
+                "pressure_min_hpa": round(min(pressures), 1) if pressures else None,
+                "pressure_max_hpa": round(max(pressures), 1) if pressures else None,
+                "precip_max_mm": round(max(precips), 2) if precips else None,
+            },
+            "attribution": "Open-Meteo Atmospheric Model (CC-BY 4.0)",
+        }
+
+    async def get_radar_frames(self, *, refresh: bool = False) -> dict[str, Any]:
+        """Fetch RainViewer global precipitation radar & satellite IR tile frames."""
+        fetched = await self.web_intel.fetch_structured(
+            RAINVIEWER_MAPS,
+            response_format="json",
+            ttl_seconds=300,
+            stale_max_age_seconds=1800,
+            force_refresh=refresh,
+        )
+        meta = _provider_meta("RainViewer", fetched, RAINVIEWER_MAPS)
+        data = fetched.get("data")
+        if not fetched.get("ok") or not isinstance(data, dict):
+            return {
+                "ok": False,
+                **meta,
+                "radar_past": [],
+                "radar_nowcast": [],
+                "satellite_infrared": [],
+                "error": fetched.get("error") or "RainViewer radar frames unavailable",
+            }
+        host = str(data.get("host") or "https://tilecache.rainviewer.com").rstrip("/")
+        radar = data.get("radar") or {}
+        sat = data.get("satellite") or {}
+
+        def _fmt_frames(items: list[Any], kind: str, tile_suffix: str) -> list[dict[str, Any]]:
+            out: list[dict[str, Any]] = []
+            for row in items:
+                if not isinstance(row, dict) or not row.get("path") or not row.get("time"):
+                    continue
+                ts = int(row["time"])
+                dt_wib = datetime.fromtimestamp(ts, tz=timezone.utc).astimezone(WIB)
+                out.append(
+                    {
+                        "time": ts,
+                        "valid_at": _format_datetime(dt_wib),
+                        "data_kind": kind,
+                        "tile_url": f"{host}{row['path']}/256/{{z}}/{{x}}/{{y}}/{tile_suffix}",
+                    }
+                )
+            return out
+
+        return {
+            "ok": True,
+            **meta,
+            "host": host,
+            "radar_past": _fmt_frames(radar.get("past") or [], "radar_observation", "2/1_1.png"),
+            "radar_nowcast": _fmt_frames(radar.get("nowcast") or [], "radar_nowcast", "2/1_1.png"),
+            "satellite_infrared": _fmt_frames(sat.get("infrared") or [], "satellite_infrared", "0/0_0.png"),
+            "attribution": "RainViewer Weather Radar & Satellite IR",
+        }
+
+    async def evaluate_weather_alerts(
+        self,
+        locations: list[str] | None = None,
+        *,
+        refresh: bool = False,
+    ) -> dict[str, Any]:
+        """Evaluate threshold-based weather alerts + official BMKG CAP warnings."""
+        targets = locations or ["pekayon", "waluya"]
+        weather_results = await asyncio.gather(
+            *(self.get_weather(loc, refresh=refresh) for loc in targets),
+            self.get_warnings(["Jabodetabek", "Jawa Barat", "DKI Jakarta"], refresh=refresh),
+            return_exceptions=True,
+        )
+        alerts: list[dict[str, Any]] = []
+        now_str = _format_datetime(datetime.now(WIB))
+
+        for loc_name, res in zip(targets, weather_results[:-1]):
+            if not isinstance(res, dict) or not res.get("ok"):
+                continue
+            loc_disp = str((res.get("location") or {}).get("display") or loc_name)
+            om = ((res.get("providers") or {}).get("open_meteo") or {})
+            hours = om.get("hourly") or []
+            max_rain_prob = max((float(h["precipitation_probability_pct"]) for h in hours[:12] if h.get("precipitation_probability_pct") is not None), default=0.0)
+            max_rain_mm = max((float(h["precipitation_mm"]) for h in hours[:12] if h.get("precipitation_mm") is not None), default=0.0)
+            max_wind = max((float(h["wind_speed_kmh"]) for h in hours[:12] if h.get("wind_speed_kmh") is not None), default=0.0)
+            max_gust = max((float(h["wind_gusts_kmh"]) for h in hours[:12] if h.get("wind_gusts_kmh") is not None), default=0.0)
+            max_temp = max((float(h["temperature_c"]) for h in hours[:12] if h.get("temperature_c") is not None), default=0.0)
+            thunder_hours = [h["valid_at"] for h in hours[:12] if int(h.get("weather_code") or 0) in {95, 96, 99}]
+
+            if thunder_hours:
+                alerts.append({
+                    "alert_key": f"thunder:{loc_name}:{str(thunder_hours[0])[:13]}",
+                    "severity": "warning",
+                    "location": loc_disp,
+                    "title": f"Thunderstorm risk near {loc_name}",
+                    "summary": f"Convective storm signal forecast starting {thunder_hours[0]}.",
+                    "source": "Open-Meteo",
+                    "valid_at": thunder_hours[0],
+                    "confidence": "model_forecast",
+                })
+            if max_rain_mm >= 10.0 or (max_rain_prob >= 75.0 and max_rain_mm >= 3.0):
+                sev = "warning" if max_rain_mm >= 10.0 else "advisory"
+                alerts.append({
+                    "alert_key": f"rain:{loc_name}:{sev}:{now_str[:13] if now_str else ''}",
+                    "severity": sev,
+                    "location": loc_disp,
+                    "title": f"Heavy rain risk ({max_rain_prob:.0f}%, {max_rain_mm:.1f} mm/h)",
+                    "summary": f"Next 12h peak rainfall up to {max_rain_mm:.1f} mm/h ({max_rain_prob:.0f}% probability).",
+                    "source": "Open-Meteo",
+                    "valid_at": now_str,
+                    "confidence": "model_forecast",
+                })
+            if max_wind >= 40.0 or max_gust >= 60.0:
+                alerts.append({
+                    "alert_key": f"wind:{loc_name}:{now_str[:13] if now_str else ''}",
+                    "severity": "warning",
+                    "location": loc_disp,
+                    "title": f"Strong wind gusts ({max_gust:.0f} km/h)",
+                    "summary": f"Sustained wind up to {max_wind:.0f} km/h, gusts {max_gust:.0f} km/h.",
+                    "source": "Open-Meteo",
+                    "valid_at": now_str,
+                    "confidence": "model_forecast",
+                })
+            if max_temp >= 36.0:
+                alerts.append({
+                    "alert_key": f"heat:{loc_name}:{now_str[:10] if now_str else ''}",
+                    "severity": "advisory",
+                    "location": loc_disp,
+                    "title": f"High heat advisory ({max_temp:.1f}°C)",
+                    "summary": f"Forecast peak temperature {max_temp:.1f}°C in the next 12 hours.",
+                    "source": "Open-Meteo",
+                    "valid_at": now_str,
+                    "confidence": "model_forecast",
+                })
+
+        bmkg_warn = weather_results[-1]
+        if isinstance(bmkg_warn, dict) and bmkg_warn.get("ok"):
+            for w_alert in (bmkg_warn.get("alerts") or [])[:5]:
+                alerts.append({
+                    "alert_key": f"bmkg:{w_alert.get('identifier') or w_alert.get('headline')}",
+                    "severity": str(w_alert.get("severity") or "warning").lower(),
+                    "location": ", ".join(w_alert.get("areas") or ["Indonesia"])[:120],
+                    "title": str(w_alert.get("headline") or w_alert.get("event") or "BMKG Nowcast Warning"),
+                    "summary": str(w_alert.get("description") or "")[:240],
+                    "source": "BMKG CAP Nowcast",
+                    "valid_at": w_alert.get("effective") or w_alert.get("expires"),
+                    "confidence": "official_warning",
+                })
+
+        return {
+            "ok": True,
+            "checked_at": now_str,
+            "locations": targets,
+            "alerts": alerts,
+            "count": len(alerts),
+        }
 
 
 def _at(data: dict[str, Any], key: str, index: int) -> Any:

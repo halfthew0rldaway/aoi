@@ -4,6 +4,7 @@ import {
   Blocks,
   BookOpen,
   ChevronDown,
+  CloudRain,
   Code2,
   Cpu,
   EyeOff,
@@ -106,6 +107,7 @@ const SURFACE_GROUPS: readonly {
     title: "Intelligence & Memory",
     items: [
       { id: "intel", label: "Intel Feed", icon: Newspaper },
+      { id: "weather", label: "Weather", icon: CloudRain },
       { id: "graph", label: "Neural Graph", icon: Network },
       { id: "council", label: "Council", icon: Scale },
     ],
