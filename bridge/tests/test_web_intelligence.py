@@ -795,3 +795,62 @@ def test_browser_budget_reports_the_real_cause_only_when_http_also_fails(tmp_pat
     assert result["ok"] is False
     assert result["budget_exhausted"] is True
     assert "static fetch also failed" in result["error"]
+
+
+def test_google_news_url_decoder_legacy_and_batchexecute(monkeypatch) -> None:
+    import asyncio
+    import base64
+    import json
+
+    import httpx
+    import web_intelligence
+
+    assert web_intelligence.is_google_news_article_url(
+        "https://news.google.com/rss/articles/CBMiTestToken?oc=5"
+    )
+    assert not web_intelligence.is_google_news_article_url("https://republika.co.id/berita/1")
+
+    legacy_payload = base64.urlsafe_b64encode(b"\x08\x13\"%https://republika.co.id/berita/test-123").decode().rstrip("=")
+    monkeypatch.setattr(
+        web_intelligence,
+        "validate_public_url",
+        lambda u, **_kwargs: (not u.startswith("http://127.0.0.1"), u),
+    )
+    assert (
+        web_intelligence._decode_legacy_google_news_id(legacy_payload)
+        == "https://republika.co.id/berita/test-123"
+    )
+
+    ssrf_payload = base64.urlsafe_b64encode(b"\x08\x13\" https://127.0.0.1/secret").decode().rstrip("=")
+    # 127.0.0.1 is http://127.0.0.1 or https://127.0.0.1 — ensure private IP is blocked
+    monkeypatch.setattr(
+        web_intelligence,
+        "validate_public_url",
+        lambda u, **_kwargs: ("127.0.0.1" not in u, u),
+    )
+    assert web_intelligence._decode_legacy_google_news_id(ssrf_payload) is None
+
+    # 2024+ AU_yqL batchexecute decode path
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    web_intelligence._GNEWS_URL_CACHE.clear()
+    signed_id = base64.urlsafe_b64encode(b"\x08\x13AU_yqL_signed_token_payload").decode().rstrip("=")
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if "batchexecute" in str(request.url):
+            inner = json.dumps(["garturlres", "https://ogindonesia.com/skk-migas-update", 1])
+            outer = json.dumps([["wrb.fr", "Fbv4je", inner, None, None, None, "generic"]])
+            return httpx.Response(200, text=f")]}}'\n{outer}\n")
+        return httpx.Response(
+            200,
+            text='<c-wiz><div data-n-a-sg="SIG123" data-n-a-ts="1765500000"></div></c-wiz>',
+        )
+
+    async def run_resolve() -> str:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+            return await web_intelligence.resolve_google_news_url(
+                f"https://news.google.com/rss/articles/{signed_id}?oc=5",
+                client=client,
+            )
+
+    resolved = asyncio.run(run_resolve())
+    assert resolved == "https://ogindonesia.com/skk-migas-update"

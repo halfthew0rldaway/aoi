@@ -164,6 +164,22 @@ async def _web_search_live(query: str, focus: str = "general") -> dict[str, Any]
                         pub = (item.findtext("pubDate") or "").strip()
                         if title and link:
                             news_results.append({"title": title, "url": link, "published_at": pub})
+                    if news_results:
+                        try:
+                            from web_intelligence import resolve_google_news_url
+
+                            resolved_urls = await asyncio.wait_for(
+                                asyncio.gather(
+                                    *(resolve_google_news_url(item["url"], client=client, timeout_s=3.0) for item in news_results),
+                                    return_exceptions=True,
+                                ),
+                                timeout=3.5,
+                            )
+                            for item, resolved in zip(news_results, resolved_urls):
+                                if isinstance(resolved, str) and resolved.startswith(("http://", "https://")):
+                                    item["url"] = resolved
+                        except Exception:
+                            pass
             except (httpx.RequestError, ET.ParseError):
                 pass
 

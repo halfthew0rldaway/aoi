@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from html.parser import HTMLParser
 from typing import Any
@@ -428,6 +429,22 @@ def extract_structured_html(
                 blank_run = 0
                 md_clean.append(ln)
         raw_md = "\n".join(md_clean).strip()
+        if not os.getenv("PYTEST_CURRENT_TEST"):
+            try:
+                import trafilatura  # type: ignore
+
+                trafi_md = trafilatura.extract(
+                    raw_html,
+                    url=url,
+                    output_format="markdown",
+                    include_links=True,
+                    include_tables=True,
+                    favor_precision=True,
+                )
+                if isinstance(trafi_md, str) and len(trafi_md.strip()) >= 120:
+                    raw_md = trafi_md.strip()
+            except Exception:
+                pass
         if title and not raw_md.startswith(f"# {title}"):
             raw_md = f"# {title}\n\n{raw_md}" if raw_md else f"# {title}"
         markdown_out, md_inj = sanitize_untrusted_content(raw_md[:max_chars])

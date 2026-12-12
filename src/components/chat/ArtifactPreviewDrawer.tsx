@@ -115,7 +115,14 @@ function InlineArtifactPreviewDrawer({
     artifact?.kind === "url" && isFrameBlockedRedirectUrl(artifact.content)
       ? "reader"
       : "iframe";
-  const [urlMode, setUrlMode] = React.useState<"reader" | "iframe">(initialUrlMode);
+  const [urlMode, setUrlMode] = React.useState<"reader" | "snapshot" | "iframe">(initialUrlMode);
+  const [snapshotState, setSnapshotState] = React.useState<{
+    loading: boolean;
+    dataUrl?: string;
+    finalUrl?: string;
+    title?: string;
+    error?: string;
+  }>({ loading: false });
   const [readerState, setReaderState] = React.useState<{
     loading: boolean;
     finalUrl?: string;
@@ -138,6 +145,7 @@ function InlineArtifactPreviewDrawer({
         : "iframe",
     );
     setReaderState({ loading: false });
+    setSnapshotState({ loading: false });
   }, [artifact?.id, artifact?.content, artifact?.kind]);
 
   React.useEffect(() => {
@@ -202,6 +210,40 @@ function InlineArtifactPreviewDrawer({
     return () => window.removeEventListener("keydown", onKey);
   }, [artifact, onClose]);
 
+  React.useEffect(() => {
+    if (!isUrlArtifact || !artifact || urlMode !== "snapshot") return;
+    if (parseMediaEmbedUrl(artifact.content, artifact.title)) return;
+    const controller = new AbortController();
+    setSnapshotState({ loading: true });
+    nexusApi
+      .webSnapshot(artifact.content, { fullPage: false, signal: controller.signal })
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        if (!res.ok || !res.screenshot_data_url) {
+          setSnapshotState({
+            loading: false,
+            finalUrl: res.final_url || undefined,
+            error: res.error || "Unable to capture visual snapshot.",
+          });
+          return;
+        }
+        setSnapshotState({
+          loading: false,
+          dataUrl: res.screenshot_data_url,
+          finalUrl: res.final_url || undefined,
+          title: res.title || undefined,
+        });
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        setSnapshotState({
+          loading: false,
+          error: err instanceof Error ? err.message : "Failed to capture snapshot.",
+        });
+      });
+    return () => controller.abort();
+  }, [artifact, isUrlArtifact, urlMode, frameKey]);
+
   if (!artifact) {
     return null;
   }
@@ -217,7 +259,9 @@ function InlineArtifactPreviewDrawer({
   };
 
   const resolvedExternalUrl =
-    artifact.kind === "url" && readerState.finalUrl ? readerState.finalUrl : artifact.content;
+    artifact.kind === "url"
+      ? snapshotState.finalUrl || readerState.finalUrl || artifact.content
+      : artifact.content;
 
   const handleOpenExternal = () => {
     if (artifact.kind === "url") {
@@ -285,6 +329,18 @@ function InlineArtifactPreviewDrawer({
                     )}
                   >
                     Reader
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setUrlMode("snapshot")}
+                    className={cn(
+                      "rounded px-2 py-0.5 transition-colors",
+                      urlMode === "snapshot"
+                        ? "bg-[var(--accent-muted)] font-medium text-[var(--accent-soft)]"
+                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                    )}
+                  >
+                    Snapshot
                   </button>
                   <button
                     type="button"
@@ -380,6 +436,59 @@ function InlineArtifactPreviewDrawer({
                       {readerState.content}
                     </div>
                   </article>
+                )}
+              </div>
+            </ScrollArea>
+          ) : urlMode === "snapshot" ? (
+            <ScrollArea className="h-full flex-1">
+              <div className="p-4">
+                {snapshotState.loading ? (
+                  <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-5">
+                    <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+                      <Globe className="size-3.5 animate-pulse text-[var(--accent-soft)]" strokeWidth={1.5} />
+                      <span>Rendering headless Playwright snapshot...</span>
+                    </div>
+                    <div className="h-56 w-full animate-pulse rounded-lg bg-white/[0.04]" />
+                  </div>
+                ) : snapshotState.error || !snapshotState.dataUrl ? (
+                  <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-5">
+                    <div className="flex items-start gap-2.5">
+                      <AlertTriangle className="mt-0.5 size-4 shrink-0 text-[#facc15]" strokeWidth={1.5} />
+                      <div className="space-y-1">
+                        <h3 className="font-editorial text-lg text-[var(--text-primary)]">
+                          {artifact.title || "Snapshot Unavailable"}
+                        </h3>
+                        <p className="text-xs text-[var(--text-secondary)]">
+                          {snapshotState.error || "Could not capture visual snapshot."}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setUrlMode("reader")}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] px-3 py-1.5 text-xs font-medium text-[var(--accent-soft)]"
+                      >
+                        Switch to Reader
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleOpenExternal}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 py-1.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      >
+                        <ExternalLink className="size-3.5" strokeWidth={1.5} />
+                        <span>Open in new tab</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[#09090b]">
+                    <img
+                      src={snapshotState.dataUrl}
+                      alt={snapshotState.title || artifact.title}
+                      className="h-auto w-full object-contain"
+                    />
+                  </div>
                 )}
               </div>
             </ScrollArea>

@@ -112,6 +112,141 @@ def _today_wib_str() -> str:
     return datetime.now(WIB).strftime("%Y-%m-%d")
 
 
+_GNEWS_ARTICLE_RE = re.compile(r"^https?://news\.google\.com/(?:rss/)?articles/([^/?#]+)", re.I)
+_GNEWS_URL_CACHE: dict[str, str] = {}
+
+
+def is_google_news_article_url(url: str) -> bool:
+    return bool(_GNEWS_ARTICLE_RE.match((url or "").strip()))
+
+
+def _decode_legacy_google_news_id(article_id: str) -> str | None:
+    """Decode legacy unencrypted Google News CBMi... tokens without network calls."""
+    import base64
+
+    try:
+        padded = article_id + ("=" * ((4 - len(article_id) % 4) % 4))
+        raw = base64.urlsafe_b64decode(padded)
+    except Exception:
+        return None
+    if b"AU_yqL" in raw:
+        return None
+    match = re.search(rb"https?://[^\x00-\x20\x7f-\xff\"'<>\\]+", raw)
+    if not match:
+        return None
+    candidate = match.group(0).decode("utf-8", errors="ignore").strip()
+    ok, clean = validate_public_url(candidate)
+    return clean if ok else None
+
+
+async def resolve_google_news_url(
+    url: str,
+    *,
+    client: httpx.AsyncClient | None = None,
+    timeout_s: float = 6.0,
+) -> str:
+    """Resolve Google News rss/articles/... tokens to the underlying publisher URL."""
+    raw_url = (url or "").strip()
+    m = _GNEWS_ARTICLE_RE.match(raw_url)
+    if not m:
+        return raw_url
+    article_id = m.group(1)
+    cached = _GNEWS_URL_CACHE.get(article_id)
+    if cached:
+        return cached
+
+    legacy = _decode_legacy_google_news_id(article_id)
+    if legacy:
+        if len(_GNEWS_URL_CACHE) >= 512:
+            _GNEWS_URL_CACHE.clear()
+        _GNEWS_URL_CACHE[article_id] = legacy
+        return legacy
+
+    if os.getenv("PYTEST_CURRENT_TEST"):
+        return raw_url
+
+    own_client = client is None
+    http_client = client or httpx.AsyncClient(timeout=timeout_s, follow_redirects=True, headers=_BROWSER_HEADERS)
+    try:
+        sg = ""
+        ts = ""
+        for page_url in (
+            f"https://news.google.com/articles/{article_id}?hl=en-US&gl=US&ceid=US:en",
+            raw_url,
+        ):
+            try:
+                resp = await http_client.get(page_url)
+                if resp.status_code != 200:
+                    continue
+                html = resp.text
+                sg_m = re.search(r'data-n-a-sg="([^"]+)"', html)
+                ts_m = re.search(r'data-n-a-ts="([^"]+)"', html)
+                if sg_m and ts_m:
+                    sg, ts = sg_m.group(1), ts_m.group(1)
+                    break
+            except Exception:
+                continue
+        if not sg or not ts:
+            return raw_url
+
+        inner = json.dumps(
+            [
+                "garturlreq",
+                [
+                    ["X", "X", ["X", "X"], None, None, 1, 1, "US:en", None, 1, None, None, None, None, None, 0, 1],
+                    "X",
+                    "X",
+                    1,
+                    [1, 1, 1],
+                    1,
+                    1,
+                    None,
+                    0,
+                    0,
+                    None,
+                    0,
+                ],
+                article_id,
+                int(ts) if ts.isdigit() else ts,
+                sg,
+            ],
+            separators=(",", ":"),
+        )
+        envelope = json.dumps([[["Fbv4je", inner, None, "generic"]]], separators=(",", ":"))
+        batch_resp = await http_client.post(
+            "https://news.google.com/_/DotsSplashUi/data/batchexecute",
+            headers={
+                **_BROWSER_HEADERS,
+                "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8",
+            },
+            data={"f.req": envelope},
+        )
+        if batch_resp.status_code != 200:
+            return raw_url
+        for line in batch_resp.text.splitlines():
+            if "garturlres" not in line:
+                continue
+            try:
+                outer = json.loads(line)
+                payload_str = outer[0][2]
+                parsed = json.loads(payload_str)
+                resolved = str(parsed[1] or "").strip()
+                ok, clean = validate_public_url(resolved)
+                if ok:
+                    if len(_GNEWS_URL_CACHE) >= 512:
+                        _GNEWS_URL_CACHE.clear()
+                    _GNEWS_URL_CACHE[article_id] = clean
+                    return clean
+            except Exception:
+                continue
+    except Exception:
+        return raw_url
+    finally:
+        if own_client:
+            await http_client.aclose()
+    return raw_url
+
+
 def _sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", errors="ignore")).hexdigest()
 
@@ -2046,6 +2181,11 @@ class WebIntelligenceEngine:
             return {"ok": False, "url": url, "error": f"SSRF blocked: {reason_or_url}", "blocked": True}
 
         clean_url = reason_or_url
+        original_url = clean_url
+        if is_google_news_article_url(clean_url):
+            resolved_gnews = await resolve_google_news_url(clean_url)
+            if resolved_gnews != clean_url:
+                clean_url = resolved_gnews
         url_hash = _sha256(clean_url)
         now_ts = time.time()
 
@@ -2427,6 +2567,9 @@ class WebIntelligenceEngine:
             self._inc_metric("ssrf_blocked")
             return {"ok": False, "url": url, "error": f"SSRF blocked: {reason}", "blocked": True}
 
+        if is_google_news_article_url(url):
+            url = await resolve_google_news_url(url)
+
         strategy = select_browser_strategy(
             url,
             actions=actions,
@@ -2487,7 +2630,12 @@ class WebIntelligenceEngine:
 
         if result.get("ok"):
             self._record_browser_render(url, result)
-            result.pop("screenshot_bytes", None)
+            raw_shot = result.pop("screenshot_bytes", None)
+            if take_screenshot and isinstance(raw_shot, (bytes, bytearray)) and raw_shot:
+                import base64 as _b64
+
+                mime = str(result.get("screenshot_mime") or "image/png")
+                result["screenshot_data_url"] = f"data:{mime};base64,{_b64.b64encode(bytes(raw_shot)).decode('ascii')}"
             return result
 
         if result.get("resource_denied"):

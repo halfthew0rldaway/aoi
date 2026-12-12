@@ -2454,4 +2454,28 @@ export const nexusApi = {
       signal: options?.signal,
     });
   },
+
+  webSnapshot(
+    url: string,
+    options?: { fullPage?: boolean; signal?: AbortSignal },
+  ): Promise<{
+    ok: boolean;
+    url: string;
+    final_url?: string;
+    title?: string;
+    screenshot_data_url?: string;
+    error?: string;
+    blocked?: boolean;
+  }> {
+    return requestJson("/api/web/browse", {
+      method: "POST",
+      body: JSON.stringify({
+        url,
+        screenshot: true,
+        full_page: options?.fullPage ?? false,
+        prefer_static: true,
+      }),
+      signal: options?.signal,
+    });
+  },
 };
