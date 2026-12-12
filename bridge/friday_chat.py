@@ -2102,6 +2102,23 @@ def _build_system_prompt(
 
             learner = SelfLearningEngine(store.workspace_dir, auto_init=False)
             episodes = learner.recall_episodes(last_user_message, limit=3, now=temporal_now)
+            if re.search(
+                r"\b(when did|kapan|pernah bilang|pertama kali|previously|before changing|sebelum diganti|which conversation|obrolan mana|history|riwayat)\b",
+                last_user_message.lower(),
+            ):
+                thist = learner.recall_temporal_history(last_user_message, limit=4, now=temporal_now)
+                if thist.get("facts"):
+                    hist_lines = [
+                        f"- [{hf['status']}; {hf.get('stated_vs_inferred', 'explicit')}; mentioned={hf.get('first_mentioned_at') or hf.get('transaction_time')}; "
+                        f"valid_from={hf.get('valid_from') or 'unknown'}; source={hf.get('source_platform') or 'chat'}:{hf.get('conversation_id') or 'unknown'}]: "
+                        f"{hf['fact']}"
+                        + (f" -> superseded by: {hf['superseded_by_fact']}" if hf.get("superseded_by_fact") else "")
+                        for hf in thist["facts"][:4]
+                    ]
+                    sections.append(
+                        "## TEMPORAL & HISTORICAL PROVENANCE (authoritative timestamps & version chain)\n"
+                        + "\n".join(hist_lines)
+                    )
             if episodes:
                 episode_lines = []
                 seen_episodes = {episode["episode_id"] for episode in episodes}
@@ -3462,6 +3479,17 @@ def _record_turn_learning(
             message_id=message_id,
             source_timestamp=source_timestamp,
         )
+        try:
+            from personal_os import PersonalOSEngine
+
+            PersonalOSEngine(store.workspace_dir, auto_init=False).extract_prospective_commitments(
+                clean_u,
+                conversation_id=stable_conversation_id,
+                source_platform=source_platform or "chat",
+                source_timestamp=source_timestamp,
+            )
+        except Exception:
+            pass
         if vector_engine is not None and saved_facts:
             for f in saved_facts:
                 vector_engine.upsert_document(

@@ -18,6 +18,8 @@ export interface NeuralConstellationProps {
   edges: GraphEdge3D[];
   selectedNodeId: string | null;
   onSelectNode: (node: GraphNode3D) => void;
+  datasetTotalNodes?: number;
+  activeFilterLabel?: string;
   className?: string;
 }
 
@@ -251,6 +253,8 @@ export function NeuralConstellation({
   edges,
   selectedNodeId,
   onSelectNode,
+  datasetTotalNodes,
+  activeFilterLabel,
   className,
 }: NeuralConstellationProps) {
   const reducedMotion = usePrefersReducedMotion();
@@ -291,6 +295,8 @@ export function NeuralConstellation({
         onSelectNode={onSelectNode}
         canSwitchTo3D={canRender3D}
         onSwitchTo3D={() => setViewMode("3d")}
+        datasetTotalNodes={datasetTotalNodes}
+        activeFilterLabel={activeFilterLabel}
         className={className}
       />
     );

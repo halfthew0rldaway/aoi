@@ -567,4 +567,63 @@ def build_router(ctx: AppContext) -> APIRouter:
         assert ctx.ai_leaderboard is not None
         return await ctx.ai_leaderboard.refresh_all()
 
+    @router.get("/api/intel/briefings/preview", dependencies=[Depends(require_auth)])
+    async def get_daily_briefing_preview(
+        window: str = Query(default="morning", pattern="^(morning|midday|evening|night)$"),
+    ) -> dict[str, Any]:
+        from daily_briefing import DailyBriefingEngine
+
+        dbe = DailyBriefingEngine(intel_engine)
+        art_page = await asyncio.to_thread(intel_engine.browse_articles, limit=40)
+        articles = list(art_page.get("items") or [])
+        commitments = await asyncio.to_thread(ctx.personal_os.list_open_loops, status="open", limit=10)
+        return await asyncio.to_thread(
+            dbe.build_briefing,
+            window=window,
+            articles=articles,
+            commitments=commitments,
+        )
+
+    @router.post("/api/intel/briefings/deliver", dependencies=[Depends(require_auth)])
+    async def post_daily_briefing_deliver(body: dict[str, Any] | None = None) -> dict[str, Any]:
+        from daily_briefing import DailyBriefingEngine
+
+        payload = body or {}
+        window = str(payload.get("window") or "morning")
+        if window not in {"morning", "midday", "evening", "night"}:
+            raise HTTPException(status_code=422, detail="Invalid briefing window")
+        dry_run = bool(payload.get("dry_run", False))
+        dbe = DailyBriefingEngine(intel_engine)
+        art_page = await asyncio.to_thread(intel_engine.browse_articles, limit=40)
+        articles = list(art_page.get("items") or [])
+        commitments = await asyncio.to_thread(ctx.personal_os.list_open_loops, status="open", limit=10)
+        return await dbe.deliver_briefing(
+            window=window,
+            ops_engine=ctx.ops_engine,
+            articles=articles,
+            commitments=commitments,
+            dry_run=dry_run,
+        )
+
+    @router.get("/api/intel/briefings/preferences", dependencies=[Depends(require_auth)])
+    async def get_daily_briefing_preferences() -> dict[str, Any]:
+        from daily_briefing import DailyBriefingEngine
+
+        dbe = DailyBriefingEngine(intel_engine)
+        return {"ok": True, "preferences": await asyncio.to_thread(dbe.get_preferences)}
+
+    @router.post("/api/intel/briefings/preferences", dependencies=[Depends(require_auth)])
+    async def post_daily_briefing_preferences(body: dict[str, Any]) -> dict[str, Any]:
+        from daily_briefing import DailyBriefingEngine
+
+        dbe = DailyBriefingEngine(intel_engine)
+        return {"ok": True, "preferences": await asyncio.to_thread(dbe.update_preferences, body)}
+
+    @router.get("/api/intel/briefings/history", dependencies=[Depends(require_auth)])
+    async def get_daily_briefing_history(limit: int = Query(default=20, ge=1, le=100)) -> dict[str, Any]:
+        from daily_briefing import DailyBriefingEngine
+
+        dbe = DailyBriefingEngine(intel_engine)
+        return {"ok": True, "deliveries": await asyncio.to_thread(dbe.list_deliveries, limit=limit)}
+
     return router

@@ -162,7 +162,7 @@ export function CouncilView({
   ];
 
   return (
-    <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-5 p-4 sm:p-6">
+    <div className="mx-auto flex w-full max-w-[1760px] flex-col gap-5 p-4 sm:p-6 lg:px-8">
       <div className="flex flex-wrap items-end justify-between gap-3 border-b border-white/[0.08] pb-4">
         <div className="min-w-0 space-y-1">
           <span className="font-hand text-[20px] leading-none text-[var(--accent-soft)]">

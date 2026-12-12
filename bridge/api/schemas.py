@@ -528,6 +528,31 @@ class WebFetchRequest(BaseModel):
     allow_browser_escalation: bool = True
 
 
+class WebBrowseRequest(BaseModel):
+    url: str = Field(min_length=8, max_length=2048)
+    actions: list[dict[str, Any]] = Field(default_factory=list, max_length=12)
+    selectors: list[str] = Field(default_factory=list, max_length=10)
+    capture_json: bool = False
+    network_url_filter: str = Field(default="", max_length=160)
+    include_a11y: bool = False
+    allow_downloads: bool = False
+    screenshot: bool = False
+    full_page: bool = False
+    screenshot_selector: str = Field(default="", max_length=160)
+    prefer_static: bool = False
+
+
+class WebCrawlRequest(BaseModel):
+    url: str = Field(min_length=8, max_length=2048)
+    max_pages: int = Field(default=5, ge=1, le=20)
+    max_depth: int = Field(default=2, ge=1, le=3)
+    render_js: bool = False
+    discover_sitemap: bool = False
+    allowed_domains: list[str] = Field(default_factory=list, max_length=6)
+    selectors: list[str] = Field(default_factory=list, max_length=10)
+    background: bool = False
+
+
 class WebResearchRequest(BaseModel):
     topic: str = Field(min_length=3, max_length=240)
     category: str = Field(default="general", max_length=32)

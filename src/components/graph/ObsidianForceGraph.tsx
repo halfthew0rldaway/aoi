@@ -1,14 +1,27 @@
 import * as React from "react";
-import { Compass, RotateCcw, SlidersHorizontal, X } from "lucide-react";
+import {
+  Compass,
+  Crosshair,
+  Maximize2,
+  Pause,
+  Play,
+  RotateCcw,
+  SlidersHorizontal,
+  X,
+  ZoomIn,
+  ZoomOut,
+} from "lucide-react";
 
 import type { GraphEdge3D, GraphNode3D } from "@/components/graph/graph-layout";
 import {
   buildObsidianGraph,
+  computeGraphStats,
   DEFAULT_FORCE_PARAMS,
   OBSIDIAN_GROUP_COLOR,
   OBSIDIAN_GROUP_META,
   stepForceSimulation,
   type ForceParams,
+  type GraphStats,
   type ObsidianNodeKind,
   type ObsidianSimEdge,
   type ObsidianSimNode,
@@ -24,6 +37,8 @@ export interface ObsidianForceGraphProps {
   onSelectNode: (node: GraphNode3D) => void;
   onSwitchTo3D?: () => void;
   canSwitchTo3D?: boolean;
+  datasetTotalNodes?: number;
+  activeFilterLabel?: string;
   className?: string;
 }
 
@@ -38,9 +53,79 @@ function truncateLabel(text: string, max = 28): string {
 }
 
 const SEEN_NODES_STORAGE_KEY = "aoi.graph.seenNodeIds.v1";
+const POSITIONS_STORAGE_KEY = "aoi.graph.positions.v1";
+const CAMERA_STORAGE_KEY = "aoi.graph.camera.v1";
 const GRAPH_WORKER_THRESHOLD = 500;
-const STATIC_GRAPH_THRESHOLD = 320;
+const STATIC_GRAPH_THRESHOLD = 1200;
 const SPATIAL_CELL_SIZE = 128;
+
+interface HoveredTooltipState {
+  id: string;
+  label: string;
+  kind: string;
+  sublabel: string;
+  degree: number;
+  x: number;
+  y: number;
+}
+
+function readPersistedPositions(): Map<string, Point> {
+  const out = new Map<string, Point>();
+  if (typeof window === "undefined") return out;
+  try {
+    const raw = window.localStorage.getItem(POSITIONS_STORAGE_KEY);
+    if (!raw) return out;
+    const parsed = JSON.parse(raw) as Record<string, [number, number]>;
+    if (parsed && typeof parsed === "object") {
+      for (const [id, pt] of Object.entries(parsed)) {
+        if (Array.isArray(pt) && pt.length === 2 && Number.isFinite(pt[0]) && Number.isFinite(pt[1])) {
+          out.set(id, { x: pt[0], y: pt[1] });
+        }
+      }
+    }
+  } catch { /* Optional cache */ }
+  return out;
+}
+
+function writePersistedPositions(nodes: readonly ObsidianSimNode[]): void {
+  if (typeof window === "undefined" || nodes.length === 0 || nodes.length > 1500) return;
+  try {
+    const payload: Record<string, [number, number]> = {};
+    for (const n of nodes) {
+      if (Number.isFinite(n.x) && Number.isFinite(n.y)) {
+        payload[n.id] = [Math.round(n.x * 10) / 10, Math.round(n.y * 10) / 10];
+      }
+    }
+    window.localStorage.setItem(POSITIONS_STORAGE_KEY, JSON.stringify(payload));
+  } catch { /* Optional cache */ }
+}
+
+function readPersistedCamera(): CameraState | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(CAMERA_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<CameraState>;
+    if (
+      typeof parsed.x === "number" && Number.isFinite(parsed.x) &&
+      typeof parsed.y === "number" && Number.isFinite(parsed.y) &&
+      typeof parsed.zoom === "number" && Number.isFinite(parsed.zoom)
+    ) {
+      return { x: parsed.x, y: parsed.y, zoom: Math.max(0.35, Math.min(3.6, parsed.zoom)) };
+    }
+  } catch { /* Optional cache */ }
+  return null;
+}
+
+function writePersistedCamera(cam: CameraState): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(
+      CAMERA_STORAGE_KEY,
+      JSON.stringify({ x: Math.round(cam.x), y: Math.round(cam.y), zoom: Math.round(cam.zoom * 100) / 100 }),
+    );
+  } catch { /* Optional cache */ }
+}
 type MotionPreference = "adaptive" | "full" | "static";
 type Point = { x: number; y: number };
 interface LocalSpringNode {
@@ -187,6 +272,8 @@ export function ObsidianForceGraph({
   onSelectNode,
   onSwitchTo3D,
   canSwitchTo3D = false,
+  datasetTotalNodes,
+  activeFilterLabel,
   className,
 }: ObsidianForceGraphProps) {
   const prefersReducedMotion = usePrefersReducedMotion();
@@ -197,6 +284,8 @@ export function ObsidianForceGraph({
     } catch { /* Storage is optional. */ }
     return "adaptive";
   });
+  const [isPaused, setIsPaused] = React.useState(false);
+  const [isolatedDepth, setIsolatedDepth] = React.useState<0 | 1 | 2>(0);
   const reducedMotion = prefersReducedMotion || motion === "static";
   const containerRef = React.useRef<HTMLDivElement>(null);
   const canvasRef = React.useRef<HTMLCanvasElement>(null);
@@ -218,6 +307,7 @@ export function ObsidianForceGraph({
   });
   const [forces, setForces] = React.useState<ForceParams>(DEFAULT_FORCE_PARAMS);
   const [hoveredLabel, setHoveredLabel] = React.useState<string | null>(null);
+  const [hoveredTooltip, setHoveredTooltip] = React.useState<HoveredTooltipState | null>(null);
   const [recentNewCount, setRecentNewCount] = React.useState<number>(0);
   const [built, setBuilt] = React.useState<{
     nodes: ObsidianSimNode[];
@@ -249,8 +339,11 @@ export function ObsidianForceGraph({
   const sourceNodesRef = React.useRef(nodes);
   const alphaRef = React.useRef(1);
   const forcesRef = React.useRef(forces);
-  const cameraRef = React.useRef<CameraState>({ x: 0, y: 0, zoom: 1 });
-  const targetCameraRef = React.useRef<CameraState>({ x: 0, y: 0, zoom: 1 });
+  const initialCamera = React.useMemo(() => readPersistedCamera() ?? { x: 0, y: 0, zoom: 1 }, []);
+  const cameraRef = React.useRef<CameraState>({ ...initialCamera });
+  const targetCameraRef = React.useRef<CameraState>({ ...initialCamera });
+  const isPausedRef = React.useRef(isPaused);
+  const isolatedHighlightIdsRef = React.useRef<Set<string> | null>(null);
   const focusBlendRef = React.useRef<Map<string, number>>(new Map());
   const hoveredIdRef = React.useRef<string | null>(null);
   const selectedIdRef = React.useRef<string | null>(selectedNodeId);
@@ -405,7 +498,56 @@ export function ObsidianForceGraph({
     }
     return counts;
   }, [built.nodes, builtCounts]);
-  const adaptiveLayout = built.nodes.length > (motion === "full" ? 500 : STATIC_GRAPH_THRESHOLD);
+  const adaptiveLayout = built.nodes.length > (motion === "full" ? 1800 : STATIC_GRAPH_THRESHOLD);
+
+  const isolatedHighlightIds = React.useMemo(() => {
+    if (!selectedNodeId || isolatedDepth === 0) return null;
+    const adj = new Map<string, string[]>();
+    for (const e of built.edges) {
+      if (!adj.has(e.sourceId)) adj.set(e.sourceId, []);
+      if (!adj.has(e.targetId)) adj.set(e.targetId, []);
+      adj.get(e.sourceId)!.push(e.targetId);
+      adj.get(e.targetId)!.push(e.sourceId);
+    }
+    const visited = new Set<string>([selectedNodeId]);
+    let frontier = [selectedNodeId];
+    for (let hop = 0; hop < isolatedDepth; hop += 1) {
+      const nextFrontier: string[] = [];
+      for (const id of frontier) {
+        for (const nbr of adj.get(id) ?? []) {
+          if (!visited.has(nbr)) {
+            visited.add(nbr);
+            nextFrontier.push(nbr);
+          }
+        }
+      }
+      frontier = nextFrontier;
+    }
+    return visited;
+  }, [built.edges, selectedNodeId, isolatedDepth]);
+
+  React.useEffect(() => {
+    isolatedHighlightIdsRef.current = isolatedHighlightIds;
+    renderGraphRef.current?.();
+  }, [isolatedHighlightIds]);
+
+  React.useEffect(() => {
+    isPausedRef.current = isPaused;
+    if (!isPaused) renderGraphRef.current?.();
+  }, [isPaused]);
+
+  const graphStats: GraphStats = React.useMemo(
+    () =>
+      computeGraphStats(
+        nodes,
+        edges,
+        built.nodes,
+        built.edges,
+        selectedNodeId,
+        isolatedHighlightIds,
+      ),
+    [nodes, edges, built.nodes, built.edges, selectedNodeId, isolatedHighlightIds],
+  );
 
   // Seed simulation nodes, detect genuinely new nodes vs last-seen snapshot, and trigger staggered flash-in
   React.useEffect(() => {
@@ -547,6 +689,8 @@ export function ObsidianForceGraph({
       }
     };
 
+    const persistedPos = prev.size === 0 ? readPersistedPositions() : new Map<string, Point>();
+    let restoredCount = 0;
     const processNodes = () => {
       if (cancelled) return;
       const end = largeGraph ? Math.min(nodeIndex + 1000, nextNodes.length) : nextNodes.length;
@@ -562,6 +706,14 @@ export function ObsidianForceGraph({
         if (existing) {
           node.x = existing.x;
           node.y = existing.y;
+          restoredCount += 1;
+        } else {
+          const saved = persistedPos.get(node.id);
+          if (saved) {
+            node.x = saved.x;
+            node.y = saved.y;
+            restoredCount += 1;
+          }
         }
         if (adaptiveLayout) {
           const key = spatialCellKey(node.x, node.y);
@@ -587,22 +739,9 @@ export function ObsidianForceGraph({
           return;
         }
 
-        if (prev.size === 0) {
-          // Start nodes expanded outward from their hub head so live gravity pulls them in bit by bit on open
-          for (const node of nextNodes) {
-            if (node.kind === "hub") continue;
-            const hub = node.domainIndex !== undefined ? domainHubs.get(node.domainIndex) : null;
-            const hx = hub?.x ?? 0;
-            const hy = hub?.y ?? 0;
-            const dx = node.x - hx;
-            const dy = node.y - hy;
-            node.x = hx + dx * 1.45 - dy * 0.14;
-            node.y = hy + dy * 1.45 + dx * 0.14;
-          }
-        }
-        const warmTicks = prev.size === 0 ? 2 : 6;
+        const warmTicks = restoredCount > nextNodes.length * 0.6 ? 4 : prev.size === 0 ? 28 : 8;
         for (let i = 0; i < warmTicks; i += 1) {
-          stepForceSimulation(nextNodes, nextEdges, forcesRef.current, 0.52, null);
+          stepForceSimulation(nextNodes, nextEdges, forcesRef.current, 0.56, null, 0);
         }
 
         for (const node of nextNodes) {
@@ -634,9 +773,77 @@ export function ObsidianForceGraph({
     if (reducedMotion) {
       cameraRef.current = { x: 0, y: 0, zoom: 1 };
     }
+    writePersistedCamera({ x: 0, y: 0, zoom: 1 });
     alphaRef.current = Math.max(alphaRef.current, 0.45);
     renderGraphRef.current?.();
   }, [reducedMotion]);
+
+  const handleFitToScreen = React.useCallback(() => {
+    const canvas = canvasRef.current;
+    const simNodes = simNodesRef.current;
+    if (!canvas || simNodes.length === 0) {
+      handleRecenter();
+      return;
+    }
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    for (const n of simNodes) {
+      minX = Math.min(minX, n.x - n.radius);
+      maxX = Math.max(maxX, n.x + n.radius);
+      minY = Math.min(minY, n.y - n.radius);
+      maxY = Math.max(maxY, n.y + n.radius);
+    }
+    const spanX = Math.max(80, maxX - minX);
+    const spanY = Math.max(80, maxY - minY);
+    const rect = canvas.getBoundingClientRect();
+    const fitZoom = Math.max(
+      0.35,
+      Math.min(2.4, Math.min((rect.width - 96) / spanX, (rect.height - 96) / spanY)),
+    );
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    const nextCam = { x: -cx * fitZoom, y: -cy * fitZoom, zoom: fitZoom };
+    targetCameraRef.current = nextCam;
+    if (reducedMotion) cameraRef.current = { ...nextCam };
+    writePersistedCamera(nextCam);
+    renderGraphRef.current?.();
+  }, [handleRecenter, reducedMotion]);
+
+  const handleZoomStep = React.useCallback(
+    (factor: number) => {
+      const target = targetCameraRef.current;
+      const nextZoom = Math.max(0.35, Math.min(3.6, target.zoom * factor));
+      const ratio = nextZoom / target.zoom;
+      const nextCam = { x: target.x * ratio, y: target.y * ratio, zoom: nextZoom };
+      targetCameraRef.current = nextCam;
+      if (reducedMotion) cameraRef.current = { ...nextCam };
+      writePersistedCamera(nextCam);
+      renderGraphRef.current?.();
+    },
+    [reducedMotion],
+  );
+
+  const handleResetLayout = React.useCallback(() => {
+    try {
+      window.localStorage.removeItem(POSITIONS_STORAGE_KEY);
+      window.localStorage.removeItem(CAMERA_STORAGE_KEY);
+    } catch { /* Optional */ }
+    const rebuilt = buildObsidianGraph(nodes, edges, {
+      showHubs,
+      showCrossLinks,
+      visibleGroups,
+    });
+    for (let i = 0; i < 28; i += 1) {
+      stepForceSimulation(rebuilt.nodes, rebuilt.edges, forcesRef.current, 0.65, null, 0);
+    }
+    setBuilt(rebuilt);
+    setIsolatedDepth(0);
+    targetCameraRef.current = { x: 0, y: 0, zoom: 1 };
+    alphaRef.current = 0.95;
+    renderGraphRef.current?.();
+  }, [nodes, edges, showHubs, showCrossLinks, visibleGroups]);
 
   const toggleGroup = React.useCallback((kind: ObsidianNodeKind) => {
     setVisibleGroups((prev) => ({ ...prev, [kind]: !prev[kind] }));
@@ -737,18 +944,18 @@ export function ObsidianForceGraph({
 
       // Small graphs keep their live force simulation; smooth pointer follow makes
       // dragging feel elastic and interconnected rather than rigid.
-      if (!reducedMotion && !staticGraph) {
+      if (!reducedMotion && !staticGraph && !isPausedRef.current) {
         if (pinnedId && dragTargetRef.current) {
           const draggedNode = simNodeByIdRef.current.get(pinnedId);
           if (draggedNode) {
-            draggedNode.x += (dragTargetRef.current.x - draggedNode.x) * 0.44;
-            draggedNode.y += (dragTargetRef.current.y - draggedNode.y) * 0.44;
+            draggedNode.x += (dragTargetRef.current.x - draggedNode.x) * 0.46;
+            draggedNode.y += (dragTargetRef.current.y - draggedNode.y) * 0.46;
             draggedNode.vx = 0;
             draggedNode.vy = 0;
           }
         }
         const liveAlpha = Math.max(
-          pinnedId !== null ? 0.64 : 0.068,
+          pinnedId !== null ? 0.68 : 0.055,
           alphaRef.current,
         );
         stepForceSimulation(
@@ -757,8 +964,9 @@ export function ObsidianForceGraph({
           forcesRef.current,
           liveAlpha,
           pinnedId,
+          timeMs * 0.001,
         );
-        alphaRef.current = Math.max(0.068, alphaRef.current * 0.982);
+        alphaRef.current = Math.max(0.055, alphaRef.current * 0.985);
       }
 
       // Build 1-hop hover/selection neighborhood for Obsidian spotlight
@@ -1173,8 +1381,11 @@ export function ObsidianForceGraph({
           focusBlendSettling = true;
         }
 
+        const isolatedSet = isolatedHighlightIdsRef.current;
         let alpha = node.kind === "hub" ? 0.96 : 0.88;
-        if (focusId !== null && !isNeighbor && !isCascade) {
+        if (isolatedSet && !isolatedSet.has(node.id)) {
+          alpha = 0.08;
+        } else if (focusId !== null && !isNeighbor && !isCascade) {
           alpha = 0.14;
         } else if (node.dim && !isFocused && !isNeighbor) {
           alpha = 0.18;
@@ -1590,6 +1801,22 @@ export function ObsidianForceGraph({
     if (hoveredIdRef.current !== nextHover) {
       hoveredIdRef.current = nextHover;
       setHoveredLabel(hit ? `${hit.kind} · ${hit.label}` : null);
+      if (hit && canvasRef.current) {
+        const rect = canvasRef.current.getBoundingClientRect();
+        const sx = hit.x * cameraRef.current.zoom + cameraRef.current.x + rect.width / 2;
+        const sy = hit.y * cameraRef.current.zoom + cameraRef.current.y + rect.height / 2;
+        setHoveredTooltip({
+          id: hit.id,
+          label: hit.label,
+          kind: hit.kind,
+          sublabel: hit.sublabel,
+          degree: hit.degree,
+          x: Math.max(12, Math.min(rect.width - 230, sx + 14)),
+          y: Math.max(52, Math.min(rect.height - 84, sy - 14)),
+        });
+      } else {
+        setHoveredTooltip(null);
+      }
       renderGraphRef.current?.();
     }
   };
@@ -1632,7 +1859,11 @@ export function ObsidianForceGraph({
 
     dragTargetRef.current = null;
     if (drag.mode === "node" && !adaptiveLayout && !reducedMotion) {
-      alphaRef.current = Math.max(alphaRef.current, 0.42);
+      alphaRef.current = Math.max(alphaRef.current, 0.45);
+      writePersistedPositions(simNodesRef.current);
+    }
+    if (drag.mode === "pan") {
+      writePersistedCamera(cameraRef.current);
     }
     dragStateRef.current = {
       mode: "none",
@@ -1675,6 +1906,24 @@ export function ObsidianForceGraph({
     return () => canvas?.removeEventListener("wheel", handleWheel);
   }, [handleWheel]);
 
+  const handleDoubleClick = (event: React.MouseEvent<HTMLCanvasElement>) => {
+    const { x, y } = screenToWorld(event.clientX, event.clientY);
+    const hit = hitTestNode(x, y);
+    if (hit) {
+      const sourceNode =
+        hit.sourceNode ??
+        (hit.sourceNodeIndex !== undefined
+          ? sourceNodesRef.current[hit.sourceNodeIndex] ?? null
+          : null);
+      if (sourceNode) {
+        onSelectNodeRef.current(sourceNode);
+      }
+      setIsolatedDepth((prev) => (prev === 0 ? 1 : prev === 1 ? 2 : 0));
+      return;
+    }
+    handleFitToScreen();
+  };
+
   return (
     <div
       ref={containerRef}
@@ -1699,34 +1948,80 @@ export function ObsidianForceGraph({
           if (dragStateRef.current.mode === "none") {
             hoveredIdRef.current = null;
             setHoveredLabel(null);
+            setHoveredTooltip(null);
             renderGraphRef.current?.();
           }
         }}
-        onDoubleClick={handleRecenter}
+        onDoubleClick={handleDoubleClick}
         className={cn(
           "block h-full w-full",
           hoveredLabel ? "cursor-pointer" : "cursor-grab active:cursor-grabbing",
         )}
       />
 
-      {/* Top-left subtle instrument status & mode toggle */}
-      <div className="pointer-events-none absolute left-3 top-3 z-10 flex items-center gap-2">
-        <span className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)]/92 px-2.5 py-1 font-mono-tabular text-xs text-[var(--text-secondary)]">
-          Force Graph · {built.nodes.length} nodes · {built.edges.length} links
+      {/* Top-left authoritative graph statistics pill */}
+      <div className="pointer-events-none absolute left-3 top-3 z-10 flex flex-wrap items-center gap-2">
+        <span
+          data-testid="graph-stats-counter"
+          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)]/92 px-2.5 py-1 font-mono-tabular text-xs text-[var(--text-secondary)]"
+          title={`Total knowledge nodes: ${graphStats.totalNodes} | Visible: ${graphStats.visibleNodes} | Connections: ${graphStats.visibleConnections}/${graphStats.totalConnections} | Domains: ${graphStats.categoriesCount} | Isolated: ${graphStats.isolatedNodes}${datasetTotalNodes && datasetTotalNodes > graphStats.totalNodes ? ` | DB Total: ${datasetTotalNodes}` : ""}`}
+        >
+          {graphStats.visibleNodes === graphStats.totalNodes
+            ? `${graphStats.totalNodes} nodes`
+            : `${graphStats.visibleNodes}/${graphStats.totalNodes} nodes`}
+          {" · "}
+          {graphStats.visibleConnections === graphStats.totalConnections
+            ? `${graphStats.totalConnections} links`
+            : `${graphStats.visibleConnections}/${graphStats.totalConnections} links`}
+          {" · "}
+          {graphStats.categoriesCount} domains
+          {graphStats.isolatedNodes > 0 ? ` · ${graphStats.isolatedNodes} isolated` : ""}
+          {datasetTotalNodes && datasetTotalNodes > graphStats.totalNodes
+            ? ` · ${datasetTotalNodes} in DB`
+            : ""}
+          {graphStats.selectedNodes > 0 ? ` · ${graphStats.selectedNodes} selected` : ""}
+          {activeFilterLabel && activeFilterLabel !== "all" ? ` · ${activeFilterLabel}` : ""}
         </span>
+        {isolatedDepth > 0 && selectedNodeId && (
+          <button
+            type="button"
+            onClick={() => setIsolatedDepth(0)}
+            className="pointer-events-auto inline-flex items-center gap-1 rounded-lg border border-[var(--accent-signal)]/45 bg-[var(--accent-muted)] px-2 py-1 font-mono text-[11px] text-[var(--text-primary)]"
+          >
+            <span>{isolatedDepth}-hop isolated</span>
+            <X className="size-3" />
+          </button>
+        )}
         {isBuildingGraph && (
           <span className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)]/92 px-2.5 py-1 font-mono text-xs text-[var(--text-secondary)]">
             Indexing graph…
           </span>
         )}
-        {hoveredLabel && (
-          <span className="hidden max-w-[300px] truncate rounded-lg border border-[var(--border-default)] bg-[var(--surface-1)]/95 px-2.5 py-1 font-mono text-xs text-[var(--text-primary)] sm:inline-block">
-            {hoveredLabel}
-          </span>
-        )}
       </div>
 
-      {/* Top-right Obsidian-style floating control drawer */}
+      {/* Contextual floating node tooltip */}
+      {hoveredTooltip && (
+        <div
+          role="tooltip"
+          style={{ left: hoveredTooltip.x, top: hoveredTooltip.y }}
+          className="pointer-events-none absolute z-30 w-[216px] rounded-lg border border-white/[0.14] bg-[#0e0e12]/95 px-2.5 py-2 shadow-lg backdrop-blur-sm"
+        >
+          <div className="flex items-center justify-between gap-2 text-[10px] uppercase tracking-wider text-[#60a5fa]">
+            <span>{hoveredTooltip.kind}</span>
+            <span className="font-mono-tabular text-[#a1a1aa]">{hoveredTooltip.degree} links</span>
+          </div>
+          <div className="mt-0.5 truncate text-xs font-medium text-[#f4f4f5]">
+            {hoveredTooltip.label}
+          </div>
+          {hoveredTooltip.sublabel && (
+            <div className="mt-0.5 truncate text-[11px] text-[#8e8e93]">
+              {hoveredTooltip.sublabel}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Top-right Obsidian-style floating control bar & drawer */}
       <div className="absolute right-3 top-3 z-20 flex flex-col items-end gap-2">
         <div className="flex items-center gap-1.5">
           {canSwitchTo3D && onSwitchTo3D && (
@@ -1741,13 +2036,65 @@ export function ObsidianForceGraph({
           )}
           <button
             type="button"
-            onClick={handleRecenter}
-            aria-label="Re-center graph"
-            title="Re-center graph"
+            onClick={() => setIsPaused((p) => !p)}
+            aria-label={isPaused ? "Resume simulation" : "Pause simulation"}
+            title={isPaused ? "Resume simulation" : "Pause simulation"}
+            className="inline-flex size-8 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)]/92 text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
+          >
+            {isPaused ? <Play className="size-3.5" strokeWidth={1.5} /> : <Pause className="size-3.5" strokeWidth={1.5} />}
+          </button>
+          <button
+            type="button"
+            onClick={() => handleZoomStep(1.22)}
+            aria-label="Zoom in"
+            title="Zoom in"
+            className="hidden size-8 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)]/92 text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)] sm:inline-flex"
+          >
+            <ZoomIn className="size-3.5" strokeWidth={1.5} />
+          </button>
+          <button
+            type="button"
+            onClick={() => handleZoomStep(0.82)}
+            aria-label="Zoom out"
+            title="Zoom out"
+            className="hidden size-8 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)]/92 text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)] sm:inline-flex"
+          >
+            <ZoomOut className="size-3.5" strokeWidth={1.5} />
+          </button>
+          <button
+            type="button"
+            onClick={handleFitToScreen}
+            aria-label="Fit graph to screen"
+            title="Fit graph to screen"
+            className="inline-flex size-8 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)]/92 text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
+          >
+            <Maximize2 className="size-3.5" strokeWidth={1.5} />
+          </button>
+          <button
+            type="button"
+            onClick={handleResetLayout}
+            aria-label="Reset layout"
+            title="Reset organic layout"
             className="inline-flex size-8 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)]/92 text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
           >
             <RotateCcw className="size-3.5" strokeWidth={1.5} />
           </button>
+          {selectedNodeId && (
+            <button
+              type="button"
+              onClick={() => setIsolatedDepth((prev) => (prev === 0 ? 1 : prev === 1 ? 2 : 0))}
+              aria-label="Isolate neighborhood"
+              title="Toggle 1-hop / 2-hop neighborhood isolation"
+              className={cn(
+                "inline-flex size-8 items-center justify-center rounded-lg border transition-colors duration-150",
+                isolatedDepth > 0
+                  ? "border-[var(--accent-signal)] bg-[var(--accent-muted)] text-[var(--text-primary)]"
+                  : "border-[var(--border-subtle)] bg-[var(--surface-1)]/92 text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]",
+              )}
+            >
+              <Crosshair className="size-3.5" strokeWidth={1.5} />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setControlsOpen((prev) => !prev)}

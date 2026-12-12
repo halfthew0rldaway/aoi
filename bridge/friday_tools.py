@@ -956,12 +956,45 @@ async def _execute_friday_tool_body(
                 raw_url,
                 max_chars=7500,
                 take_screenshot=bool(args.get("screenshot")),
+                full_page=bool(args.get("full_page")),
+                screenshot_selector=str(args.get("screenshot_selector") or "").strip(),
+                actions=args.get("actions") if isinstance(args.get("actions"), list) else None,
+                selectors=args.get("selectors") if isinstance(args.get("selectors"), list) else None,
+                capture_json=bool(args.get("capture_json")),
+                network_url_filter=str(args.get("network_url_filter") or "").strip(),
+                include_a11y=bool(args.get("include_a11y")),
+                allow_downloads=bool(args.get("allow_downloads")),
+                prefer_static=bool(args.get("prefer_static")),
             )
-            # Screenshot bytes are not JSON-serialisable, and a model cannot read them from
-            # a text tool result anyway. Report that one was captured; delivery is a
-            # separate artifact concern.
             if res.pop("screenshot_bytes", None):
                 res["screenshot_captured"] = True
+            return json.dumps(res, ensure_ascii=False)
+
+        if name == "crawl_website":
+            raw_url = str(args.get("url") or "").strip()
+            we = _web_engine()
+            res = await we.crawl_website(
+                raw_url,
+                max_pages=int(args.get("max_pages") or 5),
+                max_depth=int(args.get("max_depth") or 2),
+                render_js=bool(args.get("render_js")),
+                discover_sitemap=bool(args.get("discover_sitemap")),
+                allowed_domains=args.get("allowed_domains") if isinstance(args.get("allowed_domains"), list) else None,
+                selectors=args.get("selectors") if isinstance(args.get("selectors"), list) else None,
+                background=bool(args.get("background")),
+            )
+            return json.dumps(res, ensure_ascii=False)
+
+        if name == "get_crawl_status":
+            job_id = str(args.get("job_id") or "").strip()
+            we = _web_engine()
+            if bool(args.get("resume")):
+                res = await we.resume_crawl(job_id)
+            else:
+                res = we.get_crawl_status(
+                    job_id,
+                    export_format=str(args.get("export_format") or "").strip(),
+                )
             return json.dumps(res, ensure_ascii=False)
 
         if name == "get_web_cache_stats":
@@ -1331,6 +1364,20 @@ async def _execute_friday_tool_body(
                     },
                     ensure_ascii=False,
                 )
+            if action in {"history", "recall_when"}:
+                q = str(args.get("query") or current_text).strip()
+                thist = learner.recall_temporal_history(q, limit=6)
+                safe_facts = [f for f in thist.get("facts", []) if f.get("sensitivity") != "sensitive"]
+                return json.dumps({"ok": True, "query": q, "facts": safe_facts, "episodes": thist.get("episodes", [])}, ensure_ascii=False)
+            if action == "consolidate":
+                res = learner.consolidate_related_memories(limit=80)
+                return json.dumps(res, ensure_ascii=False)
+            if action == "prospective_list":
+                from personal_os import PersonalOSEngine
+
+                pos = PersonalOSEngine(store.workspace_dir, auto_init=False)
+                pos.ensure_schema()
+                return json.dumps({"ok": True, "commitments": pos.list_open_loops(status="open", limit=20)}, ensure_ascii=False)
             if action == "search_facts":
                 q = str(args.get("query") or current_text).strip()
                 facts = learner.recall_personal_facts(q, limit=5)

@@ -63,6 +63,13 @@ async def run_autonomous_personal_os_cycle(
             intel_engine=intel_engine,
             vector_engine=vector_engine,
         )
+        try:
+            from knowledge_lifecycle import KnowledgeLifecycleEngine
+
+            lifecycle = KnowledgeLifecycleEngine(learning_engine, intel_engine=intel_engine)
+            await asyncio.to_thread(lifecycle.run_lifecycle_cycle, batch_limit=30)
+        except Exception:
+            pass
         ops_engine.finish_automation_run(
             int(run["id"]),
             "ok",

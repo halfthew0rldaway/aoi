@@ -4096,6 +4096,23 @@ class IntelEngine:
                                         )
 
                                     await self.run_tracked_operation("morning_brief", _run_brief)
+                            # 4-window Daily Intelligence Briefing check (idempotent per date+window)
+                            try:
+                                from daily_briefing import DailyBriefingEngine
+
+                                dbe = DailyBriefingEngine(self)
+                                due_win = await asyncio.to_thread(dbe.due_window_for_time, now_wib)
+                                if due_win:
+                                    art_page = await asyncio.to_thread(self.browse_articles, limit=40)
+                                    recent_articles = list(art_page.get("items") or [])
+                                    await dbe.deliver_briefing(
+                                        window=due_win,
+                                        articles=recent_articles,
+                                        now_dt=now_wib,
+                                        dry_run=True,
+                                    )
+                            except Exception:
+                                pass
                             if (now_wib.hour % 4) == 0 and now_wib.minute < 35:
                                 await self.sniper_refresh_hardware_targets()
                             # Self-directed learning: fill 1 open knowledge gap + crawl 1 recurring user interest

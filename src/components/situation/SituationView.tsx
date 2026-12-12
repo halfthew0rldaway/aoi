@@ -273,7 +273,7 @@ export function SituationView({
   );
 
   return (
-    <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-5 bg-[var(--bg-base)] p-4 sm:p-6">
+    <div className="aoi-page-shell bg-[var(--bg-base)]">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0 space-y-0.5">
           <h1 className="heading-page text-[var(--text-primary)]">
@@ -290,11 +290,11 @@ export function SituationView({
             type="button"
             onClick={() => void handleSyncRadar()}
             disabled={radarSyncing}
-            className="inline-flex h-9 items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 text-[13px] font-medium text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)] disabled:opacity-50"
+            className="aoi-btn-primary disabled:opacity-50"
           >
             <Radar
-              className={radarSyncing ? "size-4 animate-spin" : "size-4"}
-              strokeWidth={1.5}
+              className={radarSyncing ? "size-4 animate-spin text-[var(--accent-soft)]" : "size-4 text-[var(--accent-soft)]"}
+              strokeWidth={1.6}
             />
             <span>{radarSyncing ? "Syncing Radar..." : "Sync Radar"}</span>
           </button>
@@ -306,7 +306,7 @@ export function SituationView({
               void loadIntelStatus();
               onRefreshAll();
             }}
-            className="inline-flex h-9 items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 text-[13px] font-medium text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
+            className="aoi-btn-secondary"
           >
             <RefreshCw className="size-4" strokeWidth={1.5} />
             <span>Refresh</span>

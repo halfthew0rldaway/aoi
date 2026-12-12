@@ -522,7 +522,7 @@ export function PinboardView({
             </p>
           </div>
         ) : viewMode === "grid" ? (
-          <div className="mx-auto grid max-w-6xl grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="mx-auto grid max-w-[1760px] grid-cols-1 gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
             {filteredCards.map(renderCard)}
           </div>
         ) : (

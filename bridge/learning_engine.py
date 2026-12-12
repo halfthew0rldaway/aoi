@@ -1928,6 +1928,116 @@ class SelfLearningEngine:
             finally:
                 conn.close()
 
+    def recall_temporal_history(
+        self,
+        query: str,
+        *,
+        limit: int = 6,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Retrieve exact temporal provenance, version chains (current vs superseded), and matching episodes."""
+        self.ensure_schema()
+        kws = _extract_keywords(query, limit=10)
+        if not kws:
+            return {"facts": [], "episodes": []}
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                all_facts = [
+                    dict(r)
+                    for r in conn.execute(
+                        "SELECT * FROM personal_facts ORDER BY id DESC LIMIT 400"
+                    ).fetchall()
+                ]
+            finally:
+                conn.close()
+
+        by_id = {int(f["id"]): f for f in all_facts}
+        scored: list[tuple[float, dict[str, Any]]] = []
+        for f in all_facts:
+            hay = f"{f.get('fact', '')} {f.get('category', '')} {f.get('evidence', '')}".lower()
+            hits = sum(1 for k in kws if k in hay)
+            if hits == 0:
+                continue
+            score = float(hits) + (0.4 if f.get("status") == "active" else 0.15)
+            # Reconstruct forward supersession chain if any
+            sup_id = f.get("superseded_by")
+            sup_fact = by_id.get(int(sup_id)) if sup_id else None
+            scored.append(
+                (
+                    score,
+                    {
+                        "id": int(f["id"]),
+                        "fact": f["fact"],
+                        "category": f["category"],
+                        "status": f["status"],
+                        "stated_vs_inferred": f.get("stated_vs_inferred") or "explicit",
+                        "confidence": float(f.get("confidence") or 0.8),
+                        "first_mentioned_at": f.get("first_mentioned_at") or "",
+                        "transaction_time": f.get("created_at") or "",
+                        "valid_from": f.get("valid_from") or "",
+                        "valid_to": f.get("valid_to") or "",
+                        "event_time_start": f.get("event_time_start") or "",
+                        "event_time_precision": f.get("event_time_precision") or "unknown",
+                        "source_platform": f.get("source_platform") or "",
+                        "conversation_id": f.get("conversation_id") or "",
+                        "message_id": f.get("message_id") or "",
+                        "superseded_by": int(sup_id) if sup_id else None,
+                        "superseded_by_fact": sup_fact.get("fact") if sup_fact else None,
+                    },
+                )
+            )
+
+        scored.sort(key=lambda item: (-item[0], -item[1]["id"]))
+        episodes = self.recall_episodes(query, limit=min(4, limit), now=now)
+        return {
+            "facts": [item[1] for item in scored[:limit]],
+            "episodes": episodes,
+        }
+
+    def consolidate_related_memories(self, *, limit: int = 80) -> dict[str, Any]:
+        """Deduplicate near-identical active personal_facts while preserving earliest provenance and confidence."""
+        self.ensure_schema()
+        now_str = _now_wib_str()
+        merged = 0
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT * FROM personal_facts WHERE status = 'active' ORDER BY id ASC LIMIT ?",
+                    (max(10, min(300, limit)),),
+                ).fetchall()
+                canonical_by_sig: dict[str, dict[str, Any]] = {}
+                for r in rows:
+                    f = dict(r)
+                    norm = re.sub(r"[^a-z0-9]+", " ", str(f.get("fact") or "").lower()).strip()
+                    sig = f"{f.get('category', 'context')}:{norm}"
+                    if sig not in canonical_by_sig:
+                        canonical_by_sig[sig] = f
+                        continue
+                    canon = canonical_by_sig[sig]
+                    canon_id = int(canon["id"])
+                    dup_id = int(f["id"])
+                    # Preserve earliest first_mentioned_at and highest confidence
+                    earliest = min(
+                        [x for x in (canon.get("first_mentioned_at"), f.get("first_mentioned_at")) if x] or [""]
+                    )
+                    best_conf = max(float(canon.get("confidence") or 0.7), float(f.get("confidence") or 0.7))
+                    conn.execute(
+                        "UPDATE personal_facts SET first_mentioned_at = COALESCE(NULLIF(?, ''), first_mentioned_at), confidence = ?, updated_at = ? WHERE id = ?",
+                        (earliest, best_conf, now_str, canon_id),
+                    )
+                    conn.execute(
+                        "UPDATE personal_facts SET status = 'superseded', superseded_by = ?, updated_at = ? WHERE id = ?",
+                        (canon_id, now_str, dup_id),
+                    )
+                    merged += 1
+                conn.commit()
+            finally:
+                conn.close()
+        return {"ok": True, "merged_duplicates": merged}
+
     def record_episode(
         self,
         *,

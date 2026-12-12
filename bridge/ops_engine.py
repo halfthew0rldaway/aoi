@@ -1297,10 +1297,21 @@ class OpsEngine:
         intel_engine: Any | None = None,
         delivery_method: str | None = None,
         artifact_id: str | None = None,
+        urgency: str = "normal",
+        respect_quiet_hours: bool = False,
     ) -> dict[str, Any]:
         clean = text.strip()
         if not clean:
             raise ValueError("Telegram message text is required")
+
+        if respect_quiet_hours and urgency != "critical":
+            now_h = _now_wib().hour
+            if now_h >= 23 or now_h < 6:
+                self._log_telegram_event(
+                    "outbound", kind, clean[:120], ok=True,
+                    delivery_method="quiet_hours_deferred", artifact_id=artifact_id,
+                )
+                return {"ok": True, "delivered": False, "deferred": True, "reason": "quiet_hours", "kind": kind}
 
         token, chat_id, _ = self._telegram_creds()
         event_summary = (

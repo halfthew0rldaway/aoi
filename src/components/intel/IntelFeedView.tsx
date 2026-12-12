@@ -287,7 +287,7 @@ export function IntelFeedView({
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-4 p-4 sm:p-6">
+    <div className="mx-auto flex w-full max-w-[1760px] flex-col gap-4 p-4 sm:p-6 lg:px-8">
       {/* Header + Action Toolbar */}
       <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <div className="min-w-0 space-y-1">

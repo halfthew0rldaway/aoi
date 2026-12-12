@@ -27,6 +27,8 @@ TOOL_DOMAIN_MAP: dict[str, str] = {
     "web_search": "web",
     "fetch_webpage": "web",
     "browse_page": "web",
+    "crawl_website": "web",
+    "get_crawl_status": "web",
     "get_web_cache_stats": "web",
     "load_research_source": "research",
     "get_research_session": "research",

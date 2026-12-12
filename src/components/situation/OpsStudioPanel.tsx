@@ -802,7 +802,7 @@ export function OpsStudioPanel({
                           href={cls.meet_url}
                           target="_blank"
                           rel="noreferrer"
-                          className="inline-flex h-6 items-center gap-1 rounded border border-[var(--status-success)]/35 bg-[var(--status-success-bg)] px-2 text-[11px] font-medium text-[#86efac] hover:brightness-110"
+                          className="inline-flex min-h-7 items-center gap-1 rounded border border-[var(--status-success)]/35 bg-[var(--status-success-bg)] px-2 text-[11px] font-medium text-[#86efac] hover:brightness-110"
                         >
                           <Video className="size-3" />
                           <span>Meet</span>
@@ -813,7 +813,7 @@ export function OpsStudioPanel({
                           href={cls.portal_url}
                           target="_blank"
                           rel="noreferrer"
-                          className="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          className="inline-flex min-h-7 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                         >
                           <ExternalLink className="size-3" />
                           <span>Kulon</span>
@@ -925,7 +925,7 @@ export function OpsStudioPanel({
                         <button
                           type="button"
                           onClick={() => void handleCopy(draft.filename, draft.message)}
-                          className="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          className="inline-flex min-h-7 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                         >
                           {copiedId === draft.filename ? (
                             <Check className="size-3 text-[var(--status-success)]" />
@@ -937,7 +937,7 @@ export function OpsStudioPanel({
                         <button
                           type="button"
                           onClick={() => handleOpenDraftEditor(draft)}
-                          className="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          className="inline-flex min-h-7 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                         >
                           <FileText className="size-3" />
                           <span>Edit</span>
@@ -950,7 +950,7 @@ export function OpsStudioPanel({
                                 `Bantu perbaiki dan tajamkan draft Kulon UNDIRA ini menggunakan catatan Second Brain-ku bila relevan.\n\nMata Kuliah: ${draft.course}\nDosen: ${draft.lecturer || "-"}\nTopik/Prompt: ${draft.prompt || draft.title}\n\nDraft saat ini:\n${draft.message.slice(0, 1500)}`,
                               )
                             }
-                            className="inline-flex h-6 items-center gap-1 rounded border border-[var(--accent-signal)]/40 bg-[var(--accent-muted)] px-2 text-[11px] font-medium text-[var(--accent-soft)] hover:bg-[var(--accent-signal)]/25"
+                            className="inline-flex min-h-7 items-center gap-1 rounded border border-[var(--accent-signal)]/40 bg-[var(--accent-muted)] px-2 text-[11px] font-medium text-[var(--accent-soft)] hover:bg-[var(--accent-signal)]/25"
                           >
                             <Sparkles className="size-3" />
                             <span>Draft with Friday</span>
@@ -1083,7 +1083,7 @@ export function OpsStudioPanel({
                         <button
                           type="button"
                           onClick={() => void handleCopy(drop.id, drop.content)}
-                          className="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                          className="inline-flex min-h-7 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                         >
                           {copiedId === drop.id ? (
                             <Check className="size-3 text-[var(--status-success)]" />
@@ -1097,7 +1097,7 @@ export function OpsStudioPanel({
                             href={drop.content}
                             target="_blank"
                             rel="noreferrer"
-                            className="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-[11px] text-[var(--accent-soft)] hover:underline"
+                            className="inline-flex min-h-7 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-[11px] text-[var(--accent-soft)] hover:underline"
                           >
                             <ExternalLink className="size-3" />
                             <span>Open</span>
@@ -1107,7 +1107,7 @@ export function OpsStudioPanel({
                           <button
                             type="button"
                             onClick={() => void handlePinDrop(drop.id)}
-                            className="inline-flex h-6 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            className="inline-flex min-h-7 items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                           >
                             <Brain className="size-3" />
                             <span>To Brain</span>
@@ -1123,7 +1123,7 @@ export function OpsStudioPanel({
                                 `Analyze this item from my Quick Drop (${drop.title}):\n\n${drop.content}`,
                               )
                             }
-                            className="inline-flex h-6 items-center gap-1 rounded border border-[var(--accent-signal)]/40 bg-[var(--accent-muted)] px-2 text-[11px] text-[var(--accent-soft)]"
+                            className="inline-flex min-h-7 items-center gap-1 rounded border border-[var(--accent-signal)]/40 bg-[var(--accent-muted)] px-2 text-[11px] text-[var(--accent-soft)]"
                           >
                             <Sparkles className="size-3" />
                             <span>Ask Friday</span>

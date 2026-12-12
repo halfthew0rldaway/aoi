@@ -1,8 +1,9 @@
-"""Unified Intelligence Router and multi-variant search query planner."""
+"""Unified Intelligence Router, Browser Strategy Selector, and multi-variant search query planner."""
 
 from __future__ import annotations
 
 import re
+import urllib.parse
 from typing import Any
 
 from web_intel.security import sanitize_search_query
@@ -68,6 +69,56 @@ def route_research_mode(
     return {"mode": "instant", "reason": "stable_general_turn"}
 
 
+def select_browser_strategy(
+    target: str,
+    *,
+    actions: list[dict[str, Any]] | None = None,
+    selectors: list[str] | None = None,
+    capture_json: bool = False,
+    screenshot: bool = False,
+    crawl: bool = False,
+    prefer_static: bool = False,
+) -> dict[str, str]:
+    """Select the cheapest, safest sufficient execution strategy for a web task.
+
+    Returns ``{"strategy": ..., "reason": ...}`` among the 9 supported strategies:
+    search_provider | http_fetch | existing_connector | playwright_static |
+    playwright_interactive | structured_scrape | multi_page_crawl |
+    visual_inspection | document_extraction.
+    """
+    raw = (target or "").strip()
+    low = raw.lower()
+
+    if not raw.startswith(("http://", "https://")):
+        return {"strategy": "search_provider", "reason": "query_without_url"}
+
+    parsed = urllib.parse.urlparse(raw)
+    host = (parsed.hostname or "").lower()
+    path = parsed.path.lower()
+
+    # Prefer existing authorized connectors for first-party workspace/campus domains
+    if any(h in host for h in ("docs.google.com", "drive.google.com", "mail.google.com", "calendar.google.com")):
+        return {"strategy": "existing_connector", "reason": "google_workspace_connector_preferred"}
+
+    # Direct documents & structured feeds skip Chromium
+    if re.search(r"\.(pdf|docx|xlsx|pptx|csv|txt)$", path):
+        return {"strategy": "document_extraction", "reason": "direct_document_url"}
+    if re.search(r"\.(json|xml|rss|atom)$", path):
+        return {"strategy": "http_fetch", "reason": "structured_feed_or_api"}
+
+    if crawl:
+        return {"strategy": "multi_page_crawl", "reason": "multi_page_crawl_requested"}
+    if screenshot:
+        return {"strategy": "visual_inspection", "reason": "screenshot_requested"}
+    if actions:
+        return {"strategy": "playwright_interactive", "reason": "interactive_actions_requested"}
+    if selectors or capture_json:
+        return {"strategy": "structured_scrape", "reason": "selectors_or_network_json_requested"}
+    if prefer_static:
+        return {"strategy": "http_fetch", "reason": "static_http_preferred"}
+    return {"strategy": "playwright_static", "reason": "default_rendered_page"}
+
+
 def plan_search_queries(
     topic: str,
     *,
@@ -103,5 +154,3 @@ def plan_search_queries(
             seen.add(k)
             out.append(item)
     return out[:max_queries]
-
-

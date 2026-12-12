@@ -337,7 +337,7 @@ export function CapabilitiesManagerView({
 
   if (loading && !registry) {
     return (
-      <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-4 p-4 sm:p-6">
+      <div className="mx-auto flex w-full max-w-[1760px] lg:px-8 flex-col gap-4 p-4 sm:p-6">
         <Skeleton className="h-8 w-56" />
         <Skeleton className="h-24 w-full" />
         <Skeleton className="h-72 w-full" />
@@ -350,7 +350,7 @@ export function CapabilitiesManagerView({
   const continuity = registry?.continuity;
 
   return (
-    <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-5 bg-[var(--bg-base)] p-4 sm:p-6">
+    <div className="mx-auto flex w-full max-w-[1760px] lg:px-8 flex-col gap-5 bg-[var(--bg-base)] p-4 sm:p-6">
       {/* Header + Hairline Summary Ribbon */}
       <section className="surface-card overflow-hidden">
         <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">

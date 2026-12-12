@@ -403,4 +403,46 @@ def build_router(ctx: AppContext) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    @router.get("/api/learning/lifecycle/overview", dependencies=[Depends(require_auth)])
+    async def get_lifecycle_overview() -> dict[str, Any]:
+        from knowledge_lifecycle import KnowledgeLifecycleEngine
+
+        engine = KnowledgeLifecycleEngine(learning_engine, intel_engine=intel_engine)
+        return await asyncio.to_thread(engine.get_overview)
+
+    @router.post("/api/learning/lifecycle/run", dependencies=[Depends(require_auth)])
+    async def post_lifecycle_run(body: dict[str, Any] | None = None) -> dict[str, Any]:
+        from knowledge_lifecycle import KnowledgeLifecycleEngine
+
+        payload = body or {}
+        batch_limit = max(5, min(100, int(payload.get("batch_limit") or 40)))
+        engine = KnowledgeLifecycleEngine(learning_engine, intel_engine=intel_engine)
+        res = await asyncio.to_thread(engine.run_lifecycle_cycle, batch_limit=batch_limit)
+        return {**res, "overview": await asyncio.to_thread(engine.get_overview)}
+
+    @router.post("/api/learning/lifecycle/items/{item_type}/{item_id}/action", dependencies=[Depends(require_auth)])
+    async def post_lifecycle_item_action(item_type: str, item_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        from knowledge_lifecycle import KnowledgeLifecycleEngine
+
+        engine = KnowledgeLifecycleEngine(learning_engine, intel_engine=intel_engine)
+        action = str(body.get("action") or "").strip()
+        level = int(body["level"]) if body.get("level") is not None else None
+        res = await asyncio.to_thread(engine.apply_user_action, item_type, item_id, action, level=level)
+        if not res.get("ok"):
+            raise HTTPException(status_code=422, detail=res.get("error", "Action failed"))
+        return res
+
+    @router.post("/api/learning/lifecycle/config", dependencies=[Depends(require_auth)])
+    async def post_lifecycle_config(body: dict[str, Any]) -> dict[str, Any]:
+        from knowledge_lifecycle import KnowledgeLifecycleEngine
+
+        engine = KnowledgeLifecycleEngine(learning_engine, intel_engine=intel_engine)
+        cfg = await asyncio.to_thread(
+            engine.update_config,
+            review_days=int(body["review_days"]) if body.get("review_days") is not None else None,
+            quarantine_hours=int(body["quarantine_hours"]) if body.get("quarantine_hours") is not None else None,
+            auto_purge_paused=bool(body["auto_purge_paused"]) if body.get("auto_purge_paused") is not None else None,
+        )
+        return {"ok": True, "config": cfg}
+
     return router

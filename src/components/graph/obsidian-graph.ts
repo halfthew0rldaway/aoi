@@ -60,26 +60,37 @@ const QUADTREE_MAX_DEPTH = 20;
 const BARNES_HUT_THETA = 0.72;
 const MAX_CONNECTED_LABELS = 24;
 
+export interface GraphStats {
+  totalNodes: number;
+  visibleNodes: number;
+  totalConnections: number;
+  visibleConnections: number;
+  categoriesCount: number;
+  isolatedNodes: number;
+  selectedNodes: number;
+  syntheticHubs: number;
+}
+
 export const OBSIDIAN_GROUP_META: readonly {
   kind: ObsidianNodeKind;
   label: string;
   color: string;
   glyph: "hub" | "dot" | "ring-dot" | "diamond" | "hollow";
 }[] = [
-  { kind: "hub", label: "Domain Hubs", color: "#ededec", glyph: "hub" },
+  { kind: "hub", label: "Domain Hubs", color: "#60a5fa", glyph: "hub" },
   { kind: "rule", label: "Hermes Rules", color: "#e4e4e7", glyph: "dot" },
-  { kind: "causal", label: "Causal Matrix", color: "#d4d4d8", glyph: "ring-dot" },
-  { kind: "skill", label: "Skills", color: "#a1a1aa", glyph: "diamond" },
-  { kind: "dream", label: "Dreams", color: "#8e8e93", glyph: "hollow" },
+  { kind: "causal", label: "Causal Matrix", color: "#3b82f6", glyph: "ring-dot" },
+  { kind: "skill", label: "Skills", color: "#2dd4bf", glyph: "diamond" },
+  { kind: "dream", label: "Dreams", color: "#fbbf24", glyph: "hollow" },
   { kind: "note", label: "Notes / Kuliah", color: "#a78bfa", glyph: "dot" },
 ];
 
 export const OBSIDIAN_GROUP_COLOR: Record<ObsidianNodeKind, string> = {
-  hub: "#ededec",
+  hub: "#60a5fa",
   rule: "#e4e4e7",
-  causal: "#d4d4d8",
-  skill: "#a1a1aa",
-  dream: "#8e8e93",
+  causal: "#3b82f6",
+  skill: "#2dd4bf",
+  dream: "#fbbf24",
   note: "#a78bfa",
 };
 
@@ -592,22 +603,22 @@ export function buildObsidianGraph(
     domainCounts.set(domain.id, (domainCounts.get(domain.id) ?? 0) + 1);
   }
   const orderedDomains = DOMAIN_DEFS.filter((domain) => (domainCounts.get(domain.id) ?? 0) > 0);
+  // Organic cluster seeding: scatter domains & nodes using deterministic pseudo-random
+  // polar coordinates instead of a rigid circular ring or Fibonacci starburst.
   const clusterCenters = new Map<string, { x: number; y: number; index: number; radius: number }>();
-  const domainCursor = new Map<string, number>();
-  const GOLDEN_ANGLE = 2.399963229728653;
   orderedDomains.forEach((domain, index) => {
     const count = domainCounts.get(domain.id) ?? 1;
-    const dandelionR = Math.min(260 * layoutScale, 28 + 11.5 * Math.sqrt(count));
-    const angle = index * (2 * Math.PI / Math.max(1, orderedDomains.length)) - Math.PI / 2;
-    const radialJitter = 0.92 + ((hashAngle(domain.id) / (Math.PI * 2)) * 0.18);
-    const orbit = orderedDomains.length > 1
-      ? Math.max(155, (110 + dandelionR * 0.92) * (orderedDomains.length > 6 ? 1.12 : 1)) * radialJitter
-      : 0;
+    const clusterR = Math.min(240 * layoutScale, 36 + 13 * Math.sqrt(count));
+    const jitterAngle = hashAngle(domain.id + ":seed");
+    const jitterDist =
+      orderedDomains.length > 1
+        ? (95 + clusterR * 0.65) * (0.65 + (hashAngle(domain.id + ":r") / (Math.PI * 2)) * 0.7)
+        : 0;
     clusterCenters.set(domain.id, {
-      x: Math.cos(angle) * orbit * 1.08,
-      y: Math.sin(angle) * orbit * 0.92,
+      x: Math.cos(jitterAngle) * jitterDist,
+      y: Math.sin(jitterAngle) * jitterDist,
       index,
-      radius: dandelionR,
+      radius: clusterR,
     });
   });
 
@@ -624,26 +635,24 @@ export function buildObsidianGraph(
     simEdges.push(edge);
   };
 
-  // 1. Add visible real nodes arranged in crisp Obsidian dandelion starbursts around each domain head
+  // 1. Add visible real nodes seeded organically around loose domain centroids
   for (const node of sourceNodes) {
     if (!config.visibleGroups[node.kind]) continue;
     const angle = hashAngle(node.id);
     const domain = nodeDomains.get(node.id);
     const center = domain && clusterCenters.get(domain.id);
-    const k = domain ? (domainCursor.get(domain.id) ?? 0) : 0;
-    if (domain) domainCursor.set(domain.id, k + 1);
-    const spokeAngle = k * GOLDEN_ANGLE + ((center?.index ?? 0) * 0.7);
-    const spokeRadius = center
-      ? Math.min(center.radius, 24 + 11.2 * Math.sqrt(k + 1))
-      : 140 + (hashAngle(node.id + ":d") / (Math.PI * 2)) * 160;
+    const radialUnit = Math.sqrt((hashAngle(node.id + ":rad") / (Math.PI * 2)) || 0.15);
+    const spreadRadius = center
+      ? Math.max(18, center.radius * radialUnit)
+      : 110 + (hashAngle(node.id + ":d") / (Math.PI * 2)) * 180;
 
     const simNode: ObsidianSimNode = {
       id: node.id,
       kind: node.kind,
       label: node.label,
       sublabel: node.sublabel,
-      x: (center?.x ?? 0) + Math.cos(spokeAngle) * spokeRadius,
-      y: (center?.y ?? 0) + Math.sin(spokeAngle) * spokeRadius,
+      x: (center?.x ?? 0) + Math.cos(angle) * spreadRadius,
+      y: (center?.y ?? 0) + Math.sin(angle) * spreadRadius,
       domainIndex: center?.index,
       driftPhase: angle,
       vx: 0,
@@ -824,12 +833,82 @@ export function buildObsidianGraph(
   return { nodes: simNodes, edges: simEdges };
 }
 
+export function computeGraphStats(
+  sourceNodes: readonly GraphNode3D[],
+  sourceEdges: readonly GraphEdge3D[],
+  simNodes: readonly ObsidianSimNode[],
+  simEdges: readonly ObsidianSimEdge[],
+  selectedNodeId: string | null,
+  isolatedHighlightIds?: ReadonlySet<string> | null,
+): GraphStats {
+  const uniqueRealIds = new Set<string>();
+  const categories = new Set<string>();
+  for (const node of sourceNodes) {
+    if (node.kind === "hub") continue;
+    if (!uniqueRealIds.has(node.id)) {
+      uniqueRealIds.add(node.id);
+      const dom = classifyDomain(node);
+      categories.add(dom.id);
+    }
+  }
+
+  const realEdgeKeys = new Set<string>();
+  const connectedRealIds = new Set<string>();
+  for (const edge of sourceEdges) {
+    if (edge.fromId === edge.toId) continue;
+    if (!uniqueRealIds.has(edge.fromId) || !uniqueRealIds.has(edge.toId)) continue;
+    const key = edge.fromId < edge.toId ? `${edge.fromId}::${edge.toId}` : `${edge.toId}::${edge.fromId}`;
+    if (!realEdgeKeys.has(key)) {
+      realEdgeKeys.add(key);
+      connectedRealIds.add(edge.fromId);
+      connectedRealIds.add(edge.toId);
+    }
+  }
+
+  let isolatedNodes = 0;
+  for (const id of uniqueRealIds) {
+    if (!connectedRealIds.has(id)) isolatedNodes += 1;
+  }
+
+  const visibleRealIds = new Set<string>();
+  let syntheticHubs = 0;
+  for (const sNode of simNodes) {
+    if (sNode.kind === "hub") {
+      syntheticHubs += 1;
+    } else if (!isolatedHighlightIds || isolatedHighlightIds.has(sNode.id)) {
+      visibleRealIds.add(sNode.id);
+    }
+  }
+
+  const visibleEdgeKeys = new Set<string>();
+  for (const sEdge of simEdges) {
+    if (sEdge.synthetic) continue;
+    if (!visibleRealIds.has(sEdge.sourceId) || !visibleRealIds.has(sEdge.targetId)) continue;
+    const key = sEdge.sourceId < sEdge.targetId ? `${sEdge.sourceId}::${sEdge.targetId}` : `${sEdge.targetId}::${sEdge.sourceId}`;
+    visibleEdgeKeys.add(key);
+  }
+
+  const selectedNodes = selectedNodeId && uniqueRealIds.has(selectedNodeId) ? 1 : 0;
+
+  return {
+    totalNodes: uniqueRealIds.size,
+    visibleNodes: visibleRealIds.size,
+    totalConnections: realEdgeKeys.size,
+    visibleConnections: visibleEdgeKeys.size,
+    categoriesCount: categories.size,
+    isolatedNodes,
+    selectedNodes,
+    syntheticHubs,
+  };
+}
+
 export function stepForceSimulation(
   nodes: ObsidianSimNode[],
   edges: ObsidianSimEdge[],
   params: ForceParams,
   alpha: number,
   pinnedNodeId: string | null,
+  timeSec = 0,
 ): void {
   const count = nodes.length;
   if (count === 0) return;
@@ -839,8 +918,7 @@ export function stepForceSimulation(
     nodeById.set(node.id, node);
   }
 
-  // Exact repulsion remains visually preferable for tiny graphs. Larger graphs use
-  // Barnes-Hut so the layout no longer performs a pairwise pass over every node.
+  // 1. Many-body repulsion (exact for small graphs, Barnes-Hut O(N log N) for larger graphs)
   if (count <= EXACT_REPULSION_NODE_LIMIT) {
     applyExactRepulsion(nodes, params, alpha, pinnedNodeId);
   } else {
@@ -867,7 +945,7 @@ export function stepForceSimulation(
         : edge.synthetic
           ? params.linkDistance * 0.92
           : params.linkDistance * 0.85;
-    const stiffness = edge.synthetic ? 0.045 : 0.075;
+    const stiffness = edge.synthetic ? 0.042 : 0.082;
     const displacement = dist - ideal;
     const force = displacement * stiffness * alpha;
     const fx = (dx / dist) * force;
@@ -883,7 +961,20 @@ export function stepForceSimulation(
     }
   }
 
-  // 3. Center gravity + organic harmonic micro-drift + velocity damping integration
+  // 3. Soft collision avoidance on immediate neighbors/nearby nodes + dynamic domain cohesion
+  const domainSums = new Map<number, { sx: number; sy: number; n: number }>();
+  for (let i = 0; i < count; i += 1) {
+    const n = nodes[i];
+    if (n.domainIndex !== undefined && n.kind !== "hub") {
+      const cur = domainSums.get(n.domainIndex) ?? { sx: 0, sy: 0, n: 0 };
+      cur.sx += n.x;
+      cur.sy += n.y;
+      cur.n += 1;
+      domainSums.set(n.domainIndex, cur);
+    }
+  }
+
+  // 4. Center gravity + soft cluster cohesion + subtle continuous organic breathing + velocity damping
   const damping = 0.84;
   for (let i = 0; i < count; i += 1) {
     const node = nodes[i];
@@ -892,20 +983,37 @@ export function stepForceSimulation(
       node.vy = 0;
       continue;
     }
-    // Subtle center gravity only — strong on core hub, light on outer nodes so graph spreads freely
     const gravity =
       node.id === "hub:core"
-        ? params.centerForce * 1.8
+        ? params.centerForce * 1.65
         : node.kind === "hub"
-          ? params.centerForce * 0.75
-          : params.centerForce * 0.45;
+          ? params.centerForce * 0.72
+          : params.centerForce * 0.44;
     node.vx += -node.x * gravity * alpha;
     node.vy += -node.y * gravity * alpha;
+
+    // Gentle pull toward emergent domain centroid (not a hardcoded circle)
+    if (node.domainIndex !== undefined && node.kind !== "hub") {
+      const centroid = domainSums.get(node.domainIndex);
+      if (centroid && centroid.n > 1) {
+        const cx = centroid.sx / centroid.n;
+        const cy = centroid.sy / centroid.n;
+        node.vx += (cx - node.x) * 0.0055 * alpha;
+        node.vy += (cy - node.y) * 0.0055 * alpha;
+      }
+    }
+
+    // Subtle continuous organic drift so the knowledge universe breathes rather than freezing dead
+    if (timeSec > 0) {
+      const phase = node.driftPhase ?? (i * 0.618);
+      const driftAmp = node.kind === "hub" ? 0.032 : 0.058;
+      node.vx += Math.cos(timeSec * 0.72 + phase) * driftAmp;
+      node.vy += Math.sin(timeSec * 0.61 + phase * 1.37) * driftAmp;
+    }
 
     node.vx *= damping;
     node.vy *= damping;
 
-    // Clamp max velocity for smooth motion
     const speed = Math.sqrt(node.vx * node.vx + node.vy * node.vy);
     if (speed > 26) {
       node.vx = (node.vx / speed) * 26;

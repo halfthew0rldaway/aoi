@@ -1034,6 +1034,29 @@ class PersonalOSEngine:
             except Exception:
                 pass
 
+        # 3. Prospective commitments & open loops (deadlines / follow-ups)
+        for loop in self.list_open_loops(status="open", limit=40):
+            cond = str(loop.get("follow_up_condition") or "")
+            m_due = re.search(r"due:(\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}[^\s;]*)?)", cond)
+            if not m_due:
+                continue
+            due_dt = _parse_deadline(m_due.group(1))
+            if not due_dt:
+                continue
+            delta = due_dt - now_dt
+            if timedelta(hours=-48) <= delta <= timedelta(hours=48):
+                is_overdue = delta < timedelta(0)
+                res = self.emit_proactive_notification(
+                    topic="commitments",
+                    title=f"{'Overdue commitment' if is_overdue else 'Upcoming commitment'}: {loop['title']}",
+                    body=f"Target: {m_due.group(1)}. Source: {loop.get('conversation_id') or 'conversation'}.",
+                    urgency="high" if is_overdue else "normal",
+                    relevance_score=0.88 if is_overdue else 0.80,
+                    source="prospective_memory",
+                    dedup_hint=f"loop_due:{loop['id']}:{'overdue' if is_overdue else 'upcoming'}",
+                )
+                (suppressed if res.get("suppressed") else emitted).append(res)
+
         return {"ok": True, "emitted": emitted, "suppressed": suppressed}
 
     def list_proactive_notifications(self, limit: int = 20) -> list[dict[str, Any]]:
@@ -2982,6 +3005,7 @@ class PersonalOSEngine:
         intention_id: str | None = None,
         limit: int = 30,
     ) -> list[dict[str, Any]]:
+        self.ensure_schema()
         clauses: list[str] = []
         params: list[Any] = []
         if status and status != "all":
@@ -3021,6 +3045,89 @@ class PersonalOSEngine:
                 )
                 row = conn.execute("SELECT * FROM open_loops WHERE id = ?", (loop_id,)).fetchone()
         return self._row_to_open_loop(row) if row else None
+
+    def extract_prospective_commitments(
+        self,
+        user_message: str,
+        *,
+        conversation_id: str = "",
+        source_platform: str = "chat",
+        source_timestamp: Any = None,
+    ) -> list[dict[str, Any]]:
+        """Detect natural-language future intentions, commitments & deadlines (filtering out speculation)."""
+        raw = re.sub(r"\s+", " ", (user_message or "").strip())
+        if len(raw) < 12:
+            return []
+        if re.search(r"\b(misalnya|seandainya|what if|hypothetically|for example|kalau misalnya|pretend|imagine)\b", raw, re.I):
+            return []
+
+        commitment_re = re.compile(
+            r"\b(besok\s+(?:gw|aku|saya|kita)\s+(?:mau|harus|akan|bakal)|"
+            r"minggu\s+depan\s+(?:harus|mau|akan)|"
+            r"nanti\s+kalau\s+.{3,40}|"
+            r"(?:gw|aku|saya)\s+(?:perlu|harus|mau|janji)\s+(?:follow\s*up|kirim|cek|benerin|kerjain|selesaiin|submit|bayar)|"
+            r"jangan\s+sampai\s+lupa|"
+            r"ingatkan\s+(?:gw|aku|saya)|"
+            r"tunggu\s+sampai\s+ada\s+balasan|"
+            r"setelah\s+.{3,35}\s+selesai|"
+            r"remind\s+me\s+(?:before|to|about|when)|"
+            r"next\s+week\s+i\s+(?:need|have|will)|"
+            r"i\s+promise\s+to|i\s+need\s+to\s+follow\s+up|"
+            r"deadline(?:\s+nya)?\s+(?:tanggal|besok|minggu|hari)?)\b",
+            re.I,
+        )
+        if not commitment_re.search(raw):
+            return []
+
+        from temporal_context import parse_timestamp, resolve_relative_date
+
+        ref_dt = parse_timestamp(source_timestamp) or _now_wib()
+        resolved = resolve_relative_date(raw, ref_dt)
+        due_str = ""
+        if resolved and resolved.get("date"):
+            due_str = str(resolved["date"])
+
+        loop_type = "awaiting_reply" if re.search(r"\btunggu\s+sampai\b|\bwait(?:ing)?\s+for\b", raw, re.I) else "commitment"
+        cond_parts = [f"source:{source_platform}"]
+        if due_str:
+            cond_parts.append(f"due:{due_str}")
+        if resolved and resolved.get("expression"):
+            cond_parts.append(f"expr:{resolved['expression']}")
+
+        stored = self.upsert_open_loop(
+            title=raw[:160],
+            loop_type=loop_type,
+            conversation_id=conversation_id,
+            source_ref=f"{source_platform}:{ref_dt.isoformat(timespec='seconds')}",
+            follow_up_condition="; ".join(cond_parts),
+        )
+        return [stored]
+
+    def update_prospective_commitment(
+        self,
+        loop_id: str,
+        *,
+        action: str,
+        note: str = "",
+        snooze_until: str = "",
+    ) -> dict[str, Any] | None:
+        act = action.strip().lower()
+        if act in {"complete", "completed", "done"}:
+            return self.resolve_open_loop(loop_id, status="resolved", note=note or "completed_by_user")
+        if act in {"cancel", "dismiss", "dismissed"}:
+            return self.resolve_open_loop(loop_id, status="dismissed", note=note or "cancelled_by_user")
+        if act == "snooze":
+            now = _now_iso()
+            cond = f"snoozed_until:{snooze_until}" if snooze_until else "snoozed"
+            with self._lock:
+                with self._connect() as conn:
+                    conn.execute(
+                        "UPDATE open_loops SET follow_up_condition = ?, last_progress_at = ? WHERE id = ?",
+                        (cond, now, loop_id),
+                    )
+                    row = conn.execute("SELECT * FROM open_loops WHERE id = ?", (loop_id,)).fetchone()
+            return self._row_to_open_loop(row) if row else None
+        return None
 
     def _row_to_outcome(self, row: sqlite3.Row) -> dict[str, Any]:
         return {

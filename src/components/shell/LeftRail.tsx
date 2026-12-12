@@ -85,22 +85,40 @@ const PROTOCOL_ICONS: Record<
   ghost: EyeOff,
 };
 
-const SURFACE_ITEMS: readonly {
-  id: ActiveSurface;
-  label: string;
-  icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
+const SURFACE_GROUPS: readonly {
+  title: string;
+  items: readonly {
+    id: ActiveSurface;
+    label: string;
+    icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
+  }[];
 }[] = [
-  { id: "chat", label: "Friday", icon: Sparkles },
-  { id: "situation", label: "Situation", icon: LayoutDashboard },
-  { id: "intel", label: "Intel Feed", icon: Newspaper },
-  { id: "graph", label: "Neural Graph", icon: Network },
-  { id: "council", label: "Council", icon: Scale },
-  { id: "drive", label: "Google Drive", icon: HardDrive },
-  { id: "vault", label: "Vault", icon: KeyRound },
-  { id: "beam", label: "Beam", icon: Radio },
-  { id: "control", label: "Token & Ops", icon: Gauge },
-  { id: "awareness", label: "Self-Model", icon: Cpu },
-  { id: "capabilities", label: "Capabilities", icon: Blocks },
+  {
+    title: "Workspace",
+    items: [
+      { id: "chat", label: "Friday", icon: Sparkles },
+      { id: "situation", label: "Situation", icon: LayoutDashboard },
+      { id: "drive", label: "Google Drive", icon: HardDrive },
+      { id: "beam", label: "Beam", icon: Radio },
+    ],
+  },
+  {
+    title: "Intelligence & Memory",
+    items: [
+      { id: "intel", label: "Intel Feed", icon: Newspaper },
+      { id: "graph", label: "Neural Graph", icon: Network },
+      { id: "council", label: "Council", icon: Scale },
+    ],
+  },
+  {
+    title: "Operations & System",
+    items: [
+      { id: "vault", label: "Vault", icon: KeyRound },
+      { id: "control", label: "Token & Ops", icon: Gauge },
+      { id: "awareness", label: "Self-Model", icon: Cpu },
+      { id: "capabilities", label: "Capabilities", icon: Blocks },
+    ],
+  },
 ];
 
 const KNOWLEDGE_ITEMS: readonly {
@@ -238,49 +256,53 @@ function SidebarContent({
   return (
     <ScrollArea className="min-h-0 flex-1">
       <div className={cn("flex flex-col gap-5 py-4", collapsed ? "px-2" : "px-3")}>
-        {/* Surfaces */}
-        <section aria-label="Surfaces">
-          {!collapsed && (
-            <h2 className="mb-1.5 px-2.5 text-xs font-medium text-[var(--text-muted)]">
-              Surfaces
-            </h2>
-          )}
-          <div className="space-y-0.5">
-            {SURFACE_ITEMS.map((item) => {
-              const active =
-                !isNodeSelected &&
-                !isKnowledgeActive &&
-                activeSurface === item.id;
-              return (
-                <SidebarItemButton
-                  key={item.id}
-                  active={active}
-                  collapsed={collapsed}
-                  label={item.label}
-                  icon={item.icon}
-                  isMobile={isMobile}
-                  trailing={
-                    item.id === "intel" && intelBadge ? (
-                      <span className="inline-flex shrink-0 items-center gap-1.5 font-mono-tabular text-[11px] text-[var(--text-secondary)]">
-                        {intelBadge.learning && (
-                          <span
-                            aria-hidden="true"
-                            className="size-1.5 animate-ping rounded-full bg-[var(--accent-signal)]"
-                          />
-                        )}
-                        <span>{intelBadge.count}</span>
-                      </span>
-                    ) : undefined
-                  }
-                  onClick={() => {
-                    onSelectSurface(item.id);
-                    closeIfMobile?.();
-                  }}
-                />
-              );
-            })}
-          </div>
-        </section>
+        {/* Grouped Surfaces */}
+        <div className="space-y-4">
+          {SURFACE_GROUPS.map((group) => (
+            <section key={group.title} aria-label={group.title}>
+              {!collapsed && (
+                <h2 className="mb-1.5 px-2.5 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
+                  {group.title}
+                </h2>
+              )}
+              <div className="space-y-0.5">
+                {group.items.map((item) => {
+                  const active =
+                    !isNodeSelected &&
+                    !isKnowledgeActive &&
+                    activeSurface === item.id;
+                  return (
+                    <SidebarItemButton
+                      key={item.id}
+                      active={active}
+                      collapsed={collapsed}
+                      label={item.label}
+                      icon={item.icon}
+                      isMobile={isMobile}
+                      trailing={
+                        item.id === "intel" && intelBadge ? (
+                          <span className="inline-flex shrink-0 items-center gap-1.5 font-mono-tabular text-[11px] text-[var(--text-secondary)]">
+                            {intelBadge.learning && (
+                              <span
+                                aria-hidden="true"
+                                className="size-1.5 animate-ping rounded-full bg-[var(--accent-signal)]"
+                              />
+                            )}
+                            <span>{intelBadge.count}</span>
+                          </span>
+                        ) : undefined
+                      }
+                      onClick={() => {
+                        onSelectSurface(item.id);
+                        closeIfMobile?.();
+                      }}
+                    />
+                  );
+                })}
+              </div>
+            </section>
+          ))}
+        </div>
 
         {/* Tailnet Nodes (collapsible) */}
         <section

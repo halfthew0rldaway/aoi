@@ -108,8 +108,47 @@ def build_router(ctx: AppContext) -> APIRouter:
         )
 
     @router.post("/api/web/browse", dependencies=[Depends(require_access)])
-    async def post_web_browse(body: WebFetchRequest) -> dict[str, Any]:
-        return await web_intel.browse_page(body.url)
+    async def post_web_browse(body: WebBrowseRequest) -> dict[str, Any]:
+        return await web_intel.browse_page(
+            body.url,
+            actions=body.actions or None,
+            selectors=body.selectors or None,
+            capture_json=body.capture_json,
+            network_url_filter=body.network_url_filter,
+            include_a11y=body.include_a11y,
+            allow_downloads=body.allow_downloads,
+            take_screenshot=body.screenshot,
+            full_page=body.full_page,
+            screenshot_selector=body.screenshot_selector,
+            prefer_static=body.prefer_static,
+        )
+
+    @router.post("/api/web/crawl", dependencies=[Depends(require_access)])
+    async def post_web_crawl(body: WebCrawlRequest) -> dict[str, Any]:
+        return await web_intel.crawl_website(
+            body.url,
+            max_pages=body.max_pages,
+            max_depth=body.max_depth,
+            render_js=body.render_js,
+            discover_sitemap=body.discover_sitemap,
+            allowed_domains=body.allowed_domains or None,
+            selectors=body.selectors or None,
+            background=body.background,
+        )
+
+    @router.get("/api/web/crawl/{job_id}", dependencies=[Depends(require_access)])
+    async def get_web_crawl(job_id: str, export_format: str = Query(default="", max_length=16)) -> dict[str, Any]:
+        res = web_intel.get_crawl_status(job_id, export_format=export_format)
+        if not res.get("ok"):
+            raise HTTPException(status_code=404, detail=res.get("error", "Crawl job not found"))
+        return res
+
+    @router.post("/api/web/crawl/{job_id}/resume", dependencies=[Depends(require_access)])
+    async def post_web_crawl_resume(job_id: str) -> dict[str, Any]:
+        res = await web_intel.resume_crawl(job_id)
+        if not res.get("ok"):
+            raise HTTPException(status_code=404, detail=res.get("error", "Crawl job not found"))
+        return res
 
     @router.post("/api/web/research", dependencies=[Depends(require_access)])
     async def post_web_research(body: WebResearchRequest) -> dict[str, Any]:

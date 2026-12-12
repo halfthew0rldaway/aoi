@@ -155,6 +155,9 @@ class WebIntelligenceEngine:
         # importing this module never probes the filesystem or launches anything.
         self._browser_manager: Any | None = None
         self._browser_manager_lock = threading.Lock()
+        self._crawl_store: Any | None = None
+        self._robots_cache: Any | None = None
+        self._crawl_tasks: dict[str, asyncio.Task[Any]] = {}
 
         # Configurable quotas & budgets
         self.max_http_cache_entries = int(os.getenv("AOI_WEB_MAX_CACHE_PAGES", "400"))
@@ -199,6 +202,22 @@ class WebIntelligenceEngine:
         """
         if self._browser_manager is not None:
             self._browser_manager.vector_engine = vector_engine
+
+    @property
+    def crawl_store(self) -> Any:
+        if self._crawl_store is None:
+            from web_intel.crawl import CrawlStore
+
+            self._crawl_store = CrawlStore(self.db_path)
+        return self._crawl_store
+
+    @property
+    def robots_cache(self) -> Any:
+        if self._robots_cache is None:
+            from web_intel.crawl import RobotsCache
+
+            self._robots_cache = RobotsCache()
+        return self._robots_cache
 
     def _connect(self) -> sqlite3.Connection:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2389,23 +2408,45 @@ class WebIntelligenceEngine:
         *,
         max_chars: int = 9000,
         take_screenshot: bool = False,
+        full_page: bool = False,
+        screenshot_selector: str = "",
         preferred: str = "browser",
+        actions: list[dict[str, Any]] | None = None,
+        selectors: list[str] | None = None,
+        capture_json: bool = False,
+        network_url_filter: str = "",
+        include_a11y: bool = False,
+        allow_downloads: bool = False,
+        prefer_static: bool = False,
     ) -> dict[str, Any]:
-        """Open a public page the way a person would, with rendering by default.
+        """Open a public page with strategy routing, optional interactive actions, network capture, and structured extraction."""
+        from web_intel.routing import select_browser_strategy
 
-        ``preferred="browser"`` (the default) renders immediately. ``"auto"`` renders only
-        when the page looks JavaScript-dependent, which is what background research uses
-        to avoid paying for a browser on a static article. A failed render degrades to a
-        static fetch instead of returning nothing, and says which path produced the text.
-        """
         safe, reason = validate_public_url(url)
         if not safe:
             self._inc_metric("ssrf_blocked")
             return {"ok": False, "url": url, "error": f"SSRF blocked: {reason}", "blocked": True}
 
+        strategy = select_browser_strategy(
+            url,
+            actions=actions,
+            selectors=selectors,
+            capture_json=capture_json,
+            screenshot=take_screenshot,
+            prefer_static=prefer_static,
+        )
+
+        # Direct documents and structured feeds skip Chromium unless interactive actions were asked
+        if strategy["strategy"] in {"document_extraction", "http_fetch"} and not actions and not take_screenshot:
+            fetched = await self.fetch_url(
+                url,
+                max_chars=max_chars,
+                allow_browser_escalation=False,
+            )
+            fetched["routing"] = {"path": "http", "strategy": strategy["strategy"], "reason": strategy["reason"]}
+            return fetched
+
         if self._get_today_metrics()["browser_sessions"] >= self.daily_browser_budget:
-            # The browser budget is a resource guard, not a reason to leave the user empty
-            # handed. Fall back to the lightweight HTTP path and say which one served it.
             fetched = await self.fetch_url(
                 url,
                 max_chars=max_chars,
@@ -2421,7 +2462,7 @@ class WebIntelligenceEngine:
                 "budget_exhausted": True,
             }
 
-        if preferred == "auto":
+        if preferred == "auto" and not actions and not capture_json and not take_screenshot:
             decision = await self._should_render(url)
             if not decision["render"]:
                 fetched = await self.fetch_url(url, max_chars=max_chars, allow_browser_escalation=False)
@@ -2433,22 +2474,25 @@ class WebIntelligenceEngine:
             url,
             max_chars=max_chars,
             screenshot=take_screenshot,
+            full_page=full_page,
+            screenshot_selector=screenshot_selector,
+            actions=actions,
+            selectors=selectors,
+            capture_json=capture_json,
+            network_url_filter=network_url_filter,
+            include_a11y=include_a11y,
+            allow_downloads=allow_downloads,
         )
-        result["routing"] = {"path": "browser", "reason": "rendered"}
+        result["routing"] = {"path": "browser", "strategy": strategy["strategy"], "reason": "rendered"}
 
         if result.get("ok"):
             self._record_browser_render(url, result)
             result.pop("screenshot_bytes", None)
             return result
 
-        # An admission refusal is about the box, not the page: the browser exists and will
-        # work when there is room. Silently falling back would hide that from the caller
-        # and quietly degrade every browse while the host is busy.
         if result.get("resource_denied"):
             return result
 
-        # A render that fails is not a dead end: the static path can still answer, and the
-        # caller is told which one worked so evidence provenance stays honest.
         fallback = await self.fetch_url(url, max_chars=max_chars, allow_browser_escalation=False)
         fallback["routing"] = {
             "path": "http_fallback",
@@ -2456,6 +2500,256 @@ class WebIntelligenceEngine:
         }
         fallback["browser_error"] = result.get("error")
         return fallback
+
+    # ── 8. Controlled Multi-Page Crawling & Change Detection ──────────────────
+
+    async def crawl_website(
+        self,
+        seed_url: str,
+        *,
+        max_pages: int = 5,
+        max_depth: int = 2,
+        max_total_bytes: int = 2 * 1024 * 1024,
+        max_duration_s: float = 45.0,
+        render_js: bool = False,
+        discover_sitemap: bool = False,
+        allowed_domains: list[str] | None = None,
+        next_selector: str = "",
+        selectors: list[str] | None = None,
+        respect_robots: bool = True,
+        background: bool = False,
+    ) -> dict[str, Any]:
+        """Crawl bounded pages from a seed URL with deduplication, robots.txt, and change detection."""
+        from web_intel.crawl import normalize_crawl_url, parse_sitemap_xml
+
+        safe, reason = validate_public_url(seed_url)
+        if not safe:
+            self._inc_metric("ssrf_blocked")
+            return {"ok": False, "url": seed_url, "error": f"SSRF blocked: {reason}", "blocked": True}
+
+        seed_norm = normalize_crawl_url(seed_url)
+        seed_host = (urllib.parse.urlparse(seed_norm).hostname or "").lower()
+        eff_max_pages = max(1, min(8 if render_js else 20, int(max_pages)))
+        eff_max_depth = max(1, min(3, int(max_depth)))
+        eff_max_bytes = max(50_000, min(10 * 1024 * 1024, int(max_total_bytes)))
+        eff_max_dur = max(5.0, min(120.0, float(max_duration_s)))
+        allow_set = {seed_host} | {d.strip().lower().lstrip(".") for d in (allowed_domains or []) if d.strip()}
+
+        initial_queue: list[dict[str, Any]] = [{"url": seed_norm, "depth": 0}]
+        if discover_sitemap:
+            sm_url = f"{urllib.parse.urlparse(seed_norm).scheme}://{seed_host}/sitemap.xml"
+            sm_res = await self.fetch_url(sm_url, max_chars=60_000, allow_browser_escalation=False)
+            if sm_res.get("ok") and sm_res.get("text"):
+                for u in parse_sitemap_xml(str(sm_res["text"]), base_domain=seed_host, limit=eff_max_pages):
+                    if u != seed_norm:
+                        initial_queue.append({"url": u, "depth": 1})
+
+        cfg = {
+            "max_pages": eff_max_pages,
+            "max_depth": eff_max_depth,
+            "max_total_bytes": eff_max_bytes,
+            "max_duration_s": eff_max_dur,
+            "render_js": bool(render_js),
+            "allowed_domains": sorted(allow_set),
+            "next_selector": next_selector,
+            "selectors": list(selectors or []),
+            "respect_robots": bool(respect_robots),
+        }
+        job_id = self.crawl_store.create_job(seed_norm, cfg, initial_queue)
+
+        if background:
+            task = asyncio.create_task(self._execute_crawl_job(job_id))
+            self._crawl_tasks[job_id] = task
+            return {"ok": True, "job_id": job_id, "status": "running", "seed_url": seed_norm, "background": True}
+
+        return await self._execute_crawl_job(job_id)
+
+    async def _execute_crawl_job(self, job_id: str) -> dict[str, Any]:
+        from web_intel.crawl import normalize_crawl_url
+        from web_intel.extract import extract_structured_html
+
+        job = self.crawl_store.get_job(job_id)
+        if not job:
+            return {"ok": False, "error": f"crawl_job_not_found:{job_id}"}
+
+        cfg = job["config"]
+        queue: list[dict[str, Any]] = list(job["queue"])
+        visited: set[str] = set(job["visited"])
+        total_bytes = int(job["total_bytes"])
+        pages_crawled = int(job["pages_crawled"])
+        max_pages = int(cfg["max_pages"])
+        max_depth = int(cfg["max_depth"])
+        max_bytes = int(cfg["max_total_bytes"])
+        max_dur = float(cfg["max_duration_s"])
+        render_js = bool(cfg["render_js"])
+        allow_set = set(cfg["allowed_domains"])
+        respect_robots = bool(cfg.get("respect_robots", True))
+        selectors = cfg.get("selectors") or None
+        started = time.monotonic()
+
+        browser_task = None
+        if render_js:
+            try:
+                browser_task = await self.browser.open_task(block_heavy_assets=True)
+            except Exception as exc:
+                render_js = False
+                browser_task = None
+                job_note = f"browser_fallback_http:{exc}"
+            else:
+                job_note = ""
+        else:
+            job_note = ""
+
+        try:
+            while queue and pages_crawled < max_pages and total_bytes < max_bytes:
+                if (time.monotonic() - started) >= max_dur:
+                    self.crawl_store.update_job_state(
+                        job_id,
+                        status="paused_timeout",
+                        queue=queue,
+                        visited=sorted(visited),
+                        total_bytes=total_bytes,
+                        pages_crawled=pages_crawled,
+                    )
+                    break
+
+                item = queue.pop(0)
+                cur_url = normalize_crawl_url(str(item.get("url") or ""))
+                depth = int(item.get("depth") or 0)
+                if not cur_url or cur_url in visited:
+                    continue
+
+                ok_url, _ = validate_public_url(cur_url)
+                if not ok_url:
+                    visited.add(cur_url)
+                    continue
+                host = (urllib.parse.urlparse(cur_url).hostname or "").lower()
+                if not any(host == d or host.endswith("." + d) for d in allow_set):
+                    visited.add(cur_url)
+                    continue
+
+                if respect_robots:
+                    allowed = await self.robots_cache.is_allowed(
+                        cur_url,
+                        lambda u: self.fetch_url(u, max_chars=16_000, allow_browser_escalation=False),
+                    )
+                    if not allowed:
+                        visited.add(cur_url)
+                        self.crawl_store.save_page(
+                            job_id,
+                            url=cur_url,
+                            canonical_url=cur_url,
+                            depth=depth,
+                            status_code=403,
+                            title="Blocked by robots.txt",
+                            change_status="robots_disallowed",
+                            content_fingerprint="",
+                            result={"ok": False, "url": cur_url, "error": "robots_disallowed"},
+                        )
+                        continue
+
+                visited.add(cur_url)
+                if browser_task is not None:
+                    rpage = await browser_task.render(cur_url, max_chars=7500, selectors=selectors)
+                    extracted = extract_structured_html(rpage.html, rpage.final_url or cur_url, max_chars=7500)
+                    page_res = {**extracted, **rpage.as_dict(), "text": extracted.get("text") or rpage.text}
+                else:
+                    page_res = await self.fetch_url(cur_url, max_chars=7500, allow_browser_escalation=False)
+
+                canon = normalize_crawl_url(str(page_res.get("canonical_url") or cur_url))
+                visited.add(canon)
+                fp = str(page_res.get("content_fingerprint") or "")
+                prev_fp = self.crawl_store.previous_fingerprint(cur_url)
+                if not page_res.get("ok"):
+                    chg = "error"
+                elif not prev_fp:
+                    chg = "new"
+                elif prev_fp == fp:
+                    chg = "unchanged"
+                else:
+                    chg = "changed"
+
+                pages_crawled += 1
+                total_bytes += len(str(page_res.get("text") or "").encode("utf-8", errors="ignore"))
+                self.crawl_store.save_page(
+                    job_id,
+                    url=cur_url,
+                    canonical_url=canon,
+                    depth=depth,
+                    status_code=int(page_res.get("status_code") or (200 if page_res.get("ok") else 0)),
+                    title=str(page_res.get("title") or cur_url),
+                    change_status=chg,
+                    content_fingerprint=fp,
+                    result=page_res,
+                )
+
+                if depth < max_depth and page_res.get("ok"):
+                    for link in (page_res.get("links") or [])[:25]:
+                        lurl = normalize_crawl_url(str(link.get("url") or ""))
+                        if lurl and lurl not in visited:
+                            lhost = (urllib.parse.urlparse(lurl).hostname or "").lower()
+                            if any(lhost == d or lhost.endswith("." + d) for d in allow_set):
+                                queue.append({"url": lurl, "depth": depth + 1})
+
+            final_status = "completed" if (not queue or pages_crawled >= max_pages or total_bytes >= max_bytes) else "paused"
+            self.crawl_store.update_job_state(
+                job_id,
+                status=final_status,
+                queue=queue,
+                visited=sorted(visited),
+                total_bytes=total_bytes,
+                pages_crawled=pages_crawled,
+                error=job_note,
+            )
+        finally:
+            if browser_task is not None:
+                await self.browser.close_task(browser_task)
+            self._crawl_tasks.pop(job_id, None)
+
+        return self.get_crawl_status(job_id)
+
+    def get_crawl_status(self, job_id: str, *, export_format: str = "") -> dict[str, Any]:
+        from web_intel.crawl import export_crawl_pages
+
+        job = self.crawl_store.get_job(job_id)
+        if not job:
+            return {"ok": False, "error": f"crawl_job_not_found:{job_id}"}
+        out: dict[str, Any] = {
+            "ok": True,
+            "job_id": job["job_id"],
+            "seed_url": job["seed_url"],
+            "status": job["status"],
+            "pages_crawled": job["pages_crawled"],
+            "queued_remaining": len(job["queue"]),
+            "total_bytes": job["total_bytes"],
+            "error": job["error"],
+            "pages": [
+                {
+                    "url": p.get("url"),
+                    "canonical_url": p.get("canonical_url"),
+                    "title": p.get("title"),
+                    "status_code": p.get("status_code"),
+                    "change_status": p.get("change_status"),
+                    "depth": p.get("depth"),
+                    "text_chars": len(str(p.get("text") or "")),
+                    "tables_count": len(p.get("tables") or []),
+                    "products_count": len(p.get("products") or []),
+                }
+                for p in job["pages"]
+            ],
+        }
+        if export_format:
+            out["exported"] = export_crawl_pages(job["pages"], fmt=export_format)
+            out["export_format"] = export_format
+        return out
+
+    async def resume_crawl(self, job_id: str) -> dict[str, Any]:
+        job = self.crawl_store.get_job(job_id)
+        if not job:
+            return {"ok": False, "error": f"crawl_job_not_found:{job_id}"}
+        if job["status"] == "completed":
+            return self.get_crawl_status(job_id)
+        return await self._execute_crawl_job(job_id)
 
     async def _should_render(self, url: str) -> dict[str, Any]:
         """Decide whether JavaScript rendering would change the answer.

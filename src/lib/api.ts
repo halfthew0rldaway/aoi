@@ -938,6 +938,88 @@ export const nexusApi = {
     });
   },
 
+  fetchLifecycleOverview(): Promise<{
+    ok: boolean;
+    counts: {
+      active_knowledge: number;
+      archived_knowledge: number;
+      superseded_knowledge: number;
+      pending_review: number;
+      quarantined: number;
+      automatically_cleaned: number;
+      estimated_bytes_reclaimed: number;
+    };
+    classification_distribution: Record<string, number>;
+    pending_reviews: Array<{
+      item_key: string;
+      item_type: string;
+      item_id: string;
+      title_preview: string;
+      level: number;
+      reason: string;
+      retention_score: number;
+      review_deadline: string;
+      reassessment_count: number;
+    }>;
+    quarantined_items: Array<{
+      item_key: string;
+      item_type: string;
+      item_id: string;
+      title_preview: string;
+      reason: string;
+      quarantine_until: string;
+    }>;
+    recent_cleanup_activity: Array<{
+      id: number;
+      item_key: string;
+      action: string;
+      reason: string;
+      bytes_reclaimed: number;
+      created_at: string;
+    }>;
+    config: { review_days: number; quarantine_hours: number; auto_purge_paused: boolean };
+  }> {
+    return requestJson("/api/learning/lifecycle/overview");
+  },
+
+  runLifecycleAudit(batch_limit = 40): Promise<{
+    ok: boolean;
+    assessed: number;
+    queued_for_review: number;
+    reassessed_reviews: number;
+    quarantined: number;
+    purged: number;
+    bytes_reclaimed: number;
+  }> {
+    return requestJson("/api/learning/lifecycle/run", {
+      method: "POST",
+      body: JSON.stringify({ batch_limit }),
+    });
+  },
+
+  applyLifecycleAction(
+    itemType: string,
+    itemId: string,
+    action: "protect" | "unprotect" | "mark_historical" | "approve_delete" | "reject_keep" | "restore" | "set_level",
+    level?: number,
+  ): Promise<{ ok: boolean }> {
+    return requestJson(`/api/learning/lifecycle/items/${encodeURIComponent(itemType)}/${encodeURIComponent(itemId)}/action`, {
+      method: "POST",
+      body: JSON.stringify(level !== undefined ? { action, level } : { action }),
+    });
+  },
+
+  updateLifecycleConfig(patch: {
+    review_days?: number;
+    quarantine_hours?: number;
+    auto_purge_paused?: boolean;
+  }): Promise<{ ok: boolean; config: { review_days: number; quarantine_hours: number; auto_purge_paused: boolean } }> {
+    return requestJson("/api/learning/lifecycle/config", {
+      method: "POST",
+      body: JSON.stringify(patch),
+    });
+  },
+
   linkEdge(
     cause: string,
     relation: string,

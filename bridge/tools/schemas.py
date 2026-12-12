@@ -398,7 +398,8 @@ FRIDAY_TOOL_SCHEMAS: list[dict[str, Any]] = [
                         "enum": [
                             "search", "search_facts", "read_fact", "create_fact",
                             "correct_fact", "supersede_fact", "archive_fact", "restore_fact",
-                            "search_episodes", "link_edge", "link_episodes", "log_note"
+                            "search_episodes", "history", "recall_when", "consolidate",
+                            "prospective_list", "link_edge", "link_episodes", "log_note"
                         ],
                     },
                     "query": {"type": "string"},
@@ -711,23 +712,80 @@ FRIDAY_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "function": {
             "name": "browse_page",
             "description": (
-                "Open a public webpage in a real headless Chromium browser. Use this whenever the user asks to "
-                "open, read, or look at a specific website, or when a page needs JavaScript, logins-free interaction, "
-                "expanded sections, or a screenshot to be understood. The browser renders the page, follows "
-                "read-only controls, and returns the visible text plus links. Use lightweight tools for RSS feeds, "
-                "JSON/APIs and direct PDFs, which do not need rendering. If the browser is unavailable the result "
-                "says so explicitly and falls back to a static fetch."
+                "Open a public webpage in a real headless Chromium browser with optional interactive actions "
+                "(click, fill, type, press, select_option, scroll, scroll_end, wait_for_selector, wait_for_text, expand, switch_tab), "
+                "CSS selector extraction, HTML table/JSON-LD/Markdown extraction, bounded XHR/Fetch JSON capture, "
+                "accessibility element inspection, validated document downloads, and viewport/full-page/element screenshots. "
+                "Use lightweight tools for RSS feeds, JSON/APIs and direct PDFs."
             ),
             "parameters": {
                 "type": "object",
                 "properties": {
                     "url": {"type": "string", "description": "Public http/https URL to open"},
-                    "screenshot": {
-                        "type": "boolean",
-                        "description": "Capture a PNG screenshot of the visible viewport",
+                    "actions": {
+                        "type": "array",
+                        "description": "Optional bounded interactive actions (max 12): [{type, selector/target, value/text, dy, steps, tab_index}]",
+                        "items": {"type": "object"},
                     },
+                    "selectors": {
+                        "type": "array",
+                        "description": "Optional CSS selectors to extract matching element texts from the live DOM",
+                        "items": {"type": "string"},
+                    },
+                    "capture_json": {"type": "boolean", "description": "Capture bounded non-tracker XHR/Fetch JSON responses"},
+                    "network_url_filter": {"type": "string", "description": "Optional URL substring filter for captured JSON responses"},
+                    "include_a11y": {"type": "boolean", "description": "Return interactive accessibility/control elements summary"},
+                    "allow_downloads": {"type": "boolean", "description": "Allow and extract validated document downloads (PDF/DOCX/XLSX/CSV/TXT)"},
+                    "screenshot": {"type": "boolean", "description": "Capture a PNG screenshot"},
+                    "full_page": {"type": "boolean", "description": "Capture bounded full-page screenshot when screenshot=true"},
+                    "screenshot_selector": {"type": "string", "description": "Optional selector for element screenshot when screenshot=true"},
+                    "prefer_static": {"type": "boolean", "description": "Prefer lightweight HTTP fetch if no rendering is required"},
                 },
                 "required": ["url"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "crawl_website",
+            "description": (
+                "Crawl bounded same-domain (or explicitly allowed) pages starting from a public seed URL, "
+                "respecting robots.txt, URL normalization, canonical deduplication, optional sitemap discovery, "
+                "CSS selectors, and incremental content-fingerprint change detection. Set background=true for longer crawls."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "url": {"type": "string", "description": "Public http/https seed URL"},
+                    "max_pages": {"type": "integer", "description": "Max pages to crawl (1-8 for JS, 1-20 for HTTP)"},
+                    "max_depth": {"type": "integer", "description": "Max link depth (1-3)"},
+                    "render_js": {"type": "boolean", "description": "Use headless Chromium across crawled pages (default false)"},
+                    "discover_sitemap": {"type": "boolean", "description": "Seed crawl queue from /sitemap.xml if present"},
+                    "allowed_domains": {"type": "array", "items": {"type": "string"}, "description": "Additional allowed domains"},
+                    "selectors": {"type": "array", "items": {"type": "string"}, "description": "Optional CSS selectors (when render_js=true)"},
+                    "background": {"type": "boolean", "description": "Run asynchronously and return job_id immediately"},
+                },
+                "required": ["url"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_crawl_status",
+            "description": (
+                "Check status/progress of a crawl job by job_id, optionally resume a paused job, or export results "
+                "as json, markdown, or csv."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "job_id": {"type": "string", "description": "Crawl job ID returned by crawl_website"},
+                    "resume": {"type": "boolean", "description": "Resume a paused crawl job"},
+                    "export_format": {"type": "string", "enum": ["", "json", "markdown", "csv"], "description": "Optional export format"},
+                },
+                "required": ["job_id"],
             },
         },
     },

@@ -103,7 +103,9 @@ describe("LeftRail", () => {
       </TooltipProvider>,
     );
 
-    expect(screen.getByText("Surfaces")).toBeInTheDocument();
+    expect(screen.getByText("Workspace")).toBeInTheDocument();
+    expect(screen.getByText("Intelligence & Memory")).toBeInTheDocument();
+    expect(screen.getByText("Operations & System")).toBeInTheDocument();
     expect(screen.getByText("Tailnet Nodes")).toBeInTheDocument();
     expect(screen.getByText("Brain & Skills")).toBeInTheDocument();
 

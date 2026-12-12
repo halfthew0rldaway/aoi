@@ -1,6 +1,6 @@
 import * as React from "react";
 import { motion } from "motion/react";
-import { BookOpen, FolderPlus, GitBranchPlus, RefreshCw, Search, Upload, X } from "lucide-react";
+import { BookOpen, FolderPlus, GitBranchPlus, HeartPulse, RefreshCw, Search, Upload, X } from "lucide-react";
 
 import {
   buildConstellationLayout,
@@ -14,6 +14,7 @@ import type {
   GraphLayoutRawRef,
   GraphLayoutWorkerReply,
 } from "@/components/graph/graph-layout-worker-types";
+import { MemoryHealthDrawer } from "@/components/graph/MemoryHealthDrawer";
 import { MemoryInspector } from "@/components/graph/MemoryInspector";
 import { NeuralConstellation } from "@/components/graph/NeuralConstellation";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
@@ -175,6 +176,7 @@ export function NeuralLabView({
     React.useState<GraphNode3D | null>(null);
   const [inspectorOpen, setInspectorOpen] = React.useState(false);
   const [notesPanelOpen, setNotesPanelOpen] = React.useState(false);
+  const [healthPanelOpen, setHealthPanelOpen] = React.useState(false);
   const [folders, setFolders] = React.useState<BrainFolderItem[]>([]);
   const [folderInput, setFolderInput] = React.useState("");
   const [folderLabelInput, setFolderLabelInput] = React.useState("");
@@ -753,6 +755,21 @@ export function NeuralLabView({
 
           <button
             type="button"
+            onClick={() => setHealthPanelOpen((p) => !p)}
+            aria-pressed={healthPanelOpen}
+            className={cn(
+              "inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-[13px] transition-colors duration-150",
+              healthPanelOpen
+                ? "border-[var(--accent-signal)] bg-[var(--accent-muted)] text-[var(--text-primary)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]",
+            )}
+          >
+            <HeartPulse className="size-4 text-[#60a5fa]" strokeWidth={1.5} />
+            <span>Memory Health</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setNotesPanelOpen((p) => !p)}
             aria-pressed={notesPanelOpen}
             className={cn(
@@ -839,12 +856,14 @@ export function NeuralLabView({
         </div>
       )}
 
+      {healthPanelOpen && <MemoryHealthDrawer onMutated={handleRefresh} />}
+
       {notesPanelOpen && (
         <section
           aria-label="Second Brain & Kuliah Notes Indexer"
           className="border-b border-[var(--border-subtle)] bg-[var(--surface-1)]/95 px-4 py-3 text-xs"
         >
-          <div className="mx-auto flex w-full max-w-[1440px] flex-wrap items-center justify-between gap-3">
+          <div className="mx-auto flex w-full max-w-[1760px] lg:px-8 flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
               <input
                 ref={noteUploadRef}
@@ -921,6 +940,8 @@ export function NeuralLabView({
             edges={layout.edges}
             selectedNodeId={selectedNodeId}
             onSelectNode={handleSelectNode}
+            datasetTotalNodes={totalGraphCount > loadedGraphCount ? totalGraphCount : undefined}
+            activeFilterLabel={activeFilter}
           />
           {(graphLoading || layoutLoading) && (
             <div

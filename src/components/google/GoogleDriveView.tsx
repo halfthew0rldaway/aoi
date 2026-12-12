@@ -636,7 +636,7 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday, folderTarget }: G
 
   if (loading && !accountsResp) {
     return (
-      <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-4 p-4 sm:p-6">
+      <div className="mx-auto flex w-full max-w-[1760px] lg:px-8 flex-col gap-4 p-4 sm:p-6">
         <Skeleton className="h-10 w-64" />
         <Skeleton className="h-32 w-full" />
         <Skeleton className="h-64 w-full" />
@@ -653,7 +653,7 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday, folderTarget }: G
       : null;
 
   return (
-    <div className="mx-auto flex w-full max-w-[1440px] flex-col gap-5 bg-[var(--bg-base)] p-4 sm:p-6">
+    <div className="mx-auto flex w-full max-w-[1760px] lg:px-8 flex-col gap-5 bg-[var(--bg-base)] p-4 sm:p-6">
       {/* Header + Independent Account Switcher */}
       <section className="surface-card overflow-hidden">
         <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
