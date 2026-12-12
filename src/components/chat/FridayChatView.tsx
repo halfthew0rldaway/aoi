@@ -89,10 +89,6 @@ import type {
 
 const DrivePreview = React.lazy(() => import("@/components/google/GoogleDrivePreviewModal"));
 
-const FridayCompanionDock = React.lazy(
-  () => import("@/components/character/FridayCompanionDock"),
-);
-
 export interface FridayChatViewProps {
   pulse: PulseData | null;
   onAuthRequired: () => void;
@@ -484,6 +480,48 @@ export function FridayChatView({
     return () => window.clearTimeout(timer);
   }, [threads, activeThreadId, isStreaming, isJsdomEnv]);
 
+  // Sync live chat & voice lifecycle into the authoritative Friday mascot controller
+  const activeMascotSpeechIdRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    if (!isOnline) {
+      fridayCharacterController.dispatchEvent({ type: "system.offline" });
+      return;
+    }
+    fridayCharacterController.dispatchEvent({ type: "system.online" });
+    if (voice.isSpeaking) {
+      if (!activeMascotSpeechIdRef.current) {
+        activeMascotSpeechIdRef.current = `voice-${Date.now()}`;
+        fridayCharacterController.startSpeaking(activeMascotSpeechIdRef.current);
+      }
+      return;
+    }
+    if (activeMascotSpeechIdRef.current) {
+      fridayCharacterController.stopSpeaking(
+        activeMascotSpeechIdRef.current,
+        voice.isListening ? "listening" : "idle",
+      );
+      activeMascotSpeechIdRef.current = null;
+    }
+    if (voice.isListening) {
+      fridayCharacterController.dispatchEvent({ type: "chat.listening" });
+    } else if (isStreaming) {
+      fridayCharacterController.dispatchEvent({ type: "chat.response_started" });
+    } else if (streamError) {
+      fridayCharacterController.dispatchEvent({ type: "chat.error", reason: "Stream error" });
+    } else {
+      const st = fridayCharacterController.getSnapshot().state;
+      if (st === "thinking" || st === "listening") {
+        fridayCharacterController.dispatchEvent({ type: "chat.response_completed" });
+      }
+    }
+  }, [isOnline, voice.isSpeaking, voice.isListening, isStreaming, streamError]);
+
+  React.useEffect(() => {
+    if (voice.isSpeaking && activeMascotSpeechIdRef.current) {
+      fridayCharacterController.updateSpeechLevel(activeMascotSpeechIdRef.current, voice.audioLevel);
+    }
+  }, [voice.isSpeaking, voice.audioLevel]);
+
   // Fetch Friday chat engine status
   const refreshChatStatus = React.useCallback(
     async (override: ChatProviderOverride = providerOverride) => {
@@ -776,7 +814,7 @@ export function FridayChatView({
       abortRef.current = controller;
       setIsStreaming(true);
       if (trimmed) {
-        fridayCharacterController.reactToUserPrompt(trimmed);
+        fridayCharacterController.dispatchEvent({ type: "chat.message_sent", text: trimmed });
       }
 
       const shouldAutoSpeak = (voiceOpen || Boolean(opts?.fromVoice)) && voice.autoSpeak;
@@ -2131,23 +2169,6 @@ export function FridayChatView({
         }}
         onArtifactCreated={handleConvertedArtifact}
       />
-
-      {/* Expressive 3D Friday Companion Dock (lazy-loaded, non-obstructive, voice-synced) */}
-      {!isJsdomEnv && !voiceOpen && !activeArtifact && (
-        <div className="pointer-events-auto fixed right-4 bottom-24 z-30 hidden sm:block lg:right-6">
-          <React.Suspense fallback={null}>
-            <FridayCompanionDock
-              controller={fridayCharacterController}
-              isStreaming={isStreaming}
-              isListening={voice.isListening}
-              isSpeaking={voice.isSpeaking}
-              audioLevel={voice.audioLevel}
-              isOnline={isOnline}
-              streamError={streamError}
-            />
-          </React.Suspense>
-        </div>
-      )}
 
       {/* Full-Screen GPT-Style Voice Session Overlay */}
       <VoiceSessionOverlay

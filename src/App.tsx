@@ -33,6 +33,13 @@ const DEFAULT_PROTOCOL: ProtocolState = {
   title: "Normal Operations",
 };
 
+/** Temporarily disabled so floating Friday Mk-II companion owns spatial interaction cleanly. */
+const ENABLE_SPIDER_CURSOR = false;
+
+const FridayCompanionDock = React.lazy(
+  () => import("@/components/character/FridayCompanionDock"),
+);
+
 const SHARE_QUEUE_KEY = "aoi_share_capture_queue";
 type QueuedShare = { id: string; content: string };
 function readShareQueue(): QueuedShare[] {
@@ -1085,7 +1092,20 @@ export function App() {
             }, 0);
           }}
         />
-        <SpiderCrawlerCursor />
+        {ENABLE_SPIDER_CURSOR && <SpiderCrawlerCursor />}
+        {typeof navigator !== "undefined" && !/jsdom/i.test(navigator.userAgent || "") && (
+          <React.Suspense fallback={null}>
+            <FridayCompanionDock
+              onAskAboutArticle={(title, url) => {
+                setChatSeed({
+                  id: `article-${Date.now()}`,
+                  text: `Ringkas dan analisa poin penting dari artikel ini: "${title}"${url ? ` (${url})` : ""}`,
+                });
+                handleSelectSurface("chat");
+              }}
+            />
+          </React.Suspense>
+        )}
       </div>
     </TooltipProvider>
     </MediaPlayerProvider>

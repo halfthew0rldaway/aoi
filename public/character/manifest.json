@@ -1,14 +1,15 @@
 {
-  "character": "Friday",
-  "version": "1.0.0",
-  "art_direction": "Porcelain Ink & Cobalt Editorial Spirit (Head + Face + Articulated Floating Hands)",
-  "generated_at": "2026-12-12T17:35:52.149904+00:00",
+  "character": "Friday Mk-II",
+  "version": "2.0.0",
+  "art_direction": "Aero-Capsule Robotic Companion (Satin Ceramic Shell, Obsidian Visor, Ice-Cobalt Capsule Optics & Floating Magnetic Hands)",
+  "generated_at": "2026-12-12T18:17:22.260853+00:00",
   "blender_version": "4.5.9 LTS",
-  "glb_url": "/character/friday_v1.glb",
+  "glb_url": "/character/friday_v2.glb",
   "fallback_image_url": "/character/friday_fallback.png",
-  "glb_size_bytes": 861668,
-  "mesh_count": 40,
-  "material_count": 13,
+  "glb_size_bytes": 750288,
+  "mesh_count": 32,
+  "polygon_count": 11940,
+  "material_count": 10,
   "animation_clips": [
     "Idle",
     "Greeting",
@@ -18,6 +19,12 @@
     "Facepalm"
   ],
   "morph_targets": {
+    "Eye_L": [
+      "happy_arc",
+      "squint_narrow",
+      "wide",
+      "blink"
+    ],
     "LidUpper_L": [
       "blink",
       "half_lid",
@@ -27,6 +34,12 @@
     "LidLower_L": [
       "squint",
       "smile_raise"
+    ],
+    "Eye_R": [
+      "happy_arc",
+      "squint_narrow",
+      "wide",
+      "blink"
     ],
     "LidUpper_R": [
       "blink",
@@ -76,7 +89,7 @@
     ]
   },
   "desktop_ready_contract": {
-    "event_bus_version": "1.0",
+    "event_bus_version": "2.0",
     "channels": [
       "eyes",
       "eyelids",
@@ -84,6 +97,7 @@
       "mouth",
       "cheeks",
       "head",
+      "antenna",
       "hands"
     ],
     "visemes": [

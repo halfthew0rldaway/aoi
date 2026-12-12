@@ -56,4 +56,30 @@ describe("FridayCharacterController & Expression Library", () => {
     const frame = ctrl.step(0.1);
     expect(frame.breathY).toBe(0);
   });
+
+  it("handles article-hover approach, summary caching, redirect, and chat priority interruption", async () => {
+    const ctrl = new FridayCharacterController();
+    const rect = { left: 100, top: 200, right: 500, bottom: 320, width: 400, height: 120 };
+
+    ctrl.dispatchEvent({
+      type: "article.hover_enter",
+      article: { id: "art-1", title: "SKK Migas Update", summary: "Three major upstream blocks.", source: "OG Indonesia", rect },
+    });
+    // Wait past 260ms hover intent delay
+    await new Promise((r) => setTimeout(r, 310));
+    expect(ctrl.getSnapshot().hoveredArticle?.id).toBe("art-1");
+    expect(ctrl.getCachedArticleSummary("art-1")).toBe("Three major upstream blocks.");
+
+    // Switching immediately to Article 2 redirects cleanly without waiting
+    ctrl.dispatchEvent({
+      type: "article.hover_enter",
+      article: { id: "art-2", title: "AI Chip Launch", summary: "Next-gen silicon unveiled.", source: "TechNews", rect },
+    });
+    expect(ctrl.getSnapshot().hoveredArticle?.id).toBe("art-2");
+
+    // Sending a chat message interrupts article hover with higher priority
+    ctrl.dispatchEvent({ type: "chat.message_sent", text: "Explain the AI chip architecture" });
+    expect(ctrl.getSnapshot().hoveredArticle).toBeNull();
+    expect(ctrl.getSnapshot().state).toBe("thinking");
+  });
 });

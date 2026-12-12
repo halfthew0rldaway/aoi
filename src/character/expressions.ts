@@ -19,6 +19,7 @@ export type ExpressionId =
   | "happy"
   | "content"
   | "curious"
+  | "wondering"
   | "thinking"
   | "focused"
   | "interested"
@@ -89,6 +90,8 @@ export const EXPRESSION_LIBRARY: Record<ExpressionId, ExpressionRecipe> = {
     label: "Happy",
     category: "everyday",
     morphs: {
+      "Eye_L:happy_arc": 0.85,
+      "Eye_R:happy_arc": 0.85,
       "Mouth:smile": 0.92,
       "LidLower_L:smile_raise": 0.62,
       "LidLower_R:smile_raise": 0.62,
@@ -121,12 +124,26 @@ export const EXPRESSION_LIBRARY: Record<ExpressionId, ExpressionRecipe> = {
       "Brow_L:raise": 0.25,
       "Brow_R:raise": 0.72,
       "Brow_R:arch": 0.5,
-      "LidUpper_L:wide": 0.35,
-      "LidUpper_R:wide": 0.55,
+      "Eye_L:wide": 0.3,
+      "Eye_R:wide": 0.48,
       "Mouth:smile": 0.22,
     },
     eyeGaze: [0.06, 0.04],
     headOffset: [-0.04, 0.08, -0.14],
+  },
+  wondering: {
+    id: "wondering",
+    label: "Wondering",
+    category: "everyday",
+    morphs: {
+      "Brow_L:raise": 0.52,
+      "Brow_R:arch": 0.62,
+      "Eye_L:wide": 0.25,
+      "Mouth:pout": 0.28,
+    },
+    eyeGaze: [-0.14, 0.16],
+    headOffset: [-0.05, -0.08, 0.14],
+    clip: "Thinking",
   },
   thinking: {
     id: "thinking",
@@ -273,10 +290,10 @@ export const EXPRESSION_LIBRARY: Record<ExpressionId, ExpressionRecipe> = {
     label: "Suspicious",
     category: "attitude",
     morphs: {
-      "LidUpper_L:half_lid": 0.65,
-      "LidUpper_R:half_lid": 0.65,
-      "LidLower_L:squint": 0.65,
-      "LidLower_R:squint": 0.65,
+      "Eye_L:squint_narrow": 0.68,
+      "Eye_R:squint_narrow": 0.68,
+      "LidUpper_L:half_lid": 0.55,
+      "LidUpper_R:half_lid": 0.55,
       "Brow_L:furrow": 0.55,
       "Brow_R:lower": 0.48,
       "Mouth:smirk_L": 0.28,
@@ -350,10 +367,10 @@ export const EXPRESSION_LIBRARY: Record<ExpressionId, ExpressionRecipe> = {
     label: "Surprised",
     category: "reaction",
     morphs: {
+      "Eye_L:wide": 0.85,
+      "Eye_R:wide": 0.85,
       "Brow_L:raise": 0.92,
       "Brow_R:raise": 0.92,
-      "LidUpper_L:wide": 0.88,
-      "LidUpper_R:wide": 0.88,
       "Mouth:open_surprised": 0.78,
     },
     headOffset: [-0.08, 0, 0],
@@ -483,10 +500,10 @@ export const EXPRESSION_LIBRARY: Record<ExpressionId, ExpressionRecipe> = {
     label: "Celebrating",
     category: "reaction",
     morphs: {
+      "Eye_L:happy_arc": 0.95,
+      "Eye_R:happy_arc": 0.95,
       "Mouth:smile": 1.0,
       "Mouth:viseme_aa": 0.4,
-      "LidLower_L:smile_raise": 0.8,
-      "LidLower_R:smile_raise": 0.8,
       "Brow_L:raise": 0.68,
       "Brow_R:raise": 0.68,
     },

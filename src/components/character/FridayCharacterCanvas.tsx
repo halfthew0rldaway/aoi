@@ -31,7 +31,7 @@ function hasWebGLSupport(): boolean {
 
 export function FridayCharacterCanvas({
   controller = fridayCharacterController,
-  glbUrl = "/character/friday_v1.glb",
+  glbUrl = "/character/friday_v2.glb",
   fallbackUrl = "/character/friday_fallback.png",
   className,
   interactive = true,
@@ -80,7 +80,7 @@ export function FridayCharacterCanvas({
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(34, 1, 0.1, 40);
-    camera.position.set(0, 0.08, 5.1);
+    camera.position.set(0, 0.08, 5.55);
     camera.lookAt(0, 0.02, 0);
 
     // Editorial 3-point studio lights + cobalt rim matching Blender pipeline
@@ -95,6 +95,7 @@ export function FridayCharacterCanvas({
 
     let rootGroup: THREE.Object3D | null = null;
     let headObj: THREE.Object3D | null = null;
+    let antennaObj: THREE.Object3D | null = null;
     let eyeL: THREE.Object3D | null = null;
     let eyeR: THREE.Object3D | null = null;
     let mixer: THREE.AnimationMixer | null = null;
@@ -103,8 +104,9 @@ export function FridayCharacterCanvas({
     const morphMeshes = new Map<string, THREE.Mesh>();
     const baseHeadPos = new THREE.Vector3();
     const baseHeadRot = new THREE.Euler();
-    const baseEyeLRot = new THREE.Euler();
-    const baseEyeRRot = new THREE.Euler();
+    const baseAntennaRot = new THREE.Euler();
+    const baseEyeLPos = new THREE.Vector3();
+    const baseEyeRPos = new THREE.Vector3();
 
     const syncSize = () => {
       if (!renderer) return;
@@ -134,12 +136,15 @@ export function FridayCharacterCanvas({
             headObj = obj;
             baseHeadPos.copy(obj.position);
             baseHeadRot.copy(obj.rotation);
+          } else if (obj.name === "Antenna_Fin") {
+            antennaObj = obj;
+            baseAntennaRot.copy(obj.rotation);
           } else if (obj.name === "Eye_L") {
             eyeL = obj;
-            baseEyeLRot.copy(obj.rotation);
+            baseEyeLPos.copy(obj.position);
           } else if (obj.name === "Eye_R") {
             eyeR = obj;
-            baseEyeRRot.copy(obj.rotation);
+            baseEyeRPos.copy(obj.position);
           }
           if ((obj as THREE.Mesh).isMesh) {
             const mesh = obj as THREE.Mesh;
@@ -208,19 +213,32 @@ export function FridayCharacterCanvas({
         }
       }
 
-      // Apply subtle eye gaze & head pose offsets on top of rest/clip pose
+      // Slide capsule optical eyes subtly across visor for crisp robotic gaze & side-eye
       if (eyeL) {
-        eyeL.rotation.set(
-          baseEyeLRot.x - pose.eyeGaze[1],
-          baseEyeLRot.y + pose.eyeGaze[0],
-          baseEyeLRot.z,
+        eyeL.position.set(
+          baseEyeLPos.x + pose.eyeGaze[0] * 0.22,
+          baseEyeLPos.y,
+          baseEyeLPos.z + pose.eyeGaze[1] * 0.16,
         );
       }
       if (eyeR) {
-        eyeR.rotation.set(
-          baseEyeRRot.x - pose.eyeGaze[1],
-          baseEyeRRot.y + pose.eyeGaze[0],
-          baseEyeRRot.z,
+        eyeR.position.set(
+          baseEyeRPos.x + pose.eyeGaze[0] * 0.22,
+          baseEyeRPos.y,
+          baseEyeRPos.z + pose.eyeGaze[1] * 0.16,
+        );
+      }
+      if (antennaObj) {
+        const moodTilt =
+          pose.state === "sleepy" || pose.state === "offline"
+            ? 0.28
+            : pose.state === "excited" || pose.state === "celebrating" || pose.state === "curious"
+              ? -0.16
+              : 0;
+        antennaObj.rotation.set(
+          baseAntennaRot.x + moodTilt,
+          baseAntennaRot.y,
+          baseAntennaRot.z + pose.breathY * 2.4,
         );
       }
       if (headObj && !mixer) {

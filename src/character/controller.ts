@@ -19,6 +19,7 @@ export type CharacterState =
   | "happy"
   | "excited"
   | "curious"
+  | "wondering"
   | "confused"
   | "annoyed"
   | "unimpressed"
@@ -45,6 +46,7 @@ const STATE_PRIORITY: Record<CharacterState, number> = {
   excited: 40,
   happy: 35,
   curious: 35,
+  wondering: 35,
   sleepy: 15,
   idle: 10,
 };
@@ -58,6 +60,7 @@ const STATE_DEFAULT_EXPRESSION: Record<CharacterState, ExpressionId> = {
   happy: "happy",
   excited: "excited",
   curious: "curious",
+  wondering: "wondering",
   confused: "confused",
   annoyed: "annoyed",
   unimpressed: "unimpressed",
@@ -91,6 +94,35 @@ export interface CharacterFramePose {
   isSpeaking: boolean;
 }
 
+export interface HoveredArticleTarget {
+  id: string;
+  title: string;
+  summary: string;
+  source?: string;
+  url?: string;
+  rect: {
+    left: number;
+    top: number;
+    right: number;
+    bottom: number;
+    width: number;
+    height: number;
+  };
+}
+
+export type MascotAppEvent =
+  | { type: "chat.typing" }
+  | { type: "chat.message_sent"; text: string }
+  | { type: "chat.response_started" }
+  | { type: "chat.response_completed" }
+  | { type: "chat.response_interrupted" }
+  | { type: "chat.error"; reason?: string }
+  | { type: "chat.listening" }
+  | { type: "article.hover_enter"; article: HoveredArticleTarget }
+  | { type: "article.hover_leave"; articleId: string }
+  | { type: "system.offline" }
+  | { type: "system.online" };
+
 export interface CharacterControllerSnapshot {
   state: CharacterState;
   expression: ExpressionId;
@@ -98,6 +130,7 @@ export interface CharacterControllerSnapshot {
   activeSpeechId: string | null;
   reducedMotion: boolean;
   lastReactionNote: string;
+  hoveredArticle: HoveredArticleTarget | null;
 }
 
 type Listener = (snapshot: CharacterControllerSnapshot) => void;
@@ -126,6 +159,10 @@ export class FridayCharacterController {
   private pointerY = 0;
   private clickCount = 0;
   private lastUserMessageNorm = "";
+  private hoveredArticle: HoveredArticleTarget | null = null;
+  private pendingArticleTimer: ReturnType<typeof setTimeout> | null = null;
+  private leaveArticleTimer: ReturnType<typeof setTimeout> | null = null;
+  private articleSummaryCache = new Map<string, string>();
 
   // Smoothly interpolated live channels
   private currentMorphs: Record<string, number> = {};
@@ -158,7 +195,134 @@ export class FridayCharacterController {
       activeSpeechId: this.activeSpeechId,
       reducedMotion: this.reducedMotion,
       lastReactionNote: this.lastReactionNote,
+      hoveredArticle: this.hoveredArticle,
     };
+  }
+
+  public getCachedArticleSummary(id: string): string | undefined {
+    return this.articleSummaryCache.get(id);
+  }
+
+  public cacheArticleSummary(id: string, summary: string): void {
+    if (!id || !summary) return;
+    if (this.articleSummaryCache.size >= 120) {
+      const firstKey = this.articleSummaryCache.keys().next().value;
+      if (firstKey) this.articleSummaryCache.delete(firstKey);
+    }
+    this.articleSummaryCache.set(id, summary);
+  }
+
+  public clearHoveredArticle(): void {
+    if (this.pendingArticleTimer) {
+      clearTimeout(this.pendingArticleTimer);
+      this.pendingArticleTimer = null;
+    }
+    if (this.leaveArticleTimer) {
+      clearTimeout(this.leaveArticleTimer);
+      this.leaveArticleTimer = null;
+    }
+    if (this.hoveredArticle) {
+      this.hoveredArticle = null;
+      if (this.state === "curious" || this.state === "wondering") {
+        this.state = "idle";
+        this.expression = "neutral";
+        this.clip = "Idle";
+        this.lastReactionNote = "Ready";
+      }
+      this.emit();
+    }
+  }
+
+  public dispatchEvent(event: MascotAppEvent): void {
+    switch (event.type) {
+      case "system.offline":
+        this.clearHoveredArticle();
+        this.transition("offline", { expression: "sleepy", force: true, note: "Offline" });
+        return;
+      case "system.online":
+        if (this.state === "offline") {
+          this.transition("idle", { force: true, note: "Back online" });
+        }
+        return;
+      case "chat.typing":
+        if (this.state === "idle" || this.state === "sleepy") {
+          this.transition("curious", { expression: "interested", durationMs: 2400, note: "Attentive" });
+        }
+        return;
+      case "chat.message_sent":
+        this.clearHoveredArticle();
+        this.reactToUserPrompt(event.text);
+        return;
+      case "chat.response_started":
+        this.clearHoveredArticle();
+        this.transition("thinking", { expression: "thinking", clip: "Thinking", force: true, note: "Thinking" });
+        return;
+      case "chat.response_completed":
+        this.reactToAssistantOutcome("success");
+        return;
+      case "chat.response_interrupted":
+        this.stopSpeaking(undefined, "listening");
+        return;
+      case "chat.error":
+        this.transition("concerned", {
+          expression: "concerned",
+          durationMs: 3800,
+          force: true,
+          note: event.reason || "Request failed",
+        });
+        return;
+      case "chat.listening":
+        this.clearHoveredArticle();
+        this.transition("listening", { expression: "interested", force: true, note: "Listening" });
+        return;
+      case "article.hover_enter": {
+        if (this.state === "speaking" || this.state === "thinking" || this.state === "offline") return;
+        if (this.leaveArticleTimer) {
+          clearTimeout(this.leaveArticleTimer);
+          this.leaveArticleTimer = null;
+        }
+        if (this.pendingArticleTimer) {
+          clearTimeout(this.pendingArticleTimer);
+          this.pendingArticleTimer = null;
+        }
+        const incoming = event.article;
+        if (incoming.summary) {
+          this.cacheArticleSummary(incoming.id, incoming.summary);
+        }
+        const activate = () => {
+          this.pendingArticleTimer = null;
+          const cached = this.articleSummaryCache.get(incoming.id);
+          this.hoveredArticle = cached ? { ...incoming, summary: cached } : incoming;
+          this.transition("curious", {
+            expression: "curious",
+            clip: "Idle",
+            force: true,
+            note: "Reading article",
+          });
+        };
+        if (this.hoveredArticle) {
+          // Smoothly redirect immediately when switching between articles
+          activate();
+        } else {
+          this.pendingArticleTimer = setTimeout(activate, 260);
+        }
+        return;
+      }
+      case "article.hover_leave": {
+        if (this.pendingArticleTimer) {
+          clearTimeout(this.pendingArticleTimer);
+          this.pendingArticleTimer = null;
+        }
+        if (this.hoveredArticle && this.hoveredArticle.id === event.articleId) {
+          if (this.leaveArticleTimer) clearTimeout(this.leaveArticleTimer);
+          this.leaveArticleTimer = setTimeout(() => {
+            this.leaveArticleTimer = null;
+            this.clearHoveredArticle();
+          }, 340);
+        }
+        return;
+      }
+    }
   }
 
   private emit(): void {

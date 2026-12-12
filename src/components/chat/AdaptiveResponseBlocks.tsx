@@ -16,6 +16,7 @@ import {
   Table2,
 } from "lucide-react";
 
+import { fridayCharacterController } from "@/character/controller";
 import { cn } from "@/lib/utils";
 
 export interface PinnableCardPayload {
@@ -604,8 +605,40 @@ export function AdaptiveBlockView({
         </div>
 
         <div className="divide-y divide-white/[0.08] rounded-xl border border-white/[0.08] bg-[#101015] lg:col-span-8">
-          {block.items.map((item, idx) => (
-            <article key={idx} className="flex items-start justify-between gap-3 p-3.5 transition-colors hover:bg-white/[0.02]">
+          {block.items.map((item, idx) => {
+            const articleId = `news:${block.title}:${idx}:${item.url || item.title}`;
+            return (
+            <article
+              key={idx}
+              onMouseEnter={(e) => {
+                const r = e.currentTarget.getBoundingClientRect();
+                fridayCharacterController.dispatchEvent({
+                  type: "article.hover_enter",
+                  article: {
+                    id: articleId,
+                    title: item.title,
+                    summary: item.summary || block.subtitle || "",
+                    source: item.source,
+                    url: item.url,
+                    rect: {
+                      left: r.left,
+                      top: r.top,
+                      right: r.right,
+                      bottom: r.bottom,
+                      width: r.width,
+                      height: r.height,
+                    },
+                  },
+                });
+              }}
+              onMouseLeave={() => {
+                fridayCharacterController.dispatchEvent({
+                  type: "article.hover_leave",
+                  articleId,
+                });
+              }}
+              className="flex items-start justify-between gap-3 p-3.5 transition-colors hover:bg-white/[0.02]"
+            >
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px] text-[var(--text-muted)]">
                   <span className="font-medium text-[var(--text-secondary)]">{item.source}</span>
@@ -666,7 +699,8 @@ export function AdaptiveBlockView({
                 )}
               </div>
             </article>
-          ))}
+            );
+          })}
         </div>
       </section>
     );
