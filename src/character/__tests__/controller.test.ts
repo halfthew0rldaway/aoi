@@ -1,0 +1,59 @@
+import { describe, expect, it } from "vitest";
+
+import { FridayCharacterController } from "@/character/controller";
+import { ALL_EXPRESSION_IDS, EXPRESSION_LIBRARY } from "@/character/expressions";
+
+describe("FridayCharacterController & Expression Library", () => {
+  it("defines all 39 composable expressions across everyday, attitude, reaction, and detail categories", () => {
+    expect(ALL_EXPRESSION_IDS.length).toBeGreaterThanOrEqual(39);
+    const categories = new Set(ALL_EXPRESSION_IDS.map((id) => EXPRESSION_LIBRARY[id].category));
+    expect(categories.has("everyday")).toBe(true);
+    expect(categories.has("attitude")).toBe(true);
+    expect(categories.has("reaction")).toBe(true);
+    expect(categories.has("detail")).toBe(true);
+    expect(EXPRESSION_LIBRARY.smug.morphs["Mouth:smirk_R"]).toBeGreaterThan(0.5);
+    expect(EXPRESSION_LIBRARY.annoyed.morphs["Brow_L:furrow"]).toBeGreaterThan(0.5);
+  });
+
+  it("enforces voice speaking ownership and rejects stale responseId events", () => {
+    const ctrl = new FridayCharacterController();
+    ctrl.startSpeaking("resp-1");
+    expect(ctrl.getSnapshot().state).toBe("speaking");
+    expect(ctrl.updateSpeechLevel("resp-1", 0.8)).toBe(true);
+    expect(ctrl.updateSpeechLevel("resp-stale", 0.1)).toBe(false);
+
+    const frame = ctrl.step(0.05);
+    expect(frame.isSpeaking).toBe(true);
+    expect((frame.morphs["Mouth:viseme_aa"] ?? 0) + (frame.morphs["Mouth:viseme_ee"] ?? 0)).toBeGreaterThan(0);
+
+    // Stale stop must be ignored
+    ctrl.stopSpeaking("resp-stale", "idle");
+    expect(ctrl.getSnapshot().state).toBe("speaking");
+
+    // Matching stop transitions cleanly to listening
+    ctrl.stopSpeaking("resp-1", "listening");
+    expect(ctrl.getSnapshot().state).toBe("listening");
+    expect(ctrl.getSnapshot().activeSpeechId).toBeNull();
+  });
+
+  it("produces contextual personality reactions and repeated-question playful judgment", () => {
+    const ctrl = new FridayCharacterController();
+    ctrl.reactToUserPrompt("Explain the architecture of AOI");
+    expect(ctrl.getSnapshot().state).toBe("thinking");
+
+    // Asking the exact same question again triggers playfully_judgmental
+    ctrl.reactToUserPrompt("Explain the architecture of AOI");
+    expect(ctrl.getSnapshot().expression).toBe("playfully_judgmental");
+
+    // Click triggers contextual reactions
+    ctrl.handleUserClick();
+    expect(ctrl.getSnapshot().lastReactionNote.length).toBeGreaterThan(0);
+  });
+
+  it("respects reduced-motion mode by disabling idle breathing motion", () => {
+    const ctrl = new FridayCharacterController();
+    ctrl.setReducedMotion(true);
+    const frame = ctrl.step(0.1);
+    expect(frame.breathY).toBe(0);
+  });
+});

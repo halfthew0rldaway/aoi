@@ -191,7 +191,7 @@ def create_app(
         p = request.url.path
         if p.startswith("/assets/"):
             resp.headers.setdefault("Cache-Control", "public, max-age=31536000, immutable")
-        elif p.startswith("/backdrops/") or p.endswith((".svg", ".webp", ".png", ".jpg", ".woff2")):
+        elif p.startswith("/backdrops/") or p.startswith("/character/") or p.endswith((".svg", ".webp", ".png", ".jpg", ".woff2", ".glb")):
             resp.headers.setdefault("Cache-Control", "public, max-age=604800, stale-while-revalidate=86400")
         return resp
     app.state.artifact_service = artifact_service

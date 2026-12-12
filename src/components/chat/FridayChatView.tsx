@@ -64,6 +64,7 @@ import {
 } from "@/components/media/AdvancedMediaLightbox";
 import { StudioMediaDeck } from "@/components/media/StudioMediaDeck";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { fridayCharacterController } from "@/character/controller";
 import { OrbComposing } from "@/components/ui/thinking-orb";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
 import { nexusApi, requiresCredentialPrompt, type ChatAttachmentPayload } from "@/lib/api";
@@ -87,6 +88,10 @@ import type {
 } from "@/types/nexus";
 
 const DrivePreview = React.lazy(() => import("@/components/google/GoogleDrivePreviewModal"));
+
+const FridayCompanionDock = React.lazy(
+  () => import("@/components/character/FridayCompanionDock"),
+);
 
 export interface FridayChatViewProps {
   pulse: PulseData | null;
@@ -770,6 +775,9 @@ export function FridayChatView({
       const controller = new AbortController();
       abortRef.current = controller;
       setIsStreaming(true);
+      if (trimmed) {
+        fridayCharacterController.reactToUserPrompt(trimmed);
+      }
 
       const shouldAutoSpeak = (voiceOpen || Boolean(opts?.fromVoice)) && voice.autoSpeak;
       if (shouldAutoSpeak) {
@@ -2123,6 +2131,23 @@ export function FridayChatView({
         }}
         onArtifactCreated={handleConvertedArtifact}
       />
+
+      {/* Expressive 3D Friday Companion Dock (lazy-loaded, non-obstructive, voice-synced) */}
+      {!voiceOpen && !activeArtifact && (
+        <div className="pointer-events-auto fixed right-4 bottom-24 z-30 hidden sm:block lg:right-6">
+          <React.Suspense fallback={null}>
+            <FridayCompanionDock
+              controller={fridayCharacterController}
+              isStreaming={isStreaming}
+              isListening={voice.isListening}
+              isSpeaking={voice.isSpeaking}
+              audioLevel={voice.audioLevel}
+              isOnline={isOnline}
+              streamError={streamError}
+            />
+          </React.Suspense>
+        </div>
+      )}
 
       {/* Full-Screen GPT-Style Voice Session Overlay */}
       <VoiceSessionOverlay

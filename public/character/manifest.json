@@ -1,0 +1,97 @@
+{
+  "character": "Friday",
+  "version": "1.0.0",
+  "art_direction": "Porcelain Ink & Cobalt Editorial Spirit (Head + Face + Articulated Floating Hands)",
+  "generated_at": "2026-12-12T17:35:52.149904+00:00",
+  "blender_version": "4.5.9 LTS",
+  "glb_url": "/character/friday_v1.glb",
+  "fallback_image_url": "/character/friday_fallback.png",
+  "glb_size_bytes": 861668,
+  "mesh_count": 40,
+  "material_count": 13,
+  "animation_clips": [
+    "Idle",
+    "Greeting",
+    "Thinking",
+    "Speaking",
+    "Celebrating",
+    "Facepalm"
+  ],
+  "morph_targets": {
+    "LidUpper_L": [
+      "blink",
+      "half_lid",
+      "wide",
+      "angry_slant"
+    ],
+    "LidLower_L": [
+      "squint",
+      "smile_raise"
+    ],
+    "LidUpper_R": [
+      "blink",
+      "half_lid",
+      "wide",
+      "angry_slant"
+    ],
+    "LidLower_R": [
+      "squint",
+      "smile_raise"
+    ],
+    "Brow_L": [
+      "raise",
+      "lower",
+      "furrow",
+      "sad",
+      "arch"
+    ],
+    "Brow_R": [
+      "raise",
+      "lower",
+      "furrow",
+      "sad",
+      "arch"
+    ],
+    "CheekBlush_L": [
+      "blush",
+      "hide"
+    ],
+    "CheekBlush_R": [
+      "blush",
+      "hide"
+    ],
+    "Mouth": [
+      "smile",
+      "smirk_L",
+      "smirk_R",
+      "frown",
+      "pout",
+      "open_surprised",
+      "grit_annoyed",
+      "viseme_aa",
+      "viseme_ee",
+      "viseme_oo",
+      "viseme_fv",
+      "viseme_mbp"
+    ]
+  },
+  "desktop_ready_contract": {
+    "event_bus_version": "1.0",
+    "channels": [
+      "eyes",
+      "eyelids",
+      "eyebrows",
+      "mouth",
+      "cheeks",
+      "head",
+      "hands"
+    ],
+    "visemes": [
+      "viseme_aa",
+      "viseme_ee",
+      "viseme_oo",
+      "viseme_fv",
+      "viseme_mbp"
+    ]
+  }
+}
