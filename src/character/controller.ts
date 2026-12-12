@@ -534,13 +534,14 @@ export class FridayCharacterController {
     const recipe = EXPRESSION_LIBRARY[this.expression] ?? EXPRESSION_LIBRARY.neutral;
     const targetMorphs: Record<string, number> = { ...recipe.morphs };
 
-    // Natural blinking when not reduced-motion and not already eyes-closed
+    // Natural blinking via direct capsule optical aperture morphs (no opacity-hiding hack)
     if (!this.reducedMotion && this.expression !== "slow_blink" && this.state !== "offline") {
       if (this.clockSeconds >= this.nextBlinkAt && this.blinkProgress < 0) {
         this.blinkProgress = 0;
       }
       if (this.blinkProgress >= 0) {
-        this.blinkProgress += dt * 7.5;
+        const blinkSpeed = this.state === "sleepy" || this.expression === "bored" ? 4.2 : 8.5;
+        this.blinkProgress += dt * blinkSpeed;
         const blinkWeight =
           this.blinkProgress < 1
             ? this.blinkProgress
@@ -549,10 +550,13 @@ export class FridayCharacterController {
               : 0;
         if (this.blinkProgress >= 2) {
           this.blinkProgress = -1;
-          this.nextBlinkAt = this.clockSeconds + 2.8 + Math.random() * 3.4;
+          const isDoubleBlink = Math.random() < 0.14;
+          this.nextBlinkAt = isDoubleBlink
+            ? this.clockSeconds + 0.24
+            : this.clockSeconds + 2.6 + Math.random() * 3.6;
         } else {
-          targetMorphs["LidUpper_L:blink"] = Math.max(targetMorphs["LidUpper_L:blink"] ?? 0, blinkWeight);
-          targetMorphs["LidUpper_R:blink"] = Math.max(targetMorphs["LidUpper_R:blink"] ?? 0, blinkWeight);
+          targetMorphs["Eye_L:blink"] = Math.max(targetMorphs["Eye_L:blink"] ?? 0, blinkWeight);
+          targetMorphs["Eye_R:blink"] = Math.max(targetMorphs["Eye_R:blink"] ?? 0, blinkWeight);
         }
       }
     }

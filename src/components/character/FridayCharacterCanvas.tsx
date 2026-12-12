@@ -63,7 +63,7 @@ export function FridayCharacterCanvas({
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
+    renderer.toneMappingExposure = 1.05;
     renderer.setClearColor(0x000000, 0);
 
     const canvas = renderer.domElement;
@@ -98,6 +98,8 @@ export function FridayCharacterCanvas({
     let antennaObj: THREE.Object3D | null = null;
     let eyeL: THREE.Object3D | null = null;
     let eyeR: THREE.Object3D | null = null;
+    let eyeCoreL: THREE.Object3D | null = null;
+    let eyeCoreR: THREE.Object3D | null = null;
     let mixer: THREE.AnimationMixer | null = null;
     const clipActions = new Map<string, THREE.AnimationAction>();
     let activeClipName: CharacterClipName | null = null;
@@ -107,6 +109,8 @@ export function FridayCharacterCanvas({
     const baseAntennaRot = new THREE.Euler();
     const baseEyeLPos = new THREE.Vector3();
     const baseEyeRPos = new THREE.Vector3();
+    const baseEyeCoreLPos = new THREE.Vector3();
+    const baseEyeCoreRPos = new THREE.Vector3();
 
     const syncSize = () => {
       if (!renderer) return;
@@ -145,6 +149,12 @@ export function FridayCharacterCanvas({
           } else if (obj.name === "Eye_R") {
             eyeR = obj;
             baseEyeRPos.copy(obj.position);
+          } else if (obj.name === "EyeCore_L") {
+            eyeCoreL = obj;
+            baseEyeCoreLPos.copy(obj.position);
+          } else if (obj.name === "EyeCore_R") {
+            eyeCoreR = obj;
+            baseEyeCoreRPos.copy(obj.position);
           }
           if ((obj as THREE.Mesh).isMesh) {
             const mesh = obj as THREE.Mesh;
@@ -198,34 +208,50 @@ export function FridayCharacterCanvas({
         mixer.update(dt);
       }
 
-      // Apply composable morph targets
+      // Apply composable morph targets (mirror Eye_L/R optical morphs onto EyeCore_L/R in lockstep)
       for (const [meshName, mesh] of morphMeshes.entries()) {
         const dict = mesh.morphTargetDictionary;
         const inf = mesh.morphTargetInfluences;
         if (!dict || !inf) continue;
+        const lookupName =
+          meshName === "EyeCore_L"
+            ? "Eye_L"
+            : meshName === "EyeCore_R"
+              ? "Eye_R"
+              : meshName;
         for (const [shapeName, idx] of Object.entries(dict)) {
           if (meshName.startsWith("CheekBlush_")) {
             if (shapeName === "blush") inf[idx] = pose.blush;
             else if (shapeName === "hide") inf[idx] = Math.max(0, 0.88 * (1 - pose.blush));
           } else {
-            inf[idx] = pose.morphs[`${meshName}:${shapeName}`] ?? 0;
+            inf[idx] = pose.morphs[`${lookupName}:${shapeName}`] ?? 0;
           }
         }
       }
 
-      // Slide capsule optical eyes subtly across visor for crisp robotic gaze & side-eye
+      // Slide capsule optical eyes along curved visor (glTF: X=horiz, Y=vert, Z=depth)
+      // + subtle inner lens core parallax for optical sensor depth
+      const gx = Math.max(-0.078, Math.min(0.078, pose.eyeGaze[0] * 0.24));
+      const gy = Math.max(-0.058, Math.min(0.058, pose.eyeGaze[1] * 0.2));
+      const gzCurve = -Math.min(0.014, (gx * gx + gy * gy) * 1.4);
       if (eyeL) {
-        eyeL.position.set(
-          baseEyeLPos.x + pose.eyeGaze[0] * 0.22,
-          baseEyeLPos.y,
-          baseEyeLPos.z + pose.eyeGaze[1] * 0.16,
-        );
+        eyeL.position.set(baseEyeLPos.x + gx, baseEyeLPos.y + gy, baseEyeLPos.z + gzCurve);
       }
       if (eyeR) {
-        eyeR.position.set(
-          baseEyeRPos.x + pose.eyeGaze[0] * 0.22,
-          baseEyeRPos.y,
-          baseEyeRPos.z + pose.eyeGaze[1] * 0.16,
+        eyeR.position.set(baseEyeRPos.x + gx, baseEyeRPos.y + gy, baseEyeRPos.z + gzCurve);
+      }
+      if (eyeCoreL) {
+        eyeCoreL.position.set(
+          baseEyeCoreLPos.x + gx * 0.34,
+          baseEyeCoreLPos.y + gy * 0.32,
+          baseEyeCoreLPos.z,
+        );
+      }
+      if (eyeCoreR) {
+        eyeCoreR.position.set(
+          baseEyeCoreRPos.x + gx * 0.34,
+          baseEyeCoreRPos.y + gy * 0.32,
+          baseEyeCoreRPos.z,
         );
       }
       if (antennaObj) {

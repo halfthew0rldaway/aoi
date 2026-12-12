@@ -13,6 +13,38 @@ describe("FridayCharacterController & Expression Library", () => {
     expect(categories.has("detail")).toBe(true);
     expect(EXPRESSION_LIBRARY.smug.morphs["Mouth:smirk_R"]).toBeGreaterThan(0.5);
     expect(EXPRESSION_LIBRARY.annoyed.morphs["Brow_L:furrow"]).toBeGreaterThan(0.5);
+
+    // Every expression must target real Friday Mk-II capsule optical morphs (never legacy LidUpper/LidLower)
+    const validEyeShapes = new Set([
+      "happy_arc",
+      "half_lid",
+      "angry_slant",
+      "concerned_tilt",
+      "squint_narrow",
+      "wide",
+      "blink",
+    ]);
+    for (const id of ALL_EXPRESSION_IDS) {
+      for (const key of Object.keys(EXPRESSION_LIBRARY[id].morphs)) {
+        expect(key.startsWith("LidUpper_") || key.startsWith("LidLower_")).toBe(false);
+        if (key.startsWith("Eye_L:") || key.startsWith("Eye_R:")) {
+          const shape = key.split(":")[1];
+          expect(validEyeShapes.has(shape)).toBe(true);
+        }
+      }
+    }
+  });
+
+  it("drives natural blinking directly on Eye_L:blink and Eye_R:blink", () => {
+    const ctrl = new FridayCharacterController();
+    let maxBlink = 0;
+    for (let i = 0; i < 65; i += 1) {
+      const frame = ctrl.step(0.06);
+      maxBlink = Math.max(maxBlink, frame.morphs["Eye_L:blink"] ?? 0, frame.morphs["Eye_R:blink"] ?? 0);
+      expect(frame.morphs["LidUpper_L:blink"]).toBeUndefined();
+      expect(frame.morphs["LidUpper_R:blink"]).toBeUndefined();
+    }
+    expect(maxBlink).toBeGreaterThan(0.2);
   });
 
   it("enforces voice speaking ownership and rejects stale responseId events", () => {
