@@ -62,7 +62,70 @@ const DEFAULT_PINNED: PinnedLocation[] = [
   { id: "jakarta", name: "Jakarta", display: "Gambir, Jakarta Pusat", lat: -6.1754, lon: 106.8272 },
 ];
 
-const DARK_BASEMAP_STYLE = "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json";
+type BasemapMode = "carto" | "osm";
+
+function buildInlineDarkStyle(mode: BasemapMode): maplibregl.StyleSpecification {
+  if (mode === "osm") {
+    return {
+      version: 8,
+      sources: {
+        basemap: {
+          type: "raster",
+          tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+          tileSize: 256,
+          attribution: "© OpenStreetMap contributors",
+        },
+      },
+      layers: [
+        {
+          id: "bg",
+          type: "background",
+          paint: { "background-color": "#09090b" },
+        },
+        {
+          id: "basemap-tiles",
+          type: "raster",
+          source: "basemap",
+          paint: {
+            "raster-saturation": -0.88,
+            "raster-brightness-min": 0.02,
+            "raster-brightness-max": 0.36,
+            "raster-contrast": 0.28,
+            "raster-hue-rotate": 195,
+          },
+        },
+      ],
+    };
+  }
+  return {
+    version: 8,
+    sources: {
+      basemap: {
+        type: "raster",
+        tiles: [
+          "https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png",
+          "https://b.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png",
+          "https://c.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}@2x.png",
+        ],
+        tileSize: 256,
+        attribution: "© OpenStreetMap © CARTO",
+      },
+    },
+    layers: [
+      {
+        id: "bg",
+        type: "background",
+        paint: { "background-color": "#09090b" },
+      },
+      {
+        id: "basemap-tiles",
+        type: "raster",
+        source: "basemap",
+        paint: { "raster-opacity": 0.95 },
+      },
+    ],
+  };
+}
 
 const LAYER_META: Record<
   WeatherLayerId,
@@ -315,6 +378,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
   const [playbackSpeed, setPlaybackSpeed] = React.useState<1 | 2>(1);
   const [particlesPaused, setParticlesPaused] = React.useState<boolean>(reducedMotion);
   const [isFullscreen, setIsFullscreen] = React.useState<boolean>(false);
+  const [basemapMode, setBasemapMode] = React.useState<BasemapMode>("carto");
   const [sidebarOpen, setSidebarOpen] = React.useState<boolean>(true);
   const [compareMode, setCompareMode] = React.useState<boolean>(false);
 
@@ -357,12 +421,12 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
     [onAuthRequired],
   );
 
-  // Initialize MapLibre GL map
+  // Initialize MapLibre GL map with inline style (no external style.json dependency)
   React.useEffect(() => {
     if (!mapHostRef.current || mapRef.current) return;
     const map = new maplibregl.Map({
       container: mapHostRef.current,
-      style: DARK_BASEMAP_STYLE,
+      style: buildInlineDarkStyle("carto"),
       center: [107.0, -6.25],
       zoom: 6.2,
       minZoom: 1.5,
@@ -376,6 +440,17 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
       .setLngLat([selectedCoords.lon, selectedCoords.lat])
       .addTo(map);
     markerRef.current = marker;
+
+    let cartoTileErrors = 0;
+    map.on("error", (ev) => {
+      const msg = String((ev as { error?: { message?: string } })?.error?.message || "");
+      if (msg.includes("cartocdn") || (ev as { sourceId?: string })?.sourceId === "basemap") {
+        cartoTileErrors += 1;
+        if (cartoTileErrors >= 2) {
+          setBasemapMode((prev) => (prev === "carto" ? "osm" : prev));
+        }
+      }
+    });
 
     map.on("click", (ev: maplibregl.MapMouseEvent) => {
       const { lat, lng } = ev.lngLat;
@@ -393,6 +468,13 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
       markerRef.current = null;
     };
   }, []);
+
+  // Switch basemap style cleanly if basemapMode toggles (manual or auto-fallback)
+  React.useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+    map.setStyle(buildInlineDarkStyle(basemapMode));
+  }, [basemapMode]);
 
   // Update marker position when selectedCoords changes
   React.useEffect(() => {
@@ -952,6 +1034,14 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
             className="inline-flex size-8 items-center justify-center rounded-lg border border-white/[0.1] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)]"
           >
             {isFullscreen ? <Minimize2 className="size-3.5" strokeWidth={1.5} /> : <Maximize2 className="size-3.5" strokeWidth={1.5} />}
+          </button>
+          <button
+            type="button"
+            onClick={() => setBasemapMode((m) => (m === "carto" ? "osm" : "carto"))}
+            title="Switch basemap tile provider"
+            className="h-8 rounded-lg border border-white/[0.1] bg-[var(--surface-1)] px-2.5 font-mono text-[11px] text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)]"
+          >
+            {basemapMode === "carto" ? "Map: CARTO" : "Map: OSM"}
           </button>
           <button
             type="button"

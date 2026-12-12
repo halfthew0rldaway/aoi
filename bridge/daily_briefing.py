@@ -391,12 +391,13 @@ class DailyBriefingEngine:
             alerts = [a for a in (weather.get("alerts") or []) if isinstance(a, dict) and a.get("title")]
             if cond or alerts:
                 window_title = {
-                    "morning": "WEATHER TODAY",
-                    "midday": "AFTERNOON WEATHER UPDATE",
-                    "evening": "EVENING & TOMORROW OUTLOOK",
-                    "night": "TOMORROW MORNING WEATHER",
-                }.get(window, "WEATHER")
-                lines.append(f"<b>{window_title} — {loc}</b>")
+                    "morning": "Today",
+                    "midday": "Afternoon Update",
+                    "evening": "Evening & Tomorrow",
+                    "night": "Tomorrow Morning",
+                }.get(window, "")
+                suffix = f" <i>({window_title})</i>" if window_title else ""
+                lines.append(f"<b>WEATHER — {loc}</b>{suffix}")
                 if cond:
                     lines.append(f"• {cond}" + (f" <i>({obs})</i>" if obs else ""))
                 for al in alerts[:2]:

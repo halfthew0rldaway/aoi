@@ -1377,5 +1377,6 @@ def test_global_weather_grid_radar_search_and_briefing_windows(tmp_path) -> None
             "alerts": [{"title": "Heavy rain risk (82%, 4.2 mm/h)"}],
         },
     )
-    assert "WEATHER TODAY" in b["message_html"]
+    assert "WEATHER — Bekasi" in b["message_html"]
+    assert "Today" in b["message_html"]
     assert "Heavy rain risk" in b["message_html"]
