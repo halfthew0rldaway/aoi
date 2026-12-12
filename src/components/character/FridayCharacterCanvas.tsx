@@ -16,6 +16,10 @@ export interface FridayCharacterCanvasProps {
   className?: string;
   interactive?: boolean;
   paused?: boolean;
+  /** When true, canvas is purely visual and click-through (parent provides tight silhouette hitbox). */
+  passThrough?: boolean;
+  /** Apply alpha-channel silhouette drop-shadow so Friday separates cleanly over light and dark UI. */
+  silhouetteShadow?: boolean;
   onClickCharacter?: () => void;
 }
 
@@ -36,6 +40,8 @@ export function FridayCharacterCanvas({
   className,
   interactive = true,
   paused = false,
+  passThrough = false,
+  silhouetteShadow = true,
   onClickCharacter,
 }: FridayCharacterCanvasProps) {
   const hostRef = React.useRef<HTMLDivElement | null>(null);
@@ -70,6 +76,11 @@ export function FridayCharacterCanvas({
     canvas.style.width = "100%";
     canvas.style.height = "100%";
     canvas.style.display = "block";
+    canvas.style.background = "transparent";
+    canvas.style.pointerEvents = "none";
+    if (silhouetteShadow) {
+      canvas.style.filter = "drop-shadow(0 10px 18px rgba(0, 0, 0, 0.42))";
+    }
     container.appendChild(canvas);
 
     const onContextLost = (ev: Event) => {
@@ -268,18 +279,23 @@ export function FridayCharacterCanvas({
         );
       }
       if (headObj && !mixer) {
-        headObj.position.set(baseHeadPos.x, baseHeadPos.y + pose.breathY, baseHeadPos.z);
+        headObj.position.set(
+          baseHeadPos.x + pose.driftX,
+          baseHeadPos.y + pose.breathY,
+          baseHeadPos.z,
+        );
         headObj.rotation.set(
           baseHeadRot.x + pose.headOffset[0],
           baseHeadRot.y + pose.headOffset[1],
-          baseHeadRot.z + pose.headOffset[2],
+          baseHeadRot.z + pose.headOffset[2] + pose.swayRoll,
         );
       } else if (rootGroup) {
+        rootGroup.position.x = pose.driftX;
         rootGroup.position.y = pose.breathY;
         rootGroup.rotation.set(
           pose.headOffset[0] * 0.65,
           pose.headOffset[1] * 0.85,
-          pose.headOffset[2] * 0.65,
+          pose.headOffset[2] * 0.65 + pose.swayRoll,
         );
       }
 
@@ -310,7 +326,7 @@ export function FridayCharacterCanvas({
         container.removeChild(canvas);
       }
     };
-  }, [controller, fallbackMode, glbUrl]);
+  }, [controller, fallbackMode, glbUrl, silhouetteShadow]);
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!interactive || !hostRef.current) return;
@@ -330,24 +346,31 @@ export function FridayCharacterCanvas({
     onClickCharacter?.();
   };
 
+  const selfInteractive = interactive && !passThrough;
+
   return (
     <div
       ref={hostRef}
-      role={interactive ? "button" : undefined}
-      tabIndex={interactive ? 0 : undefined}
-      aria-label="Friday animated companion"
-      onPointerMove={handlePointerMove}
-      onPointerLeave={handlePointerLeave}
-      onClick={handleClick}
-      onKeyDown={(e) => {
-        if (interactive && (e.key === "Enter" || e.key === " ")) {
-          e.preventDefault();
-          handleClick();
-        }
-      }}
+      role={selfInteractive ? "button" : undefined}
+      tabIndex={selfInteractive ? 0 : undefined}
+      aria-label={selfInteractive ? "Friday animated companion" : undefined}
+      onPointerMove={selfInteractive ? handlePointerMove : undefined}
+      onPointerLeave={selfInteractive ? handlePointerLeave : undefined}
+      onClick={selfInteractive ? handleClick : undefined}
+      onKeyDown={
+        selfInteractive
+          ? (e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                handleClick();
+              }
+            }
+          : undefined
+      }
       className={cn(
-        "relative select-none overflow-hidden",
-        interactive && "cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-signal)]",
+        "relative select-none bg-transparent",
+        passThrough && "pointer-events-none",
+        selfInteractive && "cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-signal)]",
         className,
       )}
     >
@@ -356,6 +379,7 @@ export function FridayCharacterCanvas({
           src={fallbackUrl}
           alt="Friday companion"
           draggable={false}
+          style={silhouetteShadow ? { filter: "drop-shadow(0 10px 18px rgba(0, 0, 0, 0.42))" } : undefined}
           className={cn(
             "pointer-events-none absolute inset-0 h-full w-full object-contain transition-opacity duration-300",
             !fallbackMode && loaded ? "opacity-0" : "opacity-100",

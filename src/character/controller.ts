@@ -90,6 +90,8 @@ export interface CharacterFramePose {
   eyeGaze: [number, number];
   headOffset: [number, number, number];
   breathY: number;
+  driftX: number;
+  swayRoll: number;
   blush: number;
   isSpeaking: boolean;
 }
@@ -616,7 +618,10 @@ export class FridayCharacterController {
 
     const tgtBlush = recipe.blush ?? 0;
     this.currentBlush = this.currentBlush + (tgtBlush - this.currentBlush) * blendRate;
-    const breathY = this.reducedMotion ? 0 : Math.sin(this.clockSeconds * 1.9) * 0.028;
+    // Calm, organic levitation: smooth vertical hover + gentle figure-8 horizontal drift + tiny sway roll
+    const breathY = this.reducedMotion ? 0 : Math.sin(this.clockSeconds * 1.65) * 0.044;
+    const driftX = this.reducedMotion ? 0 : Math.sin(this.clockSeconds * 0.72) * 0.032;
+    const swayRoll = this.reducedMotion ? 0 : Math.sin(this.clockSeconds * 0.95 + 0.6) * 0.032;
 
     return {
       state: this.state,
@@ -626,6 +631,8 @@ export class FridayCharacterController {
       eyeGaze: [...this.currentEyeGaze] as [number, number],
       headOffset: [...this.currentHeadOffset] as [number, number, number],
       breathY,
+      driftX,
+      swayRoll,
       blush: this.currentBlush,
       isSpeaking: this.state === "speaking",
     };

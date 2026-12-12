@@ -1,5 +1,13 @@
 import * as React from "react";
-import { ExternalLink, Maximize2, MessageSquare, Minimize2, Sparkles, X } from "lucide-react";
+import {
+  ExternalLink,
+  MessageSquare,
+  Minimize2,
+  RotateCcw,
+  SlidersHorizontal,
+  Sparkles,
+  X,
+} from "lucide-react";
 
 import {
   fridayCharacterController,
@@ -41,9 +49,53 @@ const GESTURE_CLIPS: CharacterClipName[] = [
   "Idle",
 ];
 
-const MASCOT_W = 136;
-const MASCOT_H = 148;
-const BUBBLE_W = 280;
+const BUBBLE_W = 284;
+const SAFE_PAD_X = 16;
+const SAFE_TOP = 64;
+const SAFE_BOTTOM = 88;
+const DRAG_THRESHOLD_PX = 6;
+const POS_STORAGE_KEY = "aoi.friday.floatPos.v1";
+
+interface SavedFloatRatio {
+  rx: number;
+  ry: number;
+}
+
+function readSavedRatio(): SavedFloatRatio | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(POS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SavedFloatRatio>;
+    if (
+      typeof parsed.rx === "number" &&
+      typeof parsed.ry === "number" &&
+      Number.isFinite(parsed.rx) &&
+      Number.isFinite(parsed.ry)
+    ) {
+      return {
+        rx: Math.max(0, Math.min(1, parsed.rx)),
+        ry: Math.max(0, Math.min(1, parsed.ry)),
+      };
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeSavedRatio(ratio: SavedFloatRatio | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (ratio) {
+      window.localStorage.setItem(POS_STORAGE_KEY, JSON.stringify(ratio));
+    } else {
+      window.localStorage.removeItem(POS_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export function FridayCompanionDock({
   controller = fridayCharacterController,
@@ -59,6 +111,19 @@ export function FridayCompanionDock({
     w: typeof window !== "undefined" ? window.innerWidth : 1280,
     h: typeof window !== "undefined" ? window.innerHeight : 800,
   }));
+  const [savedRatio, setSavedRatio] = React.useState<SavedFloatRatio | null>(() => readSavedRatio());
+  const [dragPos, setDragPos] = React.useState<{ x: number; y: number } | null>(null);
+  const [isDragging, setIsDragging] = React.useState(false);
+  const [isHovered, setIsHovered] = React.useState(false);
+
+  const dragStateRef = React.useRef<{
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    originX: number;
+    originY: number;
+    moved: boolean;
+  } | null>(null);
 
   React.useEffect(() => controller.subscribe(setSnap), [controller]);
   React.useEffect(() => {
@@ -71,6 +136,21 @@ export function FridayCompanionDock({
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
+  // Optional keyboard shortcut Alt+Shift+F to open/close Friday Studio playground
+  React.useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey && e.shiftKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        setHidden(false);
+        setExpanded((prev) => !prev);
+      } else if (e.key === "Escape" && expanded) {
+        setExpanded(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [expanded]);
+
   // Trigger subtle welcome greeting once per browser session
   React.useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -79,67 +159,215 @@ export function FridayCompanionDock({
     return () => window.clearTimeout(timer);
   }, [controller]);
 
-  // Compute collision-aware floating position: idle corner OR smoothly gliding beside hovered article
-  const floatingLayout = React.useMemo(() => {
-    const pad = 16;
-    const defaultX = Math.max(pad, viewport.w - MASCOT_W - 22);
-    const defaultY = Math.max(pad, viewport.h - MASCOT_H - 94);
+  // Responsive mascot stage size (invisible transparent canvas; only the silhouette is visible)
+  const mascotSize = viewport.w < 640 ? 112 : viewport.w < 1024 ? 132 : 152;
 
-    const art = snap.hoveredArticle;
-    if (!art || expanded || viewport.w < 720) {
+  const clampToSafeBounds = React.useCallback(
+    (x: number, y: number) => {
+      const minX = SAFE_PAD_X;
+      const maxX = Math.max(minX, viewport.w - mascotSize - SAFE_PAD_X);
+      const minY = SAFE_TOP;
+      const maxY = Math.max(minY, viewport.h - mascotSize - SAFE_BOTTOM);
       return {
-        x: defaultX,
-        y: defaultY,
-        bubbleSide: "left" as const,
+        x: Math.max(minX, Math.min(maxX, x)),
+        y: Math.max(minY, Math.min(maxY, y)),
+      };
+    },
+    [viewport.w, viewport.h, mascotSize],
+  );
+
+  // Compute collision-aware floating position:
+  // 1) Active drag position, 2) Contextual hovered article approach, 3) Saved user ratio or default safe resting corner
+  const floatingLayout = React.useMemo(() => {
+    const minX = SAFE_PAD_X;
+    const maxX = Math.max(minX, viewport.w - mascotSize - SAFE_PAD_X);
+    const minY = SAFE_TOP;
+    const maxY = Math.max(minY, viewport.h - mascotSize - SAFE_BOTTOM);
+
+    const restX = savedRatio ? minX + savedRatio.rx * (maxX - minX) : maxX - 6;
+    const restY = savedRatio ? minY + savedRatio.ry * (maxY - minY) : maxY - 6;
+
+    if (dragPos) {
+      const clamped = clampToSafeBounds(dragPos.x, dragPos.y);
+      return {
+        x: clamped.x,
+        y: clamped.y,
+        bubbleSide: clamped.x > viewport.w * 0.5 ? ("left" as const) : ("right" as const),
         orientX: 0,
         orientY: 0,
       };
     }
 
-    // Prefer placing Friday cleanly to the right of the article card; if not enough room, place to the left
-    const roomRight = viewport.w - art.rect.right;
-    const placeRight = roomRight >= MASCOT_W + 24;
-    const rawX = placeRight ? art.rect.right + 14 : art.rect.left - MASCOT_W - 14;
-    const clampedX = Math.max(pad, Math.min(viewport.w - MASCOT_W - pad, rawX));
-    const rawY = art.rect.top + Math.min(24, Math.max(0, (art.rect.height - MASCOT_H) * 0.35));
-    const clampedY = Math.max(64, Math.min(viewport.h - MASCOT_H - 96, rawY));
+    const art = snap.hoveredArticle;
+    if (!art || expanded || viewport.w < 720) {
+      const clamped = clampToSafeBounds(restX, restY);
+      return {
+        x: clamped.x,
+        y: clamped.y,
+        bubbleSide: clamped.x > viewport.w * 0.5 ? ("left" as const) : ("right" as const),
+        orientX: 0,
+        orientY: 0,
+      };
+    }
 
-    // Direction vector from mascot toward article center so Friday turns its head & eyes toward the article
+    // Glide smoothly beside the hovered article card
+    const roomRight = viewport.w - art.rect.right;
+    const placeRight = roomRight >= mascotSize + 20;
+    const rawX = placeRight ? art.rect.right + 10 : art.rect.left - mascotSize - 10;
+    const rawY = art.rect.top + Math.min(20, Math.max(0, (art.rect.height - mascotSize) * 0.35));
+    const clamped = clampToSafeBounds(rawX, rawY);
+
+    // Orient optical eyes & head toward the article center
     const artCx = art.rect.left + art.rect.width * 0.5;
     const artCy = art.rect.top + art.rect.height * 0.5;
-    const mascotCx = clampedX + MASCOT_W * 0.5;
-    const mascotCy = clampedY + MASCOT_H * 0.5;
+    const mascotCx = clamped.x + mascotSize * 0.5;
+    const mascotCy = clamped.y + mascotSize * 0.5;
     const orientX = Math.max(-0.85, Math.min(0.85, (artCx - mascotCx) / 260));
     const orientY = Math.max(-0.6, Math.min(0.6, -(artCy - mascotCy) / 260));
 
-    const bubbleSide: "left" | "right" = clampedX + MASCOT_W + BUBBLE_W + 20 < viewport.w ? "right" : "left";
+    const bubbleSide: "left" | "right" =
+      clamped.x + mascotSize + BUBBLE_W + 20 < viewport.w ? "right" : "left";
 
     return {
-      x: clampedX,
-      y: clampedY,
+      x: clamped.x,
+      y: clamped.y,
       bubbleSide,
       orientX,
       orientY,
     };
-  }, [snap.hoveredArticle, viewport, expanded]);
+  }, [snap.hoveredArticle, viewport.w, viewport.h, mascotSize, expanded, savedRatio, dragPos, clampToSafeBounds]);
 
   // Orient Friday's gaze toward the hovered article while active
   React.useEffect(() => {
     if (snap.hoveredArticle) {
       controller.setPointer(floatingLayout.orientX, floatingLayout.orientY);
-    } else {
+    } else if (!isDragging) {
       controller.setPointer(0, 0);
     }
-  }, [controller, snap.hoveredArticle, floatingLayout.orientX, floatingLayout.orientY]);
+  }, [controller, snap.hoveredArticle, floatingLayout.orientX, floatingLayout.orientY, isDragging]);
+
+  // Passive global proximity gaze: Friday subtly looks toward the user's cursor when nearby
+  const layoutPosRef = React.useRef({ x: floatingLayout.x, y: floatingLayout.y, size: mascotSize });
+  layoutPosRef.current = { x: floatingLayout.x, y: floatingLayout.y, size: mascotSize };
+
+  React.useEffect(() => {
+    if (hidden || expanded || reducedMotion || snap.hoveredArticle || isDragging) return;
+    let raf = 0;
+    let pending: { cx: number; cy: number } | null = null;
+
+    const flush = () => {
+      raf = 0;
+      if (!pending) return;
+      const { x, y, size } = layoutPosRef.current;
+      const fx = x + size * 0.5;
+      const fy = y + size * 0.48;
+      const dx = pending.cx - fx;
+      const dy = pending.cy - fy;
+      const dist = Math.hypot(dx, dy);
+      if (dist < 520) {
+        const strength = Math.max(0.18, 1 - dist / 520);
+        const nx = Math.max(-1, Math.min(1, (dx / 240) * strength));
+        const ny = Math.max(-1, Math.min(1, (-dy / 220) * strength));
+        controller.setPointer(nx, ny);
+      } else {
+        controller.setPointer(0, 0);
+      }
+      pending = null;
+    };
+
+    const onMove = (e: MouseEvent) => {
+      pending = { cx: e.clientX, cy: e.clientY };
+      if (!raf) raf = window.requestAnimationFrame(flush);
+    };
+
+    const onLeaveWindow = () => {
+      controller.setPointer(0, 0);
+    };
+
+    window.addEventListener("mousemove", onMove, { passive: true });
+    window.addEventListener("blur", onLeaveWindow);
+    return () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("blur", onLeaveWindow);
+      if (raf) window.cancelAnimationFrame(raf);
+    };
+  }, [controller, hidden, expanded, reducedMotion, snap.hoveredArticle, isDragging]);
+
+  // Smooth drag handlers on Friday's tight silhouette hitbox
+  const handleHitPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    dragStateRef.current = {
+      pointerId: e.pointerId,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      originX: floatingLayout.x,
+      originY: floatingLayout.y,
+      moved: false,
+    };
+  };
+
+  const handleHitPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const st = dragStateRef.current;
+    if (!st || st.pointerId !== e.pointerId) return;
+    const dx = e.clientX - st.startClientX;
+    const dy = e.clientY - st.startClientY;
+    if (!st.moved && Math.hypot(dx, dy) >= DRAG_THRESHOLD_PX) {
+      st.moved = true;
+      setIsDragging(true);
+      controller.clearHoveredArticle();
+    }
+    if (st.moved) {
+      const next = clampToSafeBounds(st.originX + dx, st.originY + dy);
+      setDragPos(next);
+    }
+  };
+
+  const finishDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const st = dragStateRef.current;
+    if (!st || st.pointerId !== e.pointerId) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    dragStateRef.current = null;
+
+    if (st.moved) {
+      const finalPos = clampToSafeBounds(
+        st.originX + (e.clientX - st.startClientX),
+        st.originY + (e.clientY - st.startClientY),
+      );
+      const minX = SAFE_PAD_X;
+      const maxX = Math.max(minX + 1, viewport.w - mascotSize - SAFE_PAD_X);
+      const minY = SAFE_TOP;
+      const maxY = Math.max(minY + 1, viewport.h - mascotSize - SAFE_BOTTOM);
+      const ratio: SavedFloatRatio = {
+        rx: Math.max(0, Math.min(1, (finalPos.x - minX) / (maxX - minX))),
+        ry: Math.max(0, Math.min(1, (finalPos.y - minY) / (maxY - minY))),
+      };
+      setSavedRatio(ratio);
+      writeSavedRatio(ratio);
+      setDragPos(null);
+      setIsDragging(false);
+    } else {
+      setIsDragging(false);
+      controller.handleUserClick();
+    }
+  };
+
+  const handleResetPosition = () => {
+    setSavedRatio(null);
+    setDragPos(null);
+    writeSavedRatio(null);
+  };
 
   if (hidden) {
     return (
       <button
         type="button"
         onClick={() => setHidden(false)}
-        title="Show Friday robotic companion"
+        title="Summon Friday companion"
         className={cn(
-          "fixed right-5 bottom-24 z-30 inline-flex items-center gap-1.5 rounded-full border border-white/[0.12] bg-[#0c0d12]/90 px-3 py-1.5 text-xs text-[var(--text-secondary)] shadow-lg backdrop-blur-md hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)]",
+          "fixed right-5 bottom-24 z-30 inline-flex items-center gap-1.5 rounded-full border border-white/[0.12] bg-[#0c0d12]/80 px-3 py-1.5 text-xs text-[var(--text-secondary)] shadow-lg backdrop-blur-md transition-colors hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)]",
           className,
         )}
       >
@@ -154,142 +382,192 @@ export function FridayCompanionDock({
   );
   const activeArticle = snap.hoveredArticle;
 
+  // Compute safe vertical offset for the independent speech bubble so it never clips offscreen
+  const bubbleTopOffset =
+    floatingLayout.y + 210 > viewport.h - 24
+      ? Math.max(-140, viewport.h - 24 - (floatingLayout.y + 210))
+      : 4;
+
   return (
     <>
-      {/* Floating Spatial Robotic Companion */}
+      {/* True Floating Boxless Robotic Companion Overlay */}
       {!expanded && (
         <div
           style={{
+            width: mascotSize,
+            height: mascotSize,
             transform: `translate3d(${Math.round(floatingLayout.x)}px, ${Math.round(floatingLayout.y)}px, 0)`,
-            transition: reducedMotion
-              ? "none"
-              : "transform 520ms cubic-bezier(0.22, 1, 0.36, 1)",
+            transition:
+              isDragging || reducedMotion
+                ? "none"
+                : "transform 540ms cubic-bezier(0.22, 1, 0.36, 1)",
           }}
           className={cn(
-            "pointer-events-none fixed top-0 left-0 z-30 hidden sm:block",
+            "pointer-events-none fixed top-0 left-0 z-30 isolate select-none",
             className,
           )}
         >
-          <div className="relative flex items-start">
-            {/* Floating Contextual Article Summary Speech Bubble */}
-            {activeArticle && (
-              <div
-                onMouseEnter={() =>
-                  controller.dispatchEvent({ type: "article.hover_enter", article: activeArticle })
-                }
-                onMouseLeave={() =>
-                  controller.dispatchEvent({ type: "article.hover_leave", articleId: activeArticle.id })
-                }
-                style={{ width: BUBBLE_W }}
-                className={cn(
-                  "pointer-events-auto absolute top-1 z-40 rounded-2xl border border-[var(--accent-signal)]/35 bg-[#0d1018]/96 p-3.5 shadow-2xl backdrop-blur-xl",
-                  floatingLayout.bubbleSide === "left" ? "right-[146px]" : "left-[146px]",
+          {/* Independently positioned Floating Contextual Article Speech Bubble (only shown when relevant) */}
+          {activeArticle && !isDragging && (
+            <div
+              onMouseEnter={() =>
+                controller.dispatchEvent({ type: "article.hover_enter", article: activeArticle })
+              }
+              onMouseLeave={() =>
+                controller.dispatchEvent({ type: "article.hover_leave", articleId: activeArticle.id })
+              }
+              style={{
+                width: BUBBLE_W,
+                top: bubbleTopOffset,
+                [floatingLayout.bubbleSide === "left" ? "right" : "left"]: mascotSize + 6,
+              }}
+              className="pointer-events-auto absolute z-40 rounded-2xl border border-[var(--accent-signal)]/30 bg-[#0d1018]/94 p-3.5 shadow-2xl backdrop-blur-xl"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-[var(--accent-soft)]">
+                  <Sparkles className="size-3" />
+                  <span className="truncate">{activeArticle.source || "Friday Brief"}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => controller.clearHoveredArticle()}
+                  aria-label="Close summary bubble"
+                  className="rounded p-0.5 text-[var(--text-muted)] hover:bg-white/[0.06] hover:text-white"
+                >
+                  <X className="size-3" />
+                </button>
+              </div>
+
+              <h4 className="mt-1.5 line-clamp-2 text-xs font-semibold leading-snug text-[var(--text-primary)]">
+                {activeArticle.title}
+              </h4>
+
+              <p className="mt-1.5 max-h-28 overflow-y-auto text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+                {activeArticle.summary || "Hover summary unavailable — open the article or ask Friday to analyze it."}
+              </p>
+
+              <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-white/[0.08] pt-2">
+                {onAskAboutArticle && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const t = activeArticle.title;
+                      const u = activeArticle.url;
+                      controller.clearHoveredArticle();
+                      onAskAboutArticle(t, u);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-muted)] px-2 py-1 text-[10.5px] font-medium text-[var(--accent-soft)] hover:bg-[var(--accent-signal)]/25"
+                  >
+                    <MessageSquare className="size-3" />
+                    <span>Ask Friday</span>
+                  </button>
                 )}
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-[var(--accent-soft)]">
-                    <Sparkles className="size-3" />
-                    <span className="truncate">{activeArticle.source || "Friday Brief"}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => controller.clearHoveredArticle()}
-                    aria-label="Close summary bubble"
-                    className="rounded p-0.5 text-[var(--text-muted)] hover:bg-white/[0.06] hover:text-white"
+                {activeArticle.url && (
+                  <a
+                    href={activeArticle.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   >
-                    <X className="size-3" />
-                  </button>
-                </div>
-
-                <h4 className="mt-1.5 line-clamp-2 text-xs font-semibold leading-snug text-[var(--text-primary)]">
-                  {activeArticle.title}
-                </h4>
-
-                <p className="mt-1.5 max-h-28 overflow-y-auto text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-                  {activeArticle.summary || "Hover summary unavailable — open the article or ask Friday to analyze it."}
-                </p>
-
-                <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-white/[0.08] pt-2">
-                  {onAskAboutArticle && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const t = activeArticle.title;
-                        const u = activeArticle.url;
-                        controller.clearHoveredArticle();
-                        onAskAboutArticle(t, u);
-                      }}
-                      className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-muted)] px-2 py-1 text-[10.5px] font-medium text-[var(--accent-soft)] hover:bg-[var(--accent-signal)]/25"
-                    >
-                      <MessageSquare className="size-3" />
-                      <span>Ask Friday</span>
-                    </button>
-                  )}
-                  {activeArticle.url && (
-                    <a
-                      href={activeArticle.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                    >
-                      <span>Source</span>
-                      <ExternalLink className="size-3" />
-                    </a>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* Floating Robotic Mascot Pod */}
-            <div className="pointer-events-auto group relative flex w-[136px] flex-col items-center rounded-2xl border border-white/[0.1] bg-[#0c0d12]/82 p-1.5 shadow-2xl backdrop-blur-md transition-colors hover:border-[var(--accent-signal)]/45">
-              <div className="flex w-full items-center justify-between gap-1 px-1 pb-0.5">
-                <span className="truncate font-mono text-[9.5px] uppercase tracking-wider text-[var(--accent-soft)]">
-                  {EXPRESSION_LIBRARY[snap.expression]?.label || snap.state}
-                </span>
-                <div className="flex items-center gap-0.5">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      controller.clearHoveredArticle();
-                      setExpanded(true);
-                    }}
-                    title="Expand Friday character studio"
-                    aria-label="Expand Friday character"
-                    className="inline-flex size-5 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-white/[0.06] hover:text-[var(--text-primary)]"
-                  >
-                    <Maximize2 className="size-3" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      controller.clearHoveredArticle();
-                      setHidden(true);
-                    }}
-                    title="Hide companion"
-                    aria-label="Hide Friday companion"
-                    className="inline-flex size-5 items-center justify-center rounded-md text-[var(--text-muted)] hover:bg-white/[0.06] hover:text-[var(--text-primary)]"
-                  >
-                    <X className="size-3" />
-                  </button>
-                </div>
-              </div>
-
-              <FridayCharacterCanvas
-                controller={controller}
-                paused={expanded}
-                className="h-[108px] w-[122px] rounded-xl bg-gradient-to-b from-white/[0.02] to-transparent"
-              />
-
-              <div className="mt-0.5 flex w-full items-center justify-between px-1 font-mono text-[9.5px] text-[var(--text-muted)]">
-                <span className="truncate">{snap.lastReactionNote}</span>
-                <span className="size-1.5 shrink-0 rounded-full bg-[var(--accent-signal)]" />
+                    <span>Source</span>
+                    <ExternalLink className="size-3" />
+                  </a>
+                )}
               </div>
             </div>
+          )}
+
+          {/* Pure Transparent 3D WebGL Canvas — Zero Box, Zero Border, Zero Background */}
+          <FridayCharacterCanvas
+            controller={controller}
+            paused={expanded}
+            passThrough
+            silhouetteShadow
+            className="h-full w-full"
+          />
+
+          {/* Tight Elliptical Silhouette Hitbox — Corners Stay 100% Click-Through */}
+          <div
+            role="button"
+            tabIndex={0}
+            aria-label="Friday floating companion — click to interact, drag to move, double-click to reset position"
+            onPointerEnter={() => setIsHovered(true)}
+            onPointerLeave={() => setIsHovered(false)}
+            onPointerDown={handleHitPointerDown}
+            onPointerMove={handleHitPointerMove}
+            onPointerUp={finishDrag}
+            onPointerCancel={finishDrag}
+            onDoubleClick={handleResetPosition}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                controller.handleUserClick();
+              }
+            }}
+            style={{
+              width: "66%",
+              height: "58%",
+              left: "17%",
+              top: "21%",
+              touchAction: "none",
+            }}
+            className={cn(
+              "pointer-events-auto absolute rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-signal)]/60",
+              isDragging ? "cursor-grabbing" : "cursor-grab",
+            )}
+          />
+
+          {/* Whisper-Quiet Hover-Only Micro Controls (No Enclosing Frame) */}
+          <div
+            onPointerEnter={() => setIsHovered(true)}
+            onPointerLeave={() => setIsHovered(false)}
+            className={cn(
+              "absolute -top-1 right-2 z-40 flex items-center gap-1 transition-opacity duration-200",
+              isHovered && !isDragging
+                ? "pointer-events-auto opacity-100"
+                : "pointer-events-none opacity-0",
+            )}
+          >
+            {savedRatio && (
+              <button
+                type="button"
+                onClick={handleResetPosition}
+                title="Return Friday to default position"
+                aria-label="Reset Friday position"
+                className="inline-flex size-6 items-center justify-center rounded-full bg-black/55 text-white/70 backdrop-blur-md transition-colors hover:bg-black/80 hover:text-white"
+              >
+                <RotateCcw className="size-3" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                controller.clearHoveredArticle();
+                setExpanded(true);
+              }}
+              title="Open Friday expression studio (Alt+Shift+F)"
+              aria-label="Open Friday expression studio"
+              className="inline-flex size-6 items-center justify-center rounded-full bg-black/55 text-white/70 backdrop-blur-md transition-colors hover:bg-black/80 hover:text-white"
+            >
+              <SlidersHorizontal className="size-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                controller.clearHoveredArticle();
+                setHidden(true);
+              }}
+              title="Hide Friday companion"
+              aria-label="Hide Friday companion"
+              className="inline-flex size-6 items-center justify-center rounded-full bg-black/55 text-white/70 backdrop-blur-md transition-colors hover:bg-black/80 hover:text-white"
+            >
+              <X className="size-3" />
+            </button>
           </div>
         </div>
       )}
 
-      {/* Expanded Character Studio & Expression Playground */}
+      {/* Optional On-Demand Expression Studio (only when explicitly opened) */}
       {expanded && (
         <div
           role="dialog"
@@ -309,7 +587,7 @@ export function FridayCompanionDock({
               <button
                 type="button"
                 onClick={() => setExpanded(false)}
-                aria-label="Collapse Friday character"
+                aria-label="Close Friday studio"
                 className="absolute top-4 right-4 inline-flex size-8 items-center justify-center rounded-lg border border-white/[0.12] bg-[#09090b] text-[var(--text-secondary)] hover:text-white"
               >
                 <Minimize2 className="size-4" />
@@ -321,8 +599,11 @@ export function FridayCompanionDock({
               />
 
               <p className="mt-2 font-mono text-xs text-[var(--text-secondary)]">
-                Expression: <span className="text-[var(--accent-soft)]">{EXPRESSION_LIBRARY[snap.expression]?.label}</span> ·
-                Gesture: <span className="text-[var(--text-primary)]">{snap.clip}</span>
+                Expression:{" "}
+                <span className="text-[var(--accent-soft)]">
+                  {EXPRESSION_LIBRARY[snap.expression]?.label}
+                </span>{" "}
+                · Gesture: <span className="text-[var(--text-primary)]">{snap.clip}</span>
               </p>
               <p className="mt-1 text-[11px] text-[var(--text-muted)]">
                 Move cursor to guide optical gaze · Click Friday for personality reactions

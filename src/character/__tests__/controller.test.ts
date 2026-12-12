@@ -82,11 +82,16 @@ describe("FridayCharacterController & Expression Library", () => {
     expect(ctrl.getSnapshot().lastReactionNote.length).toBeGreaterThan(0);
   });
 
-  it("respects reduced-motion mode by disabling idle breathing motion", () => {
+  it("respects reduced-motion mode by disabling idle hover, drift, and sway motion", () => {
     const ctrl = new FridayCharacterController();
+    const normalFrame = ctrl.step(0.1);
+    expect(Math.abs(normalFrame.breathY) + Math.abs(normalFrame.driftX) + Math.abs(normalFrame.swayRoll)).toBeGreaterThan(0);
+
     ctrl.setReducedMotion(true);
     const frame = ctrl.step(0.1);
     expect(frame.breathY).toBe(0);
+    expect(frame.driftX).toBe(0);
+    expect(frame.swayRoll).toBe(0);
   });
 
   it("handles article-hover approach, summary caching, redirect, and chat priority interruption", async () => {
