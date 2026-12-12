@@ -207,6 +207,7 @@ class AppContext:
             self.system_awareness = SystemAwarenessEngine(
                 self.workspace_dir / "memory" / "system_awareness.db",
                 workspace_dir=self.workspace_dir,
+                auto_init=False,
             )
         if self.google_workspace is None:
             self.google_workspace = GoogleWorkspaceEngine(

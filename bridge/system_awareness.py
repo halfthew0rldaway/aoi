@@ -293,9 +293,9 @@ class SystemAwarenessEngine:
         *,
         repo_root: Path | str | None = None,
         workspace_dir: Path | str | None = None,
+        auto_init: bool = True,
     ) -> None:
         self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self.repo_root = Path(repo_root) if repo_root else Path(__file__).resolve().parent.parent
         self.workspace_dir = (
             Path(workspace_dir)
@@ -304,9 +304,12 @@ class SystemAwarenessEngine:
         )
         self._lock = threading.RLock()
         self._cached_node_version: str | None = None
-        self._ensure_schema()
+        self._schema_ready = False
+        if auto_init:
+            self._ensure_schema()
 
     def _connect(self) -> sqlite3.Connection:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(self.db_path), timeout=15)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
@@ -314,7 +317,10 @@ class SystemAwarenessEngine:
         return conn
 
     def _ensure_schema(self) -> None:
+        if self._schema_ready and self.db_path.is_file():
+            return
         with self._lock:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
             with self._connect() as conn:
                 conn.executescript(
                     """
@@ -367,6 +373,7 @@ class SystemAwarenessEngine:
                 os.chmod(self.db_path, 0o600)
             except OSError:
                 pass
+            self._schema_ready = True
 
     def _collect_git_metadata(self) -> dict[str, Any]:
         if not (self.repo_root / ".git").exists():
@@ -771,6 +778,7 @@ class SystemAwarenessEngine:
         return items
 
     def get_current_manifest(self) -> dict[str, Any] | None:
+        self._ensure_schema()
         with self._lock:
             with self._connect() as conn:
                 row = conn.execute(
@@ -800,6 +808,7 @@ class SystemAwarenessEngine:
         learning_engine: Any | None = None,
     ) -> dict[str, Any]:
         """Run deterministic introspection, diff against previous manifest, record changelog, and persist."""
+        self._ensure_schema()
         started_at = _now_iso()
         t0 = time.monotonic()
         try:
@@ -1127,6 +1136,7 @@ class SystemAwarenessEngine:
         return recorded
 
     def list_changelog(self, *, limit: int = 30, change_type: str = "") -> list[dict[str, Any]]:
+        self._ensure_schema()
         lim = max(1, min(100, int(limit or 30)))
         with self._lock:
             with self._connect() as conn:
@@ -1164,6 +1174,7 @@ class SystemAwarenessEngine:
                 return out
 
     def get_awareness_health(self) -> dict[str, Any]:
+        self._ensure_schema()
         with self._lock:
             with self._connect() as conn:
                 last_ok = conn.execute(
