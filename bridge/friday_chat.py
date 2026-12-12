@@ -726,8 +726,8 @@ def _select_tools_for_message(
         wanted.add("google_gmail_search")
     if _is_weather_request(raw):
         wanted.add("check_commute_weather")
-    if any(w in raw for w in ("berita", "news", "cari", "search", "web", "link", "url", "http", "terbaru", "harga", "rilis", "research", "riset", "internet", "paper", "arxiv", "deep dive", "dossier", "digest", "rangkum", "simpan link", "browse", "buka web", "cache")):
-        wanted.update({"web_search", "fetch_webpage", "browse_page", "get_web_cache_stats", "research_grounded", "query_intel_nodes", "analyze_media", "run_deep_research", "digest_url"})
+    if any(w in raw for w in ("berita", "news", "kabar", "headline", "briefing", "cari", "search", "web", "link", "url", "http", "terbaru", "harga", "rilis", "research", "riset", "internet", "paper", "arxiv", "deep dive", "dossier", "digest", "rangkum", "simpan link", "browse", "buka web", "cache")):
+        wanted.update({"web_search", "fetch_webpage", "browse_page", "get_web_cache_stats", "research_grounded", "query_intel_nodes", "list_intel_nodes", "get_intel_timeline", "analyze_media", "run_deep_research", "digest_url"})
     if any(
         w in raw
         for w in (
@@ -2214,6 +2214,23 @@ def _build_system_prompt(
                     c for c in ie.list_nodes(query=last_user_message, limit=4)
                     if str(c.get("status") or "") != "quarantined"
                 ]
+                is_news_or_brief_q = any(
+                    w in normalized_q
+                    for w in ("berita", "news", "kabar", "headline", "briefing", "morning brief", "hari ini", "today", "terbaru", "update")
+                )
+                if is_news_or_brief_q and len(canon_matches) < 4:
+                    seen_ids = {int(c["id"]) for c in canon_matches if c.get("id") is not None}
+                    for recent_node in ie.list_nodes(limit=6):
+                        if str(recent_node.get("status") or "") == "quarantined":
+                            continue
+                        nid = recent_node.get("id")
+                        if nid is not None and int(nid) in seen_ids:
+                            continue
+                        if nid is not None:
+                            seen_ids.add(int(nid))
+                        canon_matches.append(recent_node)
+                        if len(canon_matches) >= 6:
+                            break
                 if canon_matches:
                     for c in canon_matches:
                         dkey = f"intel_node:{c['id']}"

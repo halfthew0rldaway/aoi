@@ -885,3 +885,19 @@ def test_chat_stream_thinking_mode_resolves_execution_limits(
     assert captured_limits[0].max_model_calls == 7
     assert captured_limits[0].max_output_tokens == 10240
     assert captured_limits[0].max_seconds == 220
+
+
+def test_news_query_selects_intel_feed_node_tools() -> None:
+    import friday_chat
+    from friday_tools import FRIDAY_TOOL_SCHEMAS
+
+    selected = friday_chat._select_tools_for_message(
+        FRIDAY_TOOL_SCHEMAS,
+        "ada berita apa hari ini",
+        False,
+    )
+    names = {t.get("function", {}).get("name") for t in selected}
+    assert "list_intel_nodes" in names
+    assert "get_intel_timeline" in names
+    assert "query_intel_nodes" in names
+    assert "web_search" in names
