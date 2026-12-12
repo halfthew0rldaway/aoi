@@ -9,6 +9,7 @@ import {
   ExternalLink,
   Eye,
   FileText,
+  Globe,
   Monitor,
   Pin,
   RotateCcw,
@@ -61,6 +62,19 @@ function parseCsvRows(raw: string): string[][] {
     .map((line) => line.split(",").map((cell) => cell.trim().replace(/^"|"$/g, "")));
 }
 
+function isFrameBlockedRedirectUrl(url: string): boolean {
+  return /^https?:\/\/news\.google\.com\/(?:rss\/)?articles\//i.test(url.trim());
+}
+
+function isBotBlockContent(title?: string, text?: string): boolean {
+  const combined = `${title ?? ""}\n${text ?? ""}`.toLowerCase();
+  return (
+    combined.includes("automated queries") ||
+    (combined.includes("we're sorry") && combined.includes("google")) ||
+    combined.includes("protect our users, we can't process your request")
+  );
+}
+
 function downloadArtifactFile(artifact: PreviewArtifact): void {
   const extMap: Record<PreviewArtifact["kind"], string> = {
     html: "html",
@@ -96,12 +110,86 @@ function InlineArtifactPreviewDrawer({
   const [copied, setCopied] = React.useState(false);
   const [pinned, setPinned] = React.useState(false);
   const [frameKey, setFrameKey] = React.useState(0);
+  const isUrlArtifact = artifact?.kind === "url";
+  const initialUrlMode =
+    artifact?.kind === "url" && isFrameBlockedRedirectUrl(artifact.content)
+      ? "reader"
+      : "iframe";
+  const [urlMode, setUrlMode] = React.useState<"reader" | "iframe">(initialUrlMode);
+  const [readerState, setReaderState] = React.useState<{
+    loading: boolean;
+    finalUrl?: string;
+    title?: string;
+    domain?: string;
+    author?: string;
+    publishedAt?: string;
+    content?: string;
+    blockedReason?: string;
+    error?: string;
+  }>({ loading: false });
 
   React.useEffect(() => {
     setTab("preview");
     setPinned(false);
     setFrameKey((k) => k + 1);
-  }, [artifact?.id, artifact?.content]);
+    setUrlMode(
+      artifact?.kind === "url" && isFrameBlockedRedirectUrl(artifact.content)
+        ? "reader"
+        : "iframe",
+    );
+    setReaderState({ loading: false });
+  }, [artifact?.id, artifact?.content, artifact?.kind]);
+
+  React.useEffect(() => {
+    if (!isUrlArtifact || !artifact || urlMode !== "reader") return;
+    if (parseMediaEmbedUrl(artifact.content, artifact.title)) return;
+    const controller = new AbortController();
+    setReaderState({ loading: true });
+    nexusApi
+      .webFetch(artifact.content, {
+        allowBrowserEscalation: true,
+        forceRefresh: frameKey > 0,
+        signal: controller.signal,
+      })
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        const body = (res.markdown || res.text || "").trim();
+        if (!res.ok || res.blocked) {
+          setReaderState({
+            loading: false,
+            finalUrl: res.final_url || undefined,
+            error: res.error || "Unable to fetch article preview.",
+          });
+          return;
+        }
+        if (isBotBlockContent(res.title, body)) {
+          setReaderState({
+            loading: false,
+            finalUrl: res.final_url || undefined,
+            blockedReason:
+              "Google News redirect links block embedded & automated previews. Open the original article in a new tab to read it directly.",
+          });
+          return;
+        }
+        setReaderState({
+          loading: false,
+          finalUrl: res.final_url || undefined,
+          title: res.title || undefined,
+          domain: res.domain || undefined,
+          author: res.author || undefined,
+          publishedAt: res.published_at || undefined,
+          content: body || "No readable article body extracted.",
+        });
+      })
+      .catch((err) => {
+        if (controller.signal.aborted) return;
+        setReaderState({
+          loading: false,
+          error: err instanceof Error ? err.message : "Failed to load reader preview.",
+        });
+      });
+    return () => controller.abort();
+  }, [artifact, isUrlArtifact, urlMode, frameKey]);
 
   React.useEffect(() => {
     if (!artifact) return;
@@ -128,9 +216,12 @@ function InlineArtifactPreviewDrawer({
     }
   };
 
+  const resolvedExternalUrl =
+    artifact.kind === "url" && readerState.finalUrl ? readerState.finalUrl : artifact.content;
+
   const handleOpenExternal = () => {
     if (artifact.kind === "url") {
-      window.open(artifact.content, "_blank", "noopener,noreferrer");
+      window.open(resolvedExternalUrl, "_blank", "noopener,noreferrer");
       return;
     }
     const mime =
@@ -179,15 +270,45 @@ function InlineArtifactPreviewDrawer({
       return (
         <div className="flex h-full flex-col bg-[var(--bg-base)]">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-2)]/60 px-3.5 py-2 text-xs text-[var(--text-secondary)]">
-            <span className="min-w-0 truncate font-mono">{artifact.content}</span>
-            <button
-              type="button"
-              onClick={handleOpenExternal}
-              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-signal)]"
-            >
-              <ExternalLink className="size-3.5" strokeWidth={1.5} />
-              <span>Open in new tab</span>
-            </button>
+            <span className="min-w-0 flex-1 truncate font-mono">{resolvedExternalUrl}</span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {!mediaItem && (
+                <div className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setUrlMode("reader")}
+                    className={cn(
+                      "rounded px-2 py-0.5 transition-colors",
+                      urlMode === "reader"
+                        ? "bg-[var(--accent-muted)] font-medium text-[var(--accent-soft)]"
+                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                    )}
+                  >
+                    Reader
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setUrlMode("iframe")}
+                    className={cn(
+                      "rounded px-2 py-0.5 transition-colors",
+                      urlMode === "iframe"
+                        ? "bg-[var(--accent-muted)] font-medium text-[var(--accent-soft)]"
+                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                    )}
+                  >
+                    Live Frame
+                  </button>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={handleOpenExternal}
+                className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 py-1 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--accent-signal)]"
+              >
+                <ExternalLink className="size-3.5" strokeWidth={1.5} />
+                <span>Open in new tab</span>
+              </button>
+            </div>
           </div>
           {mediaItem ? (
             <div className="flex flex-1 flex-col justify-center overflow-auto p-4">
@@ -199,12 +320,75 @@ function InlineArtifactPreviewDrawer({
                 />
               </div>
             </div>
+          ) : urlMode === "reader" ? (
+            <ScrollArea className="h-full flex-1">
+              <div className="mx-auto max-w-2xl space-y-4 p-5">
+                {readerState.loading ? (
+                  <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-5">
+                    <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+                      <Globe className="size-3.5 animate-pulse text-[var(--accent-soft)]" strokeWidth={1.5} />
+                      <span>Resolving source & extracting readable article...</span>
+                    </div>
+                    <div className="h-4 w-2/3 animate-pulse rounded bg-white/[0.06]" />
+                    <div className="h-3 w-full animate-pulse rounded bg-white/[0.04]" />
+                    <div className="h-3 w-5/6 animate-pulse rounded bg-white/[0.04]" />
+                  </div>
+                ) : readerState.blockedReason || readerState.error ? (
+                  <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-5">
+                    <div className="flex items-start gap-2.5">
+                      <AlertTriangle className="mt-0.5 size-4 shrink-0 text-[#facc15]" strokeWidth={1.5} />
+                      <div className="space-y-1.5">
+                        <h3 className="font-editorial text-lg leading-snug text-[var(--text-primary)]">
+                          {artifact.title || "External Source"}
+                        </h3>
+                        <p className="text-xs leading-relaxed text-[var(--text-secondary)]">
+                          {readerState.blockedReason || readerState.error}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={handleOpenExternal}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] px-3 py-1.5 text-xs font-medium text-[var(--accent-soft)] hover:bg-[var(--accent-signal)]/20"
+                      >
+                        <ExternalLink className="size-3.5" strokeWidth={1.5} />
+                        <span>Open original article in new tab</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setUrlMode("iframe")}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 py-1.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      >
+                        <span>Try Live Frame anyway</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <article className="space-y-3">
+                    {(readerState.domain || readerState.publishedAt || readerState.author) && (
+                      <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-[var(--text-muted)]">
+                        {readerState.domain && <span>{readerState.domain}</span>}
+                        {readerState.author && <span>· {readerState.author}</span>}
+                        {readerState.publishedAt && <span>· {readerState.publishedAt}</span>}
+                      </div>
+                    )}
+                    <h3 className="font-editorial text-2xl leading-snug text-[var(--text-primary)]">
+                      {readerState.title || artifact.title}
+                    </h3>
+                    <div className="whitespace-pre-wrap text-[13px] leading-relaxed text-[var(--text-secondary)]">
+                      {readerState.content}
+                    </div>
+                  </article>
+                )}
+              </div>
+            </ScrollArea>
           ) : (
             <>
               <div className="flex items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-1)] px-3.5 py-2 text-xs text-[var(--text-muted)]">
                 <AlertTriangle className="size-3.5 shrink-0 text-[#facc15]" strokeWidth={1.5} />
                 <span>
-                  Some external sites block embedded previews via X-Frame-Options. If blank, use Open in new tab.
+                  Some external sites block embedded previews via X-Frame-Options. Try Reader mode or Open in new tab.
                 </span>
               </div>
               <iframe
@@ -212,7 +396,7 @@ function InlineArtifactPreviewDrawer({
                 title={artifact.title}
                 sandbox="allow-scripts allow-forms allow-popups allow-same-origin"
                 referrerPolicy="strict-origin-when-cross-origin"
-                src={artifact.content}
+                src={resolvedExternalUrl}
                 className="min-h-[360px] w-full flex-1 bg-[#09090b]"
               />
             </>

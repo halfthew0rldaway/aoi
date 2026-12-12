@@ -2426,4 +2426,32 @@ export const nexusApi = {
   refreshAwareness(trigger = "ui_manual_refresh"): Promise<import("@/types/nexus").AwarenessOverviewResponse> {
     return requestJson(`/api/awareness/refresh?trigger=${encodeURIComponent(trigger)}`, { method: "POST" });
   },
+
+  webFetch(
+    url: string,
+    options?: { allowBrowserEscalation?: boolean; forceRefresh?: boolean; signal?: AbortSignal },
+  ): Promise<{
+    ok: boolean;
+    url: string;
+    final_url?: string;
+    title?: string;
+    text?: string;
+    markdown?: string;
+    domain?: string;
+    author?: string;
+    published_at?: string;
+    status_code?: number;
+    error?: string;
+    blocked?: boolean;
+  }> {
+    return requestJson("/api/web/fetch", {
+      method: "POST",
+      body: JSON.stringify({
+        url,
+        force_refresh: options?.forceRefresh ?? false,
+        allow_browser_escalation: options?.allowBrowserEscalation ?? true,
+      }),
+      signal: options?.signal,
+    });
+  },
 };
