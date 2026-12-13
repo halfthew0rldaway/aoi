@@ -11,7 +11,7 @@ import { cn } from "@/lib/utils";
 const NeuralConstellation3D = React.lazy(
   () => import("@/components/graph/NeuralConstellation3D"),
 );
-const MAX_3D_GRAPH_NODES = 500;
+const MAX_3D_GRAPH_NODES = 5000;
 
 export interface NeuralConstellationProps {
   nodes: GraphNode3D[];

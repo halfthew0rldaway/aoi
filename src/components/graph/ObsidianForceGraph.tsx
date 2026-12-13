@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 
 import type { GraphEdge3D, GraphNode3D } from "@/components/graph/graph-layout";
+import { graphSimulationStore } from "@/components/graph/graphSimulationStore";
 import {
   buildObsidianGraph,
   computeGraphStats,
@@ -386,6 +387,15 @@ export function ObsidianForceGraph({
     onSelectNodeRef.current = onSelectNode;
   }, [showArrows, showAllLabels, onSelectNode]);
 
+  // Persist live 2D node positions & velocities on unmount so navigation never resets the graph
+  React.useEffect(() => {
+    return () => {
+      if (simNodesRef.current.length > 0) {
+        graphSimulationStore.saveNodes2D(simNodesRef.current);
+      }
+    };
+  }, []);
+
   React.useEffect(() => {
     const requestId = ++graphBuildRequestRef.current;
     const config = { showHubs, showCrossLinks, visibleGroups };
@@ -572,6 +582,20 @@ export function ObsidianForceGraph({
     const spatialIndex = new Map<string, ObsidianSimNode[]>();
 
     const finalize = () => {
+      // Restore persisted 2D node positions & velocities when returning to Neural Graph (zero reset!)
+      let restoredCount = 0;
+      if (prev.size === 0 && graphSimulationStore.hasInitialized2D && graphSimulationStore.nodes2D.size > 0) {
+        for (const n of nextNodes) {
+          const saved = graphSimulationStore.nodes2D.get(n.id);
+          if (saved) {
+            n.x = saved.x;
+            n.y = saved.y;
+            n.vx = saved.vx;
+            n.vy = saved.vy;
+            restoredCount += 1;
+          }
+        }
+      }
       simNodesRef.current = nextNodes;
       renderedPositionsRef.current.clear();
       renderedNodeIdsRef.current = null;
@@ -580,8 +604,8 @@ export function ObsidianForceGraph({
       localEdgesRef.current = [];
       dragTargetRef.current = null;
       const arrivedAt = performance.now();
-      if (prev.size === 0) {
-        // Every time the Neural Graph section opens, run gravitational pull-in + staggered pop/fade-in
+      if (prev.size === 0 && restoredCount === 0) {
+        // First visit in session: gentle gravitational pull-in; returning visits resume seamlessly!
         entranceStartedAtRef.current = arrivedAt;
         activeFlashUntilRef.current = Math.max(
           activeFlashUntilRef.current,
@@ -611,7 +635,8 @@ export function ObsidianForceGraph({
       hubEdgesRef.current = hubEdges;
       domainHubsRef.current = domainHubs;
       spatialIndexRef.current = spatialIndex;
-      alphaRef.current = warmLayout ? 0.88 : 0;
+      alphaRef.current = warmLayout ? (restoredCount > 0 ? 0.25 : 0.88) : 0;
+      graphSimulationStore.saveNodes2D(nextNodes);
       setIsBuildingGraph(false);
       markGraphTiming("index:ready");
       renderGraphRef.current?.();
