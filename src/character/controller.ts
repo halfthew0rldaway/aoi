@@ -25,11 +25,13 @@ import {
   savePersistedBehaviorConfig,
   type BehaviorConfig,
 } from "./behaviorConfig";
+import { ConversationAnimationEngine } from "./conversationEngine";
 import {
   EXPRESSION_LIBRARY,
   type CharacterClipName,
   type ExpressionId,
 } from "./expressions";
+import { GazeResolver, type GazeTargetKind } from "./gazeResolver";
 import { IdleBehaviorEngine, type IdleStage } from "./idleEngine";
 import {
   MediaReactionEngine,
@@ -146,7 +148,8 @@ export type MascotAppEvent =
   | { type: "chat.typing" }
   | { type: "chat.message_sent"; text: string }
   | { type: "chat.response_started" }
-  | { type: "chat.response_completed" }
+  | { type: "chat.answer_chunk"; text: string }
+  | { type: "chat.response_completed"; text?: string }
   | { type: "chat.response_interrupted" }
   | { type: "chat.slow_response" }
   | { type: "chat.error"; reason?: string }
@@ -212,9 +215,12 @@ export class FridayCharacterController {
   private idleEngine: IdleBehaviorEngine;
   private mediaEngine: MediaReactionEngine;
   private soundEngine: FridaySoundEngine;
+  private gazeResolver = new GazeResolver();
+  private conversationEngine: ConversationAnimationEngine;
   private movementIntent: MovementIntent = { mode: "default" };
   private activeMediaMood: ExpressionId | null = null;
   private tabVisible = true;
+  private recentClickTimestamps: number[] = [];
 
   // Layered animation sequence & VFX cue runtime
   private activeSequence: AnimationSequenceDef | null = null;
@@ -242,12 +248,10 @@ export class FridayCharacterController {
   private currentHeadOffset: [number, number, number] = [0, 0, 0];
   private currentBlush = 0;
 
-  // Natural idle blink & saccade timers
+  // Natural idle blink timers
   private clockSeconds = 0;
   private nextBlinkAt = 2.8;
   private blinkProgress = -1;
-  private nextSaccadeAt = 3.5;
-  private idleEyeTarget: [number, number] = [0, 0];
 
   private listeners = new Set<Listener>();
 
@@ -259,6 +263,7 @@ export class FridayCharacterController {
     this.config = options?.config ? mergeBehaviorConfig(baseCfg, options.config) : baseCfg;
     this.idleEngine = new IdleBehaviorEngine(this.nowFn(), this.rng);
     this.mediaEngine = new MediaReactionEngine(this.rng);
+    this.conversationEngine = new ConversationAnimationEngine(this.rng);
     this.soundEngine = options?.soundEngine ?? fridaySoundEngine;
     this.soundEngine.setEnabled(this.config.soundEnabled && this.config.reactionsEnabled);
     this.soundEngine.setVolume(this.config.soundVolume);
@@ -492,9 +497,25 @@ export class FridayCharacterController {
       case "chat.response_started":
         this.idleEngine.recordMeaningfulActivity(now);
         this.clearHoveredArticle();
+        this.conversationEngine.reset();
         this.reconcileMovementIntent();
         this.transition("thinking", { expression: "thinking", clip: "Thinking", force: true, note: "Thinking" });
         return;
+      case "chat.answer_chunk": {
+        if (this.state === "offline") return;
+        this.idleEngine.recordMeaningfulActivity(now);
+        const beat = this.conversationEngine.onStreamChunk(event.text, now);
+        if (!beat) return;
+        // Look subtly toward chat area on the left while delivering answer
+        this.gazeResolver.setTarget("chat", -0.45, 0.05, { proximity: 0.78, ttlMs: 4500, nowMs: now });
+        this.state = "speaking";
+        this.expression = beat.expression;
+        this.clip = this.activeSpeechId ? "Speaking" : "Idle";
+        this.stateExpiresAt = 0;
+        this.lastReactionNote = beat.note;
+        this.triggerSequenceById(beat.sequenceId);
+        return;
+      }
       case "chat.slow_response":
         if (this.state === "thinking") {
           this.transition("thinking", {
@@ -505,12 +526,35 @@ export class FridayCharacterController {
           });
         }
         return;
-      case "chat.response_completed":
+      case "chat.response_completed": {
         this.idleEngine.recordMeaningfulActivity(now);
-        this.reactToAssistantOutcome("success");
+        this.gazeResolver.clearTarget("chat");
+        const finishBeat = this.conversationEngine.onAnswerComplete(event.text);
+        if (this.activeSpeechId) {
+          // Real TTS voice is still playing; keep speaking state until voice finishes
+          this.expression = finishBeat.expression;
+          this.emit();
+          return;
+        }
+        const finishState: CharacterState =
+          finishBeat.tone === "error_warning"
+            ? "concerned"
+            : finishBeat.tone === "asking_clarification"
+              ? "curious"
+              : "happy";
+        this.state = finishState;
+        this.expression = finishBeat.expression;
+        this.clip = "Idle";
+        this.stateExpiresAt = now + 2800;
+        this.lastReactionNote = finishBeat.note;
+        this.triggerSequenceById(finishBeat.sequenceId);
         return;
+      }
       case "chat.response_interrupted":
         this.idleEngine.recordMeaningfulActivity(now);
+        this.conversationEngine.reset();
+        this.cancelActiveSequence();
+        this.gazeResolver.clearTarget("chat");
         this.stopSpeaking(undefined, "listening");
         return;
       case "chat.error":
@@ -678,6 +722,52 @@ export class FridayCharacterController {
   public setPointer(nx: number, ny: number): void {
     this.pointerX = Math.max(-1, Math.min(1, nx));
     this.pointerY = Math.max(-1, Math.min(1, ny));
+    if (Math.abs(this.pointerX) < 0.001 && Math.abs(this.pointerY) < 0.001) {
+      this.gazeResolver.clearTarget("cursor");
+    } else {
+      this.gazeResolver.setTarget("cursor", this.pointerX, this.pointerY, {
+        proximity: 0.7,
+        nowMs: this.nowFn(),
+      });
+    }
+  }
+
+  public setCursorPosition(
+    clientX: number,
+    clientY: number,
+    mascotCx: number,
+    mascotCy: number,
+    viewportW: number,
+    viewportH: number,
+  ): void {
+    this.gazeResolver.setCursorFromViewport(
+      clientX,
+      clientY,
+      mascotCx,
+      mascotCy,
+      viewportW,
+      viewportH,
+      this.nowFn(),
+    );
+  }
+
+  public clearCursorPosition(): void {
+    this.pointerX = 0;
+    this.pointerY = 0;
+    this.gazeResolver.clearCursor();
+  }
+
+  public setGazeTarget(
+    kind: Exclude<GazeTargetKind, "ambient">,
+    nx: number,
+    ny: number,
+    options?: { proximity?: number; ttlMs?: number },
+  ): void {
+    this.gazeResolver.setTarget(kind, nx, ny, { ...options, nowMs: this.nowFn() });
+  }
+
+  public clearGazeTarget(kind: Exclude<GazeTargetKind, "ambient">): void {
+    this.gazeResolver.clearTarget(kind);
   }
 
   public transition(
@@ -753,9 +843,23 @@ export class FridayCharacterController {
   }
 
   public handleUserClick(): void {
-    this.idleEngine.recordMeaningfulActivity(this.nowFn());
+    const now = this.nowFn();
+    this.idleEngine.recordMeaningfulActivity(now);
+    this.recentClickTimestamps = this.recentClickTimestamps.filter((t) => now - t < 4200);
+    this.recentClickTimestamps.push(now);
+
     if (this.state === "speaking") {
       this.transition("speaking", { expression: "mischievous", clip: "Speaking", force: true, note: "Still talking!" });
+      return;
+    }
+    if (this.recentClickTimestamps.length >= 4) {
+      this.recentClickTimestamps = [];
+      this.transition("annoyed", {
+        expression: "annoyed",
+        durationMs: 3000,
+        force: true,
+        note: "Easy there!",
+      });
       return;
     }
     const pick = CLICK_REACTIONS[this.clickCount % CLICK_REACTIONS.length];
@@ -996,8 +1100,9 @@ export class FridayCharacterController {
       }
     }
 
-    // 4. Controlled lip-sync viseme modulation when speaking
-    if (this.state === "speaking") {
+    // 4. Controlled lip-sync viseme modulation ONLY when actual TTS voice audio is speaking
+    // (Never fabricate mouth lip-sync during text-only streamed answers)
+    if (this.state === "speaking" && this.activeSpeechId !== null) {
       const energy = Math.max(0.18, this.speechAudioLevel);
       const t = this.clockSeconds;
       const syllable = Math.abs(Math.sin(t * 11.5)) * energy;
@@ -1024,16 +1129,16 @@ export class FridayCharacterController {
       }
     }
 
-    // 6. Idle eye saccades + pointer awareness
-    if (!this.reducedMotion && this.clockSeconds >= this.nextSaccadeAt) {
-      this.nextSaccadeAt = this.clockSeconds + 2.4 + this.rng() * 3.2;
-      this.idleEyeTarget = [(this.rng() - 0.5) * 0.14, (this.rng() - 0.5) * 0.08];
-    }
+    // 6. Unified eye-lead / head-follow gaze tracking (cursor, chat, article, media, ambient)
+    const resolvedGaze = this.gazeResolver.step(dt, this.clockSeconds, now, {
+      reducedMotion: this.reducedMotion,
+      allowAmbientSaccades: this.state === "idle",
+      rng: this.rng,
+    });
     const baseGaze = recipe.eyeGaze ?? [0, 0];
-    const pointerFactor = this.reducedMotion ? 0 : 0.14;
-    const tgtGazeX = baseGaze[0] + this.pointerX * pointerFactor + (this.state === "idle" ? this.idleEyeTarget[0] : 0);
-    const tgtGazeY = baseGaze[1] + this.pointerY * pointerFactor + (this.state === "idle" ? this.idleEyeTarget[1] : 0);
-    const gazeLerp = this.reducedMotion ? 1 : Math.min(1, dt * 8);
+    const tgtGazeX = baseGaze[0] + resolvedGaze.eyeGaze[0];
+    const tgtGazeY = baseGaze[1] + resolvedGaze.eyeGaze[1];
+    const gazeLerp = this.reducedMotion ? 1 : Math.min(1, dt * 14);
     this.currentEyeGaze = [
       this.currentEyeGaze[0] + (tgtGazeX - this.currentEyeGaze[0]) * gazeLerp,
       this.currentEyeGaze[1] + (tgtGazeY - this.currentEyeGaze[1]) * gazeLerp,
@@ -1041,11 +1146,11 @@ export class FridayCharacterController {
 
     const baseHead = recipe.headOffset ?? [0, 0, 0];
     const tgtHead: [number, number, number] = [
-      baseHead[0] + seqSample.pitch - this.pointerY * (this.reducedMotion ? 0 : 0.08),
-      baseHead[1] + seqSample.yaw + this.pointerX * (this.reducedMotion ? 0 : 0.12),
-      baseHead[2] + seqSample.roll,
+      baseHead[0] + seqSample.pitch + resolvedGaze.headFollow[0],
+      baseHead[1] + seqSample.yaw + resolvedGaze.headFollow[1],
+      baseHead[2] + seqSample.roll + resolvedGaze.headFollow[2],
     ];
-    const headLerp = this.reducedMotion ? 1 : Math.min(1, dt * 6);
+    const headLerp = this.reducedMotion ? 1 : Math.min(1, dt * 6.5);
     this.currentHeadOffset = [
       this.currentHeadOffset[0] + (tgtHead[0] - this.currentHeadOffset[0]) * headLerp,
       this.currentHeadOffset[1] + (tgtHead[1] - this.currentHeadOffset[1]) * headLerp,

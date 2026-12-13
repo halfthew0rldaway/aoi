@@ -295,12 +295,18 @@ export function FridayCompanionDock({
     clampToSafeBounds,
   ]);
 
-  // Orient Friday's gaze toward the hovered article or active media target
+  // Orient Friday's contextual gaze toward hovered article or active media target via unified GazeResolver
   React.useEffect(() => {
-    if (snap.hoveredArticle || snap.movementIntent.mode === "media_glance" || snap.movementIntent.mode === "media_recoil") {
-      controller.setPointer(floatingLayout.orientX, floatingLayout.orientY);
-    } else if (!isDragging) {
-      controller.setPointer(0, 0);
+    if (snap.hoveredArticle) {
+      controller.setGazeTarget("article", floatingLayout.orientX, floatingLayout.orientY, { proximity: 0.9 });
+      controller.clearGazeTarget("media");
+    } else {
+      controller.clearGazeTarget("article");
+      if (snap.movementIntent.mode === "media_glance" || snap.movementIntent.mode === "media_recoil") {
+        controller.setGazeTarget("media", floatingLayout.orientX, floatingLayout.orientY, { proximity: 0.75 });
+      } else {
+        controller.clearGazeTarget("media");
+      }
     }
   }, [
     controller,
@@ -308,35 +314,36 @@ export function FridayCompanionDock({
     snap.movementIntent.mode,
     floatingLayout.orientX,
     floatingLayout.orientY,
-    isDragging,
   ]);
 
-  // Passive global proximity gaze: Friday subtly looks toward the user's cursor when nearby
-  const layoutPosRef = React.useRef({ x: floatingLayout.x, y: floatingLayout.y, size: mascotSize });
-  layoutPosRef.current = { x: floatingLayout.x, y: floatingLayout.y, size: mascotSize };
+  // Viewport-wide passive cursor gaze tracking (zero React re-renders; eyes lead, head follows subtly)
+  const layoutPosRef = React.useRef({
+    x: floatingLayout.x,
+    y: floatingLayout.y,
+    size: mascotSize,
+    vw: viewport.w,
+    vh: viewport.h,
+  });
+  layoutPosRef.current = {
+    x: floatingLayout.x,
+    y: floatingLayout.y,
+    size: mascotSize,
+    vw: viewport.w,
+    vh: viewport.h,
+  };
 
   React.useEffect(() => {
-    if (hidden || expanded || reducedMotion || snap.hoveredArticle || isDragging) return;
+    if (hidden || expanded || reducedMotion || isDragging) return;
     let raf = 0;
     let pending: { cx: number; cy: number } | null = null;
 
     const flush = () => {
       raf = 0;
       if (!pending) return;
-      const { x, y, size } = layoutPosRef.current;
+      const { x, y, size, vw, vh } = layoutPosRef.current;
       const fx = x + size * 0.5;
       const fy = y + size * 0.48;
-      const dx = pending.cx - fx;
-      const dy = pending.cy - fy;
-      const dist = Math.hypot(dx, dy);
-      if (dist < 520) {
-        const strength = Math.max(0.18, 1 - dist / 520);
-        const nx = Math.max(-1, Math.min(1, (dx / 240) * strength));
-        const ny = Math.max(-1, Math.min(1, (-dy / 220) * strength));
-        controller.setPointer(nx, ny);
-      } else {
-        controller.setPointer(0, 0);
-      }
+      controller.setCursorPosition(pending.cx, pending.cy, fx, fy, vw, vh);
       pending = null;
     };
 
@@ -345,18 +352,21 @@ export function FridayCompanionDock({
       if (!raf) raf = window.requestAnimationFrame(flush);
     };
 
-    const onLeaveWindow = () => {
-      controller.setPointer(0, 0);
+    const onLeaveViewport = () => {
+      pending = null;
+      controller.clearCursorPosition();
     };
 
     window.addEventListener("mousemove", onMove, { passive: true });
-    window.addEventListener("blur", onLeaveWindow);
+    document.addEventListener("mouseleave", onLeaveViewport);
+    window.addEventListener("blur", onLeaveViewport);
     return () => {
       window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("blur", onLeaveWindow);
+      document.removeEventListener("mouseleave", onLeaveViewport);
+      window.removeEventListener("blur", onLeaveViewport);
       if (raf) window.cancelAnimationFrame(raf);
     };
-  }, [controller, hidden, expanded, reducedMotion, snap.hoveredArticle, isDragging]);
+  }, [controller, hidden, expanded, reducedMotion, isDragging]);
 
   // Smooth drag handlers on Friday's tight silhouette hitbox
   const handleHitPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {

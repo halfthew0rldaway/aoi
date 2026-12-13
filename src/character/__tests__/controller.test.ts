@@ -306,4 +306,84 @@ describe("FridayCharacterController & Expression Library", () => {
     ctrl.step(0.05);
     expect(ctrl.getSnapshot().activeVfx.length).toBe(0);
   });
+
+  it("tracks cursor with eye-lead / head-follow and resolves contextual gaze priority", () => {
+    let fakeNow = 5_000_000;
+    const ctrl = new FridayCharacterController({ now: () => fakeNow, rng: () => 0.3 });
+
+    // Cursor far to the left of Friday
+    ctrl.setCursorPosition(100, 300, 1100, 600, 1280, 800);
+    const f1 = ctrl.step(0.05);
+    // Eyes lead strongly to the left while head follows more gradually
+    expect(f1.eyeGaze[0]).toBeLessThan(-0.08);
+    expect(Math.abs(f1.eyeGaze[0])).toBeGreaterThan(Math.abs(f1.headOffset[1]));
+
+    // Higher-priority article gaze overrides cursor cleanly
+    ctrl.setGazeTarget("article", 0.9, 0.2, { proximity: 0.9 });
+    for (let i = 0; i < 12; i += 1) {
+      fakeNow += 40;
+      ctrl.step(0.04);
+    }
+    const fArt = ctrl.step(0.04);
+    expect(fArt.eyeGaze[0]).toBeGreaterThan(0.1);
+
+    // Clearing cursor & article returns gaze smoothly toward neutral
+    ctrl.clearGazeTarget("article");
+    ctrl.clearCursorPosition();
+    for (let i = 0; i < 30; i += 1) {
+      fakeNow += 50;
+      ctrl.step(0.05);
+    }
+    const fRest = ctrl.step(0.05);
+    expect(Math.abs(fRest.headOffset[1])).toBeLessThan(0.03);
+  });
+
+  it("drives full streamed answer delivery, semantic expressions, and rapid-click annoyance", () => {
+    let fakeNow = 6_000_000;
+    const ctrl = new FridayCharacterController({ now: () => fakeNow, rng: () => 0.2 });
+
+    // Start thinking -> first answer chunk transitions cleanly into conversational delivery
+    ctrl.dispatchEvent({ type: "chat.response_started" });
+    expect(ctrl.getSnapshot().state).toBe("thinking");
+
+    fakeNow += 800;
+    ctrl.dispatchEvent({
+      type: "chat.answer_chunk",
+      text: "Here is how the architecture works because we separate gaze from movement.",
+    });
+    expect(ctrl.getSnapshot().state).toBe("speaking");
+    expect(ctrl.getSnapshot().activeSequenceId).toBe("convo_welcoming_open");
+
+    // Text-only answer delivery must NOT fabricate mouth lip-sync visemes
+    const textOnlyFrame = ctrl.step(0.05);
+    expect(textOnlyFrame.morphs["Mouth:viseme_aa"]).toBeUndefined();
+
+    // Sentence boundary after 3s triggers conversational continuation/emphasis gesture
+    fakeNow += 3000;
+    ctrl.dispatchEvent({
+      type: "chat.answer_chunk",
+      text: "Here is how the architecture works because we separate gaze from movement.\n\n**Key point:** eyes always lead the head!",
+    });
+    expect(ctrl.getSnapshot().activeSequenceId).toBe("convo_emphasis_lift");
+
+    // Completing with good news triggers happy/sparkle finish
+    fakeNow += 1200;
+    ctrl.dispatchEvent({
+      type: "chat.response_completed",
+      text: "Everything is fixed, tested, and deployed live!",
+    });
+    expect(ctrl.getSnapshot().expression).toBe("happy");
+    expect(ctrl.getSnapshot().activeSequenceId).toBe("happy_warm_sparkle");
+
+    // 4 rapid clicks trigger playful annoyance
+    ctrl.handleUserClick();
+    fakeNow += 300;
+    ctrl.handleUserClick();
+    fakeNow += 300;
+    ctrl.handleUserClick();
+    fakeNow += 300;
+    ctrl.handleUserClick();
+    expect(ctrl.getSnapshot().state).toBe("annoyed");
+    expect(ctrl.getSnapshot().lastReactionNote).toBe("Easy there!");
+  });
 });

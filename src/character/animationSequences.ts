@@ -539,6 +539,176 @@ export const ANIMATION_SEQUENCES: AnimationSequenceDef[] = [
       };
     },
   },
+
+  // ── Composable Conversational Answer-Delivery Gestures ───────────────────
+  {
+    id: "convo_welcoming_open",
+    emotionGroup: "speaking",
+    weight: 3.5,
+    durationSec: 1.35,
+    cooldownMs: 3000,
+    vfxCues: [{ atSec: 0.08, kind: "pulse_ring", layer: "behind", durationMs: 680, intensity: 0.55 }],
+    sfxCues: [{ atSec: 0.08, soundId: "confirm_soft", volume: 0.52, cooldownMs: 7000 }],
+    sample: (t) => {
+      const open = bell(t, 0.04, 0.28, 1.25);
+      const nod = bell(t, 0.2, 0.48, 0.82);
+      return {
+        offsetX: 0,
+        offsetY: 0.048 * open,
+        offsetZ: 0.045 * open,
+        pitch: 0.09 * nod - 0.04 * open,
+        yaw: 0,
+        roll: -0.06 * open,
+        scaleX: 1,
+        scaleY: 1 + 0.022 * open,
+        morphOverlay: {},
+      };
+    },
+  },
+  {
+    id: "convo_small_nod",
+    emotionGroup: "speaking",
+    weight: 3.5,
+    durationSec: 1.05,
+    cooldownMs: 2200,
+    vfxCues: [],
+    sfxCues: [],
+    sample: (t) => {
+      const nod = bell(t, 0.06, 0.34, 0.96);
+      return {
+        offsetX: 0,
+        offsetY: -0.022 * nod,
+        offsetZ: 0.02 * nod,
+        pitch: 0.13 * nod,
+        yaw: 0,
+        roll: -0.03 * nod,
+        scaleX: 1,
+        scaleY: 1,
+        morphOverlay: {},
+      };
+    },
+  },
+  {
+    id: "convo_double_nod",
+    emotionGroup: "speaking",
+    weight: 3.0,
+    durationSec: 1.45,
+    cooldownMs: 3200,
+    vfxCues: [],
+    sfxCues: [],
+    sample: (t) => {
+      const n1 = bell(t, 0.05, 0.28, 0.62);
+      const n2 = bell(t, 0.58, 0.84, 1.32);
+      const nod = Math.max(n1, n2 * 0.85);
+      return {
+        offsetX: 0,
+        offsetY: -0.024 * nod,
+        offsetZ: 0.025 * nod,
+        pitch: 0.125 * nod,
+        yaw: 0.03 * n2,
+        roll: 0.04 * n1 - 0.04 * n2,
+        scaleX: 1,
+        scaleY: 1,
+        morphOverlay: {},
+      };
+    },
+  },
+  {
+    id: "convo_explanatory_tilt",
+    emotionGroup: "speaking",
+    weight: 3.2,
+    durationSec: 1.65,
+    cooldownMs: 3200,
+    vfxCues: [],
+    sfxCues: [],
+    sample: (t) => {
+      const lean = bell(t, 0.08, 0.45, 1.58);
+      return {
+        offsetX: 0.028 * lean,
+        offsetY: 0.024 * lean,
+        offsetZ: 0.04 * lean,
+        pitch: -0.04 * lean,
+        yaw: 0.09 * lean,
+        roll: -0.12 * lean,
+        scaleX: 1,
+        scaleY: 1,
+        morphOverlay: {},
+      };
+    },
+  },
+  {
+    id: "convo_emphasis_lift",
+    emotionGroup: "speaking",
+    weight: 2.8,
+    durationSec: 1.3,
+    cooldownMs: 4200,
+    vfxCues: [{ atSec: 0.1, kind: "pulse_ring", layer: "behind", durationMs: 650, intensity: 0.6 }],
+    sfxCues: [],
+    sample: (t) => {
+      const lift = bell(t, 0.05, 0.26, 1.2);
+      return {
+        offsetX: 0,
+        offsetY: 0.058 * lift,
+        offsetZ: 0.05 * lift,
+        pitch: -0.09 * lift,
+        yaw: 0,
+        roll: 0.05 * lift,
+        scaleX: 1 - 0.015 * lift,
+        scaleY: 1 + 0.03 * lift,
+        morphOverlay: {
+          "Eye_L:wide": clamp01(lift * 0.42),
+          "Eye_R:wide": clamp01(lift * 0.42),
+        },
+      };
+    },
+  },
+  {
+    id: "convo_shrug_tilt",
+    emotionGroup: "speaking",
+    weight: 2.4,
+    durationSec: 1.5,
+    cooldownMs: 3800,
+    vfxCues: [],
+    sfxCues: [],
+    sample: (t) => {
+      const shrug = bell(t, 0.08, 0.42, 1.42);
+      return {
+        offsetX: -0.02 * shrug,
+        offsetY: 0.038 * shrug,
+        offsetZ: -0.02 * shrug,
+        pitch: -0.03 * shrug,
+        yaw: -0.08 * shrug,
+        roll: 0.16 * shrug,
+        scaleX: 1 + 0.02 * shrug,
+        scaleY: 1 - 0.018 * shrug,
+        morphOverlay: {},
+      };
+    },
+  },
+  {
+    id: "convo_finish_nod",
+    emotionGroup: "speaking",
+    weight: 3.5,
+    durationSec: 1.4,
+    cooldownMs: 3500,
+    vfxCues: [{ atSec: 0.12, kind: "sparkles", layer: "front", durationMs: 950, intensity: 0.65 }],
+    sfxCues: [{ atSec: 0.12, soundId: "success_bloom", volume: 0.56, cooldownMs: 8000 }],
+    sample: (t) => {
+      const nod = bell(t, 0.06, 0.34, 0.86);
+      const settle = bell(t, 0.5, 0.9, 1.35);
+      return {
+        offsetX: 0,
+        offsetY: 0.03 * settle - 0.02 * nod,
+        offsetZ: 0.03 * nod,
+        pitch: 0.11 * nod - 0.03 * settle,
+        yaw: 0,
+        roll: -0.05 * settle,
+        scaleX: 1,
+        scaleY: 1,
+        morphOverlay: {},
+      };
+    },
+  },
 ];
 
 export function mapExpressionToEmotionGroup(expression: ExpressionId, state: string): string | null {

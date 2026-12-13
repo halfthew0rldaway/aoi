@@ -961,10 +961,24 @@ export function FridayChatView({
             } else if (event.type === "delta") {
               accumulated += event.data.text;
               scheduleDeltaFlush();
+              // Notify Friday mascot on first meaningful chunk and at sentence/paragraph boundaries (never per-token)
+              if (
+                accumulated.length >= 18 &&
+                (accumulated.length <= 42 || /[.!?\n]\s*$/.test(event.data.text))
+              ) {
+                fridayCharacterController.dispatchEvent({
+                  type: "chat.answer_chunk",
+                  text: accumulated,
+                });
+              }
             } else if (event.type === "done") {
               cancelPendingFlush();
               const finalContent = event.data.full_text || accumulated;
               accumulated = finalContent;
+              fridayCharacterController.dispatchEvent({
+                type: "chat.response_completed",
+                text: finalContent,
+              });
               updateThreadMessages(threadId, (prev) =>
                 prev.map((m) =>
                   m.id === assistantId

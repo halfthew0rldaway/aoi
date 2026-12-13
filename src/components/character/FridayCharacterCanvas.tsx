@@ -241,10 +241,10 @@ export function FridayCharacterCanvas({
       }
 
       // Slide capsule optical eyes along curved visor (glTF: X=horiz, Y=vert, Z=depth)
-      // + subtle inner lens core parallax for optical sensor depth
-      const gx = Math.max(-0.078, Math.min(0.078, pose.eyeGaze[0] * 0.24));
-      const gy = Math.max(-0.058, Math.min(0.058, pose.eyeGaze[1] * 0.2));
-      const gzCurve = -Math.min(0.014, (gx * gx + gy * gy) * 1.4);
+      // + subtle inner lens core parallax for unmistakable optical gaze tracking
+      const gx = Math.max(-0.108, Math.min(0.108, pose.eyeGaze[0] * 0.28));
+      const gy = Math.max(-0.074, Math.min(0.074, pose.eyeGaze[1] * 0.24));
+      const gzCurve = -Math.min(0.016, (gx * gx + gy * gy) * 1.25);
       if (eyeL) {
         eyeL.position.set(baseEyeLPos.x + gx, baseEyeLPos.y + gy, baseEyeLPos.z + gzCurve);
       }
@@ -253,15 +253,15 @@ export function FridayCharacterCanvas({
       }
       if (eyeCoreL) {
         eyeCoreL.position.set(
-          baseEyeCoreLPos.x + gx * 0.34,
-          baseEyeCoreLPos.y + gy * 0.32,
+          baseEyeCoreLPos.x + gx * 0.38,
+          baseEyeCoreLPos.y + gy * 0.36,
           baseEyeCoreLPos.z,
         );
       }
       if (eyeCoreR) {
         eyeCoreR.position.set(
-          baseEyeCoreRPos.x + gx * 0.34,
-          baseEyeCoreRPos.y + gy * 0.32,
+          baseEyeCoreRPos.x + gx * 0.38,
+          baseEyeCoreRPos.y + gy * 0.36,
           baseEyeCoreRPos.z,
         );
       }
