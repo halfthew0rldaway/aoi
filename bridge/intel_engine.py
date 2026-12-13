@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-import fcntl
+try:
+    import fcntl  # type: ignore[import-not-found]
+except ImportError:
+    fcntl = None  # Windows fallback: file locking is skipped in local dev/tests
 import hashlib
 import html as html_lib
 import ipaddress
@@ -245,7 +248,8 @@ class IntelEngine:
             self.lock_path.parent.mkdir(parents=True, exist_ok=True)
             if self._flock_depth == 0:
                 fh = open(self.lock_path, "w", encoding="utf-8")
-                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                if fcntl is not None:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
                 self._flock_fh = fh
             self._flock_depth += 1
             try:
@@ -254,7 +258,8 @@ class IntelEngine:
                 self._flock_depth -= 1
                 if self._flock_depth == 0 and self._flock_fh is not None:
                     try:
-                        fcntl.flock(self._flock_fh.fileno(), fcntl.LOCK_UN)
+                        if fcntl is not None:
+                            fcntl.flock(self._flock_fh.fileno(), fcntl.LOCK_UN)
                     finally:
                         self._flock_fh.close()
                         self._flock_fh = None

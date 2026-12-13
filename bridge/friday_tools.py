@@ -1067,10 +1067,14 @@ async def _execute_friday_tool_body(
                 return json.dumps(_weather_tool_evidence(weather.get_latest_cached_update()), ensure_ascii=False)
             refresh = bool(args.get("refresh"))
             include_warnings = bool(args.get("include_warnings"))
+            historical_mode = bool(args.get("historical_mode"))
+            temporal_meta = args.get("_temporal_meta") if isinstance(args.get("_temporal_meta"), dict) else None
             origin = str(args.get("origin") or "").strip()
             destination = str(args.get("destination") or "").strip()
             departure_time = str(args.get("departure_time") or "").strip() or None
             arrival_time = str(args.get("arrival_time") or "").strip() or None
+            lat_arg = args.get("latitude")
+            lon_arg = args.get("longitude")
 
             if include_warnings:
                 provinces = args.get("provinces")
@@ -1082,7 +1086,33 @@ async def _execute_friday_tool_body(
             else:
                 warnings = None
 
-            if origin or destination or not raw_loc:
+            if isinstance(lat_arg, (int, float)) and isinstance(lon_arg, (int, float)):
+                result = await weather.get_weather_by_coords(
+                    float(lat_arg),
+                    float(lon_arg),
+                    label=raw_loc or f"{lat_arg:.4f}, {lon_arg:.4f}",
+                    include_history=True,
+                    refresh=refresh,
+                )
+            elif historical_mode and raw_loc:
+                # Resolve coordinates first so we can fetch Open-Meteo past_days historical observations
+                point = await weather._resolve_location(raw_loc)
+                if point.get("status") == "resolved" and point.get("latitude") is not None and point.get("longitude") is not None:
+                    result = await weather.get_weather_by_coords(
+                        float(point["latitude"]),
+                        float(point["longitude"]),
+                        label=str(point.get("display") or raw_loc),
+                        include_history=True,
+                        refresh=refresh,
+                    )
+                else:
+                    result = await weather.get_weather(
+                        raw_loc,
+                        window_start=str(args.get("window_start") or "").strip() or None,
+                        window_end=str(args.get("window_end") or "").strip() or None,
+                        refresh=refresh,
+                    )
+            elif origin or destination or not raw_loc:
                 result = await weather.get_commute_weather(
                     origin or "Pekayon",
                     destination or "Cikarang Utara",
@@ -1124,6 +1154,9 @@ async def _execute_friday_tool_body(
                 )
             if warnings is not None:
                 result["warnings"] = warnings
+            result["data_kind"] = "historical_observation" if historical_mode else "forecast"
+            if temporal_meta is not None:
+                result["temporal_resolution"] = temporal_meta
             return json.dumps(_weather_tool_evidence(result), ensure_ascii=False)
 
         if name == "get_gaming_deals":
@@ -2382,6 +2415,30 @@ async def _execute_friday_tool_body(
                 automation_hub=automation_hub,
                 intel_engine=intel_engine,
             )
+
+        if name == "hybrid_research":
+            from hybrid_intelligence import HybridIntelligenceOrchestrator
+
+            q = str(args.get("query") or user_message or "").strip()
+            mod = str(args.get("module") or "chat").strip()
+            tool_target = str(args.get("tool_name") or "").strip()
+            allow_ext = True if args.get("allow_external") is None else bool(args.get("allow_external"))
+            if _is_test_or_disabled():
+                allow_ext = False
+            orch = HybridIntelligenceOrchestrator(
+                web_intel=_web_engine(),
+                vector_engine=vector_engine,
+                intel_engine=intel_engine,
+                system_awareness=system_awareness,
+                openclaw_bridge=openclaw_bridge,
+            )
+            if tool_target:
+                res = await orch.research_tool_or_capability(
+                    tool_target, question=q, allow_external=allow_ext
+                )
+            else:
+                res = await orch.orchestrate(q, module=mod, allow_external=allow_ext)
+            return json.dumps(res, ensure_ascii=False)[:8000]
 
         if name.startswith("openclaw__"):
             br = _oc_bridge()

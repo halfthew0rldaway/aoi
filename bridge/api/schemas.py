@@ -420,6 +420,20 @@ class SkillCrystallizeRequest(BaseModel):
     topic: str | None = Field(default=None, max_length=120)
 
 
+class HybridOrchestrateRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=2000)
+    module: str = Field(default="chat", max_length=40)
+    domain_context: dict[str, Any] | None = None
+    allow_external: bool | None = None
+    explicit_tier: int | None = Field(default=None, ge=0, le=4)
+
+
+class CapabilityResearchRequest(BaseModel):
+    tool_name: str = Field(min_length=1, max_length=160)
+    question: str = Field(default="", max_length=1000)
+    allow_external: bool = True
+
+
 class PersonalFactCreateRequest(BaseModel):
     fact: str = Field(min_length=6, max_length=280)
     category: str = Field(default="context", max_length=24)

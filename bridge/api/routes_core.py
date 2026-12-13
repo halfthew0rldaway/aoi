@@ -489,9 +489,34 @@ def build_router(ctx: AppContext) -> APIRouter:
             metrics = (profile or {}).get("user", {}).get("metrics", {})
             context_parts.append(f"Health/Profile: {json.dumps(metrics)}")
 
+        hybrid_sources: list[dict[str, Any]] = []
+        if ctx.hybrid_intelligence is not None:
+            try:
+                hybrid_out = await ctx.hybrid_intelligence.orchestrate(
+                    body.topic,
+                    module="council",
+                    allow_external=resolved_live,
+                )
+                synth = str(hybrid_out.get("synthesis_context") or "").strip()
+                if synth and hybrid_out.get("evidence"):
+                    context_parts.append(synth[:1800])
+                    hybrid_sources = [
+                        {
+                            "title": e.get("title"),
+                            "url": e.get("url"),
+                            "publisher": e.get("publisher"),
+                            "source_class": e.get("source_class"),
+                        }
+                        for e in (hybrid_out.get("evidence") or [])[:5]
+                    ]
+            except Exception:
+                pass
+
         full_topic = body.topic if not context_parts else f"{body.topic}\n\nContext:\n" + "\n".join(context_parts)
 
         async def event_stream() -> AsyncIterator[str]:
+            if hybrid_sources:
+                yield _sse_event("sources", {"sources": hybrid_sources})
             if resolved_live:
                 models = await run_verify_arbitrage()
                 if not models:

@@ -1335,6 +1335,53 @@ FRIDAY_TOOL_SCHEMAS.extend(
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "hybrid_research",
+                "description": (
+                    "Run AOI's shared Hybrid Intelligence Orchestrator combining internal AOI state/capabilities/memory "
+                    "with external internet research, official documentation, conflict detection, and failure recovery. "
+                    "Use when comparing external tools/libraries against AOI's installed capabilities, verifying current "
+                    "docs/versions/alternatives, or recovering when an internal tool returns incomplete or failed results."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "The question, technical comparison, or topic to research.",
+                        },
+                        "module": {
+                            "type": "string",
+                            "enum": [
+                                "chat",
+                                "research",
+                                "documents",
+                                "knowledge_memory",
+                                "neural_graph",
+                                "deck_media",
+                                "weather",
+                                "devices_system",
+                                "capabilities",
+                                "council",
+                                "tasks_ops",
+                            ],
+                            "description": "Domain module context (default 'chat').",
+                        },
+                        "tool_name": {
+                            "type": "string",
+                            "description": "Optional external tool/library name to compare against AOI's installed capabilities.",
+                        },
+                        "allow_external": {
+                            "type": "boolean",
+                            "description": "Allow external web verification when warranted (default true).",
+                        },
+                    },
+                    "required": ["query"],
+                },
+            },
+        },
     ]
 )
 

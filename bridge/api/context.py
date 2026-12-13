@@ -83,6 +83,7 @@ from vault_engine import CredentialsVaultEngine
 from vector_engine import VectorRecallEngine
 from web_intelligence import WebIntelligenceEngine
 from web_intel.weather import WeatherIntelligence
+from hybrid_intelligence import HybridIntelligenceOrchestrator
 
 
 def sse_event(event: str, payload: dict[str, Any]) -> str:
@@ -182,6 +183,7 @@ class AppContext:
     automation_hub: AutomationHubEngine | None = None
     control_center: ControlCenterEngine | None = None
     system_awareness: SystemAwarenessEngine | None = None
+    hybrid_intelligence: HybridIntelligenceOrchestrator | None = None
     resource_coordinator: ResourceCoordinator = field(default_factory=ResourceCoordinator)
     artifact_service: ArtifactService | None = None
     _app_state: Any = field(default=None, repr=False)
@@ -234,6 +236,17 @@ class AppContext:
             self.openclaw_bridge.active_heavy_workload_reason
         )
         self.ops_engine.attach_weather_intelligence(WeatherIntelligence(self.web_intel))
+        if self.hybrid_intelligence is None:
+            self.hybrid_intelligence = HybridIntelligenceOrchestrator(
+                web_intel=self.web_intel,
+                second_brain=self.second_brain,
+                vector_engine=self.vector_engine,
+                intel_engine=self.intel_engine,
+                system_awareness=self.system_awareness,
+                openclaw_bridge=self.openclaw_bridge,
+                ops_engine=self.ops_engine,
+                personal_os=self.personal_os,
+            )
         if self.wire_vector_into_web:
             self.web_intel.attach_vector_engine(self.vector_engine)
 

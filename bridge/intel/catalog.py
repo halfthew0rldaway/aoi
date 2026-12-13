@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import asyncio
-import fcntl
+try:
+    import fcntl  # type: ignore[import-not-found]
+except ImportError:
+    fcntl = None
 import hashlib
 import html as html_lib
 import ipaddress

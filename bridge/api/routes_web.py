@@ -283,4 +283,36 @@ def build_router(ctx: AppContext) -> APIRouter:
         loc_list = [x.strip() for x in locations.split(",") if x.strip()][:6]
         return await we.evaluate_weather_alerts(loc_list or None, refresh=refresh)
 
+    # ── Shared Universal Hybrid Intelligence Orchestration & Diagnostics ─────
+
+    @router.post("/api/intelligence/orchestrate", dependencies=[Depends(require_access)])
+    async def post_intelligence_orchestrate(body: HybridOrchestrateRequest) -> dict[str, Any]:
+        assert ctx.hybrid_intelligence is not None
+        return await ctx.hybrid_intelligence.orchestrate(
+            body.query,
+            module=body.module,
+            domain_context=body.domain_context,
+            allow_external=body.allow_external,
+            explicit_tier=body.explicit_tier,
+        )
+
+    @router.post("/api/intelligence/capability-research", dependencies=[Depends(require_access)])
+    async def post_intelligence_capability_research(body: CapabilityResearchRequest) -> dict[str, Any]:
+        assert ctx.hybrid_intelligence is not None
+        return await ctx.hybrid_intelligence.research_tool_or_capability(
+            body.tool_name,
+            question=body.question,
+            allow_external=body.allow_external,
+        )
+
+    @router.get("/api/intelligence/diagnostics", dependencies=[Depends(require_auth)])
+    async def get_intelligence_diagnostics(limit: int = Query(default=40, ge=1, le=200)) -> dict[str, Any]:
+        assert ctx.hybrid_intelligence is not None
+        return ctx.hybrid_intelligence.get_diagnostics(limit=limit)
+
+    @router.get("/api/intelligence/modules", dependencies=[Depends(require_access)])
+    async def get_intelligence_modules() -> dict[str, Any]:
+        assert ctx.hybrid_intelligence is not None
+        return ctx.hybrid_intelligence.get_module_matrix()
+
     return router
