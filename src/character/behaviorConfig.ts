@@ -33,6 +33,14 @@ export interface BehaviorConfig {
   moderateVolumeThreshold: number;
   /** Minimum cooldown (ms) between repeated non-critical reactions of the same category. */
   reactionCooldownMs: number;
+  /** Whether transparent contextual VFX (Zzz, shock burst, sparkles, irritation) are enabled. */
+  vfxEnabled: boolean;
+  /** 0..1 intensity multiplier for VFX opacity/density. */
+  vfxIntensity: number;
+  /** Whether synchronized mascot sound effects are enabled. */
+  soundEnabled: boolean;
+  /** 0..1 master volume for Friday sound effects (default 0.36 = subtle companion level). */
+  soundVolume: number;
   /** Inactivity thresholds (in seconds) for progressive idle personality stages. */
   idleStagesSec: IdleStageThresholdsSec;
 }
@@ -45,6 +53,10 @@ export const DEFAULT_BEHAVIOR_CONFIG: BehaviorConfig = {
   loudVolumeThreshold: 82,
   moderateVolumeThreshold: 65,
   reactionCooldownMs: 6500,
+  vfxEnabled: true,
+  vfxIntensity: 0.85,
+  soundEnabled: true,
+  soundVolume: 0.36,
   idleStagesSec: {
     contemplative: 20,
     mildlyBored: 75,
@@ -97,6 +109,10 @@ export function mergeBehaviorConfig(
       typeof patch.reactionCooldownMs === "number" && patch.reactionCooldownMs >= 500
         ? patch.reactionCooldownMs
         : base.reactionCooldownMs,
+    vfxEnabled: typeof patch.vfxEnabled === "boolean" ? patch.vfxEnabled : base.vfxEnabled,
+    vfxIntensity: clamp01(patch.vfxIntensity, base.vfxIntensity),
+    soundEnabled: typeof patch.soundEnabled === "boolean" ? patch.soundEnabled : base.soundEnabled,
+    soundVolume: clamp01(patch.soundVolume, base.soundVolume),
     idleStagesSec: {
       contemplative:
         patch.idleStagesSec?.contemplative && patch.idleStagesSec.contemplative > 2

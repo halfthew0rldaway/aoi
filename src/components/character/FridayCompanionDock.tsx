@@ -8,6 +8,8 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 
@@ -24,6 +26,7 @@ import {
   type ExpressionId,
 } from "@/character/expressions";
 import { FridayCharacterCanvas } from "@/components/character/FridayCharacterCanvas";
+import { FridayVfxOverlay } from "@/components/character/FridayVfxOverlay";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
@@ -159,12 +162,19 @@ export function FridayCompanionDock({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [expanded]);
 
-  // Trigger subtle welcome greeting once per browser session
+  // Trigger subtle welcome greeting once per browser session + unlock audio on first user gesture
   React.useEffect(() => {
+    const unlock = () => controller.unlockAudio();
+    window.addEventListener("pointerdown", unlock, { once: true, passive: true });
+    window.addEventListener("keydown", unlock, { once: true, passive: true });
     const timer = window.setTimeout(() => {
       controller.triggerGreetingOncePerSession();
     }, 600);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("keydown", unlock);
+    };
   }, [controller]);
 
   // Responsive mascot stage size (invisible transparent canvas; only the silhouette is visible)
@@ -430,6 +440,23 @@ export function FridayCompanionDock({
     setBehaviorCfg(next);
   };
 
+  const handleToggleSound = () => {
+    controller.unlockAudio();
+    const next = controller.updateConfig({ soundEnabled: !behaviorCfg.soundEnabled });
+    setBehaviorCfg(next);
+  };
+
+  const handleSoundVolumeChange = (val: number) => {
+    controller.unlockAudio();
+    const next = controller.updateConfig({ soundVolume: val / 100 });
+    setBehaviorCfg(next);
+  };
+
+  const handleToggleVfx = () => {
+    const next = controller.updateConfig({ vfxEnabled: !behaviorCfg.vfxEnabled });
+    setBehaviorCfg(next);
+  };
+
   if (hidden) {
     return (
       <button
@@ -547,14 +574,20 @@ export function FridayCompanionDock({
             </div>
           )}
 
+          {/* Transparent Behind-Character VFX Layer (shock bursts, pulse rings) */}
+          <FridayVfxOverlay cues={snap.activeVfx} layer="behind" reducedMotion={reducedMotion} />
+
           {/* Pure Transparent 3D WebGL Canvas — Zero Box, Zero Border, Zero Background */}
           <FridayCharacterCanvas
             controller={controller}
             paused={expanded}
             passThrough
             silhouetteShadow
-            className="h-full w-full"
+            className="relative z-10 h-full w-full"
           />
+
+          {/* Transparent Front-Character VFX Layer (Zzz, sparkles, irritation, thought dots) */}
+          <FridayVfxOverlay cues={snap.activeVfx} layer="front" reducedMotion={reducedMotion} />
 
           {/* Tight Elliptical Silhouette Hitbox — Corners Stay 100% Click-Through */}
           <div
@@ -609,6 +642,18 @@ export function FridayCompanionDock({
                 <RotateCcw className="size-3" />
               </button>
             )}
+            <button
+              type="button"
+              onClick={handleToggleSound}
+              title={behaviorCfg.soundEnabled ? "Mute Friday SFX" : "Unmute Friday SFX"}
+              aria-label={behaviorCfg.soundEnabled ? "Mute Friday SFX" : "Unmute Friday SFX"}
+              className={cn(
+                "inline-flex size-6 items-center justify-center rounded-full bg-black/55 backdrop-blur-md transition-colors hover:bg-black/80 hover:text-white",
+                behaviorCfg.soundEnabled ? "text-white/70" : "text-white/40",
+              )}
+            >
+              {behaviorCfg.soundEnabled ? <Volume2 className="size-3" /> : <VolumeX className="size-3" />}
+            </button>
             <button
               type="button"
               onClick={handleToggleReactions}
@@ -675,10 +720,14 @@ export function FridayCompanionDock({
                 <Minimize2 className="size-4" />
               </button>
 
-              <FridayCharacterCanvas
-                controller={controller}
-                className="h-[320px] w-[320px] sm:h-[360px] sm:w-[360px]"
-              />
+              <div className="relative h-[320px] w-[320px] sm:h-[360px] sm:w-[360px]">
+                <FridayVfxOverlay cues={snap.activeVfx} layer="behind" reducedMotion={reducedMotion} />
+                <FridayCharacterCanvas
+                  controller={controller}
+                  className="relative z-10 h-full w-full"
+                />
+                <FridayVfxOverlay cues={snap.activeVfx} layer="front" reducedMotion={reducedMotion} />
+              </div>
 
               <p className="mt-2 font-mono text-xs text-[var(--text-secondary)]">
                 Expression:{" "}
@@ -803,6 +852,53 @@ export function FridayCompanionDock({
                       {behaviorCfg.mediaReactionsEnabled ? "On" : "Off"}
                     </button>
                   </div>
+                  <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
+                    <span>Visual effects (VFX)</span>
+                    <button
+                      type="button"
+                      onClick={handleToggleVfx}
+                      className={cn(
+                        "rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors",
+                        behaviorCfg.vfxEnabled
+                          ? "border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
+                          : "border-white/[0.1] bg-[var(--surface-1)] text-[var(--text-muted)]",
+                      )}
+                    >
+                      {behaviorCfg.vfxEnabled ? "On" : "Off"}
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
+                    <span>Sound effects (SFX)</span>
+                    <button
+                      type="button"
+                      onClick={handleToggleSound}
+                      className={cn(
+                        "rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors",
+                        behaviorCfg.soundEnabled
+                          ? "border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
+                          : "border-white/[0.1] bg-[var(--surface-1)] text-[var(--text-muted)]",
+                      )}
+                    >
+                      {behaviorCfg.soundEnabled ? "On" : "Muted"}
+                    </button>
+                  </div>
+                  {behaviorCfg.soundEnabled && (
+                    <label className="block space-y-1 text-[11px] text-[var(--text-muted)]">
+                      <div className="flex items-center justify-between">
+                        <span>SFX volume</span>
+                        <span className="font-mono text-[var(--text-primary)]">{Math.round(behaviorCfg.soundVolume * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={5}
+                        max={100}
+                        step={5}
+                        value={Math.round(behaviorCfg.soundVolume * 100)}
+                        onChange={(e) => handleSoundVolumeChange(Number(e.target.value))}
+                        className="w-full accent-[var(--accent-signal)]"
+                      />
+                    </label>
+                  )}
                   <label className="block space-y-1 text-[11px] text-[var(--text-muted)]">
                     <div className="flex items-center justify-between">
                       <span>Loud player volume trigger</span>

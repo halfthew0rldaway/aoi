@@ -261,4 +261,49 @@ describe("FridayCharacterController & Expression Library", () => {
     ctrl.step(0.05);
     expect(ctrl.getSnapshot().state).toBe("idle");
   });
+
+  it("synchronizes shock & sleepy animation sequences with VFX cues and SFX triggers", () => {
+    let fakeNow = 4_000_000;
+    const played: string[] = [];
+    const mockSoundEngine = {
+      setEnabled: () => {},
+      setVolume: () => {},
+      unlock: () => {},
+      stopActive: () => {},
+      play: (id: string) => {
+        played.push(id);
+        return true;
+      },
+    } as unknown as import("@/character/soundEngine").FridaySoundEngine;
+
+    const ctrl = new FridayCharacterController({
+      now: () => fakeNow,
+      rng: () => 0.01,
+      soundEngine: mockSoundEngine,
+    });
+
+    // Trigger shocked expression -> shock_radial_recoil sequence
+    ctrl.previewExpression("shocked", 4000);
+    expect(ctrl.getSnapshot().activeSequenceId).toBe("shock_radial_recoil");
+
+    // Step past 70ms anticipation -> shock_burst + highlight_flash + recoil + shock_impact_soft SFX
+    const impactFrame = ctrl.step(0.09);
+    expect(impactFrame.seqOffset[1]).toBeGreaterThan(0);
+    expect(ctrl.getSnapshot().activeVfx.some((c) => c.kind === "shock_burst" && c.layer === "behind")).toBe(true);
+    expect(played).toContain("shock_impact_soft");
+
+    // Trigger sleepy_nod_off -> Zzz particles + sleepy_yawn_soft SFX
+    ctrl.triggerSequenceById("sleepy_nod_off");
+    for (let i = 0; i < 6; i += 1) {
+      fakeNow += 100;
+      ctrl.step(0.1);
+    }
+    expect(ctrl.getSnapshot().activeVfx.some((c) => c.kind === "zzz" && c.layer === "front")).toBe(true);
+    expect(played).toContain("sleepy_yawn_soft");
+
+    // VFX expires cleanly after duration elapses
+    fakeNow += 4000;
+    ctrl.step(0.05);
+    expect(ctrl.getSnapshot().activeVfx.length).toBe(0);
+  });
 });

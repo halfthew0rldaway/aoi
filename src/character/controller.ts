@@ -11,6 +11,14 @@
  */
 
 import {
+  ANIMATION_SEQUENCES,
+  mapExpressionToEmotionGroup,
+  NEUTRAL_SEQUENCE_SAMPLE,
+  selectSequenceVariation,
+  type ActiveVfxCue,
+  type AnimationSequenceDef,
+} from "./animationSequences";
+import {
   DEFAULT_BEHAVIOR_CONFIG,
   loadPersistedBehaviorConfig,
   mergeBehaviorConfig,
@@ -28,8 +36,9 @@ import {
   type MediaPlaybackSnapshot,
   type SpatialRect,
 } from "./mediaEngine";
+import { fridaySoundEngine, type FridaySoundEngine } from "./soundEngine";
 
-export type { BehaviorConfig, IdleStage, MediaPlaybackSnapshot, SpatialRect };
+export type { ActiveVfxCue, BehaviorConfig, IdleStage, MediaPlaybackSnapshot, SpatialRect };
 
 export type CharacterState =
   | "idle"
@@ -118,6 +127,8 @@ export interface CharacterFramePose {
   breathY: number;
   driftX: number;
   swayRoll: number;
+  seqOffset: [number, number, number];
+  seqScale: [number, number];
   blush: number;
   isSpeaking: boolean;
 }
@@ -161,6 +172,8 @@ export interface CharacterControllerSnapshot {
   movementIntent: MovementIntent;
   isMediaLoud: boolean;
   reactionsEnabled: boolean;
+  activeVfx: ActiveVfxCue[];
+  activeSequenceId: string | null;
 }
 
 type Listener = (snapshot: CharacterControllerSnapshot) => void;
@@ -179,6 +192,7 @@ export interface FridayControllerOptions {
   persistConfig?: boolean;
   rng?: () => number;
   now?: () => number;
+  soundEngine?: FridaySoundEngine;
 }
 
 export class FridayCharacterController {
@@ -197,9 +211,20 @@ export class FridayCharacterController {
 
   private idleEngine: IdleBehaviorEngine;
   private mediaEngine: MediaReactionEngine;
+  private soundEngine: FridaySoundEngine;
   private movementIntent: MovementIntent = { mode: "default" };
   private activeMediaMood: ExpressionId | null = null;
   private tabVisible = true;
+
+  // Layered animation sequence & VFX cue runtime
+  private activeSequence: AnimationSequenceDef | null = null;
+  private seqElapsedSec = 0;
+  private seqFiredVfx = new Set<number>();
+  private seqFiredSfx = new Set<number>();
+  private lastSeqByGroup = new Map<string, string>();
+  private seqCooldownUntil = new Map<string, number>();
+  private activeVfx: ActiveVfxCue[] = [];
+  private vfxNonce = 0;
 
   private stateExpiresAt = 0;
   private pointerX = 0;
@@ -234,6 +259,9 @@ export class FridayCharacterController {
     this.config = options?.config ? mergeBehaviorConfig(baseCfg, options.config) : baseCfg;
     this.idleEngine = new IdleBehaviorEngine(this.nowFn(), this.rng);
     this.mediaEngine = new MediaReactionEngine(this.rng);
+    this.soundEngine = options?.soundEngine ?? fridaySoundEngine;
+    this.soundEngine.setEnabled(this.config.soundEnabled && this.config.reactionsEnabled);
+    this.soundEngine.setVolume(this.config.soundVolume);
   }
 
   public getConfig(): BehaviorConfig {
@@ -243,12 +271,22 @@ export class FridayCharacterController {
     };
   }
 
+  public unlockAudio(): void {
+    this.soundEngine.unlock();
+  }
+
   public updateConfig(patch: Partial<BehaviorConfig>): BehaviorConfig {
     this.config = mergeBehaviorConfig(this.config, patch);
     if (this.persistConfig) {
       savePersistedBehaviorConfig(this.config);
     }
+    this.soundEngine.setEnabled(this.config.soundEnabled && this.config.reactionsEnabled);
+    this.soundEngine.setVolume(this.config.soundVolume);
+    if (!this.config.vfxEnabled) {
+      this.activeVfx = [];
+    }
     if (!this.config.reactionsEnabled) {
+      this.cancelActiveSequence();
       this.activeMediaMood = null;
       this.reconcileMovementIntent();
       if (this.state === "sleepy" || this.state === "annoyed" || this.state === "unimpressed") {
@@ -261,6 +299,46 @@ export class FridayCharacterController {
     }
     this.emit();
     return this.getConfig();
+  }
+
+  private cancelActiveSequence(): void {
+    this.activeSequence = null;
+    this.seqElapsedSec = 0;
+    this.seqFiredVfx.clear();
+    this.seqFiredSfx.clear();
+    this.soundEngine.stopActive();
+  }
+
+  private startSequenceForEmotion(expression: ExpressionId, state: CharacterState, ignoreCooldown = false): void {
+    if (this.reducedMotion || (!this.config.reactionsEnabled && !ignoreCooldown)) return;
+    const group = mapExpressionToEmotionGroup(expression, state);
+    if (!group) return;
+    const now = this.nowFn();
+    const chosen = selectSequenceVariation(
+      group,
+      this.lastSeqByGroup,
+      ignoreCooldown ? new Map() : this.seqCooldownUntil,
+      now,
+      this.rng,
+    );
+    if (!chosen) return;
+    this.activeSequence = chosen;
+    this.seqElapsedSec = 0;
+    this.seqFiredVfx.clear();
+    this.seqFiredSfx.clear();
+    this.lastSeqByGroup.set(group, chosen.id);
+    this.seqCooldownUntil.set(chosen.id, now + chosen.cooldownMs);
+  }
+
+  public triggerSequenceById(sequenceId: string): boolean {
+    const seq = ANIMATION_SEQUENCES.find((s) => s.id === sequenceId);
+    if (!seq) return false;
+    this.activeSequence = seq;
+    this.seqElapsedSec = 0;
+    this.seqFiredVfx.clear();
+    this.seqFiredSfx.clear();
+    this.emit();
+    return true;
   }
 
   public subscribe(listener: Listener): () => void {
@@ -284,6 +362,8 @@ export class FridayCharacterController {
       movementIntent: { ...this.movementIntent },
       isMediaLoud: this.mediaEngine.isLoudConditionActive(),
       reactionsEnabled: this.config.reactionsEnabled,
+      activeVfx: [...this.activeVfx],
+      activeSequenceId: this.activeSequence?.id ?? null,
     };
   }
 
@@ -628,6 +708,11 @@ export class FridayCharacterController {
     this.clip = options?.clip ?? EXPRESSION_LIBRARY[expr].clip ?? STATE_DEFAULT_CLIP[nextState] ?? "Idle";
     this.stateExpiresAt = options?.durationMs ? now + options.durationMs : 0;
     if (options?.note) this.lastReactionNote = options.note;
+    if (nextState === "offline") {
+      this.cancelActiveSequence();
+    } else {
+      this.startSequenceForEmotion(expr, nextState, false);
+    }
     this.reconcileMovementIntent();
     this.emit();
     return true;
@@ -642,6 +727,7 @@ export class FridayCharacterController {
     this.clip = recipe.clip ?? "Idle";
     this.stateExpiresAt = durationMs > 0 ? this.nowFn() + durationMs : 0;
     this.lastReactionNote = `Preview: ${recipe.label}`;
+    this.startSequenceForEmotion(expression, this.state, true);
     this.emit();
   }
 
@@ -811,12 +897,77 @@ export class FridayCharacterController {
         this.clip = "Idle";
         this.stateExpiresAt = now + idleBeat.durationMs;
         this.lastReactionNote = idleBeat.note;
+        this.startSequenceForEmotion(idleBeat.expression, idleState, false);
         this.emit();
       }
     }
 
+    // 2b. Evaluate active layered animation sequence & synchronized VFX/SFX cue markers
+    let vfxDirty = false;
+    if (this.activeVfx.length > 0) {
+      const before = this.activeVfx.length;
+      this.activeVfx = this.activeVfx.filter((c) => now < c.createdAtMs + c.durationMs);
+      if (this.activeVfx.length !== before) vfxDirty = true;
+    }
+
+    let seqSample = NEUTRAL_SEQUENCE_SAMPLE;
+    if (this.activeSequence && !this.reducedMotion) {
+      this.seqElapsedSec += dt;
+      const seq = this.activeSequence;
+
+      if (this.config.vfxEnabled && this.config.vfxIntensity > 0.05) {
+        seq.vfxCues.forEach((cue, idx) => {
+          if (!this.seqFiredVfx.has(idx) && this.seqElapsedSec >= cue.atSec) {
+            this.seqFiredVfx.add(idx);
+            this.vfxNonce += 1;
+            this.activeVfx = [
+              ...this.activeVfx.slice(-5),
+              {
+                instanceId: `vfx-${this.vfxNonce}`,
+                kind: cue.kind,
+                layer: cue.layer,
+                durationMs: cue.durationMs,
+                intensity: (cue.intensity ?? 1) * this.config.vfxIntensity,
+                createdAtMs: now,
+              },
+            ];
+            vfxDirty = true;
+          }
+        });
+      }
+
+      if (this.config.soundEnabled && this.config.soundVolume > 0.01) {
+        seq.sfxCues.forEach((cue, idx) => {
+          if (!this.seqFiredSfx.has(idx) && this.seqElapsedSec >= cue.atSec) {
+            this.seqFiredSfx.add(idx);
+            this.soundEngine.play(cue.soundId, {
+              volume: cue.volume,
+              cooldownMs: cue.cooldownMs,
+              nowMs: now,
+            });
+          }
+        });
+      }
+
+      if (this.seqElapsedSec >= seq.durationSec) {
+        this.activeSequence = null;
+        this.seqElapsedSec = 0;
+        this.seqFiredVfx.clear();
+        this.seqFiredSfx.clear();
+        vfxDirty = true;
+      } else {
+        seqSample = seq.sample(this.seqElapsedSec, seq.durationSec);
+      }
+    }
+    if (vfxDirty) {
+      this.emit();
+    }
+
     const recipe = EXPRESSION_LIBRARY[this.expression] ?? EXPRESSION_LIBRARY.neutral;
     const targetMorphs: Record<string, number> = { ...recipe.morphs };
+    for (const [k, v] of Object.entries(seqSample.morphOverlay)) {
+      targetMorphs[k] = Math.max(targetMorphs[k] ?? 0, v);
+    }
 
     // 3. Natural blinking via direct capsule optical aperture morphs
     if (!this.reducedMotion && this.expression !== "slow_blink" && this.state !== "offline") {
@@ -890,9 +1041,9 @@ export class FridayCharacterController {
 
     const baseHead = recipe.headOffset ?? [0, 0, 0];
     const tgtHead: [number, number, number] = [
-      baseHead[0] - this.pointerY * (this.reducedMotion ? 0 : 0.08),
-      baseHead[1] + this.pointerX * (this.reducedMotion ? 0 : 0.12),
-      baseHead[2],
+      baseHead[0] + seqSample.pitch - this.pointerY * (this.reducedMotion ? 0 : 0.08),
+      baseHead[1] + seqSample.yaw + this.pointerX * (this.reducedMotion ? 0 : 0.12),
+      baseHead[2] + seqSample.roll,
     ];
     const headLerp = this.reducedMotion ? 1 : Math.min(1, dt * 6);
     this.currentHeadOffset = [
@@ -922,6 +1073,8 @@ export class FridayCharacterController {
       breathY,
       driftX,
       swayRoll,
+      seqOffset: [seqSample.offsetX, seqSample.offsetY, seqSample.offsetZ],
+      seqScale: [seqSample.scaleX, seqSample.scaleY],
       blush: this.currentBlush,
       isSpeaking: this.state === "speaking",
     };

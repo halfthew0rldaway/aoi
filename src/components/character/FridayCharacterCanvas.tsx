@@ -280,23 +280,28 @@ export function FridayCharacterCanvas({
       }
       if (headObj && !mixer) {
         headObj.position.set(
-          baseHeadPos.x + pose.driftX,
-          baseHeadPos.y + pose.breathY,
-          baseHeadPos.z,
+          baseHeadPos.x + pose.driftX + pose.seqOffset[0],
+          baseHeadPos.y + pose.breathY + pose.seqOffset[1],
+          baseHeadPos.z + pose.seqOffset[2],
         );
         headObj.rotation.set(
           baseHeadRot.x + pose.headOffset[0],
           baseHeadRot.y + pose.headOffset[1],
           baseHeadRot.z + pose.headOffset[2] + pose.swayRoll,
         );
+        headObj.scale.set(pose.seqScale[0], pose.seqScale[1], pose.seqScale[0]);
       } else if (rootGroup) {
-        rootGroup.position.x = pose.driftX;
-        rootGroup.position.y = pose.breathY;
+        rootGroup.position.set(
+          pose.driftX + pose.seqOffset[0],
+          pose.breathY + pose.seqOffset[1],
+          pose.seqOffset[2],
+        );
         rootGroup.rotation.set(
           pose.headOffset[0] * 0.65,
           pose.headOffset[1] * 0.85,
           pose.headOffset[2] * 0.65 + pose.swayRoll,
         );
+        rootGroup.scale.set(pose.seqScale[0], pose.seqScale[1], pose.seqScale[0]);
       }
 
       renderer.render(scene, camera);
