@@ -27,18 +27,44 @@ export interface SavedCamera3D {
   target: [number, number, number];
 }
 
+export interface Sim3DBounds {
+  cx: number;
+  cy: number;
+  cz: number;
+  radius: number;
+  universeRadius: number;
+  maxDegree: number;
+  clusterCount: number;
+  avgSpacing: number;
+}
+
 export interface Sim3DStats {
   nodeCount: number;
   edgeCount: number;
   simTimeSec: number;
   lastStepMs: number;
   tier: "full" | "interleaved-2" | "interleaved-3";
+  universeRadius: number;
+  maxDegree: number;
+  clusterCount: number;
+  highDegreeHubCount: number;
 }
 
 interface EdgeIndexPair {
   a: number;
   b: number;
   active: boolean;
+  highDegreeSpoke: boolean;
+}
+
+/**
+ * Density-aware 3D spatial universe radius: grows smoothly as O(N^0.36) so
+ * thousands of nodes breathe across a genuine spatial volume instead of
+ * compressing into a tiny fixed sphere.
+ */
+export function computeAdaptiveUniverseRadius(nodeCount: number): number {
+  if (nodeCount <= 0) return 12;
+  return Number(Math.max(12, 7.2 + 3.15 * Math.pow(nodeCount, 0.36)).toFixed(2));
 }
 
 function hashUnit(seed: string, salt: number): number {
@@ -57,9 +83,10 @@ export class GraphSimulationStore {
 
   // ── 3D Persistent Camera State ───────────────────────────────────────────
   public camera3D: SavedCamera3D = {
-    position: [0, 3.8, 13.8],
+    position: [0, 6.2, 24.0],
     target: [0, 0, 0],
   };
+  public hasFramedCamera3D = false;
 
   // ── 3D Living Physics Buffers ────────────────────────────────────────────
   public ids: string[] = [];
@@ -69,7 +96,12 @@ export class GraphSimulationStore {
   public mass = new Float32Array(0);
   public degree = new Uint16Array(0);
   public phase = new Float32Array(0);
+  public clusterId = new Uint16Array(0);
   public edges: EdgeIndexPair[] = [];
+  public universeRadius = 14;
+  public maxDegree = 0;
+  public clusterCount = 0;
+  public highDegreeHubCount = 0;
 
   public simTimeSec = 0;
   public frameTick = 0;
@@ -94,6 +126,59 @@ export class GraphSimulationStore {
 
   public saveCamera3D(position: [number, number, number], target: [number, number, number]): void {
     this.camera3D = { position, target };
+    this.hasFramedCamera3D = true;
+  }
+
+  /** Compute actual 3D bounding sphere and spacing metrics for fit-to-network framing & diagnostics. */
+  public computeBounds3D(): Sim3DBounds {
+    const count = this.ids.length;
+    if (count === 0 || this.pos.length < 3) {
+      return {
+        cx: 0,
+        cy: 0,
+        cz: 0,
+        radius: 10,
+        universeRadius: this.universeRadius,
+        maxDegree: this.maxDegree,
+        clusterCount: this.clusterCount,
+        avgSpacing: 0,
+      };
+    }
+    let sx = 0;
+    let sy = 0;
+    let sz = 0;
+    for (let i = 0; i < count; i += 1) {
+      const i3 = i * 3;
+      sx += this.pos[i3];
+      sy += this.pos[i3 + 1];
+      sz += this.pos[i3 + 2];
+    }
+    const cx = sx / count;
+    const cy = sy / count;
+    const cz = sz / count;
+    let maxR2 = 16;
+    for (let i = 0; i < count; i += 1) {
+      const i3 = i * 3;
+      const dx = this.pos[i3] - cx;
+      const dy = this.pos[i3 + 1] - cy;
+      const dz = this.pos[i3 + 2] - cz;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 > maxR2) maxR2 = d2;
+    }
+    const radius = Math.sqrt(maxR2);
+    // Approximate mean inter-node spacing in 3D volume: (Volume / N)^(1/3)
+    const vol = (4 / 3) * Math.PI * radius * radius * radius;
+    const avgSpacing = Number(Math.cbrt(vol / Math.max(1, count)).toFixed(2));
+    return {
+      cx,
+      cy,
+      cz,
+      radius,
+      universeRadius: this.universeRadius,
+      maxDegree: this.maxDegree,
+      clusterCount: this.clusterCount,
+      avgSpacing,
+    };
   }
 
   /**
@@ -113,8 +198,9 @@ export class GraphSimulationStore {
     const nextVel = new Float32Array(count * 3);
     const nextMass = new Float32Array(count);
     const nextPhase = new Float32Array(count);
+    const nextClusterId = new Uint16Array(count);
 
-    // Precompute degree per node for hub gravitational anchoring
+    // Precompute degree per node for hub gravitational anchoring & anti-starburst detection
     const degree = new Uint16Array(count);
     for (let i = 0; i < count; i += 1) {
       const id = nodes[i].id;
@@ -122,17 +208,32 @@ export class GraphSimulationStore {
       nextIndex.set(id, i);
     }
 
-    const nextEdges: EdgeIndexPair[] = [];
+    const rawEdges: Array<{ a: number; b: number; active: boolean }> = [];
     for (let e = 0; e < edges.length; e += 1) {
       const edge = edges[e];
       const a = nextIndex.get(edge.fromId);
       const b = nextIndex.get(edge.toId);
       if (a !== undefined && b !== undefined && a !== b) {
-        nextEdges.push({ a, b, active: edge.active });
+        rawEdges.push({ a, b, active: edge.active });
         degree[a] = Math.min(65535, degree[a] + 1);
         degree[b] = Math.min(65535, degree[b] + 1);
       }
     }
+
+    let maxDeg = 0;
+    let highHubCount = 0;
+    const HUB_THRESHOLD = 36;
+    for (let i = 0; i < count; i += 1) {
+      if (degree[i] > maxDeg) maxDeg = degree[i];
+      if (degree[i] >= HUB_THRESHOLD) highHubCount += 1;
+    }
+
+    const nextEdges: EdgeIndexPair[] = rawEdges.map((e) => ({
+      a: e.a,
+      b: e.b,
+      active: e.active,
+      highDegreeSpoke: degree[e.a] >= HUB_THRESHOLD || degree[e.b] >= HUB_THRESHOLD,
+    }));
 
     // Build neighbor lookup so genuinely new nodes spawn organically near their connected neighbors
     const neighborHint = new Map<number, number>();
@@ -144,8 +245,53 @@ export class GraphSimulationStore {
       }
     }
 
-    // Spread factor scales gracefully with graph size so thousands of nodes breathe in 3D
-    const radiusScale = count > 1500 ? 1.55 : count > 400 ? 1.25 : 1.0;
+    // Group nodes into semantic / category-domain pockets so clusters occupy
+    // distinct, well-separated regions across the adaptive 3D universe
+    const bucketKeys: string[] = new Array(count);
+    const bucketCounts = new Map<string, number>();
+    for (let i = 0; i < count; i += 1) {
+      const n = nodes[i];
+      const rawCat =
+        (n.raw && typeof n.raw === "object" && "category" in n.raw && typeof (n.raw as { category?: unknown }).category === "string"
+          ? (n.raw as { category: string }).category
+          : "") || n.kind;
+      // Split very large categories into organic sub-pockets to prevent radial starbursts
+      const subPocket = Math.floor(hashUnit(n.id, 19) * 5);
+      const key = `${rawCat}:${subPocket}`;
+      bucketKeys[i] = key;
+      bucketCounts.set(key, (bucketCounts.get(key) ?? 0) + 1);
+    }
+
+    const uniqueBuckets = Array.from(bucketCounts.keys()).sort();
+    const bucketToIdx = new Map<string, number>();
+    uniqueBuckets.forEach((k, idx) => bucketToIdx.set(k, idx));
+
+    const universeR = computeAdaptiveUniverseRadius(count);
+    this.universeRadius = universeR;
+    this.maxDegree = maxDeg;
+    this.clusterCount = uniqueBuckets.length;
+    this.highDegreeHubCount = highHubCount;
+
+    // Distribute cluster anchors evenly across a 3D golden-angle Fibonacci volume
+    // so small clusters never disappear beside huge hubs
+    const clusterAnchors = new Map<string, [number, number, number, number]>();
+    const totalClusters = Math.max(1, uniqueBuckets.length);
+    uniqueBuckets.forEach((key, idx) => {
+      const cCount = bucketCounts.get(key) ?? 1;
+      const y = totalClusters === 1 ? 0 : 1 - (idx / (totalClusters - 1)) * 2;
+      const rPlane = Math.sqrt(Math.max(0, 1 - y * y));
+      const goldenAngle = idx * 2.399963229728653;
+      // Large clusters sit slightly closer to mid-volume with bigger territory; small clusters sit cleanly separated
+      const radialFrac = 0.42 + 0.42 * hashUnit(key, 53);
+      const anchorDist = universeR * radialFrac;
+      const pocketR = Math.max(2.2, Math.min(universeR * 0.34, 1.8 + 0.72 * Math.cbrt(cCount) * 1.45));
+      clusterAnchors.set(key, [
+        Math.cos(goldenAngle) * rPlane * anchorDist,
+        y * anchorDist * 0.78,
+        Math.sin(goldenAngle) * rPlane * anchorDist,
+        pocketR,
+      ]);
+    });
 
     for (let i = 0; i < count; i += 1) {
       const node = nodes[i];
@@ -154,6 +300,7 @@ export class GraphSimulationStore {
 
       nextMass[i] = 1.0 + Math.log2(1 + degree[i]) * 0.65 + (node.kind === "causal" ? 0.5 : 0);
       nextPhase[i] = hashUnit(node.id, 17) * Math.PI * 2;
+      nextClusterId[i] = bucketToIdx.get(bucketKeys[i]) ?? 0;
 
       if (oldIdx !== undefined) {
         const o3 = oldIdx * 3;
@@ -176,24 +323,21 @@ export class GraphSimulationStore {
         nextVel[i3 + 1] = prevVel[n3 + 1] * 0.6;
         nextVel[i3 + 2] = prevVel[n3 + 2] * 0.6;
       } else {
-        // Seed in genuine 3D spherical/layered constellation space (never flat!)
+        // Seed organically inside the node's assigned 3D sub-cluster territory (anti-starburst!)
+        const anchor = clusterAnchors.get(bucketKeys[i]) ?? [0, 0, 0, universeR * 0.45];
         const u = hashUnit(node.id, 31) * 2 - 1;
         const theta = hashUnit(node.id, 73) * Math.PI * 2;
-        const shellR = (2.6 + Math.pow(hashUnit(node.id, 97), 0.65) * 6.8) * radiusScale;
+        const shellR = Math.pow(hashUnit(node.id, 97), 0.55) * anchor[3];
         const sinPhi = Math.sqrt(Math.max(0, 1 - u * u));
-        // Blend deterministic initial layout hint with rich 3D depth separation
-        const hintX = Number.isFinite(node.position[0]) ? node.position[0] : 0;
-        const hintY = Number.isFinite(node.position[1]) ? node.position[1] : 0;
-        const hintZ = Number.isFinite(node.position[2]) ? node.position[2] : 0;
 
-        nextPos[i3] = hintX * 0.45 + shellR * sinPhi * Math.cos(theta) * 0.72;
-        nextPos[i3 + 1] = hintY * 0.45 + shellR * u * 0.65;
-        nextPos[i3 + 2] = hintZ * 0.55 + shellR * sinPhi * Math.sin(theta) * 0.78;
+        nextPos[i3] = anchor[0] + shellR * sinPhi * Math.cos(theta);
+        nextPos[i3 + 1] = anchor[1] + shellR * u * 0.85;
+        nextPos[i3 + 2] = anchor[2] + shellR * sinPhi * Math.sin(theta);
 
         // Gentle initial orbital tangent velocity so the universe is immediately alive
-        nextVel[i3] = -nextPos[i3 + 2] * 0.015;
-        nextVel[i3 + 1] = (hashUnit(node.id, 131) - 0.5) * 0.04;
-        nextVel[i3 + 2] = nextPos[i3] * 0.015;
+        nextVel[i3] = -nextPos[i3 + 2] * 0.008;
+        nextVel[i3 + 1] = (hashUnit(node.id, 131) - 0.5) * 0.03;
+        nextVel[i3 + 2] = nextPos[i3] * 0.008;
       }
     }
 
@@ -204,6 +348,7 @@ export class GraphSimulationStore {
     this.mass = nextMass;
     this.degree = degree;
     this.phase = nextPhase;
+    this.clusterId = nextClusterId;
     this.edges = nextEdges;
   }
 
@@ -219,7 +364,17 @@ export class GraphSimulationStore {
     const t0 = typeof performance !== "undefined" ? performance.now() : 0;
     const count = this.ids.length;
     if (count === 0) {
-      return { nodeCount: 0, edgeCount: 0, simTimeSec: this.simTimeSec, lastStepMs: 0, tier: "full" };
+      return {
+        nodeCount: 0,
+        edgeCount: 0,
+        simTimeSec: this.simTimeSec,
+        lastStepMs: 0,
+        tier: "full",
+        universeRadius: this.universeRadius,
+        maxDegree: 0,
+        clusterCount: 0,
+        highDegreeHubCount: 0,
+      };
     }
 
     const FIXED_DT = 1 / 60;
@@ -240,8 +395,9 @@ export class GraphSimulationStore {
     const mass = this.mass;
     const phase = this.phase;
 
-    // 1. Rebuild O(N) 3D spatial hash grid (cell size = 2.4 world units)
-    const invCell = 1 / 2.4;
+    // 1. Rebuild O(N) 3D spatial hash grid with cell size scaled to adaptive universe radius
+    const cellSize = Math.max(2.6, this.universeRadius * 0.13);
+    const invCell = 1 / cellSize;
     this.cellMap.clear();
     for (let i = 0; i < count; i += 1) {
       const i3 = i * 3;
@@ -257,10 +413,11 @@ export class GraphSimulationStore {
       if (list.length < 24) list.push(i);
     }
 
-    // 2. Local spatial-hash repulsion + center gravity + gentle organic orbital swirl
-    const repulsionStrength = count > 2000 ? 0.52 : 0.72;
-    const centerPull = count > 2000 ? 0.022 : 0.032;
-    const maxRadius = count > 2000 ? 15.5 : 11.5;
+    // 2. Local spatial-hash repulsion + gentle center gravity + organic orbital swirl
+    const repulsionStrength = count > 2000 ? 0.92 : 0.85;
+    const repulsionCutoffSq = cellSize * cellSize * 1.45;
+    const centerPull = 0.012 / Math.max(1, this.universeRadius / 14);
+    const maxRadius = this.universeRadius;
     const selectedIdx = selectedNodeId ? this.idToIndex.get(selectedNodeId) ?? -1 : -1;
 
     for (let i = bucketOffset; i < count; i += stride) {
@@ -302,8 +459,8 @@ export class GraphSimulationStore {
               const dx = px - pos[j3];
               const dy = py - pos[j3 + 1];
               const dz = pz - pos[j3 + 2];
-              const d2 = dx * dx + dy * dy + dz * dz + 0.14;
-              if (d2 < 6.2) {
+              const d2 = dx * dx + dy * dy + dz * dz + 0.16;
+              if (d2 < repulsionCutoffSq) {
                 const f = (repulsionStrength * mass[j]) / (d2 * Math.sqrt(d2));
                 fx += dx * f;
                 fy += dy * f;
@@ -328,20 +485,23 @@ export class GraphSimulationStore {
       vel[i3 + 2] += fz * invMass;
     }
 
-    // 3. Spring-damper attraction along real knowledge edges (keeps clusters organically coherent)
+    // 3. Spring-damper attraction along real knowledge edges (anti-starburst: high-degree hub spokes use softer, wider rest lengths)
     const edges = this.edges;
-    const restLen = 2.15;
-    const springK = 0.16;
+    const restLen = Math.max(2.4, this.universeRadius * 0.12);
+    const hubSpokeRestLen = Math.max(4.6, this.universeRadius * 0.24);
+    const springK = 0.14;
     for (let e = 0; e < edges.length; e += 1) {
-      const { a, b, active } = edges[e];
+      const { a, b, active, highDegreeSpoke } = edges[e];
       const a3 = a * 3;
       const b3 = b * 3;
       const dx = pos[b3] - pos[a3];
       const dy = pos[b3 + 1] - pos[a3 + 1];
       const dz = pos[b3 + 2] - pos[a3 + 2];
       const dist = Math.sqrt(dx * dx + dy * dy + dz * dz) + 1e-4;
-      const targetLen = active || a === selectedIdx || b === selectedIdx ? 1.75 : restLen;
-      const pull = (dist - targetLen) * springK * (active ? 1.4 : 1.0) * dt;
+      const isFocusEdge = active || a === selectedIdx || b === selectedIdx;
+      const targetLen = isFocusEdge ? 2.1 : highDegreeSpoke ? hubSpokeRestLen : restLen;
+      const stiffness = isFocusEdge ? 1.35 : highDegreeSpoke ? 0.28 : 1.0;
+      const pull = (dist - targetLen) * springK * stiffness * dt;
       const nx = (dx / dist) * pull;
       const ny = (dy / dist) * pull;
       const nz = (dz / dist) * pull;
@@ -385,6 +545,10 @@ export class GraphSimulationStore {
       simTimeSec: this.simTimeSec,
       lastStepMs: this.lastStepMs,
       tier,
+      universeRadius: this.universeRadius,
+      maxDegree: this.maxDegree,
+      clusterCount: this.clusterCount,
+      highDegreeHubCount: this.highDegreeHubCount,
     };
   }
 }

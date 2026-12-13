@@ -57,11 +57,12 @@ const COLOR_RULE = new THREE.Color("#e2e8f0");
 const COLOR_SKILL = new THREE.Color("#38bdf8");
 const COLOR_NOTE = new THREE.Color("#a78bfa");
 const COLOR_DREAM = new THREE.Color("#c4b5fd");
-const COLOR_DIM = new THREE.Color("#252730");
+const COLOR_DIM = new THREE.Color("#334155");
 
 const EDGE_COLOR_ACTIVE = new THREE.Color("#60a5fa");
-const EDGE_COLOR_BASE = new THREE.Color("#334155");
-const EDGE_COLOR_DIM = new THREE.Color("#141824");
+const EDGE_COLOR_BASE = new THREE.Color("#475569");
+const EDGE_COLOR_SPOKE = new THREE.Color("#2b364a");
+const EDGE_COLOR_DIM = new THREE.Color("#1a2234");
 
 const MAX_PULSES = 42;
 
@@ -100,10 +101,20 @@ function AtmosphericStarfield() {
   );
 }
 
+interface DevDiagnostics3D extends Sim3DStats {
+  fps: number;
+  camDist: number;
+  renderedNodes: number;
+  renderedEdges: number;
+  bundledSpokes: number;
+  boundsRadius: number;
+  avgSpacing: number;
+}
+
 interface SceneProps extends Omit<NeuralConstellation3DProps, "onError"> {
   paused: boolean;
   resetSignal: number;
-  onDevStats?: (stats: Sim3DStats & { fps: number; camDist: number }) => void;
+  onDevStats?: (stats: DevDiagnostics3D) => void;
 }
 
 function ConstellationScene3D({
@@ -155,10 +166,22 @@ function ConstellationScene3D({
     return map;
   }, [nodes]);
 
-  // Sync live nodes & edges into the persistent singleton physics store
+  // Sync live nodes & edges into the persistent singleton physics store and auto-frame on first load
   React.useEffect(() => {
     graphSimulationStore.syncGraph3D(nodes, edges);
-  }, [nodes, edges]);
+    if (!graphSimulationStore.hasFramedCamera3D && nodes.length > 0) {
+      const b = graphSimulationStore.computeBounds3D();
+      const fitDist = Math.max(16, (b.radius / Math.sin((22.5 * Math.PI) / 180)) * 1.06);
+      const pos3: [number, number, number] = [b.cx, b.cy + fitDist * 0.24, b.cz + fitDist];
+      const tgt3: [number, number, number] = [b.cx, b.cy, b.cz];
+      camera.position.set(pos3[0], pos3[1], pos3[2]);
+      if (controlsRef.current) {
+        controlsRef.current.target.set(tgt3[0], tgt3[1], tgt3[2]);
+        controlsRef.current.update();
+      }
+      graphSimulationStore.saveCamera3D(pos3, tgt3);
+    }
+  }, [nodes, edges, camera]);
 
   // Restore persisted 3D camera position & target on mount
   React.useEffect(() => {
@@ -177,15 +200,19 @@ function ConstellationScene3D({
     };
   }, [camera]);
 
-  // Reset overview camera smoothly when requested
+  // Fit-to-network overview camera when Reset is requested
   React.useEffect(() => {
     if (resetSignal === 0) return;
-    camera.position.set(0, 3.8, 13.8);
+    const b = graphSimulationStore.computeBounds3D();
+    const fitDist = Math.max(16, (b.radius / Math.sin((22.5 * Math.PI) / 180)) * 1.06);
+    const pos3: [number, number, number] = [b.cx, b.cy + fitDist * 0.24, b.cz + fitDist];
+    const tgt3: [number, number, number] = [b.cx, b.cy, b.cz];
+    camera.position.set(pos3[0], pos3[1], pos3[2]);
     if (controlsRef.current) {
-      controlsRef.current.target.set(0, 0, 0);
+      controlsRef.current.target.set(tgt3[0], tgt3[1], tgt3[2]);
       controlsRef.current.update();
     }
-    graphSimulationStore.saveCamera3D([0, 3.8, 13.8], [0, 0, 0]);
+    graphSimulationStore.saveCamera3D(pos3, tgt3);
   }, [resetSignal, camera]);
 
   const focusNeighbors = React.useMemo(() => {
@@ -231,6 +258,10 @@ function ConstellationScene3D({
     const deg = graphSimulationStore.degree;
     const simEdges = graphSimulationStore.edges;
     const simT = graphSimulationStore.simTimeSec;
+    const targetVec = controlsRef.current?.target ?? smoothTarget.set(0, 0, 0);
+    const camDist = camera.position.distanceTo(targetVec);
+    // Distance-aware minimum legible scale so zoomed-out clusters & isolated nodes stay clearly visible without selection
+    const camScaleBoost = Math.max(1.0, Math.min(2.35, camDist / 22));
 
     // 1. Update each category's GPU InstancedMesh with degree-weighted visual hierarchy
     const updateBucket = (
@@ -250,11 +281,12 @@ function ConstellationScene3D({
         const isNeighbor = focusNeighbors ? focusNeighbors.has(node.id) : false;
 
         // Meaningful visual hierarchy driven by actual connection degree + category
-        const degBoost = 1 + Math.min(0.75, Math.log2(1 + (deg[i] || 0)) * 0.24);
+        const degBoost = 1 + Math.min(0.85, Math.log2(1 + (deg[i] || 0)) * 0.25);
         const scale =
           baseR *
           degBoost *
-          (isSel ? 1.55 : isHov || node.highlighted ? 1.35 : isNeighbor ? 1.18 : focusNeighbors ? 0.76 : 1.0);
+          camScaleBoost *
+          (isSel ? 1.55 : isHov || node.highlighted ? 1.35 : isNeighbor ? 1.18 : focusNeighbors ? 0.82 : 1.0);
 
         dummy.position.set(pos[i3], pos[i3 + 1], pos[i3 + 2]);
         if (spinRate > 0) {
@@ -309,18 +341,38 @@ function ConstellationScene3D({
       }
     }
 
-    // 4. Update live moving edge LineSegments (1 GPU draw call)
+    // 4. Update live moving edge LineSegments with anti-starburst multiscale LOD (1 GPU draw call)
     const posAttr = edgeGeometry.getAttribute("position") as THREE.BufferAttribute;
     const colAttr = edgeGeometry.getAttribute("color") as THREE.BufferAttribute;
+    let renderedEdges = 0;
+    let bundledSpokes = 0;
     if (posAttr && colAttr && simEdges.length > 0) {
       const pArr = posAttr.array as Float32Array;
       const cArr = colAttr.array as Float32Array;
-      const maxE = Math.min(simEdges.length, Math.floor(pArr.length / 6));
-      for (let e = 0; e < maxE; e += 1) {
+      const maxSlots = Math.floor(pArr.length / 6);
+      const overviewFar = camDist > graphSimulationStore.universeRadius * 1.15;
+      const overviewMid = camDist > graphSimulationStore.universeRadius * 0.65;
+      const spokeStride = overviewFar ? 8 : overviewMid ? 3 : 1;
+
+      for (let e = 0; e < simEdges.length && renderedEdges < maxSlots; e += 1) {
         const edge = simEdges[e];
+        const connectedToFocus =
+          edge.active ||
+          edge.a === selectedIdx ||
+          edge.b === selectedIdx ||
+          edge.a === hoveredIdx ||
+          edge.b === hoveredIdx;
+
+        // Visual anti-starburst LOD: aggregate high-degree hub spokes at far/mid overview
+        // while revealing full individual edges smoothly when zooming close or inspecting
+        if (edge.highDegreeSpoke && !connectedToFocus && spokeStride > 1 && e % spokeStride !== 0) {
+          bundledSpokes += 1;
+          continue;
+        }
+
         const a3 = edge.a * 3;
         const b3 = edge.b * 3;
-        const o = e * 6;
+        const o = renderedEdges * 6;
         pArr[o] = pos[a3];
         pArr[o + 1] = pos[a3 + 1];
         pArr[o + 2] = pos[a3 + 2];
@@ -328,27 +380,24 @@ function ConstellationScene3D({
         pArr[o + 4] = pos[b3 + 1];
         pArr[o + 5] = pos[b3 + 2];
 
-        const connectedToFocus =
-          edge.active ||
-          edge.a === selectedIdx ||
-          edge.b === selectedIdx ||
-          edge.a === hoveredIdx ||
-          edge.b === hoveredIdx;
         const col = connectedToFocus
           ? EDGE_COLOR_ACTIVE
           : hasDimming || focusNeighbors
             ? EDGE_COLOR_DIM
-            : EDGE_COLOR_BASE;
+            : edge.highDegreeSpoke
+              ? EDGE_COLOR_SPOKE
+              : EDGE_COLOR_BASE;
         cArr[o] = col.r;
         cArr[o + 1] = col.g;
         cArr[o + 2] = col.b;
         cArr[o + 3] = col.r;
         cArr[o + 4] = col.g;
         cArr[o + 5] = col.b;
+        renderedEdges += 1;
       }
       posAttr.needsUpdate = true;
       colAttr.needsUpdate = true;
-      edgeGeometry.setDrawRange(0, maxE * 2);
+      edgeGeometry.setDrawRange(0, renderedEdges * 2);
     }
 
     // 5. Synaptic energy pulses gliding along live active/important edges
@@ -396,11 +445,16 @@ function ConstellationScene3D({
       const now = performance.now();
       if (now - lastDiagEmitRef.current > 500) {
         lastDiagEmitRef.current = now;
-        const target = controlsRef.current?.target ?? new THREE.Vector3();
+        const b = graphSimulationStore.computeBounds3D();
         onDevStats({
           ...stats,
           fps: Math.round(1 / Math.max(0.001, delta)),
-          camDist: Number(camera.position.distanceTo(target).toFixed(1)),
+          camDist: Number(camDist.toFixed(1)),
+          renderedNodes: count,
+          renderedEdges,
+          bundledSpokes,
+          boundsRadius: Number(b.radius.toFixed(1)),
+          avgSpacing: b.avgSpacing,
         });
       }
     }
@@ -431,13 +485,13 @@ function ConstellationScene3D({
   return (
     <>
       <color attach="background" args={["#07080d"]} />
-      <fogExp2 attach="fog" args={["#07080d", 0.026]} />
+      <fogExp2 attach="fog" args={["#07080d", 0.0042]} />
 
       {/* Sculpted atmospheric 3-point lighting for dimensional depth */}
-      <ambientLight intensity={0.46} color="#cbd5e1" />
-      <directionalLight position={[10, 14, 10]} intensity={1.38} color="#f8fafc" />
-      <directionalLight position={[-12, -8, -10]} intensity={0.78} color="#60a5fa" />
-      <pointLight position={[0, 4, 8]} intensity={0.68} color="#93c5fd" distance={28} />
+      <ambientLight intensity={0.62} color="#cbd5e1" />
+      <directionalLight position={[24, 32, 24]} intensity={1.45} color="#f8fafc" />
+      <directionalLight position={[-28, -18, -24]} intensity={0.85} color="#60a5fa" />
+      <pointLight position={[0, 12, 20]} intensity={0.72} color="#93c5fd" distance={110} />
 
       <AtmosphericStarfield />
 
@@ -535,7 +589,7 @@ function ConstellationScene3D({
         enableDamping={!reducedMotion}
         dampingFactor={0.065}
         minDistance={3.2}
-        maxDistance={34}
+        maxDistance={Math.max(75, graphSimulationStore.universeRadius * 3.8)}
         onEnd={() => {
           const t = controlsRef.current?.target;
           graphSimulationStore.saveCamera3D(
@@ -552,7 +606,7 @@ export function NeuralConstellation3D(props: NeuralConstellation3DProps) {
   const { onError, ...sceneProps } = props;
   const [paused, setPaused] = React.useState(false);
   const [resetSignal, setResetSignal] = React.useState(0);
-  const [devStats, setDevStats] = React.useState<(Sim3DStats & { fps: number; camDist: number }) | null>(null);
+  const [devStats, setDevStats] = React.useState<DevDiagnostics3D | null>(null);
   const savedCam = graphSimulationStore.camera3D.position;
 
   return (
@@ -560,7 +614,7 @@ export function NeuralConstellation3D(props: NeuralConstellation3DProps) {
       <CanvasErrorBoundary onError={onError}>
         <Canvas
           dpr={[1, 2]}
-          camera={{ position: savedCam, fov: 45, near: 0.1, far: 120 }}
+          camera={{ position: savedCam, fov: 45, near: 0.1, far: 360 }}
           gl={{ antialias: true, powerPreference: "high-performance" }}
         >
           <ConstellationScene3D
@@ -596,9 +650,11 @@ export function NeuralConstellation3D(props: NeuralConstellation3DProps) {
 
       {/* Developer-Only Diagnostics HUD (stripped from production builds) */}
       {import.meta.env.DEV && devStats && (
-        <div className="pointer-events-none absolute top-14 left-3 z-10 rounded-lg border border-amber-400/25 bg-[#0b0d14]/85 px-2.5 py-1.5 font-mono text-[10px] text-amber-200/90 backdrop-blur-md">
-          DEV · {devStats.fps} FPS · {devStats.nodeCount}n/{devStats.edgeCount}e · {devStats.tier} ·{" "}
-          {devStats.lastStepMs.toFixed(2)}ms · z={devStats.camDist}
+        <div className="pointer-events-none absolute top-14 left-3 z-10 rounded-lg border border-amber-400/25 bg-[#0b0d14]/88 px-2.5 py-1.5 font-mono text-[10px] text-amber-200/90 backdrop-blur-md">
+          DEV · {devStats.fps} FPS · nodes {devStats.renderedNodes}/{devStats.nodeCount} · edges{" "}
+          {devStats.renderedEdges}/{devStats.edgeCount} (bundled {devStats.bundledSpokes}) · clusters{" "}
+          {devStats.clusterCount} · maxDeg {devStats.maxDegree} · R={devStats.boundsRadius}u · spacing{" "}
+          {devStats.avgSpacing}u · {devStats.tier} · {devStats.lastStepMs.toFixed(2)}ms · z={devStats.camDist}
         </div>
       )}
     </div>

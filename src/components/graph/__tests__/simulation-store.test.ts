@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import type { GraphEdge3D, GraphNode3D } from "@/components/graph/graph-layout";
-import { GraphSimulationStore } from "@/components/graph/graphSimulationStore";
+import { computeAdaptiveUniverseRadius, GraphSimulationStore } from "@/components/graph/graphSimulationStore";
+import { buildObsidianGraph } from "@/components/graph/obsidian-graph";
 
 function makeSyntheticGraph(nodeCount: number): { nodes: GraphNode3D[]; edges: GraphEdge3D[] } {
   const kinds: GraphNode3D["kind"][] = ["rule", "causal", "skill", "note", "dream"];
@@ -138,5 +139,87 @@ describe("GraphSimulationStore — Persistent Living 3D/2D Physics & Scaling Ben
     );
     expect(dist).toBeLessThan(2.5);
     expect(store.degree[0]).toBeGreaterThan(0);
+  });
+
+  it("expands adaptive spatial universe with graph size and prevents 2,351-link hub starburst collapse", () => {
+    expect(computeAdaptiveUniverseRadius(50)).toBeLessThan(computeAdaptiveUniverseRadius(500));
+    expect(computeAdaptiveUniverseRadius(500)).toBeLessThan(computeAdaptiveUniverseRadius(2500));
+    expect(computeAdaptiveUniverseRadius(2500)).toBeLessThan(computeAdaptiveUniverseRadius(5000));
+
+    // Build a realistic 2,351-link Engineering & Dev hub + small isolated cluster
+    const nodes: GraphNode3D[] = [];
+    const edges: GraphEdge3D[] = [];
+    nodes.push({
+      id: "hub-eng",
+      kind: "causal",
+      label: "Engineering & Dev",
+      sublabel: "hub",
+      position: [0, 0, 0],
+      highlighted: false,
+      dim: false,
+      raw: { category: "dev_tools" },
+    });
+    for (let i = 0; i < 2351; i += 1) {
+      nodes.push({
+        id: `eng-${i}`,
+        kind: i % 3 === 0 ? "skill" : "note",
+        label: `TypeScript Python Module ${i}`,
+        sublabel: "dev_tools",
+        position: [0, 0, 0],
+        highlighted: false,
+        dim: false,
+        raw: { category: "dev_tools" },
+      });
+      edges.push({
+        id: `e-eng-${i}`,
+        fromId: "hub-eng",
+        toId: `eng-${i}`,
+        from: [0, 0, 0],
+        to: [0, 0, 0],
+        relation: "contains",
+        confidence: 0.7,
+        active: false,
+      });
+    }
+    // Small separate cluster + isolated node
+    for (let i = 0; i < 12; i += 1) {
+      nodes.push({
+        id: `campus-${i}`,
+        kind: "rule",
+        label: `Kulon UNDIRA ${i}`,
+        sublabel: "campus",
+        position: [0, 0, 0],
+        highlighted: false,
+        dim: false,
+        raw: { category: "campus" },
+      });
+    }
+
+    const store = new GraphSimulationStore();
+    store.syncGraph3D(nodes, edges);
+    const stats = store.step3D(0.016);
+    const bounds = store.computeBounds3D();
+
+    expect(stats.highDegreeHubCount).toBeGreaterThanOrEqual(1);
+    expect(stats.maxDegree).toBe(2351);
+    expect(bounds.radius).toBeGreaterThan(25);
+    expect(bounds.avgSpacing).toBeGreaterThan(1.5);
+    expect(store.edges.every((e) => e.highDegreeSpoke)).toBe(true);
+
+    // 2D non-overlapping circle-packing separates the 2,351-node Engineering cluster from the 12-node Campus cluster
+    const built2D = buildObsidianGraph(nodes, edges, {
+      showHubs: true,
+      showCrossLinks: false,
+      visibleGroups: { hub: true, rule: true, causal: true, skill: true, dream: true, note: true },
+    });
+    const engHub = built2D.nodes.find((n) => n.id === "hub:engineering");
+    const campusHub = built2D.nodes.find((n) => n.id === "hub:campus");
+    expect(engHub).toBeDefined();
+    expect(campusHub).toBeDefined();
+    if (engHub && campusHub) {
+      const sep = Math.hypot(engHub.x - campusHub.x, engHub.y - campusHub.y);
+      // Must be well separated (> 600px apart) so the small cluster is never swallowed by the huge hub
+      expect(sep).toBeGreaterThan(600);
+    }
   });
 });

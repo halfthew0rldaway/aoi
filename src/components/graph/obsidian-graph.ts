@@ -593,7 +593,6 @@ export function buildObsidianGraph(
   const simEdges: ObsidianSimEdge[] = [];
   const nodeMap = new Map<string, ObsidianSimNode>();
   const edgeKeys = new Set<string>();
-  const layoutScale = Math.max(1, Math.sqrt(sourceNodes.length / 900));
   const nodeDomains = new Map<string, DomainDef>();
   const domainCounts = new Map<string, number>();
   for (const node of sourceNodes) {
@@ -603,24 +602,71 @@ export function buildObsidianGraph(
     domainCounts.set(domain.id, (domainCounts.get(domain.id) ?? 0) + 1);
   }
   const orderedDomains = DOMAIN_DEFS.filter((domain) => (domainCounts.get(domain.id) ?? 0) > 0);
-  // Organic cluster seeding: scatter domains & nodes using deterministic pseudo-random
-  // polar coordinates instead of a rigid circular ring or Fibonacci starburst.
-  const clusterCenters = new Map<string, { x: number; y: number; index: number; radius: number }>();
-  orderedDomains.forEach((domain, index) => {
+  // Adaptive non-overlapping domain circle-packing:
+  // Large domains (e.g. 2,351 nodes) receive proportional spatial territory
+  // while small clusters remain cleanly separated and discoverable.
+  const clusterCenters = new Map<string, { x: number; y: number; index: number; radius: number; count: number }>();
+  const sortedBySize = [...orderedDomains].sort(
+    (a, b) => (domainCounts.get(b.id) ?? 0) - (domainCounts.get(a.id) ?? 0),
+  );
+  const placed: Array<{ id: string; x: number; y: number; radius: number; index: number; count: number }> = [];
+  sortedBySize.forEach((domain, rank) => {
     const count = domainCounts.get(domain.id) ?? 1;
-    const clusterR = Math.min(240 * layoutScale, 36 + 13 * Math.sqrt(count));
-    const jitterAngle = hashAngle(domain.id + ":seed");
-    const jitterDist =
-      orderedDomains.length > 1
-        ? (95 + clusterR * 0.65) * (0.65 + (hashAngle(domain.id + ":r") / (Math.PI * 2)) * 0.7)
-        : 0;
-    clusterCenters.set(domain.id, {
-      x: Math.cos(jitterAngle) * jitterDist,
-      y: Math.sin(jitterAngle) * jitterDist,
-      index,
-      radius: clusterR,
-    });
+    // Density-aware radius with NO cramped 240px ceiling
+    const clusterR = Math.max(62, 46 + 20.5 * Math.sqrt(count));
+    const domainIdx = orderedDomains.findIndex((d) => d.id === domain.id);
+    if (rank === 0) {
+      placed.push({ id: domain.id, x: 0, y: 0, radius: clusterR, index: domainIdx, count });
+    } else {
+      // Spiral outward from origin until this cluster has clean margin from every placed cluster
+      const baseAngle = hashAngle(domain.id + ":pack");
+      let bestX = 0;
+      let bestY = 0;
+      let found = false;
+      for (let step = 1; step <= 180; step += 1) {
+        const angle = baseAngle + step * 0.52;
+        const dist = 70 + step * 26;
+        const cx = Math.cos(angle) * dist;
+        const cy = Math.sin(angle) * dist;
+        const overlaps = placed.some((p) => {
+          const minSep = p.radius + clusterR + 95;
+          const dx = cx - p.x;
+          const dy = cy - p.y;
+          return dx * dx + dy * dy < minSep * minSep;
+        });
+        if (!overlaps) {
+          bestX = cx;
+          bestY = cy;
+          found = true;
+          break;
+        }
+      }
+      if (!found) {
+        const fallbackDist = (placed[0]?.radius ?? 220) + clusterR + 180 + rank * 85;
+        bestX = Math.cos(baseAngle) * fallbackDist;
+        bestY = Math.sin(baseAngle) * fallbackDist;
+      }
+      placed.push({ id: domain.id, x: bestX, y: bestY, radius: clusterR, index: domainIdx, count });
+    }
   });
+  // Recenter packed clusters around (0, 0) for balanced global overview framing
+  if (placed.length > 1) {
+    let avgX = 0;
+    let avgY = 0;
+    for (const p of placed) {
+      avgX += p.x;
+      avgY += p.y;
+    }
+    avgX /= placed.length;
+    avgY /= placed.length;
+    for (const p of placed) {
+      p.x -= avgX;
+      p.y -= avgY;
+    }
+  }
+  for (const p of placed) {
+    clusterCenters.set(p.id, { x: p.x, y: p.y, index: p.index, radius: p.radius, count: p.count });
+  }
 
   const hasAnyDim = sourceNodes.some((n) => n.dim);
 
@@ -635,24 +681,46 @@ export function buildObsidianGraph(
     simEdges.push(edge);
   };
 
-  // 1. Add visible real nodes seeded organically around loose domain centroids
+  // 1. Add visible real nodes seeded into anti-starburst sub-pockets inside each domain territory
   for (const node of sourceNodes) {
     if (!config.visibleGroups[node.kind]) continue;
     const angle = hashAngle(node.id);
     const domain = nodeDomains.get(node.id);
     const center = domain && clusterCenters.get(domain.id);
-    const radialUnit = Math.sqrt((hashAngle(node.id + ":rad") / (Math.PI * 2)) || 0.15);
-    const spreadRadius = center
-      ? Math.max(18, center.radius * radialUnit)
-      : 110 + (hashAngle(node.id + ":d") / (Math.PI * 2)) * 180;
+    let sx = 0;
+    let sy = 0;
+    if (center) {
+      if (center.count > 90) {
+        // Partition huge domains (e.g. 2,351 nodes) into 7 organic satellite sub-pockets
+        // so nodes form readable subclusters instead of a single radial starburst
+        const pocketCount = Math.min(9, Math.max(5, Math.round(Math.sqrt(center.count) / 6)));
+        const pocketIdx = Math.floor((hashAngle(node.id + ":sub:" + node.kind) / (Math.PI * 2)) * pocketCount);
+        const pocketAngle = (pocketIdx / pocketCount) * Math.PI * 2 + hashAngle(domain.id + ":rot") * 0.35;
+        const pocketDist = center.radius * (0.34 + 0.36 * ((pocketIdx % 2) * 0.55 + 0.35));
+        const px = center.x + Math.cos(pocketAngle) * pocketDist;
+        const py = center.y + Math.sin(pocketAngle) * pocketDist;
+        const localR = (center.radius * 0.34) * Math.sqrt((hashAngle(node.id + ":rad") / (Math.PI * 2)) || 0.12);
+        sx = px + Math.cos(angle) * localR;
+        sy = py + Math.sin(angle) * localR;
+      } else {
+        const radialUnit = Math.sqrt((hashAngle(node.id + ":rad") / (Math.PI * 2)) || 0.15);
+        const spreadRadius = Math.max(22, center.radius * 0.88 * radialUnit);
+        sx = center.x + Math.cos(angle) * spreadRadius;
+        sy = center.y + Math.sin(angle) * spreadRadius;
+      }
+    } else {
+      const spreadRadius = 110 + (hashAngle(node.id + ":d") / (Math.PI * 2)) * 180;
+      sx = Math.cos(angle) * spreadRadius;
+      sy = Math.sin(angle) * spreadRadius;
+    }
 
     const simNode: ObsidianSimNode = {
       id: node.id,
       kind: node.kind,
       label: node.label,
       sublabel: node.sublabel,
-      x: (center?.x ?? 0) + Math.cos(angle) * spreadRadius,
-      y: (center?.y ?? 0) + Math.sin(angle) * spreadRadius,
+      x: sx,
+      y: sy,
       domainIndex: center?.index,
       driftPhase: angle,
       vx: 0,

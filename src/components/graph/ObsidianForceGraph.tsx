@@ -1262,10 +1262,11 @@ export function ObsidianForceGraph({
       // 1. Draw edges (pure monochrome ThinkingOrb hairlines with ambient causal pulses)
       for (let eIdx = 0; eIdx < visibleEdges.length; eIdx += 1) {
         const edge = visibleEdges[eIdx];
-        const src = lastPositions.get(edge.sourceId) ?? nodeById.get(edge.sourceId);
+        const sourceNode = nodeById.get(edge.sourceId);
+        const src = lastPositions.get(edge.sourceId) ?? sourceNode;
         const targetNode = nodeById.get(edge.targetId);
         const tgt = lastPositions.get(edge.targetId) ?? targetNode;
-        if (!src || !tgt || !targetNode) continue;
+        if (!src || !tgt || !sourceNode || !targetNode) continue;
         if (
           staticGraph &&
           (Math.max(src.x, tgt.x) < viewLeft ||
@@ -1285,13 +1286,22 @@ export function ObsidianForceGraph({
           || Math.abs(src.y - tgt.y) * cam.zoom > height * 0.34
         );
         const structural = edge.relation === "domain";
+        const isMassiveHubSpoke =
+          edge.synthetic &&
+          edge.relation === "contains" &&
+          (sourceNode.degree > 60 || targetNode.degree > 60);
+
         if (staticGraph && !structural && !edge.active && !isNeighborEdge) {
           const stride = Math.max(
-            distant ? 8 : 1,
-            Math.ceil(visibleEdges.length / (edge.synthetic ? edgeBudget * 0.6 : edgeBudget)),
+            isMassiveHubSpoke && cam.zoom < 0.85 ? 10 : distant ? 6 : 1,
+            Math.ceil(visibleEdges.length / (edge.synthetic ? edgeBudget * 0.65 : edgeBudget)),
             cam.zoom < 0.6 && edge.synthetic ? 4 : 1,
           );
           if (stride > 1 && eIdx % stride !== 0) continue;
+        } else if (isMassiveHubSpoke && !isNeighborEdge && cam.zoom < 0.72 && eIdx % 6 !== 0) {
+          // Visual anti-starburst bundling at overview zoom: show representative hub bridges
+          // while revealing individual spokes smoothly at closer zoom or inspection
+          continue;
         }
         let strokeColor: string;
         let lineWidth: number;
@@ -1305,13 +1315,14 @@ export function ObsidianForceGraph({
             : "rgba(244, 244, 245, 0.78)";
           lineWidth = (edge.synthetic ? 1.05 : 1.35) / cam.zoom;
         } else if (focusId !== null) {
-          strokeColor = "rgba(244, 244, 245, 0.035)";
+          strokeColor = "rgba(244, 244, 245, 0.045)";
           lineWidth = 0.7 / cam.zoom;
         } else {
-          strokeColor = structural ? "rgba(244, 244, 245, 0.27)"
-            : distant ? "rgba(244, 244, 245, 0.052)"
-              : edge.synthetic ? "rgba(244, 244, 245, 0.085)" : "rgba(244, 244, 245, 0.18)";
-          lineWidth = (edge.synthetic ? 0.75 : 1.0) / cam.zoom;
+          strokeColor = structural ? "rgba(148, 163, 184, 0.34)"
+            : isMassiveHubSpoke ? "rgba(148, 163, 184, 0.09)"
+              : distant ? "rgba(203, 213, 225, 0.12)"
+                : edge.synthetic ? "rgba(203, 213, 225, 0.14)" : "rgba(226, 232, 240, 0.28)";
+          lineWidth = (edge.synthetic ? 0.78 : 1.05) / cam.zoom;
         }
 
         if (edgePaths && !edge.active && !isNeighborEdge) {
@@ -1451,8 +1462,12 @@ export function ObsidianForceGraph({
         }
         if (alpha <= 0.01) continue;
 
+        // Ensure unselected nodes stay clearly legible across zoomed-out overviews
+        // (never invisible until selected)
+        const minLegibleWorldR = Math.min(8.5, 2.25 / Math.max(0.25, cam.zoom));
         const radius = staticGraph && !isFocused && !isCascade && node.kind !== "hub"
-          ? Math.min(node.radius, 3.6 / Math.sqrt(cam.zoom)) : node.radius;
+          ? Math.max(minLegibleWorldR, Math.min(node.radius, 4.8 / Math.sqrt(cam.zoom)))
+          : Math.max(minLegibleWorldR, node.radius);
         const drawR = radius * (1 + focusBlend * 0.22 + flashWeight * 0.35) * popScale;
         const nodeFillRgba = mixHexToRgba(baseHex, NEW_NODE_ACCENT, flashWeight, alpha);
 
