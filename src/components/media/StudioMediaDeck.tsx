@@ -394,7 +394,7 @@ export function StudioMediaDeck() {
                       </div>
 
                       <div className="overflow-hidden rounded-2xl border border-white/10 bg-black/80">
-                        <MediaEmbedFrame item={activeSlot.embed} variant="card" />
+                        <MediaEmbedFrame item={activeSlot.embed} variant="card" sourceModule="deck" />
                       </div>
 
                       {slots.length > 1 && (

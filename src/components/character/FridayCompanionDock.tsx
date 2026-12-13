@@ -924,6 +924,115 @@ export function FridayCompanionDock({
                       className="w-full accent-[var(--accent-signal)]"
                     />
                   </label>
+
+                  {import.meta.env.DEV && (
+                    <div className="border-t border-white/[0.08] pt-2.5 space-y-2">
+                      <p className="font-mono text-[10px] uppercase tracking-wider text-amber-300/90">
+                        Dev Event Simulator ({snap.currentModule} · gaze:{snap.activeGazeKind})
+                      </p>
+                      <div className="flex flex-wrap gap-1">
+                        {[
+                          {
+                            label: "YT Play",
+                            run: () =>
+                              controller.dispatchEvent({
+                                type: "media.state_changed",
+                                media: { mediaId: "sim-1", platform: "youtube", sourceModule: "deck", title: "Dev Tutorial", state: "playing", volume: 50, muted: false },
+                              }),
+                          },
+                          {
+                            label: "Vol 96%",
+                            run: () =>
+                              controller.dispatchEvent({
+                                type: "media.state_changed",
+                                media: { mediaId: "sim-1", platform: "youtube", sourceModule: "deck", title: "Dev Tutorial", state: "playing", volume: 96, previousVolume: 50, muted: false },
+                              }),
+                          },
+                          {
+                            label: "Vol 35%",
+                            run: () =>
+                              controller.dispatchEvent({
+                                type: "media.state_changed",
+                                media: { mediaId: "sim-1", platform: "youtube", sourceModule: "deck", title: "Dev Tutorial", state: "playing", volume: 35, previousVolume: 96, muted: false },
+                              }),
+                          },
+                          {
+                            label: "Mute",
+                            run: () =>
+                              controller.dispatchEvent({
+                                type: "media.state_changed",
+                                media: { mediaId: "sim-1", platform: "youtube", sourceModule: "deck", state: "playing", volume: 50, muted: true },
+                              }),
+                          },
+                          {
+                            label: "Pause",
+                            run: () =>
+                              controller.dispatchEvent({
+                                type: "media.state_changed",
+                                media: { mediaId: "sim-1", platform: "youtube", sourceModule: "deck", state: "paused", volume: 50, muted: false },
+                              }),
+                          },
+                          {
+                            label: "Seek",
+                            run: () =>
+                              controller.dispatchEvent({
+                                type: "media.state_changed",
+                                media: { mediaId: "sim-1", platform: "youtube", sourceModule: "deck", state: "seeking", volume: 50, muted: false },
+                              }),
+                          },
+                          {
+                            label: "Doc Open",
+                            run: () =>
+                              controller.dispatchEvent({
+                                type: "module.event",
+                                sourceModule: "drive",
+                                action: "document_opened",
+                                label: "Architecture.pdf",
+                              }),
+                          },
+                          {
+                            label: "Task Done",
+                            run: () =>
+                              controller.dispatchEvent({
+                                type: "module.event",
+                                sourceModule: "situation",
+                                action: "task_completed",
+                                label: "Deploy complete",
+                              }),
+                          },
+                          {
+                            label: "Alert",
+                            run: () =>
+                              controller.dispatchEvent({
+                                type: "module.event",
+                                sourceModule: "control",
+                                action: "notification_received",
+                                priority: "important",
+                                label: "Worker alert",
+                              }),
+                          },
+                        ].map((sim) => (
+                          <button
+                            key={sim.label}
+                            type="button"
+                            onClick={sim.run}
+                            className="rounded border border-white/[0.1] bg-[var(--surface-1)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] hover:border-amber-300/50 hover:text-white"
+                          >
+                            {sim.label}
+                          </button>
+                        ))}
+                      </div>
+                      {snap.recentTrace.length > 0 && (
+                        <div className="max-h-20 overflow-y-auto rounded bg-black/40 p-1.5 font-mono text-[9.5px] leading-tight text-[var(--text-muted)]">
+                          {snap.recentTrace.slice(-4).reverse().map((t, i) => (
+                            <div key={`${t.atMs}-${i}`} className="truncate">
+                              [{t.sourceModule}] {t.eventType} → {t.expression} ({t.decision})
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
             </div>

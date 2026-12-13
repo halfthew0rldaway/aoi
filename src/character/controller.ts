@@ -38,9 +38,26 @@ import {
   type MediaPlaybackSnapshot,
   type SpatialRect,
 } from "./mediaEngine";
+import {
+  MODULE_PERSONALITY_PROFILES,
+  resolveModuleActionReaction,
+  SessionBehaviorMemory,
+  type AoiModuleId,
+  type BehaviorTraceEntry,
+  type ModuleActionType,
+} from "./moduleContext";
 import { fridaySoundEngine, type FridaySoundEngine } from "./soundEngine";
 
-export type { ActiveVfxCue, BehaviorConfig, IdleStage, MediaPlaybackSnapshot, SpatialRect };
+export type {
+  ActiveVfxCue,
+  AoiModuleId,
+  BehaviorConfig,
+  BehaviorTraceEntry,
+  IdleStage,
+  MediaPlaybackSnapshot,
+  ModuleActionType,
+  SpatialRect,
+};
 
 export type CharacterState =
   | "idle"
@@ -157,6 +174,14 @@ export type MascotAppEvent =
   | { type: "article.hover_enter"; article: HoveredArticleTarget }
   | { type: "article.hover_leave"; articleId: string }
   | { type: "navigation.surface_changed"; surface: string }
+  | {
+      type: "module.event";
+      sourceModule: AoiModuleId;
+      action: ModuleActionType;
+      label?: string;
+      priority?: "low" | "normal" | "important";
+      rect?: SpatialRect;
+    }
   | { type: "media.state_changed"; media: MediaPlaybackSnapshot }
   | { type: "media.ended"; mediaId: string }
   | { type: "user.activity"; source?: string }
@@ -177,6 +202,9 @@ export interface CharacterControllerSnapshot {
   reactionsEnabled: boolean;
   activeVfx: ActiveVfxCue[];
   activeSequenceId: string | null;
+  currentModule: AoiModuleId;
+  activeGazeKind: GazeTargetKind;
+  recentTrace: BehaviorTraceEntry[];
 }
 
 type Listener = (snapshot: CharacterControllerSnapshot) => void;
@@ -217,6 +245,8 @@ export class FridayCharacterController {
   private soundEngine: FridaySoundEngine;
   private gazeResolver = new GazeResolver();
   private conversationEngine: ConversationAnimationEngine;
+  private sessionMemory = new SessionBehaviorMemory();
+  private currentModule: AoiModuleId = "chat";
   private movementIntent: MovementIntent = { mode: "default" };
   private activeMediaMood: ExpressionId | null = null;
   private tabVisible = true;
@@ -369,7 +399,21 @@ export class FridayCharacterController {
       reactionsEnabled: this.config.reactionsEnabled,
       activeVfx: [...this.activeVfx],
       activeSequenceId: this.activeSequence?.id ?? null,
+      currentModule: this.currentModule,
+      activeGazeKind: this.gazeResolver.getActiveKind(),
+      recentTrace: this.sessionMemory.getTrace(),
     };
+  }
+
+  private recordBehaviorTrace(eventType: string, sourceModule: string, decision: string): void {
+    this.sessionMemory.recordTrace({
+      atMs: this.nowFn(),
+      eventType,
+      sourceModule,
+      decision,
+      expression: this.expression,
+      sequenceId: this.activeSequence?.id ?? null,
+    });
   }
 
   public handleVisibilityChange(visible: boolean): void {
@@ -574,18 +618,78 @@ export class FridayCharacterController {
       case "navigation.surface_changed": {
         this.idleEngine.recordMeaningfulActivity(now);
         this.clearHoveredArticle();
+        const mod = (
+          event.surface in MODULE_PERSONALITY_PROFILES ? event.surface : "chat"
+        ) as AoiModuleId;
+        const changed = mod !== this.currentModule;
+        this.currentModule = mod;
         const { isFirstVisit } = this.idleEngine.recordSurfaceVisit(event.surface);
-        if (
-          this.config.reactionsEnabled &&
-          isFirstVisit &&
-          (this.state === "idle" || this.state === "sleepy")
-        ) {
-          this.transition("curious", {
-            expression: "curious",
-            durationMs: 2200,
-            note: `Exploring ${event.surface}`,
-          });
+        const rapidNavCount = changed ? this.sessionMemory.recordNavigation(now) : 0;
+
+        if (!this.config.reactionsEnabled) {
+          this.recordBehaviorTrace("navigation.surface_changed", mod, "Quiet mode (suppressed)");
+          this.emit();
+          return;
         }
+
+        // Playful dizzy/confused reaction if user rapidly bounces across 4+ modules within 10s
+        if (rapidNavCount >= 4 && !this.sessionMemory.isCoolingDown("rapid_nav", now)) {
+          this.sessionMemory.markCooldown("rapid_nav", 12_000, now);
+          this.transition("confused", {
+            expression: "confused",
+            durationMs: 2400,
+            note: "Lots of tab hopping!",
+          });
+          this.recordBehaviorTrace("navigation.surface_changed", mod, "Rapid navigation reaction");
+          return;
+        }
+
+        if (isFirstVisit && (this.state === "idle" || this.state === "sleepy")) {
+          const profile = MODULE_PERSONALITY_PROFILES[mod];
+          this.transition("curious", {
+            expression: profile.firstVisitExpression,
+            durationMs: 2200,
+            note: profile.defaultNote,
+          });
+          this.recordBehaviorTrace("navigation.surface_changed", mod, `First visit: ${profile.label}`);
+          return;
+        }
+
+        this.recordBehaviorTrace("navigation.surface_changed", mod, "Context updated (silent)");
+        this.emit();
+        return;
+      }
+      case "module.event": {
+        this.idleEngine.recordMeaningfulActivity(now);
+        if (!this.config.reactionsEnabled) {
+          this.recordBehaviorTrace(`module.${event.action}`, event.sourceModule, "Quiet mode");
+          return;
+        }
+        const cooldownKey = `mod:${event.sourceModule}:${event.action}`;
+        if (this.sessionMemory.isCoolingDown(cooldownKey, now)) {
+          this.recordBehaviorTrace(`module.${event.action}`, event.sourceModule, "Deduplicated (cooldown)");
+          return;
+        }
+        const spec = resolveModuleActionReaction(event.action, event.priority, event.label);
+        if (!spec) {
+          this.recordBehaviorTrace(`module.${event.action}`, event.sourceModule, "Low priority (ignored)");
+          return;
+        }
+        this.sessionMemory.markCooldown(cooldownKey, spec.cooldownMs, now);
+        const applied = this.transition(spec.state, {
+          expression: spec.expression,
+          durationMs: spec.durationMs,
+          force: event.priority === "important" && this.state !== "offline" && this.state !== "speaking",
+          note: spec.note,
+        });
+        if (applied && spec.sequenceId) {
+          this.triggerSequenceById(spec.sequenceId);
+        }
+        this.recordBehaviorTrace(
+          `module.${event.action}`,
+          event.sourceModule,
+          applied ? spec.note : "Deferred to higher-priority state",
+        );
         return;
       }
       case "media.ended": {
@@ -649,6 +753,14 @@ export class FridayCharacterController {
           force: forceReplaceLoud,
           note: decision.note,
         });
+        if (applied && decision.sequenceId) {
+          this.triggerSequenceById(decision.sequenceId);
+        }
+        this.recordBehaviorTrace(
+          `media.${media.state}`,
+          media.sourceModule || this.currentModule,
+          applied ? decision.note : "Media reaction deferred",
+        );
         if (!applied) {
           // Even if a higher-priority chat state owns the expression, emit updated spatial/loud flags
           this.emit();

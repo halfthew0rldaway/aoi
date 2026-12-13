@@ -1,6 +1,8 @@
 import * as React from "react";
 import { ArrowRight, Check, Pin, Play, Users } from "lucide-react";
 
+import { fridayCharacterController } from "@/character/controller";
+
 import {
   loadPinboardCards,
   savePinboardCards,
@@ -289,7 +291,15 @@ export function CouncilView({
         open={drawerOpen}
         verdict={verdict}
         onClose={handleCloseDrawer}
-        onTasksPushed={onTasksPushed}
+        onTasksPushed={() => {
+          fridayCharacterController.dispatchEvent({
+            type: "module.event",
+            sourceModule: "council",
+            action: "task_completed",
+            label: "Council tasks pushed",
+          });
+          onTasksPushed();
+        }}
         onAuthRequired={onAuthRequired}
       />
     </div>

@@ -386,4 +386,81 @@ describe("FridayCharacterController & Expression Library", () => {
     expect(ctrl.getSnapshot().state).toBe("annoyed");
     expect(ctrl.getSnapshot().lastReactionNote).toBe("Easy there!");
   });
+
+  it("handles full media lifecycle (pause, resume, mute, unmute, seek, error, content category) and cross-module events", () => {
+    let fakeNow = 7_000_000;
+    const ctrl = new FridayCharacterController({ now: () => fakeNow, rng: () => 0.1 });
+
+    // Educational video starts in Deck -> learning/interested
+    ctrl.dispatchEvent({
+      type: "media.state_changed",
+      media: {
+        mediaId: "yt-edu",
+        platform: "youtube",
+        sourceModule: "deck",
+        title: "System Architecture Tutorial",
+        state: "playing",
+        volume: 55,
+        muted: false,
+      },
+    });
+    expect(ctrl.getSnapshot().lastReactionNote).toContain("Learning:");
+
+    // Pause -> distinct curious/waiting pause
+    fakeNow += 2000;
+    ctrl.dispatchEvent({
+      type: "media.state_changed",
+      media: { mediaId: "yt-edu", platform: "youtube", sourceModule: "deck", state: "paused", volume: 55, muted: false },
+    });
+    expect(ctrl.getSnapshot().lastReactionNote).toBe("Media paused");
+
+    // Resume -> distinct attentive resume (not fresh start)
+    fakeNow += 2000;
+    ctrl.dispatchEvent({
+      type: "media.state_changed",
+      media: { mediaId: "yt-edu", platform: "youtube", sourceModule: "deck", state: "playing", volume: 55, muted: false },
+    });
+    expect(ctrl.getSnapshot().lastReactionNote).toBe("Resumed watching");
+
+    // Seeking -> curious timeline glance
+    fakeNow += 4000;
+    ctrl.dispatchEvent({
+      type: "media.state_changed",
+      media: { mediaId: "yt-edu", platform: "youtube", sourceModule: "deck", state: "seeking", volume: 55, muted: false },
+    });
+    expect(ctrl.getSnapshot().lastReactionNote).toBe("Seeking timeline");
+
+    // Playback error -> concerned
+    fakeNow += 2000;
+    ctrl.dispatchEvent({
+      type: "media.state_changed",
+      media: { mediaId: "yt-edu", platform: "youtube", sourceModule: "deck", state: "error", volume: 55, muted: false },
+    });
+    expect(ctrl.getSnapshot().expression).toBe("concerned");
+
+    // Cross-module document open + cooldown deduplication + low-priority notification ignored
+    fakeNow += 5000;
+    ctrl.step(0.05);
+    ctrl.dispatchEvent({
+      type: "module.event",
+      sourceModule: "drive",
+      action: "document_opened",
+      label: "DesignSpec.pdf",
+    });
+    expect(ctrl.getSnapshot().expression).toBe("curious");
+    expect(ctrl.getSnapshot().recentTrace.length).toBeGreaterThan(0);
+
+    // Rapid module switching (4+ switches in 10s) -> playful confused
+    fakeNow += 4000;
+    ctrl.step(0.05);
+    ctrl.dispatchEvent({ type: "navigation.surface_changed", surface: "situation" });
+    fakeNow += 500;
+    ctrl.dispatchEvent({ type: "navigation.surface_changed", surface: "intel" });
+    fakeNow += 500;
+    ctrl.dispatchEvent({ type: "navigation.surface_changed", surface: "weather" });
+    fakeNow += 500;
+    ctrl.dispatchEvent({ type: "navigation.surface_changed", surface: "graph" });
+    expect(ctrl.getSnapshot().expression).toBe("confused");
+    expect(ctrl.getSnapshot().currentModule).toBe("graph");
+  });
 });

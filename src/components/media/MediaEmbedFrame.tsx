@@ -18,6 +18,8 @@ export interface MediaEmbedFrameProps {
   variant?: "card" | "docked" | "drawer";
   /** Auto-play direct HTML5 audio/video (used in docked player). */
   autoPlayDirect?: boolean;
+  /** AOI source module hosting this player (chat, deck, docked, drawer). */
+  sourceModule?: string;
 }
 
 function isYouTubeItem(item: MediaEmbedItem): boolean {
@@ -28,7 +30,10 @@ export function MediaEmbedFrame({
   item,
   variant = "card",
   autoPlayDirect = false,
+  sourceModule,
 }: MediaEmbedFrameProps) {
+  const resolvedSource = sourceModule ?? (variant === "docked" ? "docked" : variant === "drawer" ? "drawer" : "chat");
+  const lastHtmlVolRef = React.useRef<number>(100);
   const [ytError, setYtError] = React.useState<YouTubeErrorInfo | null>(null);
   const [genericFailed, setGenericFailed] = React.useState(false);
   const [retryNonce, setRetryNonce] = React.useState(0);
@@ -54,6 +59,8 @@ export function MediaEmbedFrame({
     let attachedPlayer: YTPlayerInstance | null = null;
     let pollTimer: number | null = null;
     let lastPlaying = false;
+    let prevVol = 50;
+    let prevTime = -1;
 
     const stopVolumePoll = () => {
       if (pollTimer !== null) {
@@ -71,9 +78,9 @@ export function MediaEmbedFrame({
 
     const emitYouTubeState = (
       player: YTPlayerInstance,
-      state: "playing" | "paused" | "buffering" | "ended",
+      state: "playing" | "paused" | "buffering" | "seeking" | "ended" | "error",
     ) => {
-      let volume = 50;
+      let volume = prevVol;
       let muted = false;
       let playbackRate: number | undefined;
       let currentTime: number | undefined;
@@ -88,18 +95,35 @@ export function MediaEmbedFrame({
       } catch {
         // Ignore transient third-party iframe read failures
       }
+      const previousVolume = prevVol;
+      prevVol = volume;
+      // Detect timeline seeking jump during polling (> 2.6s jump between 1s ticks)
+      let effectiveState = state;
+      if (
+        state === "playing" &&
+        typeof currentTime === "number" &&
+        prevTime >= 0 &&
+        Math.abs(currentTime - prevTime) > 2.6
+      ) {
+        effectiveState = "seeking";
+      }
+      if (typeof currentTime === "number") prevTime = currentTime;
+
       fridayCharacterController.dispatchEvent({
         type: "media.state_changed",
         media: {
           mediaId: item.id,
           platform: item.platform,
+          sourceModule: resolvedSource,
           title: item.title,
-          state,
+          state: effectiveState,
           volume,
+          previousVolume,
           muted,
           playbackRate,
           currentTime,
           duration,
+          fullscreen: Boolean(typeof document !== "undefined" && document.fullscreenElement),
           rect: readRect(),
         },
       });
@@ -108,6 +132,19 @@ export function MediaEmbedFrame({
     const handleErrorCode = (code: number) => {
       if (cancelled || !Number.isInteger(code) || code <= 0) return;
       stopVolumePoll();
+      fridayCharacterController.dispatchEvent({
+        type: "media.state_changed",
+        media: {
+          mediaId: item.id,
+          platform: item.platform,
+          sourceModule: resolvedSource,
+          title: item.title,
+          state: "error",
+          volume: prevVol,
+          muted: false,
+          rect: readRect(),
+        },
+      });
       setYtError(getYouTubeErrorInfo(code));
     };
 
@@ -285,21 +322,27 @@ export function MediaEmbedFrame({
 
   const emitHtmlMediaEvent = (
     el: HTMLMediaElement,
-    state: "playing" | "paused" | "ended",
+    state: "playing" | "paused" | "seeking" | "seeked" | "ended" | "error",
   ) => {
     const r = el.getBoundingClientRect();
+    const vol = Math.round((Number.isFinite(el.volume) ? el.volume : 1) * 100);
+    const prevVol = lastHtmlVolRef.current;
+    lastHtmlVolRef.current = vol;
     fridayCharacterController.dispatchEvent({
       type: "media.state_changed",
       media: {
         mediaId: item.id,
         platform: item.platform,
+        sourceModule: resolvedSource,
         title: item.title,
         state,
-        volume: Math.round((Number.isFinite(el.volume) ? el.volume : 1) * 100),
+        volume: vol,
+        previousVolume: prevVol,
         muted: Boolean(el.muted),
         playbackRate: el.playbackRate,
         currentTime: el.currentTime,
         duration: Number.isFinite(el.duration) ? el.duration : undefined,
+        fullscreen: Boolean(typeof document !== "undefined" && document.fullscreenElement),
         rect: { left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height },
       },
     });
@@ -316,11 +359,19 @@ export function MediaEmbedFrame({
         src={item.embedUrl}
         onPlay={(e) => emitHtmlMediaEvent(e.currentTarget, "playing")}
         onPause={(e) => emitHtmlMediaEvent(e.currentTarget, "paused")}
+        onSeeking={(e) => emitHtmlMediaEvent(e.currentTarget, "seeking")}
+        onSeeked={(e) => emitHtmlMediaEvent(e.currentTarget, "seeked")}
+        onRateChange={(e) =>
+          emitHtmlMediaEvent(e.currentTarget, e.currentTarget.paused ? "paused" : "playing")
+        }
         onEnded={(e) => emitHtmlMediaEvent(e.currentTarget, "ended")}
         onVolumeChange={(e) =>
           emitHtmlMediaEvent(e.currentTarget, e.currentTarget.paused ? "paused" : "playing")
         }
-        onError={() => setGenericFailed(true)}
+        onError={(e) => {
+          emitHtmlMediaEvent(e.currentTarget, "error");
+          setGenericFailed(true);
+        }}
         className="aspect-video w-full rounded-lg bg-black"
       />
     );
@@ -336,11 +387,19 @@ export function MediaEmbedFrame({
         src={item.embedUrl}
         onPlay={(e) => emitHtmlMediaEvent(e.currentTarget, "playing")}
         onPause={(e) => emitHtmlMediaEvent(e.currentTarget, "paused")}
+        onSeeking={(e) => emitHtmlMediaEvent(e.currentTarget, "seeking")}
+        onSeeked={(e) => emitHtmlMediaEvent(e.currentTarget, "seeked")}
+        onRateChange={(e) =>
+          emitHtmlMediaEvent(e.currentTarget, e.currentTarget.paused ? "paused" : "playing")
+        }
         onEnded={(e) => emitHtmlMediaEvent(e.currentTarget, "ended")}
         onVolumeChange={(e) =>
           emitHtmlMediaEvent(e.currentTarget, e.currentTarget.paused ? "paused" : "playing")
         }
-        onError={() => setGenericFailed(true)}
+        onError={(e) => {
+          emitHtmlMediaEvent(e.currentTarget, "error");
+          setGenericFailed(true);
+        }}
         className="w-full"
       />
     );

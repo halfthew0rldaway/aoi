@@ -1,4 +1,5 @@
 import * as React from "react";
+import { fridayCharacterController } from "@/character/controller";
 import {
   Activity,
   AlertCircle,
@@ -352,6 +353,12 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday, folderTarget }: G
       return;
     }
     setPreviewFile(item);
+    fridayCharacterController.dispatchEvent({
+      type: "module.event",
+      sourceModule: "drive",
+      action: "document_opened",
+      label: item.name,
+    });
   };
 
   const handleCreateFolder = async (e: React.FormEvent) => {
