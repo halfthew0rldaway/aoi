@@ -29,6 +29,15 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
+import {
+  clampLatitude,
+  colorForLayer,
+  computeGridSpacingSq,
+  getRainViewerMaxZoom,
+  interpolateGridPoint,
+  isLayerOverzoomed,
+  normalizeLongitude,
+} from "@/components/weather/weatherField";
 import { ApiAuthError, nexusApi } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import type {
@@ -149,7 +158,7 @@ const LAYER_META: Record<
     label: "Temperature",
     unit: "°C",
     description: "2m surface air temperature distribution",
-    gradient: "linear-gradient(90deg, #3b82f6, #22d3ee, #eab308, #f97316, #ef4444)",
+    gradient: "linear-gradient(90deg, #2563eb, #0ea5e9, #14b8a6, #f59e0b, #f97316, #ef4444)",
     minLabel: "10°C",
     maxLabel: "38°C",
     icon: Thermometer,
@@ -206,163 +215,6 @@ function savePinnedLocations(items: PinnedLocation[]): void {
   }
 }
 
-function interpolateGridPoint(
-  points: WeatherGridPoint[],
-  lat: number,
-  lon: number,
-): {
-  windU: number;
-  windV: number;
-  windSpeed: number;
-  temp: number | null;
-  precip: number | null;
-  cloud: number | null;
-  pressure: number | null;
-  humidity: number | null;
-  uv: number | null;
-} {
-  let wSum = 0;
-  let uSum = 0;
-  let vSum = 0;
-  let spdSum = 0;
-  let tempSum = 0;
-  let tempW = 0;
-  let precSum = 0;
-  let precW = 0;
-  let cloudSum = 0;
-  let cloudW = 0;
-  let presSum = 0;
-  let presW = 0;
-  let humSum = 0;
-  let humW = 0;
-  let uvSum = 0;
-  let uvW = 0;
-
-  for (const pt of points) {
-    const dLat = pt.lat - lat;
-    const dLon = pt.lon - lon;
-    const distSq = dLat * dLat + dLon * dLon;
-    const w = 1 / (distSq + 0.08);
-    wSum += w;
-    if (pt.wind_speed_kmh !== null && pt.wind_direction_deg !== null) {
-      // Meteorological wind direction is "coming from", so flow vector points +180 deg
-      const rad = ((pt.wind_direction_deg + 180) * Math.PI) / 180;
-      uSum += Math.sin(rad) * pt.wind_speed_kmh * w;
-      vSum += Math.cos(rad) * pt.wind_speed_kmh * w;
-      spdSum += pt.wind_speed_kmh * w;
-    }
-    if (pt.temperature_c !== null) {
-      tempSum += pt.temperature_c * w;
-      tempW += w;
-    }
-    if (pt.precipitation_mm !== null) {
-      precSum += pt.precipitation_mm * w;
-      precW += w;
-    }
-    if (pt.cloud_cover_pct !== null) {
-      cloudSum += pt.cloud_cover_pct * w;
-      cloudW += w;
-    }
-    if (pt.pressure_msl_hpa !== null) {
-      presSum += pt.pressure_msl_hpa * w;
-      presW += w;
-    }
-    if (pt.humidity_pct !== null) {
-      humSum += pt.humidity_pct * w;
-      humW += w;
-    }
-    if (pt.uv_index !== null) {
-      uvSum += pt.uv_index * w;
-      uvW += w;
-    }
-  }
-
-  return {
-    windU: wSum ? uSum / wSum : 0,
-    windV: wSum ? vSum / wSum : 0,
-    windSpeed: wSum ? spdSum / wSum : 0,
-    temp: tempW ? tempSum / tempW : null,
-    precip: precW ? precSum / precW : null,
-    cloud: cloudW ? cloudSum / cloudW : null,
-    pressure: presW ? presSum / presW : null,
-    humidity: humW ? humSum / humW : null,
-    uv: uvW ? uvSum / uvW : null,
-  };
-}
-
-function lerpRamp(
-  t: number,
-  stops: ReadonlyArray<[number, number, number, number]>,
-): [number, number, number, number] {
-  const clamped = Math.max(0, Math.min(1, t));
-  const scaled = clamped * (stops.length - 1);
-  const idx = Math.min(stops.length - 2, Math.floor(scaled));
-  const f = scaled - idx;
-  const a = stops[idx];
-  const b = stops[idx + 1];
-  return [
-    Math.round(a[0] + (b[0] - a[0]) * f),
-    Math.round(a[1] + (b[1] - a[1]) * f),
-    Math.round(a[2] + (b[2] - a[2]) * f),
-    Math.round(a[3] + (b[3] - a[3]) * f),
-  ];
-}
-
-function colorForLayer(layer: WeatherLayerId, val: number): [number, number, number, number] {
-  if (layer === "temperature") {
-    return lerpRamp((val - 12) / 26, [
-      [37, 99, 235, 115],
-      [6, 182, 212, 110],
-      [34, 197, 94, 105],
-      [234, 179, 8, 115],
-      [249, 115, 22, 125],
-      [239, 68, 68, 135],
-    ]);
-  }
-  if (layer === "precipitation") {
-    if (val < 0.08) return [0, 0, 0, 0];
-    return lerpRamp(val / 12, [
-      [56, 189, 248, 65],
-      [37, 99, 235, 125],
-      [139, 92, 246, 155],
-      [236, 72, 153, 175],
-    ]);
-  }
-  if (layer === "clouds") {
-    return lerpRamp(val / 100, [
-      [148, 163, 184, 0],
-      [148, 163, 184, 55],
-      [226, 232, 240, 125],
-    ]);
-  }
-  if (layer === "pressure") {
-    return lerpRamp((val - 998) / 24, [
-      [99, 102, 241, 100],
-      [56, 189, 248, 70],
-      [148, 163, 184, 45],
-      [245, 158, 11, 85],
-    ]);
-  }
-  if (layer === "humidity") {
-    return lerpRamp((val - 30) / 70, [
-      [245, 158, 11, 70],
-      [34, 197, 94, 80],
-      [6, 182, 212, 95],
-      [37, 99, 235, 120],
-    ]);
-  }
-  if (layer === "uv") {
-    if (val < 0.5) return [0, 0, 0, 0];
-    return lerpRamp(val / 11, [
-      [34, 197, 94, 75],
-      [234, 179, 8, 105],
-      [249, 115, 22, 125],
-      [168, 85, 247, 145],
-    ]);
-  }
-  return [56, 189, 248, 60];
-}
-
 function formatOffsetLabel(offset: number): string {
   if (offset === 0) return "Now (0h)";
   return offset > 0 ? `+${offset}h` : `${offset}h`;
@@ -412,7 +264,11 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
   const [radarData, setRadarData] = React.useState<WeatherRadarResponse | null>(null);
   const [radarFrameIdx, setRadarFrameIdx] = React.useState<number>(0);
   const [alertsData, setAlertsData] = React.useState<WeatherAlertItem[]>([]);
+  const [mapZoom, setMapZoom] = React.useState<number>(6.2);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
+  const gridAbortRef = React.useRef<AbortController | null>(null);
+  const gridRequestIdRef = React.useRef<number>(0);
+  const prevBasemapRef = React.useRef<BasemapMode>(basemapMode);
 
   const activeFrame = React.useMemo(() => {
     const f = gridData?.frames?.[String(forecastOffset)];
@@ -471,16 +327,23 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
       }
     });
 
+    map.on("zoomend", () => {
+      setMapZoom(map.getZoom());
+    });
+
     map.on("click", (ev: maplibregl.MapMouseEvent) => {
       const { lat, lng } = ev.lngLat;
+      const cleanLat = clampLatitude(lat);
+      const cleanLon = normalizeLongitude(lng);
       setSelectedCoords({
-        lat: Number(lat.toFixed(4)),
-        lon: Number(lng.toFixed(4)),
-        label: `${lat.toFixed(3)}°, ${lng.toFixed(3)}°`,
+        lat: Number(cleanLat.toFixed(4)),
+        lon: Number(cleanLon.toFixed(4)),
+        label: `${cleanLat.toFixed(3)}°, ${cleanLon.toFixed(3)}°`,
       });
     });
 
     return () => {
+      gridAbortRef.current?.abort();
       marker.remove();
       map.remove();
       mapRef.current = null;
@@ -488,10 +351,11 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
     };
   }, []);
 
-  // Switch basemap style cleanly if basemapMode toggles
+  // Switch basemap style ONLY when user toggles basemapMode (avoids redundant style reload on mount)
   React.useEffect(() => {
     const map = mapRef.current;
-    if (!map) return;
+    if (!map || prevBasemapRef.current === basemapMode) return;
+    prevBasemapRef.current = basemapMode;
     if (basemapMode === "openfreemap") {
       map.setStyle("https://tiles.openfreemap.org/styles/dark");
     } else {
@@ -562,21 +426,25 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
     return () => controller.abort();
   }, []);
 
-  // Fetch atmospheric grid ONLY on viewport moveend (returns all -24h..+48h frames in one cached call)
+  // Fetch atmospheric grid ONLY on viewport moveend with strict AbortController & request-ID deduplication
   const loadViewportGrid = React.useCallback(
     (refresh = false) => {
       const map = mapRef.current;
       if (!map) return;
       const b = map.getBounds();
-      const north = Math.round(b.getNorth() * 2) / 2;
-      const south = Math.round(b.getSouth() * 2) / 2;
-      const east = Math.round(b.getEast() * 2) / 2;
-      const west = Math.round(b.getWest() * 2) / 2;
+      const north = clampLatitude(Math.round(b.getNorth() * 2) / 2);
+      const south = clampLatitude(Math.round(b.getSouth() * 2) / 2);
+      const east = normalizeLongitude(Math.round(b.getEast() * 2) / 2);
+      const west = normalizeLongitude(Math.round(b.getWest() * 2) / 2);
       const vKey = `${north}:${south}:${east}:${west}`;
       if (!refresh && vKey === lastViewportKeyRef.current) return;
       lastViewportKeyRef.current = vKey;
 
+      gridAbortRef.current?.abort();
       const controller = new AbortController();
+      gridAbortRef.current = controller;
+      const reqId = ++gridRequestIdRef.current;
+
       setGridLoading(true);
       nexusApi
         .fetchWeatherGrid(
@@ -592,15 +460,16 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
           controller.signal,
         )
         .then((res) => {
-          if (!controller.signal.aborted && res.ok) setGridData(res);
+          if (!controller.signal.aborted && reqId === gridRequestIdRef.current && res.ok) {
+            setGridData(res);
+          }
         })
         .catch((err) => {
-          if (!controller.signal.aborted) handleApiError(err);
+          if (!controller.signal.aborted && reqId === gridRequestIdRef.current) handleApiError(err);
         })
         .finally(() => {
-          if (!controller.signal.aborted) setGridLoading(false);
+          if (!controller.signal.aborted && reqId === gridRequestIdRef.current) setGridLoading(false);
         });
-      return () => controller.abort();
     },
     [handleApiError],
   );
@@ -646,17 +515,25 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
       if (map.getLayer(layerId)) map.removeLayer(layerId);
       if (map.getSource(sourceId)) map.removeSource(sourceId);
 
+      // Only attach RainViewer raster tiles to Live Radar, or Satellite IR Clouds at Now (0h).
+      // Precipitation uses Open-Meteo model precipitation (mm/h) across -24h..+48h so it stays
+      // temporally aligned and never renders RainViewer "Zoom Level Not Supported" tiles.
       const shouldShow =
-        (activeLayer === "radar" || activeLayer === "precipitation" || activeLayer === "clouds") &&
+        (activeLayer === "radar" || (activeLayer === "clouds" && forecastOffset === 0)) &&
         radarFrames.length > 0;
       if (!shouldShow) return;
       const frame = radarFrames[Math.min(radarFrameIdx, radarFrames.length - 1)];
       if (!frame?.tile_url) return;
 
+      // Enforce RainViewer's actual public tile maxzoom (z7 radar / z6 satellite IR)
+      // so MapLibre cleanly overzooms instead of requesting invalid tiles that return error PNGs!
+      const providerMaxZoom = getRainViewerMaxZoom(activeLayer);
       map.addSource(sourceId, {
         type: "raster",
         tiles: [frame.tile_url],
         tileSize: 256,
+        minzoom: 0,
+        maxzoom: providerMaxZoom,
         attribution: radarData?.attribution || "RainViewer",
       });
       map.addLayer({
@@ -664,15 +541,19 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
         type: "raster",
         source: sourceId,
         paint: {
-          "raster-opacity": activeLayer === "radar" ? 0.72 : 0.45,
-          "raster-fade-duration": 200,
+          "raster-opacity": activeLayer === "radar" ? 0.68 : 0.36,
+          "raster-fade-duration": 180,
+          "raster-resampling": "linear",
         },
       });
     };
 
     if (map.isStyleLoaded()) applyTileLayer();
-    else map.once("styledata", applyTileLayer);
-  }, [activeLayer, radarFrames, radarFrameIdx, radarData]);
+    map.on("style.load", applyTileLayer);
+    return () => {
+      map.off("style.load", applyTileLayer);
+    };
+  }, [activeLayer, forecastOffset, radarFrames, radarFrameIdx, radarData, basemapMode]);
 
   // Timeline auto-playback
   React.useEffect(() => {
@@ -722,21 +603,22 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
 
     const drawStaticScalarField = (w: number, h: number, layer: WeatherLayerId, points: WeatherGridPoint[]) => {
       if (layer === "wind" || layer === "radar" || points.length === 0 || !offCtx) return;
-      const cols = 88;
-      const rows = 52;
+      const cols = 120;
+      const rows = 72;
       if (offscreen.width !== cols || offscreen.height !== rows) {
         offscreen.width = cols;
         offscreen.height = rows;
       }
       const img = offCtx.createImageData(cols, rows);
       const scalarGrid: number[] = new Array(cols * rows).fill(Number.NaN);
+      const spacingSq = computeGridSpacingSq(points);
 
       for (let r = 0; r < rows; r++) {
         const py = ((r + 0.5) / rows) * h;
         for (let c = 0; c < cols; c++) {
           const px = ((c + 0.5) / cols) * w;
           const lngLat = map.unproject([px, py]);
-          const interp = interpolateGridPoint(points, lngLat.lat, lngLat.lng);
+          const interp = interpolateGridPoint(points, lngLat.lat, lngLat.lng, spacingSq);
           let val: number | null = null;
           if (layer === "temperature") val = interp.temp;
           else if (layer === "precipitation") val = interp.precip;
@@ -756,11 +638,11 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
       }
       offCtx.putImageData(img, 0, 0);
 
-      // Smooth blurred composite (zero grid seams!)
+      // Crisp bilinear composite (preserves geographic thermal & rainfall gradients without flat smear)
       ctx.save();
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = "high";
-      ctx.filter = "blur(10px)";
+      ctx.filter = "blur(3px)";
       ctx.drawImage(offscreen, 0, 0, w, h);
       ctx.restore();
 
@@ -1217,6 +1099,16 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
               <span>{layerMeta.maxLabel}</span>
             </div>
             <p className="mt-1 text-[11px] text-[var(--text-muted)]">{layerMeta.description}</p>
+            {isLayerOverzoomed(activeLayer, mapZoom) && (
+              <p className="mt-1.5 rounded bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-amber-300/90">
+                Native {activeLayer === "clouds" ? "satellite IR" : "radar"} max z{getRainViewerMaxZoom(activeLayer)} · overzoomed cleanly
+              </p>
+            )}
+            {activeLayer === "radar" && radarFrames.length === 0 && (
+              <p className="mt-1.5 rounded bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-amber-300/90">
+                Live radar feed unavailable — base map preserved
+              </p>
+            )}
           </div>
 
           {/* Bottom Timeline & Playback Control */}
