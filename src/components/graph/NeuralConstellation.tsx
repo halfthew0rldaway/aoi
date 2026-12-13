@@ -263,7 +263,9 @@ export function NeuralConstellation({
   );
   const [webglAvailable] = React.useState<boolean>(() => detectWebGLSupport());
   const [webglFailed, setWebglFailed] = React.useState(false);
-  const [viewMode, setViewMode] = React.useState<"obsidian" | "3d">("obsidian");
+  const [viewMode, setViewMode] = React.useState<"obsidian" | "3d">(() =>
+    detectWebGLSupport() ? "3d" : "obsidian",
+  );
 
   const canRender3D =
     webglAvailable && !webglFailed && nodes.length <= MAX_3D_GRAPH_NODES;

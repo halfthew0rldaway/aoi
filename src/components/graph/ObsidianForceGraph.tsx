@@ -2277,10 +2277,11 @@ export function ObsidianForceGraph({
               })}
             </div>
 
-            {/* Forces (Obsidian physics sliders) */}
+            {/* Physics sliders gated strictly to DEV diagnostics — production uses automatic adaptive physics */}
+            {import.meta.env.DEV && (
             <div className="space-y-2 pt-2.5">
               <div className="text-[11px] font-medium text-[#8e8e93]">
-                Forces
+                Dev Forces
               </div>
               <label className="block space-y-1">
                 <div className="flex justify-between font-mono-tabular text-[10px] text-[#8e8e93]">
@@ -2346,6 +2347,7 @@ export function ObsidianForceGraph({
                 />
               </label>
             </div>
+            )}
           </aside>
         )}
       </div>

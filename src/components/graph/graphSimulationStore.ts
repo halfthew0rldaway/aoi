@@ -67,12 +67,14 @@ export class GraphSimulationStore {
   public pos = new Float32Array(0);
   public vel = new Float32Array(0);
   public mass = new Float32Array(0);
+  public degree = new Uint16Array(0);
   public phase = new Float32Array(0);
   public edges: EdgeIndexPair[] = [];
 
   public simTimeSec = 0;
   public frameTick = 0;
   public lastStepMs = 0;
+  private accumulatorSec = 0;
   private cellMap = new Map<number, number[]>();
 
   public saveNodes2D(list: Array<{ id: string; x: number; y: number; vx: number; vy: number }>): void {
@@ -132,6 +134,16 @@ export class GraphSimulationStore {
       }
     }
 
+    // Build neighbor lookup so genuinely new nodes spawn organically near their connected neighbors
+    const neighborHint = new Map<number, number>();
+    for (const e of nextEdges) {
+      if (!prevIndex.has(nextIds[e.a]) && prevIndex.has(nextIds[e.b])) {
+        neighborHint.set(e.a, prevIndex.get(nextIds[e.b])!);
+      } else if (!prevIndex.has(nextIds[e.b]) && prevIndex.has(nextIds[e.a])) {
+        neighborHint.set(e.b, prevIndex.get(nextIds[e.a])!);
+      }
+    }
+
     // Spread factor scales gracefully with graph size so thousands of nodes breathe in 3D
     const radiusScale = count > 1500 ? 1.55 : count > 400 ? 1.25 : 1.0;
 
@@ -151,6 +163,18 @@ export class GraphSimulationStore {
         nextVel[i3] = prevVel[o3];
         nextVel[i3 + 1] = prevVel[o3 + 1];
         nextVel[i3 + 2] = prevVel[o3 + 2];
+      } else if (neighborHint.has(i)) {
+        // Relationship-aware integration: spawn gently near connected neighbor's live 3D position
+        const n3 = neighborHint.get(i)! * 3;
+        const a = hashUnit(node.id, 41) * Math.PI * 2;
+        const b = (hashUnit(node.id, 59) - 0.5) * Math.PI;
+        const dist = 1.75;
+        nextPos[i3] = prevPos[n3] + Math.cos(a) * Math.cos(b) * dist;
+        nextPos[i3 + 1] = prevPos[n3 + 1] + Math.sin(b) * dist;
+        nextPos[i3 + 2] = prevPos[n3 + 2] + Math.sin(a) * Math.cos(b) * dist;
+        nextVel[i3] = prevVel[n3] * 0.6;
+        nextVel[i3 + 1] = prevVel[n3 + 1] * 0.6;
+        nextVel[i3 + 2] = prevVel[n3 + 2] * 0.6;
       } else {
         // Seed in genuine 3D spherical/layered constellation space (never flat!)
         const u = hashUnit(node.id, 31) * 2 - 1;
@@ -178,6 +202,7 @@ export class GraphSimulationStore {
     this.pos = nextPos;
     this.vel = nextVel;
     this.mass = nextMass;
+    this.degree = degree;
     this.phase = nextPhase;
     this.edges = nextEdges;
   }
@@ -187,8 +212,8 @@ export class GraphSimulationStore {
   }
 
   /**
-   * Advances the living 3D gravitational simulation by `dtSec`.
-   * Uses O(N) spatial-hash repulsion + spring edges + orbital curl drift + adaptive interleaving.
+   * Advances the living 3D gravitational simulation using frame-rate-independent
+   * fixed-timestep integration (60 Hz) so 30 FPS and 120 FPS devices behave identically.
    */
   public step3D(dtSec: number, selectedNodeId?: string | null): Sim3DStats {
     const t0 = typeof performance !== "undefined" ? performance.now() : 0;
@@ -197,7 +222,11 @@ export class GraphSimulationStore {
       return { nodeCount: 0, edgeCount: 0, simTimeSec: this.simTimeSec, lastStepMs: 0, tier: "full" };
     }
 
-    const dt = Math.min(0.045, Math.max(0.004, dtSec));
+    const FIXED_DT = 1 / 60;
+    this.accumulatorSec = Math.min(FIXED_DT * 2.5, this.accumulatorSec + Math.min(0.06, Math.max(0.001, dtSec)));
+    const substeps = Math.max(1, Math.min(2, Math.floor(this.accumulatorSec / FIXED_DT) || 1));
+    this.accumulatorSec = Math.max(0, this.accumulatorSec - substeps * FIXED_DT);
+    const dt = FIXED_DT * substeps;
     this.simTimeSec += dt;
     this.frameTick += 1;
 

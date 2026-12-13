@@ -1,11 +1,12 @@
 import * as React from "react";
 import { Html, OrbitControls } from "@react-three/drei";
 import { Canvas, useFrame, useThree, type ThreeEvent } from "@react-three/fiber";
+import { Pause, Play, RotateCcw } from "lucide-react";
 import * as THREE from "three";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 
 import type { GraphEdge3D, GraphNode3D } from "@/components/graph/graph-layout";
-import { graphSimulationStore } from "@/components/graph/graphSimulationStore";
+import { graphSimulationStore, type Sim3DStats } from "@/components/graph/graphSimulationStore";
 
 interface NeuralConstellation3DProps {
   nodes: GraphNode3D[];
@@ -46,7 +47,9 @@ function truncateLabel(text: string, maxLength = 28): string {
   return text.length <= maxLength ? text : `${text.slice(0, maxLength - 1)}…`;
 }
 
-// Refined editorial neural palette (cohesive cobalt, ice, violet, warm silver — zero neon overload)
+type CategoryBucket = "rule" | "causal" | "skill" | "note" | "dream";
+
+// Refined editorial neural palette (cohesive cobalt, ice-cyan, lavender, satin silver)
 const COLOR_SELECTED = new THREE.Color("#60a5fa");
 const COLOR_NEIGHBOR = new THREE.Color("#93c5fd");
 const COLOR_CAUSAL = new THREE.Color("#7dd3fc");
@@ -54,7 +57,7 @@ const COLOR_RULE = new THREE.Color("#e2e8f0");
 const COLOR_SKILL = new THREE.Color("#38bdf8");
 const COLOR_NOTE = new THREE.Color("#a78bfa");
 const COLOR_DREAM = new THREE.Color("#c4b5fd");
-const COLOR_DIM = new THREE.Color("#27272f");
+const COLOR_DIM = new THREE.Color("#252730");
 
 const EDGE_COLOR_ACTIVE = new THREE.Color("#60a5fa");
 const EDGE_COLOR_BASE = new THREE.Color("#334155");
@@ -65,14 +68,13 @@ const MAX_PULSES = 42;
 /** Subtle atmospheric depth particles for spatial parallax without visual noise. */
 function AtmosphericStarfield() {
   const geo = React.useMemo(() => {
-    const count = 240;
+    const count = 220;
     const arr = new Float32Array(count * 3);
     for (let i = 0; i < count; i += 1) {
-      // Deterministic golden-angle spherical shell around the knowledge universe
       const y = 1 - (i / (count - 1)) * 2;
       const r = Math.sqrt(Math.max(0, 1 - y * y));
       const theta = i * 2.399963229728653;
-      const dist = 16 + ((i * 37) % 14);
+      const dist = 17 + ((i * 37) % 14);
       arr[i * 3] = Math.cos(theta) * r * dist;
       arr[i * 3 + 1] = y * dist * 0.78;
       arr[i * 3 + 2] = Math.sin(theta) * r * dist;
@@ -88,14 +90,20 @@ function AtmosphericStarfield() {
     <points geometry={geo}>
       <pointsMaterial
         color="#94a3b8"
-        size={0.07}
+        size={0.065}
         transparent
-        opacity={0.28}
+        opacity={0.24}
         sizeAttenuation
         depthWrite={false}
       />
     </points>
   );
+}
+
+interface SceneProps extends Omit<NeuralConstellation3DProps, "onError"> {
+  paused: boolean;
+  resetSignal: number;
+  onDevStats?: (stats: Sim3DStats & { fps: number; camDist: number }) => void;
 }
 
 function ConstellationScene3D({
@@ -104,24 +112,55 @@ function ConstellationScene3D({
   selectedNodeId,
   onSelectNode,
   reducedMotion,
-}: Omit<NeuralConstellation3DProps, "onError">) {
+  paused,
+  resetSignal,
+  onDevStats,
+}: SceneProps) {
   const { camera } = useThree();
   const controlsRef = React.useRef<OrbitControlsImpl | null>(null);
-  const instancedRef = React.useRef<THREE.InstancedMesh>(null);
   const haloRef = React.useRef<THREE.Mesh>(null);
   const pulsesRef = React.useRef<THREE.InstancedMesh>(null);
+
+  const ruleMeshRef = React.useRef<THREE.InstancedMesh>(null);
+  const causalMeshRef = React.useRef<THREE.InstancedMesh>(null);
+  const skillMeshRef = React.useRef<THREE.InstancedMesh>(null);
+  const noteMeshRef = React.useRef<THREE.InstancedMesh>(null);
+  const dreamMeshRef = React.useRef<THREE.InstancedMesh>(null);
+
   const [hoveredIdx, setHoveredIdx] = React.useState<number | null>(null);
   const [labelPos, setLabelPos] = React.useState<[number, number, number] | null>(null);
 
   const dummy = React.useMemo(() => new THREE.Object3D(), []);
   const pulseDummy = React.useMemo(() => new THREE.Object3D(), []);
+  const smoothTarget = React.useMemo(() => new THREE.Vector3(), []);
+  const lastDiagEmitRef = React.useRef<number>(0);
 
-  // Sync live nodes & edges into the persistent singleton physics store (preserves existing positions & velocities!)
+  // Partition nodes by semantic category so each category gets its own distinct 3D geometry
+  const buckets = React.useMemo(() => {
+    const map: Record<CategoryBucket, number[]> = {
+      rule: [],
+      causal: [],
+      skill: [],
+      note: [],
+      dream: [],
+    };
+    for (let i = 0; i < nodes.length; i += 1) {
+      const k = nodes[i].kind;
+      if (k === "causal") map.causal.push(i);
+      else if (k === "skill") map.skill.push(i);
+      else if (k === "note") map.note.push(i);
+      else if (k === "dream") map.dream.push(i);
+      else map.rule.push(i);
+    }
+    return map;
+  }, [nodes]);
+
+  // Sync live nodes & edges into the persistent singleton physics store
   React.useEffect(() => {
     graphSimulationStore.syncGraph3D(nodes, edges);
   }, [nodes, edges]);
 
-  // Restore persisted 3D camera position & target on mount so returning to Neural Graph never resets camera
+  // Restore persisted 3D camera position & target on mount
   React.useEffect(() => {
     const saved = graphSimulationStore.camera3D;
     camera.position.set(saved.position[0], saved.position[1], saved.position[2]);
@@ -138,7 +177,17 @@ function ConstellationScene3D({
     };
   }, [camera]);
 
-  // Precompute neighbor set for selected/hovered node emphasis (preserves actual semantic edges)
+  // Reset overview camera smoothly when requested
+  React.useEffect(() => {
+    if (resetSignal === 0) return;
+    camera.position.set(0, 3.8, 13.8);
+    if (controlsRef.current) {
+      controlsRef.current.target.set(0, 0, 0);
+      controlsRef.current.update();
+    }
+    graphSimulationStore.saveCamera3D([0, 3.8, 13.8], [0, 0, 0]);
+  }, [resetSignal, camera]);
+
   const focusNeighbors = React.useMemo(() => {
     const focusId = selectedNodeId ?? (hoveredIdx !== null ? nodes[hoveredIdx]?.id : null);
     if (!focusId) return null;
@@ -150,7 +199,6 @@ function ConstellationScene3D({
     return set;
   }, [selectedNodeId, hoveredIdx, nodes, edges]);
 
-  // Pre-allocate single GPU LineSegments geometry for all moving edges
   const edgeGeometry = React.useMemo(() => {
     const count = Math.max(1, edges.length);
     const positions = new Float32Array(count * 6);
@@ -169,50 +217,54 @@ function ConstellationScene3D({
     [selectedNodeId, nodes],
   );
 
-  // Per-frame living gravitational physics + zero-allocation InstancedMesh & LineSegments sync
+  // Per-frame fixed-timestep living physics + 5 category-distinct GPU InstancedMeshes
   useFrame((_, delta) => {
     const count = nodes.length;
     if (count === 0) return;
 
-    if (!reducedMotion) {
-      graphSimulationStore.step3D(delta, selectedNodeId);
+    let stats: Sim3DStats | null = null;
+    if (!reducedMotion && !paused) {
+      stats = graphSimulationStore.step3D(delta, selectedNodeId);
     }
 
     const pos = graphSimulationStore.pos;
+    const deg = graphSimulationStore.degree;
     const simEdges = graphSimulationStore.edges;
-    const mesh = instancedRef.current;
+    const simT = graphSimulationStore.simTimeSec;
 
-    // 1. Update all node transforms & semantic colors in 1 GPU InstancedMesh
-    if (mesh && pos.length >= count * 3) {
-      for (let i = 0; i < count; i += 1) {
+    // 1. Update each category's GPU InstancedMesh with degree-weighted visual hierarchy
+    const updateBucket = (
+      mesh: THREE.InstancedMesh | null,
+      indices: number[],
+      baseColor: THREE.Color,
+      baseR: number,
+      spinRate: number,
+    ) => {
+      if (!mesh || indices.length === 0 || pos.length < count * 3) return;
+      for (let local = 0; local < indices.length; local += 1) {
+        const i = indices[local];
         const node = nodes[i];
         const i3 = i * 3;
         const isSel = i === selectedIdx;
         const isHov = i === hoveredIdx;
         const isNeighbor = focusNeighbors ? focusNeighbors.has(node.id) : false;
 
-        const baseR =
-          node.kind === "causal"
-            ? 0.21
-            : node.kind === "rule"
-              ? 0.15
-              : node.kind === "skill"
-                ? 0.145
-                : 0.125;
-        const scale = isSel
-          ? baseR * 1.65
-          : isHov || node.highlighted
-            ? baseR * 1.4
-            : isNeighbor
-              ? baseR * 1.2
-              : focusNeighbors
-                ? baseR * 0.78
-                : baseR;
+        // Meaningful visual hierarchy driven by actual connection degree + category
+        const degBoost = 1 + Math.min(0.75, Math.log2(1 + (deg[i] || 0)) * 0.24);
+        const scale =
+          baseR *
+          degBoost *
+          (isSel ? 1.55 : isHov || node.highlighted ? 1.35 : isNeighbor ? 1.18 : focusNeighbors ? 0.76 : 1.0);
 
         dummy.position.set(pos[i3], pos[i3 + 1], pos[i3 + 2]);
+        if (spinRate > 0) {
+          dummy.rotation.set(simT * spinRate + i * 0.2, simT * spinRate * 0.8 + i * 0.3, 0);
+        } else {
+          dummy.rotation.set(0, 0, 0);
+        }
         dummy.scale.setScalar(scale);
         dummy.updateMatrix();
-        mesh.setMatrixAt(i, dummy.matrix);
+        mesh.setMatrixAt(local, dummy.matrix);
 
         const col = isSel || node.highlighted
           ? COLOR_SELECTED
@@ -220,22 +272,29 @@ function ConstellationScene3D({
             ? COLOR_NEIGHBOR
             : node.dim || (focusNeighbors && !isNeighbor)
               ? COLOR_DIM
-              : node.kind === "causal"
-                ? COLOR_CAUSAL
-                : node.kind === "note"
-                  ? COLOR_NOTE
-                  : node.kind === "skill"
-                    ? COLOR_SKILL
-                    : node.kind === "dream"
-                      ? COLOR_DREAM
-                      : COLOR_RULE;
-        mesh.setColorAt(i, col);
+              : baseColor;
+        mesh.setColorAt(local, col);
       }
+      mesh.count = indices.length;
       mesh.instanceMatrix.needsUpdate = true;
       if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    };
+
+    updateBucket(ruleMeshRef.current, buckets.rule, COLOR_RULE, 0.145, 0);
+    updateBucket(causalMeshRef.current, buckets.causal, COLOR_CAUSAL, 0.22, 0.22);
+    updateBucket(skillMeshRef.current, buckets.skill, COLOR_SKILL, 0.175, 0.3);
+    updateBucket(noteMeshRef.current, buckets.note, COLOR_NOTE, 0.165, 0.14);
+    updateBucket(dreamMeshRef.current, buckets.dream, COLOR_DREAM, 0.17, 0.25);
+
+    // 2. Smoothly focus OrbitControls target toward selected node (never interrupts physics!)
+    if (selectedIdx >= 0 && controlsRef.current && pos.length > selectedIdx * 3 + 2) {
+      const s3 = selectedIdx * 3;
+      smoothTarget.set(pos[s3], pos[s3 + 1], pos[s3 + 2]);
+      controlsRef.current.target.lerp(smoothTarget, Math.min(1, delta * 3.5));
+      controlsRef.current.update();
     }
 
-    // 2. Update selected node subtle halo ring
+    // 3. Restrained orbital halo ring around selected / hovered node
     if (haloRef.current) {
       const targetIdx = selectedIdx >= 0 ? selectedIdx : hoveredIdx ?? -1;
       if (targetIdx >= 0 && pos.length > targetIdx * 3 + 2) {
@@ -243,14 +302,14 @@ function ConstellationScene3D({
         haloRef.current.visible = true;
         haloRef.current.position.set(pos[t3], pos[t3 + 1], pos[t3 + 2]);
         haloRef.current.lookAt(camera.position);
-        const pulse = 1 + Math.sin(graphSimulationStore.simTimeSec * 2.8) * 0.08;
+        const pulse = 1 + Math.sin(simT * 2.6) * 0.08;
         haloRef.current.scale.setScalar(pulse);
       } else {
         haloRef.current.visible = false;
       }
     }
 
-    // 3. Update live moving edge LineSegments in-place (1 GPU draw call)
+    // 4. Update live moving edge LineSegments (1 GPU draw call)
     const posAttr = edgeGeometry.getAttribute("position") as THREE.BufferAttribute;
     const colAttr = edgeGeometry.getAttribute("color") as THREE.BufferAttribute;
     if (posAttr && colAttr && simEdges.length > 0) {
@@ -292,23 +351,23 @@ function ConstellationScene3D({
       edgeGeometry.setDrawRange(0, maxE * 2);
     }
 
-    // 4. Synaptic energy pulses gliding along live moving edges (capped to MAX_PULSES)
+    // 5. Synaptic energy pulses gliding along live active/important edges
     const pMesh = pulsesRef.current;
-    if (pMesh && !reducedMotion && simEdges.length > 0) {
+    if (pMesh && !reducedMotion && !paused && simEdges.length > 0) {
       const pulseCount = Math.min(MAX_PULSES, simEdges.length);
       const stride = Math.max(1, Math.floor(simEdges.length / pulseCount));
       for (let p = 0; p < pulseCount; p += 1) {
         const edge = simEdges[(p * stride) % simEdges.length];
         const a3 = edge.a * 3;
         const b3 = edge.b * 3;
-        const speed = edge.active ? 0.45 : 0.22;
-        const frac = ((graphSimulationStore.simTimeSec * speed + p * 0.23) % 1 + 1) % 1;
+        const speed = edge.active ? 0.44 : 0.2;
+        const frac = ((simT * speed + p * 0.23) % 1 + 1) % 1;
         pulseDummy.position.set(
           pos[a3] + (pos[b3] - pos[a3]) * frac,
           pos[a3 + 1] + (pos[b3 + 1] - pos[a3 + 1]) * frac,
           pos[a3 + 2] + (pos[b3 + 2] - pos[a3 + 2]) * frac,
         );
-        pulseDummy.scale.setScalar(edge.active ? 0.068 : 0.042);
+        pulseDummy.scale.setScalar(edge.active ? 0.064 : 0.038);
         pulseDummy.updateMatrix();
         pMesh.setMatrixAt(p, pulseDummy.matrix);
       }
@@ -316,7 +375,7 @@ function ConstellationScene3D({
       pMesh.instanceMatrix.needsUpdate = true;
     }
 
-    // 5. Update floating label coordinate for hovered/selected node (throttled via ref comparison)
+    // 6. Floating label coordinate for hovered/selected node
     const activeLabelIdx = hoveredIdx !== null ? hoveredIdx : selectedIdx >= 0 ? selectedIdx : -1;
     if (activeLabelIdx >= 0 && pos.length > activeLabelIdx * 3 + 2) {
       const l3 = activeLabelIdx * 3;
@@ -326,28 +385,45 @@ function ConstellationScene3D({
         Math.abs(labelPos[1] - pos[l3 + 1]) > 0.08 ||
         Math.abs(labelPos[2] - pos[l3 + 2]) > 0.08
       ) {
-        setLabelPos([pos[l3], pos[l3 + 1] + 0.42, pos[l3 + 2]]);
+        setLabelPos([pos[l3], pos[l3 + 1] + 0.45, pos[l3 + 2]]);
       }
     } else if (labelPos !== null) {
       setLabelPos(null);
     }
+
+    // 7. Throttled Dev-only diagnostics telemetry (2 Hz)
+    if (import.meta.env.DEV && onDevStats && stats) {
+      const now = performance.now();
+      if (now - lastDiagEmitRef.current > 500) {
+        lastDiagEmitRef.current = now;
+        const target = controlsRef.current?.target ?? new THREE.Vector3();
+        onDevStats({
+          ...stats,
+          fps: Math.round(1 / Math.max(0.001, delta)),
+          camDist: Number(camera.position.distanceTo(target).toFixed(1)),
+        });
+      }
+    }
   });
 
-  const handleClick = (event: ThreeEvent<MouseEvent>) => {
-    event.stopPropagation();
-    const idx = event.instanceId;
-    if (idx !== undefined && nodes[idx]) {
-      onSelectNode(nodes[idx]);
-    }
-  };
-
-  const handlePointerMove = (event: ThreeEvent<PointerEvent>) => {
-    event.stopPropagation();
-    const idx = event.instanceId;
-    if (idx !== undefined && idx !== hoveredIdx) {
-      setHoveredIdx(idx);
-    }
-  };
+  const makeHandlers = (indices: number[]) => ({
+    onClick: (event: ThreeEvent<MouseEvent>) => {
+      event.stopPropagation();
+      const local = event.instanceId;
+      if (local !== undefined && indices[local] !== undefined) {
+        const node = nodes[indices[local]];
+        if (node) onSelectNode(node);
+      }
+    },
+    onPointerMove: (event: ThreeEvent<PointerEvent>) => {
+      event.stopPropagation();
+      const local = event.instanceId;
+      if (local !== undefined && indices[local] !== undefined && indices[local] !== hoveredIdx) {
+        setHoveredIdx(indices[local]);
+      }
+    },
+    onPointerOut: () => setHoveredIdx(null),
+  });
 
   const activeLabelNode =
     hoveredIdx !== null ? nodes[hoveredIdx] : selectedIdx >= 0 ? nodes[selectedIdx] : null;
@@ -355,52 +431,89 @@ function ConstellationScene3D({
   return (
     <>
       <color attach="background" args={["#07080d"]} />
-      <fogExp2 attach="fog" args={["#07080d", 0.028]} />
+      <fogExp2 attach="fog" args={["#07080d", 0.026]} />
 
       {/* Sculpted atmospheric 3-point lighting for dimensional depth */}
-      <ambientLight intensity={0.48} color="#cbd5e1" />
-      <directionalLight position={[10, 14, 10]} intensity={1.35} color="#f8fafc" />
-      <directionalLight position={[-12, -8, -10]} intensity={0.72} color="#60a5fa" />
-      <pointLight position={[0, 4, 8]} intensity={0.65} color="#93c5fd" distance={26} />
+      <ambientLight intensity={0.46} color="#cbd5e1" />
+      <directionalLight position={[10, 14, 10]} intensity={1.38} color="#f8fafc" />
+      <directionalLight position={[-12, -8, -10]} intensity={0.78} color="#60a5fa" />
+      <pointLight position={[0, 4, 8]} intensity={0.68} color="#93c5fd" distance={28} />
 
       <AtmosphericStarfield />
 
-      {/* All live moving knowledge edges in 1 GPU draw call */}
       {edges.length > 0 && (
         <lineSegments geometry={edgeGeometry}>
-          <lineBasicMaterial vertexColors transparent opacity={0.44} depthWrite={false} />
+          <lineBasicMaterial vertexColors transparent opacity={0.46} depthWrite={false} />
         </lineSegments>
       )}
 
-      {/* Synaptic energy pulses gliding along live edges */}
       {!reducedMotion && edges.length > 0 && (
         <instancedMesh ref={pulsesRef} args={[undefined, undefined, MAX_PULSES]}>
           <sphereGeometry args={[1, 8, 8]} />
-          <meshBasicMaterial color="#93c5fd" transparent opacity={0.78} depthWrite={false} />
+          <meshBasicMaterial color="#93c5fd" transparent opacity={0.75} depthWrite={false} />
         </instancedMesh>
       )}
 
-      {/* All knowledge nodes (up to 5,000+) in 1 GPU InstancedMesh draw call */}
-      <instancedMesh
-        ref={instancedRef}
-        args={[undefined, undefined, Math.max(1, nodes.length)]}
-        onClick={handleClick}
-        onPointerMove={handlePointerMove}
-        onPointerOut={() => setHoveredIdx(null)}
-      >
-        <sphereGeometry args={[1, 16, 16]} />
-        <meshStandardMaterial
-          roughness={0.28}
-          metalness={0.22}
-          emissive="#1e3a8a"
-          emissiveIntensity={0.28}
-        />
-      </instancedMesh>
+      {/* 5 Category-Distinct GPU-Instanced Node Geometries */}
+      {buckets.rule.length > 0 && (
+        <instancedMesh
+          ref={ruleMeshRef}
+          args={[undefined, undefined, buckets.rule.length]}
+          {...makeHandlers(buckets.rule)}
+        >
+          <sphereGeometry args={[1, 16, 16]} />
+          <meshStandardMaterial roughness={0.28} metalness={0.24} emissive="#1e3a8a" emissiveIntensity={0.22} />
+        </instancedMesh>
+      )}
+
+      {buckets.causal.length > 0 && (
+        <instancedMesh
+          ref={causalMeshRef}
+          args={[undefined, undefined, buckets.causal.length]}
+          {...makeHandlers(buckets.causal)}
+        >
+          <icosahedronGeometry args={[1, 0]} />
+          <meshStandardMaterial roughness={0.2} metalness={0.35} emissive="#0284c7" emissiveIntensity={0.38} />
+        </instancedMesh>
+      )}
+
+      {buckets.skill.length > 0 && (
+        <instancedMesh
+          ref={skillMeshRef}
+          args={[undefined, undefined, buckets.skill.length]}
+          {...makeHandlers(buckets.skill)}
+        >
+          <octahedronGeometry args={[1, 0]} />
+          <meshStandardMaterial roughness={0.22} metalness={0.32} emissive="#0369a1" emissiveIntensity={0.32} />
+        </instancedMesh>
+      )}
+
+      {buckets.note.length > 0 && (
+        <instancedMesh
+          ref={noteMeshRef}
+          args={[undefined, undefined, buckets.note.length]}
+          {...makeHandlers(buckets.note)}
+        >
+          <dodecahedronGeometry args={[1, 0]} />
+          <meshStandardMaterial roughness={0.3} metalness={0.2} emissive="#5b21b6" emissiveIntensity={0.3} />
+        </instancedMesh>
+      )}
+
+      {buckets.dream.length > 0 && (
+        <instancedMesh
+          ref={dreamMeshRef}
+          args={[undefined, undefined, buckets.dream.length]}
+          {...makeHandlers(buckets.dream)}
+        >
+          <torusGeometry args={[0.82, 0.28, 10, 20]} />
+          <meshStandardMaterial roughness={0.26} metalness={0.25} emissive="#6d28d9" emissiveIntensity={0.35} />
+        </instancedMesh>
+      )}
 
       {/* Restrained orbital halo ring around selected / hovered node */}
       <mesh ref={haloRef} visible={false}>
-        <ringGeometry args={[0.36, 0.43, 32]} />
-        <meshBasicMaterial color="#93c5fd" transparent opacity={0.78} side={THREE.DoubleSide} depthWrite={false} />
+        <ringGeometry args={[0.4, 0.47, 32]} />
+        <meshBasicMaterial color="#93c5fd" transparent opacity={0.8} side={THREE.DoubleSide} depthWrite={false} />
       </mesh>
 
       {activeLabelNode && labelPos && (
@@ -417,12 +530,12 @@ function ConstellationScene3D({
       <OrbitControls
         ref={controlsRef}
         makeDefault
-        autoRotate={!reducedMotion && hoveredIdx === null && selectedIdx < 0}
-        autoRotateSpeed={0.24}
+        autoRotate={!reducedMotion && !paused && hoveredIdx === null && selectedIdx < 0}
+        autoRotateSpeed={0.22}
         enableDamping={!reducedMotion}
         dampingFactor={0.065}
-        minDistance={3.5}
-        maxDistance={32}
+        minDistance={3.2}
+        maxDistance={34}
         onEnd={() => {
           const t = controlsRef.current?.target;
           graphSimulationStore.saveCamera3D(
@@ -437,17 +550,58 @@ function ConstellationScene3D({
 
 export function NeuralConstellation3D(props: NeuralConstellation3DProps) {
   const { onError, ...sceneProps } = props;
+  const [paused, setPaused] = React.useState(false);
+  const [resetSignal, setResetSignal] = React.useState(0);
+  const [devStats, setDevStats] = React.useState<(Sim3DStats & { fps: number; camDist: number }) | null>(null);
   const savedCam = graphSimulationStore.camera3D.position;
+
   return (
-    <CanvasErrorBoundary onError={onError}>
-      <Canvas
-        dpr={[1, 2]}
-        camera={{ position: savedCam, fov: 45, near: 0.1, far: 120 }}
-        gl={{ antialias: true, powerPreference: "high-performance" }}
-      >
-        <ConstellationScene3D {...sceneProps} />
-      </Canvas>
-    </CanvasErrorBoundary>
+    <div className="relative h-full w-full">
+      <CanvasErrorBoundary onError={onError}>
+        <Canvas
+          dpr={[1, 2]}
+          camera={{ position: savedCam, fov: 45, near: 0.1, far: 120 }}
+          gl={{ antialias: true, powerPreference: "high-performance" }}
+        >
+          <ConstellationScene3D
+            {...sceneProps}
+            paused={paused}
+            resetSignal={resetSignal}
+            onDevStats={import.meta.env.DEV ? setDevStats : undefined}
+          />
+        </Canvas>
+      </CanvasErrorBoundary>
+
+      {/* Clean minimal Pause/Resume + Reset Overview controls (zero physics sliders!) */}
+      <div className="absolute right-3 bottom-12 z-10 flex items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => setPaused((p) => !p)}
+          title={paused ? "Resume living simulation" : "Pause simulation"}
+          aria-label={paused ? "Resume simulation" : "Pause simulation"}
+          className="inline-flex size-8 items-center justify-center rounded-lg border border-white/[0.12] bg-[#0b0d14]/88 text-[#cbd5e1] backdrop-blur-md transition-colors hover:border-[var(--accent-signal)]/50 hover:text-white"
+        >
+          {paused ? <Play className="size-3.5" /> : <Pause className="size-3.5" />}
+        </button>
+        <button
+          type="button"
+          onClick={() => setResetSignal((n) => n + 1)}
+          title="Return to overview camera"
+          aria-label="Reset overview camera"
+          className="inline-flex size-8 items-center justify-center rounded-lg border border-white/[0.12] bg-[#0b0d14]/88 text-[#cbd5e1] backdrop-blur-md transition-colors hover:border-[var(--accent-signal)]/50 hover:text-white"
+        >
+          <RotateCcw className="size-3.5" />
+        </button>
+      </div>
+
+      {/* Developer-Only Diagnostics HUD (stripped from production builds) */}
+      {import.meta.env.DEV && devStats && (
+        <div className="pointer-events-none absolute top-14 left-3 z-10 rounded-lg border border-amber-400/25 bg-[#0b0d14]/85 px-2.5 py-1.5 font-mono text-[10px] text-amber-200/90 backdrop-blur-md">
+          DEV · {devStats.fps} FPS · {devStats.nodeCount}n/{devStats.edgeCount}e · {devStats.tier} ·{" "}
+          {devStats.lastStepMs.toFixed(2)}ms · z={devStats.camDist}
+        </div>
+      )}
+    </div>
   );
 }
 

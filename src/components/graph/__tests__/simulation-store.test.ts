@@ -97,4 +97,46 @@ describe("GraphSimulationStore — Persistent Living 3D/2D Physics & Scaling Ben
     expect(store.hasInitialized2D).toBe(true);
     expect(store.nodes2D.get("n-1")).toEqual({ x: 142.5, y: -88.2, vx: 0.4, vy: -0.2 });
   });
+
+  it("integrates newly added connected nodes near their live neighbor coordinates", () => {
+    const store = new GraphSimulationStore();
+    const { nodes, edges } = makeSyntheticGraph(20);
+    store.syncGraph3D(nodes, edges);
+    for (let i = 0; i < 10; i += 1) store.step3D(0.016);
+
+    const anchorX = store.pos[0];
+    const anchorY = store.pos[1];
+    const anchorZ = store.pos[2];
+
+    const newNode: GraphNode3D = {
+      id: "n-new-connected",
+      kind: "causal",
+      label: "New Connected Insight",
+      sublabel: "synthetic",
+      position: [50, 50, 50], // Far arbitrary raw coordinate should be overridden by neighbor-aware spawn
+      highlighted: false,
+      dim: false,
+      raw: {},
+    };
+    const newEdge: GraphEdge3D = {
+      id: "e-new",
+      fromId: "n-new-connected",
+      toId: "n-0",
+      from: [50, 50, 50],
+      to: [anchorX, anchorY, anchorZ],
+      relation: "causal",
+      confidence: 0.9,
+      active: true,
+    };
+
+    store.syncGraph3D([...nodes, newNode], [...edges, newEdge]);
+    const newIdx = store.idToIndex.get("n-new-connected")!;
+    const dist = Math.hypot(
+      store.pos[newIdx * 3] - anchorX,
+      store.pos[newIdx * 3 + 1] - anchorY,
+      store.pos[newIdx * 3 + 2] - anchorZ,
+    );
+    expect(dist).toBeLessThan(2.5);
+    expect(store.degree[0]).toBeGreaterThan(0);
+  });
 });
