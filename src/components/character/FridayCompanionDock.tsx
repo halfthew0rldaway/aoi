@@ -223,8 +223,14 @@ export function FridayCompanionDock({
       let orientX = 0;
       let orientY = 0;
 
-      // Coordinated media spatial awareness: subtle recoil on loud media, gentle glance on normal playback
+      // Autonomous idle wandering perch (only when user hasn't pinned a custom drag position)
       const intent = snap.movementIntent;
+      if (!expanded && !savedRatio && intent.mode === "idle_wander" && intent.anchor) {
+        targetX = minX + intent.anchor.rx * (maxX - minX);
+        targetY = minY + intent.anchor.ry * (maxY - minY);
+      }
+
+      // Coordinated media spatial awareness: subtle recoil on loud media, gentle glance on normal playback
       if (!expanded && intent.rect && (intent.mode === "media_recoil" || intent.mode === "media_glance")) {
         const mediaCx = intent.rect.left + intent.rect.width * 0.5;
         const mediaCy = intent.rect.top + intent.rect.height * 0.5;
@@ -507,7 +513,9 @@ export function FridayCompanionDock({
             transition:
               isDragging || reducedMotion
                 ? "none"
-                : "transform 540ms cubic-bezier(0.22, 1, 0.36, 1)",
+                : snap.movementIntent.mode === "idle_wander"
+                  ? "transform 1150ms cubic-bezier(0.22, 1, 0.36, 1)"
+                  : "transform 540ms cubic-bezier(0.22, 1, 0.36, 1)",
           }}
           className={cn(
             "pointer-events-none fixed top-0 left-0 z-30 isolate select-none",
@@ -1009,6 +1017,37 @@ export function FridayCompanionDock({
                                 action: "notification_received",
                                 priority: "important",
                                 label: "Worker alert",
+                              }),
+                          },
+                          {
+                            label: "Wander",
+                            run: () => controller.triggerAutonomousWander(),
+                          },
+                          {
+                            label: "Sleep+ZZZ",
+                            run: () => {
+                              controller.transition("sleepy", { expression: "sleepy", force: true, note: "Dozing off" });
+                              controller.triggerSequenceById("sleepy_nod_off");
+                            },
+                          },
+                          {
+                            label: "Wake Up",
+                            run: () => controller.dispatchEvent({ type: "user.activity", source: "sim" }),
+                          },
+                          {
+                            label: "Graph Node",
+                            run: () =>
+                              controller.dispatchEvent({
+                                type: "graph.event",
+                                graph: { action: "node_created", label: "New Insight", significance: "notable" },
+                              }),
+                          },
+                          {
+                            label: "Graph Cluster",
+                            run: () =>
+                              controller.dispatchEvent({
+                                type: "graph.event",
+                                graph: { action: "cluster_discovered", count: 4, label: "AI Memory Cluster", significance: "major" },
                               }),
                           },
                         ].map((sim) => (

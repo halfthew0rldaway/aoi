@@ -463,4 +463,51 @@ describe("FridayCharacterController & Expression Library", () => {
     expect(ctrl.getSnapshot().expression).toBe("confused");
     expect(ctrl.getSnapshot().currentModule).toBe("graph");
   });
+
+  it("supports autonomous idle wandering, waking from sleep, passive media guard, and Neural Graph amazement", () => {
+    let fakeNow = 8_000_000;
+    const ctrl = new FridayCharacterController({ now: () => fakeNow, rng: () => 0.15 });
+
+    // Autonomous wander moves Friday to a safe non-default perch
+    expect(ctrl.triggerAutonomousWander()).toBe(true);
+    expect(ctrl.getSnapshot().movementIntent.mode).toBe("idle_wander");
+    expect(ctrl.getSnapshot().movementIntent.anchor?.id).not.toBe("rest_bottom_right");
+
+    // Sleepy with Zzz -> waking on user.activity clears Zzz & returns home smoothly
+    ctrl.transition("sleepy", { expression: "sleepy", force: true, note: "Sleepy" });
+    ctrl.triggerSequenceById("sleepy_nod_off");
+    for (let i = 0; i < 6; i += 1) {
+      fakeNow += 100;
+      ctrl.step(0.1);
+    }
+    expect(ctrl.getSnapshot().activeVfx.some((v) => v.kind === "zzz")).toBe(true);
+
+    ctrl.dispatchEvent({ type: "user.activity", source: "click" });
+    expect(ctrl.getSnapshot().state).not.toBe("sleepy");
+    expect(ctrl.getSnapshot().activeVfx.some((v) => v.kind === "zzz")).toBe(false);
+
+    // Passive engagement guard: active video prevents idle boredom
+    ctrl.dispatchEvent({
+      type: "media.state_changed",
+      media: { mediaId: "yt-watch", platform: "youtube", state: "playing", volume: 45, muted: false },
+    });
+    fakeNow += 120_000;
+    ctrl.step(0.05);
+    expect(ctrl.getSnapshot().state).not.toBe("sleepy");
+
+    // Neural Graph cluster discovery triggers amazement stars burst; routine updates are ignored
+    ctrl.dispatchEvent({
+      type: "graph.event",
+      graph: { action: "node_created", significance: "routine" },
+    });
+    ctrl.dispatchEvent({
+      type: "graph.event",
+      graph: { action: "cluster_discovered", count: 5, label: "Causal Memory", significance: "major" },
+    });
+    expect(ctrl.getSnapshot().expression).toBe("excited");
+    expect(ctrl.getSnapshot().activeSequenceId).toBe("amazed_discovery_burst");
+    const burstFrame = ctrl.step(0.1);
+    expect(burstFrame.seqOffset[1]).toBeGreaterThan(0);
+    expect(ctrl.getSnapshot().activeVfx.some((v) => v.kind === "amazement_stars")).toBe(true);
+  });
 });

@@ -32,7 +32,15 @@ import {
   type ExpressionId,
 } from "./expressions";
 import { GazeResolver, type GazeTargetKind } from "./gazeResolver";
+import {
+  GraphAwarenessEngine,
+  type GraphActivityEvent,
+} from "./graphEngine";
 import { IdleBehaviorEngine, type IdleStage } from "./idleEngine";
+import {
+  AutonomousLocomotionEngine,
+  type SafeAnchor,
+} from "./locomotionEngine";
 import {
   MediaReactionEngine,
   type MediaPlaybackSnapshot,
@@ -53,9 +61,11 @@ export type {
   AoiModuleId,
   BehaviorConfig,
   BehaviorTraceEntry,
+  GraphActivityEvent,
   IdleStage,
   MediaPlaybackSnapshot,
   ModuleActionType,
+  SafeAnchor,
   SpatialRect,
 };
 
@@ -132,8 +142,9 @@ const STATE_DEFAULT_CLIP: Partial<Record<CharacterState, CharacterClipName>> = {
 };
 
 export interface MovementIntent {
-  mode: "default" | "article" | "media_glance" | "media_recoil";
+  mode: "default" | "idle_wander" | "article" | "media_glance" | "media_recoil";
   rect?: SpatialRect;
+  anchor?: SafeAnchor;
 }
 
 export interface CharacterFramePose {
@@ -182,6 +193,7 @@ export type MascotAppEvent =
       priority?: "low" | "normal" | "important";
       rect?: SpatialRect;
     }
+  | { type: "graph.event"; graph: GraphActivityEvent }
   | { type: "media.state_changed"; media: MediaPlaybackSnapshot }
   | { type: "media.ended"; mediaId: string }
   | { type: "user.activity"; source?: string }
@@ -245,6 +257,8 @@ export class FridayCharacterController {
   private soundEngine: FridaySoundEngine;
   private gazeResolver = new GazeResolver();
   private conversationEngine: ConversationAnimationEngine;
+  private locomotionEngine: AutonomousLocomotionEngine;
+  private graphEngine: GraphAwarenessEngine;
   private sessionMemory = new SessionBehaviorMemory();
   private currentModule: AoiModuleId = "chat";
   private movementIntent: MovementIntent = { mode: "default" };
@@ -294,6 +308,8 @@ export class FridayCharacterController {
     this.idleEngine = new IdleBehaviorEngine(this.nowFn(), this.rng);
     this.mediaEngine = new MediaReactionEngine(this.rng);
     this.conversationEngine = new ConversationAnimationEngine(this.rng);
+    this.locomotionEngine = new AutonomousLocomotionEngine(this.rng);
+    this.graphEngine = new GraphAwarenessEngine(this.rng);
     this.soundEngine = options?.soundEngine ?? fridaySoundEngine;
     this.soundEngine.setEnabled(this.config.soundEnabled && this.config.reactionsEnabled);
     this.soundEngine.setVolume(this.config.soundVolume);
@@ -462,8 +478,37 @@ export class FridayCharacterController {
     }
   }
 
+  public triggerAutonomousWander(): boolean {
+    const now = this.nowFn();
+    if (this.reducedMotion || !this.config.reactionsEnabled) return false;
+    const step = this.locomotionEngine.chooseNextWanderAnchor(now, true);
+    if (!step) return false;
+    // Eyes & head lead the body toward the destination before gliding
+    this.gazeResolver.setTarget("ui_hover", step.lookDirection[0], step.lookDirection[1], {
+      proximity: 0.6,
+      ttlMs: 1800,
+      nowMs: now,
+    });
+    this.movementIntent = { mode: "idle_wander", anchor: step.anchor };
+    this.lastReactionNote = step.note;
+    this.recordBehaviorTrace("locomotion.wander", this.currentModule, `-> ${step.anchor.id}`);
+    this.emit();
+    return true;
+  }
+
+  private wakeFromSleepIfNeeded(startled = false): void {
+    if (this.state !== "sleepy") return;
+    this.activeVfx = this.activeVfx.filter((v) => v.kind !== "zzz");
+    this.locomotionEngine.resetToRest(this.nowFn());
+    this.state = startled ? "curious" : "idle";
+    this.expression = startled ? "surprised" : "subtle_smile";
+    this.stateExpiresAt = this.nowFn() + 1800;
+    this.lastReactionNote = startled ? "Woke up!" : "Awake and ready";
+    this.triggerSequenceById(startled ? "sleepy_startled_awake" : "sleepy_gentle_wake");
+  }
+
   private reconcileMovementIntent(): void {
-    // Priority: Article hover > Loud media recoil > Playing media glance > Default rest
+    // Priority: Article hover > Loud media recoil > Playing media glance > Active idle wander > Default rest
     if (this.hoveredArticle) {
       this.movementIntent = { mode: "article", rect: this.hoveredArticle.rect };
       return;
@@ -473,7 +518,7 @@ export class FridayCharacterController {
       this.config.reactionsEnabled &&
       this.config.mediaReactionsEnabled &&
       activeMedia &&
-      activeMedia.state === "playing" &&
+      (activeMedia.state === "playing" || activeMedia.state === "resumed") &&
       this.state !== "speaking" &&
       this.state !== "thinking" &&
       this.state !== "listening"
@@ -486,6 +531,15 @@ export class FridayCharacterController {
         this.movementIntent = { mode: "media_glance", rect: activeMedia.rect };
         return;
       }
+    }
+    const anchor = this.locomotionEngine.getCurrentAnchor();
+    if (
+      this.config.reactionsEnabled &&
+      (this.state === "idle" || this.state === "sleepy") &&
+      anchor.id !== "rest_bottom_right"
+    ) {
+      this.movementIntent = { mode: "idle_wander", anchor };
+      return;
     }
     this.movementIntent = { mode: "default" };
   }
@@ -514,7 +568,11 @@ export class FridayCharacterController {
       case "user.activity":
         this.idleEngine.recordMeaningfulActivity(now);
         if (this.state === "sleepy") {
-          this.returnToUnderlyingState();
+          this.wakeFromSleepIfNeeded(false);
+        } else {
+          this.locomotionEngine.resetToRest(now);
+          this.reconcileMovementIntent();
+          this.emit();
         }
         return;
       case "system.offline":
@@ -689,6 +747,41 @@ export class FridayCharacterController {
           `module.${event.action}`,
           event.sourceModule,
           applied ? spec.note : "Deferred to higher-priority state",
+        );
+        return;
+      }
+      case "graph.event": {
+        this.idleEngine.recordMeaningfulActivity(now);
+        if (!this.config.reactionsEnabled) {
+          this.recordBehaviorTrace(`graph.${event.graph.action}`, "graph", "Quiet mode");
+          return;
+        }
+        const decision = this.graphEngine.evaluate(event.graph, now);
+        if (!decision) {
+          this.recordBehaviorTrace(`graph.${event.graph.action}`, "graph", "Coalesced/routine");
+          return;
+        }
+        if (decision.approachGraph) {
+          // Glance toward the Neural Graph canvas region on the left/center
+          this.gazeResolver.setTarget("ui_hover", -0.5, 0.1, {
+            proximity: 0.85,
+            ttlMs: decision.durationMs,
+            nowMs: now,
+          });
+        }
+        const applied = this.transition(decision.state, {
+          expression: decision.expression,
+          durationMs: decision.durationMs,
+          force: decision.state === "excited" && this.state !== "offline" && this.state !== "speaking",
+          note: decision.note,
+        });
+        if (applied) {
+          this.triggerSequenceById(decision.sequenceId);
+        }
+        this.recordBehaviorTrace(
+          `graph.${event.graph.action}`,
+          "graph",
+          applied ? decision.note : "Deferred to higher-priority state",
         );
         return;
       }
@@ -1096,9 +1189,15 @@ export class FridayCharacterController {
       this.returnToUnderlyingState();
     }
 
-    // 2. Time-aware idle personality evaluation (only when free from active chat, article, or loud media)
+    // 2. Time-aware idle personality & autonomous wandering
+    // Passive-engagement guard: do NOT get bored or wander away while media is actively playing!
+    const activeMedia = this.mediaEngine.getActiveMedia();
+    const isPassivelyWatchingMedia = Boolean(
+      activeMedia && (activeMedia.state === "playing" || activeMedia.state === "resumed"),
+    );
     if (
       this.tabVisible &&
+      !isPassivelyWatchingMedia &&
       (this.state === "idle" || this.state === "sleepy") &&
       !this.hoveredArticle &&
       !this.activeMediaMood &&
@@ -1114,6 +1213,22 @@ export class FridayCharacterController {
         this.stateExpiresAt = now + idleBeat.durationMs;
         this.lastReactionNote = idleBeat.note;
         this.startSequenceForEmotion(idleBeat.expression, idleState, false);
+
+        // During contemplative / mildly_bored inactivity, occasionally drift to a safe perch
+        if (
+          !this.reducedMotion &&
+          (idleBeat.stage === "contemplative" || idleBeat.stage === "mildly_bored")
+        ) {
+          const wander = this.locomotionEngine.chooseNextWanderAnchor(now, false);
+          if (wander) {
+            this.gazeResolver.setTarget("ui_hover", wander.lookDirection[0], wander.lookDirection[1], {
+              proximity: 0.55,
+              ttlMs: 1600,
+              nowMs: now,
+            });
+            this.movementIntent = { mode: "idle_wander", anchor: wander.anchor };
+          }
+        }
         this.emit();
       }
     }
@@ -1272,13 +1387,14 @@ export class FridayCharacterController {
     const tgtBlush = recipe.blush ?? 0;
     this.currentBlush = this.currentBlush + (tgtBlush - this.currentBlush) * blendRate;
 
-    // 7. Calm organic levitation scaled by idle rest depth & user movement intensity
+    // 7. Layered, non-periodic organic levitation (never a robotic elevator loop)
     const motionScale = this.reducedMotion
       ? 0
       : this.idleEngine.getMotionScale(this.idleEngine.getStage()) * this.config.movementIntensity;
-    const breathY = Math.sin(this.clockSeconds * 1.65) * 0.044 * motionScale;
-    const driftX = Math.sin(this.clockSeconds * 0.72) * 0.032 * motionScale;
-    const swayRoll = Math.sin(this.clockSeconds * 0.95 + 0.6) * 0.032 * motionScale;
+    const t = this.clockSeconds;
+    const breathY = (Math.sin(t * 1.55) * 0.036 + Math.sin(t * 0.67 + 1.1) * 0.014) * motionScale;
+    const driftX = (Math.sin(t * 0.72) * 0.026 + Math.cos(t * 0.43 + 0.5) * 0.012) * motionScale;
+    const swayRoll = (Math.sin(t * 0.92 + 0.6) * 0.026 + Math.sin(t * 0.39) * 0.01) * motionScale;
 
     return {
       state: this.state,

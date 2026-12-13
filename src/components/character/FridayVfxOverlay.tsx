@@ -228,6 +228,68 @@ export function FridayVfxOverlay({ cues, layer, reducedMotion = false }: FridayV
           );
         }
 
+        if (cue.kind === "exclamation") {
+          return (
+            <span
+              key={cue.instanceId}
+              className="absolute -top-1 right-4 font-editorial text-xl font-bold text-sky-100 drop-shadow-[0_0_8px_rgba(96,165,250,0.85)]"
+              style={{ animation: `friday-irritation-tick ${cue.durationMs}ms cubic-bezier(0.16, 1, 0.3, 1) forwards` }}
+            >
+              !
+            </span>
+          );
+        }
+
+        if (cue.kind === "amazement_stars") {
+          const stars = [
+            { top: "-2%", left: "12%", size: 15, delay: 0 },
+            { top: "-6%", right: "14%", size: 18, delay: 90 },
+            { top: "14%", right: "-2%", size: 12, delay: 180 },
+            { top: "16%", left: "-2%", size: 11, delay: 140 },
+            { top: "4%", left: "44%", size: 13, delay: 60 },
+          ];
+          return (
+            <div key={cue.instanceId} className="absolute inset-0">
+              {stars.map((s, idx) => (
+                <svg
+                  key={idx}
+                  viewBox="0 0 24 24"
+                  width={s.size}
+                  height={s.size}
+                  className="absolute text-sky-100 drop-shadow-[0_0_8px_rgba(125,211,252,0.95)]"
+                  style={{
+                    top: s.top,
+                    left: s.left,
+                    right: s.right,
+                    animation: `friday-sparkle-pop ${Math.round(cue.durationMs * 0.88)}ms ease-out ${s.delay}ms both`,
+                  }}
+                >
+                  <path
+                    fill="currentColor"
+                    d="M12 1.5L14.6 9.4L22.5 12L14.6 14.6L12 22.5L9.4 14.6L1.5 12L9.4 9.4Z"
+                  />
+                </svg>
+              ))}
+            </div>
+          );
+        }
+
+        if (cue.kind === "check_badge") {
+          return (
+            <svg
+              key={cue.instanceId}
+              viewBox="0 0 28 28"
+              width={20}
+              height={20}
+              className="absolute top-1 right-3 text-emerald-300 drop-shadow-[0_0_8px_rgba(52,211,153,0.65)]"
+              style={{ animation: `friday-float-fade ${cue.durationMs}ms ease-out forwards` }}
+            >
+              <circle cx="14" cy="14" r="11" fill="rgba(16,185,129,0.16)" stroke="currentColor" strokeWidth="1.8" />
+              <path d="M9.5 14.2L12.6 17.3L18.8 11" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          );
+        }
+
         return null;
       })}
     </div>

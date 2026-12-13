@@ -15,6 +15,9 @@ export type VfxKind =
   | "irritation"
   | "thought_dots"
   | "question_mark"
+  | "exclamation"
+  | "amazement_stars"
+  | "check_badge"
   | "pulse_ring"
   | "highlight_flash";
 
@@ -262,7 +265,10 @@ export const ANIMATION_SEQUENCES: AnimationSequenceDef[] = [
     weight: 3.5,
     durationSec: 1.35,
     cooldownMs: 3500,
-    vfxCues: [{ atSec: 0.06, kind: "pulse_ring", layer: "behind", durationMs: 760, intensity: 0.85 }],
+    vfxCues: [
+      { atSec: 0.06, kind: "pulse_ring", layer: "behind", durationMs: 760, intensity: 0.85 },
+      { atSec: 0.06, kind: "exclamation", layer: "front", durationMs: 950, intensity: 0.9 },
+    ],
     sfxCues: [{ atSec: 0.06, soundId: "surprise_pop", volume: 0.78, cooldownMs: 3500 }],
     sample: (t) => {
       const pop = bell(t, 0.04, 0.18, 1.25);
@@ -691,7 +697,7 @@ export const ANIMATION_SEQUENCES: AnimationSequenceDef[] = [
     weight: 3.5,
     durationSec: 1.4,
     cooldownMs: 3500,
-    vfxCues: [{ atSec: 0.12, kind: "sparkles", layer: "front", durationMs: 950, intensity: 0.65 }],
+    vfxCues: [{ atSec: 0.12, kind: "check_badge", layer: "front", durationMs: 1050, intensity: 0.75 }],
     sfxCues: [{ atSec: 0.12, soundId: "success_bloom", volume: 0.56, cooldownMs: 8000 }],
     sample: (t) => {
       const nod = bell(t, 0.06, 0.34, 0.86);
@@ -706,6 +712,91 @@ export const ANIMATION_SEQUENCES: AnimationSequenceDef[] = [
         scaleX: 1,
         scaleY: 1,
         morphOverlay: {},
+      };
+    },
+  },
+
+  // ── Amazement & Waking-Up Sequences ──────────────────────────────────────
+  {
+    id: "amazed_discovery_burst",
+    emotionGroup: "excited",
+    weight: 3.6,
+    durationSec: 1.85,
+    cooldownMs: 4200,
+    vfxCues: [
+      { atSec: 0.08, kind: "amazement_stars", layer: "front", durationMs: 1450, intensity: 1.0 },
+      { atSec: 0.08, kind: "pulse_ring", layer: "behind", durationMs: 900, intensity: 0.8 },
+    ],
+    sfxCues: [{ atSec: 0.08, soundId: "excited_celebration", volume: 0.72, cooldownMs: 5500 }],
+    sample: (t) => {
+      const lift = bell(t, 0.05, 0.32, 1.72);
+      const shimmer = Math.sin(t * 7.5) * 0.05 * lift;
+      return {
+        offsetX: 0,
+        offsetY: 0.095 * lift,
+        offsetZ: 0.05 * lift,
+        pitch: -0.1 * lift,
+        yaw: shimmer,
+        roll: shimmer * 1.2,
+        scaleX: 1 - 0.025 * lift,
+        scaleY: 1 + 0.045 * lift,
+        morphOverlay: {
+          "Eye_L:wide": clamp01(lift * 0.85),
+          "Eye_R:wide": clamp01(lift * 0.85),
+        },
+      };
+    },
+  },
+  {
+    id: "sleepy_gentle_wake",
+    emotionGroup: "greeting",
+    weight: 2.5,
+    durationSec: 1.2,
+    cooldownMs: 4000,
+    vfxCues: [{ atSec: 0.1, kind: "pulse_ring", layer: "behind", durationMs: 620, intensity: 0.55 }],
+    sfxCues: [{ atSec: 0.1, soundId: "confirm_soft", volume: 0.52, cooldownMs: 6000 }],
+    sample: (t) => {
+      const rise = bell(t, 0.04, 0.35, 1.15);
+      const blink = bell(t, 0.1, 0.25, 0.42);
+      return {
+        offsetX: 0,
+        offsetY: 0.055 * rise,
+        offsetZ: 0.02 * rise,
+        pitch: -0.09 * rise,
+        yaw: 0,
+        roll: -0.06 * rise,
+        scaleX: 1,
+        scaleY: 1 + 0.025 * rise,
+        morphOverlay: {
+          "Eye_L:blink": clamp01(blink * 0.8),
+          "Eye_R:blink": clamp01(blink * 0.8),
+        },
+      };
+    },
+  },
+  {
+    id: "sleepy_startled_awake",
+    emotionGroup: "surprised",
+    weight: 2.4,
+    durationSec: 1.25,
+    cooldownMs: 4000,
+    vfxCues: [{ atSec: 0.05, kind: "exclamation", layer: "front", durationMs: 850, intensity: 0.85 }],
+    sfxCues: [{ atSec: 0.05, soundId: "surprise_pop", volume: 0.68, cooldownMs: 4500 }],
+    sample: (t) => {
+      const jump = bell(t, 0.03, 0.18, 1.15);
+      return {
+        offsetX: 0,
+        offsetY: 0.085 * jump,
+        offsetZ: -0.05 * jump,
+        pitch: -0.12 * jump,
+        yaw: 0,
+        roll: 0.07 * jump,
+        scaleX: 1 - 0.025 * jump,
+        scaleY: 1 + 0.045 * jump,
+        morphOverlay: {
+          "Eye_L:wide": clamp01(jump * 0.9),
+          "Eye_R:wide": clamp01(jump * 0.9),
+        },
       };
     },
   },

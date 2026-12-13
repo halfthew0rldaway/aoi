@@ -2,6 +2,7 @@ import * as React from "react";
 import { motion } from "motion/react";
 import { BookOpen, FolderPlus, GitBranchPlus, HeartPulse, RefreshCw, Search, Upload, X } from "lucide-react";
 
+import { fridayCharacterController } from "@/character/controller";
 import {
   buildConstellationLayout,
   type CausalNodeRaw,
@@ -200,6 +201,61 @@ export function NeuralLabView({
   React.useEffect(() => {
     setActiveFilter(knowledgeFilter);
   }, [knowledgeFilter]);
+
+  // Report meaningful Neural Graph changes (new nodes, relationships, cluster expansions) to Friday mascot
+  const prevGraphCountsRef = React.useRef<{ nodes: number; edges: number } | null>(null);
+  React.useEffect(() => {
+    if (!graphData) return;
+    const nodeCount =
+      graphData.rules.length +
+      graphData.skills.length +
+      graphData.dreams.length +
+      (graphData.notes?.length ?? 0) +
+      (graphData.intel_nodes?.length ?? 0);
+    const edgeCount = graphData.edges.length;
+    const prev = prevGraphCountsRef.current;
+    prevGraphCountsRef.current = { nodes: nodeCount, edges: edgeCount };
+    if (!prev) {
+      if (nodeCount > 0) {
+        fridayCharacterController.dispatchEvent({
+          type: "graph.event",
+          graph: { action: "graph_loaded", count: nodeCount, significance: "notable" },
+        });
+      }
+      return;
+    }
+    const addedNodes = nodeCount - prev.nodes;
+    const addedEdges = edgeCount - prev.edges;
+    if (addedNodes >= 3) {
+      fridayCharacterController.dispatchEvent({
+        type: "graph.event",
+        graph: {
+          action: "cluster_discovered",
+          count: addedNodes,
+          label: `+${addedNodes} nodes`,
+          significance: "major",
+        },
+      });
+    } else if (addedNodes > 0) {
+      fridayCharacterController.dispatchEvent({
+        type: "graph.event",
+        graph: { action: "node_created", count: addedNodes, significance: "notable" },
+      });
+    } else if (addedEdges > 0) {
+      fridayCharacterController.dispatchEvent({
+        type: "graph.event",
+        graph: { action: "relationship_created", count: addedEdges, significance: "notable" },
+      });
+    }
+  }, [graphData]);
+
+  React.useEffect(() => {
+    if (!selectedNodeId) return;
+    fridayCharacterController.dispatchEvent({
+      type: "graph.event",
+      graph: { action: "node_selected", label: selectedNodeId.slice(0, 24), significance: "notable" },
+    });
+  }, [selectedNodeId]);
 
   // Debounced live FTS5 query against /api/memory/graph?q=... while preserving instant local highlights.
   React.useEffect(() => {
