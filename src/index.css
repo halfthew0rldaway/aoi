@@ -4,72 +4,93 @@
 :root,
 :root[data-theme="dark"],
 .dark {
-  /* Core Elevation Surfaces — Obsidian Editorial Instrument (Dark) */
-  --bg-base: #0c0d10;
-  --surface-inset: #090a0d;
-  --surface-1: #121318;
-  --surface-2: #181a21;
-  --surface-3: #20232c;
-  --surface-hover: #1b1d25;
-  --surface-active: #242732;
-  --surface-overlay: rgba(12, 13, 16, 0.86);
-  --overlay-backdrop: rgba(0, 0, 0, 0.72);
+  /* Core Elevation Surfaces — Dark Memphis (Deep Navy & Graphite) */
+  --bg-base: #0e1322;
+  --surface-inset: #090d18;
+  --surface-1: #161d31;
+  --surface-2: #1e2742;
+  --surface-3: #273254;
+  --surface-hover: #212c4a;
+  --surface-active: #2b385d;
+  --surface-overlay: rgba(14, 19, 34, 0.92);
+  --overlay-backdrop: rgba(5, 7, 14, 0.78);
 
-  /* Hairline Borders */
-  --border-subtle: rgba(242, 241, 237, 0.08);
-  --border-default: rgba(242, 241, 237, 0.14);
-  --border-strong: rgba(242, 241, 237, 0.24);
+  /* Memphis Structural Borders & Hard Offset Shadows */
+  --border-subtle: #2c385a;
+  --border-default: #415280;
+  --border-strong: #6c82bd;
+  --memphis-ink: #eef2ff;
+  --memphis-ink-border: #4a5c8f;
+  --memphis-shadow: #05070e;
+  --shadow-memphis-xs: 2px 2px 0 var(--memphis-shadow);
+  --shadow-memphis-sm: 3px 3px 0 var(--memphis-shadow);
+  --shadow-memphis-md: 4px 4px 0 var(--memphis-shadow);
+  --shadow-memphis-lg: 6px 6px 0 var(--memphis-shadow);
 
-  /* WCAG AA Warm Alabaster & Stone Ink Scale */
-  --text-primary: #f2f1ed;
-  --text-secondary: #a6a5a0;
-  --text-muted: #8e8d87;
-  --text-inverse: #0c0d10;
+  /* Memphis Signature Candy Accents (Dark-Tuned High Contrast) */
+  --memphis-teal: #2ce5c0;
+  --memphis-teal-bg: rgba(44, 229, 192, 0.14);
+  --memphis-coral: #ff6b70;
+  --memphis-coral-bg: rgba(255, 107, 112, 0.15);
+  --memphis-mustard: #ffd147;
+  --memphis-mustard-bg: rgba(255, 209, 71, 0.15);
+  --memphis-cobalt: #5c85ff;
+  --memphis-cobalt-bg: rgba(92, 133, 255, 0.17);
+  --memphis-lavender: #b18cff;
+  --memphis-lavender-bg: rgba(177, 140, 255, 0.15);
 
-  /* Restrained Signature Palette — Architectural Cobalt + Archival Brass */
-  --accent-signal: #5b8def;
-  --accent-soft: #8cb2f8;
-  --accent-muted: rgba(91, 141, 239, 0.14);
-  --editorial-warm: #d4a373;
-  --editorial-warm-soft: rgba(212, 163, 115, 0.13);
+  /* WCAG AA Crisp Light Ink Scale */
+  --text-primary: #f4f6fc;
+  --text-secondary: #b9c3de;
+  --text-muted: #8a97ba;
+  --text-inverse: #0e1322;
 
-  /* Semantic Status Tokens (Strictly for Operational Status & Alerts) */
-  --status-success: #22c55e;
-  --status-success-text: #4ade80;
-  --status-success-bg: rgba(34, 197, 94, 0.12);
-  --status-warning: #eab308;
-  --status-warning-text: #facc15;
-  --status-warning-bg: rgba(234, 179, 8, 0.12);
-  --status-danger: #ef4444;
-  --status-danger-text: #f87171;
-  --status-danger-bg: rgba(239, 68, 68, 0.12);
-  --status-info: #8cb2f8;
-  --status-info-text: #93c5fd;
-  --status-info-bg: rgba(91, 141, 239, 0.14);
+  /* Semantic Primary & Warm Accent Mapping */
+  --accent-signal: #5c85ff;
+  --accent-soft: #85a6ff;
+  --accent-muted: rgba(92, 133, 255, 0.18);
+  --editorial-warm: #ffd147;
+  --editorial-warm-soft: rgba(255, 209, 71, 0.15);
+
+  /* Semantic Status Tokens */
+  --status-success: #2ce5c0;
+  --status-success-text: #2ce5c0;
+  --status-success-bg: rgba(44, 229, 192, 0.14);
+  --status-warning: #ffd147;
+  --status-warning-text: #ffd147;
+  --status-warning-bg: rgba(255, 209, 71, 0.15);
+  --status-danger: #ff6b70;
+  --status-danger-text: #ff8a8e;
+  --status-danger-bg: rgba(255, 107, 112, 0.16);
+  --status-info: #5c85ff;
+  --status-info-text: #85a6ff;
+  --status-info-bg: rgba(92, 133, 255, 0.16);
 
   /* Charts, Code, Shadows & Scrollbars */
-  --chart-grid: rgba(255, 255, 255, 0.08);
-  --chart-axis: #8e8d87;
-  --chart-tooltip-bg: #121318;
-  --chart-tooltip-border: rgba(242, 241, 237, 0.16);
-  --code-bg: #090a0d;
-  --shadow-elevated: 0 18px 40px -24px rgba(0, 0, 0, 0.85);
-  --scrollbar-thumb: rgba(255, 255, 255, 0.15);
-  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.28);
+  --chart-grid: rgba(140, 162, 220, 0.14);
+  --chart-axis: #9aa7c9;
+  --chart-tooltip-bg: #161d31;
+  --chart-tooltip-border: #4a5c8f;
+  --code-bg: #090d18;
+  --shadow-elevated: 4px 4px 0 #05070e;
+  --scrollbar-thumb: rgba(138, 151, 186, 0.32);
+  --scrollbar-thumb-hover: rgba(138, 151, 186, 0.55);
 
-  /* Typography */
-  --font-display: "Space Grotesk", "Inter", ui-sans-serif, system-ui, sans-serif;
+  /* Typography — Memphis Geometric Hierarchy */
+  --font-memphis: "Kanit", "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Space Grotesk", "Kanit", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  --font-editorial: "Instrument Serif", Georgia, "Times New Roman", serif;
-  --font-hand: "Caveat", "Segoe Print", cursive;
+  --font-editorial: "Kanit", "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --font-pixel: "Silkscreen", "IBM Plex Mono", monospace;
+  --font-hand: "Space Grotesk", ui-sans-serif, sans-serif;
 
   /* Motion Curves */
   --ease-editorial: cubic-bezier(0.22, 1, 0.36, 1);
 
-  /* Radius Scale (8px / 12px) */
-  --radius-sm: 0.5rem;
-  --radius-md: 0.75rem;
+  /* Radius Scale — Crisp Memphis Geometric Corners */
+  --radius-sm: 0.375rem;
+  --radius-md: 0.625rem;
   --radius: 0.5rem;
 
   /* Legacy & shadcn Variable Aliases */
@@ -108,58 +129,77 @@
 
 :root[data-theme="light"],
 .light {
-  /* Core Elevation Surfaces — Editorial Porcelain & Warm Graphite (Bright) */
-  --bg-base: #f5f2eb;
-  --surface-inset: #ebe7dd;
-  --surface-1: #fbfaf6;
-  --surface-2: #f1ede4;
-  --surface-3: #e6e1d6;
-  --surface-hover: #ece8de;
-  --surface-active: #e2ddd0;
-  --surface-overlay: rgba(251, 250, 246, 0.92);
-  --overlay-backdrop: rgba(24, 24, 27, 0.38);
+  /* Core Elevation Surfaces — Bright Memphis (Warm Cream & Crisp Paper) */
+  --bg-base: #fbf6ec;
+  --surface-inset: #f3ecdd;
+  --surface-1: #ffffff;
+  --surface-2: #f6efe0;
+  --surface-3: #ebe2ce;
+  --surface-hover: #f3ebd9;
+  --surface-active: #e7dec8;
+  --surface-overlay: rgba(251, 246, 236, 0.94);
+  --overlay-backdrop: rgba(23, 22, 31, 0.45);
 
-  /* Subtle Warm Architectural Borders */
-  --border-subtle: rgba(24, 24, 27, 0.09);
-  --border-default: rgba(24, 24, 27, 0.16);
-  --border-strong: rgba(24, 24, 27, 0.28);
+  /* Memphis Ink Borders & Crisp Hard Offset Shadows */
+  --border-subtle: rgba(23, 22, 31, 0.16);
+  --border-default: rgba(23, 22, 31, 0.32);
+  --border-strong: #17161f;
+  --memphis-ink: #17161f;
+  --memphis-ink-border: #17161f;
+  --memphis-shadow: #17161f;
+  --shadow-memphis-xs: 2px 2px 0 var(--memphis-shadow);
+  --shadow-memphis-sm: 3px 3px 0 var(--memphis-shadow);
+  --shadow-memphis-md: 4px 4px 0 var(--memphis-shadow);
+  --shadow-memphis-lg: 6px 6px 0 var(--memphis-shadow);
 
-  /* WCAG AA+ Rich Charcoal & Warm Graphite Ink Scale */
-  --text-primary: #18181b;
-  --text-secondary: #474642;
-  --text-muted: #62605a;
-  --text-inverse: #fbfaf6;
+  /* Memphis Signature Candy Accents (WCAG AA on Cream/White) */
+  --memphis-teal: #009982;
+  --memphis-teal-bg: #d7f7f0;
+  --memphis-coral: #e5434b;
+  --memphis-coral-bg: #ffe2e4;
+  --memphis-mustard: #d99b00;
+  --memphis-mustard-bg: #fff3c4;
+  --memphis-cobalt: #2952e3;
+  --memphis-cobalt-bg: #dfe7ff;
+  --memphis-lavender: #7c4dff;
+  --memphis-lavender-bg: #ede5ff;
 
-  /* Restrained Signature Palette — Cobalt Ink + Archival Bronze */
-  --accent-signal: #2563eb;
-  --accent-soft: #1d4ed8;
-  --accent-muted: rgba(37, 99, 235, 0.10);
-  --editorial-warm: #96602e;
-  --editorial-warm-soft: rgba(150, 96, 46, 0.11);
+  /* WCAG AA+ Deep Ink Scale */
+  --text-primary: #17161f;
+  --text-secondary: #3f3d4d;
+  --text-muted: #5d5b6d;
+  --text-inverse: #ffffff;
 
-  /* Semantic Status Tokens (High-Contrast on Warm Paper) */
-  --status-success: #15803d;
-  --status-success-text: #166534;
-  --status-success-bg: rgba(21, 128, 61, 0.10);
-  --status-warning: #b45309;
-  --status-warning-text: #92400e;
-  --status-warning-bg: rgba(180, 83, 9, 0.11);
-  --status-danger: #dc2626;
-  --status-danger-text: #b91c1c;
-  --status-danger-bg: rgba(220, 38, 38, 0.10);
-  --status-info: #1d4ed8;
-  --status-info-text: #1e40af;
-  --status-info-bg: rgba(37, 99, 235, 0.10);
+  /* Semantic Primary & Warm Accent Mapping */
+  --accent-signal: #2952e3;
+  --accent-soft: #1f42c4;
+  --accent-muted: #dfe7ff;
+  --editorial-warm: #d95d39;
+  --editorial-warm-soft: #ffe6dc;
+
+  /* Semantic Status Tokens */
+  --status-success: #009982;
+  --status-success-text: #00705e;
+  --status-success-bg: #d7f7f0;
+  --status-warning: #d99b00;
+  --status-warning-text: #8c5a00;
+  --status-warning-bg: #fff3c4;
+  --status-danger: #e5434b;
+  --status-danger-text: #b81d25;
+  --status-danger-bg: #ffe2e4;
+  --status-info: #2952e3;
+  --status-info-text: #1f42c4;
+  --status-info-bg: #dfe7ff;
 
   /* Charts, Code, Shadows & Scrollbars */
-  --chart-grid: rgba(24, 24, 27, 0.09);
-  --chart-axis: #5c5a54;
-  --chart-tooltip-bg: #fbfaf6;
-  --chart-tooltip-border: rgba(24, 24, 27, 0.16);
-  --code-bg: #eeeae0;
-  --shadow-elevated: 0 14px 34px -18px rgba(24, 24, 27, 0.18), 0 2px 6px -2px rgba(24, 24, 27, 0.08);
-  --scrollbar-thumb: rgba(24, 24, 27, 0.18);
-  --scrollbar-thumb-hover: rgba(24, 24, 27, 0.32);
+  --chart-grid: rgba(23, 22, 31, 0.11);
+  --chart-axis: #4a4858;
+  --chart-tooltip-bg: #ffffff;
+  --chart-tooltip-border: #17161f;
+  --code-bg: #f3ecdd;
+  --shadow-elevated: 4px 4px 0 #17161f;
+  --scrollbar-thumb: rgba(23, 22, 31, 0.25);
+  --scrollbar-thumb-hover: rgba(23, 22, 31, 0.45);
 
   color-scheme: light;
 }
@@ -360,29 +400,21 @@
 
   .sculpted-composer {
     position: relative;
-    background: linear-gradient(180deg, rgba(20, 20, 26, 0.96) 0%, rgba(12, 12, 16, 0.99) 100%);
-    border: 1px solid var(--border-default);
-    border-radius: 1.125rem;
-    box-shadow:
-      0 1px 0 rgba(255, 255, 255, 0.06) inset,
-      var(--shadow-elevated);
+    background: var(--surface-1);
+    border: 2px solid var(--memphis-ink-border);
+    border-radius: 0.75rem;
+    box-shadow: var(--shadow-memphis-md);
   }
 
   .light .sculpted-composer {
-    background: linear-gradient(180deg, #ffffff 0%, #fbfaf6 100%);
-    border: 1px solid var(--border-default);
-    box-shadow:
-      0 1px 0 rgba(255, 255, 255, 0.9) inset,
-      0 12px 28px -16px rgba(24, 24, 27, 0.16),
-      0 2px 6px -2px rgba(24, 24, 27, 0.06);
+    background: #ffffff;
+    border: 2px solid var(--memphis-ink-border);
+    box-shadow: var(--shadow-memphis-md);
   }
 
   .sculpted-composer:focus-within {
-    border-color: var(--accent-signal);
-    box-shadow:
-      0 1px 0 rgba(255, 255, 255, 0.08) inset,
-      0 0 0 1px var(--accent-muted),
-      var(--shadow-elevated);
+    border-color: var(--memphis-cobalt);
+    box-shadow: 4px 4px 0 var(--memphis-cobalt);
   }
 
   .editorial-rule {
@@ -404,19 +436,15 @@
   }
 
   .floating-studio-dock {
-    background: linear-gradient(180deg, rgba(19, 20, 27, 0.94) 0%, rgba(12, 12, 16, 0.96) 100%);
-    border: 1px solid var(--border-default);
-    box-shadow:
-      0 1px 0 rgba(255, 255, 255, 0.06) inset,
-      var(--shadow-elevated);
+    background: var(--surface-1);
+    border: 2px solid var(--memphis-ink-border);
+    box-shadow: var(--shadow-memphis-md);
   }
 
   .light .floating-studio-dock {
-    background: linear-gradient(180deg, rgba(251, 250, 246, 0.96) 0%, rgba(245, 242, 235, 0.98) 100%);
-    border: 1px solid var(--border-default);
-    box-shadow:
-      0 1px 0 rgba(255, 255, 255, 0.85) inset,
-      0 10px 24px -12px rgba(24, 24, 27, 0.16);
+    background: #ffffff;
+    border: 2px solid var(--memphis-ink-border);
+    box-shadow: var(--shadow-memphis-md);
   }
 
   @keyframes companion-breathe {
@@ -460,68 +488,121 @@
   }
 
   .heading-masthead {
-    font-family: var(--font-editorial);
-    font-size: clamp(1.75rem, 1.35rem + 1.4vw, 2.65rem);
+    font-family: var(--font-memphis);
+    font-size: clamp(1.75rem, 1.35rem + 1.35vw, 2.5rem);
     line-height: 1.06;
-    letter-spacing: -0.018em;
-    font-weight: 400;
+    letter-spacing: -0.025em;
+    font-weight: 800;
   }
 
   .heading-page {
-    font-family: var(--font-display);
-    font-size: clamp(1.1875rem, 1.05rem + 0.55vw, 1.5rem);
-    line-height: 1.2;
-    letter-spacing: -0.025em;
-    font-weight: 600;
+    font-family: var(--font-memphis);
+    font-size: clamp(1.35rem, 1.12rem + 0.7vw, 1.85rem);
+    line-height: 1.12;
+    letter-spacing: -0.02em;
+    font-weight: 700;
   }
 
   .heading-kpi {
-    font-family: var(--font-display);
-    font-size: clamp(1.125rem, 0.95rem + 0.65vw, 1.5rem);
-    line-height: 1.18;
-    letter-spacing: -0.025em;
-    font-weight: 600;
+    font-family: var(--font-memphis);
+    font-size: clamp(1.2rem, 1rem + 0.65vw, 1.6rem);
+    line-height: 1.15;
+    letter-spacing: -0.02em;
+    font-weight: 700;
   }
 
   .eyebrow-label {
     font-family: var(--font-mono);
-    font-size: 0.65625rem;
+    font-size: 0.6875rem;
     line-height: 1.2;
-    letter-spacing: 0.14em;
+    letter-spacing: 0.12em;
+    font-weight: 600;
     text-transform: uppercase;
     color: var(--text-muted);
   }
 
   .surface-card {
     background-color: var(--surface-1);
-    border: 1px solid var(--border-subtle);
+    border: 2px solid var(--memphis-ink-border);
     border-radius: var(--radius-md);
-    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset;
+    box-shadow: var(--shadow-memphis-md);
   }
 
   .surface-panel {
     background-color: var(--surface-1);
-    border: 1px solid var(--border-subtle);
+    border: 2px solid var(--memphis-ink-border);
     border-radius: var(--radius-md);
+    box-shadow: var(--shadow-memphis-sm);
   }
 
   .surface-well {
     background-color: var(--surface-inset);
-    border: 1px solid var(--border-subtle);
+    border: 1.5px solid var(--border-default);
     border-radius: var(--radius-sm);
   }
 
-  .editorial-divider {
-    height: 1px;
-    background: linear-gradient(
-      90deg,
-      rgba(212, 163, 115, 0.35) 0%,
-      rgba(242, 241, 237, 0.09) 45%,
-      transparent 100%
+  /* Memphis Decorative Geometric Patterns (Lightweight Pure CSS) */
+  .memphis-dots {
+    background-image: radial-gradient(var(--border-default) 1.25px, transparent 1.25px);
+    background-size: 16px 16px;
+  }
+
+  .memphis-grid {
+    background-image:
+      linear-gradient(to right, var(--border-subtle) 1px, transparent 1px),
+      linear-gradient(to bottom, var(--border-subtle) 1px, transparent 1px);
+    background-size: 24px 24px;
+  }
+
+  .memphis-stripes {
+    background-image: repeating-linear-gradient(
+      -45deg,
+      transparent,
+      transparent 6px,
+      var(--border-subtle) 6px,
+      var(--border-subtle) 8px
     );
   }
 
-  /* 12-Column Swiss Editorial Grid System */
+  .font-pixel {
+    font-family: var(--font-pixel);
+    letter-spacing: 0.06em;
+  }
+
+  .font-kanit {
+    font-family: var(--font-memphis);
+    letter-spacing: -0.02em;
+  }
+
+  .memphis-press {
+    transition: transform 110ms ease, box-shadow 110ms ease, background-color 140ms ease, border-color 140ms ease;
+  }
+
+  .memphis-press:hover:not(:disabled) {
+    transform: translate(-1px, -1px);
+    box-shadow: var(--shadow-memphis-md);
+  }
+
+  .memphis-press:active:not(:disabled) {
+    transform: translate(2px, 2px);
+    box-shadow: 0 0 0 var(--memphis-shadow);
+  }
+
+  .editorial-divider {
+    height: 2px;
+    background: repeating-linear-gradient(
+      90deg,
+      var(--memphis-teal) 0 14px,
+      transparent 14px 20px,
+      var(--memphis-mustard) 20px 34px,
+      transparent 34px 40px,
+      var(--memphis-coral) 40px 54px,
+      transparent 54px 60px
+    );
+    opacity: 0.7;
+  }
+
+  /* 12-Column Memphis Structured Grid System */
   .aoi-grid-12 {
     display: grid;
     grid-template-columns: repeat(1, minmax(0, 1fr));
@@ -535,15 +616,9 @@
     }
   }
 
-  /* Unboxed Editorial Band (replaces repetitive rounded cards) */
   .aoi-editorial-band {
-    border-top: 1px solid var(--border-subtle);
+    border-top: 2px solid var(--memphis-ink-border);
     padding-top: 1.25rem;
-  }
-
-  .font-kanit {
-    font-family: "Kanit", var(--font-display);
-    letter-spacing: -0.015em;
   }
 
   .aoi-page-shell {
@@ -552,7 +627,7 @@
     width: 100%;
     max-width: 1760px;
     flex-direction: column;
-    gap: 1.25rem;
+    gap: 1.5rem;
     padding: 1rem;
   }
 
@@ -570,43 +645,58 @@
 
   .aoi-btn-primary {
     display: inline-flex;
-    min-height: 2.25rem;
+    min-height: 2.35rem;
     align-items: center;
     gap: 0.5rem;
     border-radius: var(--radius-sm);
-    border: 1px solid rgba(59, 130, 246, 0.45);
-    background-color: var(--accent-muted);
-    padding: 0 0.875rem;
+    border: 2px solid var(--memphis-ink-border);
+    background-color: var(--memphis-mustard);
+    padding: 0 0.95rem;
+    font-family: var(--font-display);
     font-size: 0.8125rem;
-    font-weight: 500;
-    color: var(--text-primary);
-    transition: background-color 150ms ease, border-color 150ms ease;
+    font-weight: 700;
+    color: #17161f;
+    box-shadow: var(--shadow-memphis-sm);
+    transition: transform 110ms ease, box-shadow 110ms ease, background-color 140ms ease;
   }
 
   .aoi-btn-primary:hover:not(:disabled) {
-    background-color: rgba(59, 130, 246, 0.24);
-    border-color: rgba(96, 165, 250, 0.65);
+    transform: translate(-1px, -1px);
+    box-shadow: var(--shadow-memphis-md);
+    background-color: #ffe070;
+  }
+
+  .aoi-btn-primary:active:not(:disabled) {
+    transform: translate(2px, 2px);
+    box-shadow: 0 0 0 var(--memphis-shadow);
   }
 
   .aoi-btn-secondary {
     display: inline-flex;
-    min-height: 2.25rem;
+    min-height: 2.35rem;
     align-items: center;
     gap: 0.5rem;
     border-radius: var(--radius-sm);
-    border: 1px solid var(--border-subtle);
+    border: 2px solid var(--memphis-ink-border);
     background-color: var(--surface-1);
-    padding: 0 0.75rem;
+    padding: 0 0.85rem;
+    font-family: var(--font-display);
     font-size: 0.8125rem;
-    font-weight: 500;
-    color: var(--text-secondary);
-    transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+    font-weight: 600;
+    color: var(--text-primary);
+    box-shadow: var(--shadow-memphis-xs);
+    transition: transform 110ms ease, box-shadow 110ms ease, background-color 140ms ease;
   }
 
   .aoi-btn-secondary:hover:not(:disabled) {
+    transform: translate(-1px, -1px);
     background-color: var(--surface-2);
-    border-color: var(--border-default);
-    color: var(--text-primary);
+    box-shadow: var(--shadow-memphis-sm);
+  }
+
+  .aoi-btn-secondary:active:not(:disabled) {
+    transform: translate(2px, 2px);
+    box-shadow: 0 0 0 var(--memphis-shadow);
   }
 
   .safe-area-inset {

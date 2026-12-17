@@ -27,19 +27,50 @@ export function EditorialPageHeader({
   return (
     <header
       className={cn(
-        "flex flex-col gap-3 border-b border-[var(--border-subtle)] pb-4",
+        "relative overflow-hidden rounded-[var(--radius-md)] border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] p-4 shadow-[var(--shadow-memphis-md)] sm:px-6 sm:py-5",
         className,
       )}
     >
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div className="min-w-0 space-y-1">
+      {/* Top Memphis geometric accent bar */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-x-0 top-0 flex h-1.5 border-b border-[var(--memphis-ink-border)]"
+      >
+        <span className="w-1/3 bg-[var(--memphis-teal)]" />
+        <span className="w-1/4 bg-[var(--memphis-mustard)]" />
+        <span className="w-1/5 bg-[var(--memphis-coral)]" />
+        <span className="flex-1 bg-[var(--memphis-cobalt)]" />
+      </div>
+
+      {/* Subtle Memphis geometric corner motif */}
+      <svg
+        aria-hidden="true"
+        width="68"
+        height="24"
+        viewBox="0 0 68 24"
+        fill="none"
+        className="pointer-events-none absolute right-4 top-3 hidden opacity-35 sm:block"
+      >
+        <path
+          d="M2 16L10 6L18 16L26 6L34 16L42 6"
+          stroke="var(--memphis-teal)"
+          strokeWidth="2.4"
+          strokeLinecap="square"
+        />
+        <circle cx="58" cy="11" r="5" fill="var(--memphis-mustard)" stroke="var(--memphis-ink-border)" strokeWidth="1.5" />
+      </svg>
+
+      <div className="mt-1 flex flex-wrap items-end justify-between gap-4">
+        <div className="min-w-0 space-y-1.5">
           {eyebrow && (
-            <div className="flex items-center gap-2">
+            <div className="inline-flex items-center gap-2 rounded-[4px] border border-[var(--memphis-ink-border)] bg-[var(--memphis-mustard-bg)] px-2 py-0.5">
               <span
                 aria-hidden="true"
-                className="inline-block size-1.5 rounded-full bg-[var(--editorial-warm)]"
+                className="inline-block size-2 rounded-full border border-[var(--memphis-ink-border)] bg-[var(--memphis-coral)]"
               />
-              <span className="eyebrow-label">{eyebrow}</span>
+              <span className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[var(--text-primary)]">
+                {eyebrow}
+              </span>
             </div>
           )}
           <h1
@@ -58,12 +89,12 @@ export function EditorialPageHeader({
         </div>
 
         {actions && (
-          <div className="flex flex-wrap items-center gap-2">{actions}</div>
+          <div className="flex flex-wrap items-center gap-2.5">{actions}</div>
         )}
       </div>
 
       {meta && (
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-[var(--text-muted)]">
+        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-[var(--border-subtle)] pt-2.5 text-xs text-[var(--text-secondary)]">
           {meta}
         </div>
       )}

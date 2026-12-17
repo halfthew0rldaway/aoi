@@ -29,9 +29,17 @@ const COL_CLASS: Record<NonNullable<KeyValueStripProps["columns"]>, string> = {
   5: "sm:grid-cols-2 lg:grid-cols-5",
 };
 
+const STRIPE_COLORS = [
+  "bg-[var(--memphis-cobalt)]",
+  "bg-[var(--memphis-teal)]",
+  "bg-[var(--memphis-mustard)]",
+  "bg-[var(--memphis-coral)]",
+  "bg-[var(--memphis-lavender)]",
+] as const;
+
 /**
- * Hairline-divided borderless Swiss property strip.
- * Presents comparable metrics with equal columns and aligned baselines without boxed cards.
+ * Memphis geometric metric strip — unified framed plaque with crisp dividers
+ * and subtle top color tabs (never noisy separate boxes).
  */
 export function KeyValueStrip({
   items,
@@ -43,24 +51,28 @@ export function KeyValueStrip({
   return (
     <dl
       className={cn(
-        "grid grid-cols-2 gap-x-6 gap-y-4 border-y border-[var(--border-subtle)] py-4",
+        "grid grid-cols-2 divide-x divide-y divide-[var(--border-default)] overflow-hidden rounded-[var(--radius-md)] border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] shadow-[var(--shadow-memphis-sm)] lg:divide-y-0",
         COL_CLASS[resolvedColumns],
         className,
       )}
     >
-      {items.map((item) => (
-        <div key={item.label} className="min-w-0 space-y-1">
-          <dt className="eyebrow-label truncate">{item.label}</dt>
+      {items.map((item, idx) => (
+        <div key={item.label} className="relative min-w-0 space-y-1.5 px-4 py-3.5">
+          <span
+            aria-hidden="true"
+            className={cn("absolute left-4 top-0 h-1 w-8 rounded-b-[2px]", STRIPE_COLORS[idx % STRIPE_COLORS.length])}
+          />
+          <dt className="eyebrow-label truncate pt-0.5">{item.label}</dt>
           <dd
             className={cn(
-              "font-display text-xl font-semibold leading-none tracking-tight font-mono-tabular",
+              "font-kanit text-xl font-bold leading-none tracking-tight font-mono-tabular",
               TONE_CLASS[item.tone ?? "default"],
             )}
           >
             {item.value}
           </dd>
           {item.detail && (
-            <p className="truncate text-[11px] text-[var(--text-muted)]">
+            <p className="truncate text-[11px] text-[var(--text-secondary)]">
               {item.detail}
             </p>
           )}

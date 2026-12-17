@@ -394,20 +394,27 @@ export function PersonalOSPanel({ onAuthRequired, onAskFriday }: PersonalOSPanel
               : "Clear desk — steady focus";
         return (
         <div className="mt-5 space-y-6">
-          {/* Editorial Masthead + Borderless KPI Strip */}
+          {/* Memphis Geometric Daily Masthead + Framed KPI Strip */}
           <div className="space-y-4">
-            <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--border-subtle)] pb-4">
-              <div className="space-y-1">
-                <span className="eyebrow-label text-[var(--editorial-warm)]">
-                  DAILY BRIEFING · {continuityNote}
-                </span>
-                <h4 className="heading-masthead text-[var(--text-primary)]">
-                  {todayLabel}
-                </h4>
+            <div className="relative overflow-hidden rounded-[var(--radius-md)] border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] p-4 shadow-[var(--shadow-memphis-md)] sm:px-5 sm:py-4">
+              <div aria-hidden="true" className="absolute inset-x-0 top-0 flex h-1.5 border-b border-[var(--memphis-ink-border)]">
+                <span className="w-1/2 bg-[var(--memphis-coral)]" />
+                <span className="w-1/4 bg-[var(--memphis-mustard)]" />
+                <span className="flex-1 bg-[var(--memphis-teal)]" />
               </div>
-              <span className="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--text-muted)]">
-                WIB · Asia/Jakarta
-              </span>
+              <div className="mt-1 flex flex-wrap items-end justify-between gap-3">
+                <div className="space-y-1.5">
+                  <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-[var(--memphis-ink-border)] bg-[var(--memphis-teal-bg)] px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[var(--status-success-text)]">
+                    DAILY BRIEFING · {continuityNote}
+                  </span>
+                  <h4 className="heading-masthead text-[var(--text-primary)]">
+                    {todayLabel}
+                  </h4>
+                </div>
+                <span className="rounded-[4px] border border-[var(--memphis-ink-border)] bg-[var(--surface-2)] px-2 py-1 font-pixel text-[9.5px] uppercase text-[var(--text-primary)] shadow-[2px_2px_0_var(--memphis-shadow)]">
+                  WIB · JAKARTA
+                </span>
+              </div>
             </div>
             <KeyValueStrip
               items={[

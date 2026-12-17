@@ -927,7 +927,7 @@ export function App() {
           />
 
           <main
-            className={`safe-area-inset flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-[var(--bg-base)] ${
+            className={`safe-area-inset memphis-dots flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-[var(--bg-base)] ${
               activeSurface === "vault" || activeSurface === "beam" || activeSurface === "control" || activeSurface === "awareness" || activeSurface === "weather"
                 ? "overflow-y-auto lg:overflow-hidden"
                 : "overflow-y-auto"

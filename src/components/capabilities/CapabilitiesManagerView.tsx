@@ -352,7 +352,7 @@ export function CapabilitiesManagerView({
   const continuity = registry?.continuity;
 
   return (
-    <div className="aoi-page-shell bg-[var(--bg-base)]">
+    <div className="aoi-page-shell">
       {/* Unboxed Editorial Header + Borderless KPI Strip */}
       <EditorialPageHeader
         eyebrow="OPERATIONS · UNIFIED CAPABILITY REGISTRY"

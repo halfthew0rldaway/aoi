@@ -289,7 +289,7 @@ export function IntelFeedView({
   };
 
   return (
-    <div className="aoi-page-shell bg-[var(--bg-base)]">
+    <div className="aoi-page-shell">
       {/* Unboxed Editorial Masthead */}
       <EditorialPageHeader
         eyebrow="INTELLIGENCE · AUTONOMOUS RESEARCH & BRIEFINGS"
@@ -852,20 +852,22 @@ export function IntelFeedView({
                           delay: Math.min(idx * 0.03, 0.15),
                         }}
                         className={cn(
-                          "group relative flex flex-col justify-between gap-4 border-t border-[var(--border-subtle)] pt-5 pb-4 transition-colors",
+                          "group relative flex flex-col justify-between gap-4 overflow-hidden rounded-[var(--radius-md)] border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] p-4 shadow-[var(--shadow-memphis-md)] transition-all duration-100 hover:-translate-x-px hover:-translate-y-px sm:p-5",
                           isWideSpread
                             ? "lg:col-span-2"
                             : "",
                         )}
                       >
-                        {/* Subtle architectural registration mark on featured spreads */}
+                        {/* Memphis top accent stripe on featured dispatches */}
                         {isWideSpread && (
-                          <span
+                          <div
                             aria-hidden="true"
-                            className="pointer-events-none absolute right-1 top-3 select-none font-mono text-[11px] text-[var(--border-strong)]"
+                            className="pointer-events-none absolute inset-x-0 top-0 flex h-1.5 border-b border-[var(--memphis-ink-border)]"
                           >
-                            +
-                          </span>
+                            <span className="w-1/3 bg-[var(--memphis-coral)]" />
+                            <span className="w-1/3 bg-[var(--memphis-mustard)]" />
+                            <span className="flex-1 bg-[var(--memphis-teal)]" />
+                          </div>
                         )}
 
                         <div className="space-y-3">

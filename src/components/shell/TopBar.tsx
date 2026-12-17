@@ -219,7 +219,7 @@ export function TopBar({
     knowledgeFilter !== "all";
 
   return (
-    <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 sm:gap-3 sm:px-5">
+    <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] px-2.5 sm:gap-3 sm:px-5">
       {/* Left: Sidebar Trigger + Contextual Breadcrumb */}
       <div className="flex min-w-0 items-center gap-2.5">
         {/* Mobile sheet trigger (44px touch target) */}
@@ -227,9 +227,9 @@ export function TopBar({
           type="button"
           onClick={onOpenMobileNav}
           aria-label="Open navigation"
-          className="inline-flex size-11 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)] md:hidden"
+          className="inline-flex size-10 shrink-0 items-center justify-center rounded-[6px] border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-2)] text-[var(--text-primary)] shadow-[var(--shadow-memphis-xs)] transition-all duration-100 active:translate-x-[2px] active:translate-y-[2px] active:shadow-none md:hidden"
         >
-          <PanelLeft className="size-4" strokeWidth={1.5} />
+          <PanelLeft className="size-4" strokeWidth={2} />
         </button>
 
         {/* Desktop sidebar collapse trigger */}
@@ -239,9 +239,9 @@ export function TopBar({
               type="button"
               onClick={onToggleSidebar}
               aria-label="Toggle sidebar"
-              className="hidden size-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)] md:inline-flex"
+              className="hidden size-8 shrink-0 items-center justify-center rounded-[6px] border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-2)] text-[var(--text-primary)] shadow-[var(--shadow-memphis-xs)] transition-all duration-100 hover:-translate-x-px hover:-translate-y-px active:translate-x-[2px] active:translate-y-[2px] active:shadow-none md:inline-flex"
             >
-              <PanelLeft className="size-4" strokeWidth={1.5} />
+              <PanelLeft className="size-4" strokeWidth={2} />
             </button>
           </TooltipTrigger>
           <TooltipContent side="bottom">
@@ -253,19 +253,19 @@ export function TopBar({
           aria-label="Breadcrumb"
           className="flex min-w-0 items-center gap-2 text-sm"
         >
-          <span className="hidden shrink-0 font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--text-muted)] lg:inline">
+          <span className="hidden shrink-0 rounded-[4px] border border-[var(--memphis-ink-border)] bg-[var(--memphis-cobalt-bg)] px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-[var(--status-info-text)] lg:inline">
             {surfaceGroup}
           </span>
           <span
             aria-hidden="true"
-            className="hidden text-[var(--editorial-warm)]/60 lg:inline"
+            className="hidden font-bold text-[var(--memphis-coral)] lg:inline"
           >
             /
           </span>
-          <span className="truncate font-display text-sm font-medium text-[var(--text-primary)] sm:hidden">
+          <span className="truncate font-kanit text-sm font-bold text-[var(--text-primary)] sm:hidden">
             {surfaceShortTitle}
           </span>
-          <span className="hidden truncate font-display text-sm font-medium text-[var(--text-primary)] sm:inline">
+          <span className="hidden truncate font-kanit text-[15px] font-bold text-[var(--text-primary)] sm:inline">
             {surfaceTitle}
           </span>
           {showFilterCrumb && (
@@ -294,12 +294,12 @@ export function TopBar({
                 onClick={() => onSelectSurface("intel")}
                 aria-label="Open Intel Feed & Learning Status"
                 className={cn(
-                  "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors duration-150",
+                  "inline-flex h-8 items-center gap-1.5 rounded-[6px] border-2 px-2.5 text-xs font-semibold shadow-[var(--shadow-memphis-xs)] transition-all duration-100 hover:-translate-x-px hover:-translate-y-px active:translate-x-[2px] active:translate-y-[2px] active:shadow-none",
                   intelSummary.learning
-                    ? "border-[var(--accent-signal)]/60 bg-[var(--accent-signal)]/15 text-[var(--accent-soft)]"
+                    ? "border-[var(--memphis-ink-border)] bg-[var(--memphis-cobalt)] text-white"
                     : intelSummary.guardLevel === "critical"
-                      ? "border-[var(--status-danger)]/45 bg-[var(--status-danger-bg)] text-[var(--status-danger-text)]"
-                      : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]",
+                      ? "border-[var(--memphis-ink-border)] bg-[var(--memphis-coral)] text-white"
+                      : "border-[var(--memphis-ink-border)] bg-[var(--surface-2)] text-[var(--text-primary)] hover:bg-[var(--surface-3)]",
                 )}
               >
                 <span
@@ -337,7 +337,7 @@ export function TopBar({
               <button
                 type="button"
                 aria-label={`Protocol mode: ${currentMeta.label}`}
-                className="inline-flex h-8 items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 text-[13px] font-medium text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:bg-[var(--surface-2)]"
+                className="inline-flex h-8 items-center gap-2 rounded-[6px] border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-2)] px-2.5 text-[13px] font-semibold text-[var(--text-primary)] shadow-[var(--shadow-memphis-xs)] transition-all duration-100 hover:-translate-x-px hover:-translate-y-px hover:bg-[var(--surface-3)]"
               >
                 <ActiveProtocolIcon
                   className="size-3.5 text-[var(--accent-soft)]"
@@ -431,7 +431,7 @@ export function TopBar({
               type="button"
               aria-label={`Theme: ${theme === "system" ? `System (${resolvedTheme})` : resolvedTheme === "light" ? "Bright Mode" : "Dark Mode"}`}
               title="Switch appearance (Dark / Bright / System)"
-              className="inline-flex h-8 min-w-8 items-center justify-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
+              className="inline-flex h-8 min-w-8 items-center justify-center gap-1.5 rounded-[6px] border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-2)] px-2 font-display text-[var(--text-primary)] shadow-[var(--shadow-memphis-xs)] transition-all duration-100 hover:-translate-x-px hover:-translate-y-px hover:bg-[var(--surface-3)]"
             >
               {resolvedTheme === "light" ? (
                 <Sun className="size-3.5 text-[var(--editorial-warm)]" strokeWidth={1.6} />
@@ -481,11 +481,11 @@ export function TopBar({
             <button
               type="button"
               aria-label="Notifications & Morning Brief"
-              className="relative inline-flex h-8 min-w-8 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
+              className="relative inline-flex h-8 min-w-8 items-center justify-center rounded-[6px] border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-2)] px-2 text-[var(--text-primary)] shadow-[var(--shadow-memphis-xs)] transition-all duration-100 hover:-translate-x-px hover:-translate-y-px hover:bg-[var(--surface-3)]"
             >
-              <Bell className="size-3.5" strokeWidth={1.5} />
+              <Bell className="size-3.5" strokeWidth={2} />
               {unackedAlertsCount > 0 && (
-                <span className="ml-1 inline-flex min-w-[16px] items-center justify-center rounded-full bg-[var(--accent-signal)] px-1 font-mono-tabular text-[10px] font-semibold text-white">
+                <span className="ml-1 inline-flex min-w-[18px] items-center justify-center rounded-[4px] border border-[var(--memphis-ink-border)] bg-[var(--memphis-coral)] px-1 font-mono-tabular text-[10px] font-bold text-white">
                   {unackedAlertsCount}
                 </span>
               )}
@@ -617,7 +617,7 @@ export function TopBar({
           type="button"
           onClick={onOpenCommandPalette}
           aria-label="Open command palette"
-          className="inline-flex h-11 min-w-11 items-center justify-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 text-[13px] text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)] md:h-8 md:min-w-0"
+          className="inline-flex h-10 min-w-10 items-center justify-center gap-2 rounded-[6px] border-2 border-[var(--memphis-ink-border)] bg-[var(--memphis-mustard)] px-2.5 font-display text-[13px] font-bold text-[#17161f] shadow-[var(--shadow-memphis-xs)] transition-all duration-100 hover:-translate-x-px hover:-translate-y-px active:translate-x-[2px] active:translate-y-[2px] active:shadow-none md:h-8 md:min-w-0"
         >
           <Search className="size-4 md:size-3.5" strokeWidth={1.5} />
           <span className="hidden lg:inline">Search</span>

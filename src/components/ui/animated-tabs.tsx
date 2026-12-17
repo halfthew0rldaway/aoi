@@ -41,7 +41,7 @@ export function AnimatedTabs<T extends string = string>({
         role="tablist"
         aria-label={ariaLabel}
         className={cn(
-          "flex flex-wrap items-center gap-1 border-b border-[var(--border-subtle)]",
+          "flex flex-wrap items-center gap-2 border-b-2 border-[var(--border-default)] pb-2.5",
           className,
         )}
       >
@@ -56,38 +56,33 @@ export function AnimatedTabs<T extends string = string>({
               aria-selected={active}
               onClick={() => onChange(item.id)}
               className={cn(
-                "relative inline-flex min-h-10 items-center gap-2 px-3 py-2 text-[13px] transition-colors duration-150 sm:min-h-9",
+                "relative inline-flex min-h-9 items-center gap-2 rounded-[6px] border-2 px-3 py-1.5 font-display text-[13px] transition-all duration-100",
                 active
-                  ? "font-medium text-[var(--text-primary)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                  ? "border-[var(--memphis-ink-border)] bg-[var(--memphis-teal)] font-bold text-[#17161f] shadow-[var(--shadow-memphis-xs)]"
+                  : "border-transparent bg-transparent font-medium text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]",
               )}
             >
               {Icon && (
                 <Icon
                   className={cn(
                     "size-3.5 shrink-0",
-                    active ? "text-[var(--accent-soft)]" : "text-[var(--text-muted)]",
+                    active ? "text-[#17161f]" : "text-[var(--text-muted)]",
                   )}
-                  strokeWidth={1.6}
+                  strokeWidth={2}
                 />
               )}
               <span>{item.label}</span>
               {item.badge !== undefined && (
-                <span className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono-tabular text-[10.5px] text-[var(--text-secondary)]">
+                <span
+                  className={cn(
+                    "rounded-[4px] border px-1.5 py-0.5 font-mono-tabular text-[10px] font-bold",
+                    active
+                      ? "border-[#17161f]/40 bg-white/80 text-[#17161f]"
+                      : "border-[var(--border-default)] bg-[var(--surface-2)] text-[var(--text-secondary)]",
+                  )}
+                >
                   {item.badge}
                 </span>
-              )}
-              {active && (
-                <motion.span
-                  layoutId={layoutId}
-                  transition={
-                    reducedMotion
-                      ? { duration: 0 }
-                      : { type: "spring", stiffness: 460, damping: 36 }
-                  }
-                  aria-hidden="true"
-                  className="absolute inset-x-1.5 bottom-0 h-[2px] rounded-full bg-[var(--editorial-warm)]"
-                />
               )}
             </button>
           );
@@ -101,7 +96,7 @@ export function AnimatedTabs<T extends string = string>({
       role="tablist"
       aria-label={ariaLabel}
       className={cn(
-        "inline-flex flex-wrap items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-inset)] p-1",
+        "inline-flex flex-wrap items-center gap-1 rounded-[8px] border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-inset)] p-1 shadow-[var(--shadow-memphis-xs)]",
         className,
       )}
     >
@@ -116,10 +111,10 @@ export function AnimatedTabs<T extends string = string>({
             aria-selected={active}
             onClick={() => onChange(item.id)}
             className={cn(
-              "relative inline-flex min-h-8 items-center gap-1.5 rounded-md px-3 text-xs transition-colors duration-150",
+              "relative inline-flex min-h-8 items-center gap-1.5 rounded-[5px] px-3 font-display text-xs transition-colors duration-150",
               active
-                ? "font-medium text-[var(--text-primary)]"
-                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                ? "font-bold text-[#17161f]"
+                : "font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
             )}
           >
             {active && (
@@ -131,7 +126,7 @@ export function AnimatedTabs<T extends string = string>({
                     : { type: "spring", stiffness: 480, damping: 38 }
                 }
                 aria-hidden="true"
-                className="absolute inset-0 rounded-md border border-[var(--border-default)] bg-[var(--surface-2)] shadow-[0_1px_0_rgba(255,255,255,0.05)_inset]"
+                className="absolute inset-0 rounded-[5px] border-[1.5px] border-[var(--memphis-ink-border)] bg-[var(--memphis-mustard)] shadow-[2px_2px_0_var(--memphis-shadow)]"
               />
             )}
             <span className="relative z-10 inline-flex items-center gap-1.5">
@@ -139,14 +134,21 @@ export function AnimatedTabs<T extends string = string>({
                 <Icon
                   className={cn(
                     "size-3.5 shrink-0",
-                    active ? "text-[var(--accent-soft)]" : "text-[var(--text-muted)]",
+                    active ? "text-[#17161f]" : "text-[var(--text-muted)]",
                   )}
-                  strokeWidth={1.6}
+                  strokeWidth={2}
                 />
               )}
               <span>{item.label}</span>
               {item.badge !== undefined && (
-                <span className="rounded bg-[var(--surface-3)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--text-secondary)]">
+                <span
+                  className={cn(
+                    "rounded px-1.5 py-0.5 font-mono-tabular text-[10px] font-bold",
+                    active
+                      ? "bg-[#17161f]/15 text-[#17161f]"
+                      : "bg-[var(--surface-3)] text-[var(--text-secondary)]",
+                  )}
+                >
                   {item.badge}
                 </span>
               )}

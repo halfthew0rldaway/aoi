@@ -177,30 +177,22 @@ function SidebarItemButton({
       aria-current={active ? "page" : undefined}
       aria-label={collapsed ? label : undefined}
       className={cn(
-        "group relative flex w-full items-center rounded-lg text-left text-[13px] transition-colors duration-150",
+        "group relative flex w-full items-center rounded-[6px] border-2 text-left font-display text-[13px] transition-all duration-100",
         isMobile ? "min-h-11 px-3" : "h-9 px-2.5",
         collapsed ? "justify-center px-0" : "gap-2.5",
         active
-          ? "bg-[var(--surface-3)] font-medium text-[var(--text-primary)]"
-          : "font-normal text-[var(--text-secondary)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]",
+          ? "border-[var(--memphis-ink-border)] bg-[var(--memphis-mustard)] font-bold text-[#17161f] shadow-[var(--shadow-memphis-xs)]"
+          : "border-transparent font-medium text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]",
       )}
     >
-      {active && !collapsed && (
-        <motion.span
-          layoutId={isMobile ? "mobile-nav-accent" : "desktop-nav-accent"}
-          transition={{ duration: 0.18, ease: "easeOut" }}
-          aria-hidden="true"
-          className="absolute inset-y-1.5 left-0 w-[2px] rounded-full bg-[var(--editorial-warm)]"
-        />
-      )}
       <Icon
         className={cn(
           "size-4 shrink-0",
           active
-            ? "text-[var(--accent-soft)]"
+            ? "text-[#17161f]"
             : "text-[var(--text-secondary)] group-hover:text-[var(--text-primary)]",
         )}
-        strokeWidth={1.5}
+        strokeWidth={active ? 2.2 : 1.75}
       />
       {!collapsed && (
         <>
@@ -277,13 +269,13 @@ function SidebarContent({
               closeIfMobile?.();
               onOpenCommandPalette();
             }}
-            className="flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-inset)] px-2.5 text-xs text-[var(--text-muted)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-secondary)]"
+            className="flex h-9 w-full items-center justify-between gap-2 rounded-[6px] border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-inset)] px-2.5 text-xs font-medium text-[var(--text-secondary)] shadow-[var(--shadow-memphis-xs)] transition-all duration-100 hover:-translate-x-px hover:-translate-y-px hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
           >
             <span className="inline-flex items-center gap-2 truncate">
-              <Search className="size-3.5 shrink-0" strokeWidth={1.5} />
+              <Search className="size-3.5 shrink-0 text-[var(--memphis-coral)]" strokeWidth={2} />
               <span className="truncate">Jump or search…</span>
             </span>
-            <kbd className="rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--text-muted)]">
+            <kbd className="rounded-[4px] border border-[var(--memphis-ink-border)] bg-[var(--surface-1)] px-1.5 py-0.5 font-mono-tabular text-[10px] font-semibold text-[var(--text-primary)]">
               ⌘K
             </kbd>
           </button>
@@ -570,11 +562,11 @@ export function LeftRail({
         initial={false}
         animate={{ width: collapsed ? 64 : 256 }}
         transition={{ duration: 0.2, ease: "easeOut" }}
-        className="hidden h-full shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--surface-1)] md:flex"
+        className="hidden h-full shrink-0 flex-col border-r-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] md:flex"
       >
         <div
           className={cn(
-            "flex h-14 shrink-0 items-center border-b border-[var(--border-subtle)]",
+            "flex h-14 shrink-0 items-center border-b-2 border-[var(--memphis-ink-border)] bg-[var(--surface-2)]/70",
             collapsed ? "justify-center px-2" : "justify-between gap-2.5 px-4",
           )}
         >
@@ -584,22 +576,22 @@ export function LeftRail({
             aria-label="AOI home"
             className="flex min-w-0 items-center gap-2.5 rounded-lg text-left transition-colors duration-150 hover:text-[var(--text-primary)]"
           >
-            <span className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-[var(--border-default)] bg-[var(--surface-2)] text-[var(--editorial-warm)]">
-              <Sparkles className="size-3.5" strokeWidth={1.6} />
+            <span className="flex size-8 shrink-0 items-center justify-center rounded-[6px] border-2 border-[var(--memphis-ink-border)] bg-[var(--memphis-teal)] text-[#17161f] shadow-[var(--shadow-memphis-xs)]">
+              <Sparkles className="size-4" strokeWidth={2.2} />
             </span>
             {!collapsed && (
               <span className="flex min-w-0 flex-col">
-                <span className="truncate font-display text-xs font-semibold tracking-[0.16em] text-[var(--text-primary)]">
+                <span className="truncate font-kanit text-sm font-extrabold tracking-[0.12em] text-[var(--text-primary)]">
                   AOI
                 </span>
-                <span className="truncate font-mono text-[9.5px] uppercase tracking-[0.14em] text-[var(--text-muted)]">
-                  Personal OS
+                <span className="truncate font-mono text-[9.5px] font-semibold uppercase tracking-[0.14em] text-[var(--text-secondary)]">
+                  Memphis OS
                 </span>
               </span>
             )}
           </button>
           {!collapsed && (
-            <span className="rounded border border-[var(--border-subtle)] bg-[var(--surface-inset)] px-1.5 py-0.5 font-mono text-[9.5px] uppercase tracking-wider text-[var(--text-muted)]">
+            <span className="rounded-[4px] border-[1.5px] border-[var(--memphis-ink-border)] bg-[var(--memphis-coral)] px-1.5 py-0.5 font-pixel text-[9px] font-bold uppercase text-white shadow-[2px_2px_0_var(--memphis-shadow)]">
               v2
             </span>
           )}

@@ -351,7 +351,7 @@ export function SituationView({
   );
 
   return (
-    <div className="aoi-page-shell bg-[var(--bg-base)]">
+    <div className="aoi-page-shell">
       <EditorialPageHeader
         eyebrow="AOI COMMAND · SITUATIONAL AWARENESS"
         title="Situation HUD"

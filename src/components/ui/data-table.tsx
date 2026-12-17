@@ -74,7 +74,7 @@ export function DataTable<T>({
   return (
     <div
       className={cn(
-        "w-full overflow-hidden rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)]",
+        "w-full overflow-hidden rounded-[var(--radius-md)] border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] shadow-[var(--shadow-memphis-md)]",
         className,
       )}
     >
@@ -84,7 +84,7 @@ export function DataTable<T>({
           className="w-full border-collapse text-left text-[13px]"
         >
           <thead>
-            <tr className="border-b border-[var(--border-default)] bg-[var(--surface-inset)]/70">
+            <tr className="border-b-2 border-[var(--memphis-ink-border)] bg-[var(--surface-2)]">
               {columns.map((col) => {
                 const align = col.align ?? (col.numeric ? "right" : "left");
                 const isSorted = sortKey === col.key;
@@ -182,7 +182,7 @@ export function DataTable<T>({
       </div>
 
       {footer && (
-        <div className="flex w-full flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--surface-inset)]/45 px-4 py-2.5 text-xs text-[var(--text-muted)]">
+        <div className="flex w-full flex-wrap items-center justify-between gap-3 border-t-2 border-[var(--border-default)] bg-[var(--surface-2)]/75 px-4 py-2.5 text-xs text-[var(--text-secondary)]">
           {footer}
         </div>
       )}

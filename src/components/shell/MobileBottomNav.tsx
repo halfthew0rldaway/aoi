@@ -41,7 +41,7 @@ export function MobileBottomNav({
   return (
     <nav
       aria-label="Mobile quick navigation"
-      className="safe-area-inset flex shrink-0 items-center justify-around border-t border-[var(--border-subtle)] bg-[var(--surface-1)]/95 px-1.5 py-1 md:hidden"
+      className="safe-area-inset flex shrink-0 items-center justify-around border-t-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] px-1.5 py-1.5 md:hidden"
     >
       {PRIMARY_ITEMS.map((item) => {
         const Icon = item.icon;
@@ -54,24 +54,18 @@ export function MobileBottomNav({
             aria-label={`Open ${item.label} (mobile)`}
             aria-current={active ? "page" : undefined}
             className={cn(
-              "relative flex min-h-11 min-w-[58px] flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-[10.5px] transition-colors duration-150",
+              "relative flex min-h-11 min-w-[60px] flex-col items-center justify-center gap-0.5 rounded-[6px] border-2 px-2 py-1 font-display text-[10.5px] transition-all duration-100",
               active
-                ? "font-medium text-[var(--text-primary)]"
-                : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]",
+                ? "border-[var(--memphis-ink-border)] bg-[var(--memphis-mustard)] font-bold text-[#17161f] shadow-[2px_2px_0_var(--memphis-shadow)]"
+                : "border-transparent font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
             )}
           >
-            {active && (
-              <span
-                aria-hidden="true"
-                className="absolute top-0.5 h-[2px] w-5 rounded-full bg-[var(--editorial-warm)]"
-              />
-            )}
             <Icon
               className={cn(
                 "size-4",
-                active ? "text-[var(--accent-soft)]" : "text-[var(--text-muted)]",
+                active ? "text-[#17161f]" : "text-[var(--text-muted)]",
               )}
-              strokeWidth={active ? 1.8 : 1.5}
+              strokeWidth={active ? 2.2 : 1.75}
             />
             <span className="truncate">{item.label}</span>
           </button>
@@ -83,24 +77,18 @@ export function MobileBottomNav({
         onClick={onOpenDrawer}
         aria-label="More workspaces"
         className={cn(
-          "relative flex min-h-11 min-w-[58px] flex-col items-center justify-center gap-0.5 rounded-lg px-2 py-1 text-[10.5px] transition-colors duration-150",
+          "relative flex min-h-11 min-w-[60px] flex-col items-center justify-center gap-0.5 rounded-[6px] border-2 px-2 py-1 font-display text-[10.5px] transition-all duration-100",
           isSecondaryActive
-            ? "font-medium text-[var(--text-primary)]"
-            : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]",
+            ? "border-[var(--memphis-ink-border)] bg-[var(--memphis-teal)] font-bold text-[#17161f] shadow-[2px_2px_0_var(--memphis-shadow)]"
+            : "border-transparent font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
         )}
       >
-        {isSecondaryActive && (
-          <span
-            aria-hidden="true"
-            className="absolute top-0.5 h-[2px] w-5 rounded-full bg-[var(--editorial-warm)]"
-          />
-        )}
         <Menu
           className={cn(
             "size-4",
-            isSecondaryActive ? "text-[var(--accent-soft)]" : "text-[var(--text-muted)]",
+            isSecondaryActive ? "text-[#17161f]" : "text-[var(--text-muted)]",
           )}
-          strokeWidth={1.6}
+          strokeWidth={isSecondaryActive ? 2.2 : 1.75}
         />
         <span>More</span>
       </button>

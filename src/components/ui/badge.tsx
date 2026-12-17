@@ -15,16 +15,16 @@ export interface BadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
 
 const VARIANT_CLASSES: Record<BadgeVariant, string> = {
   neutral:
-    "border-[var(--border-subtle)] bg-[var(--surface-2)] text-[var(--text-secondary)]",
+    "border-[var(--memphis-ink-border)] bg-[var(--surface-2)] text-[var(--text-primary)]",
   accent:
-    "border-[var(--accent-signal)]/30 bg-[var(--accent-muted)] text-[var(--accent-soft)]",
+    "border-[var(--memphis-ink-border)] bg-[var(--memphis-cobalt-bg)] text-[var(--status-info-text)]",
   success:
-    "border-[var(--status-success)]/30 bg-[var(--status-success-bg)] text-[var(--status-success-text)]",
+    "border-[var(--memphis-ink-border)] bg-[var(--memphis-teal-bg)] text-[var(--status-success-text)]",
   warning:
-    "border-[var(--status-warning)]/30 bg-[var(--status-warning-bg)] text-[var(--status-warning-text)]",
+    "border-[var(--memphis-ink-border)] bg-[var(--memphis-mustard-bg)] text-[var(--status-warning-text)]",
   danger:
-    "border-[var(--status-danger)]/30 bg-[var(--status-danger-bg)] text-[var(--status-danger-text)]",
-  info: "border-[var(--status-info)]/30 bg-[var(--status-info-bg)] text-[var(--status-info-text)]",
+    "border-[var(--memphis-ink-border)] bg-[var(--memphis-coral-bg)] text-[var(--status-danger-text)]",
+  info: "border-[var(--memphis-ink-border)] bg-[var(--memphis-lavender-bg)] text-[var(--memphis-lavender)]",
 };
 
 export function Badge({
@@ -35,7 +35,7 @@ export function Badge({
   return (
     <span
       className={cn(
-        "inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs font-medium leading-4",
+        "inline-flex shrink-0 items-center gap-1.5 rounded-[4px] border-[1.5px] px-2 py-0.5 font-mono text-[11px] font-semibold leading-4",
         VARIANT_CLASSES[variant],
         className,
       )}
