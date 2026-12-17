@@ -1759,7 +1759,7 @@ export function FridayChatView({
                 void handleSaveProvider(next);
                 void nexusApi.savePreferences({ ai_model: next.model }).catch(() => {});
               }}
-              className="hidden h-8 max-w-[168px] rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-xs text-[var(--text-secondary)] focus:border-[var(--accent-signal)] focus:outline-none sm:block"
+              className="hidden h-8 max-w-[168px] rounded-lg border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] px-2 font-mono text-[11px] font-semibold text-[var(--text-primary)] shadow-[2px_2px_0_var(--memphis-shadow)] focus:border-[var(--memphis-cobalt)] focus:outline-none sm:block"
             >
               <option value="">Auto (Ariaseta Fast)</option>
               <option value="deepseek-v4.1-flash:fast">DeepSeek V4.1 Flash Fast</option>
@@ -1789,10 +1789,10 @@ export function FridayChatView({
               aria-label="Toggle token usage summary"
               title="Conversation, daily, and monthly token usage"
               className={cn(
-                "inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 font-mono-tabular text-xs transition-colors duration-150",
+                "inline-flex h-8 items-center gap-1.5 rounded-lg border-2 border-[var(--memphis-ink-border)] px-2.5 font-mono-tabular text-[11px] font-bold shadow-[2px_2px_0_var(--memphis-shadow)] transition-all duration-150 hover:-translate-x-[1px] hover:-translate-y-[1px] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none",
                 usagePanelOpen
-                  ? "border-[var(--border-default)] bg-[var(--surface-2)] text-[var(--text-primary)]"
-                  : "border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]",
+                  ? "bg-[var(--memphis-mustard)] text-[#171717]"
+                  : "bg-[var(--surface-1)] text-[var(--text-primary)] hover:bg-[var(--surface-2)]",
               )}
             >
               <Activity className="size-3.5 text-[var(--text-muted)]" strokeWidth={1.5} />
@@ -1807,7 +1807,7 @@ export function FridayChatView({
               type="button"
               onClick={() => setEngineDrawerOpen(true)}
               aria-label="Open Friday engine and fallback settings"
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] px-2.5 font-mono text-[11px] font-bold text-[var(--text-primary)] shadow-[2px_2px_0_var(--memphis-shadow)] transition-all duration-150 hover:-translate-x-[1px] hover:-translate-y-[1px] hover:bg-[var(--surface-2)] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none"
             >
               <span
                 aria-hidden="true"
@@ -1829,9 +1829,9 @@ export function FridayChatView({
               type="button"
               onClick={() => setVoiceOpen(true)}
               aria-label="Start Friday live voice mode"
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] px-3 text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--accent-signal)]"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border-2 border-[var(--memphis-ink-border)] bg-[var(--memphis-cobalt)] px-3 font-mono text-[11px] font-bold uppercase tracking-wider text-white shadow-[2px_2px_0_var(--memphis-shadow)] transition-all duration-150 hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[3px_3px_0_var(--memphis-shadow)] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none"
             >
-              <AudioLines className="size-3.5 text-[var(--accent-soft)]" strokeWidth={1.5} />
+              <AudioLines className="size-3.5 text-white" strokeWidth={2.2} />
               <span>Voice</span>
             </button>
           </div>
@@ -2001,107 +2001,194 @@ export function FridayChatView({
               })
                 .format(new Date())
                 .toUpperCase();
+              const starterThemes = [
+                {
+                  bandBg: "bg-[var(--memphis-coral)] text-white",
+                  suit: "●",
+                  badgeBg: "bg-[var(--memphis-mustard)] text-[#171717]",
+                  accentRule: "bg-[var(--memphis-coral)]",
+                },
+                {
+                  bandBg: "bg-[var(--memphis-mustard)] text-[#171717]",
+                  suit: "▲",
+                  badgeBg: "bg-[var(--memphis-teal)] text-[#171717]",
+                  accentRule: "bg-[var(--memphis-mustard)]",
+                },
+                {
+                  bandBg: "bg-[var(--memphis-teal)] text-[#171717]",
+                  suit: "■",
+                  badgeBg: "bg-[var(--memphis-cobalt)] text-white",
+                  accentRule: "bg-[var(--memphis-teal)]",
+                },
+                {
+                  bandBg: "bg-[var(--memphis-cobalt)] text-white",
+                  suit: "◆",
+                  badgeBg: "bg-[var(--memphis-coral)] text-white",
+                  accentRule: "bg-[var(--memphis-cobalt)]",
+                },
+              ] as const;
               return (
                 <motion.div
                   initial={reducedMotion ? false : { opacity: 0, y: 10 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ duration: 0.28, ease: "easeOut" }}
-                  className="relative mx-auto flex w-full max-w-5xl flex-col justify-between gap-10 py-6 sm:py-10 lg:min-h-[520px]"
+                  className="relative mx-auto flex w-full max-w-5xl flex-col justify-between gap-8 py-4 sm:py-7 lg:min-h-[500px]"
                 >
-                  {/* Zone 1: Top Edition Dateline (cleanly separated from hero) */}
-                  <div className="flex items-center justify-between gap-4 border-b border-[var(--border-subtle)] pb-3 font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--text-muted)]">
+                  {/* Zone 1: Milan 1981 Studio Dateline */}
+                  <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-[var(--memphis-ink-border)] pb-2.5 font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-[var(--text-secondary)]">
                     <span className="inline-flex items-center gap-2">
-                      <span aria-hidden="true" className="text-white/25">+</span>
+                      <span
+                        aria-hidden="true"
+                        className="inline-block size-2.5 rounded-full border border-[var(--memphis-ink-border)] bg-[var(--memphis-coral)]"
+                      />
                       <span>AOI STUDIO · EDITION {editionStamp}</span>
                     </span>
-                    <span className="rounded-full bg-[var(--bg-base)]/70 px-2.5 py-0.5 backdrop-blur-xs">
-                      WIB · PERSONAL INTELLIGENCE
+                    <span className="inline-flex items-center gap-1.5 rounded-full border-2 border-[var(--memphis-ink-border)] bg-[var(--memphis-mustard)] px-3 py-0.5 text-[#171717] shadow-[2px_2px_0_var(--memphis-shadow)]">
+                      <span>WIB · PERSONAL INTELLIGENCE</span>
                     </span>
                   </div>
 
-                  {/* Zone 2: Hero Masthead (Left) + Friday Core Orb & Mode Badge (Right) */}
-                  <div className="flex flex-col items-start gap-8 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="max-w-xl space-y-3.5 text-left drop-shadow-[0_2px_14px_rgba(9,9,11,0.95)]">
-                      <span className="block font-hand text-[22px] leading-none text-[var(--editorial-warm)]">
-                        {greeting.headline} — {greeting.note}
-                      </span>
-                      <h1 className="font-editorial text-[38px] leading-[1.05] tracking-[-0.015em] text-[var(--text-primary)] sm:text-[52px]">
-                        Friday is listening, Bleu.
-                      </h1>
-                      <p className="max-w-lg text-[13.5px] leading-[1.68] text-[var(--text-secondary)]">
-                        {latestJourney?.title
-                          ? `Continuing from "${latestJourney.title}". Your memory, Drive, causal graph, and live canvas are ready.`
-                          : "Ask anything — Friday composes structured visual briefs, caches them for zero-token reuse, and lets you pin any card to your Pinboard."}
-                      </p>
-                    </div>
-
-                    {!companionHidden && (
-                      <div className="flex shrink-0 flex-col items-center gap-2.5 self-center sm:self-auto">
-                        <OrbComposing
-                          size={112}
-                          surface={resolvedTheme}
-                          showCaption={false}
-                          speed={voice.isListening || isStreaming ? 1.45 : 0.75}
-                          caption="Friday"
-                        />
-                        {pulse?.mood?.mood_name && (
-                          <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--surface-1)]/85 px-3 py-1 font-mono text-[10px] tracking-wide text-[var(--text-secondary)] backdrop-blur-xs">
-                            {pulse.mood.mood_name}
+                  {/* Zone 2: Milan 1981 Split Studio Plaque — Editorial Left + Yellow/Bacterio Orb Stage Right */}
+                  <div className="relative overflow-hidden rounded-2xl border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] shadow-[6px_6px_0_var(--memphis-shadow)]">
+                    {/* Checkered Milan 1981 top crown */}
+                    <div
+                      aria-hidden="true"
+                      className="memphis-grid-strip h-3.5 w-full border-b-2 border-[var(--memphis-ink-border)]"
+                    />
+                    <div className="grid grid-cols-1 lg:grid-cols-12">
+                      {/* Left Editorial Plate (Locked Typography) */}
+                      <div className="relative flex flex-col justify-center space-y-3.5 p-6 text-left sm:p-8 lg:col-span-8">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center gap-1.5 rounded-full border-2 border-[var(--memphis-ink-border)] bg-[var(--memphis-teal)] px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-[#171717]">
+                            ● LIVE STUDIO
                           </span>
-                        )}
+                          <span className="font-hand text-[22px] leading-none text-[var(--editorial-warm)]">
+                            {greeting.headline} — {greeting.note}
+                          </span>
+                        </div>
+                        <h1 className="font-editorial text-[38px] leading-[1.03] tracking-[-0.015em] text-[var(--text-primary)] sm:text-[52px]">
+                          Friday is listening, Bleu.
+                        </h1>
+                        <p className="max-w-lg text-[13.5px] leading-[1.68] text-[var(--text-secondary)]">
+                          {latestJourney?.title
+                            ? `Continuing from "${latestJourney.title}". Your memory, Drive, causal graph, and live canvas are ready.`
+                            : "Ask anything — Friday composes structured visual briefs, caches them for zero-token reuse, and lets you pin any card to your Pinboard."}
+                        </p>
+                        {/* Geometric Memphis color bar */}
+                        <div aria-hidden="true" className="flex items-center gap-1.5 pt-1">
+                          <span className="h-2 w-10 rounded-full border border-[var(--memphis-ink-border)] bg-[var(--memphis-mustard)]" />
+                          <span className="h-2 w-6 rounded-full border border-[var(--memphis-ink-border)] bg-[var(--memphis-coral)]" />
+                          <span className="h-2 w-4 rounded-full border border-[var(--memphis-ink-border)] bg-[var(--memphis-cobalt)]" />
+                          <span className="h-2 w-2.5 rounded-full border border-[var(--memphis-ink-border)] bg-[var(--memphis-teal)]" />
+                        </div>
                       </div>
-                    )}
+
+                      {/* Right Color-Field Orb Stage */}
+                      {!companionHidden && (
+                        <div className="relative flex flex-col items-center justify-center gap-3 overflow-hidden border-t-2 border-[var(--memphis-ink-border)] bg-[var(--memphis-mustard)] p-6 dark:bg-[#302832] lg:col-span-4 lg:border-l-2 lg:border-t-0">
+                          {/* Bacterio laminate overlay strip */}
+                          <div
+                            aria-hidden="true"
+                            className="memphis-bacterio pointer-events-none absolute inset-y-0 left-0 w-10 border-r-2 border-[var(--memphis-ink-border)] opacity-85"
+                          />
+                          {/* Coral semicircle ornament */}
+                          <div
+                            aria-hidden="true"
+                            className="pointer-events-none absolute -right-6 -top-6 size-20 rounded-full border-2 border-[var(--memphis-ink-border)] bg-[var(--memphis-coral)]"
+                          />
+                          {/* Teal square accent */}
+                          <div
+                            aria-hidden="true"
+                            className="pointer-events-none absolute -bottom-3 right-6 size-8 rotate-12 border-2 border-[var(--memphis-ink-border)] bg-[var(--memphis-teal)]"
+                          />
+                          <div className="relative z-10 flex flex-col items-center gap-2.5">
+                            <div className="rounded-full border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] p-2 shadow-[4px_4px_0_var(--memphis-shadow)]">
+                              <OrbComposing
+                                size={96}
+                                surface={resolvedTheme}
+                                showCaption={false}
+                                speed={voice.isListening || isStreaming ? 1.45 : 0.75}
+                                caption="Friday"
+                              />
+                            </div>
+                            {pulse?.mood?.mood_name && (
+                              <span className="rounded-full border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] px-3 py-1 font-mono text-[10px] font-bold uppercase tracking-wider text-[var(--text-primary)] shadow-[2px_2px_0_var(--memphis-shadow)]">
+                                {pulse.mood.mood_name}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   </div>
 
-                  {/* Zone 3: Separated Starter Deck (anchored cleanly at bottom with breathing room) */}
-                  <div className="space-y-3.5 pt-2">
+                  {/* Zone 3: Tactile Memphis Starter Index Cards */}
+                  <div className="space-y-3.5 pt-1">
                     <div className="flex items-center justify-between gap-3">
-                      <div className="editorial-rule flex-1" />
-                      <span className="shrink-0 font-mono text-[9.5px] uppercase tracking-[0.18em] text-[var(--text-muted)]">
+                      <div className="h-[2px] flex-1 bg-[var(--memphis-ink-border)]/25" />
+                      <span className="shrink-0 rounded-full border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] px-3 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-[0.18em] text-[var(--text-primary)] shadow-[2px_2px_0_var(--memphis-shadow)]">
                         Quick Explorations
                       </span>
-                      <div className="editorial-rule flex-1 rotate-180" />
+                      <div className="h-[2px] flex-1 bg-[var(--memphis-ink-border)]/25" />
                     </div>
 
-                    <div className="grid w-full grid-cols-1 gap-3.5 text-left sm:grid-cols-2 lg:grid-cols-4">
-                      {STARTER_PROMPTS.map((item, idx) => (
-                        <button
-                          key={item.title}
-                          type="button"
-                          onClick={() => void handleSendMessage(item.prompt)}
-                          className="group flex flex-col justify-between gap-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)]/92 p-4 text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-[var(--editorial-warm)]/50 hover:bg-[var(--surface-2)]/95"
-                        >
-                          <div className="space-y-1.5">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-mono text-[9.5px] uppercase tracking-[0.14em] text-[var(--editorial-warm)]/85">
-                                {starterTags[idx] || "STUDIO"}
+                    <div className="grid w-full grid-cols-1 gap-4 text-left sm:grid-cols-2 lg:grid-cols-4">
+                      {STARTER_PROMPTS.map((item, idx) => {
+                        const cardTheme = starterThemes[idx % starterThemes.length];
+                        return (
+                          <motion.button
+                            key={item.title}
+                            type="button"
+                            onClick={() => void handleSendMessage(item.prompt)}
+                            whileHover={reducedMotion ? undefined : { y: -4, x: -2 }}
+                            whileTap={reducedMotion ? undefined : { y: 1, x: 1 }}
+                            transition={{ type: "spring", stiffness: 420, damping: 24 }}
+                            className="group flex flex-col justify-between overflow-hidden rounded-xl border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] text-left shadow-[4px_4px_0_var(--memphis-shadow)] transition-shadow hover:shadow-[6px_6px_0_var(--memphis-shadow)]"
+                          >
+                            {/* Top Milan 1981 Color-Field Card Header */}
+                            <div
+                              className={cn(
+                                "flex items-center justify-between gap-2 border-b-2 border-[var(--memphis-ink-border)] px-3.5 py-2 font-mono text-[10px] font-bold uppercase tracking-[0.14em]",
+                                cardTheme.bandBg,
+                              )}
+                            >
+                              <span className="inline-flex items-center gap-1.5">
+                                <span aria-hidden="true">{cardTheme.suit}</span>
+                                <span>{starterTags[idx] || "STUDIO"}</span>
                               </span>
-                              <span className="rounded border border-[var(--border-subtle)] bg-[var(--surface-inset)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--text-muted)]">
+                              <span className="rounded border border-current/40 px-1.5 py-0.5 text-[9px]">
                                 0{idx + 1}
                               </span>
                             </div>
-                            <div className="font-display text-[13.5px] font-medium leading-snug text-[var(--text-primary)]">
-                              {item.title}
+
+                            {/* Card Body */}
+                            <div className="flex flex-1 flex-col justify-between gap-3 p-4">
+                              <div className="font-display text-[13.5px] font-semibold leading-snug text-[var(--text-primary)]">
+                                {item.title}
+                              </div>
+
+                              <div className="my-0.5 opacity-85 transition-opacity group-hover:opacity-100">
+                                {starterArt[idx % starterArt.length]}
+                              </div>
+
+                              <div className="flex items-center justify-between border-t-2 border-dashed border-[var(--memphis-ink-border)]/35 pt-2.5">
+                                <span className="font-hand text-[18px] leading-none text-[var(--editorial-warm)]">
+                                  mulai
+                                </span>
+                                <span
+                                  aria-hidden="true"
+                                  className={cn(
+                                    "inline-flex size-6 items-center justify-center rounded-md border-2 border-[var(--memphis-ink-border)] text-xs font-bold shadow-[2px_2px_0_var(--memphis-shadow)] transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5",
+                                    cardTheme.badgeBg,
+                                  )}
+                                >
+                                  ↗
+                                </span>
+                              </div>
                             </div>
-                          </div>
-
-                          <div className="my-1 opacity-80 transition-opacity group-hover:opacity-100">
-                            {starterArt[idx % starterArt.length]}
-                          </div>
-
-                          <div className="flex items-center justify-between border-t border-dashed border-[var(--border-subtle)] pt-2.5">
-                            <span className="font-hand text-[17px] leading-none text-[var(--editorial-warm)]">
-                              mulai
-                            </span>
-                            <span
-                              aria-hidden="true"
-                              className="inline-flex size-6 items-center justify-center rounded-full border border-[var(--border-default)] text-xs text-[var(--text-secondary)] transition-colors group-hover:border-[var(--editorial-warm)]/60 group-hover:text-[var(--text-primary)]"
-                            >
-                              ↗
-                            </span>
-                          </div>
-                        </button>
-                      ))}
+                          </motion.button>
+                        );
+                      })}
                     </div>
                   </div>
                 </motion.div>

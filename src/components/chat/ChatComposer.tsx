@@ -1,14 +1,19 @@
 import * as React from "react";
+import { motion } from "motion/react";
 import {
   AlertTriangle,
   Brain,
+  CalendarDays,
+  Camera,
   FileText,
+  FolderOpen,
   Mic,
   MicOff,
   Paperclip,
   Send,
   Sparkles,
   Square,
+  StickyNote,
   X,
   Zap,
 } from "lucide-react";
@@ -488,7 +493,7 @@ export const ChatComposer = React.memo(function ChatComposer({
               <div
                 role="group"
                 aria-label="Friday response depth mode"
-                className="pointer-events-auto -mb-1 inline-flex items-center gap-0.5 rounded-t-lg border border-b-0 border-[var(--border-subtle)] bg-[var(--surface-1)] p-0.5 font-mono text-[10px]"
+                className="pointer-events-auto relative z-10 -mb-[2px] inline-flex items-center gap-1 rounded-t-xl border-2 border-b-0 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] px-1.5 pb-1.5 pt-1 font-mono text-[10px]"
               >
                 {(
                   [
@@ -497,21 +502,21 @@ export const ChatComposer = React.memo(function ChatComposer({
                       label: "Simple",
                       icon: Zap,
                       title: "Simple / Fast — jawaban singkat, cepat, langsung ke inti",
-                      activeCls: "bg-[var(--accent-muted)] text-[var(--accent-soft)] border-[var(--accent-signal)]/40",
+                      activeCls: "bg-[var(--memphis-teal)] text-[#171717] border-[var(--memphis-ink-border)] shadow-[2px_2px_0_var(--memphis-shadow)]",
                     },
                     {
                       id: "auto" as const,
                       label: "Auto",
                       icon: Sparkles,
                       title: "Auto — menyesuaikan kedalaman jawaban dengan pertanyaan",
-                      activeCls: "bg-[var(--surface-3)] text-[var(--text-primary)] border-[var(--border-default)]",
+                      activeCls: "bg-[var(--memphis-mustard)] text-[#171717] border-[var(--memphis-ink-border)] shadow-[2px_2px_0_var(--memphis-shadow)]",
                     },
                     {
                       id: "thinking" as const,
                       label: "Thinking",
                       icon: Brain,
                       title: "Complex / Thinking — analisis mendalam multi-paragraf + cross-check sumber",
-                      activeCls: "bg-[var(--editorial-warm-soft)] text-[var(--editorial-warm)] border-[var(--editorial-warm)]/45",
+                      activeCls: "bg-[var(--memphis-coral)] text-white border-[var(--memphis-ink-border)] shadow-[2px_2px_0_var(--memphis-shadow)]",
                     },
                   ]
                 ).map((opt) => {
@@ -525,13 +530,13 @@ export const ChatComposer = React.memo(function ChatComposer({
                       title={opt.title}
                       onClick={() => onChangeResponseMode(opt.id)}
                       className={cn(
-                        "inline-flex items-center gap-1 rounded-md border px-2 py-1 transition-colors disabled:opacity-45",
+                        "inline-flex items-center gap-1 rounded-md border-2 px-2.5 py-1 font-mono text-[10.5px] font-bold uppercase tracking-wider transition-all disabled:opacity-45",
                         active
                           ? opt.activeCls
-                          : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]",
+                          : "border-transparent text-[var(--text-secondary)] hover:border-[var(--memphis-ink-border)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]",
                       )}
                     >
-                      <Icon className="size-3" />
+                      <Icon className="size-3" strokeWidth={2.2} />
                       <span>{opt.label}</span>
                     </button>
                   );
@@ -540,60 +545,133 @@ export const ChatComposer = React.memo(function ChatComposer({
             ) : (
               <div />
             )}
-            <div className="pointer-events-auto -mb-1.5 hidden items-end gap-1 sm:flex">
-              <button
-                type="button"
-                disabled={isStreaming}
-                onClick={() => {
-                  if (fileInputRef.current) {
-                    fileInputRef.current.accept = "image/*";
-                    fileInputRef.current.click();
-                  }
-                }}
-                style={{ transform: "rotate(-4deg)" }}
-                className="fanned-tab rounded-t-lg border border-b-0 border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 pb-1.5 pt-1 font-mono text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)] disabled:opacity-40"
-              >
-                Foto
-              </button>
-              <button
-                type="button"
-                disabled={isStreaming}
-                onClick={() => {
-                  setDraft((prev) => (prev ? `${prev}\n` : "Catat poin penting ini: "));
-                  textareaRef.current?.focus();
-                }}
-                style={{ transform: "rotate(-1deg)" }}
-                className="fanned-tab rounded-t-lg border border-b-0 border-[var(--accent-signal)]/30 bg-[#111726] px-2.5 pb-1.5 pt-1 font-mono text-[10px] text-[#93c5fd] hover:border-[var(--accent-soft)] hover:text-[var(--text-primary)] disabled:opacity-40"
-              >
-                Catatan
-              </button>
-              <button
-                type="button"
-                disabled={isStreaming}
-                onClick={() => {
-                  setDraft("Cek jadwal & deadline terdekat gw hari ini.");
-                  textareaRef.current?.focus();
-                }}
-                style={{ transform: "rotate(2deg)" }}
-                className="fanned-tab rounded-t-lg border border-b-0 border-sky-400/25 bg-[#101826] px-2.5 pb-1.5 pt-1 font-mono text-[10px] text-sky-300/90 hover:border-sky-300/60 hover:text-[var(--text-primary)] disabled:opacity-40"
-              >
-                Jadwal
-              </button>
-              <button
-                type="button"
-                disabled={isStreaming}
-                onClick={() => {
-                  if (fileInputRef.current) {
-                    fileInputRef.current.accept =
-                      "image/*,video/*,audio/*,.pdf,.md,.txt,.csv,.json,.py,.ts,.tsx,.js,.sql,.yaml,.yml,.log";
-                    fileInputRef.current.click();
-                  }
-                }}
-                style={{ transform: "rotate(5deg)" }}
-                className="fanned-tab rounded-t-lg border border-b-0 border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 pb-1.5 pt-1 font-mono text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)] disabled:opacity-40"
-              >
-                Berkas
-              </button>
+            <div
+              className="pointer-events-auto relative z-0 -mb-6 hidden items-end -space-x-2.5 pr-1 sm:flex"
+              role="group"
+              aria-label="Quick action cards"
+            >
+              {(
+                [
+                  {
+                    id: "foto",
+                    num: "01",
+                    label: "Foto",
+                    sub: "IMG",
+                    suit: "●",
+                    icon: Camera,
+                    bandBg: "bg-[var(--memphis-coral)] text-white",
+                    rotate: -8,
+                    restY: 8,
+                    onClick: () => {
+                      if (fileInputRef.current) {
+                        fileInputRef.current.accept = "image/*";
+                        fileInputRef.current.click();
+                      }
+                    },
+                  },
+                  {
+                    id: "catatan",
+                    num: "02",
+                    label: "Catatan",
+                    sub: "NOTE",
+                    suit: "▲",
+                    icon: StickyNote,
+                    bandBg: "bg-[var(--memphis-mustard)] text-[#171717]",
+                    rotate: -2.5,
+                    restY: 1,
+                    onClick: () => {
+                      setDraft((prev) => (prev ? `${prev}\n` : "Catat poin penting ini: "));
+                      textareaRef.current?.focus();
+                    },
+                  },
+                  {
+                    id: "jadwal",
+                    num: "03",
+                    label: "Jadwal",
+                    sub: "PLAN",
+                    suit: "■",
+                    icon: CalendarDays,
+                    bandBg: "bg-[var(--memphis-teal)] text-[#171717]",
+                    rotate: 2.5,
+                    restY: 1,
+                    onClick: () => {
+                      setDraft("Cek jadwal & deadline terdekat gw hari ini.");
+                      textareaRef.current?.focus();
+                    },
+                  },
+                  {
+                    id: "berkas",
+                    num: "04",
+                    label: "Berkas",
+                    sub: "FILE",
+                    suit: "◆",
+                    icon: FolderOpen,
+                    bandBg: "bg-[var(--memphis-cobalt)] text-white",
+                    rotate: 8,
+                    restY: 8,
+                    onClick: () => {
+                      if (fileInputRef.current) {
+                        fileInputRef.current.accept =
+                          "image/*,video/*,audio/*,.pdf,.md,.txt,.csv,.json,.py,.ts,.tsx,.js,.sql,.yaml,.yml,.log";
+                        fileInputRef.current.click();
+                      }
+                    },
+                  },
+                ] as const
+              ).map((card, idx) => {
+                const CardIcon = card.icon;
+                return (
+                  <motion.button
+                    key={card.id}
+                    type="button"
+                    disabled={isStreaming}
+                    onClick={card.onClick}
+                    initial={false}
+                    animate={{ rotate: card.rotate, y: card.restY, scale: 1 }}
+                    whileHover={
+                      isStreaming
+                        ? undefined
+                        : { y: -22, rotate: 0, scale: 1.08, zIndex: 30 }
+                    }
+                    whileFocus={
+                      isStreaming
+                        ? undefined
+                        : { y: -20, rotate: 0, scale: 1.06, zIndex: 30 }
+                    }
+                    whileTap={isStreaming ? undefined : { y: -10, scale: 0.97 }}
+                    transition={{ type: "spring", stiffness: 440, damping: 24, mass: 0.7 }}
+                    style={{ zIndex: idx + 1, transformOrigin: "bottom center" }}
+                    className="group relative flex h-[76px] w-[88px] cursor-pointer flex-col overflow-hidden rounded-t-xl rounded-b-md border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] text-left shadow-[3px_3px_0_var(--memphis-shadow)] focus:outline-none disabled:cursor-not-allowed disabled:opacity-45 sm:h-[82px] sm:w-[96px]"
+                  >
+                    {/* Card top color-field band */}
+                    <div
+                      className={cn(
+                        "flex h-[22px] w-full shrink-0 items-center justify-between border-b-2 border-[var(--memphis-ink-border)] px-2 font-mono text-[9px] font-bold tracking-wider",
+                        card.bandBg,
+                      )}
+                    >
+                      <span>{card.num}</span>
+                      <span aria-hidden="true" className="text-[9px] leading-none">
+                        {card.suit}
+                      </span>
+                    </div>
+                    {/* Card face body */}
+                    <div className="memphis-dots flex flex-1 flex-col justify-between px-2 pb-4 pt-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <span className="inline-flex size-5 shrink-0 items-center justify-center rounded border border-[var(--memphis-ink-border)] bg-[var(--surface-2)] text-[var(--text-primary)]">
+                          <CardIcon className="size-3" strokeWidth={2.2} />
+                        </span>
+                        <span className="truncate font-display text-[11px] font-bold leading-none text-[var(--text-primary)]">
+                          {card.label}
+                        </span>
+                      </div>
+                      <span className="font-mono text-[8.5px] font-semibold uppercase tracking-[0.14em] text-[var(--text-muted)]">
+                        {card.sub}
+                      </span>
+                    </div>
+                  </motion.button>
+                );
+              })}
             </div>
           </div>
 
@@ -639,9 +717,9 @@ export const ChatComposer = React.memo(function ChatComposer({
             disabled={isStreaming}
             aria-label="Attach screenshot or file"
             title="Attach image, PDF, or Markdown/code file (or Ctrl+V paste / drop)"
-            className="inline-flex size-10 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)] disabled:opacity-45"
+            className="inline-flex size-10 shrink-0 items-center justify-center rounded-lg border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-2)] text-[var(--text-primary)] shadow-[2px_2px_0_var(--memphis-shadow)] transition-all duration-150 hover:-translate-x-[1px] hover:-translate-y-[1px] hover:bg-[var(--memphis-mustard)] hover:text-[#171717] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none disabled:opacity-45"
           >
-            <Paperclip className="size-4" strokeWidth={1.5} />
+            <Paperclip className="size-4" strokeWidth={2} />
           </button>
 
           <textarea
@@ -670,16 +748,16 @@ export const ChatComposer = React.memo(function ChatComposer({
             aria-label={isListening ? "Stop voice dictation" : "Dictate with microphone"}
             title={isListening ? "Stop dictation" : "Dictate into message"}
             className={cn(
-              "inline-flex size-10 shrink-0 items-center justify-center rounded-lg border transition-colors duration-150 disabled:opacity-45",
+              "inline-flex size-10 shrink-0 items-center justify-center rounded-lg border-2 border-[var(--memphis-ink-border)] shadow-[2px_2px_0_var(--memphis-shadow)] transition-all duration-150 hover:-translate-x-[1px] hover:-translate-y-[1px] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none disabled:opacity-45",
               isListening
-                ? "border-[var(--status-danger)]/60 bg-[var(--status-danger-bg)] text-[#fca5a5]"
-                : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]",
+                ? "bg-[var(--memphis-coral)] text-white"
+                : "bg-[var(--surface-2)] text-[var(--text-primary)] hover:bg-[var(--memphis-teal)] hover:text-[#171717]",
             )}
           >
             {isListening ? (
-              <MicOff className="size-4 animate-pulse" strokeWidth={1.5} />
+              <MicOff className="size-4 animate-pulse" strokeWidth={2} />
             ) : (
-              <Mic className="size-4" strokeWidth={1.5} />
+              <Mic className="size-4" strokeWidth={2} />
             )}
           </button>
 
@@ -688,9 +766,9 @@ export const ChatComposer = React.memo(function ChatComposer({
               type="button"
               onClick={onStopGeneration}
               aria-label="Stop generating"
-              className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--status-danger)]/50 bg-[var(--status-danger-bg)] px-3.5 text-[13px] font-medium text-[#fca5a5] transition-colors duration-150 hover:border-[var(--status-danger)]"
+              className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border-2 border-[var(--memphis-ink-border)] bg-[var(--memphis-coral)] px-3.5 font-mono text-[12px] font-bold uppercase tracking-wider text-white shadow-[3px_3px_0_var(--memphis-shadow)] transition-all duration-150 hover:-translate-x-[1px] hover:-translate-y-[1px] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none"
             >
-              <Square className="size-3.5" strokeWidth={1.5} />
+              <Square className="size-3.5" strokeWidth={2.2} />
               <span>Stop</span>
             </button>
           ) : (
@@ -698,9 +776,9 @@ export const ChatComposer = React.memo(function ChatComposer({
               type="submit"
               disabled={draft.trim().length === 0 && attachments.length === 0}
               aria-label="Send message to Friday"
-              className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border border-transparent bg-[var(--text-primary)] px-3.5 text-[13px] font-medium text-[var(--bg-base)] transition-all duration-150 hover:bg-white active:scale-[0.98] disabled:cursor-not-allowed disabled:border-[var(--border-subtle)] disabled:bg-[var(--surface-2)] disabled:text-[var(--text-muted)] disabled:active:scale-100"
+              className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border-2 border-[var(--memphis-ink-border)] bg-[var(--memphis-mustard)] px-4 font-mono text-[12px] font-bold uppercase tracking-wider text-[#171717] shadow-[3px_3px_0_var(--memphis-shadow)] transition-all duration-150 hover:-translate-x-[1px] hover:-translate-y-[1px] hover:shadow-[4px_4px_0_var(--memphis-shadow)] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none disabled:cursor-not-allowed disabled:bg-[var(--surface-2)] disabled:text-[var(--text-muted)] disabled:shadow-[2px_2px_0_var(--memphis-shadow)] disabled:hover:translate-x-0 disabled:hover:translate-y-0"
             >
-              <Send className="size-3.5" strokeWidth={1.5} />
+              <Send className="size-3.5" strokeWidth={2.2} />
               <span className="hidden sm:inline">Send</span>
             </button>
           )}
