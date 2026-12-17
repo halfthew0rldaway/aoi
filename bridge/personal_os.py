@@ -2057,34 +2057,63 @@ class PersonalOSEngine:
             finally:
                 conn.close()
 
+        from notification_intelligence import NotificationIntelligenceEngine
+
+        notif_engine = NotificationIntelligenceEngine(connect_fn=self._connect, lock=self._lock)
         delivered_ids: list[str] = []
         errors: list[str] = []
         for r in rows:
             if len(delivered_ids) >= limit:
                 break
             channels = _json_loads(r["delivered_channels_json"], [])
-            if "telegram" in channels:
+            if "telegram" in channels or "telegram_digest" in channels:
                 continue
-            msg = f"[FRIDAY · {r['topic'].upper()}] {r['title']}\n{r['body']}"
-            try:
-                res = await ops_engine.send_telegram_message(msg)
-                if isinstance(res, dict) and res.get("ok"):
-                    channels.append("telegram")
-                    with self._lock:
-                        conn = self._connect()
-                        try:
-                            conn.execute(
-                                "UPDATE proactive_notifications SET delivered_channels_json = ?, status = 'delivered' WHERE id = ?",
-                                (_json_dumps(channels), r["id"]),
-                            )
-                            conn.commit()
-                        finally:
-                            conn.close()
-                    delivered_ids.append(r["id"])
-                else:
-                    errors.append(str((res or {}).get("error", "telegram_send_failed")))
-            except Exception as exc:
-                errors.append(str(exc)[:120])
+            topic = str(r["topic"] or "habit_nudges")
+            ingested = notif_engine.ingest_event(
+                {
+                    "title": str(r["title"] or "Personal Update"),
+                    "summary": str(r["body"] or ""),
+                    "category": topic if topic in {"academic_work", "personal_reminders", "system_alerts", "weather"} else "habit_nudges",
+                    "source": "personal_os_proactive",
+                    "severity": str(r["severity"] or "low") if "severity" in r.keys() else "low",
+                },
+                send_fn=None,
+            )
+            if ingested.get("delivery_policy") == "immediate":
+                msg = f"[FRIDAY · {topic.upper()}] {r['title']}\n{r['body']}"
+                try:
+                    res = await ops_engine.send_telegram_message(msg)
+                    if isinstance(res, dict) and res.get("ok"):
+                        channels.append("telegram")
+                        with self._lock:
+                            conn = self._connect()
+                            try:
+                                conn.execute(
+                                    "UPDATE proactive_notifications SET delivered_channels_json = ?, status = 'delivered' WHERE id = ?",
+                                    (_json_dumps(channels), r["id"]),
+                                )
+                                conn.commit()
+                            finally:
+                                conn.close()
+                        delivered_ids.append(r["id"])
+                    else:
+                        errors.append(str((res or {}).get("error", "telegram_send_failed")))
+                except Exception as exc:
+                    errors.append(str(exc)[:120])
+            else:
+                # Routed to 12h digest or suppressed cleanly — mark as queued_digest so it won't spam individually
+                channels.append("telegram_digest")
+                with self._lock:
+                    conn = self._connect()
+                    try:
+                        conn.execute(
+                            "UPDATE proactive_notifications SET delivered_channels_json = ?, status = 'delivered' WHERE id = ?",
+                            (_json_dumps(channels), r["id"]),
+                        )
+                        conn.commit()
+                    finally:
+                        conn.close()
+                delivered_ids.append(r["id"])
 
         return {"ok": True, "delivered": len(delivered_ids), "ids": delivered_ids, "errors": errors}
 

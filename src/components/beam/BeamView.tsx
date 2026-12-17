@@ -445,25 +445,25 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
   return (
     <div onPaste={handleUniversalPaste} className="flex h-full min-h-0 w-full flex-1 flex-col gap-3.5 p-4 sm:p-5 lg:overflow-hidden lg:px-7">
       {/* Header + Sub-Tab Switcher */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0e0e12] px-4 py-3.5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-4 py-3.5">
         <div className="flex items-center gap-3.5">
           <div className="flex size-11 items-center justify-center rounded-xl border border-sky-500/25 bg-sky-500/10 text-sky-400">
             <Radio className="size-5" />
           </div>
           <div>
-            <h1 className="text-lg font-semibold text-[#ededec]">AOI Beam & Autopilot</h1>
-            <p className="mt-0.5 text-[13px] text-[#8e8e93]">
+            <h1 className="text-lg font-semibold text-[var(--text-primary)]">AOI Beam & Autopilot</h1>
+            <p className="mt-0.5 text-[13px] text-[var(--text-muted)]">
               2-Way Resumable AirDrop (AOI ⇄ Telegram) · Signed Share Links · Multi-VPS Fleet & Renewal Radar
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 rounded-xl border border-white/[0.08] bg-[#141419] p-1">
+        <div className="flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-2)] p-1">
           <button
             type="button"
             onClick={() => setTab("beam")}
             className={`inline-flex h-9 items-center gap-2 rounded-lg px-4 text-[13px] font-medium transition-colors ${
-              tab === "beam" ? "bg-sky-500/20 text-sky-200" : "text-[#8e8e93] hover:text-white"
+              tab === "beam" ? "bg-sky-500/20 text-sky-200" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             }`}
           >
             <UploadCloud className="size-4" />
@@ -473,7 +473,7 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
             type="button"
             onClick={() => setTab("radar")}
             className={`inline-flex h-9 items-center gap-2 rounded-lg px-4 text-[13px] font-medium transition-colors ${
-              tab === "radar" ? "bg-emerald-500/20 text-emerald-200" : "text-[#8e8e93] hover:text-white"
+              tab === "radar" ? "bg-emerald-500/20 text-emerald-200" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             }`}
           >
             <Server className="size-4" />
@@ -504,22 +504,22 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
           {/* Storage & Sync Bar */}
           {status && (
             <div className="grid shrink-0 grid-cols-2 gap-2.5 sm:grid-cols-5">
-              <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-3.5 py-2.5">
-                <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">Beam Storage</div>
-                <div className="mt-0.5 font-mono text-sm font-semibold text-[#ededec]">
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3.5 py-2.5">
+                <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Beam Storage</div>
+                <div className="mt-0.5 font-mono text-sm font-semibold text-[var(--text-primary)]">
                   {status.used_human} / {status.quota_human}
                 </div>
               </div>
-              <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-3.5 py-2.5">
-                <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">VPS Free Disk</div>
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3.5 py-2.5">
+                <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">VPS Free Disk</div>
                 <div className="mt-0.5 font-mono text-sm font-semibold text-emerald-400">{status.disk_free_human}</div>
               </div>
-              <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-3.5 py-2.5">
-                <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">AOI → Telegram</div>
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3.5 py-2.5">
+                <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">AOI → Telegram</div>
                 <div className="mt-0.5 font-mono text-lg font-semibold text-sky-300">{status.to_telegram_count}</div>
               </div>
-              <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-3.5 py-2.5">
-                <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">From Telegram</div>
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3.5 py-2.5">
+                <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">From Telegram</div>
                 <div className="mt-0.5 font-mono text-lg font-semibold text-violet-300">{status.from_telegram_count}</div>
               </div>
               <div className="flex items-stretch">
@@ -554,15 +554,15 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
               className={`flex shrink-0 flex-col justify-between gap-3 rounded-xl border-2 border-dashed p-4 transition-colors ${
                 dragOver
                   ? "border-sky-400 bg-sky-500/10"
-                  : "border-white/[0.14] bg-[#0e0e12] hover:border-white/[0.25]"
+                  : "border-[var(--border-default)] bg-[var(--surface-1)] hover:border-[var(--border-strong)]"
               }`}
             >
               <div className="flex flex-col items-center gap-2 text-center">
                 <UploadCloud className="size-8 text-sky-400" />
-                <p className="text-sm font-medium text-[#ededec]">
+                <p className="text-sm font-medium text-[var(--text-primary)]">
                   Drag & drop ANY file or size here (4 MB resumable chunks)
                 </p>
-                <p className="text-xs text-[#8e8e93]">
+                <p className="text-xs text-[var(--text-muted)]">
                   ≤ 45 MB sends directly to Telegram · &gt; 45 MB stores on Oracle Batam & beams a signed download link to Telegram
                 </p>
                 <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
@@ -577,7 +577,7 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                     className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium ${
                       recording
                         ? "border-rose-500/50 bg-rose-500/20 text-rose-200"
-                        : "border-white/[0.14] bg-[#141419] text-[#ededec] hover:border-emerald-500/40"
+                        : "border-[var(--border-default)] bg-[var(--surface-2)] text-[var(--text-primary)] hover:border-emerald-500/40"
                     }`}
                   >
                     {recording ? <Square className="size-3 fill-current" /> : <Mic className="size-3.5 text-emerald-400" />}
@@ -586,25 +586,25 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 border-t border-white/[0.08] pt-3 text-xs">
+              <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-3 text-xs">
                 <input
                   value={caption}
                   onChange={(e) => setCaption(e.target.value)}
                   placeholder="Optional caption / note..."
-                  className="min-w-[160px] flex-1 rounded border border-white/[0.1] bg-[#141419] px-2.5 py-1 text-[#ededec]"
+                  className="min-w-[160px] flex-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2.5 py-1 text-[var(--text-primary)]"
                 />
                 <select
                   aria-label="Retention TTL"
                   value={ttlPreset}
                   onChange={(e) => setTtlPreset(e.target.value)}
-                  className="rounded border border-white/[0.1] bg-[#141419] px-2 py-1 text-[#ededec]"
+                  className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2 py-1 text-[var(--text-primary)]"
                 >
                   <option value="24h">Auto-expire 24h</option>
                   <option value="7d">Keep 7 days</option>
                   <option value="30d">Keep 30 days</option>
                   <option value="forever">Keep Forever</option>
                 </select>
-                <label className="inline-flex items-center gap-1.5 text-[#c7c7cc]">
+                <label className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
                   <input
                     type="checkbox"
                     checked={sendToTelegram}
@@ -618,10 +618,10 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
             {/* Universal Text / Code / Prompt / HTML / JSON Beam */}
             <form
               onSubmit={(e) => void handleSendSnippet(e)}
-              className="flex min-h-[260px] flex-col justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0e0e12] p-5 lg:col-span-6"
+              className="flex min-h-[260px] flex-col justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-5 lg:col-span-6"
             >
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-1.5 font-medium text-[#ededec]">
+                <div className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
                   <Sparkles className="size-3.5 text-emerald-400" />
                   <span>Universal Snippet Beam (Text · Code · HTML · Prompts)</span>
                 </div>
@@ -629,7 +629,7 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                   aria-label="Snippet format"
                   value={snippetFormat}
                   onChange={(e) => setSnippetFormat(e.target.value)}
-                  className="rounded border border-white/[0.1] bg-[#141419] px-2 py-0.5 text-[11px] text-[#ededec]"
+                  className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2 py-0.5 text-[11px] text-[var(--text-primary)]"
                 >
                   <option value="auto">Auto-Detect</option>
                   <option value="text">Prose / Paragraphs</option>
@@ -645,16 +645,16 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                 value={snippetTitle}
                 onChange={(e) => setSnippetTitle(e.target.value)}
                 placeholder="Optional title (auto-named & extension-detected if blank)..."
-                className="rounded border border-white/[0.1] bg-[#141419] px-2.5 py-1 text-xs text-[#ededec] placeholder:text-[#636366]"
+                className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2.5 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
               />
               <textarea
                 rows={4}
                 value={snippetText}
                 onChange={(e) => setSnippetText(e.target.value)}
                 placeholder="Paste prose, code, HTML, AI prompts, JSON, URLs, or screenshots (Ctrl+V)..."
-                className="flex-1 rounded-md border border-white/[0.1] bg-[#141419] p-2.5 font-mono text-xs text-[#ededec] placeholder:text-[#636366] focus:border-emerald-500/40 focus:outline-none"
+                className="flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-2)] p-2.5 font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-emerald-500/40 focus:outline-none"
               />
-              <div className="flex items-center justify-between text-[10px] font-mono text-[#8e8e93]">
+              <div className="flex items-center justify-between text-[10px] font-mono text-[var(--text-muted)]">
                 <span>
                   {snippetText.trim()
                     ? `${snippetText.trim().split(/\s+/).length} words · ~${Math.max(1, Math.round(snippetText.length / 4))} tokens`
@@ -680,9 +680,9 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                 {uploads.map((u) => {
                   const pct = Math.round((u.uploadedChunks / Math.max(1, u.totalChunks)) * 100);
                   return (
-                    <div key={u.localId} className="rounded-md border border-sky-500/25 bg-[#0e0e12] p-3 text-xs">
+                    <div key={u.localId} className="rounded-md border border-sky-500/25 bg-[var(--surface-1)] p-3 text-xs">
                       <div className="flex items-center justify-between">
-                        <span className="truncate font-mono text-[#ededec]">{u.filename}</span>
+                        <span className="truncate font-mono text-[var(--text-primary)]">{u.filename}</span>
                         <span className="font-mono text-sky-300">
                           {u.status === "finalizing"
                             ? "Verifying SHA-256 & Beaming..."
@@ -693,7 +693,7 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                                 : `${pct}% (${u.uploadedChunks}/${u.totalChunks} chunks)`}
                         </span>
                       </div>
-                      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-3)]">
                         <div className="h-full bg-sky-400 transition-all" style={{ width: `${pct}%` }} />
                       </div>
                     </div>
@@ -704,16 +704,16 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
             </div>
 
             {/* Right Beamed Feed Pane */}
-            <div className="flex min-h-0 flex-col gap-3 overflow-hidden rounded-xl border border-white/[0.08] bg-[#0e0e12]/70 p-3.5 lg:col-span-7 xl:col-span-8">
+            <div className="flex min-h-0 flex-col gap-3 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)]/70 p-3.5 lg:col-span-7 xl:col-span-8">
             {/* Filter Bar */}
             <div className="flex shrink-0 flex-wrap items-center gap-2">
             <div className="relative min-w-[200px] flex-1">
-              <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-[#8e8e93]" />
+              <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
               <input
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Search beamed files, captions, snippets..."
-                className="w-full rounded-md border border-white/[0.1] bg-[#0e0e12] py-1.5 pl-9 pr-3 text-xs text-[#ededec]"
+                className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] py-1.5 pl-9 pr-3 text-xs text-[var(--text-primary)]"
               />
             </div>
             {(
@@ -734,7 +734,7 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                 className={`rounded-md border px-2.5 py-1.5 text-xs ${
                   !showTrash && direction === val
                     ? "border-sky-500/40 bg-sky-500/15 text-sky-200"
-                    : "border-white/[0.1] bg-[#0e0e12] text-[#8e8e93] hover:text-white"
+                    : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 }`}
               >
                 {label}
@@ -746,7 +746,7 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
               className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-xs ${
                 showTrash
                   ? "border-rose-500/40 bg-rose-500/15 text-rose-200"
-                  : "border-white/[0.1] bg-[#0e0e12] text-[#8e8e93] hover:text-white"
+                  : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               }`}
             >
               <Trash2 className="size-3" />
@@ -757,7 +757,7 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
           {/* Items List (Independent Scroll + Pagination) */}
           <div className="grid min-h-0 flex-1 content-start grid-cols-1 gap-3 overflow-y-auto pr-1 md:grid-cols-2">
             {!loading && items.length === 0 ? (
-              <div className="col-span-full flex min-h-[220px] flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-white/[0.1] bg-[#0e0e12] p-10 text-center text-sm text-[#636366]">
+              <div className="col-span-full flex min-h-[220px] flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--surface-1)] p-10 text-center text-sm text-[var(--text-muted)]">
                 <UploadCloud className="size-9 text-[#3f3f46]" />
                 <p>{showTrash ? "Beam Trash is empty." : "No beamed files or snippets yet. Drop a file, paste with Ctrl+V, or pull from Telegram!"}</p>
               </div>
@@ -767,19 +767,19 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                 return (
                   <div
                     key={item.id}
-                    className="flex flex-col justify-between gap-2.5 rounded-lg border border-white/[0.08] bg-[#0e0e12] p-3.5"
+                    className="flex flex-col justify-between gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] p-3.5"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex min-w-0 items-start gap-2.5">
-                        <div className="mt-0.5 rounded-md border border-white/[0.08] bg-[#141419] p-2 text-sky-400">
+                        <div className="mt-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-2)] p-2 text-sky-400">
                           <Icon className="size-4" />
                         </div>
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
-                            <span className="truncate text-xs font-medium text-[#ededec]">{item.filename}</span>
+                            <span className="truncate text-xs font-medium text-[var(--text-primary)]">{item.filename}</span>
                             {item.pinned && <Pin className="size-3 shrink-0 text-amber-400" />}
                           </div>
-                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-[#8e8e93]">
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-[var(--text-muted)]">
                             <span>{item.size_human}</span>
                             <span>·</span>
                             <span className="inline-flex items-center gap-0.5">
@@ -791,12 +791,12 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                               {item.direction.replace(/_/g, " ")}
                             </span>
                             {item.telegram_status !== "none" && (
-                              <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-emerald-300">
+                              <span className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 text-emerald-300">
                                 tg:{item.telegram_status}
                               </span>
                             )}
                           </div>
-                          {item.caption && <p className="mt-1 text-xs text-[#c7c7cc]">{item.caption}</p>}
+                          {item.caption && <p className="mt-1 text-xs text-[var(--text-secondary)]">{item.caption}</p>}
                           {item.kind === "file" && item.mime_type.startsWith("audio/") && (
                             <audio
                               controls
@@ -814,12 +814,12 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                                   </span>
                                 )}
                                 {item.language && item.language !== item.content_format && (
-                                  <span className="rounded border border-white/[0.1] bg-[#141419] px-1.5 py-0.5 text-[#a1a1aa]">
+                                  <span className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-1.5 py-0.5 text-[var(--text-secondary)]">
                                     {item.language}
                                   </span>
                                 )}
                                 {(item.est_tokens ?? 0) > 0 && (
-                                  <span className="text-[#8e8e93]">
+                                  <span className="text-[var(--text-muted)]">
                                     {item.word_count ?? 0}w · ~{item.est_tokens} tok
                                   </span>
                                 )}
@@ -829,7 +829,7 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                                   {item.snippet_text}
                                 </p>
                               ) : (
-                                <pre className="max-h-24 overflow-auto rounded bg-[#141419] p-2 font-mono text-[11px] text-[#c7c7cc]">
+                                <pre className="max-h-24 overflow-auto rounded bg-[var(--surface-2)] p-2 font-mono text-[11px] text-[var(--text-secondary)]">
                                   {item.snippet_text}
                                 </pre>
                               )}
@@ -839,8 +839,8 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-white/[0.06] pt-2">
-                      <span className="font-mono text-[10px] text-[#636366]">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--border-subtle)] pt-2">
+                      <span className="font-mono text-[10px] text-[var(--text-muted)]">
                         {item.created_at.slice(0, 16).replace("T", " ")} · sha:{item.sha256.slice(0, 8)}
                       </span>
                       <div className="flex items-center gap-1">
@@ -862,7 +862,7 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                                 <button
                                   type="button"
                                   onClick={() => void copyText(item.id, item.snippet_text)}
-                                  className="inline-flex items-center gap-1 rounded border border-white/[0.1] bg-[#141419] px-2 py-1 text-[11px] text-[#ededec]"
+                                  className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2 py-1 text-[11px] text-[var(--text-primary)]"
                                 >
                                   {copiedId === item.id ? <Check className="size-3 text-emerald-400" /> : <Copy className="size-3" />}
                                   <span>Copy</span>
@@ -870,7 +870,7 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                                 <button
                                   type="button"
                                   onClick={() => downloadSnippetAsFile(item)}
-                                  className="rounded border border-white/[0.1] bg-[#141419] p-1 text-[#c7c7cc] hover:text-white"
+                                  className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                                   title="Export as file"
                                 >
                                   <Download className="size-3.5" />
@@ -882,7 +882,7 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                                   <button
                                     type="button"
                                     onClick={() => setPreviewItem(item)}
-                                    className="rounded border border-white/[0.1] bg-[#141419] p-1 text-[#c7c7cc] hover:text-white"
+                                    className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                                     title="Preview"
                                   >
                                     <Eye className="size-3.5" />
@@ -901,7 +901,7 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                                     setShareModalItem(item);
                                     setCreatedShareUrl(null);
                                   }}
-                                  className="rounded border border-white/[0.1] bg-[#141419] p-1 text-[#c7c7cc] hover:text-emerald-300"
+                                  className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] p-1 text-[var(--text-secondary)] hover:text-emerald-300"
                                   title="Create Signed Share Link"
                                 >
                                   <Share2 className="size-3.5" />
@@ -916,7 +916,7 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                                   void loadBeam();
                                 })
                               }
-                              className="rounded border border-white/[0.1] bg-[#141419] p-1 text-[#c7c7cc] hover:text-sky-300"
+                              className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] p-1 text-[var(--text-secondary)] hover:text-sky-300"
                               title="Send to Telegram"
                             >
                               <Send className="size-3.5" />
@@ -924,7 +924,7 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                             <button
                               type="button"
                               onClick={() => void nexusApi.patchBeamItem(item.id, { pinned: !item.pinned }).then(() => loadBeam())}
-                              className="rounded border border-white/[0.1] bg-[#141419] p-1 text-[#8e8e93] hover:text-amber-300"
+                              className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] p-1 text-[var(--text-muted)] hover:text-amber-300"
                               title="Pin"
                             >
                               <Pin className="size-3.5" />
@@ -964,7 +964,7 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
             )}
           </div>
           {items.length > BEAM_PAGE_SIZE && (
-            <div className="flex shrink-0 items-center justify-between border-t border-white/[0.08] pt-2.5 font-mono text-[11px] text-[#8e8e93]">
+            <div className="flex shrink-0 items-center justify-between border-t border-[var(--border-subtle)] pt-2.5 font-mono text-[11px] text-[var(--text-muted)]">
               <span>
                 {(safeBeamPage - 1) * BEAM_PAGE_SIZE + 1}–{Math.min(safeBeamPage * BEAM_PAGE_SIZE, items.length)} of {items.length} drops
               </span>
@@ -973,18 +973,18 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                   type="button"
                   disabled={safeBeamPage <= 1}
                   onClick={() => setBeamPage((p) => Math.max(1, p - 1))}
-                  className="rounded border border-white/[0.1] bg-[#141419] px-2.5 py-1 text-[#ededec] hover:border-white/[0.25] disabled:cursor-not-allowed disabled:opacity-40"
+                  className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2.5 py-1 text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   Prev
                 </button>
-                <span className="px-1 text-[#c7c7cc]">
+                <span className="px-1 text-[var(--text-secondary)]">
                   {safeBeamPage}/{totalBeamPages}
                 </span>
                 <button
                   type="button"
                   disabled={safeBeamPage >= totalBeamPages}
                   onClick={() => setBeamPage((p) => Math.min(totalBeamPages, p + 1))}
-                  className="rounded border border-white/[0.1] bg-[#141419] px-2.5 py-1 text-[#ededec] hover:border-white/[0.25] disabled:cursor-not-allowed disabled:opacity-40"
+                  className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2.5 py-1 text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   Next
                 </button>
@@ -998,13 +998,13 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
         /* ── Autopilot & Fleet Radar Tab (Features #1-#5) ── */
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1">
           <div className="flex items-center justify-between">
-            <span className="text-xs text-[#8e8e93]">
+            <span className="text-xs text-[var(--text-muted)]">
               Live Multi-VPS Fleet (Beszel), Vault Renewal Radar, Kulon 24/7 Batam & Polite Web Watchers
             </span>
             <button
               type="button"
               onClick={() => void loadHub(true)}
-              className="inline-flex items-center gap-1.5 rounded-md border border-white/[0.1] bg-[#141419] px-3 py-1.5 text-xs text-[#ededec] hover:border-white/[0.25]"
+              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-2)] px-3 py-1.5 text-xs text-[var(--text-primary)] hover:border-[var(--border-strong)]"
             >
               <RefreshCw className={`size-3.5 ${hubLoading ? "animate-spin" : ""}`} />
               <span>Refresh + Live Probe Kulon</span>
@@ -1012,9 +1012,9 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
           </div>
 
           {/* #2 Multi-VPS Fleet Radar */}
-          <div className="rounded-lg border border-white/[0.08] bg-[#0e0e12] p-4">
+          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] p-4">
             <div className="mb-3 flex items-center justify-between">
-              <div className="flex items-center gap-2 text-sm font-semibold text-[#ededec]">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
                 <Server className="size-4 text-emerald-400" />
                 <span>Multi-VPS Fleet Radar (Beszel)</span>
               </div>
@@ -1047,9 +1047,9 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
             {hub?.fleet.systems && hub.fleet.systems.length > 0 ? (
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
                 {hub.fleet.systems.map((sys) => (
-                  <div key={sys.id} className="rounded-md border border-white/[0.08] bg-[#141419] p-3 text-xs">
+                  <div key={sys.id} className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-2)] p-3 text-xs">
                     <div className="flex items-center justify-between">
-                      <span className="font-semibold text-[#ededec]">{sys.name}</span>
+                      <span className="font-semibold text-[var(--text-primary)]">{sys.name}</span>
                       <span
                         className={`rounded-full px-2 py-0.5 font-mono text-[10px] ${
                           sys.status === "up"
@@ -1062,15 +1062,15 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                     </div>
                     <div className="mt-2 grid grid-cols-3 gap-1 font-mono text-[11px]">
                       <div>
-                        <div className="text-[10px] text-[#8e8e93]">CPU</div>
-                        <div className="text-[#ededec]">{sys.cpu_pct}%</div>
+                        <div className="text-[10px] text-[var(--text-muted)]">CPU</div>
+                        <div className="text-[var(--text-primary)]">{sys.cpu_pct}%</div>
                       </div>
                       <div>
-                        <div className="text-[10px] text-[#8e8e93]">RAM</div>
-                        <div className={sys.mem_pct >= 85 ? "text-amber-400" : "text-[#ededec]"}>{sys.mem_pct}%</div>
+                        <div className="text-[10px] text-[var(--text-muted)]">RAM</div>
+                        <div className={sys.mem_pct >= 85 ? "text-amber-400" : "text-[var(--text-primary)]"}>{sys.mem_pct}%</div>
                       </div>
                       <div>
-                        <div className="text-[10px] text-[#8e8e93]">Disk</div>
+                        <div className="text-[10px] text-[var(--text-muted)]">Disk</div>
                         <div className={sys.disk_pct >= 80 ? "text-amber-400" : "text-emerald-300"}>{sys.disk_pct}%</div>
                       </div>
                     </div>
@@ -1078,7 +1078,7 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                 ))}
               </div>
             ) : (
-              <p className="text-xs text-[#8e8e93]">
+              <p className="text-xs text-[var(--text-muted)]">
                 {hub?.fleet.error || "Loading Beszel fleet telemetry..."}
               </p>
             )}
@@ -1086,12 +1086,12 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
 
           {/* #1 Kulon 24/7 + #4 Renewal Radar */}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <div className="rounded-lg border border-white/[0.08] bg-[#0e0e12] p-4">
-              <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-[#ededec]">
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] p-4">
+              <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
                 <GraduationCap className="size-4 text-sky-400" />
                 <span>Kulon 24/7 Batam Autopilot</span>
               </div>
-              <div className="flex flex-col gap-1.5 text-xs text-[#c7c7cc]">
+              <div className="flex flex-col gap-1.5 text-xs text-[var(--text-secondary)]">
                 <div>Region: <span className="font-mono text-emerald-300">{hub?.kulon.region ?? "ap-batam-1"}</span></div>
                 <div>
                   Cached Courses: <span className="font-mono">{hub?.kulon.cache.courses ?? 0}</span> · Pending Actions:{" "}
@@ -1110,8 +1110,8 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
               </div>
             </div>
 
-            <div className="rounded-lg border border-white/[0.08] bg-[#0e0e12] p-4">
-              <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-[#ededec]">
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] p-4">
+              <div className="mb-2 flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
                 <CalendarClock className="size-4 text-amber-400" />
                 <span>Vault Renewal & Expiry Radar</span>
               </div>
@@ -1139,8 +1139,8 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
           </div>
 
           {/* #3 Polite Web & Price Watchers */}
-          <div className="rounded-lg border border-white/[0.08] bg-[#0e0e12] p-4">
-            <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-[#ededec]">
+          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] p-4">
+            <div className="mb-3 flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
               <Globe className="size-4 text-violet-400" />
               <span>Polite Web & Price Watchers (ETag + Content Diff → Telegram)</span>
             </div>
@@ -1150,20 +1150,20 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                 value={watcherLabel}
                 onChange={(e) => setWatcherLabel(e.target.value)}
                 placeholder="Label (e.g. Promo VPS / Pengumuman KRS)"
-                className="w-52 rounded border border-white/[0.1] bg-[#141419] px-2.5 py-1.5 text-[#ededec]"
+                className="w-52 rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2.5 py-1.5 text-[var(--text-primary)]"
               />
               <input
                 required
                 value={watcherUrl}
                 onChange={(e) => setWatcherUrl(e.target.value)}
                 placeholder="https://..."
-                className="min-w-[200px] flex-1 rounded border border-white/[0.1] bg-[#141419] px-2.5 py-1.5 font-mono text-[#ededec]"
+                className="min-w-[200px] flex-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2.5 py-1.5 font-mono text-[var(--text-primary)]"
               />
               <input
                 value={watcherKeyword}
                 onChange={(e) => setWatcherKeyword(e.target.value)}
                 placeholder="Focus keyword (optional)"
-                className="w-44 rounded border border-white/[0.1] bg-[#141419] px-2.5 py-1.5 text-[#ededec]"
+                className="w-44 rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2.5 py-1.5 text-[var(--text-primary)]"
               />
               <button
                 type="submit"
@@ -1175,13 +1175,13 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
 
             <div className="flex flex-col gap-2">
               {(hub?.watchers.watchers ?? []).length === 0 ? (
-                <p className="text-xs text-[#636366]">No web watchers yet. Add any public URL above to monitor changes.</p>
+                <p className="text-xs text-[var(--text-muted)]">No web watchers yet. Add any public URL above to monitor changes.</p>
               ) : (
                 (hub?.watchers.watchers ?? []).map((w) => (
-                  <div key={w.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-white/[0.06] bg-[#141419] px-3 py-2 text-xs">
+                  <div key={w.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-3 py-2 text-xs">
                     <div className="min-w-0">
-                      <div className="font-medium text-[#ededec]">{w.label}</div>
-                      <div className="truncate font-mono text-[10px] text-[#8e8e93]">
+                      <div className="font-medium text-[var(--text-primary)]">{w.label}</div>
+                      <div className="truncate font-mono text-[10px] text-[var(--text-muted)]">
                         {w.url} · changes: {w.change_count} {w.last_checked_at ? `· checked ${w.last_checked_at.slice(0, 16).replace("T", " ")}` : ""}
                       </div>
                     </div>
@@ -1190,7 +1190,7 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                         type="button"
                         disabled={checkingWatcherId === w.id}
                         onClick={() => void handleCheckWatcher(w.id)}
-                        className="rounded border border-white/[0.12] px-2.5 py-1 text-[11px] text-[#ededec] hover:border-violet-400"
+                        className="rounded border border-[var(--border-default)] px-2.5 py-1 text-[11px] text-[var(--text-primary)] hover:border-violet-400"
                       >
                         {checkingWatcherId === w.id ? "Checking..." : "Check Now"}
                       </button>
@@ -1212,19 +1212,19 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
 
       {/* Universal Rich Reader / Code / HTML / Prompt Modal */}
       {readerItem && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs">
-          <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-white/[0.12] bg-[#0e0e12]">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] px-4 py-3">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay-backdrop)] p-4 backdrop-blur-xs">
+          <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-1)]">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3">
               <div className="flex min-w-0 items-center gap-2">
                 <Code2 className="size-4 shrink-0 text-sky-400" />
-                <span className="truncate text-sm font-semibold text-[#ededec]">{readerItem.filename}</span>
+                <span className="truncate text-sm font-semibold text-[var(--text-primary)]">{readerItem.filename}</span>
                 {readerItem.content_format && (
                   <span className="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 font-mono text-[10px] uppercase text-sky-300">
                     {readerItem.content_format}
                   </span>
                 )}
                 {readerItem.language && readerItem.language !== readerItem.content_format && (
-                  <span className="rounded border border-white/[0.1] bg-[#141419] px-1.5 py-0.5 font-mono text-[10px] text-[#a1a1aa]">
+                  <span className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
                     {readerItem.language}
                   </span>
                 )}
@@ -1233,7 +1233,7 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                 <button
                   type="button"
                   onClick={() => setReaderMode((m) => (m === "rendered" ? "raw" : "rendered"))}
-                  className="rounded border border-white/[0.12] bg-[#141419] px-2.5 py-1 text-[11px] text-[#ededec]"
+                  className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 py-1 text-[11px] text-[var(--text-primary)]"
                 >
                   {readerMode === "rendered" ? "Raw Source" : "Rendered View"}
                 </button>
@@ -1241,7 +1241,7 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                   <button
                     type="button"
                     onClick={() => setJustifyProse((j) => !j)}
-                    className="inline-flex items-center gap-1 rounded border border-white/[0.12] bg-[#141419] px-2 py-1 text-[11px] text-[#ededec]"
+                    className="inline-flex items-center gap-1 rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-2 py-1 text-[11px] text-[var(--text-primary)]"
                     title="Toggle Justify / Left Align"
                   >
                     {justifyProse ? <AlignJustify className="size-3.5" /> : <AlignLeft className="size-3.5" />}
@@ -1252,7 +1252,7 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                   <button
                     type="button"
                     onClick={() => setWrapCode((w) => !w)}
-                    className="rounded border border-white/[0.12] bg-[#141419] px-2 py-1 text-[11px] text-[#ededec]"
+                    className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-2 py-1 text-[11px] text-[var(--text-primary)]"
                   >
                     {wrapCode ? "No Wrap" : "Wrap"}
                   </button>
@@ -1268,18 +1268,18 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                 <button
                   type="button"
                   onClick={() => downloadSnippetAsFile(readerItem)}
-                  className="inline-flex items-center gap-1 rounded border border-white/[0.12] bg-[#141419] px-2.5 py-1 text-[11px] text-[#ededec]"
+                  className="inline-flex items-center gap-1 rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 py-1 text-[11px] text-[var(--text-primary)]"
                 >
                   <Download className="size-3" />
                   <span>Export</span>
                 </button>
-                <button type="button" onClick={() => setReaderItem(null)} className="p-1 text-[#8e8e93] hover:text-white">
+                <button type="button" onClick={() => setReaderItem(null)} className="p-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]">
                   <X className="size-4" />
                 </button>
               </div>
             </div>
 
-            <div className="flex-1 overflow-auto bg-[#09090b] p-5">
+            <div className="flex-1 overflow-auto bg-[var(--bg-base)] p-5">
               {readerMode === "raw" ? (
                 <pre className="whitespace-pre-wrap break-all font-mono text-xs leading-relaxed text-[#d4d4d8]">
                   {readerItem.snippet_text || readerItem.rich_html}
@@ -1289,7 +1289,7 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                   title={readerItem.filename}
                   sandbox=""
                   srcDoc={`<!doctype html><html><head><style>body{font-family:system-ui,-apple-system,sans-serif;background:#0e0e12;color:#ededec;padding:20px;line-height:1.7;text-align:justify;max-width:74ch;margin:0 auto;}a{color:#38bdf8;}pre,code{background:#18181b;padding:2px 6px;border-radius:4px;font-family:monospace;}img{max-width:100%;height:auto;}</style></head><body>${readerItem.rich_html || readerItem.snippet_text}</body></html>`}
-                  className="h-[65vh] w-full rounded-lg border border-white/[0.08] bg-[#0e0e12]"
+                  className="h-[65vh] w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)]"
                 />
               ) : readerItem.content_format === "json" ? (
                 <pre className="whitespace-pre-wrap font-mono text-xs leading-relaxed text-emerald-200">
@@ -1302,7 +1302,7 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                   })()}
                 </pre>
               ) : readerItem.content_format === "code" ? (
-                <div className="rounded-lg border border-white/[0.08] bg-[#0e0e12] p-3 font-mono text-xs">
+                <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] p-3 font-mono text-xs">
                   {readerItem.snippet_text.split("\n").map((line, i) => (
                     <div key={i} className="flex gap-3 leading-6">
                       <span className="w-8 shrink-0 select-none text-right text-[#52525b]">{i + 1}</span>
@@ -1332,15 +1332,15 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
 
       {/* Preview Modal */}
       {previewItem && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs">
-          <div className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-white/[0.12] bg-[#0e0e12]">
-            <div className="flex items-center justify-between border-b border-white/[0.08] px-4 py-3">
-              <span className="truncate text-sm font-medium text-[#ededec]">{previewItem.filename}</span>
-              <button type="button" onClick={() => setPreviewItem(null)} className="text-[#8e8e93] hover:text-white">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay-backdrop)] p-4 backdrop-blur-xs">
+          <div className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-1)]">
+            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
+              <span className="truncate text-sm font-medium text-[var(--text-primary)]">{previewItem.filename}</span>
+              <button type="button" onClick={() => setPreviewItem(null)} className="text-[var(--text-muted)] hover:text-[var(--text-primary)]">
                 <X className="size-4" />
               </button>
             </div>
-            <div className="flex flex-1 items-center justify-center overflow-auto bg-[#09090b] p-4">
+            <div className="flex flex-1 items-center justify-center overflow-auto bg-[var(--bg-base)] p-4">
               {previewItem.mime_type.startsWith("image/") ? (
                 <img
                   src={`/api/beam/items/${encodeURIComponent(previewItem.id)}/download?inline=true`}
@@ -1369,25 +1369,25 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
 
       {/* Signed Share Link Modal */}
       {shareModalItem && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs">
-          <div className="flex w-full max-w-md flex-col gap-3 rounded-xl border border-white/[0.12] bg-[#0e0e12] p-4 text-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay-backdrop)] p-4 backdrop-blur-xs">
+          <div className="flex w-full max-w-md flex-col gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-1)] p-4 text-xs">
             <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2 text-sm font-semibold text-[#ededec]">
+              <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
                 <Link2 className="size-4 text-emerald-400" />
                 <span>Create Signed Share Link</span>
               </div>
-              <button type="button" onClick={() => setShareModalItem(null)}><X className="size-4 text-[#8e8e93]" /></button>
+              <button type="button" onClick={() => setShareModalItem(null)}><X className="size-4 text-[var(--text-muted)]" /></button>
             </div>
-            <p className="text-[#8e8e93]">
-              Generate a temporary HMAC-signed link for <strong className="text-[#ededec]">{shareModalItem.filename}</strong> (no AOI login required).
+            <p className="text-[var(--text-muted)]">
+              Generate a temporary HMAC-signed link for <strong className="text-[var(--text-primary)]">{shareModalItem.filename}</strong> (no AOI login required).
             </p>
             <div className="grid grid-cols-2 gap-2">
               <label className="flex flex-col gap-1">
-                <span className="text-[#8e8e93]">Expires in (hours)</span>
+                <span className="text-[var(--text-muted)]">Expires in (hours)</span>
                 <select
                   value={shareHours}
                   onChange={(e) => setShareHours(Number(e.target.value))}
-                  className="rounded border border-white/[0.12] bg-[#141419] px-2 py-1.5 text-[#ededec]"
+                  className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-2 py-1.5 text-[var(--text-primary)]"
                 >
                   <option value={1}>1 hour</option>
                   <option value={24}>24 hours</option>
@@ -1395,14 +1395,14 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
                 </select>
               </label>
               <label className="flex flex-col gap-1">
-                <span className="text-[#8e8e93]">Max Downloads (0 = unlimited)</span>
+                <span className="text-[var(--text-muted)]">Max Downloads (0 = unlimited)</span>
                 <input
                   type="number"
                   min={0}
                   max={1000}
                   value={shareMaxDownloads}
                   onChange={(e) => setShareMaxDownloads(Number(e.target.value))}
-                  className="rounded border border-white/[0.12] bg-[#141419] px-2 py-1.5 text-[#ededec]"
+                  className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-2 py-1.5 text-[var(--text-primary)]"
                 />
               </label>
             </div>

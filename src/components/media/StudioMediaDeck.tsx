@@ -253,7 +253,7 @@ export function StudioMediaDeck() {
 
       <div className="relative z-10 mx-auto flex w-full max-w-5xl flex-col gap-5">
         {/* Editorial Deck Masthead */}
-        <div className="flex flex-wrap items-end justify-between gap-3 border-b border-white/[0.08] pb-3.5">
+        <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--border-subtle)] pb-3.5">
           <div className="space-y-0.5">
             <span className="font-hand text-[20px] leading-none text-[var(--accent-soft)]">
               drop · paste · listen
@@ -278,7 +278,7 @@ export function StudioMediaDeck() {
                 onChange={(e) => setUrlInput(e.target.value)}
                 placeholder="Paste YouTube video/playlist, Spotify, or audio URL..."
                 aria-label="Paste media URL"
-                className="h-9 w-full rounded-xl border border-white/[0.12] bg-[#0d0e13] pl-8 pr-3 text-xs text-white placeholder:text-[var(--text-muted)] focus:border-[var(--accent-signal)] focus:outline-none"
+                className="h-9 w-full rounded-xl border border-[var(--border-default)] bg-[#0d0e13] pl-8 pr-3 text-xs text-white placeholder:text-[var(--text-muted)] focus:border-[var(--accent-signal)] focus:outline-none"
               />
             </div>
             <button
@@ -293,7 +293,7 @@ export function StudioMediaDeck() {
               onClick={() => fileInputRef.current?.click()}
               title="Upload local audio files (.mp3, .wav, .m4a)"
               aria-label="Upload local audio files"
-              className="inline-flex size-9 shrink-0 items-center justify-center rounded-xl border border-white/[0.12] bg-[#0d0e13] text-[var(--text-secondary)] hover:border-white/25 hover:text-white"
+              className="inline-flex size-9 shrink-0 items-center justify-center rounded-xl border border-[var(--border-default)] bg-[#0d0e13] text-[var(--text-secondary)] hover:border-white/25 hover:text-[var(--text-primary)]"
             >
               <Upload className="size-3.5" />
             </button>
@@ -376,7 +376,7 @@ export function StudioMediaDeck() {
                               onClick={() => mediaPlayer.pinMedia(activeSlot.embed!)}
                               title="Pin to persistent floating dock"
                               aria-label="Pin to persistent dock"
-                              className="inline-flex size-8 items-center justify-center rounded-lg border border-white/15 bg-black/50 text-[var(--accent-soft)] hover:border-[var(--accent-signal)] hover:text-white"
+                              className="inline-flex size-8 items-center justify-center rounded-lg border border-white/15 bg-black/50 text-[var(--accent-soft)] hover:border-[var(--accent-signal)] hover:text-[var(--text-primary)]"
                             >
                               <Pin className="size-3.5" />
                             </button>
@@ -386,14 +386,14 @@ export function StudioMediaDeck() {
                             target="_blank"
                             rel="noopener noreferrer"
                             aria-label="Open original media"
-                            className="inline-flex size-8 items-center justify-center rounded-lg border border-white/15 bg-black/50 text-white/75 hover:text-white"
+                            className="inline-flex size-8 items-center justify-center rounded-lg border border-white/15 bg-black/50 text-white/75 hover:text-[var(--text-primary)]"
                           >
                             <ExternalLink className="size-3.5" />
                           </a>
                         </div>
                       </div>
 
-                      <div className="overflow-hidden rounded-2xl border border-white/10 bg-black/80">
+                      <div className="overflow-hidden rounded-2xl border border-white/10 bg-[var(--overlay-backdrop)]">
                         <MediaEmbedFrame item={activeSlot.embed} variant="card" sourceModule="deck" />
                       </div>
 
@@ -402,7 +402,7 @@ export function StudioMediaDeck() {
                           <button
                             type="button"
                             onClick={() => goRelative(-1)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1 hover:text-white"
+                            className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[var(--surface-2)]/75 px-2.5 py-1 hover:text-[var(--text-primary)]"
                           >
                             <ChevronLeft className="size-3.5" />
                             <span>Prev</span>
@@ -413,7 +413,7 @@ export function StudioMediaDeck() {
                           <button
                             type="button"
                             onClick={() => goRelative(1)}
-                            className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1 hover:text-white"
+                            className="inline-flex items-center gap-1 rounded-lg border border-white/10 bg-[var(--surface-2)]/75 px-2.5 py-1 hover:text-[var(--text-primary)]"
                           >
                             <span>Next</span>
                             <ChevronRight className="size-3.5" />
@@ -426,7 +426,7 @@ export function StudioMediaDeck() {
                     <div className="relative z-10 flex min-h-[300px] flex-col items-center justify-center gap-3 text-center">
                       <div
                         className={cn(
-                          "flex size-16 items-center justify-center rounded-2xl border bg-[#11131a]/90 transition-transform",
+                          "flex size-16 items-center justify-center rounded-2xl border bg-[var(--surface-1)]/90 transition-transform",
                           dragging
                             ? "scale-110 border-[var(--accent-signal)] text-[var(--accent-soft)]"
                             : "border-white/15 text-white/70",
@@ -467,7 +467,7 @@ export function StudioMediaDeck() {
                     commitSlots(() => []);
                     setActiveId(null);
                   }}
-                  className="font-mono text-[10.5px] text-[var(--text-muted)] hover:text-white"
+                  className="font-mono text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                 >
                   Clear deck
                 </button>
@@ -494,7 +494,7 @@ export function StudioMediaDeck() {
                         "group flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 transition-colors",
                         selected
                           ? "border-[var(--accent-signal)]/55 bg-[var(--accent-muted)]/60"
-                          : "border-white/[0.08] bg-[#0e0f14] hover:border-white/20",
+                          : "border-[var(--border-subtle)] bg-[#0e0f14] hover:border-white/20",
                       )}
                     >
                       <button

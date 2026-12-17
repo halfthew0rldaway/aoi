@@ -470,12 +470,42 @@ class OpsEngine:
         title = str(thread.get("title") or "New conversation").strip()[:120] or "New conversation"
         updated_at = int(thread.get("updatedAt") or int(time.time() * 1000))
         messages = thread.get("messages") if isinstance(thread.get("messages"), list) else []
+        # Load existing messages so edited messages preserve original created_at & track updated_at separately
+        existing_thread = self.get_chat_thread(tid)
+        existing_by_id: dict[str, dict[str, Any]] = {}
+        if existing_thread and isinstance(existing_thread.get("messages"), list):
+            for em in existing_thread["messages"]:
+                if isinstance(em, dict) and em.get("id"):
+                    existing_by_id[str(em["id"])] = em
+
         # Strip massive inline base64 previews over 120KB to keep SQLite nimble
+        now_edit_ms = int(time.time() * 1000)
+        now_edit_utc = datetime.fromtimestamp(now_edit_ms / 1000, tz=timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
         sanitized_msgs: list[dict[str, Any]] = []
-        for msg in messages:
+        for idx, msg in enumerate(messages, start=1):
             if not isinstance(msg, dict):
                 continue
             item = dict(msg)
+            mid = str(item.get("id") or "")
+            if mid and mid in existing_by_id:
+                prev = existing_by_id[mid]
+                # Never overwrite authoritative original creation timestamp on edit
+                for k in ("createdAt", "created_at_ms", "created_at", "timezone", "recorded_at_ms", "source_surface", "sourceInterface"):
+                    if prev.get(k) is not None:
+                        item[k] = prev[k]
+                if str(item.get("content") or "") != str(prev.get("content") or ""):
+                    item["updated_at_ms"] = now_edit_ms
+                    item["updated_at"] = now_edit_utc
+            # Preserve sequence without fabricating unknown historical timestamps
+            item.setdefault("sequence", idx)
+            item.setdefault("conversation_id", tid)
+            if item.get("createdAt") is not None and not item.get("created_at"):
+                try:
+                    c_ms = int(item["createdAt"])
+                    item["created_at_ms"] = c_ms
+                    item["created_at"] = datetime.fromtimestamp(c_ms / 1000, tz=timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+                except (TypeError, ValueError, OSError):
+                    pass
             atts = item.get("attachments")
             if isinstance(atts, list):
                 clean_atts = []
@@ -534,6 +564,128 @@ class OpsEngine:
                 except ValueError:
                     continue
         return self.list_chat_threads(limit=None)
+
+    def get_chat_thread(self, thread_id: str) -> dict[str, Any] | None:
+        self.ensure_schema()
+        tid = str(thread_id or "").strip()[:80]
+        if not tid:
+            return None
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    "SELECT id, title, updated_at, messages_json, synced_at FROM chat_threads WHERE id = ?",
+                    (tid,),
+                ).fetchone()
+            finally:
+                conn.close()
+        if not row:
+            return None
+        try:
+            msgs = json.loads(row["messages_json"])
+        except json.JSONDecodeError:
+            msgs = []
+        if not isinstance(msgs, list):
+            msgs = []
+        return {
+            "id": row["id"],
+            "title": row["title"],
+            "updatedAt": int(row["updated_at"]),
+            "messages": msgs,
+            "syncedAt": row["synced_at"],
+        }
+
+    def append_chat_turn(
+        self,
+        thread_id: str,
+        *,
+        user_content: str,
+        assistant_content: str,
+        source_interface: str = "aoi_web",
+        device_id: str | None = None,
+        turn_id: str | None = None,
+        title_hint: str | None = None,
+        timezone_name: str = "Asia/Jakarta",
+        recorded_at_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Authoritatively append a user+assistant turn into a canonical chat_thread with full temporal metadata."""
+        tid = str(thread_id or "").strip()[:80]
+        if not tid:
+            raise ValueError("Thread id is required")
+        existing = self.get_chat_thread(tid)
+        now_ms = int(time.time() * 1000)
+        u_ms = now_ms - 1
+        u_utc = datetime.fromtimestamp(u_ms / 1000, tz=timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        a_utc = datetime.fromtimestamp(now_ms / 1000, tz=timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        msgs: list[dict[str, Any]] = list(existing["messages"]) if existing else []
+        existing_ids = {str(m.get("id") or "") for m in msgs if isinstance(m, dict) and m.get("id")}
+        base_turn = (turn_id or f"turn-{now_ms}").strip()[:80]
+        user_msg_id = f"{base_turn}-u"
+        asst_msg_id = f"{base_turn}-a"
+
+        u_text = str(user_content or "").strip()
+        a_text = str(assistant_content or "").strip()
+        meta: dict[str, Any] = {
+            "conversation_id": tid,
+            "sourceInterface": source_interface,
+            "source_surface": source_interface,
+            "timezone": timezone_name or "Asia/Jakarta",
+            "turnId": base_turn,
+        }
+        if device_id:
+            meta["deviceId"] = str(device_id).strip()[:96]
+
+        if u_text and user_msg_id not in existing_ids:
+            # Avoid duplicating if the last message is already the exact same user message from this turn
+            last_m = msgs[-1] if msgs else None
+            if not (
+                isinstance(last_m, dict)
+                and last_m.get("role") == "user"
+                and str(last_m.get("content") or "").strip() == u_text
+            ):
+                u_record: dict[str, Any] = {
+                    "id": user_msg_id,
+                    "message_id": user_msg_id,
+                    "role": "user",
+                    "content": u_text,
+                    "createdAt": u_ms,
+                    "created_at_ms": u_ms,
+                    "created_at": u_utc,
+                    "sequence": len(msgs) + 1,
+                    **meta,
+                }
+                if recorded_at_ms is not None:
+                    u_record["recorded_at_ms"] = int(recorded_at_ms)
+                    u_record["recorded_at"] = datetime.fromtimestamp(int(recorded_at_ms) / 1000, tz=timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+                msgs.append(u_record)
+        if a_text and asst_msg_id not in existing_ids:
+            msgs.append(
+                {
+                    "id": asst_msg_id,
+                    "message_id": asst_msg_id,
+                    "role": "assistant",
+                    "content": a_text,
+                    "createdAt": now_ms,
+                    "created_at_ms": now_ms,
+                    "created_at": a_utc,
+                    "sequence": len(msgs) + 1,
+                    **meta,
+                }
+            )
+
+        title = (
+            existing["title"]
+            if existing and existing.get("title") and existing["title"] != "New conversation"
+            else (title_hint or u_text[:64] or "New conversation").strip()[:120]
+        )
+        return self.upsert_chat_thread(
+            {
+                "id": tid,
+                "title": title,
+                "updatedAt": now_ms,
+                "messages": msgs,
+            }
+        )
 
     def delete_chat_thread(self, thread_id: str) -> bool:
         self.ensure_schema()
@@ -1299,6 +1451,7 @@ class OpsEngine:
         artifact_id: str | None = None,
         urgency: str = "normal",
         respect_quiet_hours: bool = False,
+        reply_markup: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         clean = text.strip()
         if not clean:
@@ -1344,12 +1497,14 @@ class OpsEngine:
             )
             return {"ok": True, "delivered": True, "simulated": True, "kind": kind}
 
-        payload = {
+        payload: dict[str, Any] = {
             "chat_id": chat_id,
             "text": clean[:4000],
             "parse_mode": "HTML",
             "disable_web_page_preview": True,
         }
+        if reply_markup:
+            payload["reply_markup"] = reply_markup
         try:
             async with httpx.AsyncClient(timeout=8.0) as client:
                 resp = await client.post(f"https://api.telegram.org/bot{token}/sendMessage", json=payload)

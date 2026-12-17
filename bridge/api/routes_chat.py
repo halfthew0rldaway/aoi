@@ -182,6 +182,24 @@ def build_router(ctx: AppContext) -> APIRouter:
         if not any(m["content"].strip() for m in serialized) and not attachments_payload:
             raise HTTPException(status_code=422, detail="Message content or attachment is required")
 
+        # Hydrate authoritative persisted timestamps for historical messages so clients cannot drop/override them
+        try:
+            persisted_thread = await asyncio.to_thread(ops_engine.get_chat_thread, conversation_id)
+            if persisted_thread and isinstance(persisted_thread.get("messages"), list):
+                by_id = {str(pm.get("id")): pm for pm in persisted_thread["messages"] if isinstance(pm, dict) and pm.get("id")}
+                for idx, sm in enumerate(serialized):
+                    pm = by_id.get(str(sm.get("id") or ""))
+                    if pm is None and idx < len(persisted_thread["messages"]):
+                        cand = persisted_thread["messages"][idx]
+                        if isinstance(cand, dict) and cand.get("role") == sm.get("role") and str(cand.get("content") or "").strip() == str(sm.get("content") or "").strip():
+                            pm = cand
+                    if pm:
+                        for tk in ("created_at_ms", "createdAt", "created_at", "updated_at_ms", "updated_at", "recorded_at_ms", "timezone"):
+                            if pm.get(tk) is not None:
+                                sm[tk] = pm[tk]
+        except Exception:
+            pass
+
         req_mode = str(body.response_mode or "auto").strip().lower()
         eff_calls = body.max_model_calls
         eff_tokens = body.max_output_tokens
@@ -277,6 +295,8 @@ def build_router(ctx: AppContext) -> APIRouter:
                     artifact_service=_get_artifact_service_factory(),
                     conversation_id=conversation_id,
                     turn_id=turn_id,
+                    **({"client_surface": body.client_surface} if body.client_surface not in {"web", "aoi_web"} else {}),
+                    **({"device_id": body.device_id} if body.device_id else {}),
                     **({"selected_evidence": selected_evidence} if selection else {}),
                 ):
                     if event_name == "reference":
@@ -291,6 +311,27 @@ def build_router(ctx: AppContext) -> APIRouter:
                     if event_name == "meta" and isinstance(payload.get("injected_intel_nodes"), list):
                         injected_nodes = payload["injected_intel_nodes"]
                     elif event_name == "done":
+                        if body.persist_to_thread and payload.get("full_text"):
+                            try:
+                                last_user_msg_obj = next(
+                                    (m for m in reversed(serialized) if m.get("role") == "user"),
+                                    {},
+                                )
+                                last_user_text = str(last_user_msg_obj.get("content") or "")
+                                persisted = await asyncio.to_thread(
+                                    ops_engine.append_chat_turn,
+                                    conversation_id,
+                                    user_content=last_user_text,
+                                    assistant_content=str(payload.get("full_text") or ""),
+                                    source_interface=body.client_surface,
+                                    device_id=body.device_id,
+                                    turn_id=turn_id,
+                                    timezone_name=str(last_user_msg_obj.get("timezone") or "Asia/Jakarta"),
+                                    recorded_at_ms=last_user_msg_obj.get("recorded_at_ms"),
+                                )
+                                payload["thread_id"] = persisted["id"]
+                            except Exception:
+                                pass
                         if injected_nodes and payload.get("full_text"):
                             try:
                                 from friday_chat import record_answer_knowledge_telemetry
@@ -374,6 +415,13 @@ def build_router(ctx: AppContext) -> APIRouter:
     @router.get("/api/chat/threads")
     async def get_chat_threads(limit: int | None = Query(default=None, ge=1)) -> dict[str, Any]:
         return {"ok": True, "threads": ops_engine.list_chat_threads(limit=limit)}
+
+    @router.get("/api/chat/threads/{thread_id}")
+    async def get_chat_thread_by_id(thread_id: str) -> dict[str, Any]:
+        thread = ops_engine.get_chat_thread(thread_id)
+        if not thread:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+        return {"ok": True, "thread": thread}
 
     @router.put("/api/chat/threads/{thread_id}", dependencies=[Depends(require_auth)])
     async def put_chat_thread(thread_id: str, body: ChatThreadUpsertRequest) -> dict[str, Any]:

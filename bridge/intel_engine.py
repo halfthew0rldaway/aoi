@@ -2402,23 +2402,51 @@ class IntelEngine:
         }
 
     def _try_dispatch_alert(self, title: str, message: str, severity: str) -> tuple[int, str]:
-        """Best-effort Telegram / OpenClaw CLI alert push without blocking or failing tests."""
+        """Route Intel Feed alerts through NotificationIntelligenceEngine (12h digest by default, P0 only for verified emergencies)."""
         if _is_test_or_disabled():
             return 0, "hud"
-        tg_token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-        tg_chat = os.getenv("TELEGRAM_CHAT_ID", "").strip()
-        text = f"[FRIDAY INTEL // {severity.upper()}] {title}\n{message}"
-        if tg_token and tg_chat:
-            try:
-                httpx.post(
+        try:
+            from notification_intelligence import NotificationIntelligenceEngine
+            from personal_os import PersonalOSEngine
+
+            pos = PersonalOSEngine(workspace_dir=self.workspace_dir)
+            notif = NotificationIntelligenceEngine(connect_fn=pos._connect, lock=pos._lock)
+
+            def _send_critical(text: str, reply_markup: dict[str, Any] | None) -> dict[str, Any]:
+                tg_token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+                tg_chat = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+                if not tg_token or not tg_chat:
+                    return {"ok": False, "delivered": False}
+                payload: dict[str, Any] = {
+                    "chat_id": tg_chat,
+                    "text": text[:4000],
+                    "parse_mode": "HTML",
+                    "disable_web_page_preview": True,
+                }
+                if reply_markup:
+                    payload["reply_markup"] = reply_markup
+                r = httpx.post(
                     f"https://api.telegram.org/bot{tg_token}/sendMessage",
-                    json={"chat_id": tg_chat, "text": text},
-                    timeout=3.0,
+                    json=payload,
+                    timeout=5.0,
                 )
-                return 1, "telegram"
-            except Exception:
-                pass
-        return 0, "hud"
+                return {"ok": r.status_code == 200 and r.json().get("ok") is True, "delivered": r.status_code == 200}
+
+            res = notif.ingest_event(
+                {
+                    "title": title,
+                    "summary": message,
+                    "category": "ai_tech",
+                    "source": "intel_feed",
+                    "severity": severity,
+                },
+                send_fn=_send_critical,
+            )
+            if res.get("sent_immediately"):
+                return 1, "telegram_critical"
+            return 0, "digest_queued"
+        except Exception:
+            return 0, "hud"
 
     def refresh_hardware_targets(self) -> list[dict[str, Any]]:
         """Evaluate crawled silicon/infra nodes against Bleu's upgrade BOM targets."""

@@ -545,7 +545,7 @@ export function OpsStudioPanel({
           <button
             type="button"
             onClick={() => setBannerError(null)}
-            className="underline hover:text-white"
+            className="underline hover:text-[var(--text-primary)]"
           >
             Dismiss
           </button>

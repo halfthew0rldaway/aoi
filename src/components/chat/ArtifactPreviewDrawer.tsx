@@ -289,7 +289,7 @@ function InlineArtifactPreviewDrawer({
             sandbox="allow-scripts allow-forms allow-popups"
             srcDoc={artifact.content}
             style={{ width: VIEWPORT_WIDTH[viewport] }}
-            className="h-full min-h-[380px] max-w-full rounded-lg border border-[var(--border-subtle)] bg-[#09090b] transition-[width] duration-200"
+            className="h-full min-h-[380px] max-w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] transition-[width] duration-200"
           />
         </div>
       );
@@ -303,7 +303,7 @@ function InlineArtifactPreviewDrawer({
             title={artifact.title}
             sandbox="allow-scripts"
             srcDoc={buildSvgSrcDoc(artifact.content)}
-            className="h-full min-h-[340px] w-full rounded-lg border border-[var(--border-subtle)] bg-[#09090b]"
+            className="h-full min-h-[340px] w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]"
           />
         </div>
       );
@@ -385,9 +385,9 @@ function InlineArtifactPreviewDrawer({
                       <Globe className="size-3.5 animate-pulse text-[var(--accent-soft)]" strokeWidth={1.5} />
                       <span>Resolving source & extracting readable article...</span>
                     </div>
-                    <div className="h-4 w-2/3 animate-pulse rounded bg-white/[0.06]" />
-                    <div className="h-3 w-full animate-pulse rounded bg-white/[0.04]" />
-                    <div className="h-3 w-5/6 animate-pulse rounded bg-white/[0.04]" />
+                    <div className="h-4 w-2/3 animate-pulse rounded bg-[var(--surface-2)]" />
+                    <div className="h-3 w-full animate-pulse rounded bg-[var(--surface-2)]/75" />
+                    <div className="h-3 w-5/6 animate-pulse rounded bg-[var(--surface-2)]/75" />
                   </div>
                 ) : readerState.blockedReason || readerState.error ? (
                   <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-5">
@@ -448,7 +448,7 @@ function InlineArtifactPreviewDrawer({
                       <Globe className="size-3.5 animate-pulse text-[var(--accent-soft)]" strokeWidth={1.5} />
                       <span>Rendering headless Playwright snapshot...</span>
                     </div>
-                    <div className="h-56 w-full animate-pulse rounded-lg bg-white/[0.04]" />
+                    <div className="h-56 w-full animate-pulse rounded-lg bg-[var(--surface-2)]/75" />
                   </div>
                 ) : snapshotState.error || !snapshotState.dataUrl ? (
                   <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-5">
@@ -482,7 +482,7 @@ function InlineArtifactPreviewDrawer({
                     </div>
                   </div>
                 ) : (
-                  <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[#09090b]">
+                  <div className="overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-base)]">
                     <img
                       src={snapshotState.dataUrl}
                       alt={snapshotState.title || artifact.title}
@@ -506,7 +506,7 @@ function InlineArtifactPreviewDrawer({
                 sandbox="allow-scripts allow-forms allow-popups allow-same-origin"
                 referrerPolicy="strict-origin-when-cross-origin"
                 src={resolvedExternalUrl}
-                className="min-h-[360px] w-full flex-1 bg-[#09090b]"
+                className="min-h-[360px] w-full flex-1 bg-[var(--bg-base)]"
               />
             </>
           )}
@@ -598,10 +598,10 @@ function InlineArtifactPreviewDrawer({
       animate={{ x: 0, opacity: 1 }}
       transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
       aria-label="Live artifact preview"
-      className="fixed inset-0 z-40 flex flex-col border-l border-white/[0.1] bg-[#0c0d12] lg:static lg:z-auto lg:h-full lg:w-[48%] lg:min-w-[400px] lg:max-w-[680px] lg:shrink-0"
+      className="fixed inset-0 z-40 flex flex-col border-l border-[var(--border-subtle)] bg-[#0c0d12] lg:static lg:z-auto lg:h-full lg:w-[48%] lg:min-w-[400px] lg:max-w-[680px] lg:shrink-0"
     >
       {/* Header */}
-      <header className="flex h-13 shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-[#0f1016]/95 px-4">
+      <header className="flex h-13 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[#0f1016]/95 px-4">
         <div className="flex min-w-0 items-center gap-2.5">
           <Badge variant="accent" className="uppercase">
             {artifact.kind}
@@ -1057,9 +1057,9 @@ function StoredArtifactPreviewDrawer({
       animate={{ x: 0, opacity: 1 }}
       transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
       aria-label="Stored artifact preview"
-      className="fixed inset-0 z-40 flex flex-col border-l border-white/[0.1] bg-[#0c0d12] lg:static lg:z-auto lg:h-full lg:w-[48%] lg:min-w-[400px] lg:max-w-[680px] lg:shrink-0"
+      className="fixed inset-0 z-40 flex flex-col border-l border-[var(--border-subtle)] bg-[#0c0d12] lg:static lg:z-auto lg:h-full lg:w-[48%] lg:min-w-[400px] lg:max-w-[680px] lg:shrink-0"
     >
-      <header className="flex h-13 shrink-0 items-center justify-between gap-2 border-b border-white/[0.08] bg-[#0f1016]/95 px-4">
+      <header className="flex h-13 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[#0f1016]/95 px-4">
         <div className="flex min-w-0 items-center gap-2.5">
           <Badge variant="accent" className="uppercase">{metadata?.format ?? artifact.format}</Badge>
           <h2 className="font-editorial truncate text-[20px] leading-none text-[var(--text-primary)]">{metadata?.filename ?? artifact.filename}</h2>
@@ -1110,9 +1110,9 @@ function StoredArtifactPreviewDrawer({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-2 text-xs text-[var(--accent-soft)]">
-            <button type="button" className="min-h-8 hover:text-white" onClick={() => void chooseDrive()}>Save to Drive</button>
+            <button type="button" className="min-h-8 hover:text-[var(--text-primary)]" onClick={() => void chooseDrive()}>Save to Drive</button>
             {(metadata?.conversation_id ?? artifact.threadId) && onOpenConversation && (
-              <button type="button" className="min-h-8 hover:text-white"
+              <button type="button" className="min-h-8 hover:text-[var(--text-primary)]"
                 onClick={() => onOpenConversation(metadata?.conversation_id ?? artifact.threadId ?? "")}>View original conversation</button>
             )}
             {driveNotice && <span role="status" className="text-[var(--text-secondary)]">{driveNotice}</span>}

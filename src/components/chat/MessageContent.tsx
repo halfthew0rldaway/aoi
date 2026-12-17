@@ -90,7 +90,7 @@ function CodeBlock({
             <button
               type="button"
               onClick={handlePreview}
-              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--accent-signal)]/40 bg-[var(--accent-muted)] px-2.5 text-xs font-medium text-[var(--accent-soft)] transition-colors duration-150 hover:border-[var(--accent-signal)] hover:text-white"
+              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--accent-signal)]/40 bg-[var(--accent-muted)] px-2.5 text-xs font-medium text-[var(--accent-soft)] transition-colors duration-150 hover:border-[var(--accent-signal)] hover:text-[var(--text-primary)]"
             >
               <Eye className="size-3.5" strokeWidth={1.5} />
               <span>Preview Live</span>
@@ -144,7 +144,7 @@ function MediaEmbedCard({
   const isPinned = Boolean(player?.queue.some((q) => q.id === item.id));
 
   return (
-    <article className="group flex flex-col overflow-hidden rounded-2xl border border-white/[0.09] bg-[#0e0f14] transition-all duration-200 hover:border-[var(--accent-signal)]/45">
+    <article className="group flex flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[#0e0f14] transition-all duration-200 hover:border-[var(--accent-signal)]/45">
       {!collapsed && (
         <div className="relative bg-[#07080c]">
           {playing || !item.thumbnailUrl ? (
@@ -169,7 +169,7 @@ function MediaEmbedCard({
                 {item.label}
               </span>
               <span className="absolute inset-0 flex items-center justify-center">
-                <span className="inline-flex size-12 items-center justify-center rounded-full border border-white/25 bg-[#09090b]/80 text-white shadow-xl backdrop-blur-md transition-transform duration-200 group-hover:scale-110 group-hover:border-[var(--accent-soft)] group-hover:bg-[var(--accent-signal)]/90">
+                <span className="inline-flex size-12 items-center justify-center rounded-full border border-white/25 bg-[var(--bg-base)]/80 text-white shadow-xl backdrop-blur-md transition-transform duration-200 group-hover:scale-110 group-hover:border-[var(--accent-soft)] group-hover:bg-[var(--accent-signal)]/90">
                   <Play className="ml-0.5 size-5 fill-current" strokeWidth={1.5} />
                 </span>
               </span>
@@ -190,7 +190,7 @@ function MediaEmbedCard({
               rel="noopener noreferrer"
               aria-label={`Open ${item.title}`}
               title="Open original"
-              className="mt-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-md border border-white/[0.08] bg-white/[0.03] text-[var(--text-muted)] transition-colors hover:border-[var(--accent-signal)]/50 hover:text-white"
+              className="mt-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-md border border-[var(--border-subtle)] bg-[var(--surface-2)]/60 text-[var(--text-muted)] transition-colors hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)]"
             >
               <ExternalLink className="size-3" strokeWidth={1.5} />
             </a>
@@ -202,7 +202,7 @@ function MediaEmbedCard({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-white/[0.06] pt-2">
+        <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--border-subtle)] pt-2">
           <div className="flex items-center gap-1.5">
             {player && (
               <button
@@ -212,7 +212,7 @@ function MediaEmbedCard({
                 className={
                   isPinned
                     ? "inline-flex h-6 items-center gap-1 rounded-md border border-[var(--accent-signal)]/60 bg-[var(--accent-muted)] px-2 text-[10.5px] font-medium text-[var(--accent-soft)]"
-                    : "inline-flex h-6 items-center gap-1 rounded-md border border-white/[0.09] bg-white/[0.02] px-2 text-[10.5px] text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-white"
+                    : "inline-flex h-6 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-white/[0.02] px-2 text-[10.5px] text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)]"
                 }
               >
                 <Pin className="size-2.5" strokeWidth={1.5} />
@@ -233,7 +233,7 @@ function MediaEmbedCard({
                   })
                 }
                 aria-label={`Pin ${item.title} to Pinboard`}
-                className="inline-flex h-6 items-center gap-1 rounded-md border border-white/[0.09] bg-white/[0.02] px-2 text-[10.5px] text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-white"
+                className="inline-flex h-6 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-white/[0.02] px-2 text-[10.5px] text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)]"
               >
                 <span>Board</span>
               </button>
@@ -244,7 +244,7 @@ function MediaEmbedCard({
             type="button"
             onClick={() => setCollapsed((p) => !p)}
             aria-label={collapsed ? `Show ${item.title}` : `Minimize ${item.title}`}
-            className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 font-mono text-[10px] text-[var(--text-muted)] hover:text-white"
+            className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 font-mono text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
           >
             {collapsed ? (
               <ChevronDown className="size-3" strokeWidth={1.5} />
@@ -357,7 +357,7 @@ export const MessageContent = React.memo(function MessageContent({
               const reference = references?.find((item) => item.id === href.slice(9));
               return reference && onOpenReference ? (
                 <button type="button" onClick={() => onOpenReference(reference)}
-                  className="break-words text-left font-medium text-[var(--accent-soft)] underline underline-offset-2 hover:text-white">
+                  className="break-words text-left font-medium text-[var(--accent-soft)] underline underline-offset-2 hover:text-[var(--text-primary)]">
                   {reference.title}
                 </button>
               ) : <span>{children}</span>;
@@ -378,7 +378,7 @@ export const MessageContent = React.memo(function MessageContent({
                   href={safeHref}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 font-medium text-[var(--accent-soft)] underline decoration-[var(--accent-signal)]/45 underline-offset-2 transition-colors duration-150 hover:text-white"
+                  className="inline-flex items-center gap-1 font-medium text-[var(--accent-soft)] underline decoration-[var(--accent-signal)]/45 underline-offset-2 transition-colors duration-150 hover:text-[var(--text-primary)]"
                 >
                   <span>{children}</span>
                   <ExternalLink className="size-3 shrink-0" strokeWidth={1.5} />
@@ -445,7 +445,7 @@ export const MessageContent = React.memo(function MessageContent({
       {mediaEmbeds.length > 0 && (
         <section
           aria-label="Embedded media players"
-          className="mt-4 space-y-3 border-t border-white/[0.08] pt-4"
+          className="mt-4 space-y-3 border-t border-[var(--border-subtle)] pt-4"
         >
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <div>

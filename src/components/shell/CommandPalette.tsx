@@ -5,12 +5,17 @@ import {
   Compass,
   Disc3,
   LayoutGrid,
+  Monitor,
+  Moon,
   RotateCcw,
   Search,
   Server,
   Sparkles,
   Stethoscope,
+  Sun,
 } from "lucide-react";
+
+import { useTheme } from "@/contexts/ThemeContext";
 
 import { setCustomBackdropImage } from "@/components/ui/AsciiDitherBackdrop";
 import {
@@ -69,6 +74,7 @@ export function CommandPalette({
   onSelectSearchHit,
   onAuthRequired,
 }: CommandPaletteProps) {
+  const { setTheme, resolvedTheme } = useTheme();
   const [shortcutOpen, setShortcutOpen] = React.useState(false);
   const [query, setQuery] = React.useState("");
   const [activeIndex, setActiveIndex] = React.useState(0);
@@ -267,6 +273,26 @@ export function CommandPalette({
         },
       },
       {
+        id: "action-toggle-theme",
+        label: resolvedTheme === "dark" ? "Switch to Bright Mode" : "Switch to Dark Mode",
+        meta: "Toggle AOI light / dark atmosphere",
+        keywords: "theme light bright dark mode appearance color",
+        icon: resolvedTheme === "dark" ? Sun : Moon,
+        run: () => {
+          setTheme(resolvedTheme === "dark" ? "light" : "dark");
+        },
+      },
+      {
+        id: "action-system-theme",
+        label: "Use System Theme Preference",
+        meta: "Follow OS light / dark setting automatically",
+        keywords: "system theme auto appearance preference",
+        icon: Monitor,
+        run: () => {
+          setTheme("system");
+        },
+      },
+      {
         id: "action-toggle-style",
         label: "Switch Studio / Classic Visual Style",
         meta: "Toggle editorial typography & ambient canvas",
@@ -373,8 +399,10 @@ export function CommandPalette({
     onRunDoctorHeal,
     onSelectNode,
     onSelectSurface,
+    resolvedTheme,
     rules,
     searchHits,
+    setTheme,
     onSelectSearchHit,
   ]);
 
@@ -414,7 +442,7 @@ export function CommandPalette({
       <div
         aria-hidden="true"
         onClick={closePalette}
-        className="fixed inset-0 bg-black/70"
+        className="fixed inset-0 bg-[var(--overlay-backdrop)]"
       />
       <div className="relative z-10 w-full max-w-xl overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-1)] text-[var(--text-primary)] shadow-2xl">
         <div className="flex items-center gap-2.5 border-b border-[var(--border-subtle)] px-4 py-3">
@@ -436,16 +464,28 @@ export function CommandPalette({
             ESC
           </kbd>
         </div>
-        <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-subtle)] px-4 py-2">
-          <label className="flex items-center gap-1.5 text-[10px] text-[var(--text-muted)]">
-            Search mode
-            <select value={searchMode} onChange={(event) => setSearchMode(event.target.value as PersonalOSSearchMode)} aria-label="Search mode" className="h-7 rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-1.5 text-[10px] text-[var(--text-secondary)]">
-              <option value="hybrid">Hybrid</option><option value="exact">Exact</option><option value="semantic">Semantic</option>
-            </select>
-          </label>
-          <label className="flex items-center gap-1.5 text-[10px] text-[var(--text-muted)]">
+        <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-inset)]/70 px-4 py-2">
+          <div className="inline-flex items-center gap-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] p-0.5" role="group" aria-label="Search mode">
+            {(["hybrid", "exact", "semantic"] as const).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                aria-pressed={searchMode === mode}
+                onClick={() => setSearchMode(mode)}
+                className={cn(
+                  "rounded px-2 py-1 font-mono text-[10px] uppercase tracking-wider transition-colors",
+                  searchMode === mode
+                    ? "bg-[var(--surface-2)] font-medium text-[var(--text-primary)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-secondary)]",
+                )}
+              >
+                {mode}
+              </button>
+            ))}
+          </div>
+          <label className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
             Source
-            <select value={sourceFilter} onChange={(event) => setSourceFilter(event.target.value)} aria-label="Search source" className="h-7 max-w-36 rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-1.5 text-[10px] text-[var(--text-secondary)]">
+            <select value={sourceFilter} onChange={(event) => setSourceFilter(event.target.value)} aria-label="Search source" className="h-7 max-w-40 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 font-sans text-[11px] normal-case tracking-normal text-[var(--text-secondary)]">
               <option value="">All sources</option><option value="conversation">Conversations</option><option value="task">Tasks</option>
               <option value="note">Notes</option><option value="personal_memory">Personal memory</option><option value="saved_content">Saved content</option>
               <option value="google_drive">Google Drive</option><option value="google_gmail">Gmail</option><option value="external_intel">Intel</option>
@@ -475,7 +515,7 @@ export function CommandPalette({
               return (
                 <React.Fragment key={item.id}>
                   {showGroup && (
-                    <div className="px-2.5 pb-1 pt-2.5 text-xs font-medium text-[var(--text-muted)] first:pt-1">
+                    <div className="px-2.5 pb-1 pt-2.5 font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-[var(--text-muted)] first:pt-1">
                       {item.group}
                     </div>
                   )}

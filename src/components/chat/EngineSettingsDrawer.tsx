@@ -170,7 +170,7 @@ export function EngineSettingsDrawer({
       <div
         aria-hidden="true"
         onClick={onClose}
-        className="fixed inset-0 bg-black/70"
+        className="fixed inset-0 bg-[var(--overlay-backdrop)]"
       />
 
       <motion.aside

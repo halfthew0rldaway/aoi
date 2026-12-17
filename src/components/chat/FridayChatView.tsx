@@ -64,6 +64,7 @@ import {
 } from "@/components/media/AdvancedMediaLightbox";
 import { StudioMediaDeck } from "@/components/media/StudioMediaDeck";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { useTheme } from "@/contexts/ThemeContext";
 import { fridayCharacterController } from "@/character/controller";
 import { OrbComposing } from "@/components/ui/thinking-orb";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
@@ -158,6 +159,7 @@ export function FridayChatView({
   onInitialDraftConsumed,
 }: FridayChatViewProps) {
   const reducedMotion = usePrefersReducedMotion();
+  const { resolvedTheme } = useTheme();
 
   const [threads, setThreads] = React.useState<ChatThread[]>(() => {
     const existing = loadChatThreads();
@@ -440,6 +442,45 @@ export function FridayChatView({
     })();
     return () => {
       cancelled = true;
+    };
+  }, [isJsdomEnv]);
+
+  // Cross-interface live merge: when returning to AOI Web from Friday Desktop / Notch, pull latest canonical turns
+  React.useEffect(() => {
+    if (isJsdomEnv) return;
+    let lastPull = 0;
+    const pullLatest = async () => {
+      if (document.visibilityState === "hidden") return;
+      const now = Date.now();
+      if (now - lastPull < 4000) return;
+      lastPull = now;
+      try {
+        const res = await nexusApi.fetchChatThreads();
+        if (!res.threads || res.threads.length === 0) return;
+        setThreads((prev) => {
+          const byId = new Map<string, ChatThread>();
+          for (const t of prev) byId.set(t.id, t);
+          for (const remote of res.threads) {
+            const local = byId.get(remote.id);
+            if (!local || remote.updatedAt > local.updatedAt || remote.messages.length > local.messages.length) {
+              byId.set(remote.id, remote);
+            }
+          }
+          return Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+        });
+      } catch {
+        // Stay silent when offline
+      }
+    };
+    const onVis = () => {
+      if (document.visibilityState === "visible") void pullLatest();
+    };
+    const onFocus = () => void pullLatest();
+    document.addEventListener("visibilitychange", onVis);
+    window.addEventListener("focus", onFocus);
+    return () => {
+      document.removeEventListener("visibilitychange", onVis);
+      window.removeEventListener("focus", onFocus);
     };
   }, [isJsdomEnv]);
 
@@ -1492,7 +1533,7 @@ export function FridayChatView({
                   "rounded-md px-2.5 py-1 transition-colors",
                   surfaceMode === "chat"
                     ? "bg-[var(--surface-2)] font-medium text-[var(--text-primary)]"
-                    : "text-[var(--text-secondary)] hover:text-white",
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
                 )}
               >
                 Chat
@@ -1505,7 +1546,7 @@ export function FridayChatView({
                   "inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition-colors",
                   surfaceMode === "pinboard"
                     ? "bg-[var(--editorial-warm-soft)] font-medium text-[var(--editorial-warm)]"
-                    : "text-[var(--text-secondary)] hover:text-white",
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
                 )}
               >
                 <LayoutGrid className="size-3" />
@@ -1524,7 +1565,7 @@ export function FridayChatView({
                   "inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition-colors",
                   surfaceMode === "deck"
                     ? "bg-[var(--accent-muted)] font-medium text-[var(--accent-soft)]"
-                    : "text-[var(--text-secondary)] hover:text-white",
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
                 )}
               >
                 <Disc3 className="size-3" />
@@ -1563,7 +1604,7 @@ export function FridayChatView({
                 <div
                   role="dialog"
                   aria-label="Studio Atelier controls"
-                  className="absolute right-0 top-10 z-50 w-64 rounded-xl border border-white/[0.12] bg-[#0d0e14]/98 p-3 shadow-2xl backdrop-blur-md"
+                  className="absolute right-0 top-10 z-50 w-64 rounded-xl border border-[var(--border-default)] bg-[var(--surface-1)]/98 p-3 shadow-2xl backdrop-blur-md"
                 >
                   <input
                     ref={atelierFileRef}
@@ -1585,7 +1626,7 @@ export function FridayChatView({
                       e.target.value = "";
                     }}
                   />
-                  <div className="mb-2.5 flex items-center justify-between border-b border-white/[0.06] pb-2">
+                  <div className="mb-2.5 flex items-center justify-between border-b border-[var(--border-subtle)] pb-2">
                     <span className="font-hand text-[18px] leading-none text-[var(--accent-soft)]">
                       studio atelier
                     </span>
@@ -1604,7 +1645,7 @@ export function FridayChatView({
                             prev === "editorial" ? "classic" : "editorial",
                           )
                         }
-                        className="rounded-md border border-white/[0.1] bg-[#09090b] px-2 py-0.5 font-mono text-[10.5px] text-[var(--text-primary)] hover:border-[var(--accent-signal)]/50"
+                        className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--text-primary)] hover:border-[var(--accent-signal)]/50"
                       >
                         {visualStyle === "editorial" ? "Editorial" : "Classic"}
                       </button>
@@ -1620,7 +1661,7 @@ export function FridayChatView({
                           "rounded-md border px-2 py-0.5 font-mono text-[10.5px]",
                           !companionHidden
                             ? "border-[var(--accent-signal)]/45 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
-                            : "border-white/[0.1] bg-[#09090b] text-[var(--text-muted)]",
+                            : "border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-muted)]",
                         )}
                       >
                         {companionHidden ? "Off" : "On"}
@@ -1641,14 +1682,14 @@ export function FridayChatView({
                           "rounded-md border px-2 py-0.5 font-mono text-[10.5px]",
                           spiderEnabled
                             ? "border-[var(--accent-signal)]/45 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
-                            : "border-white/[0.1] bg-[#09090b] text-[var(--text-muted)]",
+                            : "border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-muted)]",
                         )}
                       >
                         {spiderEnabled ? "On" : "Off"}
                       </button>
                     </div>
 
-                    <div className="border-t border-white/[0.06] pt-2">
+                    <div className="border-t border-[var(--border-subtle)] pt-2">
                       <div className="mb-1 flex items-center justify-between">
                         <span className="text-[var(--text-secondary)]">Backdrop Intensity</span>
                         <span className="font-mono-tabular text-[10.5px] text-[var(--text-muted)]">
@@ -1675,7 +1716,7 @@ export function FridayChatView({
                       <button
                         type="button"
                         onClick={() => atelierFileRef.current?.click()}
-                        className="flex-1 rounded-md border border-white/[0.1] bg-[#09090b] px-2 py-1 font-mono text-[10.5px] text-[var(--text-secondary)] hover:border-white/25 hover:text-white"
+                        className="flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 py-1 font-mono text-[10.5px] text-[var(--text-secondary)] hover:border-white/25 hover:text-[var(--text-primary)]"
                       >
                         Swap Photo
                       </button>
@@ -1686,7 +1727,7 @@ export function FridayChatView({
                             setCustomBackdropImage(null);
                             setHasCustomBackdrop(false);
                           }}
-                          className="rounded-md border border-white/[0.1] bg-[#09090b] px-2 py-1 font-mono text-[10.5px] text-[var(--text-muted)] hover:text-white"
+                          className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 py-1 font-mono text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                         >
                           Reset
                         </button>
@@ -1700,7 +1741,7 @@ export function FridayChatView({
               <button
                 type="button"
                 onClick={() => handleOpenArtifact(latestThreadArtifact)}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--accent-signal)]/40 bg-[var(--accent-muted)] px-2.5 text-xs font-medium text-[var(--accent-soft)] transition-colors duration-150 hover:border-[var(--accent-signal)] hover:text-white"
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--accent-signal)]/40 bg-[var(--accent-muted)] px-2.5 text-xs font-medium text-[var(--accent-soft)] transition-colors duration-150 hover:border-[var(--accent-signal)] hover:text-[var(--text-primary)]"
               >
                 <Eye className="size-3.5" strokeWidth={1.5} />
                 <span className="hidden sm:inline">Preview Canvas</span>
@@ -1885,7 +1926,7 @@ export function FridayChatView({
             <button
               type="button"
               onClick={handleOpenParentThread}
-              className="rounded-md border border-white/[0.12] bg-[#09090b]/80 px-2.5 py-0.5 font-mono text-[10.5px] text-[var(--text-primary)] hover:border-[var(--accent-signal)]/60"
+              className="rounded-md border border-[var(--border-default)] bg-[var(--bg-base)]/80 px-2.5 py-0.5 font-mono text-[10.5px] text-[var(--text-primary)] hover:border-[var(--accent-signal)]/60"
             >
               ← Back to Parent
             </button>
@@ -1907,7 +1948,7 @@ export function FridayChatView({
         <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         <AsciiDitherBackdrop opacity={messages.length === 0 ? 0.50 : 0.22} />
         <ScrollArea className={cn("relative z-10 min-h-0 flex-1", messages.length === 0 && "bg-studio-grid")}>
-          <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-6 sm:px-6">
+          <div className={cn("mx-auto flex w-full flex-col gap-6 px-4 py-6 sm:px-6", messages.length === 0 ? "max-w-5xl" : "max-w-4xl")}>
             {messages.length === 0 ? (() => {
               const greeting = getTimeAwareGreeting();
               const latestJourney = pulse?.journey?.[0];
@@ -1968,12 +2009,12 @@ export function FridayChatView({
                   className="relative mx-auto flex w-full max-w-5xl flex-col justify-between gap-10 py-6 sm:py-10 lg:min-h-[520px]"
                 >
                   {/* Zone 1: Top Edition Dateline (cleanly separated from hero) */}
-                  <div className="flex items-center justify-between gap-4 border-b border-white/[0.06] pb-3 font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--text-muted)]">
+                  <div className="flex items-center justify-between gap-4 border-b border-[var(--border-subtle)] pb-3 font-mono text-[10px] uppercase tracking-[0.18em] text-[var(--text-muted)]">
                     <span className="inline-flex items-center gap-2">
                       <span aria-hidden="true" className="text-white/25">+</span>
                       <span>AOI STUDIO · EDITION {editionStamp}</span>
                     </span>
-                    <span className="rounded-full bg-[#09090b]/70 px-2.5 py-0.5 backdrop-blur-xs">
+                    <span className="rounded-full bg-[var(--bg-base)]/70 px-2.5 py-0.5 backdrop-blur-xs">
                       WIB · PERSONAL INTELLIGENCE
                     </span>
                   </div>
@@ -1998,13 +2039,13 @@ export function FridayChatView({
                       <div className="flex shrink-0 flex-col items-center gap-2.5 self-center sm:self-auto">
                         <OrbComposing
                           size={112}
-                          surface="dark"
+                          surface={resolvedTheme}
                           showCaption={false}
                           speed={voice.isListening || isStreaming ? 1.45 : 0.75}
                           caption="Friday"
                         />
                         {pulse?.mood?.mood_name && (
-                          <span className="rounded-full border border-white/[0.1] bg-[#0b0c11]/85 px-3 py-1 font-mono text-[10px] tracking-wide text-[var(--text-secondary)] backdrop-blur-xs">
+                          <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--surface-1)]/85 px-3 py-1 font-mono text-[10px] tracking-wide text-[var(--text-secondary)] backdrop-blur-xs">
                             {pulse.mood.mood_name}
                           </span>
                         )}
@@ -2022,39 +2063,39 @@ export function FridayChatView({
                       <div className="editorial-rule flex-1 rotate-180" />
                     </div>
 
-                    <div className="grid w-full grid-cols-1 gap-4 text-left sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="grid w-full grid-cols-1 gap-3.5 text-left sm:grid-cols-2 lg:grid-cols-4">
                       {STARTER_PROMPTS.map((item, idx) => (
                         <button
                           key={item.title}
                           type="button"
                           onClick={() => void handleSendMessage(item.prompt)}
-                          className="group flex flex-col justify-between gap-3.5 rounded-2xl border border-white/[0.09] bg-[#0d0e14]/88 p-4 text-left backdrop-blur-sm transition-all duration-200 hover:-translate-y-0.5 hover:border-[var(--editorial-warm)]/45 hover:bg-[#13141d]/95"
+                          className="group flex flex-col justify-between gap-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)]/92 p-4 text-left transition-all duration-200 hover:-translate-y-0.5 hover:border-[var(--editorial-warm)]/50 hover:bg-[var(--surface-2)]/95"
                         >
                           <div className="space-y-1.5">
                             <div className="flex items-center justify-between gap-2">
-                              <span className="font-mono text-[9.5px] uppercase tracking-[0.14em] text-[var(--text-muted)]">
+                              <span className="font-mono text-[9.5px] uppercase tracking-[0.14em] text-[var(--editorial-warm)]/85">
                                 {starterTags[idx] || "STUDIO"}
                               </span>
-                              <span className="rounded-full border border-white/[0.1] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--text-muted)]">
+                              <span className="rounded border border-[var(--border-subtle)] bg-[var(--surface-inset)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--text-muted)]">
                                 0{idx + 1}
                               </span>
                             </div>
-                            <div className="text-[13.5px] font-medium leading-snug text-[var(--text-primary)]">
+                            <div className="font-display text-[13.5px] font-medium leading-snug text-[var(--text-primary)]">
                               {item.title}
                             </div>
                           </div>
 
-                          <div className="my-1 opacity-85 transition-opacity group-hover:opacity-100">
+                          <div className="my-1 opacity-80 transition-opacity group-hover:opacity-100">
                             {starterArt[idx % starterArt.length]}
                           </div>
 
-                          <div className="flex items-center justify-between border-t border-dashed border-white/[0.09] pt-2.5">
+                          <div className="flex items-center justify-between border-t border-dashed border-[var(--border-subtle)] pt-2.5">
                             <span className="font-hand text-[17px] leading-none text-[var(--editorial-warm)]">
                               mulai
                             </span>
                             <span
                               aria-hidden="true"
-                              className="inline-flex size-6 items-center justify-center rounded-full border border-white/[0.12] text-xs text-[var(--text-secondary)] transition-colors group-hover:border-[var(--editorial-warm)]/60 group-hover:text-white"
+                              className="inline-flex size-6 items-center justify-center rounded-full border border-[var(--border-default)] text-xs text-[var(--text-secondary)] transition-colors group-hover:border-[var(--editorial-warm)]/60 group-hover:text-[var(--text-primary)]"
                             >
                               ↗
                             </span>

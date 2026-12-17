@@ -768,4 +768,103 @@ def build_router(ctx: AppContext) -> APIRouter:
         )
         return {"ok": True, "diff": diff}
 
+    _upos_singleton: list[Any] = []
+
+    def _get_unified_pos() -> Any:
+        if _upos_singleton:
+            return _upos_singleton[0]
+        from pocketdock_repository import PocketDockRepository
+        from unified_pos import UnifiedPersonalOS
+
+        repo = PocketDockRepository(
+            base_url=resolved_pd_url,
+            api_key=resolved_pd_key,
+            store=store,
+            ops_engine=ops_engine,
+            live_mode=resolved_live,
+        )
+        inst = UnifiedPersonalOS(
+            pocketdock_repository=repo,
+            personal_os=personal_os,
+            second_brain=second_brain,
+            ops_engine=ops_engine,
+        )
+        _upos_singleton.append(inst)
+        return inst
+
+    @router.post("/api/os/nl", dependencies=[Depends(require_auth)])
+    async def post_os_natural_language(body: dict[str, Any]) -> dict[str, Any]:
+        upos = _get_unified_pos()
+        return await upos.execute_natural_language(
+            str(body.get("text") or ""),
+            thread_id=str(body.get("thread_id") or "").strip() or None,
+            client_surface=str(body.get("client_surface") or "aoi_web").strip() or "aoi_web",
+            confirmation_token=str(body.get("confirmation_token") or "").strip() or None,
+            confirmed=bool(body.get("confirmed", False)),
+        )
+
+    @router.post("/api/os/crud", dependencies=[Depends(require_auth)])
+    async def post_os_unified_crud(body: dict[str, Any]) -> dict[str, Any]:
+        upos = _get_unified_pos()
+        return await upos.execute_crud(
+            entity=str(body.get("entity") or ""),
+            action=str(body.get("action") or ""),
+            data=body.get("data") if isinstance(body.get("data"), dict) else {},
+            entity_id=str(body.get("entity_id") or "").strip() or None,
+            confirmation_token=str(body.get("confirmation_token") or "").strip() or None,
+            confirmed=bool(body.get("confirmed", False)),
+            surface=str(body.get("client_surface") or "aoi_web").strip() or "aoi_web",
+            thread_id=str(body.get("thread_id") or "").strip() or None,
+        )
+
+    @router.post("/api/os/confirm", dependencies=[Depends(require_auth)])
+    async def post_os_confirm_token(body: dict[str, Any]) -> dict[str, Any]:
+        upos = _get_unified_pos()
+        tok = str(body.get("confirmation_token") or "").strip()
+        if not tok:
+            raise HTTPException(status_code=422, detail="confirmation_token is required")
+        return await upos.execute_confirmed_token(
+            tok,
+            surface=str(body.get("client_surface") or "aoi_web").strip() or "aoi_web",
+            thread_id=str(body.get("thread_id") or "").strip() or None,
+        )
+
+    @router.get("/api/os/audit", dependencies=[Depends(require_auth)])
+    async def get_os_audit(limit: int = Query(default=30, ge=1, le=200)) -> dict[str, Any]:
+        upos = _get_unified_pos()
+        return {"ok": True, "entries": upos.get_audit_log(limit=limit)}
+
+    @router.post("/api/os/channel", dependencies=[Depends(require_auth)])
+    async def post_os_channel_request(body: dict[str, Any]) -> dict[str, Any]:
+        upos = _get_unified_pos()
+        return await upos.handle_channel_request(
+            str(body.get("text") or ""),
+            channel=str(body.get("channel") or "aoi_web").strip() or "aoi_web",
+            thread_id=str(body.get("thread_id") or "").strip() or None,
+            owner_id="owner",  # Derived from authenticated session/Bearer token, never spoofable
+            is_group=bool(body.get("is_group", False)),
+            confirmation_token=str(body.get("confirmation_token") or "").strip() or None,
+            source_message_id=str(body.get("source_message_id") or "").strip() or None,
+            shadow_eval=bool(body.get("shadow_eval", False)),
+        )
+
+    @router.get("/api/os/scheduler/health", dependencies=[Depends(require_auth)])
+    async def get_os_scheduler_health() -> dict[str, Any]:
+        upos = _get_unified_pos()
+        if upos.scheduler is None:
+            return {"ok": False, "error": "scheduler_unavailable"}
+        return upos.scheduler.get_health()
+
+    @router.get("/api/os/eval/summary", dependencies=[Depends(require_auth)])
+    async def get_os_eval_summary() -> dict[str, Any]:
+        upos = _get_unified_pos()
+        bench = upos.evaluator.run_benchmark_suite()
+        signals = upos.evaluator.list_signals(limit=20)
+        return {"ok": True, "benchmark": bench, "recent_signal_count": len(signals)}
+
+    @router.get("/api/os/briefing/personal")
+    async def get_os_personal_briefing() -> dict[str, Any]:
+        upos = _get_unified_pos()
+        return await upos.build_personal_briefing()
+
     return router

@@ -293,10 +293,10 @@ export function IntelFeedView({
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2.5">
             <Newspaper
-              className="size-5 shrink-0 text-[var(--accent-soft)]"
+              className="size-5 shrink-0 text-[var(--editorial-warm)]"
               strokeWidth={1.5}
             />
-            <h1 className="font-editorial text-[28px] leading-[1.12] text-[var(--text-primary)] sm:text-[32px]">
+            <h1 className="heading-masthead text-[var(--text-primary)]">
               Intel Feed &amp; Autonomous Learning
             </h1>
             <Badge
@@ -326,7 +326,7 @@ export function IntelFeedView({
                   : "Standby · Ready"}
             </Badge>
           </div>
-          <p className="max-w-2xl text-[13px] text-[var(--text-secondary)]">
+          <p className="max-w-2xl text-[13px] leading-relaxed text-[var(--text-secondary)]">
             Grounded briefings, hardware radar, knowledge curation, and crawler operations with citations and rollback.
           </p>
         </div>
@@ -523,7 +523,7 @@ export function IntelFeedView({
                 );
               })}
             </div>
-            <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-3)]">
               <motion.div
                 initial={false}
                 animate={{
@@ -904,8 +904,8 @@ export function IntelFeedView({
                         className={cn(
                           "surface-card group relative flex flex-col justify-between gap-4 overflow-hidden transition-colors hover:border-[var(--accent-signal)]/35",
                           isWideSpread
-                            ? "border-white/[0.12] bg-gradient-to-br from-[#101118] via-[#0d0e14] to-[#0a0b10] p-5 sm:p-6 lg:col-span-2"
-                            : "border-white/[0.08] bg-[#0c0d12]/92 p-4 sm:p-5",
+                            ? "border-[var(--border-default)] bg-gradient-to-br from-[#101118] via-[#0d0e14] to-[#0a0b10] p-5 sm:p-6 lg:col-span-2"
+                            : "border-[var(--border-subtle)] bg-[#0c0d12]/92 p-4 sm:p-5",
                         )}
                       >
                         {/* Subtle architectural registration mark on featured spreads */}
@@ -920,7 +920,7 @@ export function IntelFeedView({
 
                         <div className="space-y-3">
                           {/* Editorial Dateline & Issue Number */}
-                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] pb-2.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2.5">
                             <div className="flex flex-wrap items-center gap-2">
                               <span className="font-mono text-[10px] tracking-[0.16em] text-[var(--accent-soft)]/80">
                                 NO. {issueNum}
@@ -960,7 +960,7 @@ export function IntelFeedView({
                             <div className="space-y-2.5">
                               <h2
                                 className={cn(
-                                  "font-editorial break-words font-normal text-[var(--text-primary)] transition-colors group-hover:text-white",
+                                  "font-editorial break-words font-normal text-[var(--text-primary)] transition-colors group-hover:text-[var(--text-primary)]",
                                   isLeadStory
                                     ? "text-[25px] leading-[1.12] tracking-[-0.015em] sm:text-[29px]"
                                     : isClosingFeature
@@ -1005,8 +1005,8 @@ export function IntelFeedView({
                                 className={cn(
                                   "space-y-2.5",
                                   isWideSpread
-                                    ? "lg:border-l lg:border-white/[0.07] lg:pl-5"
-                                    : "border-t border-white/[0.06] pt-2.5",
+                                    ? "lg:border-l lg:border-[var(--border-subtle)] lg:pl-5"
+                                    : "border-t border-[var(--border-subtle)] pt-2.5",
                                 )}
                               >
                                 {node.key_facts.length > 0 && (
@@ -1031,14 +1031,14 @@ export function IntelFeedView({
                                 )}
 
                                 {node.sources.length > 0 && (
-                                  <ul className="space-y-1 border-t border-white/[0.06] pt-2 text-xs">
+                                  <ul className="space-y-1 border-t border-[var(--border-subtle)] pt-2 text-xs">
                                     {node.sources.slice(0, 2).map((src, si) => (
                                       <li key={`${src.url}-${si}`} className="min-w-0">
                                         <a
                                           href={src.url}
                                           target="_blank"
                                           rel="noreferrer"
-                                          className="inline-flex max-w-full items-center gap-1.5 font-medium text-[var(--accent-soft)] hover:text-white hover:underline"
+                                          className="inline-flex max-w-full items-center gap-1.5 font-medium text-[var(--accent-soft)] hover:text-[var(--text-primary)] hover:underline"
                                         >
                                           <ExternalLink className="size-3 shrink-0 opacity-75" />
                                           <span className="truncate">
@@ -1055,12 +1055,12 @@ export function IntelFeedView({
                         </div>
 
                         {/* Balanced Action Footer */}
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <button
                               type="button"
                               onClick={() => void updateNodeStatus(node.id, "verified")}
-                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/[0.08] bg-[var(--bg-base)]/80 px-2.5 text-[11px] font-medium text-[#86efac] transition-colors hover:border-[var(--status-success)]/60"
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/80 px-2.5 text-[11px] font-medium text-[#86efac] transition-colors hover:border-[var(--status-success)]/60"
                             >
                               <Check className="size-3" />
                               <span>Verify</span>
@@ -1068,7 +1068,7 @@ export function IntelFeedView({
                             <button
                               type="button"
                               onClick={() => void updateNodeStatus(node.id, "contested")}
-                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/[0.08] bg-[var(--bg-base)]/80 px-2.5 text-[11px] font-medium text-[#fcd34d] transition-colors hover:border-[var(--status-warning)]/60"
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/80 px-2.5 text-[11px] font-medium text-[#fcd34d] transition-colors hover:border-[var(--status-warning)]/60"
                             >
                               <ShieldAlert className="size-3" />
                               <span>Contest</span>
@@ -1079,7 +1079,7 @@ export function IntelFeedView({
                                 setLinkedIds((prev) => ({ ...prev, [node.id]: true }));
                                 void linkNodeEdge(node.id);
                               }}
-                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/[0.08] bg-[var(--bg-base)]/80 px-2.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-signal)] hover:text-[var(--text-primary)]"
+                              className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/80 px-2.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--accent-signal)] hover:text-[var(--text-primary)]"
                             >
                               <GitCommitHorizontal className="size-3" />
                               <span>{isLinked ? "Linked" : "Link Edge"}</span>
@@ -1104,7 +1104,7 @@ export function IntelFeedView({
                                 "inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium transition-colors",
                                 pinnedIds[node.id]
                                   ? "border-[var(--accent-signal)]/55 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
-                                  : "border-white/[0.08] bg-[var(--bg-base)]/80 text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-[var(--accent-soft)]",
+                                  : "border-[var(--border-subtle)] bg-[var(--bg-base)]/80 text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-[var(--accent-soft)]",
                               )}
                             >
                               <Pin className="size-3" />
@@ -1129,7 +1129,7 @@ export function IntelFeedView({
                               onClick={() => void updateNodeStatus(node.id, "archived")}
                               title="Archive (reversible)"
                               aria-label={`Archive ${node.title}`}
-                              className="inline-flex size-8 items-center justify-center rounded-lg border border-white/[0.08] bg-[var(--bg-base)]/80 text-[var(--text-muted)] transition-colors hover:border-white/25 hover:text-white"
+                              className="inline-flex size-8 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/80 text-[var(--text-muted)] transition-colors hover:border-white/25 hover:text-[var(--text-primary)]"
                             >
                               <Archive className="size-3.5" />
                             </button>

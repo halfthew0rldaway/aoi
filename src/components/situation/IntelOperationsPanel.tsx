@@ -507,7 +507,7 @@ export function IntelOperationsPanel({
                   {progress?.merged ?? 0} · created {progress?.created ?? 0}
                 </span>
               </div>
-              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-3)]">
                 <motion.div
                   initial={false}
                   animate={{ width: `${Math.max(6, progress?.percent ?? 0)}%` }}

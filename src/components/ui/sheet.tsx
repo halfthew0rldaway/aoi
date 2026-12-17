@@ -20,18 +20,18 @@ export function SheetContent({
 }) {
   return (
     <DialogPrimitive.Portal>
-      <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/70" />
+      <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-[var(--overlay-backdrop)]" />
       <DialogPrimitive.Content
         aria-describedby={undefined}
         className={cn(
           "fixed inset-y-0 z-50 flex w-[280px] max-w-[85vw] flex-col bg-[var(--surface-1)] text-[var(--text-primary)] shadow-2xl outline-none",
           side === "left"
-            ? "left-0 border-r border-white/[0.1]"
-            : "right-0 border-l border-white/[0.1]",
+            ? "left-0 border-r border-[var(--border-default)]"
+            : "right-0 border-l border-[var(--border-default)]",
           className,
         )}
       >
-        <div className="flex h-14 shrink-0 items-center justify-between border-b border-white/[0.08] px-4">
+        <div className="flex h-14 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-4">
           <DialogPrimitive.Title className="font-mono text-xs font-medium tracking-wider text-[var(--text-primary)]">
             {title}
           </DialogPrimitive.Title>

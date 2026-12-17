@@ -18,7 +18,7 @@ export interface ButtonProps extends React.ButtonHTMLAttributes<HTMLButtonElemen
 
 const VARIANT_CLASSES: Record<ButtonVariant, string> = {
   primary:
-    "border-transparent bg-[var(--text-primary)] text-[var(--bg-base)] font-medium hover:bg-white/90 disabled:bg-[var(--surface-2)] disabled:text-[var(--text-muted)] disabled:border-[var(--border-subtle)]",
+    "border-transparent bg-[var(--text-primary)] text-[var(--bg-base)] font-medium hover:opacity-90 disabled:bg-[var(--surface-2)] disabled:text-[var(--text-muted)] disabled:border-[var(--border-subtle)]",
   accent:
     "border-[var(--accent-signal)]/50 bg-[var(--accent-signal)]/15 text-[var(--text-primary)] font-medium hover:bg-[var(--accent-signal)]/25 hover:border-[var(--accent-signal)]/75 disabled:opacity-45",
   secondary:
@@ -26,9 +26,9 @@ const VARIANT_CLASSES: Record<ButtonVariant, string> = {
   ghost:
     "border-transparent bg-transparent text-[var(--text-secondary)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)] disabled:opacity-40",
   danger:
-    "border-red-500/40 bg-red-500/12 text-red-300 font-medium hover:bg-red-500/22 hover:border-red-500/60 disabled:opacity-45",
+    "border-[var(--status-danger)]/40 bg-[var(--status-danger-bg)] text-[var(--status-danger-text)] font-medium hover:border-[var(--status-danger)]/65 disabled:opacity-45",
   warning:
-    "border-amber-500/35 bg-amber-500/12 text-amber-200 font-medium hover:bg-amber-500/20 hover:border-amber-500/55 disabled:opacity-45",
+    "border-[var(--status-warning)]/35 bg-[var(--status-warning-bg)] text-[var(--status-warning-text)] font-medium hover:border-[var(--status-warning)]/60 disabled:opacity-45",
 };
 
 const SIZE_CLASSES: Record<ButtonSize, string> = {

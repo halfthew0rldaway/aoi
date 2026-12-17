@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Activity, ArrowUpRight, Calendar, Layers, Radar, RefreshCw } from "lucide-react";
+import { Activity, ArrowUpRight, Calendar, Compass, Layers, Radar, RefreshCw, Sliders } from "lucide-react";
 
 import { ActivityCityCard } from "@/components/situation/ActivityCityCard";
 import { CampusCommutePanel } from "@/components/situation/CampusCommutePanel";
@@ -15,7 +15,9 @@ import { WorkerActivityPanel } from "@/components/situation/WorkerActivityPanel"
 const LazyAdvancedCalendarView = React.lazy(
   () => import("@/components/situation/AdvancedCalendarView"),
 );
+import { AnimatedTabs } from "@/components/ui/animated-tabs";
 import { Badge } from "@/components/ui/badge";
+import { EditorialPageHeader } from "@/components/ui/editorial-header";
 import {
   useIntelOperations,
   type IntelOperationsController,
@@ -82,9 +84,13 @@ export function SituationView({
   );
   const [radarSyncing, setRadarSyncing] = React.useState(false);
   const [healingDoctor, setHealingDoctor] = React.useState(false);
+  const [sectionTab, setSectionTab] = React.useState<"overview" | "personal" | "workers" | "ops">(
+    calendarTarget ? "workers" : "overview",
+  );
   const [commandTab, setCommandTab] = React.useState<"workers" | "calendar">(calendarTarget ? "calendar" : "workers");
   React.useEffect(() => {
     if (calendarTarget) {
+      setSectionTab("workers");
       setCommandTab("calendar");
     }
   }, [calendarTarget]);
@@ -272,230 +278,259 @@ export function SituationView({
     [effectiveNodes, selectedNodeName],
   );
 
+  const onlineNodesCount = effectiveNodes.filter((n) => n.online).length;
+  const openTasksCount = localTasks.filter((t) => t.statusName !== "DONE").length;
+
   return (
     <div className="aoi-page-shell bg-[var(--bg-base)]">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="min-w-0 space-y-0.5">
-          <h1 className="heading-page text-[var(--text-primary)]">
-            Situation HUD
-          </h1>
-          <p className="text-[13px] text-[var(--text-secondary)]">
-            Live host telemetry, Tailnet mesh latency, autonomous intel
-            crawlers, and daily priorities.
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void handleSyncRadar()}
-            disabled={radarSyncing}
-            className="aoi-btn-primary disabled:opacity-50"
-          >
-            <Radar
-              className={radarSyncing ? "size-4 animate-spin text-[var(--accent-soft)]" : "size-4 text-[var(--accent-soft)]"}
-              strokeWidth={1.6}
-            />
-            <span>{radarSyncing ? "Syncing Radar..." : "Sync Radar"}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              void sampleTelemetry(true);
-              void loadIntelStatus();
-              onRefreshAll();
-            }}
-            className="aoi-btn-secondary"
-          >
-            <RefreshCw className="size-4" strokeWidth={1.5} />
-            <span>Refresh</span>
-          </button>
-        </div>
-      </div>
-
-      <TelemetryStrip
-        pulse={effectivePulse}
-        nodes={effectiveNodes}
-        sentinel={sentinel}
-        liveTelemetry={liveTelemetry}
-        radarSyncing={radarSyncing}
-        onSelectNode={onSelectNode}
-        onSyncRadar={() => void handleSyncRadar()}
-      />
-
-      <TelemetryChartsGrid
-        liveTelemetry={liveTelemetry}
-        telemetryError={telemetryError}
-        pollingEnabled={pollingEnabled}
-        onTogglePolling={() => setPollingEnabled((prev) => !prev)}
-        onSampleNow={() => void sampleTelemetry(true)}
-        graphData={graphData}
-        nodes={effectiveNodes}
-        pulse={effectivePulse}
-        doctor={radarData?.doctor ?? null}
-        radarSyncing={radarSyncing}
-        healingDoctor={healingDoctor}
-        onSyncRadar={() => void handleSyncRadar()}
-        onHealDoctor={() => void handleHealDoctor()}
-      />
-
-      {/* Balanced Command Center: Live Worker Progress + n8n Workflow | Interactive Calendar */}
-      <section aria-label="Living Workers and Calendar" className="surface-card space-y-4 p-4 sm:p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
-          <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-1" role="tablist" aria-label="Dashboard command center">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={commandTab === "workers"}
-              onClick={() => setCommandTab("workers")}
-              className={`inline-flex min-h-8 items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors ${
-                commandTab === "workers"
-                  ? "bg-[var(--surface-3)] text-[var(--text-primary)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <Activity className="size-3.5 text-emerald-300" aria-hidden="true" />
-              <span>Workers &amp; Pipeline</span>
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={commandTab === "calendar"}
-              onClick={() => setCommandTab("calendar")}
-              className={`inline-flex min-h-8 items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors ${
-                commandTab === "calendar"
-                  ? "bg-[var(--surface-3)] text-[var(--text-primary)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <Calendar className="size-3.5 text-[var(--accent-soft)]" aria-hidden="true" />
-              <span>Interactive Calendar</span>
-            </button>
-          </div>
-          <span className="text-xs text-[var(--text-muted)]">
-            {commandTab === "workers"
-              ? "Live worker progress bars & n8n-style execution pipeline"
-              : "FullCalendar · PocketDock tasks · Google Calendar sync"}
-          </span>
-        </div>
-
-        {commandTab === "workers" ? (
-          <WorkerActivityPanel
-            showActivityCity={false}
-            onSnapshotLoaded={handleWorkerSnapshot}
-            onAuthRequired={onAuthRequired}
-            onRunAutomation={(jobId) => void handleRunWorkerJob(jobId)}
-            runningJobId={runningWorkerJobId}
-          />
-        ) : (
-          <React.Suspense
-            fallback={
-              <div className="flex min-h-64 items-center justify-center text-xs text-[var(--text-muted)]">
-                Loading interactive calendar…
-              </div>
-            }
-          >
-            <LazyAdvancedCalendarView onAuthRequired={onAuthRequired} referenceTarget={calendarTarget} />
-          </React.Suspense>
-        )}
-      </section>
-
-      {/* Symmetric 12-Col Row: 21st.dev Activity City + PocketDock Tasks (equal height) */}
-      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12 xl:items-stretch">
-        <div className="min-w-0 xl:col-span-7">
-          <ActivityCityCard
-            days={activityDays}
-            title="Daily Activity City"
-            subtitle="One day. One building. Recorded daily research, knowledge, and automation cadence."
-          />
-        </div>
-        <div className="min-w-0 xl:col-span-5">
-          <PocketDockPanel
-            tasks={localTasks}
-            onTasksUpdated={(nextTasks) => setLocalTasks(nextTasks)}
-            onRefresh={onRefreshAll}
-            onAuthRequired={onAuthRequired}
-          />
-        </div>
-      </div>
-
-      {/* Compact Autonomous Intel Strip (full feed & ops live on Intel Feed surface) */}
-      <section
-        aria-label="Autonomous Intel Summary"
-        className="surface-card flex flex-wrap items-center justify-between gap-3 px-4 py-3"
-      >
-        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-          <Layers className="size-4 shrink-0 text-[var(--accent-soft)]" strokeWidth={1.5} />
-          <span className="text-[13px] font-medium text-[var(--text-primary)]">
-            Autonomous Intel Engine
-          </span>
-          <Badge variant={effectiveIntel.intelCrawling ? "accent" : "neutral"}>
-            {effectiveIntel.intelCrawling
-              ? `Learning · ${effectiveIntel.intelStatus?.progress.percent ?? 0}%`
-              : `${effectiveIntel.intelStatus?.nodes_total ?? effectiveIntel.intelStatus?.nodes.length ?? 0} nodes`}
-          </Badge>
-          <span className="truncate font-mono-tabular text-xs text-[var(--text-muted)]">
-            {effectiveIntel.intelStatus?.progress.stage || "Guarded background research & briefings ready"}
-          </span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void effectiveIntel.triggerCrawl()}
-            disabled={
-              effectiveIntel.intelCrawling ||
-              effectiveIntel.intelStatus?.guard.allow_crawl === false
-            }
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:text-[var(--text-primary)] disabled:opacity-45"
-          >
-            <RefreshCw
-              className={
-                effectiveIntel.intelCrawling ? "size-3 animate-spin" : "size-3"
-              }
-              strokeWidth={1.5}
-            />
-            <span>
-              {effectiveIntel.intelCrawling ? "Learning..." : "Crawl Now"}
+      <EditorialPageHeader
+        eyebrow="AOI COMMAND · SITUATIONAL AWARENESS"
+        title="Situation HUD"
+        subtitle="Live host telemetry, Tailnet mesh latency, autonomous intel crawlers, Personal OS, and daily priorities."
+        meta={
+          <>
+            <span className="font-mono-tabular">
+              {onlineNodesCount}/{effectiveNodes.length} nodes online
             </span>
-          </button>
-
-          {onOpenIntel && (
+            <span aria-hidden="true">·</span>
+            <span className="font-mono-tabular">
+              {openTasksCount} open PocketDock tasks
+            </span>
+            {radarData?.synced_at && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono-tabular">
+                  Radar synced {radarData.synced_at.slice(11, 16) || radarData.synced_at}
+                </span>
+              </>
+            )}
+          </>
+        }
+        actions={
+          <>
             <button
               type="button"
-              onClick={onOpenIntel}
-              className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--accent-signal)]/40 bg-[var(--accent-signal)]/10 px-3 text-xs font-medium text-[var(--accent-soft)] transition-colors hover:bg-[var(--accent-signal)]/20"
+              onClick={() => void handleSyncRadar()}
+              disabled={radarSyncing}
+              className="aoi-btn-primary disabled:opacity-50"
             >
-              <span>Open Intel Feed</span>
-              <ArrowUpRight className="size-3.5" strokeWidth={1.5} />
+              <Radar
+                className={radarSyncing ? "size-4 animate-spin text-[var(--accent-soft)]" : "size-4 text-[var(--accent-soft)]"}
+                strokeWidth={1.6}
+              />
+              <span>{radarSyncing ? "Syncing Radar..." : "Sync Radar"}</span>
             </button>
-          )}
+
+            <button
+              type="button"
+              onClick={() => {
+                void sampleTelemetry(true);
+                void loadIntelStatus();
+                onRefreshAll();
+              }}
+              className="aoi-btn-secondary"
+            >
+              <RefreshCw className="size-4" strokeWidth={1.5} />
+              <span>Refresh</span>
+            </button>
+          </>
+        }
+      />
+
+      <AnimatedTabs
+        ariaLabel="Situation HUD sections"
+        layoutId="situation-section-tab"
+        variant="underline"
+        value={sectionTab}
+        onChange={setSectionTab}
+        items={[
+          { id: "overview", label: "Telemetry & Pulse", icon: Activity },
+          { id: "personal", label: "Personal OS", icon: Compass },
+          { id: "workers", label: "Workers & Calendar", icon: Calendar },
+          { id: "ops", label: "Ops, Mesh & Campus", icon: Sliders },
+        ]}
+      />
+
+      {sectionTab === "overview" && (
+        <div className="space-y-5">
+          <TelemetryStrip
+            pulse={effectivePulse}
+            nodes={effectiveNodes}
+            sentinel={sentinel}
+            liveTelemetry={liveTelemetry}
+            radarSyncing={radarSyncing}
+            onSelectNode={onSelectNode}
+            onSyncRadar={() => void handleSyncRadar()}
+          />
+
+          <TelemetryChartsGrid
+            liveTelemetry={liveTelemetry}
+            telemetryError={telemetryError}
+            pollingEnabled={pollingEnabled}
+            onTogglePolling={() => setPollingEnabled((prev) => !prev)}
+            onSampleNow={() => void sampleTelemetry(true)}
+            graphData={graphData}
+            nodes={effectiveNodes}
+            pulse={effectivePulse}
+            doctor={radarData?.doctor ?? null}
+            radarSyncing={radarSyncing}
+            healingDoctor={healingDoctor}
+            onSyncRadar={() => void handleSyncRadar()}
+            onHealDoctor={() => void handleHealDoctor()}
+          />
+
+          {/* Balanced 12-Col Row: Activity City + PocketDock Tasks */}
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-12 xl:items-stretch">
+            <div className="min-w-0 xl:col-span-7">
+              <ActivityCityCard
+                days={activityDays}
+                title="Daily Activity City"
+                subtitle="One day. One building. Recorded daily research, knowledge, and automation cadence."
+              />
+            </div>
+            <div className="min-w-0 xl:col-span-5">
+              <PocketDockPanel
+                tasks={localTasks}
+                onTasksUpdated={(nextTasks) => setLocalTasks(nextTasks)}
+                onRefresh={onRefreshAll}
+                onAuthRequired={onAuthRequired}
+              />
+            </div>
+          </div>
+
+          {/* Compact Autonomous Intel Strip */}
+          <section
+            aria-label="Autonomous Intel Summary"
+            className="surface-card flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+          >
+            <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+              <Layers className="size-4 shrink-0 text-[var(--editorial-warm)]" strokeWidth={1.5} />
+              <span className="font-display text-[13px] font-medium text-[var(--text-primary)]">
+                Autonomous Intel Engine
+              </span>
+              <Badge variant={effectiveIntel.intelCrawling ? "accent" : "neutral"}>
+                {effectiveIntel.intelCrawling
+                  ? `Learning · ${effectiveIntel.intelStatus?.progress.percent ?? 0}%`
+                  : `${effectiveIntel.intelStatus?.nodes_total ?? effectiveIntel.intelStatus?.nodes.length ?? 0} nodes`}
+              </Badge>
+              <span className="truncate font-mono-tabular text-xs text-[var(--text-muted)]">
+                {effectiveIntel.intelStatus?.progress.stage || "Guarded background research & briefings ready"}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void effectiveIntel.triggerCrawl()}
+                disabled={
+                  effectiveIntel.intelCrawling ||
+                  effectiveIntel.intelStatus?.guard.allow_crawl === false
+                }
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:text-[var(--text-primary)] disabled:opacity-45"
+              >
+                <RefreshCw
+                  className={
+                    effectiveIntel.intelCrawling ? "size-3 animate-spin" : "size-3"
+                  }
+                  strokeWidth={1.5}
+                />
+                <span>
+                  {effectiveIntel.intelCrawling ? "Learning..." : "Crawl Now"}
+                </span>
+              </button>
+
+              {onOpenIntel && (
+                <button
+                  type="button"
+                  onClick={onOpenIntel}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--accent-signal)]/40 bg-[var(--accent-signal)]/10 px-3 text-xs font-medium text-[var(--accent-soft)] transition-colors hover:bg-[var(--accent-signal)]/20"
+                >
+                  <span>Open Intel Feed</span>
+                  <ArrowUpRight className="size-3.5" strokeWidth={1.5} />
+                </button>
+              )}
+            </div>
+          </section>
         </div>
-      </section>
+      )}
 
-      <PersonalOSPanel onAuthRequired={onAuthRequired} onAskFriday={onAskFriday} />
+      {sectionTab === "personal" && (
+        <div className="space-y-4">
+          <PersonalOSPanel onAuthRequired={onAuthRequired} onAskFriday={onAskFriday} />
+        </div>
+      )}
 
-      <OpsStudioPanel
-        onAuthRequired={onAuthRequired}
-        onRefreshAll={onRefreshAll}
-        onAskFriday={onAskFriday}
-      />
+      {sectionTab === "workers" && (
+        <section aria-label="Living Workers and Calendar" className="surface-card space-y-4 p-4 sm:p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-3">
+            <AnimatedTabs
+              ariaLabel="Dashboard command center"
+              layoutId="situation-worker-calendar-tab"
+              value={commandTab}
+              onChange={setCommandTab}
+              items={[
+                { id: "workers", label: "Workers & Pipeline", icon: Activity },
+                { id: "calendar", label: "Interactive Calendar", icon: Calendar },
+              ]}
+            />
+            <span className="font-mono text-[11px] text-[var(--text-muted)]">
+              {commandTab === "workers"
+                ? "Live worker progress & execution pipeline"
+                : "FullCalendar · PocketDock tasks · Google Calendar sync"}
+            </span>
+          </div>
 
-      <ComputeMeshPanel onAuthRequired={onAuthRequired} />
+          {commandTab === "workers" ? (
+            <WorkerActivityPanel
+              showActivityCity={false}
+              onSnapshotLoaded={handleWorkerSnapshot}
+              onAuthRequired={onAuthRequired}
+              onRunAutomation={(jobId) => void handleRunWorkerJob(jobId)}
+              runningJobId={runningWorkerJobId}
+            />
+          ) : (
+            <React.Suspense
+              fallback={
+                <div className="flex min-h-64 items-center justify-center text-xs text-[var(--text-muted)]">
+                  Loading interactive calendar…
+                </div>
+              }
+            >
+              <LazyAdvancedCalendarView onAuthRequired={onAuthRequired} referenceTarget={calendarTarget} />
+            </React.Suspense>
+          )}
+        </section>
+      )}
 
-      <CampusCommutePanel
-        pulse={effectivePulse}
-        radarSyncing={radarSyncing}
-        campusError={radarData?.errors?.campus ?? null}
-        onRefresh={onRefreshAll}
-        onSyncRadar={() => void handleSyncRadar()}
-        onSyncCampus={() => void changeCampusSync(false)}
-        onCancelCampus={() => void changeCampusSync(true)}
-        onAskFriday={onAskFriday}
-        syncFeedback={campusSyncFeedback}
-        campusSyncBusy={campusSyncBusy}
-      />
+      {sectionTab === "ops" && (
+        <div className="space-y-4">
+          <OpsStudioPanel
+            onAuthRequired={onAuthRequired}
+            onRefreshAll={onRefreshAll}
+            onAskFriday={onAskFriday}
+          />
+
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
+            <div className="min-w-0 xl:col-span-6">
+              <ComputeMeshPanel onAuthRequired={onAuthRequired} />
+            </div>
+            <div className="min-w-0 xl:col-span-6">
+              <CampusCommutePanel
+                pulse={effectivePulse}
+                radarSyncing={radarSyncing}
+                campusError={radarData?.errors?.campus ?? null}
+                onRefresh={onRefreshAll}
+                onSyncRadar={() => void handleSyncRadar()}
+                onSyncCampus={() => void changeCampusSync(false)}
+                onCancelCampus={() => void changeCampusSync(true)}
+                onAskFriday={onAskFriday}
+                syncFeedback={campusSyncFeedback}
+                campusSyncBusy={campusSyncBusy}
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       <NodeInspectorDrawer
         node={selectedNode}

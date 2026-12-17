@@ -29,6 +29,7 @@ MUTATING_TOOLS: frozenset[str] = frozenset(
     {
         "set_tactical_protocol",
         "manage_pocketdock_tasks",
+        "manage_personal_os",
         "manage_friday_memory",
         "run_friday_doctor",
         "control_fedora",
@@ -659,16 +660,75 @@ FRIDAY_TOOL_SCHEMAS: list[dict[str, Any]] = [
         "type": "function",
         "function": {
             "name": "manage_pocketdock_tasks",
-            "description": "List, add, or complete Bleu's PocketDock tasks. For a reminder or scheduled task, supply due_at as an ISO 8601 date-time with a timezone (for example 2026-12-03T20:00:00+07:00).",
+            "description": (
+                "Manage Bleu's canonical PocketDock todos and reminders across Notch, Desktop Chat, Voice, and AOI Web. "
+                "Supports full lifecycle: list, add, update, reschedule, complete, reopen, delete, snooze, search, summarize, upcoming, overdue, and parse_nl (natural Indonesian/English/code-switched task & temporal extraction). "
+                "For reminders or scheduled tasks, supply due_at/reminder_at as ISO 8601 with Asia/Jakarta (+07:00) offset, or pass natural_text with action='parse_nl'."
+            ),
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "action": {"type": "string", "enum": ["list", "add", "complete"]},
-                    "title": {"type": "string"},
-                    "priority": {"type": "integer"},
-                    "due_at": {"type": "string", "description": "Optional ISO 8601 due date-time with offset; use Asia/Jakarta (+07:00) for local reminders."},
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "list",
+                            "add",
+                            "update",
+                            "reschedule",
+                            "complete",
+                            "reopen",
+                            "delete",
+                            "snooze",
+                            "search",
+                            "summarize",
+                            "upcoming",
+                            "overdue",
+                            "parse_nl",
+                        ],
+                    },
+                    "task_id": {"type": "string", "description": "Optional canonical task ID for update/reschedule/complete/snooze/delete."},
+                    "title": {"type": "string", "description": "Task title or search phrase."},
+                    "natural_text": {"type": "string", "description": "Raw natural-language Indonesian/English sentence for action='parse_nl'."},
+                    "priority": {"type": "integer", "description": "1 (low), 2 (normal), 3 (high/urgent)."},
+                    "category": {"type": "string", "description": "Optional category (academic, work, finance, infra, shopping, personal, general)."},
+                    "due_at": {"type": "string", "description": "Optional ISO 8601 due date-time with offset (e.g. 2026-12-17T08:00:00+07:00)."},
+                    "reminder_at": {"type": "string", "description": "Optional separate ISO 8601 reminder trigger time (e.g. 1 hour before due_at)."},
+                    "recurrence": {"type": "string", "description": "Optional recurrence (daily, weekdays, weekend, weekly:monday, biweekly, monthly:15)."},
+                    "notes": {"type": "string", "description": "Optional notes or context."},
+                    "snooze_minutes": {"type": "integer", "description": "Minutes to snooze when action='snooze' (default 15)."},
+                    "conversation_id": {"type": "string", "description": "Optional thread ID for conversational follow-up references ('yang tadi')."},
                 },
                 "required": ["action"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "manage_personal_os",
+            "description": (
+                "Unified Personal Operating System Full-CRUD & Intelligence tool across Tasks, Reminders, Notes, "
+                "Projects, Calendar Events, Capture Inbox, Focus Sessions, Routines, Duplicate Merge, Bulk Archive, "
+                "Task Breakdown, Schedule Conflicts, and Personal Daily Briefing. "
+                "Destructive/bulk operations return requires_confirmation=true unless confirmed=true."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "entity": {
+                        "type": "string",
+                        "enum": ["task", "todo", "reminder", "note", "project", "calendar", "inbox", "focus", "routine", "briefing", "nl"],
+                    },
+                    "action": {
+                        "type": "string",
+                        "description": "CRUD/lifecycle action: create, list, update, delete, archive, restore, merge, find_duplicates, bulk_archive_completed, breakdown, capture, convert_to_todo, conflicts, start, pause, resume, complete, execute_nl.",
+                    },
+                    "entity_id": {"type": "string", "description": "Optional canonical entity ID."},
+                    "data": {"type": "object", "description": "Structured payload fields (title, content, start_at, duration_min, text, etc.)."},
+                    "confirmation_token": {"type": "string", "description": "Bound single-use confirmation token returned by a prior preview for moderate/high-risk mutations."},
+                    "confirmed": {"type": "boolean", "description": "Legacy flag; destructive/bulk mutations require confirmation_token."},
+                },
+                "required": ["entity", "action"],
             },
         },
     },
@@ -1379,6 +1439,51 @@ FRIDAY_TOOL_SCHEMAS.extend(
                         },
                     },
                     "required": ["query"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "desktop_action",
+                "description": (
+                    "Execute a fast, native local action directly on Bleu's paired Windows PC via Friday Desktop "
+                    "(zero OpenClaw RPC overhead). Supports launching or focusing installed Windows apps "
+                    "(launch_app), listing installed apps (list_apps), listing open windows (list_windows), "
+                    "controlling Windows media playback (media_control: play_pause/next/previous), "
+                    "logging canonical daily water intake (water_add), or gracefully closing an exact app (close_app). "
+                    "Always prefer this over OpenClaw for ordinary Windows app launching, media, and hydration."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": [
+                                "launch_app",
+                                "list_apps",
+                                "list_windows",
+                                "media_control",
+                                "water_add",
+                                "close_app",
+                            ],
+                            "description": "Allowlisted native desktop action to execute.",
+                        },
+                        "query": {
+                            "type": "string",
+                            "description": "Application name or search query (for launch_app, list_apps, close_app).",
+                        },
+                        "media_action": {
+                            "type": "string",
+                            "enum": ["play_pause", "next", "previous"],
+                            "description": "Media control verb (for media_control).",
+                        },
+                        "add_ml": {
+                            "type": "integer",
+                            "description": "Milliliters of water to add (for water_add, e.g. 250).",
+                        },
+                    },
+                    "required": ["action"],
                 },
             },
         },

@@ -354,7 +354,7 @@ export function TelemetryChartsGrid({
                     </linearGradient>
                   </defs>
                   <CartesianGrid
-                    stroke="rgba(255,255,255,0.06)"
+                    stroke="var(--chart-grid)"
                     strokeDasharray="3 3"
                     vertical={false}
                   />
@@ -372,15 +372,15 @@ export function TelemetryChartsGrid({
                   />
                   <Tooltip
                     cursor={{
-                      stroke: "rgba(255,255,255,0.18)",
+                      stroke: "var(--border-strong)",
                       strokeDasharray: "3 3",
                     }}
                     contentStyle={{
-                      backgroundColor: "#0e0e12",
-                      border: "1px solid rgba(255,255,255,0.12)",
+                      backgroundColor: "var(--chart-tooltip-bg)",
+                      border: "1px solid var(--chart-tooltip-border)",
                       borderRadius: "8px",
                       fontSize: "11px",
-                      color: "#f4f4f5",
+                      color: "var(--text-primary)",
                     }}
                   />
                   {telemetryMode === "compute" ? (
@@ -530,13 +530,13 @@ export function TelemetryChartsGrid({
                   margin={{ top: 8, right: 8, left: -24, bottom: 0 }}
                 >
                   <CartesianGrid
-                    stroke="rgba(255,255,255,0.06)"
+                    stroke="var(--chart-grid)"
                     strokeDasharray="3 3"
                     vertical={false}
                   />
                   <XAxis
                     dataKey="name"
-                    tick={{ fill: "#a1a1aa", fontSize: 11 }}
+                    tick={{ fill: "var(--chart-axis)", fontSize: 11 }}
                     axisLine={false}
                     tickLine={false}
                   />
@@ -547,17 +547,17 @@ export function TelemetryChartsGrid({
                     allowDecimals={false}
                   />
                   <Tooltip
-                    cursor={{ fill: "rgba(255,255,255,0.06)" }}
+                    cursor={{ fill: "var(--border-subtle)" }}
                     formatter={(value, _name, item) => [
                       item?.payload?.detail || String(value),
                       "Count",
                     ]}
                     contentStyle={{
-                      backgroundColor: "#0e0e12",
-                      border: "1px solid rgba(255,255,255,0.12)",
+                      backgroundColor: "var(--chart-tooltip-bg)",
+                      border: "1px solid var(--chart-tooltip-border)",
                       borderRadius: "8px",
                       fontSize: "11px",
-                      color: "#f4f4f5",
+                      color: "var(--text-primary)",
                     }}
                   />
                   <Bar
@@ -576,13 +576,13 @@ export function TelemetryChartsGrid({
                   margin={{ top: 8, right: 8, left: -18, bottom: 0 }}
                 >
                   <CartesianGrid
-                    stroke="rgba(255,255,255,0.06)"
+                    stroke="var(--chart-grid)"
                     strokeDasharray="3 3"
                     vertical={false}
                   />
                   <XAxis
                     dataKey="name"
-                    tick={{ fill: "#a1a1aa", fontSize: 10 }}
+                    tick={{ fill: "var(--chart-axis)", fontSize: 10 }}
                     axisLine={false}
                     tickLine={false}
                   />
@@ -593,17 +593,17 @@ export function TelemetryChartsGrid({
                     unit="ms"
                   />
                   <Tooltip
-                    cursor={{ fill: "rgba(255,255,255,0.06)" }}
+                    cursor={{ fill: "var(--border-subtle)" }}
                     formatter={(value, _name, item) => [
                       `${value} ms (${item?.payload?.status})`,
                       "Latency",
                     ]}
                     contentStyle={{
-                      backgroundColor: "#0e0e12",
-                      border: "1px solid rgba(255,255,255,0.12)",
+                      backgroundColor: "var(--chart-tooltip-bg)",
+                      border: "1px solid var(--chart-tooltip-border)",
                       borderRadius: "8px",
                       fontSize: "11px",
-                      color: "#f4f4f5",
+                      color: "var(--text-primary)",
                     }}
                   />
                   <Bar

@@ -480,7 +480,7 @@ export function FridayCompanionDock({
         onClick={() => setHidden(false)}
         title="Summon Friday companion"
         className={cn(
-          "fixed right-5 bottom-24 z-30 inline-flex items-center gap-1.5 rounded-full border border-white/[0.12] bg-[#0c0d12]/80 px-3 py-1.5 text-xs text-[var(--text-secondary)] shadow-lg backdrop-blur-md transition-colors hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)]",
+          "fixed right-5 bottom-24 z-30 inline-flex items-center gap-1.5 rounded-full border border-[var(--border-default)] bg-[#0c0d12]/80 px-3 py-1.5 text-xs text-[var(--text-secondary)] shadow-lg backdrop-blur-md transition-colors hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)]",
           className,
         )}
       >
@@ -547,7 +547,7 @@ export function FridayCompanionDock({
                   type="button"
                   onClick={() => controller.clearHoveredArticle()}
                   aria-label="Close summary bubble"
-                  className="rounded p-0.5 text-[var(--text-muted)] hover:bg-white/[0.06] hover:text-white"
+                  className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
                 >
                   <X className="size-3" />
                 </button>
@@ -561,7 +561,7 @@ export function FridayCompanionDock({
                 {activeArticle.summary || "Hover summary unavailable — open the article or ask Friday to analyze it."}
               </p>
 
-              <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-white/[0.08] pt-2">
+              <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2">
                 {onAskAboutArticle && (
                   <button
                     type="button"
@@ -655,7 +655,7 @@ export function FridayCompanionDock({
                 onClick={handleResetPosition}
                 title="Return Friday to default position"
                 aria-label="Reset Friday position"
-                className="inline-flex size-6 items-center justify-center rounded-full bg-black/55 text-white/70 backdrop-blur-md transition-colors hover:bg-black/80 hover:text-white"
+                className="inline-flex size-6 items-center justify-center rounded-full bg-black/55 text-white/70 backdrop-blur-md transition-colors hover:bg-[var(--overlay-backdrop)] hover:text-[var(--text-primary)]"
               >
                 <RotateCcw className="size-3" />
               </button>
@@ -666,7 +666,7 @@ export function FridayCompanionDock({
               title={behaviorCfg.soundEnabled ? "Mute Friday SFX" : "Unmute Friday SFX"}
               aria-label={behaviorCfg.soundEnabled ? "Mute Friday SFX" : "Unmute Friday SFX"}
               className={cn(
-                "inline-flex size-6 items-center justify-center rounded-full bg-black/55 backdrop-blur-md transition-colors hover:bg-black/80 hover:text-white",
+                "inline-flex size-6 items-center justify-center rounded-full bg-black/55 backdrop-blur-md transition-colors hover:bg-[var(--overlay-backdrop)] hover:text-[var(--text-primary)]",
                 behaviorCfg.soundEnabled ? "text-white/70" : "text-white/40",
               )}
             >
@@ -678,7 +678,7 @@ export function FridayCompanionDock({
               title={behaviorCfg.reactionsEnabled ? "Pause autonomous reactions (quiet mode)" : "Resume autonomous reactions"}
               aria-label={behaviorCfg.reactionsEnabled ? "Pause autonomous reactions" : "Resume autonomous reactions"}
               className={cn(
-                "inline-flex size-6 items-center justify-center rounded-full bg-black/55 backdrop-blur-md transition-colors hover:bg-black/80 hover:text-white",
+                "inline-flex size-6 items-center justify-center rounded-full bg-black/55 backdrop-blur-md transition-colors hover:bg-[var(--overlay-backdrop)] hover:text-[var(--text-primary)]",
                 behaviorCfg.reactionsEnabled ? "text-white/70" : "text-amber-300",
               )}
             >
@@ -692,7 +692,7 @@ export function FridayCompanionDock({
               }}
               title="Open Friday expression studio (Alt+Shift+F)"
               aria-label="Open Friday expression studio"
-              className="inline-flex size-6 items-center justify-center rounded-full bg-black/55 text-white/70 backdrop-blur-md transition-colors hover:bg-black/80 hover:text-white"
+              className="inline-flex size-6 items-center justify-center rounded-full bg-black/55 text-white/70 backdrop-blur-md transition-colors hover:bg-[var(--overlay-backdrop)] hover:text-[var(--text-primary)]"
             >
               <SlidersHorizontal className="size-3" />
             </button>
@@ -704,7 +704,7 @@ export function FridayCompanionDock({
               }}
               title="Hide Friday companion"
               aria-label="Hide Friday companion"
-              className="inline-flex size-6 items-center justify-center rounded-full bg-black/55 text-white/70 backdrop-blur-md transition-colors hover:bg-black/80 hover:text-white"
+              className="inline-flex size-6 items-center justify-center rounded-full bg-black/55 text-white/70 backdrop-blur-md transition-colors hover:bg-[var(--overlay-backdrop)] hover:text-[var(--text-primary)]"
             >
               <X className="size-3" />
             </button>
@@ -718,9 +718,9 @@ export function FridayCompanionDock({
           role="dialog"
           aria-modal="true"
           aria-label="Friday Character Studio"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay-backdrop)] p-4 backdrop-blur-sm"
         >
-          <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-white/[0.12] bg-[#0c0d12] shadow-2xl lg:flex-row">
+          <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[#0c0d12] shadow-2xl lg:flex-row">
             {/* Left 3D Stage */}
             <div className="relative flex min-h-[300px] flex-1 flex-col items-center justify-center bg-[radial-gradient(circle_at_50%_35%,rgba(59,130,246,0.16),transparent_68%)] p-6">
               <div className="absolute top-4 left-4 flex items-center gap-2">
@@ -733,7 +733,7 @@ export function FridayCompanionDock({
                 type="button"
                 onClick={() => setExpanded(false)}
                 aria-label="Close Friday studio"
-                className="absolute top-4 right-4 inline-flex size-8 items-center justify-center rounded-lg border border-white/[0.12] bg-[#09090b] text-[var(--text-secondary)] hover:text-white"
+                className="absolute top-4 right-4 inline-flex size-8 items-center justify-center rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
                 <Minimize2 className="size-4" />
               </button>
@@ -760,8 +760,8 @@ export function FridayCompanionDock({
             </div>
 
             {/* Right Expression & Gesture Controls */}
-            <div className="flex w-full flex-col border-t border-white/[0.08] bg-[#09090b] lg:w-[340px] lg:border-t-0 lg:border-l">
-              <div className="border-b border-white/[0.08] p-3.5">
+            <div className="flex w-full flex-col border-t border-[var(--border-subtle)] bg-[var(--bg-base)] lg:w-[340px] lg:border-t-0 lg:border-l">
+              <div className="border-b border-[var(--border-subtle)] p-3.5">
                 <div className="flex flex-wrap gap-1.5">
                   {CATEGORY_TABS.map((cat) => (
                     <button
@@ -772,7 +772,7 @@ export function FridayCompanionDock({
                         "rounded-lg px-2.5 py-1 text-xs font-medium transition-colors",
                         activeCat === cat.id
                           ? "bg-[var(--accent-muted)] text-[var(--accent-soft)]"
-                          : "text-[var(--text-secondary)] hover:bg-white/[0.05] hover:text-white",
+                          : "text-[var(--text-secondary)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]",
                       )}
                     >
                       {cat.label}
@@ -794,7 +794,7 @@ export function FridayCompanionDock({
                           "rounded-lg border px-2.5 py-2 text-left text-xs transition-colors",
                           active
                             ? "border-[var(--accent-signal)]/60 bg-[var(--accent-muted)] font-medium text-[var(--accent-soft)]"
-                            : "border-white/[0.08] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:border-white/[0.2] hover:text-white",
+                            : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]",
                         )}
                       >
                         {EXPRESSION_LIBRARY[id].label}
@@ -804,7 +804,7 @@ export function FridayCompanionDock({
                 </div>
               </ScrollArea>
 
-              <div className="border-t border-white/[0.08] p-3.5 space-y-3">
+              <div className="border-t border-[var(--border-subtle)] p-3.5 space-y-3">
                 <div>
                   <p className="mb-2 font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
                     Robotic Gestures
@@ -827,7 +827,7 @@ export function FridayCompanionDock({
                           "rounded-md border px-2 py-1 text-[11px] transition-colors",
                           snap.clip === clip
                             ? "border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
-                            : "border-white/[0.1] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:text-white",
+                            : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
                         )}
                       >
                         {clip}
@@ -836,7 +836,7 @@ export function FridayCompanionDock({
                   </div>
                 </div>
 
-                <div className="border-t border-white/[0.08] pt-3 space-y-2">
+                <div className="border-t border-[var(--border-subtle)] pt-3 space-y-2">
                   <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
                     Autonomous Behavior
                   </p>
@@ -849,7 +849,7 @@ export function FridayCompanionDock({
                         "rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors",
                         behaviorCfg.reactionsEnabled
                           ? "border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
-                          : "border-white/[0.1] bg-[var(--surface-1)] text-[var(--text-muted)]",
+                          : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-muted)]",
                       )}
                     >
                       {behaviorCfg.reactionsEnabled ? "Active" : "Quiet"}
@@ -864,7 +864,7 @@ export function FridayCompanionDock({
                         "rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors",
                         behaviorCfg.mediaReactionsEnabled
                           ? "border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
-                          : "border-white/[0.1] bg-[var(--surface-1)] text-[var(--text-muted)]",
+                          : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-muted)]",
                       )}
                     >
                       {behaviorCfg.mediaReactionsEnabled ? "On" : "Off"}
@@ -879,7 +879,7 @@ export function FridayCompanionDock({
                         "rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors",
                         behaviorCfg.vfxEnabled
                           ? "border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
-                          : "border-white/[0.1] bg-[var(--surface-1)] text-[var(--text-muted)]",
+                          : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-muted)]",
                       )}
                     >
                       {behaviorCfg.vfxEnabled ? "On" : "Off"}
@@ -894,7 +894,7 @@ export function FridayCompanionDock({
                         "rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors",
                         behaviorCfg.soundEnabled
                           ? "border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
-                          : "border-white/[0.1] bg-[var(--surface-1)] text-[var(--text-muted)]",
+                          : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-muted)]",
                       )}
                     >
                       {behaviorCfg.soundEnabled ? "On" : "Muted"}
@@ -934,7 +934,7 @@ export function FridayCompanionDock({
                   </label>
 
                   {import.meta.env.DEV && (
-                    <div className="border-t border-white/[0.08] pt-2.5 space-y-2">
+                    <div className="border-t border-[var(--border-subtle)] pt-2.5 space-y-2">
                       <p className="font-mono text-[10px] uppercase tracking-wider text-amber-300/90">
                         Dev Event Simulator ({snap.currentModule} · gaze:{snap.activeGazeKind})
                       </p>
@@ -1055,7 +1055,7 @@ export function FridayCompanionDock({
                             key={sim.label}
                             type="button"
                             onClick={sim.run}
-                            className="rounded border border-white/[0.1] bg-[var(--surface-1)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] hover:border-amber-300/50 hover:text-white"
+                            className="rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] hover:border-amber-300/50 hover:text-[var(--text-primary)]"
                           >
                             {sim.label}
                           </button>

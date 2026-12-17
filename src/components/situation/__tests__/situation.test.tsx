@@ -604,6 +604,8 @@ describe("SituationView", () => {
       </TooltipProvider>,
     );
 
+    fireEvent.click(screen.getByRole("tab", { name: /Ops, Mesh & Campus/i }));
+
     expect(
       screen.getByRole("img", { name: /Projected weight curve to 69kg/i }),
     ).toBeInTheDocument();
@@ -628,6 +630,8 @@ describe("SituationView", () => {
     expect(
       screen.getByText(/git clone https:\/\/github\.com\/obra\/superpowers\.git/),
     ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("tab", { name: /Telemetry & Pulse/i }));
 
     fireEvent.click(screen.getByRole("button", { name: "P3" }));
     const input = screen.getByPlaceholderText(/Quick add PocketDock task/i);

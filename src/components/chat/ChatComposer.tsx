@@ -312,14 +312,14 @@ export const ChatComposer = React.memo(function ChatComposer({
               <button
                 type="button"
                 onClick={onRegenerate}
-                className="font-medium underline underline-offset-2 hover:text-white"
+                className="font-medium underline underline-offset-2 hover:text-[var(--text-primary)]"
               >
                 Retry
               </button>
               <button
                 type="button"
                 onClick={onOpenEngineDrawer}
-                className="font-medium underline underline-offset-2 hover:text-white"
+                className="font-medium underline underline-offset-2 hover:text-[var(--text-primary)]"
               >
                 Engine Settings
               </button>
@@ -399,7 +399,7 @@ export const ChatComposer = React.memo(function ChatComposer({
               att.previewUrl && att.mimeType.startsWith("image/") ? (
                 <div
                   key={att.id}
-                  className="group relative overflow-hidden rounded-xl border border-[var(--border-default)] bg-[#09090b] shadow-sm"
+                  className="group relative overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-base)] shadow-sm"
                 >
                   <button
                     type="button"
@@ -428,7 +428,7 @@ export const ChatComposer = React.memo(function ChatComposer({
                       setAttachments((prev) => prev.filter((p) => p.id !== att.id))
                     }
                     aria-label={`Remove ${att.name}`}
-                    className="absolute top-1 right-1 inline-flex size-5 items-center justify-center rounded-full bg-black/75 text-white/90 transition-colors hover:bg-[var(--status-danger)] hover:text-white"
+                    className="absolute top-1 right-1 inline-flex size-5 items-center justify-center rounded-full bg-[var(--overlay-backdrop)] text-white/90 transition-colors hover:bg-[var(--status-danger)] hover:text-[var(--text-primary)]"
                   >
                     <X className="size-3" />
                   </button>
@@ -450,7 +450,7 @@ export const ChatComposer = React.memo(function ChatComposer({
                       setAttachments((prev) => prev.filter((p) => p.id !== att.id))
                     }
                     aria-label={`Remove ${att.name}`}
-                    className="absolute top-1 right-1 inline-flex size-5 items-center justify-center rounded-full bg-black/75 text-white/90 hover:bg-[var(--status-danger)]"
+                    className="absolute top-1 right-1 inline-flex size-5 items-center justify-center rounded-full bg-[var(--overlay-backdrop)] text-white/90 hover:bg-[var(--status-danger)]"
                   >
                     <X className="size-3" />
                   </button>
@@ -488,7 +488,7 @@ export const ChatComposer = React.memo(function ChatComposer({
               <div
                 role="group"
                 aria-label="Friday response depth mode"
-                className="pointer-events-auto -mb-1 inline-flex items-center gap-0.5 rounded-t-lg border border-b-0 border-white/[0.1] bg-[#11131a] p-0.5 font-mono text-[10px]"
+                className="pointer-events-auto -mb-1 inline-flex items-center gap-0.5 rounded-t-lg border border-b-0 border-[var(--border-subtle)] bg-[var(--surface-1)] p-0.5 font-mono text-[10px]"
               >
                 {(
                   [
@@ -497,21 +497,21 @@ export const ChatComposer = React.memo(function ChatComposer({
                       label: "Simple",
                       icon: Zap,
                       title: "Simple / Fast — jawaban singkat, cepat, langsung ke inti",
-                      activeCls: "bg-sky-500/20 text-sky-200 border-sky-400/40",
+                      activeCls: "bg-[var(--accent-muted)] text-[var(--accent-soft)] border-[var(--accent-signal)]/40",
                     },
                     {
                       id: "auto" as const,
                       label: "Auto",
                       icon: Sparkles,
                       title: "Auto — menyesuaikan kedalaman jawaban dengan pertanyaan",
-                      activeCls: "bg-white/[0.1] text-[#ededec] border-white/[0.18]",
+                      activeCls: "bg-[var(--surface-3)] text-[var(--text-primary)] border-[var(--border-default)]",
                     },
                     {
                       id: "thinking" as const,
                       label: "Thinking",
                       icon: Brain,
                       title: "Complex / Thinking — analisis mendalam multi-paragraf + cross-check sumber",
-                      activeCls: "bg-violet-500/25 text-violet-200 border-violet-400/50",
+                      activeCls: "bg-[var(--editorial-warm-soft)] text-[var(--editorial-warm)] border-[var(--editorial-warm)]/45",
                     },
                   ]
                 ).map((opt) => {
@@ -551,7 +551,7 @@ export const ChatComposer = React.memo(function ChatComposer({
                   }
                 }}
                 style={{ transform: "rotate(-4deg)" }}
-                className="fanned-tab rounded-t-lg border border-b-0 border-white/[0.12] bg-[#13151d] px-2.5 pb-1.5 pt-1 font-mono text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-white disabled:opacity-40"
+                className="fanned-tab rounded-t-lg border border-b-0 border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 pb-1.5 pt-1 font-mono text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)] disabled:opacity-40"
               >
                 Foto
               </button>
@@ -563,7 +563,7 @@ export const ChatComposer = React.memo(function ChatComposer({
                   textareaRef.current?.focus();
                 }}
                 style={{ transform: "rotate(-1deg)" }}
-                className="fanned-tab rounded-t-lg border border-b-0 border-[var(--accent-signal)]/30 bg-[#111726] px-2.5 pb-1.5 pt-1 font-mono text-[10px] text-[#93c5fd] hover:border-[var(--accent-soft)] hover:text-white disabled:opacity-40"
+                className="fanned-tab rounded-t-lg border border-b-0 border-[var(--accent-signal)]/30 bg-[#111726] px-2.5 pb-1.5 pt-1 font-mono text-[10px] text-[#93c5fd] hover:border-[var(--accent-soft)] hover:text-[var(--text-primary)] disabled:opacity-40"
               >
                 Catatan
               </button>
@@ -575,7 +575,7 @@ export const ChatComposer = React.memo(function ChatComposer({
                   textareaRef.current?.focus();
                 }}
                 style={{ transform: "rotate(2deg)" }}
-                className="fanned-tab rounded-t-lg border border-b-0 border-sky-400/25 bg-[#101826] px-2.5 pb-1.5 pt-1 font-mono text-[10px] text-sky-300/90 hover:border-sky-300/60 hover:text-white disabled:opacity-40"
+                className="fanned-tab rounded-t-lg border border-b-0 border-sky-400/25 bg-[#101826] px-2.5 pb-1.5 pt-1 font-mono text-[10px] text-sky-300/90 hover:border-sky-300/60 hover:text-[var(--text-primary)] disabled:opacity-40"
               >
                 Jadwal
               </button>
@@ -590,7 +590,7 @@ export const ChatComposer = React.memo(function ChatComposer({
                   }
                 }}
                 style={{ transform: "rotate(5deg)" }}
-                className="fanned-tab rounded-t-lg border border-b-0 border-white/[0.12] bg-[#13151d] px-2.5 pb-1.5 pt-1 font-mono text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-white disabled:opacity-40"
+                className="fanned-tab rounded-t-lg border border-b-0 border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 pb-1.5 pt-1 font-mono text-[10px] text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)] disabled:opacity-40"
               >
                 Berkas
               </button>

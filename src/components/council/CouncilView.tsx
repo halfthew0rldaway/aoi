@@ -165,7 +165,7 @@ export function CouncilView({
 
   return (
     <div className="mx-auto flex w-full max-w-[1760px] flex-col gap-5 p-4 sm:p-6 lg:px-8">
-      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-white/[0.08] pb-4">
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--border-subtle)] pb-4">
         <div className="min-w-0 space-y-1">
           <span className="font-hand text-[20px] leading-none text-[var(--accent-soft)]">
             adversarial symposium
@@ -188,7 +188,7 @@ export function CouncilView({
             <button
               type="button"
               onClick={handlePinVerdictToBoard}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/[0.14] bg-[#121319] px-3 text-[12.5px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-signal)]/60"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[#121319] px-3 text-[12.5px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-signal)]/60"
             >
               {pinnedVerdict ? (
                 <Check className="size-3.5 text-emerald-400" strokeWidth={1.8} />

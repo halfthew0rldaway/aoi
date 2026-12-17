@@ -86,10 +86,10 @@ export function MemoryHealthDrawer({ onMutated }: MemoryHealthDrawerProps) {
               <span>Loading memory lifecycle…</span>
             ) : data ? (
               <>
-                <span className="rounded border border-white/[0.08] bg-[var(--bg-base)] px-2 py-0.5 text-[var(--text-primary)]">
+                <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 py-0.5 text-[var(--text-primary)]">
                   Active: {data.counts.active_knowledge}
                 </span>
-                <span className="rounded border border-white/[0.08] bg-[var(--bg-base)] px-2 py-0.5">
+                <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 py-0.5">
                   Archived: {data.counts.archived_knowledge}
                 </span>
                 <span className="rounded border border-[#fbbf24]/30 bg-[#fbbf24]/10 px-2 py-0.5 text-[#fbbf24]">
@@ -98,7 +98,7 @@ export function MemoryHealthDrawer({ onMutated }: MemoryHealthDrawerProps) {
                 <span className="rounded border border-[#fb7185]/30 bg-[#fb7185]/10 px-2 py-0.5 text-[#fb7185]">
                   Quarantined: {data.counts.quarantined}
                 </span>
-                <span className="rounded border border-white/[0.08] bg-[var(--bg-base)] px-2 py-0.5">
+                <span className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 py-0.5">
                   Cleaned: {data.counts.automatically_cleaned} ({Math.round(data.counts.estimated_bytes_reclaimed / 1024)} KB)
                 </span>
               </>
@@ -136,7 +136,7 @@ export function MemoryHealthDrawer({ onMutated }: MemoryHealthDrawerProps) {
             {data.pending_reviews.slice(0, 4).map((item) => (
               <div
                 key={item.item_key}
-                className="flex items-center justify-between gap-2 rounded-md border border-white/[0.08] bg-[var(--bg-base)] px-2.5 py-2"
+                className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 py-2"
               >
                 <div className="min-w-0">
                   <div className="truncate font-medium text-[var(--text-primary)]">{item.title_preview}</div>
@@ -150,7 +150,7 @@ export function MemoryHealthDrawer({ onMutated }: MemoryHealthDrawerProps) {
                     disabled={busy}
                     title="Protect permanently"
                     onClick={() => void handleAction(item.item_type, item.item_id, "protect")}
-                    className="rounded border border-white/[0.1] p-1 text-[#60a5fa] hover:bg-white/[0.06]"
+                    className="rounded border border-[var(--border-subtle)] p-1 text-[#60a5fa] hover:bg-[var(--surface-2)]"
                   >
                     <Shield className="size-3.5" />
                   </button>
@@ -159,7 +159,7 @@ export function MemoryHealthDrawer({ onMutated }: MemoryHealthDrawerProps) {
                     disabled={busy}
                     title="Mark historical"
                     onClick={() => void handleAction(item.item_type, item.item_id, "mark_historical")}
-                    className="rounded border border-white/[0.1] p-1 text-[#fbbf24] hover:bg-white/[0.06]"
+                    className="rounded border border-[var(--border-subtle)] p-1 text-[#fbbf24] hover:bg-[var(--surface-2)]"
                   >
                     <Archive className="size-3.5" />
                   </button>
@@ -168,7 +168,7 @@ export function MemoryHealthDrawer({ onMutated }: MemoryHealthDrawerProps) {
                     disabled={busy}
                     title="Keep active"
                     onClick={() => void handleAction(item.item_type, item.item_id, "reject_keep")}
-                    className="rounded border border-white/[0.1] p-1 text-[#2dd4bf] hover:bg-white/[0.06]"
+                    className="rounded border border-[var(--border-subtle)] p-1 text-[#2dd4bf] hover:bg-[var(--surface-2)]"
                   >
                     <Check className="size-3.5" />
                   </button>
@@ -177,7 +177,7 @@ export function MemoryHealthDrawer({ onMutated }: MemoryHealthDrawerProps) {
                     disabled={busy}
                     title="Approve quarantine"
                     onClick={() => void handleAction(item.item_type, item.item_id, "approve_delete")}
-                    className="rounded border border-white/[0.1] p-1 text-[#fb7185] hover:bg-white/[0.06]"
+                    className="rounded border border-[var(--border-subtle)] p-1 text-[#fb7185] hover:bg-[var(--surface-2)]"
                   >
                     <Trash2 className="size-3.5" />
                   </button>
@@ -200,7 +200,7 @@ export function MemoryHealthDrawer({ onMutated }: MemoryHealthDrawerProps) {
                   type="button"
                   disabled={busy}
                   onClick={() => void handleAction(q.item_type, q.item_id, "restore")}
-                  className="inline-flex shrink-0 items-center gap-1 rounded border border-white/[0.12] px-2 py-1 text-[11px] text-[var(--text-primary)] hover:bg-white/[0.06]"
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--border-default)] px-2 py-1 text-[11px] text-[var(--text-primary)] hover:bg-[var(--surface-2)]"
                 >
                   <RotateCcw className="size-3" />
                   <span>Restore</span>

@@ -238,14 +238,14 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
   return (
     <div className="flex h-full min-h-0 w-full flex-1 flex-col gap-3.5 p-4 sm:p-5 lg:overflow-hidden lg:px-7">
       {/* Header */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0e0e12] px-4 py-3.5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-4 py-3.5">
         <div className="flex items-center gap-3.5">
-          <div className="flex size-11 items-center justify-center rounded-xl border border-amber-500/25 bg-amber-500/10 text-amber-400">
+          <div className="flex size-10 items-center justify-center rounded-xl border border-[var(--editorial-warm)]/30 bg-[var(--editorial-warm-soft)] text-[var(--editorial-warm)]">
             <Gauge className="size-5" />
           </div>
           <div>
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-lg font-semibold text-[#ededec]">Token Usage & Core Ops Control</h1>
+              <h1 className="font-display text-lg font-semibold text-[var(--text-primary)]">Token Usage &amp; Core Ops Control</h1>
               <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[11px] text-emerald-300">
                 {activeCount} active
               </span>
@@ -255,7 +255,7 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
                 </span>
               )}
             </div>
-            <p className="mt-0.5 text-[13px] text-[#8e8e93]">
+            <p className="mt-0.5 text-[13px] text-[var(--text-secondary)]">
               Real-time LLM token telemetry, active-hours WIB scheduling, daily token caps, and live pause/resume for every AOI engine.
             </p>
           </div>
@@ -269,7 +269,7 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
             onClick={() => void handleGlobalFreeze(true)}
             className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3.5 text-[13px] font-medium transition-colors ${
               allBgPaused
-                ? "cursor-not-allowed border-white/[0.08] bg-white/[0.04] text-[#636366]"
+                ? "cursor-not-allowed border-[var(--border-subtle)] bg-[var(--surface-2)]/75 text-[var(--text-muted)]"
                 : "border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25 disabled:opacity-50"
             }`}
           >
@@ -283,7 +283,7 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
             onClick={() => void handleGlobalFreeze(false)}
             className={`inline-flex h-9 items-center gap-1.5 rounded-lg border px-3.5 text-[13px] font-medium transition-colors ${
               allBgActive
-                ? "cursor-not-allowed border-white/[0.08] bg-white/[0.04] text-[#636366]"
+                ? "cursor-not-allowed border-[var(--border-subtle)] bg-[var(--surface-2)]/75 text-[var(--text-muted)]"
                 : "border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50"
             }`}
           >
@@ -293,7 +293,7 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
           <button
             type="button"
             onClick={() => void load()}
-            className="flex size-9 items-center justify-center rounded-lg border border-white/[0.1] bg-[#141419] text-[#c7c7cc] hover:text-white"
+            className="flex size-9 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-2)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             aria-label="Refresh control center"
           >
             <RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} />
@@ -321,27 +321,27 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
       {/* Token Telemetry KPI Strip */}
       {data && (
         <div className="grid shrink-0 grid-cols-2 gap-2.5 lg:grid-cols-4">
-          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-3.5 py-2.5">
-            <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">Tokens Today ({data.usage.date_wib})</div>
-            <div className="mt-0.5 font-mono text-xl font-semibold text-[#ededec]">{fmtNum(data.usage.today.total_tokens)}</div>
-            <div className="mt-0.5 font-mono text-[10px] text-[#8e8e93]">
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3.5 py-2.5">
+            <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Tokens Today ({data.usage.date_wib})</div>
+            <div className="mt-0.5 font-mono text-xl font-semibold text-[var(--text-primary)]">{fmtNum(data.usage.today.total_tokens)}</div>
+            <div className="mt-0.5 font-mono text-[10px] text-[var(--text-muted)]">
               {data.usage.today.turns} calls · in {fmtNum(data.usage.today.prompt_tokens)} / out {fmtNum(data.usage.today.completion_tokens)}
             </div>
           </div>
-          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-3.5 py-2.5">
-            <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">Tokens This Month ({data.usage.month_wib})</div>
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3.5 py-2.5">
+            <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Tokens This Month ({data.usage.month_wib})</div>
             <div className="mt-0.5 font-mono text-xl font-semibold text-sky-300">{fmtNum(data.usage.month.total_tokens)}</div>
-            <div className="mt-0.5 font-mono text-[10px] text-[#8e8e93]">
+            <div className="mt-0.5 font-mono text-[10px] text-[var(--text-muted)]">
               {data.usage.month.turns} calls · cached {fmtNum(data.usage.month.cached_tokens)}
             </div>
           </div>
-          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-3.5 py-2.5">
-            <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">All-Time Total Tokens</div>
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3.5 py-2.5">
+            <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">All-Time Total Tokens</div>
             <div className="mt-0.5 font-mono text-xl font-semibold text-emerald-300">{fmtNum(data.usage.all_time.total_tokens)}</div>
-            <div className="mt-0.5 font-mono text-[10px] text-[#8e8e93]">{data.usage.all_time.turns} recorded turns</div>
+            <div className="mt-0.5 font-mono text-[10px] text-[var(--text-muted)]">{data.usage.all_time.turns} recorded turns</div>
           </div>
-          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-3.5 py-2.5">
-            <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">Live Runtime Flags</div>
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3.5 py-2.5">
+            <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Live Runtime Flags</div>
             <div className="mt-1 flex flex-wrap gap-1.5 font-mono text-[10px]">
               <span className={`rounded px-2 py-0.5 ${data.intel_scheduler_running ? "bg-emerald-500/15 text-emerald-300" : "bg-amber-500/15 text-amber-300"}`}>
                 Intel Scheduler: {data.intel_scheduler_running ? "ON" : "PAUSED"}
@@ -357,9 +357,9 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
       {/* Dual-Pane Cockpit: Core Engines (Left, independent scroll + pagination) & Analytics/Events (Right, independent scroll) */}
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-12 lg:overflow-hidden">
         {/* Left Pane: Core Engines & Cron Schedule Grid */}
-        <div className="flex min-h-0 flex-col gap-3 overflow-hidden rounded-xl border border-white/[0.08] bg-[#0e0e12]/70 p-4 lg:col-span-8">
+        <div className="flex min-h-0 flex-col gap-3 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)]/70 p-4 lg:col-span-8">
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-sm font-semibold text-[#ededec]">
+            <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)]">
               <Cpu className="size-4 text-emerald-400" />
               <span>Core AOI Features & Active-Hours Scheduler ({filteredFeatures.length})</span>
             </div>
@@ -372,7 +372,7 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
                   className={`rounded-md px-2.5 py-1 font-mono text-[11px] capitalize ${
                     stateFilter === st
                       ? "bg-emerald-500/20 text-emerald-200"
-                      : "bg-[#141419] text-[#8e8e93] hover:text-white"
+                      : "bg-[var(--surface-2)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   }`}
                 >
                   {st}
@@ -392,17 +392,17 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
                     ? "border-amber-500/30 bg-[#12100d]"
                     : f.live_state === "budget_capped"
                       ? "border-rose-500/35 bg-[#140d0e]"
-                      : "border-white/[0.08] bg-[#0e0e12]"
+                      : "border-[var(--border-subtle)] bg-[var(--surface-1)]"
                 }`}
               >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
-                      <h3 className="text-sm font-semibold text-[#ededec]">{f.human_name}</h3>
+                      <h3 className="text-sm font-semibold text-[var(--text-primary)]">{f.human_name}</h3>
                       <StatePill state={f.live_state} />
                     </div>
                     <div className="mt-1 font-mono text-[11px] text-sky-300/80">{f.function_name}</div>
-                    <p className="mt-1.5 text-[13px] leading-relaxed text-[#a1a1aa]">{f.human_desc}</p>
+                    <p className="mt-1.5 text-[13px] leading-relaxed text-[var(--text-secondary)]">{f.human_desc}</p>
                     {isPaused && f.paused_at && (
                       <div className="mt-1.5 font-mono text-[11px] text-amber-300/90">
                         Paused at {f.paused_at.slice(0, 19).replace("T", " ")} UTC {f.paused_reason ? `· ${f.paused_reason}` : ""}
@@ -412,25 +412,25 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
                 </div>
 
                 {/* Telemetry & Schedule Row */}
-                <div className="grid grid-cols-2 gap-2 rounded-lg border border-white/[0.06] bg-[#141419] p-3 font-mono text-[11px] sm:grid-cols-4">
+                <div className="grid grid-cols-2 gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-2)] p-3 font-mono text-[11px] sm:grid-cols-4">
                   <div>
-                    <div className="text-[10px] text-[#8e8e93]">Tokens (Today / Mo)</div>
-                    <div className="mt-0.5 text-[#ededec]">
+                    <div className="text-[10px] text-[var(--text-muted)]">Tokens (Today / Mo)</div>
+                    <div className="mt-0.5 text-[var(--text-primary)]">
                       {f.uses_llm_tokens ? `${fmtNum(f.tokens_today)} / ${fmtNum(f.tokens_month)}` : "0 (Local)"}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] text-[#8e8e93]">Active Uptime</div>
+                    <div className="text-[10px] text-[var(--text-muted)]">Active Uptime</div>
                     <div className="mt-0.5 text-emerald-300">{isPaused ? "PAUSED" : fmtDuration(f.uptime_seconds)}</div>
                   </div>
                   <div>
-                    <div className="text-[10px] text-[#8e8e93]">Runs / Runtime</div>
-                    <div className="mt-0.5 text-[#ededec]">
+                    <div className="text-[10px] text-[var(--text-muted)]">Runs / Runtime</div>
+                    <div className="mt-0.5 text-[var(--text-primary)]">
                       {f.total_runs}x · {f.total_runtime_seconds}s
                     </div>
                   </div>
                   <div>
-                    <div className="text-[10px] text-[#8e8e93]">Schedule (WIB)</div>
+                    <div className="text-[10px] text-[var(--text-muted)]">Schedule (WIB)</div>
                     <div className="mt-0.5 text-sky-300">
                       {f.schedule_enabled ? `${f.active_start_wib}–${f.active_end_wib}` : "24/7 Always"}
                       {f.interval_minutes > 0 ? ` · ${f.interval_minutes}m` : ""}
@@ -439,8 +439,8 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
                 </div>
 
                 {/* Controls Footer */}
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] pt-3">
-                  <div className="truncate font-mono text-[11px] text-[#8e8e93]">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-3">
+                  <div className="truncate font-mono text-[11px] text-[var(--text-muted)]">
                     {f.last_run_at
                       ? `Last run: ${f.last_run_at.slice(0, 19).replace("T", " ")} (${f.last_run_duration_ms}ms) · ${f.last_run_note || f.last_run_status}`
                       : f.daily_token_cap > 0
@@ -474,7 +474,7 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
                             onClick={() => void handleToggle(f)}
                             className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors ${
                               isRunningNow
-                                ? "cursor-not-allowed border-white/[0.08] bg-white/[0.04] text-[#636366]"
+                                ? "cursor-not-allowed border-[var(--border-subtle)] bg-[var(--surface-2)]/75 text-[var(--text-muted)]"
                                 : isPaused
                                   ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
                                   : "border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25"
@@ -486,7 +486,7 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
                           <button
                             type="button"
                             onClick={() => setEditing({ ...f })}
-                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#141419] px-3 text-xs text-[#ededec] hover:border-white/[0.25]"
+                            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-2)] px-3 text-xs text-[var(--text-primary)] hover:border-[var(--border-strong)]"
                           >
                             <Sliders className="size-3.5" />
                             <span>Schedule</span>
@@ -499,7 +499,7 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
                               onClick={() => void handleRunNow(f)}
                               className={`inline-flex h-8 items-center gap-1 rounded-lg border px-3 text-xs font-medium transition-colors ${
                                 runDisabled
-                                  ? "cursor-not-allowed border-white/[0.08] bg-white/[0.04] text-[#636366]"
+                                  ? "cursor-not-allowed border-[var(--border-subtle)] bg-[var(--surface-2)]/75 text-[var(--text-muted)]"
                                   : "border-sky-500/35 bg-sky-500/10 text-sky-200 hover:bg-sky-500/20"
                               }`}
                             >
@@ -527,7 +527,7 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
                                   ? "Service ini sedang di-pause. Klik Start / Resume untuk mengaktifkan."
                                   : "Service ini selalu aktif (on-demand / live) — tidak perlu tombol Run manual."
                               }
-                              className="inline-flex h-8 cursor-not-allowed items-center gap-1.5 rounded-lg border border-white/[0.07] bg-white/[0.03] px-3 text-xs text-[#636366]"
+                              className="inline-flex h-8 cursor-not-allowed items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-2)]/60 px-3 text-xs text-[var(--text-muted)]"
                             >
                               <span
                                 className={`size-1.5 rounded-full ${isPaused ? "bg-amber-500/50" : "bg-emerald-500/60"}`}
@@ -546,7 +546,7 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
           </div>
 
           {filteredFeatures.length > FEATURES_PAGE_SIZE && (
-            <div className="flex shrink-0 items-center justify-between border-t border-white/[0.08] pt-2.5 font-mono text-[11px] text-[#8e8e93]">
+            <div className="flex shrink-0 items-center justify-between border-t border-[var(--border-subtle)] pt-2.5 font-mono text-[11px] text-[var(--text-muted)]">
               <span>
                 Showing {(safeFeaturePage - 1) * FEATURES_PAGE_SIZE + 1}–{Math.min(safeFeaturePage * FEATURES_PAGE_SIZE, filteredFeatures.length)} of {filteredFeatures.length} features
               </span>
@@ -555,18 +555,18 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
                   type="button"
                   disabled={safeFeaturePage <= 1}
                   onClick={() => setFeaturePage((p) => Math.max(1, p - 1))}
-                  className="rounded border border-white/[0.1] bg-[#141419] px-2.5 py-1 text-[#ededec] hover:border-white/[0.25] disabled:cursor-not-allowed disabled:opacity-40"
+                  className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2.5 py-1 text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   Prev
                 </button>
-                <span className="px-1 text-[#c7c7cc]">
+                <span className="px-1 text-[var(--text-secondary)]">
                   {safeFeaturePage}/{totalFeaturePages}
                 </span>
                 <button
                   type="button"
                   disabled={safeFeaturePage >= totalFeaturePages}
                   onClick={() => setFeaturePage((p) => Math.min(totalFeaturePages, p + 1))}
-                  className="rounded border border-white/[0.1] bg-[#141419] px-2.5 py-1 text-[#ededec] hover:border-white/[0.25] disabled:cursor-not-allowed disabled:opacity-40"
+                  className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2.5 py-1 text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   Next
                 </button>
@@ -578,9 +578,9 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
         {/* Right Pane: Over-Time Chart + Top Models + Recent Events (Independent Scroll) */}
         {data && (
           <div className="flex min-h-0 flex-col gap-3.5 overflow-y-auto pr-1 lg:col-span-4">
-            <div className="shrink-0 rounded-xl border border-white/[0.08] bg-[#0e0e12] p-4">
+            <div className="shrink-0 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-4">
               <div className="mb-3 flex items-center justify-between">
-                <div className="flex items-center gap-2 text-xs font-semibold text-[#ededec]">
+                <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
                   <Activity className="size-4 text-sky-400" />
                   <span>Tokens Over Time (WIB)</span>
                 </div>
@@ -591,7 +591,7 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
                       type="button"
                       onClick={() => setDaysRange(d)}
                       className={`rounded-md px-2 py-0.5 font-mono text-[10px] ${
-                        daysRange === d ? "bg-sky-500/20 text-sky-200" : "bg-[#141419] text-[#8e8e93] hover:text-white"
+                        daysRange === d ? "bg-sky-500/20 text-sky-200" : "bg-[var(--surface-2)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                       }`}
                     >
                       {d}d
@@ -612,27 +612,27 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
                         className="w-full rounded-t bg-sky-500/60 transition-colors group-hover:bg-sky-400"
                         style={{ height: `${day.total_tokens > 0 ? hPct : 3}%` }}
                       />
-                      <span className="font-mono text-[8px] text-[#636366]">{day.date_wib.slice(8)}</span>
+                      <span className="font-mono text-[8px] text-[var(--text-muted)]">{day.date_wib.slice(8)}</span>
                     </div>
                   );
                 })}
               </div>
             </div>
 
-            <div className="shrink-0 rounded-xl border border-white/[0.08] bg-[#0e0e12] p-4">
-              <div className="mb-2.5 flex items-center gap-2 text-xs font-semibold text-[#ededec]">
+            <div className="shrink-0 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-4">
+              <div className="mb-2.5 flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
                 <Sparkles className="size-4 text-amber-400" />
                 <span>Top Models This Month</span>
               </div>
               <div className="flex flex-col gap-1.5">
                 {data.usage.by_model_month.length === 0 ? (
-                  <p className="text-xs text-[#636366]">No token events recorded this month yet.</p>
+                  <p className="text-xs text-[var(--text-muted)]">No token events recorded this month yet.</p>
                 ) : (
                   data.usage.by_model_month.slice(0, 6).map((m) => (
-                    <div key={`${m.provider}:${m.model}`} className="flex items-center justify-between rounded-lg border border-white/[0.06] bg-[#141419] px-3 py-1.5 text-xs">
+                    <div key={`${m.provider}:${m.model}`} className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-2)] px-3 py-1.5 text-xs">
                       <div className="min-w-0">
-                        <div className="truncate font-mono text-[#ededec]">{m.model}</div>
-                        <div className="text-[10px] text-[#8e8e93]">{m.provider} · {m.turns} calls</div>
+                        <div className="truncate font-mono text-[var(--text-primary)]">{m.model}</div>
+                        <div className="text-[10px] text-[var(--text-muted)]">{m.provider} · {m.turns} calls</div>
                       </div>
                       <span className="shrink-0 font-mono font-semibold text-sky-300">{fmtNum(m.total_tokens)}</span>
                     </div>
@@ -642,20 +642,20 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
             </div>
 
             {data.events.length > 0 && (
-              <div className="shrink-0 rounded-xl border border-white/[0.08] bg-[#0e0e12] p-4">
-                <div className="mb-2.5 flex items-center gap-2 text-xs font-semibold text-[#ededec]">
-                  <Clock className="size-4 text-[#8e8e93]" />
+              <div className="shrink-0 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-4">
+                <div className="mb-2.5 flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
+                  <Clock className="size-4 text-[var(--text-muted)]" />
                   <span>Recent Control Events</span>
                 </div>
                 <div className="flex flex-col gap-1.5">
                   {data.events.slice(0, 8).map((ev) => (
-                    <div key={ev.id} className="flex items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-[#141419] px-2.5 py-1.5 text-xs">
+                    <div key={ev.id} className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2.5 py-1.5 text-xs">
                       <div className="min-w-0">
                         <span className="font-mono text-[11px] font-semibold text-emerald-300">{ev.action}</span>
-                        <span className="ml-1.5 font-mono text-[11px] text-[#ededec]">{ev.feature_id}</span>
-                        {ev.detail && <div className="truncate text-[10px] text-[#8e8e93]">{ev.detail}</div>}
+                        <span className="ml-1.5 font-mono text-[11px] text-[var(--text-primary)]">{ev.feature_id}</span>
+                        {ev.detail && <div className="truncate text-[10px] text-[var(--text-muted)]">{ev.detail}</div>}
                       </div>
-                      <span className="shrink-0 font-mono text-[9px] text-[#636366]">{ev.created_at.slice(11, 19)}</span>
+                      <span className="shrink-0 font-mono text-[9px] text-[var(--text-muted)]">{ev.created_at.slice(11, 19)}</span>
                     </div>
                   ))}
                 </div>
@@ -667,22 +667,22 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
 
       {/* Schedule Editor Modal */}
       {editing && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay-backdrop)] p-4 backdrop-blur-xs">
           <form
             onSubmit={(e) => void handleSaveSchedule(e)}
-            className="flex w-full max-w-lg flex-col gap-4 rounded-xl border border-white/[0.12] bg-[#0e0e12] p-5 text-[13px]"
+            className="flex w-full max-w-lg flex-col gap-4 rounded-xl border border-[var(--border-default)] bg-[var(--surface-1)] p-5 text-[13px]"
           >
             <div className="flex items-center justify-between">
               <div>
-                <h3 className="text-base font-semibold text-[#ededec]">Schedule: {editing.human_name}</h3>
+                <h3 className="text-base font-semibold text-[var(--text-primary)]">Schedule: {editing.human_name}</h3>
                 <p className="font-mono text-[11px] text-sky-300/80">{editing.function_name}</p>
               </div>
-              <button type="button" onClick={() => setEditing(null)} className="text-[#8e8e93] hover:text-white">
+              <button type="button" onClick={() => setEditing(null)} className="text-[var(--text-muted)] hover:text-[var(--text-primary)]">
                 <X className="size-4" />
               </button>
             </div>
 
-            <label className="flex items-center gap-2.5 rounded-lg border border-white/[0.08] bg-[#141419] p-3 text-[#ededec]">
+            <label className="flex items-center gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-2)] p-3 text-[var(--text-primary)]">
               <input
                 type="checkbox"
                 checked={editing.schedule_enabled}
@@ -693,27 +693,27 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
 
             <div className="grid grid-cols-2 gap-3">
               <label className="flex flex-col gap-1">
-                <span className="text-xs text-[#8e8e93]">Start Time (WIB)</span>
+                <span className="text-xs text-[var(--text-muted)]">Start Time (WIB)</span>
                 <input
                   type="time"
                   value={editing.active_start_wib}
                   onChange={(e) => setEditing({ ...editing, active_start_wib: e.target.value })}
-                  className="h-9 rounded-lg border border-white/[0.12] bg-[#141419] px-3 font-mono text-[#ededec]"
+                  className="h-9 rounded-lg border border-[var(--border-default)] bg-[var(--surface-2)] px-3 font-mono text-[var(--text-primary)]"
                 />
               </label>
               <label className="flex flex-col gap-1">
-                <span className="text-xs text-[#8e8e93]">End Time (WIB)</span>
+                <span className="text-xs text-[var(--text-muted)]">End Time (WIB)</span>
                 <input
                   type="time"
                   value={editing.active_end_wib}
                   onChange={(e) => setEditing({ ...editing, active_end_wib: e.target.value })}
-                  className="h-9 rounded-lg border border-white/[0.12] bg-[#141419] px-3 font-mono text-[#ededec]"
+                  className="h-9 rounded-lg border border-[var(--border-default)] bg-[var(--surface-2)] px-3 font-mono text-[var(--text-primary)]"
                 />
               </label>
             </div>
 
             <div>
-              <div className="mb-1.5 text-xs text-[#8e8e93]">Active Days</div>
+              <div className="mb-1.5 text-xs text-[var(--text-muted)]">Active Days</div>
               <div className="flex flex-wrap gap-1.5">
                 {ALL_DAYS.map((d) => {
                   const on = editing.days_of_week.includes(d);
@@ -732,7 +732,7 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
                       className={`rounded-md border px-2.5 py-1 font-mono text-xs uppercase ${
                         on
                           ? "border-sky-500/40 bg-sky-500/20 text-sky-200"
-                          : "border-white/[0.1] bg-[#141419] text-[#636366]"
+                          : "border-[var(--border-subtle)] bg-[var(--surface-2)] text-[var(--text-muted)]"
                       }`}
                     >
                       {d}
@@ -744,34 +744,34 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
 
             <div className="grid grid-cols-2 gap-3">
               <label className="flex flex-col gap-1">
-                <span className="text-xs text-[#8e8e93]">Interval (minutes, 0 = on-demand)</span>
+                <span className="text-xs text-[var(--text-muted)]">Interval (minutes, 0 = on-demand)</span>
                 <input
                   type="number"
                   min={0}
                   max={1440}
                   value={editing.interval_minutes}
                   onChange={(e) => setEditing({ ...editing, interval_minutes: Number(e.target.value) })}
-                  className="h-9 rounded-lg border border-white/[0.12] bg-[#141419] px-3 font-mono text-[#ededec]"
+                  className="h-9 rounded-lg border border-[var(--border-default)] bg-[var(--surface-2)] px-3 font-mono text-[var(--text-primary)]"
                 />
               </label>
               <label className="flex flex-col gap-1">
-                <span className="text-xs text-[#8e8e93]">Daily Token Cap (0 = unlimited)</span>
+                <span className="text-xs text-[var(--text-muted)]">Daily Token Cap (0 = unlimited)</span>
                 <input
                   type="number"
                   min={0}
                   step={1000}
                   value={editing.daily_token_cap}
                   onChange={(e) => setEditing({ ...editing, daily_token_cap: Number(e.target.value) })}
-                  className="h-9 rounded-lg border border-white/[0.12] bg-[#141419] px-3 font-mono text-[#ededec]"
+                  className="h-9 rounded-lg border border-[var(--border-default)] bg-[var(--surface-2)] px-3 font-mono text-[var(--text-primary)]"
                 />
               </label>
             </div>
 
-            <div className="flex justify-end gap-2 border-t border-white/[0.08] pt-3">
+            <div className="flex justify-end gap-2 border-t border-[var(--border-subtle)] pt-3">
               <button
                 type="button"
                 onClick={() => setEditing(null)}
-                className="h-9 rounded-lg border border-white/[0.12] px-4 text-xs text-[#c7c7cc] hover:text-white"
+                className="h-9 rounded-lg border border-[var(--border-default)] px-4 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
                 Cancel
               </button>

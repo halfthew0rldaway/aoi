@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+import json
+from typing import Any, AsyncIterator
 
 from fastapi import APIRouter, Depends, Query
+from fastapi.responses import StreamingResponse
 
 from api.context import AppContext
+from desktop_context import get_desktop_context_hub
 
 
 def reconcile_ctx(ctx: AppContext, *, trigger: str = "manual", route_paths: list[str] | None = None) -> dict[str, Any]:
@@ -64,5 +67,76 @@ def build_router(ctx: AppContext) -> APIRouter:
             "error": res.get("error", ""),
             **overview,
         }
+
+    @router.post("/api/desktop/context", dependencies=[Depends(require_auth)])
+    async def post_desktop_context(body: dict[str, Any]) -> dict[str, Any]:
+        hub = get_desktop_context_hub(ctx.workspace_dir)
+        snap = await asyncio.to_thread(hub.update_context, body)
+        return {"ok": True, "desktop": snap}
+
+    @router.get("/api/desktop/context", dependencies=[Depends(require_auth)])
+    async def get_desktop_context() -> dict[str, Any]:
+        hub = get_desktop_context_hub(ctx.workspace_dir)
+        snap = await asyncio.to_thread(hub.get_snapshot)
+        return {"ok": True, "desktop": snap}
+
+    @router.get("/api/desktop/water", dependencies=[Depends(require_auth)])
+    async def get_desktop_water() -> dict[str, Any]:
+        hub = get_desktop_context_hub(ctx.workspace_dir)
+        water = await asyncio.to_thread(hub.get_water)
+        return {"ok": True, "water": water}
+
+    @router.post("/api/desktop/water", dependencies=[Depends(require_auth)])
+    async def post_desktop_water(body: dict[str, Any]) -> dict[str, Any]:
+        hub = get_desktop_context_hub(ctx.workspace_dir)
+        water = await asyncio.to_thread(
+            hub.update_water,
+            intake_ml=body.get("intakeMl"),
+            add_ml=body.get("addMl"),
+            goal_ml=body.get("goalMl"),
+            entries=body.get("entries") if isinstance(body.get("entries"), list) else None,
+        )
+        return {"ok": True, "water": water}
+
+    @router.get("/api/desktop/commands/stream", dependencies=[Depends(require_auth)])
+    async def stream_desktop_commands() -> StreamingResponse:
+        hub = get_desktop_context_hub(ctx.workspace_dir)
+        sub_id, queue = hub.subscribe_commands()
+
+        async def _gen() -> AsyncIterator[str]:
+            try:
+                yield f"event: ready\ndata: {json.dumps({'subId': sub_id})}\n\n"
+                while True:
+                    try:
+                        cmd = await asyncio.wait_for(queue.get(), timeout=20.0)
+                        yield f"event: command\ndata: {json.dumps(cmd)}\n\n"
+                    except asyncio.TimeoutError:
+                        yield ": keepalive\n\n"
+            except asyncio.CancelledError:
+                raise
+            finally:
+                hub.unsubscribe_commands(sub_id)
+
+        return StreamingResponse(
+            _gen(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @router.post("/api/desktop/commands/{cmd_id}/result", dependencies=[Depends(require_auth)])
+    async def post_desktop_command_result(cmd_id: str, body: dict[str, Any]) -> dict[str, Any]:
+        hub = get_desktop_context_hub(ctx.workspace_dir)
+        resolved = hub.resolve_command_result(cmd_id, body)
+        return {"ok": resolved, "cmdId": cmd_id}
+
+    @router.post("/api/desktop/commands/dispatch", dependencies=[Depends(require_auth)])
+    async def dispatch_desktop_command(body: dict[str, Any]) -> dict[str, Any]:
+        hub = get_desktop_context_hub(ctx.workspace_dir)
+        return await hub.dispatch_command(
+            action=str(body.get("action") or ""),
+            params=body.get("params") if isinstance(body.get("params"), dict) else {},
+            timeout_sec=float(body.get("timeoutSec", 8.0)),
+            correlation_id=str(body.get("correlationId") or "") or None,
+        )
 
     return router

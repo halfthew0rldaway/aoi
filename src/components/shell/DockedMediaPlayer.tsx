@@ -49,7 +49,7 @@ export function DockedMediaPlayer({ onOpenDeck }: DockedMediaPlayerProps) {
     <aside
       aria-label="Persistent media player"
       className={cn(
-        "fixed right-4 bottom-4 z-50 flex flex-col overflow-hidden rounded-2xl border border-white/[0.12] bg-[#0b0c11]/96 shadow-[0_24px_48px_-20px_rgba(0,0,0,0.9)] backdrop-blur-md transition-all",
+        "fixed right-4 bottom-4 z-50 flex flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--surface-1)]/96 shadow-[0_24px_48px_-20px_rgba(0,0,0,0.9)] backdrop-blur-md transition-all",
         minimized
           ? "w-76 sm:w-84"
           : isPortrait
@@ -58,7 +58,7 @@ export function DockedMediaPlayer({ onOpenDeck }: DockedMediaPlayerProps) {
       )}
     >
       {/* Header Bar */}
-      <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] bg-gradient-to-r from-[#11131b] via-[#0e1017] to-[#11131b] px-3 py-2">
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-gradient-to-r from-[#11131b] via-[#0e1017] to-[#11131b] px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
           <span
             aria-hidden="true"
@@ -68,7 +68,7 @@ export function DockedMediaPlayer({ onOpenDeck }: DockedMediaPlayerProps) {
             <span className="h-3 w-[2px] rounded-full bg-[var(--accent-soft)] motion-safe:animate-pulse" />
             <span className="h-1.5 w-[2px] rounded-full bg-[var(--accent-signal)]/75 motion-safe:animate-pulse" />
           </span>
-          <span className="shrink-0 rounded border border-white/[0.08] bg-[#09090b] px-1.5 py-0.5 font-mono text-[9.5px] uppercase tracking-wider text-[var(--accent-soft)]">
+          <span className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-1.5 py-0.5 font-mono text-[9.5px] uppercase tracking-wider text-[var(--accent-soft)]">
             {current.label}
           </span>
           <span className="font-editorial truncate text-[16px] leading-none text-[var(--text-primary)]">
@@ -104,7 +104,7 @@ export function DockedMediaPlayer({ onOpenDeck }: DockedMediaPlayerProps) {
               onClick={onOpenDeck}
               title="Open in Studio Media Deck"
               aria-label="Open in Studio Media Deck"
-              className="inline-flex size-6 items-center justify-center rounded text-[var(--accent-soft)] hover:bg-[var(--bg-base)] hover:text-white"
+              className="inline-flex size-6 items-center justify-center rounded text-[var(--accent-soft)] hover:bg-[var(--bg-base)] hover:text-[var(--text-primary)]"
             >
               <Disc3 className="size-3.5" strokeWidth={1.5} />
             </button>

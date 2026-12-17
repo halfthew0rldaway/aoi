@@ -821,7 +821,7 @@ export function SelfLearningPanel({
                             await nexusApi.dismissKnowledgeGap(g.id);
                           })
                         }
-                        className="inline-flex size-6 items-center justify-center rounded text-[var(--text-muted)] hover:text-white"
+                        className="inline-flex size-6 items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                         aria-label="Dismiss gap"
                       >
                         <X className="size-3" />

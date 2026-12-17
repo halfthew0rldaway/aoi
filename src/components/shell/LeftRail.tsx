@@ -21,6 +21,7 @@ import {
   Newspaper,
   Radio,
   Scale,
+  Search,
   Server,
   Shield,
   Smartphone,
@@ -58,6 +59,7 @@ export interface LeftRailProps {
   onSelectSurface: (s: ActiveSurface) => void;
   onSelectNode: (name: string) => void;
   onSelectKnowledge: (k: KnowledgeFilter) => void;
+  onOpenCommandPalette?: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
 }
@@ -87,6 +89,7 @@ const PROTOCOL_ICONS: Record<
 };
 
 const SURFACE_GROUPS: readonly {
+  index: string;
   title: string;
   items: readonly {
     id: ActiveSurface;
@@ -95,6 +98,7 @@ const SURFACE_GROUPS: readonly {
   }[];
 }[] = [
   {
+    index: "01",
     title: "Workspace",
     items: [
       { id: "chat", label: "Friday", icon: Sparkles },
@@ -104,6 +108,7 @@ const SURFACE_GROUPS: readonly {
     ],
   },
   {
+    index: "02",
     title: "Intelligence & Memory",
     items: [
       { id: "intel", label: "Intel Feed", icon: Newspaper },
@@ -113,6 +118,7 @@ const SURFACE_GROUPS: readonly {
     ],
   },
   {
+    index: "03",
     title: "Operations & System",
     items: [
       { id: "vault", label: "Vault", icon: KeyRound },
@@ -184,7 +190,7 @@ function SidebarItemButton({
           layoutId={isMobile ? "mobile-nav-accent" : "desktop-nav-accent"}
           transition={{ duration: 0.18, ease: "easeOut" }}
           aria-hidden="true"
-          className="absolute inset-y-1.5 left-0 w-0.5 rounded-full bg-[var(--accent-signal)]"
+          className="absolute inset-y-1.5 left-0 w-[2px] rounded-full bg-[var(--editorial-warm)]"
         />
       )}
       <Icon
@@ -239,10 +245,16 @@ function SidebarContent({
   onSelectSurface,
   onSelectNode,
   onSelectKnowledge,
+  onOpenCommandPalette,
   closeIfMobile,
 }: Omit<LeftRailProps, "mobileOpen" | "onCloseMobile"> & {
   closeIfMobile?: () => void;
 }) {
+  const [groupOpen, setGroupOpen] = React.useState<Record<string, boolean>>({
+    Workspace: true,
+    "Intelligence & Memory": true,
+    "Operations & System": true,
+  });
   const [nodesExpanded, setNodesExpanded] = React.useState(true);
   const [brainExpanded, setBrainExpanded] = React.useState(true);
   const isMobile = Boolean(closeIfMobile);
@@ -257,59 +269,103 @@ function SidebarContent({
 
   return (
     <ScrollArea className="min-h-0 flex-1">
-      <div className={cn("flex flex-col gap-5 py-4", collapsed ? "px-2" : "px-3")}>
+      <div className={cn("flex flex-col gap-4 py-3.5", collapsed ? "px-2" : "px-3")}>
+        {!collapsed && onOpenCommandPalette && (
+          <button
+            type="button"
+            onClick={() => {
+              closeIfMobile?.();
+              onOpenCommandPalette();
+            }}
+            className="flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-inset)] px-2.5 text-xs text-[var(--text-muted)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-secondary)]"
+          >
+            <span className="inline-flex items-center gap-2 truncate">
+              <Search className="size-3.5 shrink-0" strokeWidth={1.5} />
+              <span className="truncate">Jump or search…</span>
+            </span>
+            <kbd className="rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-1.5 py-0.5 font-mono-tabular text-[10px] text-[var(--text-muted)]">
+              ⌘K
+            </kbd>
+          </button>
+        )}
+
         {/* Grouped Surfaces */}
         <div className="space-y-4">
-          {SURFACE_GROUPS.map((group) => (
-            <section key={group.title} aria-label={group.title}>
-              {!collapsed && (
-                <h2 className="mb-1.5 px-2.5 text-[11px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-                  {group.title}
-                </h2>
-              )}
-              <div className="space-y-0.5">
-                {group.items.map((item) => {
-                  const active =
-                    !isNodeSelected &&
-                    !isKnowledgeActive &&
-                    activeSurface === item.id;
-                  return (
-                    <SidebarItemButton
-                      key={item.id}
-                      active={active}
-                      collapsed={collapsed}
-                      label={item.label}
-                      icon={item.icon}
-                      isMobile={isMobile}
-                      trailing={
-                        item.id === "intel" && intelBadge ? (
-                          <span className="inline-flex shrink-0 items-center gap-1.5 font-mono-tabular text-[11px] text-[var(--text-secondary)]">
-                            {intelBadge.learning && (
-                              <span
-                                aria-hidden="true"
-                                className="size-1.5 animate-ping rounded-full bg-[var(--accent-signal)]"
-                              />
-                            )}
-                            <span>{intelBadge.count}</span>
-                          </span>
-                        ) : undefined
-                      }
-                      onClick={() => {
-                        onSelectSurface(item.id);
-                        closeIfMobile?.();
-                      }}
+          {SURFACE_GROUPS.map((group) => {
+            const isOpen = collapsed || groupOpen[group.title] !== false;
+            return (
+              <section key={group.title} aria-label={group.title}>
+                {!collapsed && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setGroupOpen((prev) => ({
+                        ...prev,
+                        [group.title]: prev[group.title] === false,
+                      }))
+                    }
+                    aria-expanded={isOpen}
+                    className="mb-1.5 flex w-full items-center justify-between px-2.5 text-left transition-colors duration-150 hover:text-[var(--text-secondary)]"
+                  >
+                    <h2 className="flex items-center gap-1.5 font-mono text-[10.5px] font-medium uppercase tracking-[0.13em] text-[var(--text-muted)]">
+                      <span className="text-[var(--editorial-warm)]/80">{group.index}</span>
+                      <span>{group.title}</span>
+                    </h2>
+                    <ChevronDown
+                      className={cn(
+                        "size-3 text-[var(--text-muted)] transition-transform duration-150",
+                        !isOpen && "-rotate-90",
+                      )}
+                      strokeWidth={1.5}
                     />
-                  );
-                })}
-              </div>
-            </section>
-          ))}
+                  </button>
+                )}
+                {isOpen && (
+                  <div className="space-y-0.5">
+                    {group.items.map((item) => {
+                      const active =
+                        !isNodeSelected &&
+                        !isKnowledgeActive &&
+                        activeSurface === item.id;
+                      return (
+                        <SidebarItemButton
+                          key={item.id}
+                          active={active}
+                          collapsed={collapsed}
+                          label={item.label}
+                          icon={item.icon}
+                          isMobile={isMobile}
+                          trailing={
+                            item.id === "intel" && intelBadge ? (
+                              <span className="inline-flex shrink-0 items-center gap-1.5 font-mono-tabular text-[11px] text-[var(--text-secondary)]">
+                                {intelBadge.learning && (
+                                  <span
+                                    aria-hidden="true"
+                                    className="size-1.5 animate-ping rounded-full bg-[var(--accent-signal)]"
+                                  />
+                                )}
+                                <span>{intelBadge.count}</span>
+                              </span>
+                            ) : undefined
+                          }
+                          onClick={() => {
+                            onSelectSurface(item.id);
+                            closeIfMobile?.();
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+                )}
+              </section>
+            );
+          })}
         </div>
 
         {/* Tailnet Nodes (collapsible) */}
         <section
           aria-label="Tailnet Nodes"
-          className="border-t border-white/[0.08] pt-4"
+          className="border-t border-[var(--border-subtle)] pt-4"
         >
           {!collapsed && (
             <button
@@ -355,7 +411,7 @@ function SidebarContent({
                           className={cn(
                             "inline-flex shrink-0 items-center gap-1.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium",
                             node.online
-                              ? "bg-[var(--status-success-bg)] text-[#4ade80]"
+                              ? "bg-[var(--status-success-bg)] text-[var(--status-success-text)]"
                               : "bg-[var(--surface-2)] text-[var(--text-muted)]",
                           )}
                         >
@@ -392,7 +448,7 @@ function SidebarContent({
         {/* Brain & Skills (collapsible) */}
         <section
           aria-label="Brain & Skills"
-          className="border-t border-white/[0.08] pt-4"
+          className="border-t border-[var(--border-subtle)] pt-4"
         >
           {!collapsed && (
             <button
@@ -447,7 +503,7 @@ function SidebarContent({
         {isMobile && (
           <section
             aria-label="Protocol mode"
-            className="border-t border-white/[0.08] pt-4 md:hidden"
+            className="border-t border-[var(--border-subtle)] pt-4 md:hidden"
           >
             <h2 className="mb-2 px-2.5 text-xs font-medium text-[var(--text-muted)]">
               Protocol
@@ -473,7 +529,7 @@ function SidebarContent({
                       "inline-flex min-h-11 items-center gap-2 rounded-lg border px-2.5 text-[13px] transition-colors duration-150",
                       isActive
                         ? "border-[var(--accent-signal)]/40 bg-[var(--accent-muted)] font-medium text-[var(--text-primary)]"
-                        : "border-white/[0.08] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                        : "border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
                     )}
                   >
                     <Icon className="size-3.5 shrink-0" strokeWidth={1.5} />
@@ -502,6 +558,7 @@ export function LeftRail({
   onSelectSurface,
   onSelectNode,
   onSelectKnowledge,
+  onOpenCommandPalette,
   mobileOpen,
   onCloseMobile,
 }: LeftRailProps) {
@@ -513,29 +570,39 @@ export function LeftRail({
         initial={false}
         animate={{ width: collapsed ? 64 : 256 }}
         transition={{ duration: 0.2, ease: "easeOut" }}
-        className="hidden h-full shrink-0 flex-col border-r border-white/[0.08] bg-[var(--surface-1)] md:flex"
+        className="hidden h-full shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--surface-1)] md:flex"
       >
         <div
           className={cn(
-            "flex h-14 shrink-0 items-center border-b border-white/[0.08]",
-            collapsed ? "justify-center px-2" : "gap-2.5 px-4",
+            "flex h-14 shrink-0 items-center border-b border-[var(--border-subtle)]",
+            collapsed ? "justify-center px-2" : "justify-between gap-2.5 px-4",
           )}
         >
           <button
             type="button"
             onClick={() => onSelectSurface("chat")}
             aria-label="AOI home"
-            className="flex min-w-0 items-center gap-2.5 rounded-lg text-left transition-colors duration-150 hover:text-white"
+            className="flex min-w-0 items-center gap-2.5 rounded-lg text-left transition-colors duration-150 hover:text-[var(--text-primary)]"
           >
-            <span className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-white/[0.12] bg-[var(--surface-2)] text-[var(--text-primary)]">
-              <Sparkles className="size-3.5" strokeWidth={1.5} />
+            <span className="flex size-7 shrink-0 items-center justify-center rounded-lg border border-[var(--border-default)] bg-[var(--surface-2)] text-[var(--editorial-warm)]">
+              <Sparkles className="size-3.5" strokeWidth={1.6} />
             </span>
             {!collapsed && (
-              <span className="truncate font-mono text-xs font-semibold tracking-wider text-[var(--text-primary)]">
-                AOI
+              <span className="flex min-w-0 flex-col">
+                <span className="truncate font-display text-xs font-semibold tracking-[0.16em] text-[var(--text-primary)]">
+                  AOI
+                </span>
+                <span className="truncate font-mono text-[9.5px] uppercase tracking-[0.14em] text-[var(--text-muted)]">
+                  Personal OS
+                </span>
               </span>
             )}
           </button>
+          {!collapsed && (
+            <span className="rounded border border-[var(--border-subtle)] bg-[var(--surface-inset)] px-1.5 py-0.5 font-mono text-[9.5px] uppercase tracking-wider text-[var(--text-muted)]">
+              v2
+            </span>
+          )}
         </div>
 
         <SidebarContent
@@ -551,6 +618,7 @@ export function LeftRail({
           onSelectSurface={onSelectSurface}
           onSelectNode={onSelectNode}
           onSelectKnowledge={onSelectKnowledge}
+          onOpenCommandPalette={onOpenCommandPalette}
         />
       </motion.aside>
 
@@ -570,6 +638,7 @@ export function LeftRail({
             onSelectSurface={onSelectSurface}
             onSelectNode={onSelectNode}
             onSelectKnowledge={onSelectKnowledge}
+            onOpenCommandPalette={onOpenCommandPalette}
             closeIfMobile={onCloseMobile}
           />
         </SheetContent>

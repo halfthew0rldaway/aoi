@@ -374,12 +374,55 @@ def tool_policy_for(tool_name: str, arguments: dict[str, Any] | None = None) -> 
 
 
 class ToolResultLedger:
-    """Coalesce identical calls and retain results according to their tool policy."""
+    """Coalesce identical calls, enforce cancellation/dependencies, and guard uncertain persistence."""
 
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
         self._inflight: dict[str, asyncio.Task[str]] = {}
         self._results: dict[str, str] = {}
+        self._statuses: dict[str, str] = {}
+        self._cancelled: bool = False
+        self._cancel_reason: str | None = None
+
+    @property
+    def is_cancelled(self) -> bool:
+        return self._cancelled
+
+    def get_status(self, tool_name: str, arguments: dict[str, Any] | None = None) -> str | None:
+        return self._statuses.get(self._key(tool_name, arguments or {}))
+
+    def key_for(self, tool_name: str, arguments: dict[str, Any] | None = None) -> str:
+        return self._key(tool_name, arguments or {})
+
+    def cancel(self, reason: str = "turn_cancelled") -> None:
+        """Idempotently cancel this turn's ledger: rejects late calls and aborts pending in-flight tasks."""
+        if self._cancelled:
+            return
+        self._cancelled = True
+        self._cancel_reason = reason
+        for key, task in list(self._inflight.items()):
+            if not task.done():
+                task.cancel()
+            if self._statuses.get(key) not in ("committed", "uncertain_persistence"):
+                self._statuses[key] = "cancelled"
+
+    def reconcile(self, tool_name: str, arguments: dict[str, Any], verdict: str) -> bool:
+        """Reconcile an `uncertain_persistence` mutation against canonical truth before any retry."""
+        key = self._key(tool_name, arguments)
+        if self._statuses.get(key) != "uncertain_persistence":
+            return False
+        if verdict == "committed":
+            self._statuses[key] = "committed"
+            self._results[key] = json.dumps(
+                {"ok": True, "reconciled": True, "status": "committed"},
+                ensure_ascii=False,
+            )
+            return True
+        if verdict == "not_executed":
+            self._statuses.pop(key, None)
+            self._results.pop(key, None)
+            return True
+        return False
 
     async def run(
         self,
@@ -387,12 +430,39 @@ class ToolResultLedger:
         arguments: dict[str, Any],
         executor: Any,
         policy: ToolPolicy,
+        *,
+        depends_on_keys: list[str] | None = None,
     ) -> str:
+        if self._cancelled:
+            return json.dumps(
+                {"ok": False, "cancelled": True, "error": self._cancel_reason or "turn_cancelled"},
+                ensure_ascii=False,
+            )
+
+        # Dependency guard: reject downstream calls if any prerequisite failed/cancelled/uncertain
+        if depends_on_keys:
+            for dep_key in depends_on_keys:
+                dep_status = self._statuses.get(dep_key)
+                if dep_status != "committed":
+                    return json.dumps(
+                        {
+                            "ok": False,
+                            "rejected": True,
+                            "error": f"prerequisite_not_committed:{dep_status or 'missing'}",
+                        },
+                        ensure_ascii=False,
+                    )
+
         key = self._key(tool_name, arguments)
         if policy.poll:
             return await self._execute(executor, policy)
 
         async with self._lock:
+            if self._cancelled:
+                return json.dumps(
+                    {"ok": False, "cancelled": True, "error": self._cancel_reason or "turn_cancelled"},
+                    ensure_ascii=False,
+                )
             cached = self._results.get(key)
             if cached is not None:
                 return cached
@@ -401,7 +471,11 @@ class ToolResultLedger:
                 task = asyncio.create_task(self._execute_and_store(key, executor, policy, arguments))
                 self._inflight[key] = task
 
-        return await asyncio.shield(task)
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            self.cancel("caller_cancelled")
+            raise
 
     async def _execute_and_store(
         self,
@@ -416,6 +490,8 @@ class ToolResultLedger:
             async with self._lock:
                 if self._inflight.get(key) is asyncio.current_task():
                     self._inflight.pop(key, None)
+                if self._statuses.get(key) not in ("committed", "uncertain_persistence"):
+                    self._statuses[key] = "cancelled"
             raise
         except Exception as exc:
             result = json.dumps(
@@ -423,15 +499,40 @@ class ToolResultLedger:
                 ensure_ascii=False,
             )
 
-        should_retain = policy.mutation or (
+        status = self._classify_result_status(result, policy)
+        should_retain = policy.mutation or status == "uncertain_persistence" or (
             policy.cache_success and not bool(arguments.get(policy.refresh_argument))
         )
         async with self._lock:
+            self._statuses[key] = status
             if should_retain:
                 self._results[key] = result
             if self._inflight.get(key) is asyncio.current_task():
                 self._inflight.pop(key, None)
         return result
+
+    @staticmethod
+    def _classify_result_status(result: str, policy: ToolPolicy) -> str:
+        try:
+            payload = json.loads(result)
+        except (TypeError, json.JSONDecodeError):
+            return "failed"
+        if not isinstance(payload, dict):
+            return "failed"
+        if payload.get("uncertain_persistence") is True or (
+            payload.get("executed") is True and payload.get("persisted") is False
+        ):
+            return "uncertain_persistence"
+        if payload.get("requires_confirmation") is True:
+            return "awaiting_confirmation"
+        if payload.get("cancelled") is True:
+            return "cancelled"
+        if payload.get("ok") is False or payload.get("error"):
+            # For mutations that timed out mid-flight, preserve uncertain_persistence!
+            if policy.mutation and "time limit" in str(payload.get("error") or "").lower():
+                return "uncertain_persistence"
+            return "failed"
+        return "committed"
 
     @staticmethod
     async def _execute(executor: Any, policy: ToolPolicy) -> str:

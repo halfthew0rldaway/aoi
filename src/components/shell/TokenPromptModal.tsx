@@ -57,7 +57,7 @@ export function TokenPromptModal({
       <div
         aria-hidden="true"
         onClick={onClose}
-        className="fixed inset-0 bg-black/70"
+        className="fixed inset-0 bg-[var(--overlay-backdrop)]"
       />
       <div className="relative z-10 w-full max-w-md rounded-xl border border-[var(--border-default)] bg-[var(--surface-1)] p-5 text-[var(--text-primary)] shadow-2xl">
         <div className="flex items-start justify-between gap-3">

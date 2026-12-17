@@ -151,7 +151,7 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
                         }
                         aria-label={`Expand ${att.name}`}
                         title="Open in media viewer"
-                        className="absolute right-2 top-2 inline-flex size-7 items-center justify-center rounded-md border border-white/15 bg-black/70 text-white/85 opacity-0 backdrop-blur-sm transition-opacity hover:bg-black group-hover:opacity-100"
+                        className="absolute right-2 top-2 inline-flex size-7 items-center justify-center rounded-md border border-white/15 bg-[var(--overlay-backdrop)] text-white/85 opacity-0 backdrop-blur-sm transition-opacity hover:bg-black group-hover:opacity-100"
                       >
                         <Maximize2 className="size-3.5" />
                       </button>
@@ -180,14 +180,14 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
                       })
                     }
                     title={`Click to zoom & inspect ${att.name}`}
-                    className="group relative overflow-hidden rounded-xl border border-[var(--border-default)] bg-[#09090b] transition-all hover:border-[var(--accent-signal)]/70 focus:outline-none"
+                    className="group relative overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-base)] transition-all hover:border-[var(--accent-signal)]/70 focus:outline-none"
                   >
                     <img
                       src={att.previewUrl}
                       alt={att.name}
                       className="max-h-72 max-w-[440px] object-contain transition-transform duration-200 group-hover:scale-[1.015]"
                     />
-                    <span className="pointer-events-none absolute right-2 top-2 inline-flex size-6 items-center justify-center rounded-md border border-white/15 bg-black/70 text-white/90 opacity-0 backdrop-blur-sm transition-opacity group-hover:opacity-100">
+                    <span className="pointer-events-none absolute right-2 top-2 inline-flex size-6 items-center justify-center rounded-md border border-white/15 bg-[var(--overlay-backdrop)] text-white/90 opacity-0 backdrop-blur-sm transition-opacity group-hover:opacity-100">
                       <Maximize2 className="size-3" />
                     </span>
                     <span className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-between gap-2 bg-gradient-to-t from-black/80 via-black/45 to-transparent px-2.5 py-1.5 font-mono text-[10px] text-white/90 opacity-0 transition-opacity group-hover:opacity-100">
@@ -221,7 +221,7 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
       ) : (
         <div className="w-full space-y-2.5">
           {/* Friday editorial metadata bar */}
-          <div className="flex flex-wrap items-center gap-2 border-t border-white/[0.06] pt-3 text-xs text-[var(--text-muted)]">
+          <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-3 text-xs text-[var(--text-muted)]">
             <span className="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
               {isStreamingMsg ? (
                 <span
@@ -303,7 +303,7 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
           {onOpenReference && msg.references && msg.references.length > 0 && (
             <div
               aria-label="Source references"
-              className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-xl border border-white/[0.07] bg-[#0c0d12]/80 px-3 py-2"
+              className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[#0c0d12]/80 px-3 py-2"
             >
               <span className="mr-1 font-mono text-[9.5px] uppercase tracking-[0.14em] text-[var(--text-muted)]">
                 Sources ({msg.references.length})
@@ -312,7 +312,7 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
                 .slice(0, 6).map((reference) => (
                 <button key={reference.id} type="button" onClick={() => onOpenReference(reference)}
                   title={reference.title}
-                  className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-white/[0.09] bg-white/[0.025] px-2 py-1 text-xs text-[var(--accent-soft)] transition-colors hover:border-[var(--accent-signal)]/50 hover:text-white">
+                  className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-white/[0.025] px-2 py-1 text-xs text-[var(--accent-soft)] transition-colors hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)]">
                   {reference.kind === "drive_folder" ? <Folder className="size-3 shrink-0" aria-hidden="true" />
                     : reference.kind === "gmail_message" ? <Mail className="size-3 shrink-0" aria-hidden="true" />
                       : <FileText className="size-3 shrink-0" aria-hidden="true" />}

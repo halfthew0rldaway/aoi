@@ -6,10 +6,12 @@ import { FridayChatView } from "@/components/chat/FridayChatView";
 import { CommandPalette } from "@/components/shell/CommandPalette";
 import { DockedMediaPlayer } from "@/components/shell/DockedMediaPlayer";
 import { LeftRail } from "@/components/shell/LeftRail";
+import { MobileBottomNav } from "@/components/shell/MobileBottomNav";
 import { TokenPromptModal } from "@/components/shell/TokenPromptModal";
 import { TopBar } from "@/components/shell/TopBar";
 import { fridayCharacterController } from "@/character/controller";
 import { MediaPlayerProvider } from "@/contexts/MediaPlayerContext";
+import { ThemeProvider } from "@/contexts/ThemeContext";
 import { useIntelOperations } from "@/hooks/useIntelOperations";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SpiderCrawlerCursor } from "@/components/ui/SpiderCrawlerCursor";
@@ -132,13 +134,13 @@ export class SurfaceErrorBoundary extends React.Component<
         <div className="mx-auto flex w-full max-w-3xl flex-col gap-3 p-6">
           <div
             role="alert"
-            className="rounded-md border border-[#dc2626]/40 bg-[#0e0e12] p-4 text-xs text-[#ededec]"
+            className="rounded-md border border-[var(--status-danger)]/40 bg-[var(--surface-1)] p-4 text-xs text-[var(--text-primary)]"
           >
-            <div className="flex items-center gap-2 font-medium text-[#dc2626]">
+            <div className="flex items-center gap-2 font-medium text-[var(--status-danger-text)]">
               <AlertTriangle className="size-4 shrink-0" />
               <span>{staleChunk ? "App Updated — Refresh Required" : "Surface Render Error"}</span>
             </div>
-            <p className="mt-2 font-mono text-[#8e8e93]">
+            <p className="mt-2 font-mono text-[var(--text-secondary)]">
               {staleChunk
                 ? "A newer version of AOI was just deployed. Reload to load the latest interface."
                 : this.state.error.message || "Unexpected rendering failure."}
@@ -146,7 +148,7 @@ export class SurfaceErrorBoundary extends React.Component<
             <button
               type="button"
               onClick={this.handleReset}
-              className="mt-3 inline-flex items-center gap-1.5 rounded border border-white/[0.16] bg-[#141419] px-3 py-1.5 text-xs text-[#ededec] transition-colors duration-150 hover:border-white/[0.32]"
+              className="mt-3 inline-flex items-center gap-1.5 rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-3 py-1.5 text-xs text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--border-strong)]"
             >
               <RotateCcw className="size-3.5" />
               <span>{staleChunk ? "Reload AOI" : "Recover Surface"}</span>
@@ -878,6 +880,7 @@ export function App() {
   };
 
   return (
+    <ThemeProvider>
     <MediaPlayerProvider>
       <TooltipProvider delayDuration={200}>
         <div className="flex h-[100dvh] w-full overflow-hidden bg-[var(--bg-base)] text-[var(--text-primary)]">
@@ -897,6 +900,7 @@ export function App() {
           onSelectSurface={handleSelectSurface}
           onSelectNode={handleSelectNode}
           onSelectKnowledge={handleSelectKnowledge}
+          onOpenCommandPalette={() => setCommandPaletteOpen(true)}
           mobileOpen={mobileNavOpen}
           onCloseMobile={() => setMobileNavOpen(false)}
         />
@@ -947,7 +951,7 @@ export function App() {
                       <button
                         type="button"
                         onClick={() => void loadAll()}
-                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-white/[0.14] bg-[var(--surface-2)] px-3 text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 hover:border-white/[0.24]"
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-2)] px-3 text-xs font-medium text-[var(--text-primary)] transition-colors duration-150 hover:border-[var(--border-strong)]"
                       >
                         <RefreshCw className="size-3.5" strokeWidth={1.5} />
                         <span>Retry</span>
@@ -957,7 +961,7 @@ export function App() {
                       <button
                         type="button"
                         onClick={() => setActionError(null)}
-                        className="h-8 rounded-lg border border-white/[0.1] px-2.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        className="h-8 rounded-lg border border-[var(--border-subtle)] px-2.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                       >
                         Dismiss
                       </button>
@@ -1044,10 +1048,16 @@ export function App() {
               )}
             </SurfaceErrorBoundary>
           </main>
+
+          <MobileBottomNav
+            activeSurface={activeSurface}
+            onSelectSurface={handleSelectSurface}
+            onOpenDrawer={() => setMobileNavOpen(true)}
+          />
         </div>
 
         {shareDraft !== null && (
-          <div role="dialog" aria-modal="true" aria-label="Save shared content" className="fixed inset-0 z-[70] flex items-center justify-center bg-black/75 p-4">
+          <div role="dialog" aria-modal="true" aria-label="Save shared content" className="fixed inset-0 z-[70] flex items-center justify-center bg-[var(--overlay-backdrop)] p-4">
             <div className="w-full max-w-lg rounded-xl border border-[var(--border-default)] bg-[var(--surface-1)] p-4 shadow-2xl">
               <div className="flex items-start justify-between gap-3">
                 <div>
@@ -1111,6 +1121,7 @@ export function App() {
       </div>
     </TooltipProvider>
     </MediaPlayerProvider>
+    </ThemeProvider>
   );
 }
 

@@ -1,7 +1,9 @@
 import * as React from "react";
 import { Activity, Bell, BookmarkCheck, Compass, ExternalLink, Inbox, Library, Plus, RefreshCw, ShieldCheck, Sparkles, Target } from "lucide-react";
 
+import { AnimatedTabs } from "@/components/ui/animated-tabs";
 import { Badge } from "@/components/ui/badge";
+import { MetricReadout } from "@/components/ui/metric-readout";
 import { PaginationControls } from "@/components/ui/pagination-controls";
 import { ApiAuthError, nexusApi } from "@/lib/api";
 import { ArtifactPreviewDrawer } from "@/components/chat/ArtifactPreviewDrawer";
@@ -328,50 +330,43 @@ export function PersonalOSPanel({ onAuthRequired, onAskFriday }: PersonalOSPanel
   };
 
   return (
-    <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
-        <div className="flex items-center gap-2">
-          <Compass className="size-4 text-[var(--accent-signal)]" strokeWidth={1.6} />
-          <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-            Personal OS & Situational Engine
-          </h3>
-          <Badge variant="neutral" className="text-[10px]">
-            {domainEntries.length} domains · {goals.length} goals
-          </Badge>
+    <section className="surface-card p-4 sm:p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-3.5">
+        <div className="flex items-center gap-2.5">
+          <span className="flex size-7 items-center justify-center rounded-lg border border-[var(--border-default)] bg-[var(--surface-2)] text-[var(--editorial-warm)]">
+            <Compass className="size-3.5" strokeWidth={1.6} />
+          </span>
+          <div>
+            <h3 className="font-display text-sm font-semibold text-[var(--text-primary)]">
+              Personal OS &amp; Situational Engine
+            </h3>
+            <p className="font-mono text-[10.5px] text-[var(--text-muted)]">
+              {domainEntries.length} domains · {goals.length} goals · {projects.length} projects
+            </p>
+          </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {(
-            [
-              ["today", "Today", Activity],
-              ["world", "World State", Compass],
-              ["goals", "Goals & Projects", Target],
-              ["proactive", "Proactive & Rules", Bell],
-              ["inbox", "Inbox & Ambient", Inbox],
-              ["library", "Research & Files", Library],
-            ] as const
-          ).map(([id, label, Icon]) => (
-            <button
-              key={id}
-              type="button"
-              onClick={() => setTab(id)}
-              className={cn(
-                "inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-xs transition-colors",
-                tab === id
-                  ? "border-[var(--accent-signal)]/50 bg-[var(--accent-signal)]/15 text-[var(--accent-soft)]"
-                  : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-              )}
-            >
-              <Icon className="size-3.5" strokeWidth={1.5} />
-              <span>{label}</span>
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center gap-2">
+          <AnimatedTabs
+            ariaLabel="Personal OS sections"
+            layoutId="personal-os-tab"
+            value={tab}
+            onChange={setTab}
+            items={[
+              { id: "today", label: "Today", icon: Activity },
+              { id: "world", label: "World State", icon: Compass },
+              { id: "goals", label: "Goals & Projects", icon: Target },
+              { id: "proactive", label: "Proactive & Rules", icon: Bell },
+              { id: "inbox", label: "Inbox & Ambient", icon: Inbox },
+              { id: "library", label: "Research & Files", icon: Library },
+            ]}
+          />
 
           <button
             type="button"
             onClick={() => void loadAll(true)}
             disabled={loading}
-            className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2.5 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:text-[var(--text-primary)] disabled:opacity-50"
           >
             <RefreshCw className={cn("size-3", loading && "animate-spin")} />
             <span>Sync</span>
@@ -397,31 +392,29 @@ export function PersonalOSPanel({ onAuthRequired, onAskFriday }: PersonalOSPanel
               ? `${openTasksCount} open thread${openTasksCount === 1 ? "" : "s"} in motion`
               : "Clear desk — steady focus";
         return (
-        <div className="mt-3 space-y-4">
-          <div className="flex flex-col gap-3 rounded-xl border border-white/[0.09] bg-[#0c0c10] p-4 sm:flex-row sm:items-end sm:justify-between">
-            <div className="space-y-1">
-              <span className="font-hand text-[18px] leading-none text-[var(--accent-soft)]">
-                {continuityNote}
+        <div className="mt-4 space-y-4">
+          <div className="flex flex-col gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-inset)] p-4 sm:p-5">
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div className="space-y-1">
+                <span className="eyebrow-label text-[var(--editorial-warm)]">
+                  DAILY BRIEFING · {continuityNote}
+                </span>
+                <h4 className="heading-masthead text-[var(--text-primary)]">
+                  {todayLabel}
+                </h4>
+              </div>
+              <span className="font-hand text-[20px] leading-none text-[var(--editorial-warm)]">
+                Asia/Jakarta
               </span>
-              <h4 className="font-editorial text-[26px] leading-[1.12] text-[var(--text-primary)] sm:text-[30px]">
-                {todayLabel}
-              </h4>
             </div>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-white/[0.07] pt-2.5 sm:border-t-0 sm:pt-0">
-              {[
-                ["Open tasks", String(openTasksCount)],
-                ["Goals", String(briefing?.active_goals?.length ?? goals.length)],
-                ["Projects", String(briefing?.active_projects?.length ?? projects.length)],
-                ["Review", String(reviewCount)],
-              ].map(([label, value]) => (
-                <div key={label} className="flex items-baseline gap-1.5">
-                  <span className="font-mono-tabular text-base font-semibold text-[var(--text-primary)]">
-                    {value}
-                  </span>
-                  <span className="text-[11px] text-[var(--text-muted)]">{label}</span>
-                </div>
-              ))}
-            </div>
+            <MetricReadout
+              items={[
+                { label: "Open tasks", value: openTasksCount, tone: openTasksCount > 0 ? "accent" : "default" },
+                { label: "Active goals", value: briefing?.active_goals?.length ?? goals.length },
+                { label: "Projects", value: briefing?.active_projects?.length ?? projects.length },
+                { label: "Inbox review", value: reviewCount, tone: reviewCount > 0 ? "warm" : "default" },
+              ]}
+            />
           </div>
           {googleUpdates && (googleUpdates.statuses.length > 0 || googleUpdates.items.length > 0 || Boolean(googleUpdates.upcoming?.length)) && (
             <section aria-label="Google Workspace updates" className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
@@ -437,7 +430,7 @@ export function PersonalOSPanel({ onAuthRequired, onAskFriday }: PersonalOSPanel
               </div>
               {googleUpdates.items.slice(0, 4).map((item) => (
                 <a key={item.account_key + item.service + item.source_id} href={item.url} target="_blank" rel="noreferrer"
-                  className="flex items-center gap-1.5 text-xs text-[var(--accent-soft)] hover:text-white">
+                  className="flex items-center gap-1.5 text-xs text-[var(--accent-soft)] hover:text-[var(--text-primary)]">
                   <ExternalLink className="size-3 shrink-0" />
                   <span className="truncate">{item.title}</span>
                   <span className="shrink-0 text-[10px] text-[var(--text-muted)]">{item.category.replaceAll("_", " ")}</span>
@@ -445,7 +438,7 @@ export function PersonalOSPanel({ onAuthRequired, onAskFriday }: PersonalOSPanel
               ))}
               {googleUpdates.upcoming?.slice(0, 3).map((event) => (
                 <div key={event.id} className="flex items-center gap-1.5 text-xs">
-                  {event.url ? <a className="truncate text-[var(--accent-soft)] hover:text-white" href={event.url} target="_blank" rel="noreferrer">{event.title}</a>
+                  {event.url ? <a className="truncate text-[var(--accent-soft)] hover:text-[var(--text-primary)]" href={event.url} target="_blank" rel="noreferrer">{event.title}</a>
                     : <span className="truncate">{event.title}</span>}
                   <span className="shrink-0 text-[10px] text-[var(--text-muted)]">{formatDeadline(event.start_iso)}</span>
                 </div>

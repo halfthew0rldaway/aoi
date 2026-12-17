@@ -543,7 +543,7 @@ export function CampusCommutePanel({
                           </linearGradient>
                         </defs>
                         <CartesianGrid
-                          stroke="rgba(255,255,255,0.05)"
+                          stroke="var(--chart-grid)"
                           strokeDasharray="3 3"
                           vertical={false}
                         />
@@ -561,16 +561,16 @@ export function CampusCommutePanel({
                         />
                         <Tooltip
                           cursor={{
-                            stroke: "rgba(255,255,255,0.18)",
+                            stroke: "var(--border-strong)",
                             strokeDasharray: "3 3",
                           }}
                           formatter={(val) => [`${val} kg`, "Projected"]}
                           contentStyle={{
-                            backgroundColor: "#0e0e12",
-                            border: "1px solid rgba(255,255,255,0.12)",
+                            backgroundColor: "var(--chart-tooltip-bg)",
+                            border: "1px solid var(--chart-tooltip-border)",
                             borderRadius: "8px",
                             fontSize: "11px",
-                            color: "#f4f4f5",
+                            color: "var(--text-primary)",
                           }}
                         />
                         <Area
@@ -603,7 +603,7 @@ export function CampusCommutePanel({
                           aria-valuenow={healthBaseline.progressPct}
                           aria-valuemin={0}
                           aria-valuemax={100}
-                          className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]"
+                          className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-3)]"
                         >
                           <motion.div
                             initial={reducedMotion ? false : { width: 0 }}
@@ -973,13 +973,13 @@ export function CampusCommutePanel({
                           margin={{ top: 4, right: 6, left: -24, bottom: 0 }}
                         >
                           <CartesianGrid
-                            stroke="rgba(255,255,255,0.05)"
+                            stroke="var(--chart-grid)"
                             strokeDasharray="3 3"
                             vertical={false}
                           />
                           <XAxis
                             dataKey="name"
-                            tick={{ fill: "#a1a1aa", fontSize: 10 }}
+                            tick={{ fill: "var(--chart-axis)", fontSize: 10 }}
                             axisLine={false}
                             tickLine={false}
                           />
@@ -991,17 +991,17 @@ export function CampusCommutePanel({
                             unit="%"
                           />
                           <Tooltip
-                            cursor={{ fill: "rgba(255,255,255,0.06)" }}
+                            cursor={{ fill: "var(--border-subtle)" }}
                             formatter={(val, _name, item) => [
                               `${val}% off`,
                               item?.payload?.fullTitle || "Deal",
                             ]}
                             contentStyle={{
-                              backgroundColor: "#0e0e12",
-                              border: "1px solid rgba(255,255,255,0.12)",
+                              backgroundColor: "var(--chart-tooltip-bg)",
+                              border: "1px solid var(--chart-tooltip-border)",
                               borderRadius: "8px",
                               fontSize: "11px",
-                              color: "#f4f4f5",
+                              color: "var(--text-primary)",
                             }}
                           />
                           <Bar
@@ -1108,13 +1108,13 @@ export function CampusCommutePanel({
                           margin={{ top: 4, right: 6, left: -18, bottom: 0 }}
                         >
                           <CartesianGrid
-                            stroke="rgba(255,255,255,0.05)"
+                            stroke="var(--chart-grid)"
                             strokeDasharray="3 3"
                             vertical={false}
                           />
                           <XAxis
                             dataKey="name"
-                            tick={{ fill: "#a1a1aa", fontSize: 10 }}
+                            tick={{ fill: "var(--chart-axis)", fontSize: 10 }}
                             axisLine={false}
                             tickLine={false}
                           />
@@ -1124,17 +1124,17 @@ export function CampusCommutePanel({
                             tickLine={false}
                           />
                           <Tooltip
-                            cursor={{ fill: "rgba(255,255,255,0.06)" }}
+                            cursor={{ fill: "var(--border-subtle)" }}
                             formatter={(val, _name, item) => [
                               `+${val} stars today`,
                               item?.payload?.fullRepo || "Repo",
                             ]}
                             contentStyle={{
-                              backgroundColor: "#0e0e12",
-                              border: "1px solid rgba(255,255,255,0.12)",
+                              backgroundColor: "var(--chart-tooltip-bg)",
+                              border: "1px solid var(--chart-tooltip-border)",
                               borderRadius: "8px",
                               fontSize: "11px",
-                              color: "#f4f4f5",
+                              color: "var(--text-primary)",
                             }}
                           />
                           <Bar

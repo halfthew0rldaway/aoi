@@ -1924,6 +1924,7 @@ async def _execute_friday_tool_body(
             pd_url = os.getenv("POCKETDOCK_URL", "http://127.0.0.1:18880").rstrip("/")
             pd_key = os.getenv("POCKETDOCK_API_KEY", "")
             from ops_engine import OpsEngine
+            from task_intelligence import TaskIntelligenceService, _build_notes_meta
 
             repository = PocketDockRepository(
                 base_url=pd_url,
@@ -1932,10 +1933,39 @@ async def _execute_friday_tool_body(
                 ops_engine=OpsEngine(store.workspace_dir, auto_init=False),
                 live_mode=store.live_mode,
             )
+            svc = TaskIntelligenceService(repository)
+            conv_id = str(args.get("conversation_id") or "").strip() or None
+
+            if action == "parse_nl":
+                nl_text = str(args.get("natural_text") or args.get("title") or "").strip()
+                res = await svc.execute_natural_language(nl_text, thread_id=conv_id, client_surface="friday_chat")
+                return json.dumps(res, ensure_ascii=False)
 
             if action == "list":
                 listed = await repository.list_tasks()
                 return json.dumps(listed, ensure_ascii=False)
+
+            if action in ("summarize", "upcoming", "overdue"):
+                phrase = "overdue" if action == "overdue" else "summarize my upcoming tasks"
+                res = await svc.execute_natural_language(phrase, thread_id=conv_id, client_surface="friday_chat")
+                return json.dumps(res, ensure_ascii=False)
+
+            if action == "search":
+                q = str(args.get("title") or args.get("natural_text") or "").strip().lower()
+                listed = await repository.list_tasks()
+                hits = [t for t in listed.get("tasks", []) if not q or q in str(t.get("title") or "").lower() or q in str(t.get("notes") or "").lower()]
+                return json.dumps({"ok": True, "count": len(hits), "tasks": hits}, ensure_ascii=False)
+
+            def _parse_iso_ms(raw_val: Any) -> tuple[int | None, str | None]:
+                if not raw_val:
+                    return None, None
+                try:
+                    dt = datetime.fromisoformat(str(raw_val).replace("Z", "+00:00"))
+                except ValueError:
+                    return None, "Date-time must be valid ISO 8601 (e.g. 2026-12-17T08:00:00+07:00)"
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=WIB)
+                return int(dt.timestamp() * 1000), None
 
             now_ms = int(time.time() * 1000)
             if action == "add":
@@ -1943,44 +1973,159 @@ async def _execute_friday_tool_body(
                 if not title:
                     return json.dumps({"error": "title is required for add"})
                 prio = max(1, min(3, int(args.get("priority") or 2)))
-                raw_due_at = args.get("due_at")
-                due_at: int | None = None
-                if raw_due_at:
-                    try:
-                        due_dt = datetime.fromisoformat(str(raw_due_at).replace("Z", "+00:00"))
-                    except ValueError:
-                        return json.dumps({"error": "due_at must be an ISO 8601 date-time"})
-                    if due_dt.tzinfo is None:
-                        due_dt = due_dt.replace(tzinfo=WIB)
-                    due_at = int(due_dt.timestamp() * 1000)
+                due_at, err = _parse_iso_ms(args.get("due_at"))
+                if err:
+                    return json.dumps({"error": err})
+                rem_at, r_err = _parse_iso_ms(args.get("reminder_at"))
+                if r_err:
+                    return json.dumps({"error": r_err})
+                category = str(args.get("category") or "general").strip() or "general"
+                recurrence = str(args.get("recurrence") or "").strip() or None
+                notes_val = _build_notes_meta(
+                    args.get("notes"),
+                    reminder_at_ms=rem_at or due_at,
+                    recurrence=recurrence,
+                    category=category,
+                    surface="friday_chat",
+                )
+                # Idempotent duplicate check against open tasks
+                listed = await repository.list_tasks()
+                dup = next(
+                    (
+                        t
+                        for t in listed.get("tasks", [])
+                        if str(t.get("statusName") or "").upper() != "DONE"
+                        and str(t.get("title") or "").strip().lower() == title.lower()
+                    ),
+                    None,
+                )
+                if dup:
+                    updated = {
+                        **dup,
+                        "priorityWeight": prio,
+                        "dueAt": due_at if due_at is not None else dup.get("dueAt"),
+                        "notes": notes_val or dup.get("notes"),
+                        "updatedAt": now_ms,
+                    }
+                    result = await repository.push_tasks([updated])
+                    return json.dumps({"ok": True, "deduplicated": True, "task": updated, **result}, ensure_ascii=False)
+
+                tags = ["friday-chat"] + ([category] if category != "general" else [])
                 new_task = {
                     "id": str(uuid.uuid4()),
                     "title": title,
-                    "notes": None,
+                    "notes": notes_val,
                     "statusName": "TODO",
                     "priorityWeight": prio,
                     "dueAt": due_at,
-                    "serializedTags": '["friday-chat"]',
+                    "serializedTags": json.dumps(tags),
                     "sourcePocketItemId": None,
                     "createdAt": now_ms,
                     "updatedAt": now_ms,
                     "completedAt": None,
                 }
                 result = await repository.push_tasks([new_task])
-                return json.dumps({"ok": True, **result}, ensure_ascii=False)
+                return json.dumps({"ok": True, "task": new_task, **result}, ensure_ascii=False)
 
-            if action == "complete":
+            if action == "snooze":
+                task_id = str(args.get("task_id") or "").strip()
+                mins = int(args.get("snooze_minutes") or 15)
+                if not task_id:
+                    listed = await repository.list_tasks()
+                    title_q = str(args.get("title") or "").strip().lower()
+                    m = next((t for t in listed.get("tasks", []) if title_q and title_q in str(t.get("title", "")).lower()), None)
+                    task_id = str(m["id"]) if m else ""
+                res = await svc.snooze_task(task_id, minutes=mins)
+                return json.dumps(res, ensure_ascii=False)
+
+            if action in ("complete", "reopen", "delete", "update", "reschedule"):
+                task_id = str(args.get("task_id") or "").strip()
                 title_q = str(args.get("title") or "").strip().lower()
                 listed = await repository.list_tasks()
                 existing = listed["tasks"]
-                match = next((t for t in existing if title_q and title_q in str(t.get("title", "")).lower()), None)
+                match = (
+                    next((t for t in existing if task_id and str(t.get("id") or "") == task_id), None)
+                    or next((t for t in existing if title_q and title_q in str(t.get("title", "")).lower()), None)
+                )
                 if not match:
-                    return json.dumps({"ok": False, "error": f"No task matching '{title_q}' found"})
-                updated = {**match, "statusName": "DONE", "updatedAt": now_ms, "completedAt": now_ms}
+                    return json.dumps({"ok": False, "error": f"No task matching '{task_id or title_q}' found"})
+
+                if action == "complete":
+                    res = await svc.execute_natural_language(f"selesaikan {match['title']}", thread_id=conv_id)
+                    return json.dumps(res, ensure_ascii=False)
+                if action == "reopen":
+                    updated = {**match, "statusName": "TODO", "updatedAt": now_ms, "completedAt": None}
+                elif action == "delete":
+                    updated = {**match, "statusName": "DONE", "notes": f"{match.get('notes') or ''} [deleted]".strip(), "updatedAt": now_ms, "completedAt": now_ms}
+                else:
+                    due_at, err = _parse_iso_ms(args.get("due_at"))
+                    if err:
+                        return json.dumps({"error": err})
+                    rem_at, r_err = _parse_iso_ms(args.get("reminder_at"))
+                    if r_err:
+                        return json.dumps({"error": r_err})
+                    updated = {
+                        **match,
+                        "priorityWeight": max(1, min(3, int(args["priority"]))) if args.get("priority") else match.get("priorityWeight", 2),
+                        "dueAt": due_at if due_at is not None else match.get("dueAt"),
+                        "notes": _build_notes_meta(
+                            args.get("notes") if args.get("notes") is not None else match.get("notes"),
+                            reminder_at_ms=rem_at or due_at,
+                            recurrence=str(args["recurrence"]) if args.get("recurrence") else None,
+                            category=str(args["category"]) if args.get("category") else None,
+                        ),
+                        "updatedAt": now_ms,
+                    }
                 result = await repository.push_tasks([updated])
-                return json.dumps({"ok": True, "completed": match["title"], **result}, ensure_ascii=False)
+                return json.dumps({"ok": True, "task": updated, **result}, ensure_ascii=False)
 
             return json.dumps({"error": f"Unsupported action '{action}'"})
+
+        if name == "manage_personal_os":
+            from brain_notes import SecondBrainStore
+            from ops_engine import OpsEngine
+            from personal_os import PersonalOSEngine
+            from unified_pos import UnifiedPersonalOS
+
+            pd_url = os.getenv("POCKETDOCK_URL", "http://127.0.0.1:18880").rstrip("/")
+            pd_key = os.getenv("POCKETDOCK_API_KEY", "")
+            ops = OpsEngine(store.workspace_dir, auto_init=False)
+            repo = PocketDockRepository(
+                base_url=pd_url,
+                api_key=pd_key,
+                store=store,
+                ops_engine=ops,
+                live_mode=store.live_mode,
+            )
+            upos = UnifiedPersonalOS(
+                pocketdock_repository=repo,
+                personal_os=PersonalOSEngine(store.workspace_dir, auto_init=False),
+                second_brain=SecondBrainStore(store.workspace_dir, auto_init=False),
+                ops_engine=ops,
+            )
+            entity = str(args.get("entity") or "nl").lower()
+            action = str(args.get("action") or "execute_nl").lower()
+            data = args.get("data") if isinstance(args.get("data"), dict) else {}
+            confirmed = bool(args.get("confirmed", False))
+            conf_token = str(args.get("confirmation_token") or data.get("confirmation_token") or "").strip() or None
+            if entity == "nl" or action == "execute_nl":
+                res = await upos.execute_natural_language(
+                    str(data.get("text") or args.get("entity_id") or ""),
+                    client_surface="friday_chat",
+                    confirmation_token=conf_token,
+                    confirmed=confirmed,
+                )
+            else:
+                res = await upos.execute_crud(
+                    entity=entity,
+                    action=action,
+                    data=data,
+                    entity_id=str(args.get("entity_id") or "").strip() or None,
+                    confirmation_token=conf_token,
+                    confirmed=confirmed,
+                    surface="friday_chat",
+                )
+            return json.dumps(res, ensure_ascii=False)
 
         if name == "run_deep_research":
             from brain_notes import SecondBrainStore
@@ -2439,6 +2584,29 @@ async def _execute_friday_tool_body(
             else:
                 res = await orch.orchestrate(q, module=mod, allow_external=allow_ext)
             return json.dumps(res, ensure_ascii=False)[:8000]
+
+        if name == "desktop_action":
+            try:
+                from desktop_context import get_desktop_context_hub
+            except ImportError:
+                return json.dumps({"ok": False, "error": "desktop_context_not_deployed"})
+
+            hub = get_desktop_context_hub(getattr(store, "workspace_dir", None))
+            action = str(args.get("action") or "").strip().lower()
+            params: dict[str, Any] = {}
+            if args.get("query") is not None:
+                params["query"] = str(args.get("query"))
+            if args.get("media_action") is not None:
+                params["mediaAction"] = str(args.get("media_action"))
+            if args.get("add_ml") is not None:
+                params["addMl"] = int(args.get("add_ml"))
+            res = await hub.dispatch_command(
+                action=action,
+                params=params,
+                timeout_sec=8.0,
+                correlation_id=correlation_id or turn_id,
+            )
+            return json.dumps(res, ensure_ascii=False)
 
         if name.startswith("openclaw__"):
             br = _oc_bridge()

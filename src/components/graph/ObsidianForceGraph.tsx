@@ -892,6 +892,7 @@ export function ObsidianForceGraph({
     let idleTimer: number | null = null;
     let onscreen = true;
     let gradient: CanvasGradient | undefined;
+    let gradientTheme: boolean | null = null;
     let frameCost = 0;
     let clusterSpread = 0;
     let previousFocus: string | null = null;
@@ -1238,17 +1239,27 @@ export function ObsidianForceGraph({
       ctx.save();
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      // Matte obsidian canvas ground
-      ctx.fillStyle = "#09090b";
+      // Theme-aware canvas ground (obsidian dark vs warm editorial porcelain)
+      const isLightCanvas =
+        typeof document !== "undefined" &&
+        document.documentElement.classList.contains("light");
+      const canvasBg = isLightCanvas ? "#f5f2eb" : "#0c0d10";
+      ctx.fillStyle = canvasBg;
       ctx.fillRect(0, 0, width, height);
 
       // Subtle architectural radial vignette (no neon)
-      if (!gradient) {
+      if (!gradient || gradientTheme !== isLightCanvas) {
+        gradientTheme = isLightCanvas;
         gradient = ctx.createRadialGradient(
           width * 0.5, height * 0.5, 20, width * 0.5, height * 0.5, Math.max(width, height) * 0.65,
         );
-        gradient.addColorStop(0, "rgba(255, 255, 255, 0.018)");
-        gradient.addColorStop(1, "rgba(0, 0, 0, 0.25)");
+        if (isLightCanvas) {
+          gradient.addColorStop(0, "rgba(255, 255, 255, 0.25)");
+          gradient.addColorStop(1, "rgba(24, 24, 27, 0.06)");
+        } else {
+          gradient.addColorStop(0, "rgba(255, 255, 255, 0.018)");
+          gradient.addColorStop(1, "rgba(0, 0, 0, 0.25)");
+        }
       }
       ctx.fillStyle = gradient;
       ctx.fillRect(0, 0, width, height);
@@ -1518,7 +1529,7 @@ export function ObsidianForceGraph({
           // Hollow monochrome ring dot
           ctx.beginPath();
           ctx.arc(position.x, position.y, drawR, 0, Math.PI * 2);
-          ctx.fillStyle = flashWeight > 0.15 ? mixHexToRgba("#09090b", NEW_NODE_ACCENT, flashWeight * 0.45, alpha) : "#09090b";
+          ctx.fillStyle = flashWeight > 0.15 ? mixHexToRgba(canvasBg, NEW_NODE_ACCENT, flashWeight * 0.45, alpha) : canvasBg;
           ctx.fill();
           ctx.strokeStyle = nodeFillRgba;
           ctx.lineWidth = 1.45 / cam.zoom;
@@ -1575,14 +1586,14 @@ export function ObsidianForceGraph({
           const metrics = ctx.measureText(text);
           const padX = 5 / Math.sqrt(cam.zoom);
           const padY = 2.5 / Math.sqrt(cam.zoom);
-          ctx.fillStyle = "rgba(14, 14, 18, 0.92)";
+          ctx.fillStyle = isLightCanvas ? "rgba(251, 250, 246, 0.94)" : "rgba(18, 19, 24, 0.92)";
           ctx.fillRect(
             position.x - metrics.width / 2 - padX,
             yOffset - padY,
             metrics.width + padX * 2,
             fontSize + padY * 2,
           );
-          ctx.strokeStyle = "rgba(255, 255, 255, 0.14)";
+          ctx.strokeStyle = isLightCanvas ? "rgba(24, 24, 27, 0.16)" : "rgba(255, 255, 255, 0.14)";
           ctx.lineWidth = 0.8 / cam.zoom;
           ctx.strokeRect(
             position.x - metrics.width / 2 - padX,
@@ -1592,7 +1603,9 @@ export function ObsidianForceGraph({
           );
         }
 
-        ctx.fillStyle = `rgba(237, 237, 236, ${labelAlpha})`;
+        ctx.fillStyle = isLightCanvas
+          ? `rgba(24, 24, 27, ${labelAlpha})`
+          : `rgba(242, 241, 237, ${labelAlpha})`;
         ctx.fillText(text, position.x, yOffset);
       }
 
@@ -1970,7 +1983,7 @@ export function ObsidianForceGraph({
       data-testid="obsidian-force-graph"
       data-graph-ready={String(!isBuildingGraph)}
       className={cn(
-        "relative h-full w-full overflow-hidden bg-[#09090b] select-none",
+        "relative h-full w-full overflow-hidden bg-[var(--bg-base)] select-none",
         className,
       )}
     >
@@ -2044,17 +2057,17 @@ export function ObsidianForceGraph({
         <div
           role="tooltip"
           style={{ left: hoveredTooltip.x, top: hoveredTooltip.y }}
-          className="pointer-events-none absolute z-30 w-[216px] rounded-lg border border-white/[0.14] bg-[#0e0e12]/95 px-2.5 py-2 shadow-lg backdrop-blur-sm"
+          className="pointer-events-none absolute z-30 w-[216px] rounded-lg border border-[var(--border-default)] bg-[var(--surface-1)]/95 px-2.5 py-2 shadow-lg backdrop-blur-sm"
         >
           <div className="flex items-center justify-between gap-2 text-[10px] uppercase tracking-wider text-[#60a5fa]">
             <span>{hoveredTooltip.kind}</span>
-            <span className="font-mono-tabular text-[#a1a1aa]">{hoveredTooltip.degree} links</span>
+            <span className="font-mono-tabular text-[var(--text-secondary)]">{hoveredTooltip.degree} links</span>
           </div>
-          <div className="mt-0.5 truncate text-xs font-medium text-[#f4f4f5]">
+          <div className="mt-0.5 truncate text-xs font-medium text-[var(--text-primary)]">
             {hoveredTooltip.label}
           </div>
           {hoveredTooltip.sublabel && (
-            <div className="mt-0.5 truncate text-[11px] text-[#8e8e93]">
+            <div className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
               {hoveredTooltip.sublabel}
             </div>
           )}
@@ -2159,11 +2172,11 @@ export function ObsidianForceGraph({
         {controlsOpen && (
           <aside
             aria-label="Graph display and force settings"
-            className="w-[236px] rounded border border-white/[0.1] bg-[#0e0e12]/95 p-3 text-xs text-[#ededec]"
+            className="w-[236px] rounded border border-[var(--border-subtle)] bg-[var(--surface-1)]/95 p-3 text-xs text-[var(--text-primary)]"
           >
             {/* Filters */}
-            <div className="space-y-1.5 border-b border-white/[0.08] pb-2.5">
-              <div className="text-[11px] font-medium text-[#8e8e93]">
+            <div className="space-y-1.5 border-b border-[var(--border-subtle)] pb-2.5">
+              <div className="text-[11px] font-medium text-[var(--text-muted)]">
                 Filters
               </div>
               {[
@@ -2190,7 +2203,7 @@ export function ObsidianForceGraph({
               ].map((toggle) => (
                 <label
                   key={toggle.label}
-                  className="flex cursor-pointer items-center justify-between py-0.5 text-[11px] text-[#ededec]"
+                  className="flex cursor-pointer items-center justify-between py-0.5 text-[11px] text-[var(--text-primary)]"
                 >
                   <span>{toggle.label}</span>
                   <input
@@ -2203,7 +2216,7 @@ export function ObsidianForceGraph({
               ))}
             </div>
 
-            <label className="flex items-center justify-between border-b border-white/[0.08] py-2 text-[11px] text-[#ededec]">
+            <label className="flex items-center justify-between border-b border-[var(--border-subtle)] py-2 text-[11px] text-[var(--text-primary)]">
               <span>Motion</span>
               <select
                 className="rounded bg-[#18181b] px-1.5 py-1"
@@ -2220,14 +2233,14 @@ export function ObsidianForceGraph({
               </select>
             </label>
             {(adaptiveLayout || reducedMotion) && (
-              <p className="py-2 text-[10px] leading-relaxed text-[#8e8e93]">
+              <p className="py-2 text-[10px] leading-relaxed text-[var(--text-muted)]">
                 {reducedMotion ? "Motion and force adjustments are paused." : "Large graphs use local motion. Forces adjust cluster spacing and settling."}
               </p>
             )}
 
             {/* Groups (Obsidian color-key pills) */}
-            <div className="space-y-1 border-b border-white/[0.08] py-2.5">
-              <div className="mb-1 text-[11px] font-medium text-[#8e8e93]">
+            <div className="space-y-1 border-b border-[var(--border-subtle)] py-2.5">
+              <div className="mb-1 text-[11px] font-medium text-[var(--text-muted)]">
                 Groups
               </div>
               {OBSIDIAN_GROUP_META.map((group) => {
@@ -2241,8 +2254,8 @@ export function ObsidianForceGraph({
                     className={cn(
                       "flex w-full items-center justify-between rounded px-2 py-1 text-left text-[11px] transition-colors duration-150",
                       active
-                        ? "bg-white/[0.04] text-[#ededec] hover:bg-white/[0.07]"
-                        : "text-[#52525b] hover:bg-white/[0.03] hover:text-[#8e8e93]",
+                        ? "bg-[var(--surface-2)]/75 text-[var(--text-primary)] hover:bg-white/[0.07]"
+                        : "text-[#52525b] hover:bg-[var(--surface-2)]/60 hover:text-[var(--text-muted)]",
                     )}
                   >
                     <span className="flex items-center gap-2">
@@ -2284,7 +2297,7 @@ export function ObsidianForceGraph({
                       </span>
                       <span>{group.label}</span>
                     </span>
-                    <span className="font-mono-tabular text-[10px] text-[#8e8e93]">
+                    <span className="font-mono-tabular text-[10px] text-[var(--text-muted)]">
                       {groupCounts[group.kind]}
                     </span>
                   </button>
@@ -2295,11 +2308,11 @@ export function ObsidianForceGraph({
             {/* Physics sliders gated strictly to DEV diagnostics — production uses automatic adaptive physics */}
             {import.meta.env.DEV && (
             <div className="space-y-2 pt-2.5">
-              <div className="text-[11px] font-medium text-[#8e8e93]">
+              <div className="text-[11px] font-medium text-[var(--text-muted)]">
                 Dev Forces
               </div>
               <label className="block space-y-1">
-                <div className="flex justify-between font-mono-tabular text-[10px] text-[#8e8e93]">
+                <div className="flex justify-between font-mono-tabular text-[10px] text-[var(--text-muted)]">
                   <span>Center force</span>
                   <span>{forces.centerForce.toFixed(3)}</span>
                 </div>
@@ -2320,7 +2333,7 @@ export function ObsidianForceGraph({
                 />
               </label>
               <label className="block space-y-1">
-                <div className="flex justify-between font-mono-tabular text-[10px] text-[#8e8e93]">
+                <div className="flex justify-between font-mono-tabular text-[10px] text-[var(--text-muted)]">
                   <span>Repel force</span>
                   <span>{Math.round(forces.repelForce)}</span>
                 </div>
@@ -2341,7 +2354,7 @@ export function ObsidianForceGraph({
                 />
               </label>
               <label className="block space-y-1">
-                <div className="flex justify-between font-mono-tabular text-[10px] text-[#8e8e93]">
+                <div className="flex justify-between font-mono-tabular text-[10px] text-[var(--text-muted)]">
                   <span>Link distance</span>
                   <span>{Math.round(forces.linkDistance)}</span>
                 </div>
@@ -2370,7 +2383,7 @@ export function ObsidianForceGraph({
       {/* Transient new-nodes arrival badge */}
       {recentNewCount > 0 && (
         <div className="pointer-events-none absolute top-3 left-1/2 z-20 -translate-x-1/2">
-          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#facc15]/40 bg-[#0e0e12]/92 px-3 py-1 font-mono text-[11px] font-medium text-[#fde047] shadow-lg">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-[#facc15]/40 bg-[var(--surface-1)]/92 px-3 py-1 font-mono text-[11px] font-medium text-[#fde047] shadow-lg">
             <span className="size-1.5 rounded-full bg-[#d9bf76]" />
             +{recentNewCount} new {recentNewCount === 1 ? "node" : "nodes"} added since last visit
           </span>
@@ -2379,7 +2392,7 @@ export function ObsidianForceGraph({
 
       {/* Bottom subtle interaction hint */}
       <div className="pointer-events-none absolute bottom-3 left-3 z-10 hidden sm:block">
-        <span className="rounded border border-white/[0.08] bg-[#0e0e12]/88 px-2 py-0.5 font-mono text-[10px] text-[#52525b]">
+        <span className="rounded border border-[var(--border-subtle)] bg-[var(--surface-1)]/88 px-2 py-0.5 font-mono text-[10px] text-[#52525b]">
           Drag nodes · Scroll zoom · Click to inspect
         </span>
       </div>

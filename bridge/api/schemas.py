@@ -275,7 +275,14 @@ class ChatMessageItem(BaseModel):
     role: str
     content: str = Field(default="", max_length=64000)
     id: str | None = Field(default=None, max_length=120)
+    created_at: str | None = Field(default=None, max_length=64)
     created_at_ms: int | None = Field(default=None, ge=0, le=9_999_999_999_999)
+    updated_at: str | None = Field(default=None, max_length=64)
+    updated_at_ms: int | None = Field(default=None, ge=0, le=9_999_999_999_999)
+    recorded_at_ms: int | None = Field(default=None, ge=0, le=9_999_999_999_999)
+    timezone: str | None = Field(default=None, max_length=64)
+    sequence: int | None = Field(default=None, ge=1)
+    source_surface: str | None = Field(default=None, max_length=64)
 
     @field_validator("role")
     @classmethod
@@ -308,6 +315,17 @@ class ChatStreamRequest(BaseModel):
     is_regenerate: bool = False
     model: str | None = Field(default=None, max_length=120)
     attachments: list[ChatAttachmentItem] = Field(default_factory=list, max_length=6)
+    client_surface: Literal[
+        "web",
+        "aoi_web",
+        "desktop_notch",
+        "friday_notch",
+        "desktop_mascot",
+        "friday_desktop",
+        "telegram",
+    ] = "web"
+    device_id: str | None = Field(default=None, max_length=96)
+    persist_to_thread: bool = False
     selected_context: ChatContextSelection | None = None
 
 

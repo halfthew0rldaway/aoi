@@ -516,20 +516,20 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
   return (
     <div className="flex h-full min-h-0 w-full flex-1 flex-col gap-3.5 p-4 sm:p-5 lg:overflow-hidden lg:px-7">
       {/* Header & Security Health Strip */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-[#0e0e12] px-4 py-3.5">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-4 py-3.5">
         <div className="flex items-center gap-3.5">
           <div className="flex size-11 items-center justify-center rounded-xl border border-emerald-500/25 bg-emerald-500/10 text-emerald-400">
             <KeyRound className="size-5" />
           </div>
           <div>
             <div className="flex items-center gap-2.5">
-              <h1 className="text-lg font-semibold text-[#ededec]">Credentials Vault</h1>
+              <h1 className="text-lg font-semibold text-[var(--text-primary)]">Credentials Vault</h1>
               <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[11px] text-emerald-300">
                 <ShieldCheck className="size-3.5" />
                 {status?.encryption_backend ?? "encrypted"}
               </span>
             </div>
-            <p className="mt-0.5 text-[13px] text-[#8e8e93]">
+            <p className="mt-0.5 text-[13px] text-[var(--text-muted)]">
               Encrypted at rest · Zero-leak list API · Auto-hide 30s · Secret version history · Isolated from LLM chat
             </p>
           </div>
@@ -539,7 +539,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
           <button
             type="button"
             onClick={() => void openAuditDrawer()}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#141419] px-3.5 text-[13px] text-[#c7c7cc] hover:border-white/[0.22] hover:text-white"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-2)] px-3.5 text-[13px] text-[var(--text-secondary)] hover:border-white/[0.22] hover:text-[var(--text-primary)]"
           >
             <History className="size-4" />
             <span>Audit Log</span>
@@ -550,7 +550,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
               setBackupMsg(null);
               setBackupOpen(true);
             }}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#141419] px-3.5 text-[13px] text-[#c7c7cc] hover:border-white/[0.22] hover:text-white"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-2)] px-3.5 text-[13px] text-[var(--text-secondary)] hover:border-white/[0.22] hover:text-[var(--text-primary)]"
           >
             <Download className="size-4" />
             <span>Encrypted Backup</span>
@@ -569,12 +569,12 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
       {/* Health Warnings */}
       {status && (
         <div className="grid shrink-0 grid-cols-2 gap-2.5 sm:grid-cols-5">
-          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-3.5 py-2.5">
-            <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">Active Items</div>
-            <div className="mt-0.5 font-mono text-xl font-semibold text-[#ededec]">{status.total_active}</div>
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3.5 py-2.5">
+            <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Active Items</div>
+            <div className="mt-0.5 font-mono text-xl font-semibold text-[var(--text-primary)]">{status.total_active}</div>
           </div>
-          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-3.5 py-2.5">
-            <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">Expiring / Expired</div>
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3.5 py-2.5">
+            <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Expiring / Expired</div>
             <div
               className={`mt-0.5 font-mono text-xl font-semibold ${
                 status.health.expired + status.health.expiring_soon > 0 ? "text-amber-400" : "text-emerald-400"
@@ -583,8 +583,8 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
               {status.health.expired + status.health.expiring_soon}
             </div>
           </div>
-          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-3.5 py-2.5">
-            <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">Rotation Overdue</div>
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3.5 py-2.5">
+            <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Rotation Overdue</div>
             <div
               className={`mt-0.5 font-mono text-xl font-semibold ${
                 status.health.rotation_overdue > 0 ? "text-amber-400" : "text-emerald-400"
@@ -593,8 +593,8 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
               {status.health.rotation_overdue}
             </div>
           </div>
-          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-3.5 py-2.5">
-            <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">Weak / Reused PW</div>
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3.5 py-2.5">
+            <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Weak / Reused PW</div>
             <div
               className={`mt-0.5 font-mono text-xl font-semibold ${
                 status.health.weak_passwords + status.health.reused_passwords > 0 ? "text-rose-400" : "text-emerald-400"
@@ -603,9 +603,9 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
               {status.health.weak_passwords} / {status.health.reused_passwords}
             </div>
           </div>
-          <div className="rounded-xl border border-white/[0.08] bg-[#0e0e12] px-3.5 py-2.5">
-            <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">Trash (Recoverable)</div>
-            <div className="mt-0.5 font-mono text-xl font-semibold text-[#c7c7cc]">{status.trash_count}</div>
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3.5 py-2.5">
+            <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Trash (Recoverable)</div>
+            <div className="mt-0.5 font-mono text-xl font-semibold text-[var(--text-secondary)]">{status.trash_count}</div>
           </div>
         </div>
       )}
@@ -616,7 +616,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
             <AlertTriangle className="size-4 shrink-0" />
             <span>{error}</span>
           </div>
-          <button type="button" onClick={() => setError(null)} className="text-rose-300 hover:text-white">
+          <button type="button" onClick={() => setError(null)} className="text-rose-300 hover:text-[var(--text-primary)]">
             <X className="size-3.5" />
           </button>
         </div>
@@ -625,20 +625,20 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
       {/* Search & Filters */}
       <div className="flex shrink-0 flex-wrap items-center gap-2">
         <div className="relative min-w-[260px] flex-1">
-          <Search className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-[#8e8e93]" />
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-[var(--text-muted)]" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search title, IP, email, username, provider, tag..."
-            className="h-10 w-full rounded-lg border border-white/[0.1] bg-[#0e0e12] pl-10 pr-3.5 text-[13px] text-[#ededec] placeholder:text-[#636366] focus:border-emerald-500/50 focus:outline-none"
+            className="h-10 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] pl-10 pr-3.5 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-emerald-500/50 focus:outline-none"
           />
         </div>
         <select
           aria-label="Category filter"
           value={category}
           onChange={(e) => setCategory(e.target.value)}
-          className="h-10 rounded-lg border border-white/[0.1] bg-[#0e0e12] px-3 text-[13px] text-[#ededec]"
+          className="h-10 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 text-[13px] text-[var(--text-primary)]"
         >
           <option value="all">All Categories</option>
           {Object.entries(CATEGORY_META).map(([key, meta]) => (
@@ -651,7 +651,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
           aria-label="Environment filter"
           value={environment}
           onChange={(e) => setEnvironment(e.target.value)}
-          className="h-10 rounded-lg border border-white/[0.1] bg-[#0e0e12] px-3 text-[13px] text-[#ededec]"
+          className="h-10 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 text-[13px] text-[var(--text-primary)]"
         >
           <option value="all">All Envs</option>
           <option value="prod">prod</option>
@@ -666,7 +666,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
           className={`inline-flex h-10 items-center gap-1.5 rounded-lg border px-3 text-[13px] ${
             onlyPinned
               ? "border-amber-500/40 bg-amber-500/15 text-amber-200"
-              : "border-white/[0.1] bg-[#0e0e12] text-[#8e8e93] hover:text-white"
+              : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
           }`}
         >
           <Pin className="size-3.5" />
@@ -678,7 +678,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
           className={`inline-flex h-10 items-center gap-1.5 rounded-lg border px-3 text-[13px] ${
             showTrash
               ? "border-rose-500/40 bg-rose-500/15 text-rose-200"
-              : "border-white/[0.1] bg-[#0e0e12] text-[#8e8e93] hover:text-white"
+              : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
           }`}
         >
           <Trash2 className="size-3.5" />
@@ -688,7 +688,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
           type="button"
           onClick={() => void loadVault()}
           aria-label="Refresh vault"
-          className="flex size-10 items-center justify-center rounded-lg border border-white/[0.1] bg-[#0e0e12] text-[#8e8e93] hover:text-white"
+          className="flex size-10 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
         >
           <RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} />
         </button>
@@ -697,16 +697,16 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
       {/* Main Split View: Independent Scroll List + Independent Scroll Inspector */}
       <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-12 lg:overflow-hidden">
         {/* Left List */}
-        <div className="flex min-h-0 flex-col gap-2.5 overflow-hidden rounded-xl border border-white/[0.08] bg-[#0e0e12] p-3.5 lg:col-span-5 xl:col-span-4">
+        <div className="flex min-h-0 flex-col gap-2.5 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-3.5 lg:col-span-5 xl:col-span-4">
           <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1">
           {!loading && items.length === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-3.5 rounded-lg border border-dashed border-white/[0.12] bg-[#09090b]/60 p-8 text-center">
-              <Lock className="size-10 text-[#636366]" />
+            <div className="flex flex-1 flex-col items-center justify-center gap-3.5 rounded-lg border border-dashed border-[var(--border-default)] bg-[var(--bg-base)]/60 p-8 text-center">
+              <Lock className="size-10 text-[var(--text-muted)]" />
               <div>
-                <p className="text-sm font-semibold text-[#ededec]">
+                <p className="text-sm font-semibold text-[var(--text-primary)]">
                   {showTrash ? "Trash is empty" : "No credentials stored yet"}
                 </p>
-                <p className="mt-1.5 max-w-xs text-[13px] leading-relaxed text-[#8e8e93]">
+                <p className="mt-1.5 max-w-xs text-[13px] leading-relaxed text-[var(--text-muted)]">
                   Store VPS IPs, SSH keys, emails, API tokens, DB URIs, domains, or any custom secret — encrypted at rest.
                 </p>
               </div>
@@ -734,19 +734,19 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                   className={`flex w-full items-start justify-between gap-3 rounded-lg border p-3 text-left transition-colors ${
                     active
                       ? "border-emerald-500/40 bg-[#14171a]"
-                      : "border-white/[0.08] bg-[#0e0e12] hover:border-white/[0.18]"
+                      : "border-[var(--border-subtle)] bg-[var(--surface-1)] hover:border-[var(--border-default)]"
                   }`}
                 >
                   <div className="flex min-w-0 items-start gap-2.5">
-                    <div className={`mt-0.5 rounded-md border border-white/[0.08] bg-[#141419] p-1.5 ${meta.accent}`}>
+                    <div className={`mt-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-2)] p-1.5 ${meta.accent}`}>
                       <Icon className="size-4" />
                     </div>
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
-                        <span className="truncate text-xs font-medium text-[#ededec]">{item.title}</span>
+                        <span className="truncate text-xs font-medium text-[var(--text-primary)]">{item.title}</span>
                         {item.pinned && <Pin className="size-3 shrink-0 text-amber-400" />}
                       </div>
-                      <div className="mt-0.5 truncate font-mono text-[11px] text-[#8e8e93]">
+                      <div className="mt-0.5 truncate font-mono text-[11px] text-[var(--text-muted)]">
                         {item.host || item.tailscale_ip || item.email || item.username || item.provider || meta.label}
                       </div>
                       <div className="mt-1.5 flex flex-wrap items-center gap-1">
@@ -754,7 +754,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                           {item.environment}
                         </span>
                         {item.has_secret && (
-                          <span className="rounded border border-white/[0.1] bg-[#141419] px-1.5 py-0.5 font-mono text-[10px] text-[#a1a1aa]">
+                          <span className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
                             {item.secret_keys.length} secret{item.secret_keys.length > 1 ? "s" : ""}
                           </span>
                         )}
@@ -777,7 +777,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
           )}
           </div>
           {items.length > VAULT_PAGE_SIZE && (
-            <div className="flex shrink-0 items-center justify-between border-t border-white/[0.08] pt-2.5 font-mono text-[11px] text-[#8e8e93]">
+            <div className="flex shrink-0 items-center justify-between border-t border-[var(--border-subtle)] pt-2.5 font-mono text-[11px] text-[var(--text-muted)]">
               <span>
                 {(safeVaultPage - 1) * VAULT_PAGE_SIZE + 1}–{Math.min(safeVaultPage * VAULT_PAGE_SIZE, items.length)} of {items.length}
               </span>
@@ -786,18 +786,18 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                   type="button"
                   disabled={safeVaultPage <= 1}
                   onClick={() => setListPage((p) => Math.max(1, p - 1))}
-                  className="rounded border border-white/[0.1] bg-[#141419] px-2 py-1 text-[#ededec] hover:border-white/[0.25] disabled:cursor-not-allowed disabled:opacity-40"
+                  className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2 py-1 text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   Prev
                 </button>
-                <span className="px-1 text-[#c7c7cc]">
+                <span className="px-1 text-[var(--text-secondary)]">
                   {safeVaultPage}/{totalVaultPages}
                 </span>
                 <button
                   type="button"
                   disabled={safeVaultPage >= totalVaultPages}
                   onClick={() => setListPage((p) => Math.min(totalVaultPages, p + 1))}
-                  className="rounded border border-white/[0.1] bg-[#141419] px-2 py-1 text-[#ededec] hover:border-white/[0.25] disabled:cursor-not-allowed disabled:opacity-40"
+                  className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2 py-1 text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   Next
                 </button>
@@ -807,28 +807,28 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
         </div>
 
         {/* Right Detail Inspector */}
-        <div className="flex min-h-0 flex-col overflow-y-auto rounded-xl border border-white/[0.08] bg-[#0e0e12] p-5 lg:col-span-7 xl:col-span-8">
+        <div className="flex min-h-0 flex-col overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-5 lg:col-span-7 xl:col-span-8">
           {!selectedItem ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-sm text-[#636366]">
+            <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-sm text-[var(--text-muted)]">
               <ShieldCheck className="size-9 text-[#3f3f46]" />
               <p>Select a credential to inspect metadata or reveal encrypted secrets.</p>
             </div>
           ) : (
             <div className="flex flex-col gap-4">
               {/* Top Bar */}
-              <div className="flex flex-wrap items-start justify-between gap-2 border-b border-white/[0.08] pb-3">
+              <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
                 <div>
                   <div className="flex items-center gap-2">
-                    <h2 className="text-sm font-semibold text-[#ededec]">{selectedItem.title}</h2>
+                    <h2 className="text-sm font-semibold text-[var(--text-primary)]">{selectedItem.title}</h2>
                     <span className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${ENV_BADGE[selectedItem.environment]}`}>
                       {selectedItem.environment}
                     </span>
-                    <span className="rounded border border-white/[0.1] bg-[#141419] px-1.5 py-0.5 font-mono text-[10px] text-[#8e8e93]">
+                    <span className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
                       {CATEGORY_META[selectedItem.category]?.label ?? selectedItem.category}
                     </span>
                   </div>
                   {selectedItem.provider && (
-                    <p className="mt-0.5 text-xs text-[#8e8e93]">{selectedItem.provider}</p>
+                    <p className="mt-0.5 text-xs text-[var(--text-muted)]">{selectedItem.provider}</p>
                   )}
                 </div>
 
@@ -838,7 +838,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                       <button
                         type="button"
                         onClick={() => void handleTogglePin(selectedItem)}
-                        className="rounded border border-white/[0.1] bg-[#141419] p-1.5 text-[#8e8e93] hover:text-amber-300"
+                        className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] p-1.5 text-[var(--text-muted)] hover:text-amber-300"
                         title={selectedItem.pinned ? "Unpin" : "Pin"}
                       >
                         <Pin className="size-3.5" />
@@ -846,7 +846,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                       <button
                         type="button"
                         onClick={() => void openEditModal(selectedItem)}
-                        className="inline-flex items-center gap-1 rounded border border-white/[0.1] bg-[#141419] px-2.5 py-1.5 text-xs text-[#ededec] hover:border-white/[0.25]"
+                        className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] hover:border-[var(--border-strong)]"
                       >
                         <Edit3 className="size-3.5" />
                         <span>Edit</span>
@@ -917,16 +917,16 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                   .map(([label, val]) => (
                     <div
                       key={label}
-                      className="flex items-center justify-between gap-2 rounded-md border border-white/[0.06] bg-[#141419] px-3 py-2"
+                      className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-2)] px-3 py-2"
                     >
                       <div className="min-w-0">
-                        <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">{label}</div>
-                        <div className="truncate font-mono text-xs text-[#ededec]">{val}</div>
+                        <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">{label}</div>
+                        <div className="truncate font-mono text-xs text-[var(--text-primary)]">{val}</div>
                       </div>
                       <button
                         type="button"
                         onClick={() => void copyValue(label, val)}
-                        className="shrink-0 rounded p-1 text-[#8e8e93] hover:bg-white/[0.06] hover:text-white"
+                        className="shrink-0 rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
                         title={`Copy ${label}`}
                       >
                         {copiedKey === label ? <Check className="size-3.5 text-emerald-400" /> : <Copy className="size-3.5" />}
@@ -935,16 +935,16 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                   ))}
 
                 {selectedItem.url && (
-                  <div className="flex items-center justify-between gap-2 rounded-md border border-white/[0.06] bg-[#141419] px-3 py-2 sm:col-span-2">
+                  <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-2)] px-3 py-2 sm:col-span-2">
                     <div className="min-w-0">
-                      <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">URL / Console</div>
+                      <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">URL / Console</div>
                       <div className="truncate font-mono text-xs text-sky-300">{selectedItem.url}</div>
                     </div>
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
                         onClick={() => void copyValue("url", selectedItem.url)}
-                        className="rounded p-1 text-[#8e8e93] hover:bg-white/[0.06] hover:text-white"
+                        className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
                       >
                         {copiedKey === "url" ? <Check className="size-3.5 text-emerald-400" /> : <Copy className="size-3.5" />}
                       </button>
@@ -952,7 +952,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                         href={selectedItem.url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="rounded p-1 text-[#8e8e93] hover:bg-white/[0.06] hover:text-sky-300"
+                        className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-sky-300"
                       >
                         <ExternalLink className="size-3.5" />
                       </a>
@@ -963,16 +963,16 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                 {(selectedItem.public_fields ?? []).map((f) => (
                   <div
                     key={f.label}
-                    className="flex items-center justify-between gap-2 rounded-md border border-white/[0.06] bg-[#141419] px-3 py-2"
+                    className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-2)] px-3 py-2"
                   >
                     <div className="min-w-0">
-                      <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">{f.label}</div>
-                      <div className="truncate font-mono text-xs text-[#ededec]">{f.value}</div>
+                      <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">{f.label}</div>
+                      <div className="truncate font-mono text-xs text-[var(--text-primary)]">{f.value}</div>
                     </div>
                     <button
                       type="button"
                       onClick={() => void copyValue(`pub:${f.label}`, f.value)}
-                      className="shrink-0 rounded p-1 text-[#8e8e93] hover:bg-white/[0.06] hover:text-white"
+                      className="shrink-0 rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
                     >
                       {copiedKey === `pub:${f.label}` ? <Check className="size-3.5 text-emerald-400" /> : <Copy className="size-3.5" />}
                     </button>
@@ -981,11 +981,11 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
               </div>
 
               {/* Encrypted Secrets Box */}
-              <div className="rounded-lg border border-white/[0.1] bg-[#0a0a0d] p-3">
+              <div className="rounded-lg border border-[var(--border-subtle)] bg-[#0a0a0d] p-3">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <Lock className="size-3.5 text-emerald-400" />
-                    <span className="text-xs font-medium text-[#ededec]">
+                    <span className="text-xs font-medium text-[var(--text-primary)]">
                       Encrypted Secrets ({selectedItem.secret_keys.length})
                     </span>
                     {revealSecondsLeft > 0 && (
@@ -1012,13 +1012,13 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                 </div>
 
                 {!selectedItem.has_secret ? (
-                  <p className="mt-2 text-xs text-[#636366]">No secret fields stored on this item.</p>
+                  <p className="mt-2 text-xs text-[var(--text-muted)]">No secret fields stored on this item.</p>
                 ) : !revealed ? (
                   <div className="mt-2.5 flex flex-wrap gap-1.5">
                     {selectedItem.secret_keys.map((k) => (
                       <span
                         key={k}
-                        className="rounded border border-white/[0.08] bg-[#141419] px-2 py-1 font-mono text-[11px] text-[#8e8e93]"
+                        className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2 py-1 font-mono text-[11px] text-[var(--text-muted)]"
                       >
                         {SECRET_LABELS[k] ?? k.replace(/^custom:/, "")}: ••••••••••••
                       </span>
@@ -1031,20 +1031,20 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                       .map(([k, v]) => (
                         <div
                           key={k}
-                          className="flex items-start justify-between gap-2 rounded border border-emerald-500/20 bg-[#141419] p-2.5"
+                          className="flex items-start justify-between gap-2 rounded border border-emerald-500/20 bg-[var(--surface-2)] p-2.5"
                         >
                           <div className="min-w-0 flex-1">
                             <div className="text-[10px] uppercase tracking-wider text-emerald-300/80">
                               {SECRET_LABELS[k] ?? k}
                             </div>
-                            <pre className="mt-0.5 max-h-36 overflow-auto whitespace-pre-wrap break-all font-mono text-xs text-[#ededec]">
+                            <pre className="mt-0.5 max-h-36 overflow-auto whitespace-pre-wrap break-all font-mono text-xs text-[var(--text-primary)]">
                               {String(v)}
                             </pre>
                           </div>
                           <button
                             type="button"
                             onClick={() => void copyValue(`sec:${k}`, String(v), true)}
-                            className="shrink-0 rounded border border-white/[0.1] bg-[#0e0e12] px-2 py-1 text-[11px] text-[#c7c7cc] hover:text-white"
+                            className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                             title="Copy (auto-clears clipboard in 30s)"
                           >
                             {copiedKey === `sec:${k}` ? "Copied (30s)" : "Copy"}
@@ -1055,18 +1055,18 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                     {(revealed.secrets.custom_fields ?? []).map((cf) => (
                       <div
                         key={cf.label}
-                        className="flex items-start justify-between gap-2 rounded border border-emerald-500/20 bg-[#141419] p-2.5"
+                        className="flex items-start justify-between gap-2 rounded border border-emerald-500/20 bg-[var(--surface-2)] p-2.5"
                       >
                         <div className="min-w-0 flex-1">
                           <div className="text-[10px] uppercase tracking-wider text-emerald-300/80">{cf.label}</div>
-                          <pre className="mt-0.5 max-h-28 overflow-auto whitespace-pre-wrap break-all font-mono text-xs text-[#ededec]">
+                          <pre className="mt-0.5 max-h-28 overflow-auto whitespace-pre-wrap break-all font-mono text-xs text-[var(--text-primary)]">
                             {cf.value}
                           </pre>
                         </div>
                         <button
                           type="button"
                           onClick={() => void copyValue(`sec:c:${cf.label}`, cf.value, true)}
-                          className="shrink-0 rounded border border-white/[0.1] bg-[#0e0e12] px-2 py-1 text-[11px] text-[#c7c7cc] hover:text-white"
+                          className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                         >
                           {copiedKey === `sec:c:${cf.label}` ? "Copied (30s)" : "Copy"}
                         </button>
@@ -1075,8 +1075,8 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
 
                     {/* Version History Recovery */}
                     {revealed.history.length > 0 && (
-                      <div className="mt-2 border-t border-white/[0.08] pt-2">
-                        <div className="text-[11px] font-medium text-[#8e8e93]">
+                      <div className="mt-2 border-t border-[var(--border-subtle)] pt-2">
+                        <div className="text-[11px] font-medium text-[var(--text-muted)]">
                           Previous Secret Versions ({revealed.history.length}) — click to recover
                         </div>
                         <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -1085,14 +1085,14 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                               key={h.version_id}
                               type="button"
                               onClick={() => void handleRevealHistory(selectedItem.id, h.version_id)}
-                              className="rounded border border-white/[0.1] bg-[#141419] px-2 py-1 font-mono text-[10px] text-[#c7c7cc] hover:border-amber-500/40 hover:text-amber-200"
+                              className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2 py-1 font-mono text-[10px] text-[var(--text-secondary)] hover:border-amber-500/40 hover:text-amber-200"
                             >
                               v#{h.version_id} · {h.created_at.slice(0, 16).replace("T", " ")}
                             </button>
                           ))}
                         </div>
                         {historyPreview && (
-                          <pre className="mt-2 max-h-32 overflow-auto rounded border border-amber-500/30 bg-[#141419] p-2 font-mono text-[11px] text-amber-200">
+                          <pre className="mt-2 max-h-32 overflow-auto rounded border border-amber-500/30 bg-[var(--surface-2)] p-2 font-mono text-[11px] text-amber-200">
                             {JSON.stringify(historyPreview.secrets, null, 2)}
                           </pre>
                         )}
@@ -1104,9 +1104,9 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
 
               {/* Notes & Tags */}
               {selectedItem.notes && (
-                <div className="rounded-md border border-white/[0.06] bg-[#141419] p-3">
-                  <div className="text-[10px] uppercase tracking-wider text-[#8e8e93]">Notes</div>
-                  <p className="mt-1 whitespace-pre-wrap text-xs text-[#c7c7cc]">{selectedItem.notes}</p>
+                <div className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-2)] p-3">
+                  <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Notes</div>
+                  <p className="mt-1 whitespace-pre-wrap text-xs text-[var(--text-secondary)]">{selectedItem.notes}</p>
                 </div>
               )}
 
@@ -1115,7 +1115,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                   {selectedItem.tags.map((t) => (
                     <span
                       key={t}
-                      className="rounded-full border border-white/[0.08] bg-[#141419] px-2 py-0.5 font-mono text-[10px] text-[#a1a1aa]"
+                      className="rounded-full border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]"
                     >
                       #{t}
                     </span>
@@ -1129,19 +1129,19 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
 
       {/* Add / Edit Modal */}
       {formOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay-backdrop)] p-4 backdrop-blur-xs">
           <form
             onSubmit={(e) => void handleSaveForm(e)}
-            className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-white/[0.12] bg-[#0e0e12]"
+            className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-1)]"
           >
-            <div className="flex items-center justify-between border-b border-white/[0.08] px-4 py-3">
+            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
               <div className="flex items-center gap-2">
                 <KeyRound className="size-4 text-emerald-400" />
-                <h3 className="text-sm font-semibold text-[#ededec]">
+                <h3 className="text-sm font-semibold text-[var(--text-primary)]">
                   {form.id ? "Edit Credential" : "Add New Credential"}
                 </h3>
               </div>
-              <button type="button" onClick={() => setFormOpen(false)} className="text-[#8e8e93] hover:text-white">
+              <button type="button" onClick={() => setFormOpen(false)} className="text-[var(--text-muted)] hover:text-[var(--text-primary)]">
                 <X className="size-4" />
               </button>
             </div>
@@ -1149,21 +1149,21 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
             <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-4 text-xs">
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="flex flex-col gap-1">
-                  <span className="text-[#8e8e93]">Title *</span>
+                  <span className="text-[var(--text-muted)]">Title *</span>
                   <input
                     required
                     value={form.title}
                     onChange={(e) => setForm({ ...form, title: e.target.value })}
                     placeholder="e.g. Oracle Batam 12GB / Gmail Utama / OpenAI API"
-                    className="rounded border border-white/[0.12] bg-[#141419] px-2.5 py-1.5 text-[#ededec]"
+                    className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 py-1.5 text-[var(--text-primary)]"
                   />
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-[#8e8e93]">Category</span>
+                  <span className="text-[var(--text-muted)]">Category</span>
                   <select
                     value={form.category}
                     onChange={(e) => setForm({ ...form, category: e.target.value as VaultCategory })}
-                    className="rounded border border-white/[0.12] bg-[#141419] px-2.5 py-1.5 text-[#ededec]"
+                    className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 py-1.5 text-[var(--text-primary)]"
                   >
                     {Object.entries(CATEGORY_META).map(([k, m]) => (
                       <option key={k} value={k}>
@@ -1173,20 +1173,20 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                   </select>
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-[#8e8e93]">Provider / Service</span>
+                  <span className="text-[var(--text-muted)]">Provider / Service</span>
                   <input
                     value={form.provider}
                     onChange={(e) => setForm({ ...form, provider: e.target.value })}
                     placeholder="Oracle Cloud, Google, Tencent, GitHub..."
-                    className="rounded border border-white/[0.12] bg-[#141419] px-2.5 py-1.5 text-[#ededec]"
+                    className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 py-1.5 text-[var(--text-primary)]"
                   />
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-[#8e8e93]">Environment</span>
+                  <span className="text-[var(--text-muted)]">Environment</span>
                   <select
                     value={form.environment}
                     onChange={(e) => setForm({ ...form, environment: e.target.value as VaultEnvironment })}
-                    className="rounded border border-white/[0.12] bg-[#141419] px-2.5 py-1.5 text-[#ededec]"
+                    className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 py-1.5 text-[var(--text-primary)]"
                   >
                     <option value="prod">prod</option>
                     <option value="staging">staging</option>
@@ -1196,66 +1196,66 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                   </select>
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-[#8e8e93]">Username / SSH User</span>
+                  <span className="text-[var(--text-muted)]">Username / SSH User</span>
                   <input
                     value={form.username}
                     onChange={(e) => setForm({ ...form, username: e.target.value })}
                     placeholder="ubuntu / root / bleu"
-                    className="rounded border border-white/[0.12] bg-[#141419] px-2.5 py-1.5 font-mono text-[#ededec]"
+                    className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 py-1.5 font-mono text-[var(--text-primary)]"
                   />
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-[#8e8e93]">Email</span>
+                  <span className="text-[var(--text-muted)]">Email</span>
                   <input
                     value={form.email}
                     onChange={(e) => setForm({ ...form, email: e.target.value })}
                     placeholder="user@example.com"
-                    className="rounded border border-white/[0.12] bg-[#141419] px-2.5 py-1.5 font-mono text-[#ededec]"
+                    className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 py-1.5 font-mono text-[var(--text-primary)]"
                   />
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-[#8e8e93]">Public IP / Hostname</span>
+                  <span className="text-[var(--text-muted)]">Public IP / Hostname</span>
                   <input
                     value={form.host}
                     onChange={(e) => setForm({ ...form, host: e.target.value })}
                     placeholder="168.110.201.48"
-                    className="rounded border border-white/[0.12] bg-[#141419] px-2.5 py-1.5 font-mono text-[#ededec]"
+                    className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 py-1.5 font-mono text-[var(--text-primary)]"
                   />
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-[#8e8e93]">Tailscale IP</span>
+                  <span className="text-[var(--text-muted)]">Tailscale IP</span>
                   <input
                     value={form.tailscale_ip}
                     onChange={(e) => setForm({ ...form, tailscale_ip: e.target.value })}
                     placeholder="100.103.133.90"
-                    className="rounded border border-white/[0.12] bg-[#141419] px-2.5 py-1.5 font-mono text-[#ededec]"
+                    className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 py-1.5 font-mono text-[var(--text-primary)]"
                   />
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-[#8e8e93]">Private IP</span>
+                  <span className="text-[var(--text-muted)]">Private IP</span>
                   <input
                     value={form.private_ip}
                     onChange={(e) => setForm({ ...form, private_ip: e.target.value })}
                     placeholder="10.0.0.224"
-                    className="rounded border border-white/[0.12] bg-[#141419] px-2.5 py-1.5 font-mono text-[#ededec]"
+                    className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 py-1.5 font-mono text-[var(--text-primary)]"
                   />
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-[#8e8e93]">Port</span>
+                  <span className="text-[var(--text-muted)]">Port</span>
                   <input
                     value={form.port}
                     onChange={(e) => setForm({ ...form, port: e.target.value })}
                     placeholder="22 / 5432 / 443"
-                    className="rounded border border-white/[0.12] bg-[#141419] px-2.5 py-1.5 font-mono text-[#ededec]"
+                    className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 py-1.5 font-mono text-[var(--text-primary)]"
                   />
                 </label>
                 <label className="flex flex-col gap-1 sm:col-span-2">
-                  <span className="text-[#8e8e93]">URL / Console Link</span>
+                  <span className="text-[var(--text-muted)]">URL / Console Link</span>
                   <input
                     value={form.url}
                     onChange={(e) => setForm({ ...form, url: e.target.value })}
                     placeholder="https://..."
-                    className="rounded border border-white/[0.12] bg-[#141419] px-2.5 py-1.5 font-mono text-[#ededec]"
+                    className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 py-1.5 font-mono text-[var(--text-primary)]"
                   />
                 </label>
               </div>
@@ -1269,7 +1269,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                 <div className="grid grid-cols-1 gap-2.5">
                   <div className="flex flex-col gap-1">
                     <div className="flex items-center justify-between">
-                      <span className="text-[#8e8e93]">Password</span>
+                      <span className="text-[var(--text-muted)]">Password</span>
                       <button
                         type="button"
                         onClick={() => void handleGenerateInto("password", "password")}
@@ -1282,13 +1282,13 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                       value={form.password}
                       onChange={(e) => setForm({ ...form, password: e.target.value })}
                       placeholder="Leave empty if key-only"
-                      className="rounded border border-white/[0.12] bg-[#141419] px-2.5 py-1.5 font-mono text-[#ededec]"
+                      className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 py-1.5 font-mono text-[var(--text-primary)]"
                     />
                   </div>
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                     <div className="flex flex-col gap-1">
                       <div className="flex items-center justify-between">
-                        <span className="text-[#8e8e93]">API Key</span>
+                        <span className="text-[var(--text-muted)]">API Key</span>
                         <button
                           type="button"
                           onClick={() => void handleGenerateInto("api_key", "urlsafe")}
@@ -1300,12 +1300,12 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                       <input
                         value={form.api_key}
                         onChange={(e) => setForm({ ...form, api_key: e.target.value })}
-                        className="rounded border border-white/[0.12] bg-[#141419] px-2.5 py-1.5 font-mono text-[#ededec]"
+                        className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 py-1.5 font-mono text-[var(--text-primary)]"
                       />
                     </div>
                     <div className="flex flex-col gap-1">
                       <div className="flex items-center justify-between">
-                        <span className="text-[#8e8e93]">Token / Secret</span>
+                        <span className="text-[var(--text-muted)]">Token / Secret</span>
                         <button
                           type="button"
                           onClick={() => void handleGenerateInto("token", "hex")}
@@ -1317,44 +1317,44 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                       <input
                         value={form.token}
                         onChange={(e) => setForm({ ...form, token: e.target.value })}
-                        className="rounded border border-white/[0.12] bg-[#141419] px-2.5 py-1.5 font-mono text-[#ededec]"
+                        className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 py-1.5 font-mono text-[var(--text-primary)]"
                       />
                     </div>
                   </div>
                   <label className="flex flex-col gap-1">
-                    <span className="text-[#8e8e93]">Connection String / DB URI</span>
+                    <span className="text-[var(--text-muted)]">Connection String / DB URI</span>
                     <input
                       value={form.connection_string}
                       onChange={(e) => setForm({ ...form, connection_string: e.target.value })}
                       placeholder="postgresql://user:pass@host:5432/db"
-                      className="rounded border border-white/[0.12] bg-[#141419] px-2.5 py-1.5 font-mono text-[#ededec]"
+                      className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 py-1.5 font-mono text-[var(--text-primary)]"
                     />
                   </label>
                   <label className="flex flex-col gap-1">
-                    <span className="text-[#8e8e93]">Private Key / PEM / Recovery Codes</span>
+                    <span className="text-[var(--text-muted)]">Private Key / PEM / Recovery Codes</span>
                     <textarea
                       rows={3}
                       value={form.private_key}
                       onChange={(e) => setForm({ ...form, private_key: e.target.value })}
                       placeholder="-----BEGIN OPENSSH PRIVATE KEY----- ..."
-                      className="rounded border border-white/[0.12] bg-[#141419] px-2.5 py-1.5 font-mono text-[#ededec]"
+                      className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 py-1.5 font-mono text-[var(--text-primary)]"
                     />
                   </label>
                   <label className="flex flex-col gap-1">
-                    <span className="text-[#8e8e93]">2FA / TOTP Secret or Recovery Codes</span>
+                    <span className="text-[var(--text-muted)]">2FA / TOTP Secret or Recovery Codes</span>
                     <input
                       value={form.recovery_codes}
                       onChange={(e) => setForm({ ...form, recovery_codes: e.target.value })}
-                      className="rounded border border-white/[0.12] bg-[#141419] px-2.5 py-1.5 font-mono text-[#ededec]"
+                      className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 py-1.5 font-mono text-[var(--text-primary)]"
                     />
                   </label>
                 </div>
               </div>
 
               {/* Custom Unlimited Fields */}
-              <div className="rounded-lg border border-white/[0.08] bg-[#141419]/60 p-3">
+              <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-2)]/60 p-3">
                 <div className="mb-2 flex items-center justify-between">
-                  <span className="font-medium text-[#c7c7cc]">Custom Fields (Any Key/Value)</span>
+                  <span className="font-medium text-[var(--text-secondary)]">Custom Fields (Any Key/Value)</span>
                   <button
                     type="button"
                     onClick={() =>
@@ -1363,7 +1363,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                         custom_fields: [...form.custom_fields, { label: "", value: "", is_secret: false }],
                       })
                     }
-                    className="inline-flex items-center gap-1 rounded border border-white/[0.12] px-2 py-0.5 text-[11px] text-[#ededec] hover:bg-white/[0.06]"
+                    className="inline-flex items-center gap-1 rounded border border-[var(--border-default)] px-2 py-0.5 text-[11px] text-[var(--text-primary)] hover:bg-[var(--surface-2)]"
                   >
                     <Plus className="size-3" /> Add Field
                   </button>
@@ -1379,7 +1379,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                           setForm({ ...form, custom_fields: next });
                         }}
                         placeholder="Label (e.g. OCID, Tenant, IMAP)"
-                        className="w-36 rounded border border-white/[0.12] bg-[#0e0e12] px-2 py-1 text-[#ededec]"
+                        className="w-36 rounded border border-[var(--border-default)] bg-[var(--surface-1)] px-2 py-1 text-[var(--text-primary)]"
                       />
                       <input
                         value={cf.value}
@@ -1389,9 +1389,9 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                           setForm({ ...form, custom_fields: next });
                         }}
                         placeholder="Value"
-                        className="min-w-[160px] flex-1 rounded border border-white/[0.12] bg-[#0e0e12] px-2 py-1 font-mono text-[#ededec]"
+                        className="min-w-[160px] flex-1 rounded border border-[var(--border-default)] bg-[var(--surface-1)] px-2 py-1 font-mono text-[var(--text-primary)]"
                       />
-                      <label className="inline-flex items-center gap-1 text-[11px] text-[#8e8e93]">
+                      <label className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)]">
                         <input
                           type="checkbox"
                           checked={cf.is_secret}
@@ -1411,7 +1411,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                             custom_fields: form.custom_fields.filter((_, i) => i !== idx),
                           })
                         }
-                        className="p-1 text-[#8e8e93] hover:text-rose-400"
+                        className="p-1 text-[var(--text-muted)] hover:text-rose-400"
                       >
                         <X className="size-3.5" />
                       </button>
@@ -1423,52 +1423,52 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
               {/* Tags, Expiration, Notes */}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <label className="flex flex-col gap-1">
-                  <span className="text-[#8e8e93]">Tags (comma-separated)</span>
+                  <span className="text-[var(--text-muted)]">Tags (comma-separated)</span>
                   <input
                     value={form.tagsText}
                     onChange={(e) => setForm({ ...form, tagsText: e.target.value })}
                     placeholder="oracle, batam, prod"
-                    className="rounded border border-white/[0.12] bg-[#141419] px-2.5 py-1.5 text-[#ededec]"
+                    className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 py-1.5 text-[var(--text-primary)]"
                   />
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-[#8e8e93]">Expires On (Optional)</span>
+                  <span className="text-[var(--text-muted)]">Expires On (Optional)</span>
                   <input
                     type="date"
                     value={form.expires_at}
                     onChange={(e) => setForm({ ...form, expires_at: e.target.value })}
-                    className="rounded border border-white/[0.12] bg-[#141419] px-2.5 py-1.5 text-[#ededec]"
+                    className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 py-1.5 text-[var(--text-primary)]"
                   />
                 </label>
                 <label className="flex flex-col gap-1">
-                  <span className="text-[#8e8e93]">Rotate Every (Days)</span>
+                  <span className="text-[var(--text-muted)]">Rotate Every (Days)</span>
                   <input
                     type="number"
                     min={0}
                     max={3650}
                     value={form.rotate_every_days}
                     onChange={(e) => setForm({ ...form, rotate_every_days: Number(e.target.value) })}
-                    className="rounded border border-white/[0.12] bg-[#141419] px-2.5 py-1.5 text-[#ededec]"
+                    className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 py-1.5 text-[var(--text-primary)]"
                   />
                 </label>
               </div>
               <label className="flex flex-col gap-1">
-                <span className="text-[#8e8e93]">Non-Secret Notes</span>
+                <span className="text-[var(--text-muted)]">Non-Secret Notes</span>
                 <textarea
                   rows={2}
                   value={form.notes}
                   onChange={(e) => setForm({ ...form, notes: e.target.value })}
                   placeholder="Operational notes, renewal reminders, billing info..."
-                  className="rounded border border-white/[0.12] bg-[#141419] px-2.5 py-1.5 text-[#ededec]"
+                  className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 py-1.5 text-[var(--text-primary)]"
                 />
               </label>
             </div>
 
-            <div className="flex items-center justify-end gap-2 border-t border-white/[0.08] px-4 py-3">
+            <div className="flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] px-4 py-3">
               <button
                 type="button"
                 onClick={() => setFormOpen(false)}
-                className="rounded border border-white/[0.12] px-3 py-1.5 text-xs text-[#c7c7cc] hover:text-white"
+                className="rounded border border-[var(--border-default)] px-3 py-1.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
                 Cancel
               </button>
@@ -1486,33 +1486,33 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
 
       {/* Audit Log Modal */}
       {auditOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs">
-          <div className="flex max-h-[80vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-white/[0.12] bg-[#0e0e12]">
-            <div className="flex items-center justify-between border-b border-white/[0.08] px-4 py-3">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay-backdrop)] p-4 backdrop-blur-xs">
+          <div className="flex max-h-[80vh] w-full max-w-xl flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-1)]">
+            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
               <div className="flex items-center gap-2">
                 <ShieldAlert className="size-4 text-amber-400" />
-                <h3 className="text-sm font-semibold text-[#ededec]">Vault Access Audit Trail</h3>
+                <h3 className="text-sm font-semibold text-[var(--text-primary)]">Vault Access Audit Trail</h3>
               </div>
-              <button type="button" onClick={() => setAuditOpen(false)} className="text-[#8e8e93] hover:text-white">
+              <button type="button" onClick={() => setAuditOpen(false)} className="text-[var(--text-muted)] hover:text-[var(--text-primary)]">
                 <X className="size-4" />
               </button>
             </div>
             <div className="flex-1 overflow-y-auto p-3">
               {auditEvents.length === 0 ? (
-                <p className="p-4 text-center text-xs text-[#636366]">No audit events yet.</p>
+                <p className="p-4 text-center text-xs text-[var(--text-muted)]">No audit events yet.</p>
               ) : (
                 <div className="flex flex-col gap-1.5">
                   {auditEvents.map((ev) => (
                     <div
                       key={ev.id}
-                      className="flex items-center justify-between gap-2 rounded border border-white/[0.06] bg-[#141419] px-3 py-2 text-xs"
+                      className="flex items-center justify-between gap-2 rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-3 py-2 text-xs"
                     >
                       <div className="min-w-0">
                         <span className="font-mono font-semibold text-emerald-300">{ev.action}</span>
-                        {ev.item_title && <span className="ml-2 text-[#ededec]">{ev.item_title}</span>}
-                        {ev.detail && <div className="truncate font-mono text-[10px] text-[#8e8e93]">{ev.detail}</div>}
+                        {ev.item_title && <span className="ml-2 text-[var(--text-primary)]">{ev.item_title}</span>}
+                        {ev.detail && <div className="truncate font-mono text-[10px] text-[var(--text-muted)]">{ev.detail}</div>}
                       </div>
-                      <span className="shrink-0 font-mono text-[10px] text-[#636366]">
+                      <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
                         {ev.created_at.slice(0, 19).replace("T", " ")}
                       </span>
                     </div>
@@ -1526,15 +1526,15 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
 
       {/* Encrypted Backup / Restore Modal */}
       {backupOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-xs">
-          <div className="flex w-full max-w-md flex-col gap-3 rounded-xl border border-white/[0.12] bg-[#0e0e12] p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay-backdrop)] p-4 backdrop-blur-xs">
+          <div className="flex w-full max-w-md flex-col gap-3 rounded-xl border border-[var(--border-default)] bg-[var(--surface-1)] p-4">
             <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-[#ededec]">Encrypted Vault Backup & Restore</h3>
-              <button type="button" onClick={() => setBackupOpen(false)} className="text-[#8e8e93] hover:text-white">
+              <h3 className="text-sm font-semibold text-[var(--text-primary)]">Encrypted Vault Backup & Restore</h3>
+              <button type="button" onClick={() => setBackupOpen(false)} className="text-[var(--text-muted)] hover:text-[var(--text-primary)]">
                 <X className="size-4" />
               </button>
             </div>
-            <p className="text-xs text-[#8e8e93]">
+            <p className="text-xs text-[var(--text-muted)]">
               Exports are encrypted with a dedicated PBKDF2 + Fernet passphrase so the backup file is safe to keep offline.
             </p>
             <input
@@ -1542,7 +1542,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
               value={backupPass}
               onChange={(e) => setBackupPass(e.target.value)}
               placeholder="Backup passphrase (min 8 chars)"
-              className="rounded border border-white/[0.12] bg-[#141419] px-3 py-2 text-xs text-[#ededec]"
+              className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-3 py-2 text-xs text-[var(--text-primary)]"
             />
             {backupMsg && <p className="font-mono text-xs text-emerald-300">{backupMsg}</p>}
             <div className="flex items-center gap-2">
@@ -1553,7 +1553,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
               >
                 <Download className="size-3.5" /> Export Encrypted JSON
               </button>
-              <label className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded border border-white/[0.15] bg-[#141419] px-3 py-2 text-xs text-[#ededec] hover:border-white/[0.3]">
+              <label className="inline-flex flex-1 cursor-pointer items-center justify-center gap-1.5 rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-3 py-2 text-xs text-[var(--text-primary)] hover:border-[var(--border-strong)]">
                 <Upload className="size-3.5" /> Import Backup
                 <input type="file" accept=".json,application/json" onChange={(e) => void handleImportFile(e)} className="hidden" />
               </label>

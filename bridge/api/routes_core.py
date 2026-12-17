@@ -599,6 +599,63 @@ def build_router(ctx: AppContext) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    @router.post("/api/tasks/nl", dependencies=[Depends(require_auth)])
+    async def post_tasks_natural_language(request: Request) -> dict[str, Any]:
+        from task_intelligence import TaskIntelligenceService
+
+        payload = await request.json()
+        text = str(payload.get("text") or "").strip()
+        thread_id = str(payload.get("thread_id") or "").strip() or None
+        surface = str(payload.get("client_surface") or "aoi_web").strip() or "aoi_web"
+        svc = TaskIntelligenceService(pocketdock_repository)
+        return await svc.execute_natural_language(text, thread_id=thread_id, client_surface=surface)
+
+    @router.get("/api/tasks/reminders/due")
+    async def get_due_task_reminders(window_minutes: int = Query(default=10, ge=1, le=120)) -> dict[str, Any]:
+        from task_intelligence import TaskIntelligenceService
+        from unified_pos import UnifiedPersonalOS
+
+        svc = TaskIntelligenceService(pocketdock_repository)
+        res = await svc.get_due_reminders(window_minutes=window_minutes)
+        if personal_os is not None and res.get("reminders"):
+            upos = UnifiedPersonalOS(pocketdock_repository=pocketdock_repository, personal_os=personal_os)
+            res["reminders"] = upos.filter_unacked_reminders(res["reminders"])
+            res["count"] = len(res["reminders"])
+        return res
+
+    @router.post("/api/tasks/reminders/ack", dependencies=[Depends(require_auth)])
+    async def post_ack_task_reminder(request: Request) -> dict[str, Any]:
+        from unified_pos import UnifiedPersonalOS
+
+        payload = await request.json()
+        dedup_key = str(payload.get("dedup_key") or "").strip()
+        task_id = str(payload.get("task_id") or "").strip()
+        surface = str(payload.get("client_surface") or "desktop_notch").strip()
+        if not dedup_key:
+            raise HTTPException(status_code=422, detail="dedup_key is required")
+        upos = UnifiedPersonalOS(pocketdock_repository=pocketdock_repository, personal_os=personal_os)
+        return upos.record_reminder_ack(dedup_key, task_id=task_id, surface=surface)
+
+    @router.post("/api/tasks/{task_id}/snooze", dependencies=[Depends(require_auth)])
+    async def post_task_snooze(task_id: str, request: Request) -> dict[str, Any]:
+        from task_intelligence import TaskIntelligenceService
+
+        payload = await request.json()
+        mins = int(payload.get("minutes") or 15)
+        svc = TaskIntelligenceService(pocketdock_repository)
+        return await svc.snooze_task(task_id, minutes=mins)
+
+    @router.post("/api/tasks/{task_id}/complete", dependencies=[Depends(require_auth)])
+    async def post_task_complete(task_id: str) -> dict[str, Any]:
+        from task_intelligence import TaskIntelligenceService
+
+        listed = await pocketdock_repository.list_tasks()
+        match = next((t for t in listed.get("tasks", []) if str(t.get("id") or "") == task_id), None)
+        if not match:
+            raise HTTPException(status_code=404, detail="Task not found")
+        svc = TaskIntelligenceService(pocketdock_repository)
+        return await svc.execute_natural_language(f"selesaikan {match['title']}", client_surface="notch_action")
+
     @router.get("/api/voice/voices")
     async def get_voice_catalog() -> dict[str, Any]:
         return {"ok": True, "voices": VOICE_CATALOG}
@@ -725,12 +782,54 @@ def build_router(ctx: AppContext) -> APIRouter:
             headers=resp_headers,
         )
 
+    @router.get("/api/voice/stt/providers")
+    async def get_voice_stt_providers() -> dict[str, Any]:
+        from stt_providers import CloudSttRouter
+
+        router_inst = CloudSttRouter()
+        return {"ok": True, "providers": router_inst.list_capabilities()}
+
     @router.post("/api/voice/stt")
-    async def post_voice_stt(request: Request, lang: str = Query(default="id-ID")) -> dict[str, Any]:
+    async def post_voice_stt(
+        request: Request,
+        lang: str = Query(default="id-ID"),
+        hotwords: str = Query(default=""),
+        provider: str = Query(default="auto"),
+        privacy_mode: str = Query(default="cloud_first"),
+    ) -> dict[str, Any]:
         raw_audio = await request.body()
         if len(raw_audio) > 12 * 1024 * 1024:
             raise HTTPException(status_code=413, detail="Audio clip too large (max 12MB)")
-        result = await transcribe_audio(raw_audio, lang=lang)
+        # If WAV audio arrives and cloud_first/hybrid is requested, route via CloudSttRouter (Deepgram -> Groq -> Gemini)
+        if raw_audio[:4] == b"RIFF":
+            from stt_providers import CloudSttRouter
+
+            ev = await CloudSttRouter().transcribe_wav(
+                raw_audio,
+                lang=lang,
+                hotwords=hotwords,
+                preferred_provider=provider,
+                privacy_mode=privacy_mode,
+            )
+            payload = {
+                "ok": ev.ok,
+                "text": ev.final_transcript,
+                "raw_transcript": ev.raw_transcript,
+                "engine": ev.provider,
+                "provider": ev.provider,
+                "model": ev.model,
+                "language": ev.language,
+                "confidence": ev.confidence,
+                "latency_ms": ev.latency_ms,
+                "audio_duration_ms": ev.audio_duration_ms,
+                "used_fallback": ev.used_fallback,
+                "error": ev.error,
+            }
+            if not ev.ok:
+                return JSONResponse(status_code=422, content=payload)
+            return payload
+
+        result = await transcribe_audio(raw_audio, lang=lang, hotwords=hotwords)
         if not result.get("ok"):
             return JSONResponse(status_code=422, content=result)
         return result

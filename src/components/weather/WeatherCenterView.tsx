@@ -915,9 +915,9 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
   const activeRadarFrame = radarFrames[Math.min(radarFrameIdx, Math.max(0, radarFrames.length - 1))];
 
   return (
-    <div ref={containerRef} className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[#09090b] text-[var(--text-primary)]">
+    <div ref={containerRef} className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-base)] text-[var(--text-primary)]">
       {/* Top Command Bar */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] bg-[#0c0d12]/95 px-4 py-2.5 sm:px-6">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[#0c0d12]/95 px-4 py-2.5 sm:px-6">
         <div className="flex items-center gap-3">
           <div>
             <div className="flex items-center gap-2">
@@ -956,16 +956,16 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="City, region, or lat, lon..."
               aria-label="Search weather location"
-              className="h-8 w-full rounded-lg border border-white/[0.1] bg-[#09090b] pr-3 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-signal)] focus:outline-none"
+              className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] pr-3 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-signal)] focus:outline-none"
             />
             {searchResults.length > 0 && (
-              <div className="absolute top-full right-0 left-0 z-50 mt-1 overflow-hidden rounded-lg border border-white/[0.12] bg-[#0f1117] shadow-2xl">
+              <div className="absolute top-full right-0 left-0 z-50 mt-1 overflow-hidden rounded-lg border border-[var(--border-default)] bg-[#0f1117] shadow-2xl">
                 {searchResults.map((item, idx) => (
                   <button
                     key={`${item.name}-${idx}`}
                     type="button"
                     onClick={() => flyToLocation(item.latitude, item.longitude, item.display || item.name, 10)}
-                    className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs hover:bg-white/[0.06]"
+                    className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs hover:bg-[var(--surface-2)]"
                   >
                     <span className="truncate font-medium text-[var(--text-primary)]">{item.display || item.name}</span>
                     <span className="shrink-0 font-mono text-[10px] text-[var(--text-muted)]">
@@ -985,14 +985,14 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
           <button
             type="button"
             onClick={() => mapRef.current?.flyTo({ center: [115.0, -2.5], zoom: 4.3, duration: 800 })}
-            className="h-8 rounded-lg border border-white/[0.1] bg-[var(--surface-1)] px-2.5 text-xs text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)]"
+            className="h-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 text-xs text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)]"
           >
             Indonesia
           </button>
           <button
             type="button"
             onClick={() => mapRef.current?.flyTo({ center: [20.0, 15.0], zoom: 1.8, duration: 800 })}
-            className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/[0.1] bg-[var(--surface-1)] px-2.5 text-xs text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)]"
+            className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 text-xs text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)]"
           >
             <Globe2 className="size-3.5" strokeWidth={1.5} />
             <span className="hidden sm:inline">Global</span>
@@ -1002,7 +1002,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
             onClick={handleGeolocate}
             title="Center on my location"
             aria-label="Center on my location"
-            className="inline-flex size-8 items-center justify-center rounded-lg border border-white/[0.1] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)]"
+            className="inline-flex size-8 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)]"
           >
             <Crosshair className="size-3.5" strokeWidth={1.5} />
           </button>
@@ -1011,7 +1011,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
             onClick={toggleFullscreen}
             title={isFullscreen ? "Exit fullscreen" : "Fullscreen map"}
             aria-label="Toggle fullscreen"
-            className="inline-flex size-8 items-center justify-center rounded-lg border border-white/[0.1] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)]"
+            className="inline-flex size-8 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)]"
           >
             {isFullscreen ? <Minimize2 className="size-3.5" strokeWidth={1.5} /> : <Maximize2 className="size-3.5" strokeWidth={1.5} />}
           </button>
@@ -1019,14 +1019,14 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
             type="button"
             onClick={() => setBasemapMode((m) => (m === "osm" ? "openfreemap" : "osm"))}
             title="Switch basemap tile provider"
-            className="h-8 rounded-lg border border-white/[0.1] bg-[var(--surface-1)] px-2.5 font-mono text-[11px] text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)]"
+            className="h-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 font-mono text-[11px] text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)]"
           >
             {basemapMode === "osm" ? "Map: OSM Dark" : "Map: Vector"}
           </button>
           <button
             type="button"
             onClick={() => setSidebarOpen((v) => !v)}
-            className="h-8 rounded-lg border border-white/[0.1] bg-[var(--surface-1)] px-2.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            className="h-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           >
             {sidebarOpen ? "Hide Panel" : "Inspect"}
           </button>
@@ -1036,7 +1036,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
       {errorMsg && (
         <div className="flex items-center justify-between border-b border-[var(--status-warning)]/30 bg-[var(--status-warning-bg)] px-4 py-1.5 text-xs text-[#fde047]">
           <span>{errorMsg}</span>
-          <button type="button" onClick={() => setErrorMsg(null)} className="hover:text-white">
+          <button type="button" onClick={() => setErrorMsg(null)} className="hover:text-[var(--text-primary)]">
             <X className="size-3.5" />
           </button>
         </div>
@@ -1045,7 +1045,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
       {/* Main Split Workspace */}
       <div className="relative flex min-h-0 flex-1 flex-col lg:flex-row">
         {/* Interactive Map Canvas */}
-        <div className="relative min-h-[420px] flex-1 overflow-hidden bg-[#07080c] [&_.maplibregl-ctrl-group]:border [&_.maplibregl-ctrl-group]:border-white/[0.12] [&_.maplibregl-ctrl-group]:bg-[#0c0d12]/90 [&_.maplibregl-ctrl-group_button]:text-[#e4e4e7] [&_.maplibregl-ctrl-icon]:invert">
+        <div className="relative min-h-[420px] flex-1 overflow-hidden bg-[#07080c] [&_.maplibregl-ctrl-group]:border [&_.maplibregl-ctrl-group]:border-[var(--border-default)] [&_.maplibregl-ctrl-group]:bg-[#0c0d12]/90 [&_.maplibregl-ctrl-group_button]:text-[#e4e4e7] [&_.maplibregl-ctrl-icon]:invert">
           <div ref={mapHostRef} className="absolute inset-0 h-full w-full" />
           <canvas
             ref={overlayCanvasRef}
@@ -1053,7 +1053,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
           />
 
           {/* Floating Layer Selector */}
-          <div className="absolute top-3 left-3 z-10 flex max-w-[calc(100%-24px)] flex-wrap gap-1.5 rounded-xl border border-white/[0.1] bg-[#0c0d12]/88 p-1.5 backdrop-blur-md">
+          <div className="absolute top-3 left-3 z-10 flex max-w-[calc(100%-24px)] flex-wrap gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[#0c0d12]/88 p-1.5 backdrop-blur-md">
             {(Object.keys(LAYER_META) as WeatherLayerId[]).map((id) => {
               const meta = LAYER_META[id];
               const Icon = meta.icon;
@@ -1067,7 +1067,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
                     "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs font-medium transition-colors",
                     active
                       ? "bg-[var(--accent-muted)] text-[var(--accent-soft)] ring-1 ring-[var(--accent-signal)]/50"
-                      : "text-[var(--text-secondary)] hover:bg-white/[0.05] hover:text-[var(--text-primary)]",
+                      : "text-[var(--text-secondary)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]",
                   )}
                 >
                   <Icon className="size-3.5" strokeWidth={1.6} />
@@ -1078,7 +1078,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
           </div>
 
           {/* Floating Legend & Motion Toggle */}
-          <div className="absolute bottom-20 left-3 z-10 max-w-xs rounded-xl border border-white/[0.1] bg-[#0c0d12]/88 p-3 backdrop-blur-md">
+          <div className="absolute bottom-20 left-3 z-10 max-w-xs rounded-xl border border-[var(--border-subtle)] bg-[#0c0d12]/88 p-3 backdrop-blur-md">
             <div className="flex items-center justify-between gap-3">
               <span className="text-xs font-semibold text-[var(--text-primary)]">
                 {layerMeta.label} ({layerMeta.unit})
@@ -1087,7 +1087,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
                 <button
                   type="button"
                   onClick={() => setParticlesPaused((p) => !p)}
-                  className="rounded border border-white/[0.12] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] hover:text-white"
+                  className="rounded border border-[var(--border-default)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                 >
                   {particlesPaused ? "Resume Flow" : "Pause Flow"}
                 </button>
@@ -1100,19 +1100,19 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
             </div>
             <p className="mt-1 text-[11px] text-[var(--text-muted)]">{layerMeta.description}</p>
             {isLayerOverzoomed(activeLayer, mapZoom) && (
-              <p className="mt-1.5 rounded bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-amber-300/90">
+              <p className="mt-1.5 rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-amber-300/90">
                 Native {activeLayer === "clouds" ? "satellite IR" : "radar"} max z{getRainViewerMaxZoom(activeLayer)} · overzoomed cleanly
               </p>
             )}
             {activeLayer === "radar" && radarFrames.length === 0 && (
-              <p className="mt-1.5 rounded bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] text-amber-300/90">
+              <p className="mt-1.5 rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-amber-300/90">
                 Live radar feed unavailable — base map preserved
               </p>
             )}
           </div>
 
           {/* Bottom Timeline & Playback Control */}
-          <div className="absolute right-3 bottom-3 left-3 z-10 flex flex-wrap items-center gap-3 rounded-xl border border-white/[0.1] bg-[#0c0d12]/90 px-3.5 py-2.5 backdrop-blur-md">
+          <div className="absolute right-3 bottom-3 left-3 z-10 flex flex-wrap items-center gap-3 rounded-xl border border-[var(--border-subtle)] bg-[#0c0d12]/90 px-3.5 py-2.5 backdrop-blur-md">
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
@@ -1125,7 +1125,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
               <button
                 type="button"
                 onClick={() => setPlaybackSpeed((s) => (s === 1 ? 2 : 1))}
-                className="h-8 rounded-lg border border-white/[0.1] px-2 font-mono text-[11px] text-[var(--text-secondary)] hover:text-white"
+                className="h-8 rounded-lg border border-[var(--border-subtle)] px-2 font-mono text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
                 {playbackSpeed}x
               </button>
@@ -1139,7 +1139,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
                   }
                 }}
                 title="Jump to current time"
-                className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/[0.1] px-2.5 text-xs text-[var(--text-secondary)] hover:text-white"
+                className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
                 <RotateCcw className="size-3" />
                 <span>Now</span>
@@ -1193,7 +1193,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
               onClick={() => loadViewportGrid(true)}
               disabled={gridLoading}
               title="Refresh atmospheric data"
-              className="inline-flex h-8 items-center gap-1 rounded-lg border border-white/[0.1] px-2.5 text-xs text-[var(--text-secondary)] hover:text-white disabled:opacity-50"
+              className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2.5 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50"
             >
               <RefreshCw className={cn("size-3.5", gridLoading && "animate-spin")} />
               <span className="hidden sm:inline">Refresh</span>
@@ -1203,7 +1203,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
 
         {/* Right Inspection & Intelligence Sidebar */}
         {sidebarOpen && (
-          <aside className="flex min-h-0 w-full shrink-0 flex-col overflow-hidden border-t border-white/[0.08] bg-[#0c0d12] lg:w-[370px] lg:border-t-0 lg:border-l">
+          <aside className="flex min-h-0 w-full shrink-0 flex-col overflow-hidden border-t border-[var(--border-subtle)] bg-[#0c0d12] lg:w-[370px] lg:border-t-0 lg:border-l">
             <ScrollArea className="h-full flex-1">
               <div className="min-w-0 space-y-5 p-4">
                 {/* Active Alerts */}
@@ -1249,7 +1249,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
                         "rounded-md border px-2 py-0.5 text-[11px] transition-colors",
                         compareMode
                           ? "border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
-                          : "border-white/[0.1] text-[var(--text-secondary)] hover:text-white",
+                          : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
                       )}
                     >
                       {compareMode ? "Close Compare" : "Compare"}
@@ -1266,7 +1266,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
                           Math.abs(loc.lat - selectedCoords.lat) < 0.01 &&
                             Math.abs(loc.lon - selectedCoords.lon) < 0.01
                             ? "border-[var(--accent-signal)]/55 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
-                            : "border-white/[0.1] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:text-white",
+                            : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
                         )}
                       >
                         <MapPin className="size-3" />
@@ -1276,10 +1276,10 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
                   </div>
 
                   {compareMode && (
-                    <div className="mt-2 overflow-x-auto rounded-xl border border-white/[0.08] bg-[var(--surface-1)] p-2.5">
+                    <div className="mt-2 overflow-x-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-2.5">
                       <table className="w-full text-left text-[11px]">
                         <thead>
-                          <tr className="border-b border-white/[0.08] text-[var(--text-muted)]">
+                          <tr className="border-b border-[var(--border-subtle)] text-[var(--text-muted)]">
                             <th className="py-1 pr-2">Location</th>
                             <th className="py-1 pr-2">Temp</th>
                             <th className="py-1 pr-2">Wind</th>
@@ -1305,7 +1305,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
                 </section>
 
                 {/* Location Inspection Card */}
-                <section className="space-y-3 rounded-2xl border border-white/[0.09] bg-[var(--surface-1)] p-4">
+                <section className="space-y-3 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-4">
                   <div className="flex items-start justify-between gap-2">
                     <div>
                       <h2 className="font-editorial text-xl leading-tight text-[var(--text-primary)]">
@@ -1324,7 +1324,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
                         "inline-flex size-8 shrink-0 items-center justify-center rounded-lg border transition-colors",
                         isPinnedCurrent
                           ? "border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
-                          : "border-white/[0.1] text-[var(--text-secondary)] hover:text-white",
+                          : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
                       )}
                     >
                       <Pin className="size-3.5" />
@@ -1333,8 +1333,8 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
 
                   {inspectLoading ? (
                     <div className="space-y-2 py-4">
-                      <div className="h-8 w-28 animate-pulse rounded bg-white/[0.06]" />
-                      <div className="h-4 w-48 animate-pulse rounded bg-white/[0.04]" />
+                      <div className="h-8 w-28 animate-pulse rounded bg-[var(--surface-2)]" />
+                      <div className="h-4 w-48 animate-pulse rounded bg-[var(--surface-2)]/75" />
                     </div>
                   ) : currentObs ? (
                     <>
@@ -1353,7 +1353,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
                       </div>
 
                       <div className="grid grid-cols-2 gap-2 pt-1 text-xs">
-                        <div className="rounded-lg border border-white/[0.06] bg-[#09090b]/70 p-2.5">
+                        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/70 p-2.5">
                           <div className="flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
                             <Wind className="size-3" />
                             <span>Wind / Gusts</span>
@@ -1366,7 +1366,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
                           </div>
                         </div>
 
-                        <div className="rounded-lg border border-white/[0.06] bg-[#09090b]/70 p-2.5">
+                        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/70 p-2.5">
                           <div className="flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
                             <Droplets className="size-3" />
                             <span>Humidity / Dew</span>
@@ -1379,7 +1379,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
                           </div>
                         </div>
 
-                        <div className="rounded-lg border border-white/[0.06] bg-[#09090b]/70 p-2.5">
+                        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/70 p-2.5">
                           <div className="flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
                             <Gauge className="size-3" />
                             <span>Pressure / Cloud</span>
@@ -1392,7 +1392,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
                           </div>
                         </div>
 
-                        <div className="rounded-lg border border-white/[0.06] bg-[#09090b]/70 p-2.5">
+                        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)]/70 p-2.5">
                           <div className="flex items-center gap-1 text-[10px] text-[var(--text-muted)]">
                             <Eye className="size-3" />
                             <span>UV / Visibility</span>
@@ -1436,7 +1436,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
                       <button
                         type="button"
                         onClick={() => setInspectNonce((n) => n + 1)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-[#09090b] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:text-white"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-2.5 py-1 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
                       >
                         <RefreshCw className="size-3" />
                         <span>Retry Inspection</span>
@@ -1455,7 +1455,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
                       {hourlyList.slice(0, 12).map((hr, idx) => (
                         <div
                           key={`${hr.valid_at}-${idx}`}
-                          className="flex items-center justify-between rounded-lg border border-white/[0.06] bg-[var(--surface-1)] px-3 py-1.5 text-xs"
+                          className="flex items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-1.5 text-xs"
                         >
                           <div className="flex items-center gap-2">
                             <span className="font-mono text-[11px] text-[var(--text-secondary)]">

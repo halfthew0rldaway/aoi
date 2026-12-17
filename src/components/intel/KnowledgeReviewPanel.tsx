@@ -982,7 +982,7 @@ export function KnowledgeReviewPanel({ onPendingCountChange }: KnowledgeReviewPa
             aria-modal="true"
             aria-labelledby="confirm-removal-title"
             aria-describedby="confirm-removal-desc"
-            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay-backdrop)] p-4 backdrop-blur-sm"
             onClick={(e) => {
               if (e.target === e.currentTarget) setConfirmModal(null);
             }}

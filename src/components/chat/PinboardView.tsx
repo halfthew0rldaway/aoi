@@ -169,10 +169,10 @@ export function PinboardView({
         "group relative flex cursor-grab flex-col gap-2.5 rounded-xl border bg-[#111116] p-3.5 transition-all active:cursor-grabbing",
         draggingCardId === card.id && "scale-[0.98] opacity-55",
         card.done
-          ? "border-white/[0.06] opacity-70"
+          ? "border-[var(--border-subtle)] opacity-70"
           : card.priority
             ? "border-[var(--editorial-warm)]/40"
-            : "border-white/[0.09] hover:border-white/[0.2]",
+            : "border-[var(--border-subtle)] hover:border-[var(--border-strong)]",
       )}
     >
       <div className="flex items-center justify-between gap-2">
@@ -191,7 +191,7 @@ export function PinboardView({
           >
             {card.done && <Check className="size-3" strokeWidth={2.5} />}
           </button>
-          <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">
+          <span className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-[var(--text-secondary)]">
             {card.tag || card.lane}
           </span>
         </div>
@@ -206,7 +206,7 @@ export function PinboardView({
               "inline-flex size-6 items-center justify-center rounded transition-colors",
               card.priority
                 ? "text-[var(--accent-soft)]"
-                : "text-[var(--text-muted)] hover:text-white",
+                : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
             )}
           >
             <Heart className="size-3.5" fill={card.priority ? "currentColor" : "none"} />
@@ -227,7 +227,7 @@ export function PinboardView({
           src={card.imageUrl}
           alt={card.title}
           loading="lazy"
-          className="aspect-[16/10] w-full rounded-lg border border-white/[0.08] object-cover"
+          className="aspect-[16/10] w-full rounded-lg border border-[var(--border-subtle)] object-cover"
         />
       )}
 
@@ -266,7 +266,7 @@ export function PinboardView({
               setEditingNoteId(null);
             }
           }}
-          className="w-full rounded border border-[var(--editorial-warm)]/40 bg-[#09090b] px-2 py-1 text-xs text-[var(--editorial-warm)] focus:outline-none"
+          className="w-full rounded border border-[var(--editorial-warm)]/40 bg-[var(--bg-base)] px-2 py-1 text-xs text-[var(--editorial-warm)] focus:outline-none"
         />
       ) : (
         <button
@@ -278,7 +278,7 @@ export function PinboardView({
         </button>
       )}
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.07] pt-2 text-[11px]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2 text-[11px]">
         <div className="flex items-center gap-1.5">
           <button
             type="button"
@@ -288,7 +288,7 @@ export function PinboardView({
               );
               onBackToChat();
             }}
-            className="inline-flex items-center gap-1 rounded-md border border-white/[0.1] bg-white/[0.03] px-2 py-0.5 text-[10.5px] text-[var(--text-primary)] hover:border-[var(--editorial-warm)]/50"
+            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-2)]/60 px-2 py-0.5 text-[10.5px] text-[var(--text-primary)] hover:border-[var(--editorial-warm)]/50"
           >
             <Sparkles className="size-2.5 text-[var(--editorial-warm)]" />
             <span>Dalami</span>
@@ -299,7 +299,7 @@ export function PinboardView({
               target="_blank"
               rel="noopener noreferrer"
               aria-label={`Open source for ${card.title}`}
-              className="inline-flex size-6 items-center justify-center rounded-md border border-white/[0.08] text-[var(--text-muted)] hover:text-white"
+              className="inline-flex size-6 items-center justify-center rounded-md border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             >
               <ExternalLink className="size-3" />
             </a>
@@ -310,7 +310,7 @@ export function PinboardView({
           aria-label={`Move ${card.title} to lane`}
           value={card.lane}
           onChange={(e) => updateCard(card.id, { lane: e.target.value })}
-          className="rounded border border-white/[0.08] bg-[#09090b] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] focus:outline-none"
+          className="rounded border border-[var(--border-subtle)] bg-[var(--bg-base)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] focus:outline-none"
         >
           {PINBOARD_LANES.map((lane) => (
             <option key={lane} value={lane}>
@@ -326,13 +326,13 @@ export function PinboardView({
     <div className="bg-studio-grid relative flex min-h-0 flex-1 flex-col overflow-hidden">
       <AsciiDitherBackdrop opacity={0.52} />
       {/* Pinboard Header */}
-      <div className="relative z-10 flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.08] bg-[#0c0c10]/90 px-4 py-3 sm:px-6">
+      <div className="relative z-10 flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-inset)]/90 px-4 py-3 sm:px-6">
         <div className="space-y-0.5">
           <div className="flex items-center gap-2">
             <h2 className="font-hand text-[26px] leading-none text-[var(--editorial-warm)]">
               Session Pinboard
             </h2>
-            <span className="rounded-full border border-white/[0.1] bg-white/[0.04] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+            <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--surface-2)]/75 px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
               {cards.length} item · {priorityCount} prioritas · {doneCount}/{cards.length} selesai
             </span>
           </div>
@@ -342,7 +342,7 @@ export function PinboardView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border border-white/[0.1] bg-[#09090b] p-0.5 text-xs">
+          <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-0.5 text-xs">
             <button
               type="button"
               onClick={() => setViewMode("kanvas")}
@@ -368,7 +368,7 @@ export function PinboardView({
           </div>
 
           {viewMode === "kanvas" && (
-            <div className="hidden items-center gap-1 rounded-lg border border-white/[0.1] bg-[#09090b] px-2 py-1 font-mono text-[11px] text-[var(--text-secondary)] sm:inline-flex">
+            <div className="hidden items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 py-1 font-mono text-[11px] text-[var(--text-secondary)] sm:inline-flex">
               <button type="button" onClick={() => setZoom((z) => Math.max(75, z - 12))} aria-label="Zoom out board">
                 -
               </button>
@@ -380,7 +380,7 @@ export function PinboardView({
                 type="button"
                 onClick={() => setZoom(100)}
                 aria-label="Reset canvas zoom"
-                className="ml-1 text-[var(--text-muted)] hover:text-white"
+                className="ml-1 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               >
                 <RotateCcw className="size-3" />
               </button>
@@ -399,7 +399,7 @@ export function PinboardView({
       </div>
 
       {/* Filter Pills + Quick Creator */}
-      <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-2 sm:px-6">
+      <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-2 sm:px-6">
         <div className="flex flex-wrap items-center gap-1.5 text-xs">
           {(
             [
@@ -418,7 +418,7 @@ export function PinboardView({
                 "rounded-full border px-2.5 py-0.5 transition-colors",
                 filter === key
                   ? "border-[var(--editorial-warm)]/60 bg-[var(--editorial-warm-soft)] text-[var(--editorial-warm)]"
-                  : "border-white/[0.08] text-[var(--text-secondary)] hover:text-white",
+                  : "border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
               )}
             >
               {label}
@@ -441,7 +441,7 @@ export function PinboardView({
             type="button"
             onClick={() => backdropInputRef.current?.click()}
             title="Upload custom photo for the ASCII dither backdrop"
-            className="inline-flex items-center gap-1 rounded-full border border-white/[0.08] bg-white/[0.03] px-2.5 py-0.5 text-[var(--text-secondary)] transition-colors hover:border-white/20 hover:text-white"
+            className="inline-flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-2)]/60 px-2.5 py-0.5 text-[var(--text-secondary)] transition-colors hover:border-white/20 hover:text-[var(--text-primary)]"
           >
             <ImagePlus className="size-3" />
             <span>Swap Backdrop</span>
@@ -453,7 +453,7 @@ export function PinboardView({
                 setCustomBackdropImage(null);
                 setHasCustomBackdrop(false);
               }}
-              className="rounded-full border border-white/[0.08] px-2 py-0.5 text-[var(--text-muted)] hover:text-white"
+              className="rounded-full border border-[var(--border-subtle)] px-2 py-0.5 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             >
               Reset
             </button>
@@ -464,7 +464,7 @@ export function PinboardView({
       {adding && (
         <form
           onSubmit={handleAddCard}
-          className="relative z-10 flex flex-wrap items-center gap-2 border-b border-white/[0.08] bg-[#101016] px-4 py-3 sm:px-6"
+          className="relative z-10 flex flex-wrap items-center gap-2 border-b border-[var(--border-subtle)] bg-[#101016] px-4 py-3 sm:px-6"
         >
           <input
             type="text"
@@ -472,7 +472,7 @@ export function PinboardView({
             onChange={(e) => setDraftTitle(e.target.value)}
             placeholder="Judul kartu..."
             aria-label="Card title"
-            className="min-w-[200px] flex-1 rounded-lg border border-white/15 bg-[#09090b] px-3 py-1.5 text-xs text-white focus:border-[var(--editorial-warm)] focus:outline-none"
+            className="min-w-[200px] flex-1 rounded-lg border border-white/15 bg-[var(--bg-base)] px-3 py-1.5 text-xs text-white focus:border-[var(--editorial-warm)] focus:outline-none"
           />
           <input
             type="text"
@@ -480,13 +480,13 @@ export function PinboardView({
             onChange={(e) => setDraftNote(e.target.value)}
             placeholder="Catatan singkat (opsional)..."
             aria-label="Card note"
-            className="min-w-[180px] flex-1 rounded-lg border border-white/15 bg-[#09090b] px-3 py-1.5 text-xs text-white focus:border-[var(--editorial-warm)] focus:outline-none"
+            className="min-w-[180px] flex-1 rounded-lg border border-white/15 bg-[var(--bg-base)] px-3 py-1.5 text-xs text-white focus:border-[var(--editorial-warm)] focus:outline-none"
           />
           <select
             aria-label="Card lane"
             value={draftLane}
             onChange={(e) => setDraftLane(e.target.value)}
-            className="rounded-lg border border-white/15 bg-[#09090b] px-2.5 py-1.5 text-xs text-white"
+            className="rounded-lg border border-white/15 bg-[var(--bg-base)] px-2.5 py-1.5 text-xs text-white"
           >
             {PINBOARD_LANES.map((lane) => (
               <option key={lane} value={lane}>
@@ -512,7 +512,7 @@ export function PinboardView({
           +
         </span>
         {filteredCards.length === 0 ? (
-          <div className="mx-auto flex max-w-md flex-col items-center justify-center rounded-2xl border border-dashed border-white/[0.12] bg-[#0e0e13]/70 p-8 text-center">
+          <div className="mx-auto flex max-w-md flex-col items-center justify-center rounded-2xl border border-dashed border-[var(--border-default)] bg-[#0e0e13]/70 p-8 text-center">
             <span className="font-hand text-[24px] text-[var(--editorial-warm)]">
               Pinboard masih kosong
             </span>
@@ -561,7 +561,7 @@ export function PinboardView({
                     "flex w-[300px] shrink-0 flex-col gap-3 rounded-2xl border bg-[#0d0d12]/85 p-3 transition-colors",
                     dragOverLane === lane
                       ? "border-[var(--accent-signal)]/75 bg-[#111522]/90"
-                      : "border-white/[0.08]",
+                      : "border-[var(--border-subtle)]",
                   )}
                 >
                   <div className="flex items-center justify-between px-1">

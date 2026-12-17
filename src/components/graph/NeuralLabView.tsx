@@ -719,10 +719,15 @@ export function NeuralLabView({
     >
       <header className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-1)] px-4 py-3">
         <div className="flex min-w-0 items-center gap-3">
-          <h1 className="truncate text-sm font-medium text-[var(--text-primary)]">
-            Neural Memory Constellation
-          </h1>
-          <span className="shrink-0 font-mono-tabular text-xs text-[var(--text-secondary)]">
+          <div className="min-w-0">
+            <span className="eyebrow-label block text-[var(--editorial-warm)]/85">
+              SPATIAL KNOWLEDGE INSTRUMENT
+            </span>
+            <h1 className="truncate font-display text-sm font-semibold text-[var(--text-primary)]">
+              Neural Memory Constellation
+            </h1>
+          </div>
+          <span className="shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-inset)] px-2 py-0.5 font-mono-tabular text-[11px] text-[var(--text-secondary)]">
             {effectiveGraph.rules_page
               ? `${effectiveGraph.rules.length}/${effectiveGraph.rules_page.total} rules`
               : `${effectiveGraph.rules.length} rules`} · {effectiveGraph.edges_page

@@ -135,10 +135,10 @@ def resolve_relative_date(
             precision = "month"
 
     month_period = None if period_start else re.search(
-        r"\b(bulan lalu|last month|bulan depan|next month)\b", lower, flags=re.I
+        r"\b(bulan lalu|bulan kemarin|last month|bulan depan|next month)\b", lower, flags=re.I
     )
     if month_period:
-        month_offset = -1 if month_period.group(1) in {"bulan lalu", "last month"} else 1
+        month_offset = -1 if month_period.group(1) in {"bulan lalu", "bulan kemarin", "last month"} else 1
         target = _date_in_months(anchor.date(), month_offset).replace(day=1)
         next_month = _date_in_months(target, 1).replace(day=1)
         period_start, period_end = target, next_month - timedelta(days=1)
@@ -155,11 +155,12 @@ def resolve_relative_date(
         }
 
     fixed = (
+        (r"\b(kemarin lusa|two days ago)\b", -2),
+        (r"\b(three days ago)\b", -3),
         (r"\b(lusa|day after tomorrow)\b", 2),
         (r"\b(besok|tomorrow)\b", 1),
-        (r"\b(kemarin lusa|three days ago)\b", -2),
         (r"\b(kemarin|yesterday)\b", -1),
-        (r"\b(hari ini|today)\b", 0),
+        (r"\b(hari ini|today|sekarang|tadi pagi|tadi siang|tadi sore|tadi malam|nanti malam|earlier today|tadi|barusan)\b", 0),
         (r"\b(seminggu lalu|one week ago)\b", -7),
     )
     for pattern, days in fixed:
@@ -167,6 +168,33 @@ def resolve_relative_date(
         if found:
             offset, expression = days, found.group(1)
             break
+
+    if offset is None:
+        # Next / upcoming weekday anchored to message time ("next Friday", "Jumat depan")
+        _wd_map = {
+            "senin": 0, "monday": 0,
+            "selasa": 1, "tuesday": 1,
+            "rabu": 2, "wednesday": 2,
+            "kamis": 3, "thursday": 3,
+            "jumat": 4, "jum'at": 4, "friday": 4,
+            "sabtu": 5, "saturday": 5,
+            "minggu": 6, "sunday": 6,
+        }
+        m_nwd = re.search(
+            r"\bnext\s+(monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b"
+            r"|\b(senin|selasa|rabu|kamis|jum'?at|sabtu|minggu)\s+depan\b",
+            lower,
+            flags=re.I,
+        )
+        if m_nwd:
+            wd_tok = (m_nwd.group(1) or m_nwd.group(2) or "").lower()
+            target_wd = _wd_map.get(wd_tok)
+            if target_wd is not None:
+                delta_days = (target_wd - anchor.weekday()) % 7
+                if delta_days == 0:
+                    delta_days = 7
+                offset = delta_days
+                expression = m_nwd.group(0)
 
     if offset is None:
         week_amount = re.search(
@@ -288,25 +316,45 @@ def format_message_timeline(
     timezone_name: str | None = None,
     limit: int = 12,
 ) -> str:
-    """Return compact timestamp metadata aligned by message position."""
+    """Return structured 3-dimension temporal metadata aligned by message position."""
     if not messages:
         return ""
-    current = local_now(now, timezone_name)
+    tz_name, _tz = configured_timezone(timezone_name)
+    current = local_now(now, tz_name)
     start = max(0, len(messages) - max(1, min(limit, 24)))
     lines: list[str] = []
     for index in range(start, len(messages)):
         item = messages[index]
-        stamp = parse_timestamp(item.get("created_at_ms", item.get("createdAt", item.get("created_at"))), timezone_name)
+        raw_ts = item.get("created_at_ms", item.get("createdAt", item.get("created_at")))
+        updated_ts = item.get("updated_at_ms", item.get("updatedAt", item.get("updated_at")))
+        recorded_ts = item.get("recorded_at_ms", item.get("recorded_at"))
+        msg_tz = str(item.get("timezone") or tz_name)
+        env = analyze_message_temporality(
+            str(item.get("content") or ""),
+            message_timestamp=raw_ts,
+            processing_timestamp=current,
+            timezone_name=msg_tz,
+            recorded_timestamp=recorded_ts,
+            updated_timestamp=updated_ts,
+        )
         role = "user" if item.get("role") == "user" else "Friday"
-        if stamp is None:
-            when = "waktu asli tidak tersedia" if item.get("id") else "waktu asli tidak tersedia; ID pesan tidak ada"
+        if env["message_time_local"] is None:
+            when = "unknown (waktu asli tidak tersedia; jangan mengarang tanggal)"
         else:
-            phrase = relative_time_expression(stamp, current, timezone_name=timezone_name)
-            when = f"{stamp.strftime('%a %Y-%m-%d %H:%M %Z')} ({phrase})"
-        lines.append(f"{index + 1}. {role}: {when}")
+            when = f"{env['message_time_local']} ({env['relative_to_processing']})"
+        event_part = f"Event time: {env['event_time_label']}"
+        extra = ""
+        if env["updated_time_utc"]:
+            extra += f" | Edited: {env['updated_time_utc']}"
+        if env["recorded_time_utc"] and env["recorded_time_utc"] != env["message_time_utc"]:
+            extra += f" | Recorded: {env['recorded_time_utc']}"
+        lines.append(f"{index + 1}. {role} | [Message sent: {when}] | [{event_part}]{extra}")
     return (
-        "MESSAGE TIMELINE (metadata aligned to the conversation messages by 1-based position; "
-        "do not reinterpret relative dates against retrieval time):\n" + "\n".join(lines)
+        f"MESSAGE TIMELINE [Processing time: {current.strftime('%Y-%m-%d %H:%M %Z')}] "
+        "(metadata aligned to messages by 1-based position; Message Time != Event Time != Processing Time; "
+        "NEVER describe an older message/event as having just happened today, NEVER fabricate an exact event date when "
+        "Event time is unknown, and ALWAYS resolve relative words like 'besok'/'kemarin' against the message's own sent date):\n"
+        + "\n".join(lines)
     )
 
 
@@ -550,3 +598,183 @@ def normalize_weather_window(
             meta["corrected"] = True
             meta["correction_reason"] = "clamped_recent_start_timestamp_to_now"
     return args, meta
+
+
+_CANCELLED_EVENT_RE = re.compile(
+    r"\b(batal|dibatalkan|gak\s+jadi|ga\s+jadi|nggak\s+jadi|cancel(?:led|ed)?|postponed\s+indefinitely)\b",
+    re.I,
+)
+_REPORTED_PAST_RE = re.compile(
+    r"\b(baru\s+(?:lulus|selesai|kelar|beres|dapet|dapat)|udah\s+(?:lulus|selesai|kelar|beres)|"
+    r"sudah\s+(?:lulus|selesai|kelar|beres)|just\s+(?:passed|finished|graduated|completed)|passed\s+my)\b",
+    re.I,
+)
+_EXPLICIT_ISO_DATE_RE = re.compile(r"\b(20\d{2}-\d{2}-\d{2})\b")
+
+
+def analyze_message_temporality(
+    text: str,
+    *,
+    message_timestamp: Any,
+    processing_timestamp: datetime | None = None,
+    timezone_name: str | None = None,
+    recorded_timestamp: Any = None,
+    updated_timestamp: Any = None,
+) -> dict[str, Any]:
+    """Separate Message Time, Event Time, and Processing Time without fabricating precision.
+
+    Key invariants:
+    - Processing Time is NEVER substituted for Message Time or Event Time.
+    - If `message_timestamp` is missing/unparseable, `message_time_utc` stays None.
+    - Relative expressions in `text` are resolved strictly against `message_timestamp`.
+    - Statements like "Gw baru lulus sempro" (no explicit date) produce
+      `event_time_start = None` and `event_status = "reported_only_unknown_event_date"`
+      so Friday reports *when the user shared it* without inventing the event date.
+    """
+    tz_name, _tz = configured_timezone(timezone_name)
+    proc_dt = local_now(processing_timestamp, tz_name)
+    msg_dt = parse_timestamp(message_timestamp, tz_name)
+    rec_dt = parse_timestamp(recorded_timestamp, tz_name) if recorded_timestamp is not None else None
+    upd_dt = parse_timestamp(updated_timestamp, tz_name) if updated_timestamp is not None else None
+
+    # Voice messages: if recorded_timestamp exists and message_timestamp is missing, anchor to recorded_timestamp
+    anchor_dt = rec_dt or msg_dt
+    raw = (text or "").strip()
+
+    event_start: str | None = None
+    event_end: str | None = None
+    event_precision = "unknown"
+    event_status = "unknown"
+    temporal_confidence = "unknown"
+    temporal_source = "unknown"
+    resolved_expr: str | None = None
+
+    # 1. Explicit ISO date in text (e.g. 2026-12-14)
+    m_iso = _EXPLICIT_ISO_DATE_RE.search(raw)
+    if m_iso:
+        event_start = m_iso.group(1)
+        event_end = m_iso.group(1)
+        event_precision = "day"
+        temporal_confidence = "high"
+        temporal_source = "explicit_user_statement"
+        resolved_expr = m_iso.group(1)
+    elif anchor_dt is not None:
+        # 2. Relative date resolved strictly against the originating message timestamp!
+        rel = resolve_relative_date(raw, anchor_dt, timezone_name=tz_name)
+        if rel is not None:
+            event_start = rel["date"]
+            event_end = rel["date_end"]
+            event_precision = rel["precision"]
+            resolved_expr = rel["expression"]
+            temporal_confidence = "high" if event_precision == "day" else "medium"
+            temporal_source = "relative_resolved_from_message_time"
+
+    # 3. Classify event status relative to Processing Time (today)
+    if _CANCELLED_EVENT_RE.search(raw):
+        event_status = "cancelled"
+    elif event_start is not None:
+        try:
+            ev_d = date.fromisoformat(event_start)
+            ev_end_d = date.fromisoformat(event_end or event_start)
+            today_d = proc_dt.date()
+            if ev_end_d < today_d:
+                # If the message itself was in the past and planned a future date that has now passed:
+                if anchor_dt is not None and ev_d > anchor_dt.date():
+                    event_status = "elapsed_plan"
+                else:
+                    event_status = "past_known_date"
+            elif ev_d > today_d:
+                event_status = "future_planned"
+            else:
+                event_status = "current_today"
+        except ValueError:
+            event_status = "unknown"
+    elif anchor_dt is not None and _REPORTED_PAST_RE.search(raw):
+        # Critical Sempro rule: user reported a completed milestone without stating exact date
+        event_status = "reported_only_unknown_event_date"
+        temporal_confidence = "medium"
+        temporal_source = "reported_without_exact_event_date"
+    elif anchor_dt is not None:
+        event_status = "unanchored_statement"
+        temporal_confidence = "low"
+        temporal_source = "message_time_only"
+
+    days_since_msg = (proc_dt.date() - msg_dt.date()).days if msg_dt is not None else None
+    rel_to_proc = (
+        relative_time_expression(msg_dt, proc_dt, timezone_name=tz_name)
+        if msg_dt is not None
+        else "waktu asli tidak tersedia"
+    )
+
+    if event_start is not None:
+        range_str = event_start if (not event_end or event_end == event_start) else f"{event_start}..{event_end}"
+        via = f" via '{resolved_expr}'" if resolved_expr else ""
+        event_label = f"{range_str} ({event_status}{via})"
+    elif event_status == "reported_only_unknown_event_date" and msg_dt is not None:
+        event_label = f"unknown (reported on {msg_dt.date().isoformat()}; exact event date NOT stated)"
+    elif event_status == "cancelled":
+        event_label = "cancelled / no longer current"
+    else:
+        event_label = "unknown"
+
+    return {
+        "message_time_utc": msg_dt.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z") if msg_dt else None,
+        "message_time_local": msg_dt.strftime("%Y-%m-%d %H:%M %Z") if msg_dt else None,
+        "timezone": tz_name,
+        "recorded_time_utc": rec_dt.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z") if rec_dt else None,
+        "updated_time_utc": upd_dt.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z") if upd_dt else None,
+        "event_time_start": event_start,
+        "event_time_end": event_end,
+        "event_time_precision": event_precision,
+        "event_status": event_status,
+        "event_time_label": event_label,
+        "valid_from": event_start,
+        "valid_until": event_end if event_status in ("future_planned", "current_today", "elapsed_plan") else None,
+        "processing_time_utc": proc_dt.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        "processing_time_local": proc_dt.strftime("%Y-%m-%d %H:%M %Z"),
+        "days_since_message": days_since_msg,
+        "relative_to_processing": rel_to_proc,
+        "temporal_confidence": temporal_confidence,
+        "temporal_source": temporal_source,
+        "resolved_expression": resolved_expr,
+    }
+
+
+def format_memory_temporal_block(
+    entries: list[dict[str, Any]],
+    *,
+    now: datetime | None = None,
+    timezone_name: str | None = None,
+) -> str:
+    """Format recalled memories/messages with explicit Message Time, Event Time, and Processing Time."""
+    if not entries:
+        return ""
+    tz_name, _tz = configured_timezone(timezone_name)
+    proc_dt = local_now(now, tz_name)
+    blocks: list[str] = []
+    for item in entries:
+        info = str(item.get("summary") or item.get("fact") or item.get("content") or "").strip()
+        if not info:
+            continue
+        msg_ts = item.get("source_timestamp") or item.get("first_mentioned_at") or item.get("created_at") or item.get("created_at_ms")
+        env = analyze_message_temporality(info, message_timestamp=msg_ts, processing_timestamp=proc_dt, timezone_name=tz_name)
+        sent_str = (
+            f"{env['message_time_local']} ({env['relative_to_processing']})"
+            if env["message_time_local"]
+            else "unknown (original timestamp unavailable)"
+        )
+        ev_str = str(item.get("valid_from") or "") or env["event_time_label"]
+        status_tag = str(item.get("status") or env["event_status"])
+        blocks.append(
+            f"[Message sent: {sent_str}]\n"
+            f"[Event time: {ev_str} | status={status_tag}]\n"
+            f"[Information: {info[:360]}]"
+        )
+    if not blocks:
+        return ""
+    return (
+        f"## TEMPORAL MEMORY CONTEXT [Processing time: {proc_dt.strftime('%Y-%m-%d %H:%M %Z')}]\n"
+        "Treat each block as historical evidence anchored to its Message sent time. "
+        "NEVER report an older memory as if it just happened today, and NEVER invent an exact event date when Event time is unknown.\n"
+        + "\n\n".join(blocks)
+    )

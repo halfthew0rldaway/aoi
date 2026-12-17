@@ -277,11 +277,11 @@ export function NeuralConstellation({
     return (
       <div
         className={cn(
-          "relative flex h-full w-full items-center justify-center overflow-hidden bg-[#09090b] p-6 text-center",
+          "relative flex h-full w-full items-center justify-center overflow-hidden bg-[var(--bg-base)] p-6 text-center",
           className,
         )}
       >
-        <p className="font-mono text-xs text-[#8e8e93]">
+        <p className="font-mono text-xs text-[var(--text-muted)]">
           No memory nodes match the current filter.
         </p>
       </div>
@@ -307,7 +307,7 @@ export function NeuralConstellation({
   return (
     <div
       className={cn(
-        "relative h-full w-full overflow-hidden bg-[#09090b]",
+        "relative h-full w-full overflow-hidden bg-[var(--bg-base)]",
         className,
       )}
     >
@@ -337,7 +337,7 @@ export function NeuralConstellation({
       {show3D ? (
         <React.Suspense
           fallback={
-            <div className="flex h-full items-center justify-center font-mono text-xs text-[#8e8e93]">
+            <div className="flex h-full items-center justify-center font-mono text-xs text-[var(--text-muted)]">
               Loading 3D renderer…
             </div>
           }
@@ -361,14 +361,14 @@ export function NeuralConstellation({
       )}
 
       <div className="pointer-events-none absolute inset-x-3 bottom-3 z-10 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-3 rounded border border-white/[0.08] bg-[#0e0e12]/90 px-2.5 py-1 font-mono text-[10px] text-[#8e8e93]">
+        <div className="flex flex-wrap items-center gap-3 rounded border border-[var(--border-subtle)] bg-[var(--surface-1)]/90 px-2.5 py-1 font-mono text-[10px] text-[var(--text-muted)]">
           <span>● Rule</span>
           <span>◎ Causal</span>
           <span>◆ Skill</span>
           <span>○ Dream</span>
           <span className="text-[#2b7fff]">— Cascade</span>
         </div>
-        <div className="rounded border border-white/[0.08] bg-[#0e0e12]/90 px-2.5 py-1 font-mono-tabular text-[10px] text-[#8e8e93]">
+        <div className="rounded border border-[var(--border-subtle)] bg-[var(--surface-1)]/90 px-2.5 py-1 font-mono-tabular text-[10px] text-[var(--text-muted)]">
           {nodes.length} nodes · {edges.length} edges
         </div>
       </div>

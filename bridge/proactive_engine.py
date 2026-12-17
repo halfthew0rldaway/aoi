@@ -667,13 +667,27 @@ class ProactiveEngine:
                     finally:
                         conn.close()
 
-        # Dispatch triggered alerts to Telegram & log history
+        # Route triggered alerts through NotificationIntelligenceEngine (12h digest by default; immediate only on P0/P1 critical)
         for ev in triggered:
             delivered = 0
             if notify_telegram and not os.getenv("PYTEST_CURRENT_TEST"):
                 try:
-                    tg = await ops_engine.send_telegram_message(ev["message"], kind="alert", intel_engine=intel_engine)
-                    delivered = 1 if tg.get("delivered") else 0
+                    from notification_intelligence import NotificationIntelligenceEngine
+
+                    notif = NotificationIntelligenceEngine(connect_fn=self._connect, lock=self._lock)
+                    res = notif.ingest_event(
+                        {
+                            "title": ev["title"],
+                            "summary": re.sub(r"<[^>]+>", "", ev["message"]),
+                            "category": "weather" if "rain" in ev["message"].lower() or "commute" in ev["rule_key"].lower() else "markets",
+                            "source": "proactive_rule",
+                            "severity": "medium",
+                        },
+                        send_fn=None,
+                    )
+                    if res.get("delivery_policy") == "immediate" and not notif.is_quiet_hours():
+                        tg = await ops_engine.send_telegram_message(ev["message"], kind="alert", intel_engine=intel_engine)
+                        delivered = 1 if tg.get("delivered") else 0
                 except Exception:
                     delivered = 0
             with self._lock:

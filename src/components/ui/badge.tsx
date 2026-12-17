@@ -15,16 +15,16 @@ export interface BadgeProps extends React.HTMLAttributes<HTMLSpanElement> {
 
 const VARIANT_CLASSES: Record<BadgeVariant, string> = {
   neutral:
-    "border-white/[0.1] bg-[var(--surface-2)] text-[var(--text-secondary)]",
+    "border-[var(--border-subtle)] bg-[var(--surface-2)] text-[var(--text-secondary)]",
   accent:
     "border-[var(--accent-signal)]/30 bg-[var(--accent-muted)] text-[var(--accent-soft)]",
   success:
-    "border-[var(--status-success)]/30 bg-[var(--status-success-bg)] text-[#4ade80]",
+    "border-[var(--status-success)]/30 bg-[var(--status-success-bg)] text-[var(--status-success-text)]",
   warning:
-    "border-[var(--status-warning)]/30 bg-[var(--status-warning-bg)] text-[#facc15]",
+    "border-[var(--status-warning)]/30 bg-[var(--status-warning-bg)] text-[var(--status-warning-text)]",
   danger:
-    "border-[var(--status-danger)]/30 bg-[var(--status-danger-bg)] text-[#f87171]",
-  info: "border-[var(--status-info)]/30 bg-[var(--status-info-bg)] text-[#93c5fd]",
+    "border-[var(--status-danger)]/30 bg-[var(--status-danger-bg)] text-[var(--status-danger-text)]",
+  info: "border-[var(--status-info)]/30 bg-[var(--status-info-bg)] text-[var(--status-info-text)]",
 };
 
 export function Badge({

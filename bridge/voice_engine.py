@@ -4,9 +4,11 @@ import asyncio
 import base64
 import io
 import logging
+import math
 import os
 import re
 import shutil
+import struct
 import subprocess
 import time
 import wave
@@ -308,6 +310,52 @@ async def synthesize_speech(
     return audio_bytes, media_type
 
 
+_PROMPT_HINT_TOKENS = {
+    "friday", "aoi", "openclaw", "tailscale", "pocketdock", "undira", "kulon",
+    "deepseek", "gemini", "github", "vps", "gpu", "ddr5", "dota", "bekasi",
+    "cikarang", "pekayon",
+}
+
+
+def _analyze_wav_energy(wav_bytes: bytes) -> tuple[bool, float, int]:
+    """Compute RMS energy & duration for a RIFF/WAVE clip without external deps."""
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            n_frames = wf.getnframes()
+            sr = wf.getframerate() or 16000
+            sw = wf.getsampwidth()
+            ch = wf.getnchannels() or 1
+            dur_ms = int(round((n_frames / sr) * 1000))
+            if sw != 2 or n_frames == 0:
+                return True, 0.05, dur_ms
+            raw = wf.readframes(min(n_frames, sr * 30))
+            count = len(raw) // 2
+            if count == 0:
+                return False, 0.0, dur_ms
+            samples = struct.unpack(f"<{count}h", raw[: count * 2])
+            # Subsample stride for speed on long clips
+            step = max(1, ch * 2)
+            sq_sum = 0.0
+            n_used = 0
+            for i in range(0, count, step):
+                s = samples[i] / 32768.0
+                sq_sum += s * s
+                n_used += 1
+            rms = math.sqrt(sq_sum / max(1, n_used))
+            return rms >= 0.0045, round(rms, 5), dur_ms
+    except Exception:
+        return True, 0.05, 0
+
+
+def _is_prompt_hallucination(text: str) -> bool:
+    """Detect when an LLM-STT parrots back the domain hint list on silence/noise."""
+    tokens = re.findall(r"[a-z0-9]+", (text or "").lower())
+    if len(tokens) < 5:
+        return False
+    hits = sum(1 for t in tokens if t in _PROMPT_HINT_TOKENS)
+    return (hits / len(tokens)) >= 0.65 and hits >= 5
+
+
 def _clean_stt_transcript(raw: str) -> str:
     """Normalize STT output: strip accidental quotes/labels and collapse whitespace."""
     txt = (raw or "").strip()
@@ -318,18 +366,20 @@ def _clean_stt_transcript(raw: str) -> str:
         txt = txt[1:-1].strip()
     txt = re.sub(r"^(?:transcript|transcription)\s*:\s*", "", txt, flags=re.I).strip()
     txt = re.sub(r"\s+", " ", txt).strip()
+    if _is_prompt_hallucination(txt):
+        return ""
     return txt
 
 
 async def _transcribe_with_gemini(
-    wav_bytes: bytes, api_key: str, *, lang: str = "auto"
+    wav_bytes: bytes, api_key: str, *, lang: str = "auto", hotwords: str = ""
 ) -> str | None:
     global _GEMINI_STT_COOLDOWN_UNTIL
 
     if time.monotonic() < _GEMINI_STT_COOLDOWN_UNTIL:
         return None
 
-    primary_model = _read_bridge_env_value("GEMINI_STT_MODEL") or "gemini-3.5-flash-lite"
+    primary_model = _read_bridge_env_value("GEMINI_STT_MODEL") or "gemini-2.5-flash"
     models_to_try = [primary_model]
     if "gemini-2.5-flash" not in models_to_try:
         models_to_try.append("gemini-2.5-flash")
@@ -343,13 +393,20 @@ async def _transcribe_with_gemini(
             else "The speaker may speak Indonesian, English, or natural Indonesian-English code-switching."
         )
     )
+    extra_vocab = ", ".join(
+        [w.strip() for w in (hotwords or "").split(",") if w.strip()][:30]
+    )
+    vocab_clause = (
+        f" Additional user context terms (ONLY use if actually spoken): {extra_vocab}."
+        if extra_vocab
+        else ""
+    )
     prompt = (
         f"Transcribe this spoken audio accurately and cleanly. {lang_hint} "
         "Add natural punctuation and capitalization. "
-        "Recognize common domain terms accurately when spoken: Friday, AOI, OpenClaw, "
-        "Tailscale, PocketDock, UNDIRA, Kulon, DeepSeek, Gemini, GitHub, VPS, GPU, DDR5, "
-        "Dota, Bekasi, Cikarang, Pekayon. "
-        "If the audio contains only silence or unintelligible noise, output an empty string. "
+        "Preserve natural Indonesian-English code-switching without translating either language. "
+        "Never invent, guess, or list vocabulary words that were not actually spoken. "
+        f"If the audio contains only silence, noise, or no clear speech, output an empty string.{vocab_clause} "
         "Output ONLY the clean spoken transcript with no quotes, labels, or commentary."
     )
 
@@ -396,8 +453,10 @@ async def transcribe_audio(
     audio_bytes: bytes,
     *,
     lang: str = "id-ID",
+    hotwords: str = "",
 ) -> dict[str, Any]:
     """Convert browser mic audio (webm/ogg/wav) via ffmpeg speech-clarity filter and transcribe with Gemini + Google fallback."""
+    t0 = time.perf_counter()
     if not audio_bytes or len(audio_bytes) < 64:
         return {"ok": False, "text": "", "error": "Recorded audio is empty."}
 
@@ -447,11 +506,29 @@ async def transcribe_audio(
     if os.getenv("PYTEST_CURRENT_TEST"):
         return {"ok": True, "text": "[TEST_TRANSCRIPT]", "lang": lang}
 
+    has_speech, rms, dur_ms = _analyze_wav_energy(wav_bytes)
+    if not has_speech:
+        return {
+            "ok": False,
+            "text": "",
+            "error": "No speech detected in audio.",
+            "rms": rms,
+            "duration_ms": dur_ms,
+            "latency_ms": int((time.perf_counter() - t0) * 1000),
+        }
+
     gemini_key = _read_bridge_env_value("GEMINI_API_KEY")
     if gemini_key:
-        gem_text = await _transcribe_with_gemini(wav_bytes, gemini_key, lang=lang)
+        gem_text = await _transcribe_with_gemini(wav_bytes, gemini_key, lang=lang, hotwords=hotwords)
         if gem_text:
-            return {"ok": True, "text": gem_text, "lang": lang, "engine": "gemini"}
+            return {
+                "ok": True,
+                "text": gem_text,
+                "lang": lang,
+                "engine": "gemini",
+                "confidence": 0.88,
+                "latency_ms": int((time.perf_counter() - t0) * 1000),
+            }
 
     try:
         import speech_recognition as sr

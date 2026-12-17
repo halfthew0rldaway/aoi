@@ -241,7 +241,7 @@ export function PocketDockPanel({
 
       {tasks.length > 0 && (
         <div className="flex shrink-0 items-center gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-base)]/40 px-4 py-1.5 text-[11px] text-[var(--text-muted)]">
-          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-white/[0.08]">
+          <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--surface-3)]">
             <div
               className="h-full rounded-full bg-[var(--status-success)] transition-all duration-300"
               style={{ width: `${completionPct}%` }}
@@ -260,7 +260,7 @@ export function PocketDockPanel({
           <button
             type="button"
             onClick={() => setErrorMessage(null)}
-            className="shrink-0 font-medium underline underline-offset-2 hover:text-white"
+            className="shrink-0 font-medium underline underline-offset-2 hover:text-[var(--text-primary)]"
           >
             Dismiss
           </button>

@@ -572,7 +572,7 @@ function ConstellationScene3D({
 
       {activeLabelNode && labelPos && (
         <Html position={labelPos} distanceFactor={13} center style={{ pointerEvents: "none" }}>
-          <div className="whitespace-nowrap rounded-lg border border-white/[0.16] bg-[#0b0d14]/94 px-2.5 py-1 font-mono text-[11px] text-[#f4f4f5] shadow-xl backdrop-blur-md">
+          <div className="whitespace-nowrap rounded-lg border border-[var(--border-default)] bg-[#0b0d14]/94 px-2.5 py-1 font-mono text-[11px] text-[var(--text-primary)] shadow-xl backdrop-blur-md">
             <span className="mr-1.5 text-[9.5px] uppercase tracking-wider text-[#93c5fd]">
               {activeLabelNode.kind}
             </span>
@@ -633,7 +633,7 @@ export function NeuralConstellation3D(props: NeuralConstellation3DProps) {
           onClick={() => setPaused((p) => !p)}
           title={paused ? "Resume living simulation" : "Pause simulation"}
           aria-label={paused ? "Resume simulation" : "Pause simulation"}
-          className="inline-flex size-8 items-center justify-center rounded-lg border border-white/[0.12] bg-[#0b0d14]/88 text-[#cbd5e1] backdrop-blur-md transition-colors hover:border-[var(--accent-signal)]/50 hover:text-white"
+          className="inline-flex size-8 items-center justify-center rounded-lg border border-[var(--border-default)] bg-[#0b0d14]/88 text-[#cbd5e1] backdrop-blur-md transition-colors hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)]"
         >
           {paused ? <Play className="size-3.5" /> : <Pause className="size-3.5" />}
         </button>
@@ -642,7 +642,7 @@ export function NeuralConstellation3D(props: NeuralConstellation3DProps) {
           onClick={() => setResetSignal((n) => n + 1)}
           title="Return to overview camera"
           aria-label="Reset overview camera"
-          className="inline-flex size-8 items-center justify-center rounded-lg border border-white/[0.12] bg-[#0b0d14]/88 text-[#cbd5e1] backdrop-blur-md transition-colors hover:border-[var(--accent-signal)]/50 hover:text-white"
+          className="inline-flex size-8 items-center justify-center rounded-lg border border-[var(--border-default)] bg-[#0b0d14]/88 text-[#cbd5e1] backdrop-blur-md transition-colors hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)]"
         >
           <RotateCcw className="size-3.5" />
         </button>

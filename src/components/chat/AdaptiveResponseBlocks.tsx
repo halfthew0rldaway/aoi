@@ -474,7 +474,7 @@ export function AdaptiveBlockView({
         className="my-4 overflow-hidden rounded-2xl border border-white/[0.11] bg-[#0d0d11]"
       >
         {(block.status || block.eyebrow) && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] bg-white/[0.02] px-4 py-2 font-mono text-[10.5px]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-white/[0.02] px-4 py-2 font-mono text-[10.5px]">
             <div className="flex items-center gap-2">
               {block.status && (
                 <span className="inline-flex items-center gap-1.5 uppercase tracking-wider text-[var(--editorial-warm)]">
@@ -496,7 +496,7 @@ export function AdaptiveBlockView({
                   })
                 }
                 aria-label={`Pin ${block.headline} to Pinboard`}
-                className="inline-flex items-center gap-1 rounded border border-white/[0.1] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:border-white/25 hover:text-white"
+                className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:border-white/25 hover:text-[var(--text-primary)]"
               >
                 <Pin className="size-2.5" />
                 <span>Pin</span>
@@ -507,7 +507,7 @@ export function AdaptiveBlockView({
 
         {block.meta && block.meta.length > 0 && (
           <div
-            className="grid divide-y divide-white/[0.07] border-b border-white/[0.08] sm:divide-x sm:divide-y-0"
+            className="grid divide-y divide-white/[0.07] border-b border-[var(--border-subtle)] sm:divide-x sm:divide-y-0"
             style={{ gridTemplateColumns: `repeat(${Math.min(block.meta.length, 3)}, minmax(0, 1fr))` }}
           >
             {block.meta.map((m, idx) => (
@@ -538,7 +538,7 @@ export function AdaptiveBlockView({
                 src={block.imageUrl}
                 alt={block.imageCaption || block.headline}
                 loading="lazy"
-                className="aspect-[16/10] w-full rounded-xl border border-white/[0.1] object-cover"
+                className="aspect-[16/10] w-full rounded-xl border border-[var(--border-subtle)] object-cover"
               />
               {block.imageCaption && (
                 <figcaption className="mt-1.5 font-mono text-[10.5px] text-[var(--text-muted)]">
@@ -550,7 +550,7 @@ export function AdaptiveBlockView({
         </div>
 
         {block.highlights && block.highlights.length > 0 && (
-          <div className="grid grid-cols-1 divide-y divide-white/[0.07] border-t border-white/[0.08] sm:grid-cols-2 sm:divide-x sm:divide-y-0">
+          <div className="grid grid-cols-1 divide-y divide-white/[0.07] border-t border-[var(--border-subtle)] sm:grid-cols-2 sm:divide-x sm:divide-y-0">
             {block.highlights.map((hl, idx) => (
               <div key={idx} className="flex items-start gap-2.5 px-4 py-3 text-xs">
                 <Sparkles className="mt-0.5 size-3.5 shrink-0 text-[var(--editorial-warm)]" strokeWidth={1.5} />
@@ -570,7 +570,7 @@ export function AdaptiveBlockView({
     return (
       <section
         aria-label={block.title}
-        className="my-4 grid grid-cols-1 gap-4 rounded-2xl border border-white/[0.09] bg-[#0c0c10] p-4 sm:p-5 lg:grid-cols-12"
+        className="my-4 grid grid-cols-1 gap-4 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-inset)] p-4 sm:p-5 lg:grid-cols-12"
       >
         <div className="space-y-3 lg:col-span-4">
           <div className="flex items-center gap-2">
@@ -594,7 +594,7 @@ export function AdaptiveBlockView({
                 {block.sources.map((src, idx) => (
                   <span
                     key={idx}
-                    className="rounded-md border border-white/[0.09] bg-white/[0.03] px-2 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]"
+                    className="rounded-md border border-[var(--border-subtle)] bg-[var(--surface-2)]/60 px-2 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]"
                   >
                     {src}
                   </span>
@@ -604,7 +604,7 @@ export function AdaptiveBlockView({
           )}
         </div>
 
-        <div className="divide-y divide-white/[0.08] rounded-xl border border-white/[0.08] bg-[#101015] lg:col-span-8">
+        <div className="divide-y divide-white/[0.08] rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] lg:col-span-8">
           {block.items.map((item, idx) => {
             const articleId = `news:${block.title}:${idx}:${item.url || item.title}`;
             return (
@@ -644,7 +644,7 @@ export function AdaptiveBlockView({
                   <span className="font-medium text-[var(--text-secondary)]">{item.source}</span>
                   {item.date && <span>· {item.date}</span>}
                   {item.tag && (
-                    <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-[var(--editorial-warm)]">
+                    <span className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 text-[10px] text-[var(--editorial-warm)]">
                       {item.tag}
                     </span>
                   )}
@@ -676,7 +676,7 @@ export function AdaptiveBlockView({
                     src={item.imageUrl}
                     alt={item.title}
                     loading="lazy"
-                    className="h-14 w-20 rounded-lg border border-white/[0.08] object-cover"
+                    className="h-14 w-20 rounded-lg border border-[var(--border-subtle)] object-cover"
                   />
                 )}
                 {onPinCard && (
@@ -692,7 +692,7 @@ export function AdaptiveBlockView({
                       })
                     }
                     aria-label={`Pin ${item.title}`}
-                    className="rounded border border-white/[0.08] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)] hover:border-white/25 hover:text-white"
+                    className="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)] hover:border-white/25 hover:text-[var(--text-primary)]"
                   >
                     Pin
                   </button>
@@ -736,7 +736,7 @@ export function AdaptiveBlockView({
                       "rounded-full border px-2.5 py-0.5 text-[11px] transition-colors",
                       activeCategory === cat
                         ? "border-[var(--editorial-warm)]/60 bg-[var(--editorial-warm-soft)] text-[var(--editorial-warm)]"
-                        : "border-white/[0.09] bg-white/[0.02] text-[var(--text-secondary)] hover:text-white",
+                        : "border-[var(--border-subtle)] bg-white/[0.02] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
                     )}
                   >
                     {cat === "All" ? `All (${block.items.length})` : cat}
@@ -745,7 +745,7 @@ export function AdaptiveBlockView({
               </div>
             )}
           </div>
-          <div className="inline-flex items-center rounded-md border border-white/[0.09] bg-[#0e0e13] p-0.5">
+          <div className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[#0e0e13] p-0.5">
             <button
               type="button"
               onClick={() => setCardsLayout("grid")}
@@ -780,11 +780,11 @@ export function AdaptiveBlockView({
           {filtered.map((item, idx) => (
             <article
               key={idx}
-              className="group flex flex-col justify-between overflow-hidden rounded-xl border border-white/[0.09] bg-[#0e0e13] transition-colors hover:border-white/[0.2]"
+              className="group flex flex-col justify-between overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[#0e0e13] transition-colors hover:border-[var(--border-strong)]"
             >
               <div>
                 {item.imageUrl && (
-                  <div className="relative aspect-[16/10] w-full overflow-hidden bg-[#09090b]">
+                  <div className="relative aspect-[16/10] w-full overflow-hidden bg-[var(--bg-base)]">
                     <img
                       src={item.imageUrl}
                       alt={item.title}
@@ -792,7 +792,7 @@ export function AdaptiveBlockView({
                       className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
                     />
                     {item.badge && (
-                      <span className="absolute left-2.5 top-2.5 rounded-md bg-black/75 px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-[var(--editorial-warm)] backdrop-blur-sm">
+                      <span className="absolute left-2.5 top-2.5 rounded-md bg-[var(--overlay-backdrop)] px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-[var(--editorial-warm)] backdrop-blur-sm">
                         {item.badge}
                       </span>
                     )}
@@ -805,7 +805,7 @@ export function AdaptiveBlockView({
                     </span>
                   )}
                   {item.stats && item.stats.length > 0 && (
-                    <div className="mb-2.5 grid grid-cols-2 gap-2 border-b border-white/[0.07] pb-2">
+                    <div className="mb-2.5 grid grid-cols-2 gap-2 border-b border-[var(--border-subtle)] pb-2">
                       {item.stats.map((st, sIdx) => (
                         <div key={sIdx}>
                           <div className="font-mono text-[9px] uppercase tracking-wider text-[var(--text-muted)]">
@@ -825,13 +825,13 @@ export function AdaptiveBlockView({
                 </div>
               </div>
               {(onPinCard || item.url) && (
-                <div className="flex items-center justify-between border-t border-white/[0.07] px-3.5 py-2 text-[11px]">
+                <div className="flex items-center justify-between border-t border-[var(--border-subtle)] px-3.5 py-2 text-[11px]">
                   {item.url ? (
                     <a
                       href={item.url}
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 text-[var(--accent-soft)] hover:text-white"
+                      className="inline-flex items-center gap-1 text-[var(--accent-soft)] hover:text-[var(--text-primary)]"
                     >
                       <span>Open</span>
                       <ExternalLink className="size-3" />
@@ -854,7 +854,7 @@ export function AdaptiveBlockView({
                         })
                       }
                       aria-label={`Pin ${item.title}`}
-                      className="inline-flex items-center gap-1 rounded border border-white/[0.09] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:border-white/25 hover:text-white"
+                      className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:border-white/25 hover:text-[var(--text-primary)]"
                     >
                       <Pin className="size-2.5" />
                       <span>Pin</span>
@@ -886,7 +886,7 @@ export function AdaptiveBlockView({
     return (
       <section aria-label={`Code diff ${block.filename}`} className="my-4 space-y-3">
         <div className="overflow-hidden rounded-xl border border-white/[0.11] bg-[#0a0b0f]">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] bg-[#121319] px-3.5 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[#121319] px-3.5 py-2">
             <div className="flex items-center gap-2 font-mono text-xs">
               <GitCompare className="size-3.5 text-[var(--text-secondary)]" />
               <span className="font-medium text-[var(--text-primary)]">{block.filename}</span>
@@ -898,7 +898,7 @@ export function AdaptiveBlockView({
               </span>
             </div>
             <div className="flex items-center gap-1.5">
-              <div className="inline-flex rounded-md border border-white/[0.09] bg-[#09090b] p-0.5 text-[11px]">
+              <div className="inline-flex rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] p-0.5 text-[11px]">
                 {(["both", "before", "after"] as const).map((mode) => (
                   <button
                     key={mode}
@@ -909,7 +909,7 @@ export function AdaptiveBlockView({
                       "rounded px-2 py-0.5 capitalize transition-colors",
                       diffMode === mode
                         ? "bg-white/12 font-medium text-white"
-                        : "text-[var(--text-muted)] hover:text-white",
+                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
                     )}
                   >
                     {mode}
@@ -920,7 +920,7 @@ export function AdaptiveBlockView({
                 type="button"
                 onClick={() => void handleCopyAfter()}
                 aria-label="Copy updated code"
-                className="inline-flex h-7 items-center gap-1 rounded-md border border-white/[0.09] bg-[#09090b] px-2 text-[11px] text-[var(--text-secondary)] hover:text-white"
+                className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
                 {diffCopied ? <Check className="size-3 text-emerald-400" /> : <Copy className="size-3" />}
                 <span>{diffCopied ? "Copied" : "Copy"}</span>
@@ -949,7 +949,7 @@ export function AdaptiveBlockView({
         </div>
 
         {(block.rootCause || (block.factors && block.factors.length > 0)) && (
-          <div className="grid grid-cols-1 gap-3 rounded-xl border border-white/[0.09] bg-[#0c0c10] p-4 md:grid-cols-12">
+          <div className="grid grid-cols-1 gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-inset)] p-4 md:grid-cols-12">
             {block.summaryTitle && (
               <div className="md:col-span-4">
                 <h4 className="font-editorial text-[22px] leading-tight text-[var(--text-primary)]">
@@ -971,13 +971,13 @@ export function AdaptiveBlockView({
               {block.factors && block.factors.length > 0 && (
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {block.factors.map((f, idx) => (
-                    <div key={idx} className="rounded-lg border border-white/[0.07] bg-[#111116] px-3 py-2">
+                    <div key={idx} className="rounded-lg border border-[var(--border-subtle)] bg-[#111116] px-3 py-2">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-medium text-[var(--text-primary)]">
                           {idx + 1}. {f.title}
                         </span>
                         {f.tag && (
-                          <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--text-secondary)]">
+                          <span className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--text-secondary)]">
                             {f.tag}
                           </span>
                         )}
@@ -998,7 +998,7 @@ export function AdaptiveBlockView({
 
   if (block.type === "key_takeaways") {
     return (
-      <section aria-label={block.title} className="my-4 space-y-3 border-b border-white/[0.08] pb-4">
+      <section aria-label={block.title} className="my-4 space-y-3 border-b border-[var(--border-subtle)] pb-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div>
             <span className="font-hand text-[20px] leading-none text-[var(--editorial-warm)]">
@@ -1055,7 +1055,7 @@ export function AdaptiveBlockView({
     return (
       <section
         aria-label={block.headline}
-        className="my-3.5 overflow-hidden rounded-xl border border-white/[0.11] bg-[#0c0c10] p-4 sm:p-5"
+        className="my-3.5 overflow-hidden rounded-xl border border-white/[0.11] bg-[var(--surface-inset)] p-4 sm:p-5"
       >
         <div className="flex items-center justify-between gap-2">
           {block.eyebrow ? (
@@ -1076,7 +1076,7 @@ export function AdaptiveBlockView({
                   tag: block.eyebrow || "Summary",
                 })
               }
-              className="inline-flex items-center gap-1 rounded border border-white/[0.09] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] hover:text-white"
+              className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
             >
               <Pin className="size-2.5" />
               <span>Pin</span>
@@ -1103,14 +1103,14 @@ export function AdaptiveBlockView({
           ))}
         </ul>
         {block.sources && block.sources.length > 0 && (
-          <div className="mt-3.5 flex flex-wrap items-center gap-1.5 border-t border-white/[0.07] pt-3">
+          <div className="mt-3.5 flex flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)] pt-3">
             <span className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
               Sources
             </span>
             {block.sources.map((src, i) => (
               <span
                 key={i}
-                className="rounded border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]"
+                className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)]/60 px-2 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]"
               >
                 {src}
               </span>
@@ -1125,7 +1125,7 @@ export function AdaptiveBlockView({
     return (
       <section
         aria-label={block.title || "Key findings"}
-        className="my-3.5 rounded-xl border border-white/[0.1] bg-[#0c0c10] p-4"
+        className="my-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-inset)] p-4"
       >
         <div className="mb-3 flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--text-secondary)]">
@@ -1140,7 +1140,7 @@ export function AdaptiveBlockView({
           {block.items.map((item, idx) => (
             <div
               key={idx}
-              className="rounded-lg border border-white/[0.07] bg-[var(--surface-1)]/90 p-3"
+              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)]/90 p-3"
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">
@@ -1166,18 +1166,18 @@ export function AdaptiveBlockView({
     return (
       <section
         aria-label={block.title || "Timeline"}
-        className="my-3.5 rounded-xl border border-white/[0.1] bg-[#0c0c10] p-4"
+        className="my-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-inset)] p-4"
       >
         <div className="mb-3 flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--text-secondary)]">
           <Clock className="size-3.5 text-[var(--editorial-warm)]" strokeWidth={1.5} />
           <span>{block.title || "Timeline"}</span>
         </div>
-        <ol className="relative space-y-3 border-l border-white/[0.12] pl-4">
+        <ol className="relative space-y-3 border-l border-[var(--border-default)] pl-4">
           {block.steps.map((step, idx) => (
             <li key={idx} className="relative">
               <span
                 aria-hidden="true"
-                className="absolute -left-[21px] top-1.5 size-2 rounded-full border border-[var(--editorial-warm)] bg-[#09090b]"
+                className="absolute -left-[21px] top-1.5 size-2 rounded-full border border-[var(--editorial-warm)] bg-[var(--bg-base)]"
               />
               <div className="flex flex-wrap items-baseline gap-x-2">
                 <span className="font-mono text-[11px] text-[var(--editorial-warm)]">{step.when}</span>
@@ -1201,10 +1201,10 @@ export function AdaptiveBlockView({
     return (
       <section
         aria-label={block.title || "Comparison"}
-        className="my-3.5 overflow-hidden rounded-xl border border-white/[0.1] bg-[#0c0c10]"
+        className="my-3.5 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-inset)]"
       >
         {block.title && (
-          <div className="flex items-center gap-1.5 border-b border-white/[0.08] bg-[var(--surface-2)]/60 px-3.5 py-2 font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--text-secondary)]">
+          <div className="flex items-center gap-1.5 border-b border-[var(--border-subtle)] bg-[var(--surface-2)]/60 px-3.5 py-2 font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--text-secondary)]">
             <Table2 className="size-3.5 text-[var(--editorial-warm)]" strokeWidth={1.5} />
             <span>{block.title}</span>
           </div>
@@ -1212,7 +1212,7 @@ export function AdaptiveBlockView({
         <div className="overflow-x-auto">
           <table className="w-full border-collapse text-left text-xs">
             <thead>
-              <tr className="border-b border-white/[0.08] bg-[var(--surface-1)]">
+              <tr className="border-b border-[var(--border-subtle)] bg-[var(--surface-1)]">
                 {block.columns.map((col, idx) => (
                   <th
                     key={idx}
@@ -1263,7 +1263,7 @@ export function AdaptiveBlockView({
   return (
     <section
       aria-label={block.title || "Checklist"}
-      className="my-3.5 rounded-xl border border-white/[0.1] bg-[#0c0c10] p-4"
+      className="my-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-inset)] p-4"
     >
       <div className="mb-2.5 flex items-center gap-1.5 font-mono text-[11px] uppercase tracking-[0.12em] text-[var(--text-secondary)]">
         <ListChecks className="size-3.5 text-[var(--editorial-warm)]" strokeWidth={1.5} />
@@ -1278,7 +1278,7 @@ export function AdaptiveBlockView({
                 type="button"
                 onClick={() => setCheckedMap((prev) => ({ ...prev, [idx]: !prev[idx] }))}
                 aria-pressed={isDone}
-                className="flex w-full items-start gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-white/[0.03]"
+                className="flex w-full items-start gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--surface-2)]/60"
               >
                 <span
                   aria-hidden="true"
@@ -1338,9 +1338,9 @@ function ScenarioCalculatorBlock({
   return (
     <section
       aria-label={block.title}
-      className="my-4 rounded-2xl border border-white/[0.1] bg-[#0c0d12] p-4 sm:p-5"
+      className="my-4 rounded-2xl border border-[var(--border-subtle)] bg-[#0c0d12] p-4 sm:p-5"
     >
-      <div className="mb-3 flex flex-wrap items-start justify-between gap-2 border-b border-white/[0.07] pb-3">
+      <div className="mb-3 flex flex-wrap items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
         <div>
           <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--accent-soft)]">
             Interactive Counterfactual · Local Math (0 Tokens)
@@ -1363,7 +1363,7 @@ function ScenarioCalculatorBlock({
                 lane: "Rencana",
               })
             }
-            className="inline-flex h-7 items-center gap-1 rounded-lg border border-white/[0.1] bg-[#09090b] px-2.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-[var(--accent-soft)]"
+            className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 text-[11px] text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-[var(--accent-soft)]"
           >
             <Pin className="size-3" />
             <span>Pin Scenario</span>
@@ -1399,7 +1399,7 @@ function ScenarioCalculatorBlock({
         })}
       </div>
 
-      <div className="mt-4 grid grid-cols-1 gap-2 rounded-xl border border-white/[0.08] bg-[#09090b]/80 p-3 sm:grid-cols-2">
+      <div className="mt-4 grid grid-cols-1 gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-base)]/80 p-3 sm:grid-cols-2">
         <div>
           <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
             Calculated Total
@@ -1426,7 +1426,7 @@ function ScenarioCalculatorBlock({
       </div>
 
       {block.assumptions && block.assumptions.length > 0 && (
-        <ul className="mt-3 space-y-0.5 border-t border-white/[0.06] pt-2.5 text-[11px] text-[var(--text-muted)]">
+        <ul className="mt-3 space-y-0.5 border-t border-[var(--border-subtle)] pt-2.5 text-[11px] text-[var(--text-muted)]">
           {block.assumptions.map((a, idx) => (
             <li key={idx}>• {a}</li>
           ))}

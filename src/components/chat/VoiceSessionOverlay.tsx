@@ -275,7 +275,7 @@ export function VoiceSessionOverlay({
                   ? "border-white/30"
                   : phase === "thinking"
                     ? "border-[var(--accent-soft)]/45"
-                    : "border-white/[0.08]",
+                    : "border-[var(--border-subtle)]",
             )}
           />
 
