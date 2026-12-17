@@ -12,14 +12,15 @@ export interface EditorialPageHeaderProps {
 }
 
 /**
- * Swiss/editorial page masthead combining archival typography with crisp
- * operational instrument controls.
+ * Memphis Group 1981 split-field editorial masthead:
+ * - Left: Locked editorial typography (Instrument Serif + Space Grotesk + IBM Plex Mono) on solid warm ivory/charcoal plate
+ * - Right: Expressive Memphis yellow/aubergine color field with Bacterio squiggle accent & coral semicircle framing actions
  */
 export function EditorialPageHeader({
   eyebrow,
   title,
   subtitle,
-  serifTitle = false,
+  serifTitle = true,
   meta,
   actions,
   className,
@@ -27,77 +28,76 @@ export function EditorialPageHeader({
   return (
     <header
       className={cn(
-        "relative overflow-hidden rounded-[var(--radius-md)] border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] p-4 shadow-[var(--shadow-memphis-md)] sm:px-6 sm:py-5",
+        "relative grid grid-cols-1 overflow-hidden rounded-[var(--radius-md)] border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] shadow-[var(--shadow-memphis-md)] lg:grid-cols-12",
         className,
       )}
     >
-      {/* Top Memphis geometric accent bar */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-x-0 top-0 flex h-1.5 border-b border-[var(--memphis-ink-border)]"
-      >
-        <span className="w-1/3 bg-[var(--memphis-teal)]" />
-        <span className="w-1/4 bg-[var(--memphis-mustard)]" />
-        <span className="w-1/5 bg-[var(--memphis-coral)]" />
-        <span className="flex-1 bg-[var(--memphis-cobalt)]" />
-      </div>
-
-      {/* Subtle Memphis geometric corner motif */}
-      <svg
-        aria-hidden="true"
-        width="68"
-        height="24"
-        viewBox="0 0 68 24"
-        fill="none"
-        className="pointer-events-none absolute right-4 top-3 hidden opacity-35 sm:block"
-      >
-        <path
-          d="M2 16L10 6L18 16L26 6L34 16L42 6"
-          stroke="var(--memphis-teal)"
-          strokeWidth="2.4"
-          strokeLinecap="square"
-        />
-        <circle cx="58" cy="11" r="5" fill="var(--memphis-mustard)" stroke="var(--memphis-ink-border)" strokeWidth="1.5" />
-      </svg>
-
-      <div className="mt-1 flex flex-wrap items-end justify-between gap-4">
-        <div className="min-w-0 space-y-1.5">
+      {/* Left Solid Editorial Typography Plate */}
+      <div className="relative flex flex-col justify-between gap-3 p-5 sm:px-6 sm:py-5 lg:col-span-8">
+        <div className="min-w-0 space-y-2">
           {eyebrow && (
-            <div className="inline-flex items-center gap-2 rounded-[4px] border border-[var(--memphis-ink-border)] bg-[var(--memphis-mustard-bg)] px-2 py-0.5">
+            <div className="inline-flex items-center gap-2 rounded-full border-[1.5px] border-[var(--memphis-ink-border)] bg-[var(--memphis-coral-bg)] px-2.5 py-0.5">
               <span
                 aria-hidden="true"
                 className="inline-block size-2 rounded-full border border-[var(--memphis-ink-border)] bg-[var(--memphis-coral)]"
               />
-              <span className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[var(--text-primary)]">
+              <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--text-primary)]">
                 {eyebrow}
               </span>
             </div>
           )}
           <h1
             className={cn(
-              serifTitle ? "heading-masthead" : "heading-page",
+              serifTitle ? "heading-page" : "font-display text-2xl font-semibold tracking-tight",
               "text-[var(--text-primary)]",
             )}
           >
             {title}
           </h1>
           {subtitle && (
-            <p className="max-w-2xl text-[13px] leading-relaxed text-[var(--text-secondary)]">
+            <p className="max-w-2xl text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
               {subtitle}
             </p>
           )}
         </div>
 
-        {actions && (
-          <div className="flex flex-wrap items-center gap-2.5">{actions}</div>
+        {meta && (
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-[var(--border-subtle)] pt-2.5 text-xs text-[var(--text-secondary)]">
+            {meta}
+          </div>
         )}
       </div>
 
-      {meta && (
-        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-[var(--border-subtle)] pt-2.5 text-xs text-[var(--text-secondary)]">
-          {meta}
+      {/* Right Memphis 1981 Color-Field + Bacterio Action Zone */}
+      <div className="relative flex flex-col justify-between gap-3 border-t-2 border-[var(--memphis-ink-border)] bg-[var(--memphis-mustard)]/90 p-4 dark:bg-[var(--surface-2)] lg:col-span-4 lg:border-l-2 lg:border-t-0 sm:px-5">
+        {/* Checkered Milan 1981 top grid strip */}
+        <div
+          aria-hidden="true"
+          className="memphis-grid-strip pointer-events-none absolute inset-x-0 top-0 h-3 border-b-[1.5px] border-[var(--memphis-ink-border)] opacity-85"
+        />
+
+        {/* Controlled Bacterio squiggle & coral semicircle plate */}
+        <div
+          aria-hidden="true"
+          className="memphis-bacterio pointer-events-none absolute bottom-2.5 right-3 hidden h-14 w-24 rounded-[4px] border-[1.5px] border-[var(--memphis-ink-border)] opacity-80 shadow-[3px_3px_0_var(--memphis-teal)] sm:block"
+        >
+          <span className="absolute -right-2.5 -top-2.5 size-7 rounded-full border-[1.5px] border-[var(--memphis-ink-border)] bg-[var(--memphis-coral)]" />
+          <span
+            className="absolute bottom-0 left-0 size-4 bg-[var(--memphis-cobalt)]"
+            style={{ clipPath: "polygon(0 0, 0 100%, 100% 100%)" }}
+          />
         </div>
-      )}
+
+        <div className="relative z-10 mt-3 flex flex-wrap items-center gap-2 lg:my-auto lg:justify-end">
+          {actions ? (
+            actions
+          ) : (
+            <span className="rounded-[4px] border-[1.5px] border-[var(--memphis-ink-border)] bg-[var(--surface-1)] px-2.5 py-1 font-mono text-[10.5px] font-semibold uppercase tracking-[0.12em] text-[var(--text-primary)] shadow-[var(--shadow-memphis-xs)]">
+              AOI · MILAN 81
+            </span>
+          )}
+        </div>
+      </div>
     </header>
   );
 }

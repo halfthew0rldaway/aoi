@@ -43,7 +43,7 @@ export function EditorialSection({
         <div className="min-w-0 space-y-1">
           <div className="flex items-center gap-2.5">
             {index && <MemphisSectionMarker index={index} tone={markerTone} />}
-            <h2 className="font-kanit text-lg font-bold tracking-tight text-[var(--text-primary)]">
+            <h2 className="font-editorial text-[22px] leading-tight tracking-tight text-[var(--text-primary)]">
               {title}
             </h2>
           </div>

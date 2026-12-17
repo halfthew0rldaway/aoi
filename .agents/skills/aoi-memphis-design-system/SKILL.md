@@ -1,45 +1,33 @@
 ---
 name: aoi-memphis-design-system
-description: Authoritative AOI Memphis Design System specification for all AOI Web UI changes. Enforces bold 1980s Memphis geometry reinterpreted as a modern, high-density personal intelligence OS across Bright Memphis and Dark Memphis themes.
+description: Authoritative AOI Memphis Group 1981 Design System specification. Locks AOI's editorial typography (Instrument Serif + Space Grotesk + Inter + IBM Plex Mono) while enforcing Milan 1981 color fields, Bacterio squiggles, hard offset shadows, and Warm Cream / Warm Aubergine Dark palettes.
 ---
 
-# AOI Memphis Design System Skill
+# AOI Memphis Group 1981 Design System Skill
 
 Use this skill whenever creating, modifying, or auditing any UI surface in AOI Web (`d:\dev\aoi\aoi\src\`).
 
-## 1. Art Direction — Modern Memphis Personal OS
-- **Identity:** 1980s Memphis design language (bold geometry, crisp outlines, hard offset shadows, candy accents, tactile press physics, lightweight geometric patterns) disciplined into a serious, information-dense personal intelligence operating system.
-- **Anti-Patterns (Forbidden):**
-  - Never revert to generic glassmorphic dark SaaS dashboards, soft diffuse drop shadows, or washed-out 1px gray boxes.
-  - Never turn AOI into an unreadable pixel-art game menu (no pixel fonts for body text or tables).
-  - Never assign random rainbow accents to every card; follow the semantic color hierarchy.
-  - Never copy or redistribute assets from paid/commercial UI kits. Use only original CSS/SVG or verified MIT/Apache-2.0/SIL OFL resources.
+## 1. Locked Editorial Typography — NEVER Replace
+- **Editorial Display & Page Headings:** `Instrument Serif` (`--font-editorial`, `.heading-masthead`, `.heading-page`)
+- **UI Structure & Controls:** `Space Grotesk` (`--font-display`)
+- **Body & Dense Content:** `Inter` (`--font-sans`)
+- **Telemetry, Timestamps, Numbers, Badges:** `IBM Plex Mono` (`--font-mono`, `.font-mono-tabular`)
+- **Forbidden:** NEVER replace these with pixel fonts (`Silkscreen`), arcade fonts, or cartoon typography. Memphis comes from **composition, color fields, Bacterio squiggles, geometry, outlines, and tactile press physics**, NOT from changing the editorial typography.
 
-## 2. Color System (Bright Memphis & Dark Memphis)
+## 2. Milan 1981 Color System (Bright & Dark Memphis)
 - **Bright Memphis (`data-theme="light"`):**
-  - Canvas: Warm Cream `#FBF6EC` (`--bg-base`) with subtle dot pattern option
-  - Panels: Crisp White `#FFFFFF` (`--surface-1`) and Soft Cream `#F3ECDD` (`--surface-2`)
-  - Outlines & Hard Shadows: Deep Ink `#17161F` (`--memphis-ink`, `--memphis-shadow`)
-  - Accents: Cobalt `#2F5BFF` (`--accent-signal`), Electric Teal `#00A88F` (`--memphis-teal`), Coral `#FF5A5F` (`--memphis-coral`), Mustard `#F6C324` (`--memphis-mustard`), Lavender `#8B5CF6` (`--memphis-lavender`)
-- **Dark Memphis (`data-theme="dark"`):**
-  - Canvas: Deep Navy `#0E1322` (`--bg-base`)
-  - Panels: Graphite Navy `#161D31` (`--surface-1`) and Elevated Slate `#1E2742` (`--surface-2`)
-  - Outlines: Crisp Light-Slate `#4A5B87` (`--memphis-ink-border`) and Hard Deep-Ink Shadow `#05070E` (`--memphis-shadow`)
-  - Accents: Luminous Cobalt `#5C85FF`, Electric Teal `#2CE5C0`, Coral `#FF6B70`, Mustard `#FFD147`, Lavender `#B18CFF`
+  - Canvas: Warm Cream `#FFF7E8` (`--bg-base`) with subtle coral dot matrix
+  - Panels: Soft Ivory `#FFFDF7` (`--surface-1`) and Warm Neutral `#EADFCF` / `#F6EDE0`
+  - Outlines & Hard Shadows: Deep Ink `#171717` (`--memphis-ink-border`, `--memphis-shadow`)
+  - Color Fields: Strong Yellow `#FFD400`, Coral Red `#F04432`, Cobalt Blue `#315BEA`, Memphis Teal `#16A995`, Mint `#A9DCC8`, Lavender `#B59AE8`
+- **Dark Memphis (`data-theme="dark"` — Warm Charcoal & Deep Aubergine, NEVER Cold Navy!):**
+  - Canvas: Warm Charcoal `#19171B` (`--bg-base`)
+  - Panels: Warm Aubergine `#242027` (`--surface-1`), Dark Plum `#302832` (`--surface-2`), Warm Inset `#211E22`
+  - Outlines & Shadows: `#5A4C61` outlines + `#0D0B0E` hard offset shadows
+  - Ink: Warm Cream `#FFF7E8` primary, `#D3C6C6` secondary
+  - Accents: `#FFD400` Yellow, `#F04432` Coral, `#5475F0` Cobalt, `#25B8A3` Teal, `#A9DCC8` Mint, `#B59AE8` Lavender
 
-## 3. Typography Rules
-- **Display & Major Headings:** `Kanit` (`--font-memphis`, weight 700–800, tight tracking `-0.02em`)
-- **UI Structure & Section Titles:** `Space Grotesk` (`--font-display`)
-- **Body & Dense Content:** `Inter` (`--font-sans`, minimum 13px body, never pixel fonts)
-- **Telemetry, IPs, Timestamps, Numbers:** `IBM Plex Mono` (`--font-mono` + `.font-mono-tabular`)
-- **Micro Registration Stamps / Tags Only:** `Silkscreen` (`--font-pixel`, `9px–10px` uppercase only, never paragraphs)
-
-## 4. Geometry, Borders & Hard-Shadow Interaction Physics
-- **Panels:** `2px solid var(--memphis-ink-border)` + `box-shadow: var(--shadow-memphis-md)` (`4px 4px 0 var(--memphis-shadow)`).
-- **Buttons:** `2px solid var(--memphis-ink-border)` + `box-shadow: var(--shadow-memphis-sm)` (`3px 3px 0`). On `:hover` translate `(-1px, -1px)` with `4px 4px 0` shadow. On `:active` translate `(2px, 2px)` with `0 0 0` shadow.
-- **Data Tables:** Keep professional density! Use a single `2px` framed container with `--shadow-memphis-md`, tinted bold header bar, `1px` crisp horizontal row dividers, right-aligned tabular numerals, and zero shadows on individual rows.
-- **Patterns:** Use CSS utilities `.memphis-dots`, `.memphis-grid`, `.memphis-stripes`, and SVG `<MemphisDivider />` sparingly on headers, empty states, or shell chrome — never behind dense body text.
-
-## 5. Shared Primitives (`src/components/memphis/` & `src/components/ui/`)
-- Prefer `MemphisPanel`, `MemphisSectionMarker`, `MemphisDivider`, `EditorialPageHeader`, `EditorialSection`, `KeyValueStrip`, `DataTable`, `AnimatedTabs`, `Button`, `Badge`.
-- Always respect `prefers-reduced-motion: reduce`, maintain WCAG 2.2 AA contrast in both Bright & Dark Memphis, and verify zero horizontal overflow across `1440px`, `1024px`, `768px`, and `390px`.
+## 3. Geometry, Patterns & Composition Rules
+- **Bacterio Laminate (`.memphis-bacterio`) & Checkered Grid Strip (`.memphis-grid-strip`):** Use deliberately in split page headers, hero plaques, and empty states. **NEVER** place patterns directly behind dense body text or table rows — always mount text on solid ivory/aubergine plates.
+- **Asymmetric Split Headers:** Pair solid editorial typography plates (left 8 cols) with expressive Memphis color-field + Bacterio + coral semicircle action zones (right 4 cols).
+- **Tables (`DataTable`):** Crisp `2px` framed container with hard offset shadow, tinted header row, clean horizontal dividers, right-aligned tabular numerals, and zero shadows on individual rows.

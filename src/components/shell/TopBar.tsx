@@ -262,10 +262,10 @@ export function TopBar({
           >
             /
           </span>
-          <span className="truncate font-kanit text-sm font-bold text-[var(--text-primary)] sm:hidden">
+          <span className="truncate font-display text-sm font-semibold text-[var(--text-primary)] sm:hidden">
             {surfaceShortTitle}
           </span>
-          <span className="hidden truncate font-kanit text-[15px] font-bold text-[var(--text-primary)] sm:inline">
+          <span className="hidden truncate font-display text-[15px] font-semibold text-[var(--text-primary)] sm:inline">
             {surfaceTitle}
           </span>
           {showFilterCrumb && (

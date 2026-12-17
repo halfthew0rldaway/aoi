@@ -394,25 +394,24 @@ export function PersonalOSPanel({ onAuthRequired, onAskFriday }: PersonalOSPanel
               : "Clear desk — steady focus";
         return (
         <div className="mt-5 space-y-6">
-          {/* Memphis Geometric Daily Masthead + Framed KPI Strip */}
+          {/* Memphis Group 1981 Asymmetric Daily Masthead + Framed KPI Strip */}
           <div className="space-y-4">
-            <div className="relative overflow-hidden rounded-[var(--radius-md)] border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] p-4 shadow-[var(--shadow-memphis-md)] sm:px-5 sm:py-4">
-              <div aria-hidden="true" className="absolute inset-x-0 top-0 flex h-1.5 border-b border-[var(--memphis-ink-border)]">
-                <span className="w-1/2 bg-[var(--memphis-coral)]" />
-                <span className="w-1/4 bg-[var(--memphis-mustard)]" />
-                <span className="flex-1 bg-[var(--memphis-teal)]" />
+            <div className="relative grid grid-cols-1 overflow-hidden rounded-[var(--radius-md)] border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] shadow-[var(--shadow-memphis-md)] sm:grid-cols-12">
+              <div className="flex flex-col justify-between gap-2 p-4 sm:col-span-8 sm:px-6 sm:py-5">
+                <span className="inline-flex w-fit items-center gap-1.5 rounded-full border-[1.5px] border-[var(--memphis-ink-border)] bg-[var(--memphis-teal-bg)] px-2.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--status-success-text)]">
+                  DAILY BRIEFING · {continuityNote}
+                </span>
+                <h4 className="heading-masthead text-[var(--text-primary)]">
+                  {todayLabel}
+                </h4>
               </div>
-              <div className="mt-1 flex flex-wrap items-end justify-between gap-3">
-                <div className="space-y-1.5">
-                  <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-[var(--memphis-ink-border)] bg-[var(--memphis-teal-bg)] px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[var(--status-success-text)]">
-                    DAILY BRIEFING · {continuityNote}
-                  </span>
-                  <h4 className="heading-masthead text-[var(--text-primary)]">
-                    {todayLabel}
-                  </h4>
+              <div className="relative flex items-center justify-end overflow-hidden border-t-2 border-[var(--memphis-ink-border)] bg-[var(--memphis-mustard)]/90 p-4 dark:bg-[var(--surface-2)] sm:col-span-4 sm:border-l-2 sm:border-t-0">
+                <div aria-hidden="true" className="memphis-grid-strip absolute inset-x-0 top-0 h-3 border-b-[1.5px] border-[var(--memphis-ink-border)]" />
+                <div aria-hidden="true" className="memphis-bacterio pointer-events-none absolute -bottom-2 left-3 h-14 w-24 rounded-[4px] border-[1.5px] border-[var(--memphis-ink-border)] opacity-85 shadow-[3px_3px_0_var(--memphis-teal)]">
+                  <span className="absolute -right-2.5 -top-2.5 size-7 rounded-full border-[1.5px] border-[var(--memphis-ink-border)] bg-[var(--memphis-coral)]" />
                 </div>
-                <span className="rounded-[4px] border border-[var(--memphis-ink-border)] bg-[var(--surface-2)] px-2 py-1 font-pixel text-[9.5px] uppercase text-[var(--text-primary)] shadow-[2px_2px_0_var(--memphis-shadow)]">
-                  WIB · JAKARTA
+                <span className="relative z-10 mt-2 rounded-[4px] border-[1.5px] border-[var(--memphis-ink-border)] bg-[var(--surface-1)] px-2.5 py-1 font-mono text-[10.5px] font-semibold uppercase tracking-[0.12em] text-[var(--text-primary)] shadow-[var(--shadow-memphis-xs)]">
+                  WIB · Asia/Jakarta
                 </span>
               </div>
             </div>

@@ -4,86 +4,86 @@
 :root,
 :root[data-theme="dark"],
 .dark {
-  /* Core Elevation Surfaces — Dark Memphis (Deep Navy & Graphite) */
-  --bg-base: #0e1322;
-  --surface-inset: #090d18;
-  --surface-1: #161d31;
-  --surface-2: #1e2742;
-  --surface-3: #273254;
-  --surface-hover: #212c4a;
-  --surface-active: #2b385d;
-  --surface-overlay: rgba(14, 19, 34, 0.92);
-  --overlay-backdrop: rgba(5, 7, 14, 0.78);
+  /* Core Elevation Surfaces — Dark Memphis (Warm Charcoal & Deep Aubergine, ZERO Cold Navy) */
+  --bg-base: #19171b;
+  --surface-inset: #211e22;
+  --surface-1: #242027;
+  --surface-2: #302832;
+  --surface-3: #3b313e;
+  --surface-hover: #352c38;
+  --surface-active: #423746;
+  --surface-overlay: rgba(25, 23, 27, 0.94);
+  --overlay-backdrop: rgba(13, 11, 14, 0.78);
 
   /* Memphis Structural Borders & Hard Offset Shadows */
-  --border-subtle: #2c385a;
-  --border-default: #415280;
-  --border-strong: #6c82bd;
-  --memphis-ink: #eef2ff;
-  --memphis-ink-border: #4a5c8f;
-  --memphis-shadow: #05070e;
+  --border-subtle: #3b3240;
+  --border-default: #524559;
+  --border-strong: #7a6982;
+  --memphis-ink: #fff7e8;
+  --memphis-ink-border: #5a4c61;
+  --memphis-shadow: #0d0b0e;
   --shadow-memphis-xs: 2px 2px 0 var(--memphis-shadow);
   --shadow-memphis-sm: 3px 3px 0 var(--memphis-shadow);
   --shadow-memphis-md: 4px 4px 0 var(--memphis-shadow);
   --shadow-memphis-lg: 6px 6px 0 var(--memphis-shadow);
 
-  /* Memphis Signature Candy Accents (Dark-Tuned High Contrast) */
-  --memphis-teal: #2ce5c0;
-  --memphis-teal-bg: rgba(44, 229, 192, 0.14);
-  --memphis-coral: #ff6b70;
-  --memphis-coral-bg: rgba(255, 107, 112, 0.15);
-  --memphis-mustard: #ffd147;
-  --memphis-mustard-bg: rgba(255, 209, 71, 0.15);
-  --memphis-cobalt: #5c85ff;
-  --memphis-cobalt-bg: rgba(92, 133, 255, 0.17);
-  --memphis-lavender: #b18cff;
-  --memphis-lavender-bg: rgba(177, 140, 255, 0.15);
+  /* Memphis Group 1981 Accent Palette (Dark Warm Aubergine Tuned) */
+  --memphis-teal: #25b8a3;
+  --memphis-teal-bg: rgba(37, 184, 163, 0.16);
+  --memphis-coral: #f04432;
+  --memphis-coral-bg: rgba(240, 68, 50, 0.17);
+  --memphis-mustard: #ffd400;
+  --memphis-mustard-bg: rgba(255, 212, 0, 0.16);
+  --memphis-cobalt: #5475f0;
+  --memphis-cobalt-bg: rgba(84, 117, 240, 0.18);
+  --memphis-mint: #a9dcc8;
+  --memphis-mint-bg: rgba(169, 220, 200, 0.15);
+  --memphis-lavender: #b59ae8;
+  --memphis-lavender-bg: rgba(181, 154, 232, 0.16);
 
-  /* WCAG AA Crisp Light Ink Scale */
-  --text-primary: #f4f6fc;
-  --text-secondary: #b9c3de;
-  --text-muted: #8a97ba;
-  --text-inverse: #0e1322;
+  /* WCAG AA Warm Cream & Rose-Stone Ink Scale */
+  --text-primary: #fff7e8;
+  --text-secondary: #d3c6c6;
+  --text-muted: #a699a2;
+  --text-inverse: #171717;
 
   /* Semantic Primary & Warm Accent Mapping */
-  --accent-signal: #5c85ff;
-  --accent-soft: #85a6ff;
-  --accent-muted: rgba(92, 133, 255, 0.18);
-  --editorial-warm: #ffd147;
-  --editorial-warm-soft: rgba(255, 209, 71, 0.15);
+  --accent-signal: #5475f0;
+  --accent-soft: #88a0f7;
+  --accent-muted: rgba(84, 117, 240, 0.18);
+  --editorial-warm: #ffd400;
+  --editorial-warm-soft: rgba(255, 212, 0, 0.16);
 
   /* Semantic Status Tokens */
-  --status-success: #2ce5c0;
-  --status-success-text: #2ce5c0;
-  --status-success-bg: rgba(44, 229, 192, 0.14);
-  --status-warning: #ffd147;
-  --status-warning-text: #ffd147;
-  --status-warning-bg: rgba(255, 209, 71, 0.15);
-  --status-danger: #ff6b70;
-  --status-danger-text: #ff8a8e;
-  --status-danger-bg: rgba(255, 107, 112, 0.16);
-  --status-info: #5c85ff;
-  --status-info-text: #85a6ff;
-  --status-info-bg: rgba(92, 133, 255, 0.16);
+  --status-success: #25b8a3;
+  --status-success-text: #a9dcc8;
+  --status-success-bg: rgba(37, 184, 163, 0.16);
+  --status-warning: #ffd400;
+  --status-warning-text: #ffd400;
+  --status-warning-bg: rgba(255, 212, 0, 0.16);
+  --status-danger: #f04432;
+  --status-danger-text: #ff8678;
+  --status-danger-bg: rgba(240, 68, 50, 0.18);
+  --status-info: #5475f0;
+  --status-info-text: #95adff;
+  --status-info-bg: rgba(84, 117, 240, 0.18);
 
   /* Charts, Code, Shadows & Scrollbars */
-  --chart-grid: rgba(140, 162, 220, 0.14);
-  --chart-axis: #9aa7c9;
-  --chart-tooltip-bg: #161d31;
-  --chart-tooltip-border: #4a5c8f;
-  --code-bg: #090d18;
-  --shadow-elevated: 4px 4px 0 #05070e;
-  --scrollbar-thumb: rgba(138, 151, 186, 0.32);
-  --scrollbar-thumb-hover: rgba(138, 151, 186, 0.55);
+  --chart-grid: rgba(255, 247, 232, 0.10);
+  --chart-axis: #b8aab2;
+  --chart-tooltip-bg: #242027;
+  --chart-tooltip-border: #5a4c61;
+  --code-bg: #161318;
+  --shadow-elevated: 4px 4px 0 #0d0b0e;
+  --scrollbar-thumb: rgba(211, 198, 198, 0.28);
+  --scrollbar-thumb-hover: rgba(211, 198, 198, 0.5);
 
-  /* Typography — Memphis Geometric Hierarchy */
-  --font-memphis: "Kanit", "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
-  --font-display: "Space Grotesk", "Kanit", ui-sans-serif, system-ui, sans-serif;
+  /* LOCKED Editorial Typography — Instrument Serif + Space Grotesk + Inter + IBM Plex Mono */
+  --font-display: "Space Grotesk", "Inter", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  --font-editorial: "Kanit", "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
-  --font-pixel: "Silkscreen", "IBM Plex Mono", monospace;
-  --font-hand: "Space Grotesk", ui-sans-serif, sans-serif;
+  --font-editorial: "Instrument Serif", Georgia, "Times New Roman", serif;
+  --font-hand: "Caveat", "Segoe Print", cursive;
 
   /* Motion Curves */
   --ease-editorial: cubic-bezier(0.22, 1, 0.36, 1);
@@ -129,77 +129,79 @@
 
 :root[data-theme="light"],
 .light {
-  /* Core Elevation Surfaces — Bright Memphis (Warm Cream & Crisp Paper) */
-  --bg-base: #fbf6ec;
-  --surface-inset: #f3ecdd;
-  --surface-1: #ffffff;
-  --surface-2: #f6efe0;
-  --surface-3: #ebe2ce;
-  --surface-hover: #f3ebd9;
-  --surface-active: #e7dec8;
-  --surface-overlay: rgba(251, 246, 236, 0.94);
-  --overlay-backdrop: rgba(23, 22, 31, 0.45);
+  /* Core Elevation Surfaces — Bright Memphis Group 1981 (Warm Cream & Soft Ivory) */
+  --bg-base: #fff7e8;
+  --surface-inset: #eadfcf;
+  --surface-1: #fffdf7;
+  --surface-2: #f6ede0;
+  --surface-3: #eadfcf;
+  --surface-hover: #f2e8d9;
+  --surface-active: #e6d9c5;
+  --surface-overlay: rgba(255, 247, 232, 0.94);
+  --overlay-backdrop: rgba(23, 23, 23, 0.45);
 
-  /* Memphis Ink Borders & Crisp Hard Offset Shadows */
-  --border-subtle: rgba(23, 22, 31, 0.16);
-  --border-default: rgba(23, 22, 31, 0.32);
-  --border-strong: #17161f;
-  --memphis-ink: #17161f;
-  --memphis-ink-border: #17161f;
-  --memphis-shadow: #17161f;
+  /* Thick Black Memphis Outlines & Hard Offset Shadows */
+  --border-subtle: rgba(23, 23, 23, 0.18);
+  --border-default: rgba(23, 23, 23, 0.36);
+  --border-strong: #171717;
+  --memphis-ink: #171717;
+  --memphis-ink-border: #171717;
+  --memphis-shadow: #171717;
   --shadow-memphis-xs: 2px 2px 0 var(--memphis-shadow);
   --shadow-memphis-sm: 3px 3px 0 var(--memphis-shadow);
   --shadow-memphis-md: 4px 4px 0 var(--memphis-shadow);
   --shadow-memphis-lg: 6px 6px 0 var(--memphis-shadow);
 
-  /* Memphis Signature Candy Accents (WCAG AA on Cream/White) */
-  --memphis-teal: #009982;
-  --memphis-teal-bg: #d7f7f0;
-  --memphis-coral: #e5434b;
-  --memphis-coral-bg: #ffe2e4;
-  --memphis-mustard: #d99b00;
-  --memphis-mustard-bg: #fff3c4;
-  --memphis-cobalt: #2952e3;
-  --memphis-cobalt-bg: #dfe7ff;
-  --memphis-lavender: #7c4dff;
-  --memphis-lavender-bg: #ede5ff;
+  /* Memphis Group 1981 Candy Color Fields */
+  --memphis-teal: #16a995;
+  --memphis-teal-bg: #d4f3ee;
+  --memphis-coral: #f04432;
+  --memphis-coral-bg: #ffe1dd;
+  --memphis-mustard: #ffd400;
+  --memphis-mustard-bg: #fff3b0;
+  --memphis-cobalt: #315bea;
+  --memphis-cobalt-bg: #dee6ff;
+  --memphis-mint: #a9dcc8;
+  --memphis-mint-bg: #e2f5ed;
+  --memphis-lavender: #b59ae8;
+  --memphis-lavender-bg: #eee7fb;
 
-  /* WCAG AA+ Deep Ink Scale */
-  --text-primary: #17161f;
-  --text-secondary: #3f3d4d;
-  --text-muted: #5d5b6d;
-  --text-inverse: #ffffff;
+  /* WCAG AA+ Deep Charcoal Ink Scale */
+  --text-primary: #171717;
+  --text-secondary: #3f3b38;
+  --text-muted: #5d5651;
+  --text-inverse: #fffdf7;
 
   /* Semantic Primary & Warm Accent Mapping */
-  --accent-signal: #2952e3;
-  --accent-soft: #1f42c4;
-  --accent-muted: #dfe7ff;
-  --editorial-warm: #d95d39;
-  --editorial-warm-soft: #ffe6dc;
+  --accent-signal: #315bea;
+  --accent-soft: #2247c9;
+  --accent-muted: #dee6ff;
+  --editorial-warm: #c93a2b;
+  --editorial-warm-soft: #ffe1dd;
 
   /* Semantic Status Tokens */
-  --status-success: #009982;
-  --status-success-text: #00705e;
-  --status-success-bg: #d7f7f0;
-  --status-warning: #d99b00;
-  --status-warning-text: #8c5a00;
-  --status-warning-bg: #fff3c4;
-  --status-danger: #e5434b;
-  --status-danger-text: #b81d25;
-  --status-danger-bg: #ffe2e4;
-  --status-info: #2952e3;
-  --status-info-text: #1f42c4;
-  --status-info-bg: #dfe7ff;
+  --status-success: #16a995;
+  --status-success-text: #0c6b5e;
+  --status-success-bg: #d4f3ee;
+  --status-warning: #c89100;
+  --status-warning-text: #7a5600;
+  --status-warning-bg: #fff3b0;
+  --status-danger: #f04432;
+  --status-danger-text: #b42416;
+  --status-danger-bg: #ffe1dd;
+  --status-info: #315bea;
+  --status-info-text: #2247c9;
+  --status-info-bg: #dee6ff;
 
   /* Charts, Code, Shadows & Scrollbars */
-  --chart-grid: rgba(23, 22, 31, 0.11);
-  --chart-axis: #4a4858;
-  --chart-tooltip-bg: #ffffff;
-  --chart-tooltip-border: #17161f;
-  --code-bg: #f3ecdd;
-  --shadow-elevated: 4px 4px 0 #17161f;
-  --scrollbar-thumb: rgba(23, 22, 31, 0.25);
-  --scrollbar-thumb-hover: rgba(23, 22, 31, 0.45);
+  --chart-grid: rgba(23, 23, 23, 0.11);
+  --chart-axis: #4d4743;
+  --chart-tooltip-bg: #fffdf7;
+  --chart-tooltip-border: #171717;
+  --code-bg: #f3e9d9;
+  --shadow-elevated: 4px 4px 0 #171717;
+  --scrollbar-thumb: rgba(23, 23, 23, 0.25);
+  --scrollbar-thumb-hover: rgba(23, 23, 23, 0.48);
 
   color-scheme: light;
 }
@@ -488,27 +490,27 @@
   }
 
   .heading-masthead {
-    font-family: var(--font-memphis);
-    font-size: clamp(1.75rem, 1.35rem + 1.35vw, 2.5rem);
-    line-height: 1.06;
-    letter-spacing: -0.025em;
-    font-weight: 800;
+    font-family: var(--font-editorial);
+    font-size: clamp(2rem, 1.55rem + 1.5vw, 2.9rem);
+    line-height: 1.02;
+    letter-spacing: -0.015em;
+    font-weight: 400;
   }
 
   .heading-page {
-    font-family: var(--font-memphis);
-    font-size: clamp(1.35rem, 1.12rem + 0.7vw, 1.85rem);
-    line-height: 1.12;
-    letter-spacing: -0.02em;
-    font-weight: 700;
+    font-family: var(--font-editorial);
+    font-size: clamp(1.65rem, 1.35rem + 0.9vw, 2.25rem);
+    line-height: 1.08;
+    letter-spacing: -0.015em;
+    font-weight: 400;
   }
 
   .heading-kpi {
-    font-family: var(--font-memphis);
+    font-family: var(--font-display);
     font-size: clamp(1.2rem, 1rem + 0.65vw, 1.6rem);
     line-height: 1.15;
-    letter-spacing: -0.02em;
-    font-weight: 700;
+    letter-spacing: -0.025em;
+    font-weight: 600;
   }
 
   .eyebrow-label {
@@ -541,10 +543,35 @@
     border-radius: var(--radius-sm);
   }
 
-  /* Memphis Decorative Geometric Patterns (Lightweight Pure CSS) */
+  /* Memphis Group 1981 Bacterio Squiggle Laminate Pattern (Original Lightweight SVG) */
+  .memphis-bacterio {
+    background-color: #fffdf7;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'%3E%3Cg fill='none' stroke='%23171717' stroke-width='2.4' stroke-linecap='round'%3E%3Cpath d='M6 12c3-4 6 4 9 0'/%3E%3Cpath d='M28 8c2 4 6 2 8-2'/%3E%3Cpath d='M48 16c4-3 6 3 10 0'/%3E%3Cpath d='M12 32c4 3 2 7-2 9'/%3E%3Cpath d='M32 28c-3 4 4 6 1 10'/%3E%3Cpath d='M52 36c3-3 7 1 6 5'/%3E%3Cpath d='M8 54c4-2 7 3 10 1'/%3E%3Cpath d='M34 52c2-4 6-1 8 3'/%3E%3Cpath d='M50 56c3 2 6-2 9 1'/%3E%3C/g%3E%3Cg fill='%23171717'%3E%3Ccircle cx='22' cy='20' r='1.6'/%3E%3Ccircle cx='44' cy='26' r='1.6'/%3E%3Ccircle cx='22' cy='46' r='1.6'/%3E%3Ccircle cx='58' cy='26' r='1.5'/%3E%3C/g%3E%3C/svg%3E");
+    background-size: 64px 64px;
+  }
+
+  .dark .memphis-bacterio {
+    background-color: #211e22;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64' viewBox='0 0 64 64'%3E%3Cg fill='none' stroke='%23fff7e8' stroke-opacity='0.28' stroke-width='2.2' stroke-linecap='round'%3E%3Cpath d='M6 12c3-4 6 4 9 0'/%3E%3Cpath d='M28 8c2 4 6 2 8-2'/%3E%3Cpath d='M48 16c4-3 6 3 10 0'/%3E%3Cpath d='M12 32c4 3 2 7-2 9'/%3E%3Cpath d='M32 28c-3 4 4 6 1 10'/%3E%3Cpath d='M52 36c3-3 7 1 6 5'/%3E%3Cpath d='M8 54c4-2 7 3 10 1'/%3E%3Cpath d='M34 52c2-4 6-1 8 3'/%3E%3Cpath d='M50 56c3 2 6-2 9 1'/%3E%3C/g%3E%3Cg fill='%23fff7e8' fill-opacity='0.28'%3E%3Ccircle cx='22' cy='20' r='1.6'/%3E%3Ccircle cx='44' cy='26' r='1.6'/%3E%3Ccircle cx='22' cy='46' r='1.6'/%3E%3Ccircle cx='58' cy='26' r='1.5'/%3E%3C/g%3E%3C/svg%3E");
+  }
+
+  /* Milan 1981 Checkered Grid Header Strip */
+  .memphis-grid-strip {
+    background-color: var(--surface-1);
+    background-image:
+      linear-gradient(to right, var(--memphis-ink-border) 1.5px, transparent 1.5px),
+      linear-gradient(to bottom, var(--memphis-ink-border) 1.5px, transparent 1.5px);
+    background-size: 12px 12px;
+  }
+
   .memphis-dots {
-    background-image: radial-gradient(var(--border-default) 1.25px, transparent 1.25px);
-    background-size: 16px 16px;
+    background-image: radial-gradient(rgba(240, 68, 50, 0.14) 1.3px, transparent 1.3px);
+    background-size: 20px 20px;
+  }
+
+  .dark .memphis-dots {
+    background-image: radial-gradient(rgba(255, 247, 232, 0.08) 1.2px, transparent 1.2px);
+    background-size: 20px 20px;
   }
 
   .memphis-grid {
@@ -564,13 +591,8 @@
     );
   }
 
-  .font-pixel {
-    font-family: var(--font-pixel);
-    letter-spacing: 0.06em;
-  }
-
   .font-kanit {
-    font-family: var(--font-memphis);
+    font-family: var(--font-display);
     letter-spacing: -0.02em;
   }
 

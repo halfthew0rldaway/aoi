@@ -60,12 +60,12 @@ export function KeyValueStrip({
         <div key={item.label} className="relative min-w-0 space-y-1.5 px-4 py-3.5">
           <span
             aria-hidden="true"
-            className={cn("absolute left-4 top-0 h-1 w-8 rounded-b-[2px]", STRIPE_COLORS[idx % STRIPE_COLORS.length])}
+            className={cn("absolute inset-x-0 top-0 h-1.5 border-b border-[var(--memphis-ink-border)]/40", STRIPE_COLORS[idx % STRIPE_COLORS.length])}
           />
-          <dt className="eyebrow-label truncate pt-0.5">{item.label}</dt>
+          <dt className="eyebrow-label truncate pt-1">{item.label}</dt>
           <dd
             className={cn(
-              "font-kanit text-xl font-bold leading-none tracking-tight font-mono-tabular",
+              "font-display text-xl font-bold leading-none tracking-tight font-mono-tabular",
               TONE_CLASS[item.tone ?? "default"],
             )}
           >

@@ -576,22 +576,22 @@ export function LeftRail({
             aria-label="AOI home"
             className="flex min-w-0 items-center gap-2.5 rounded-lg text-left transition-colors duration-150 hover:text-[var(--text-primary)]"
           >
-            <span className="flex size-8 shrink-0 items-center justify-center rounded-[6px] border-2 border-[var(--memphis-ink-border)] bg-[var(--memphis-teal)] text-[#17161f] shadow-[var(--shadow-memphis-xs)]">
+            <span className="flex size-8 shrink-0 items-center justify-center rounded-[6px] border-2 border-[var(--memphis-ink-border)] bg-[var(--memphis-teal)] text-[#171717] shadow-[var(--shadow-memphis-xs)]">
               <Sparkles className="size-4" strokeWidth={2.2} />
             </span>
             {!collapsed && (
               <span className="flex min-w-0 flex-col">
-                <span className="truncate font-kanit text-sm font-extrabold tracking-[0.12em] text-[var(--text-primary)]">
+                <span className="truncate font-editorial text-xl leading-none tracking-tight text-[var(--text-primary)]">
                   AOI
                 </span>
                 <span className="truncate font-mono text-[9.5px] font-semibold uppercase tracking-[0.14em] text-[var(--text-secondary)]">
-                  Memphis OS
+                  Personal OS
                 </span>
               </span>
             )}
           </button>
           {!collapsed && (
-            <span className="rounded-[4px] border-[1.5px] border-[var(--memphis-ink-border)] bg-[var(--memphis-coral)] px-1.5 py-0.5 font-pixel text-[9px] font-bold uppercase text-white shadow-[2px_2px_0_var(--memphis-shadow)]">
+            <span className="rounded-[4px] border-[1.5px] border-[var(--memphis-ink-border)] bg-[var(--memphis-coral)] px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase text-white shadow-[2px_2px_0_var(--memphis-shadow)]">
               v2
             </span>
           )}
