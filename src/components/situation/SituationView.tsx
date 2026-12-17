@@ -480,9 +480,10 @@ export function SituationView({
             />
           </EditorialSection>
 
-          {/* 02 — Asymmetric 7/5 Split: Tailnet Fleet DataTable + PocketDock Tasks */}
+          {/* Balanced Asymmetric 7/5 Swiss Grid — ZERO empty void, ZERO duplicate card headers */}
           <div className="aoi-grid-12">
-            <div className="min-w-0 lg:col-span-7">
+            {/* Left 7-Col Stream: Tailnet Fleet + Daily Activity City */}
+            <div className="min-w-0 space-y-8 lg:col-span-7">
               <EditorialSection
                 index="02"
                 title="Tailnet Fleet"
@@ -501,13 +502,13 @@ export function SituationView({
                   onRowClick={(n) => onSelectNode(n.name)}
                   emptyMessage="No Tailnet peers discovered yet."
                   footer={
-                    <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                    <div className="flex w-full items-center justify-between gap-4 text-[11px] text-[var(--text-muted)]">
                       <span>Mesh latency sampled over WireGuard Tailnet</span>
                       {primaryNode && (
                         <button
                           type="button"
                           onClick={() => onSelectNode(primaryNode.name)}
-                          className="font-mono text-[var(--accent-soft)] hover:underline"
+                          className="shrink-0 font-mono text-[var(--accent-soft)] hover:underline"
                         >
                           Inspect {primaryNode.name} →
                         </button>
@@ -516,39 +517,42 @@ export function SituationView({
                   }
                 />
               </EditorialSection>
-            </div>
-            <div className="min-w-0 lg:col-span-5 lg:border-l lg:border-[var(--border-subtle)] lg:pl-6">
+
               <EditorialSection
                 index="03"
-                title="PocketDock Tasks"
-                subtitle="Canonical task queue synchronized with Friday Personal OS"
-              >
-                <PocketDockPanel
-                  tasks={localTasks}
-                  onTasksUpdated={(nextTasks) => setLocalTasks(nextTasks)}
-                  onRefresh={onRefreshAll}
-                  onAuthRequired={onAuthRequired}
-                />
-              </EditorialSection>
-            </div>
-          </div>
-
-          {/* 04 — Asymmetric 8/4 Split: Daily Activity City + Autonomous Intel Rail */}
-          <div className="aoi-grid-12">
-            <div className="min-w-0 lg:col-span-8">
-              <EditorialSection
-                index="04"
                 title="Daily Activity City"
                 subtitle="One day. One building. Recorded daily research, knowledge, and automation cadence."
               >
                 <ActivityCityCard
+                  embedded
                   days={activityDays}
                   title="Daily Activity City"
                   subtitle="One day. One building. Recorded daily research, knowledge, and automation cadence."
                 />
               </EditorialSection>
             </div>
-            <aside className="min-w-0 lg:col-span-4 lg:border-l lg:border-[var(--border-subtle)] lg:pl-6">
+
+            {/* Right 5-Col Rail: PocketDock Tasks + Autonomous Intel */}
+            <aside className="min-w-0 space-y-8 lg:col-span-5 lg:border-l lg:border-[var(--border-subtle)] lg:pl-6">
+              <EditorialSection
+                index="04"
+                title="PocketDock Tasks"
+                subtitle="Canonical task queue synchronized with Friday Personal OS"
+                actions={
+                  <Badge variant="neutral" className="font-mono-tabular">
+                    {openTasksCount} open / {localTasks.length}
+                  </Badge>
+                }
+              >
+                <PocketDockPanel
+                  embedded
+                  tasks={localTasks}
+                  onTasksUpdated={(nextTasks) => setLocalTasks(nextTasks)}
+                  onRefresh={onRefreshAll}
+                  onAuthRequired={onAuthRequired}
+                />
+              </EditorialSection>
+
               <EditorialSection
                 index="05"
                 title="Autonomous Intel"

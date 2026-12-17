@@ -182,7 +182,7 @@ export function DataTable<T>({
       </div>
 
       {footer && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--surface-inset)]/45 px-4 py-2.5 text-xs text-[var(--text-muted)]">
+        <div className="flex w-full flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] bg-[var(--surface-inset)]/45 px-4 py-2.5 text-xs text-[var(--text-muted)]">
           {footer}
         </div>
       )}

@@ -17,6 +17,7 @@ export interface PocketDockPanelProps {
   onTasksUpdated?: (tasks: PocketDockTask[]) => void;
   onRefresh?: () => void;
   onAuthRequired: () => void;
+  embedded?: boolean;
 }
 
 type TaskFilter = "all" | "todo" | "done";
@@ -35,6 +36,7 @@ export function PocketDockPanel({
   onTasksUpdated,
   onRefresh,
   onAuthRequired,
+  embedded = false,
 }: PocketDockPanelProps) {
   const reducedMotion = usePrefersReducedMotion();
   const [draftTitle, setDraftTitle] = React.useState("");
@@ -156,22 +158,29 @@ export function PocketDockPanel({
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.24, delay: 0.18, ease: "easeOut" }}
       aria-label="PocketDock Tasks"
-      className="@container surface-card flex min-w-0 flex-col overflow-hidden transition-colors duration-200 hover:border-[var(--border-default)] lg:h-[540px]"
+      className={cn(
+        "@container flex min-w-0 flex-col overflow-hidden",
+        embedded
+          ? "rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)]/60"
+          : "surface-card transition-colors duration-200 hover:border-[var(--border-default)] lg:h-[540px]",
+      )}
     >
-      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4">
-        <div className="flex min-w-0 items-center gap-2">
-          <CheckSquare
-            className="size-4 shrink-0 text-[var(--text-secondary)]"
-            strokeWidth={1.5}
-          />
-          <h2 className="truncate text-sm font-medium text-[var(--text-primary)]">
-            PocketDock
-          </h2>
-        </div>
-        <Badge variant="neutral" className="font-mono-tabular">
-          {todoCount} open / {tasks.length}
-        </Badge>
-      </header>
+      {!embedded && (
+        <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4">
+          <div className="flex min-w-0 items-center gap-2">
+            <CheckSquare
+              className="size-4 shrink-0 text-[var(--text-secondary)]"
+              strokeWidth={1.5}
+            />
+            <h2 className="truncate text-sm font-medium text-[var(--text-primary)]">
+              PocketDock
+            </h2>
+          </div>
+          <Badge variant="neutral" className="font-mono-tabular">
+            {todoCount} open / {tasks.length}
+          </Badge>
+        </header>
+      )}
 
       <form
         onSubmit={handleQuickAdd}
@@ -362,17 +371,21 @@ export function PocketDockPanel({
               );
             })}
             </ul>
-            <PaginationControls
-              page={taskPage}
-              pageSize={TASK_PAGE_SIZE}
-              totalItems={sortedTasks.length}
-              onPageChange={setTaskPage}
-              itemLabel="tasks"
-              className="px-4 py-2.5"
-            />
           </div>
         )}
       </ScrollArea>
+      {sortedTasks.length > TASK_PAGE_SIZE && (
+        <div className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--surface-inset)]/45">
+          <PaginationControls
+            page={taskPage}
+            pageSize={TASK_PAGE_SIZE}
+            totalItems={sortedTasks.length}
+            onPageChange={setTaskPage}
+            itemLabel="tasks"
+            className="px-4 py-2.5"
+          />
+        </div>
+      )}
     </motion.section>
   );
 }

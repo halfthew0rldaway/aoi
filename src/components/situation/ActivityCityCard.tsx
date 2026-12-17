@@ -35,6 +35,7 @@ export interface ActivityCityCardProps {
   title?: string;
   subtitle?: string;
   className?: string;
+  embedded?: boolean;
 }
 
 export function ActivityCityCard({
@@ -42,6 +43,7 @@ export function ActivityCityCard({
   title = "Activity City",
   subtitle = "Daily recorded system, research, and knowledge cadence.",
   className = "",
+  embedded = false,
 }: ActivityCityCardProps) {
   const [range, setRange] = React.useState<ActivityRange>(12);
   const [mode, setMode] = React.useState<"city" | "heatmap">("city");
@@ -200,22 +202,33 @@ export function ActivityCityCard({
 
   return (
     <section
-      className={`surface-card flex h-full min-w-0 flex-col justify-between p-4 sm:p-5 ${className}`}
-      aria-labelledby="activity-city-title"
+      className={
+        embedded
+          ? `flex min-w-0 flex-col justify-between ${className}`
+          : `surface-card flex h-full min-w-0 flex-col justify-between p-4 sm:p-5 ${className}`
+      }
+      aria-labelledby={embedded ? undefined : "activity-city-title"}
+      aria-label={embedded ? title : undefined}
     >
       <div>
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] text-emerald-300">
-              <Activity className="size-4" strokeWidth={1.6} aria-hidden="true" />
+          {!embedded ? (
+            <div className="flex items-start gap-3">
+              <div className="flex size-9 shrink-0 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] text-emerald-600 dark:text-emerald-300">
+                <Activity className="size-4" strokeWidth={1.6} aria-hidden="true" />
+              </div>
+              <div>
+                <h3 id="activity-city-title" className="text-sm font-semibold tracking-tight text-[var(--text-primary)]">
+                  {title}
+                </h3>
+                <p className="mt-0.5 text-xs text-[var(--text-secondary)]">{subtitle}</p>
+              </div>
             </div>
-            <div>
-              <h3 id="activity-city-title" className="text-sm font-semibold tracking-tight text-[var(--text-primary)]">
-                {title}
-              </h3>
-              <p className="mt-0.5 text-xs text-[var(--text-secondary)]">{subtitle}</p>
+          ) : (
+            <div className="text-xs text-[var(--text-muted)]">
+              4-week / 12-week cadence · 3D / 2D skyline
             </div>
-          </div>
+          )}
 
           <div className="flex flex-wrap items-center gap-2">
             <div className="inline-flex rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-0.5" role="group" aria-label="Activity city range">
