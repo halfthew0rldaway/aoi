@@ -23,7 +23,6 @@ import {
   Music,
   Pin,
   Plus,
-  Radio,
   RefreshCw,
   RotateCcw,
   Search,
@@ -37,6 +36,7 @@ import {
   X,
 } from "lucide-react";
 
+import { DataTable, type DataTableColumn } from "@/components/ui/data-table";
 import { ApiAuthError, nexusApi } from "@/lib/api";
 import type {
   BeamItem,
@@ -68,7 +68,8 @@ function fileIcon(mime: string, kind: string) {
 }
 
 export function BeamView({ onAuthRequired }: BeamViewProps) {
-  const [tab, setTab] = React.useState<"beam" | "radar">("beam");
+  const [tab, setTab] = React.useState<"beam" | "snippets" | "radar">("beam");
+  const [selectedBeamId, setSelectedBeamId] = React.useState<string | null>(null);
 
   // Beam state
   const [status, setStatus] = React.useState<BeamStatusResponse | null>(null);
@@ -442,48 +443,152 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
     }
   };
 
+  const selectedBeamItem = React.useMemo(
+    () => items.find((i) => i.id === selectedBeamId) ?? pagedBeamItems[0] ?? null,
+    [items, pagedBeamItems, selectedBeamId],
+  );
+
+  const beamColumns: DataTableColumn<BeamItem>[] = React.useMemo(
+    () => [
+      {
+        key: "filename",
+        header: "Transfer",
+        sortValue: (item) => item.filename,
+        render: (item) => {
+          const Icon = fileIcon(item.mime_type, item.kind);
+          const isSelected = selectedBeamItem?.id === item.id;
+          return (
+            <div className="flex min-w-0 max-w-[280px] items-center gap-2.5">
+              <span
+                className={`flex size-8 shrink-0 items-center justify-center rounded-[5px] border-[1.5px] border-[var(--memphis-ink-border)] ${
+                  isSelected
+                    ? "bg-[var(--memphis-mustard)] text-[#171717]"
+                    : item.kind === "snippet"
+                      ? "bg-[var(--memphis-teal-bg)] text-[var(--status-success-text)]"
+                      : "bg-[var(--memphis-cobalt-bg)] text-[var(--status-info-text)]"
+                }`}
+              >
+                <Icon className="size-4" />
+              </span>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="truncate font-medium text-[var(--text-primary)]">{item.filename}</span>
+                  {item.pinned && <Pin className="size-3 shrink-0 text-[var(--memphis-coral)]" />}
+                </div>
+                {item.caption && (
+                  <p className="truncate text-[11px] text-[var(--text-muted)]">{item.caption}</p>
+                )}
+              </div>
+            </div>
+          );
+        },
+      },
+      {
+        key: "direction",
+        header: "Route",
+        sortValue: (item) => item.direction,
+        render: (item) => (
+          <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-[4px] border border-[var(--border-default)] bg-[var(--surface-2)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
+            {item.direction === "telegram_to_aoi" ? (
+              <ArrowDownLeft className="size-3 text-[var(--memphis-lavender)]" />
+            ) : (
+              <ArrowUpRight className="size-3 text-[var(--memphis-teal)]" />
+            )}
+            {item.direction === "telegram_to_aoi"
+              ? "TG → AOI"
+              : item.direction === "aoi_to_telegram"
+                ? "AOI → TG"
+                : "Local"}
+          </span>
+        ),
+      },
+      {
+        key: "size",
+        header: "Size",
+        align: "right",
+        numeric: true,
+        sortValue: (item) => item.size_bytes ?? 0,
+        render: (item) => (
+          <span className="whitespace-nowrap font-mono text-xs tabular-nums text-[var(--text-primary)]">
+            {item.size_human}
+          </span>
+        ),
+      },
+      {
+        key: "created_at",
+        header: "Timestamp",
+        align: "right",
+        numeric: true,
+        sortValue: (item) => item.created_at,
+        render: (item) => (
+          <span className="whitespace-nowrap font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+            {item.created_at.slice(5, 16).replace("T", " ")}
+          </span>
+        ),
+      },
+    ],
+    [selectedBeamItem?.id],
+  );
+
   return (
-    <div onPaste={handleUniversalPaste} className="flex h-full min-h-0 w-full flex-1 flex-col gap-3.5 p-4 sm:p-5 lg:overflow-hidden lg:px-7">
-      {/* Header + Sub-Tab Switcher */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-4 py-3.5">
-        <div className="flex items-center gap-3.5">
-          <div className="flex size-11 items-center justify-center rounded-xl border border-sky-500/25 bg-sky-500/10 text-sky-400">
-            <Radio className="size-5" />
-          </div>
-          <div>
-            <h1 className="text-lg font-semibold text-[var(--text-primary)]">AOI Beam & Autopilot</h1>
-            <p className="mt-0.5 text-[13px] text-[var(--text-muted)]">
-              2-Way Resumable AirDrop (AOI ⇄ Telegram) · Signed Share Links · Multi-VPS Fleet & Renewal Radar
-            </p>
+    <div onPaste={handleUniversalPaste} className="flex h-full min-h-0 w-full flex-1 flex-col gap-4 p-4 sm:p-5 lg:overflow-hidden lg:px-7">
+      {/* Unboxed Studio Command Ribbon (Replaces Old Header Card + 5 KPI Cards!) */}
+      <div className="flex shrink-0 flex-wrap items-end justify-between gap-3 border-b-2 border-[var(--memphis-ink-border)] pb-3">
+        <div className="flex flex-wrap items-baseline gap-3">
+          <h1 className="heading-page text-[var(--text-primary)]">AOI Beam</h1>
+          <div className="inline-flex items-center gap-1 rounded-[6px] border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-inset)] p-0.5 shadow-[var(--shadow-memphis-xs)]">
+            {(
+              [
+                ["beam", "Transfer Studio", UploadCloud],
+                ["snippets", "Snippet Desk", Sparkles],
+                ["radar", "Fleet & Radar", Server],
+              ] as const
+            ).map(([id, label, TabIcon]) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setTab(id)}
+                className={`inline-flex h-8 items-center gap-1.5 rounded-[4px] px-3 font-display text-xs transition-all ${
+                  tab === id
+                    ? "border border-[var(--memphis-ink-border)] bg-[var(--memphis-mustard)] font-bold text-[#171717] shadow-[2px_2px_0_var(--memphis-shadow)]"
+                    : "font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <TabIcon className="size-3.5" />
+                <span>{label}</span>
+              </button>
+            ))}
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-2)] p-1">
+        {/* Inline Telemetry & Telegram Pull (No Separate KPI Card Row!) */}
+        <div className="flex flex-wrap items-center gap-2.5 text-xs">
+          {status && (
+            <div className="hidden items-center gap-3 rounded-[6px] border-[1.5px] border-[var(--memphis-ink-border)] bg-[var(--surface-1)] px-3 py-1.5 font-mono text-[11px] xl:flex">
+              <span>
+                <strong className="text-[var(--text-primary)]">{status.used_human}</strong>
+                <span className="text-[var(--text-muted)]"> / {status.quota_human}</span>
+              </span>
+              <span className="text-[var(--border-default)]">|</span>
+              <span className="text-[var(--status-success-text)]">{status.disk_free_human} free</span>
+              <span className="text-[var(--border-default)]">|</span>
+              <span>↑ {status.to_telegram_count} · ↓ {status.from_telegram_count}</span>
+            </div>
+          )}
           <button
             type="button"
-            onClick={() => setTab("beam")}
-            className={`inline-flex h-9 items-center gap-2 rounded-lg px-4 text-[13px] font-medium transition-colors ${
-              tab === "beam" ? "bg-sky-500/20 text-sky-200" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            }`}
+            disabled={syncingTg}
+            onClick={() => void handleSyncTelegram()}
+            className="aoi-btn-secondary h-8 px-3 text-xs disabled:opacity-50"
           >
-            <UploadCloud className="size-4" />
-            <span>Beam Transfer</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab("radar")}
-            className={`inline-flex h-9 items-center gap-2 rounded-lg px-4 text-[13px] font-medium transition-colors ${
-              tab === "radar" ? "bg-emerald-500/20 text-emerald-200" : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            <Server className="size-4" />
-            <span>Fleet, Watchers & Renewals</span>
+            <RefreshCw className={`size-3.5 ${syncingTg ? "animate-spin" : ""}`} />
+            <span>{syncingTg ? "Syncing..." : "Pull from Telegram"}</span>
           </button>
         </div>
       </div>
 
       {error && (
-        <div role="alert" className="flex items-center justify-between rounded-md border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+        <div role="alert" className="flex shrink-0 items-center justify-between rounded-[6px] border-2 border-[var(--memphis-coral)] bg-[var(--memphis-coral-bg)] px-3 py-2 text-xs text-[var(--status-danger-text)]">
           <div className="flex items-center gap-2">
             <AlertTriangle className="size-4 shrink-0" />
             <span>{error}</span>
@@ -493,507 +598,474 @@ export function BeamView({ onAuthRequired }: BeamViewProps) {
       )}
 
       {notice && (
-        <div className="flex items-center justify-between rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+        <div className="flex shrink-0 items-center justify-between rounded-[6px] border-2 border-[var(--memphis-teal)] bg-[var(--memphis-teal-bg)] px-3 py-2 text-xs text-[var(--status-success-text)]">
           <span>{notice}</span>
           <button type="button" onClick={() => setNotice(null)}><X className="size-3.5" /></button>
         </div>
       )}
 
       {tab === "beam" ? (
-        <>
-          {/* Storage & Sync Bar */}
-          {status && (
-            <div className="grid shrink-0 grid-cols-2 gap-2.5 sm:grid-cols-5">
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3.5 py-2.5">
-                <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Beam Storage</div>
-                <div className="mt-0.5 font-mono text-sm font-semibold text-[var(--text-primary)]">
-                  {status.used_human} / {status.quota_human}
+        <div className="flex min-h-0 flex-1 flex-col gap-4 lg:overflow-hidden">
+          {/* Full-Width Horizontal Memphis Drop & Voice Canvas */}
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragOver(true);
+            }}
+            onDragLeave={() => setDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragOver(false);
+              handleFiles(e.dataTransfer.files);
+            }}
+            className={`relative grid shrink-0 grid-cols-1 overflow-hidden rounded-[var(--radius-md)] border-2 border-[var(--memphis-ink-border)] shadow-[var(--shadow-memphis-md)] transition-colors lg:grid-cols-12 ${
+              dragOver ? "bg-[var(--memphis-teal-bg)]" : "bg-[var(--surface-1)]"
+            }`}
+          >
+            {/* Left Memphis Color-Field Drop Trigger */}
+            <div className="relative flex flex-wrap items-center justify-between gap-3 bg-[var(--memphis-mustard)]/90 px-4 py-3 dark:bg-[var(--surface-2)] lg:col-span-6 lg:border-r-2 lg:border-[var(--memphis-ink-border)]">
+              <div className="flex min-w-0 items-center gap-3">
+                <span className="flex size-10 shrink-0 items-center justify-center rounded-[6px] border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] text-[var(--memphis-cobalt)] shadow-[var(--shadow-memphis-xs)]">
+                  <UploadCloud className="size-5" />
+                </span>
+                <div className="min-w-0">
+                  <p className="font-display text-sm font-bold text-[#171717] dark:text-[var(--text-primary)]">
+                    Drop any file, paste Ctrl+V, or record audio
+                  </p>
+                  <p className="truncate font-mono text-[10.5px] text-[#3f3b38] dark:text-[var(--text-secondary)]">
+                    4 MB resumable chunks · ≤45 MB direct Telegram · &gt;45 MB signed link
+                  </p>
                 </div>
               </div>
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3.5 py-2.5">
-                <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">VPS Free Disk</div>
-                <div className="mt-0.5 font-mono text-sm font-semibold text-emerald-400">{status.disk_free_human}</div>
-              </div>
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3.5 py-2.5">
-                <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">AOI → Telegram</div>
-                <div className="mt-0.5 font-mono text-lg font-semibold text-sky-300">{status.to_telegram_count}</div>
-              </div>
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3.5 py-2.5">
-                <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">From Telegram</div>
-                <div className="mt-0.5 font-mono text-lg font-semibold text-violet-300">{status.from_telegram_count}</div>
-              </div>
-              <div className="flex items-stretch">
+
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="aoi-btn-secondary h-8 cursor-pointer px-3 text-xs">
+                  <Plus className="size-3.5" />
+                  <span>Choose Files</span>
+                  <input type="file" multiple className="hidden" onChange={(e) => handleFiles(e.target.files)} />
+                </label>
                 <button
                   type="button"
-                  disabled={syncingTg}
-                  onClick={() => void handleSyncTelegram()}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-violet-500/35 bg-violet-500/15 px-3.5 py-2 text-[13px] font-medium text-violet-200 hover:bg-violet-500/25 disabled:opacity-50"
+                  onClick={() => void toggleRecording()}
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-[6px] border-2 border-[var(--memphis-ink-border)] px-3 font-display text-xs font-semibold shadow-[var(--shadow-memphis-xs)] ${
+                    recording
+                      ? "bg-[var(--memphis-coral)] text-white"
+                      : "bg-[var(--surface-1)] text-[var(--text-primary)] hover:bg-[var(--surface-2)]"
+                  }`}
                 >
-                  <RefreshCw className={`size-4 ${syncingTg ? "animate-spin" : ""}`} />
-                  <span>{syncingTg ? "Syncing..." : "Pull from Telegram"}</span>
+                  {recording ? <Square className="size-3 fill-current" /> : <Mic className="size-3.5 text-[var(--memphis-coral)]" />}
+                  <span>{recording ? `Stop (${recordSeconds}s)` : "Voice Note"}</span>
                 </button>
               </div>
             </div>
-          )}
 
-          {/* Dual-Pane Workspace: Independent Scroll Composer (Left) + Independent Scroll & Paginated Feed (Right) */}
-          <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-12 lg:overflow-hidden">
-            {/* Left Composer Pane */}
-            <div className="flex min-h-0 flex-col gap-3.5 overflow-y-auto pr-1 lg:col-span-5 xl:col-span-4">
-            <div
-              onDragOver={(e) => {
-                e.preventDefault();
-                setDragOver(true);
-              }}
-              onDragLeave={() => setDragOver(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                setDragOver(false);
-                handleFiles(e.dataTransfer.files);
-              }}
-              className={`flex shrink-0 flex-col justify-between gap-3 rounded-xl border-2 border-dashed p-4 transition-colors ${
-                dragOver
-                  ? "border-sky-400 bg-sky-500/10"
-                  : "border-[var(--border-default)] bg-[var(--surface-1)] hover:border-[var(--border-strong)]"
-              }`}
-            >
-              <div className="flex flex-col items-center gap-2 text-center">
-                <UploadCloud className="size-8 text-sky-400" />
-                <p className="text-sm font-medium text-[var(--text-primary)]">
-                  Drag & drop ANY file or size here (4 MB resumable chunks)
-                </p>
-                <p className="text-xs text-[var(--text-muted)]">
-                  ≤ 45 MB sends directly to Telegram · &gt; 45 MB stores on Oracle Batam & beams a signed download link to Telegram
-                </p>
-                <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-sky-500/40 bg-sky-500/15 px-4 py-1.5 text-xs font-medium text-sky-200 hover:bg-sky-500/25">
-                    <Plus className="size-3.5" />
-                    <span>Choose Files / Paste (Ctrl+V)</span>
-                    <input type="file" multiple className="hidden" onChange={(e) => handleFiles(e.target.files)} />
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => void toggleRecording()}
-                    className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium ${
-                      recording
-                        ? "border-rose-500/50 bg-rose-500/20 text-rose-200"
-                        : "border-[var(--border-default)] bg-[var(--surface-2)] text-[var(--text-primary)] hover:border-emerald-500/40"
-                    }`}
-                  >
-                    {recording ? <Square className="size-3 fill-current" /> : <Mic className="size-3.5 text-emerald-400" />}
-                    <span>{recording ? `Stop & Beam (${recordSeconds}s)` : "Record Audio"}</span>
-                  </button>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-3 text-xs">
+            {/* Right Inline Transfer Options */}
+            <div className="flex flex-wrap items-center gap-2.5 px-4 py-2.5 text-xs lg:col-span-6">
+              <input
+                value={caption}
+                onChange={(e) => setCaption(e.target.value)}
+                placeholder="Optional caption or note for next drop..."
+                className="h-8 min-w-[160px] flex-1 rounded-[5px] border-[1.5px] border-[var(--border-default)] bg-[var(--surface-inset)] px-2.5 text-xs text-[var(--text-primary)] focus:border-[var(--memphis-cobalt)] focus:outline-none"
+              />
+              <select
+                aria-label="Retention TTL"
+                value={ttlPreset}
+                onChange={(e) => setTtlPreset(e.target.value)}
+                className="h-8 rounded-[5px] border-[1.5px] border-[var(--border-default)] bg-[var(--surface-inset)] px-2 text-xs text-[var(--text-primary)]"
+              >
+                <option value="24h">24h</option>
+                <option value="7d">7 days</option>
+                <option value="30d">30 days</option>
+                <option value="forever">Forever</option>
+              </select>
+              <label className="inline-flex items-center gap-1.5 font-medium text-[var(--text-secondary)]">
                 <input
-                  value={caption}
-                  onChange={(e) => setCaption(e.target.value)}
-                  placeholder="Optional caption / note..."
-                  className="min-w-[160px] flex-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2.5 py-1 text-[var(--text-primary)]"
+                  type="checkbox"
+                  checked={sendToTelegram}
+                  onChange={(e) => setSendToTelegram(e.target.checked)}
                 />
-                <select
-                  aria-label="Retention TTL"
-                  value={ttlPreset}
-                  onChange={(e) => setTtlPreset(e.target.value)}
-                  className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2 py-1 text-[var(--text-primary)]"
-                >
-                  <option value="24h">Auto-expire 24h</option>
-                  <option value="7d">Keep 7 days</option>
-                  <option value="30d">Keep 30 days</option>
-                  <option value="forever">Keep Forever</option>
-                </select>
-                <label className="inline-flex items-center gap-1.5 text-[var(--text-secondary)]">
-                  <input
-                    type="checkbox"
-                    checked={sendToTelegram}
-                    onChange={(e) => setSendToTelegram(e.target.checked)}
-                  />
-                  <span>Beam to Telegram</span>
-                </label>
-              </div>
+                <span>Beam to TG</span>
+              </label>
             </div>
-
-            {/* Universal Text / Code / Prompt / HTML / JSON Beam */}
-            <form
-              onSubmit={(e) => void handleSendSnippet(e)}
-              className="flex min-h-[260px] flex-col justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-5 lg:col-span-6"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
-                  <Sparkles className="size-3.5 text-emerald-400" />
-                  <span>Universal Snippet Beam (Text · Code · HTML · Prompts)</span>
-                </div>
-                <select
-                  aria-label="Snippet format"
-                  value={snippetFormat}
-                  onChange={(e) => setSnippetFormat(e.target.value)}
-                  className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2 py-0.5 text-[11px] text-[var(--text-primary)]"
-                >
-                  <option value="auto">Auto-Detect</option>
-                  <option value="text">Prose / Paragraphs</option>
-                  <option value="code">Code</option>
-                  <option value="prompt">AI Prompt</option>
-                  <option value="html">HTML / Rich</option>
-                  <option value="markdown">Markdown</option>
-                  <option value="json">JSON</option>
-                  <option value="url">URL / Links</option>
-                </select>
-              </div>
-              <input
-                value={snippetTitle}
-                onChange={(e) => setSnippetTitle(e.target.value)}
-                placeholder="Optional title (auto-named & extension-detected if blank)..."
-                className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2.5 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)]"
-              />
-              <textarea
-                rows={4}
-                value={snippetText}
-                onChange={(e) => setSnippetText(e.target.value)}
-                placeholder="Paste prose, code, HTML, AI prompts, JSON, URLs, or screenshots (Ctrl+V)..."
-                className="flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-2)] p-2.5 font-mono text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-emerald-500/40 focus:outline-none"
-              />
-              <div className="flex items-center justify-between text-[10px] font-mono text-[var(--text-muted)]">
-                <span>
-                  {snippetText.trim()
-                    ? `${snippetText.trim().split(/\s+/).length} words · ~${Math.max(1, Math.round(snippetText.length / 4))} tokens`
-                    : "Supports justified prose, sandboxed HTML preview, syntax & JSON"}
-                </span>
-                {snippetRichHtml && (
-                  <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-emerald-300">Rich HTML captured ✓</span>
-                )}
-              </div>
-              <button
-                type="submit"
-                disabled={sendingSnippet || (!snippetText.trim() && !snippetRichHtml.trim())}
-                className="inline-flex items-center justify-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-40"
-              >
-                <Send className="size-3.5" />
-                <span>{sendingSnippet ? "Beaming..." : sendToTelegram ? "Beam to AOI & Telegram" : "Save Snippet"}</span>
-              </button>
-            </form>
-
-            {/* Live Upload Progress Queue */}
-            {uploads.length > 0 && (
-              <div className="flex shrink-0 flex-col gap-2">
-                {uploads.map((u) => {
-                  const pct = Math.round((u.uploadedChunks / Math.max(1, u.totalChunks)) * 100);
-                  return (
-                    <div key={u.localId} className="rounded-md border border-sky-500/25 bg-[var(--surface-1)] p-3 text-xs">
-                      <div className="flex items-center justify-between">
-                        <span className="truncate font-mono text-[var(--text-primary)]">{u.filename}</span>
-                        <span className="font-mono text-sky-300">
-                          {u.status === "finalizing"
-                            ? "Verifying SHA-256 & Beaming..."
-                            : u.status === "done"
-                              ? "Done ✓"
-                              : u.status === "error"
-                                ? u.error
-                                : `${pct}% (${u.uploadedChunks}/${u.totalChunks} chunks)`}
-                        </span>
-                      </div>
-                      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-3)]">
-                        <div className="h-full bg-sky-400 transition-all" style={{ width: `${pct}%` }} />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-            </div>
-
-            {/* Right Beamed Feed Pane */}
-            <div className="flex min-h-0 flex-col gap-3 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)]/70 p-3.5 lg:col-span-7 xl:col-span-8">
-            {/* Filter Bar */}
-            <div className="flex shrink-0 flex-wrap items-center gap-2">
-            <div className="relative min-w-[200px] flex-1">
-              <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
-              <input
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search beamed files, captions, snippets..."
-                className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] py-1.5 pl-9 pr-3 text-xs text-[var(--text-primary)]"
-              />
-            </div>
-            {(
-              [
-                ["all", "All"],
-                ["aoi_to_telegram", "AOI → Telegram"],
-                ["telegram_to_aoi", "From Telegram"],
-                ["local_drop", "Local Drop"],
-              ] as const
-            ).map(([val, label]) => (
-              <button
-                key={val}
-                type="button"
-                onClick={() => {
-                  setShowTrash(false);
-                  setDirection(val);
-                }}
-                className={`rounded-md border px-2.5 py-1.5 text-xs ${
-                  !showTrash && direction === val
-                    ? "border-sky-500/40 bg-sky-500/15 text-sky-200"
-                    : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-            <button
-              type="button"
-              onClick={() => setShowTrash((t) => !t)}
-              className={`inline-flex items-center gap-1 rounded-md border px-2.5 py-1.5 text-xs ${
-                showTrash
-                  ? "border-rose-500/40 bg-rose-500/15 text-rose-200"
-                  : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <Trash2 className="size-3" />
-              <span>Trash ({status?.trash_count ?? 0})</span>
-            </button>
           </div>
 
-          {/* Items List (Independent Scroll + Pagination) */}
-          <div className="grid min-h-0 flex-1 content-start grid-cols-1 gap-3 overflow-y-auto pr-1 md:grid-cols-2">
-            {!loading && items.length === 0 ? (
-              <div className="col-span-full flex min-h-[220px] flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--surface-1)] p-10 text-center text-sm text-[var(--text-muted)]">
-                <UploadCloud className="size-9 text-[#3f3f46]" />
-                <p>{showTrash ? "Beam Trash is empty." : "No beamed files or snippets yet. Drop a file, paste with Ctrl+V, or pull from Telegram!"}</p>
-              </div>
-            ) : (
-              pagedBeamItems.map((item) => {
-                const Icon = fileIcon(item.mime_type, item.kind);
+          {/* Live Upload Progress Bar (only visible while uploading) */}
+          {uploads.length > 0 && (
+            <div className="flex shrink-0 flex-wrap gap-2">
+              {uploads.map((u) => {
+                const pct = Math.round((u.uploadedChunks / Math.max(1, u.totalChunks)) * 100);
                 return (
-                  <div
-                    key={item.id}
-                    className="flex flex-col justify-between gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] p-3.5"
+                  <div key={u.localId} className="flex min-w-[260px] flex-1 flex-col gap-1 rounded-[6px] border-2 border-[var(--memphis-cobalt)] bg-[var(--surface-1)] px-3 py-2 text-xs shadow-[var(--shadow-memphis-xs)]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate font-mono font-semibold text-[var(--text-primary)]">{u.filename}</span>
+                      <span className="font-mono text-[11px] text-[var(--status-info-text)]">
+                        {u.status === "finalizing" ? "Verifying..." : u.status === "done" ? "Done ✓" : u.status === "error" ? u.error : `${pct}%`}
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--surface-3)]">
+                      <div className="h-full bg-[var(--memphis-cobalt)] transition-all" style={{ width: `${pct}%` }} />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Master-Detail Transfer Activity Workspace (8 Cols Table | 4 Cols Inspector) */}
+          <div className="grid min-h-0 flex-1 grid-cols-1 gap-5 lg:grid-cols-12 lg:overflow-hidden">
+            {/* Left 8 Cols: Search + Structured Transfer Activity Table */}
+            <div className="flex min-h-0 flex-col gap-3 overflow-hidden lg:col-span-8">
+              <div className="flex shrink-0 flex-wrap items-center gap-2">
+                <div className="relative min-w-[180px] flex-1">
+                  <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+                  <input
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="Search beamed files, captions, snippets..."
+                    className="h-8 w-full rounded-[6px] border-[1.5px] border-[var(--memphis-ink-border)] bg-[var(--surface-1)] pl-9 pr-3 text-xs text-[var(--text-primary)]"
+                  />
+                </div>
+                {(
+                  [
+                    ["all", "All"],
+                    ["aoi_to_telegram", "AOI → TG"],
+                    ["telegram_to_aoi", "From TG"],
+                    ["local_drop", "Local"],
+                  ] as const
+                ).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => {
+                      setShowTrash(false);
+                      setDirection(val);
+                    }}
+                    className={`h-8 rounded-[5px] border-[1.5px] px-2.5 font-display text-xs font-semibold transition-all ${
+                      !showTrash && direction === val
+                        ? "border-[var(--memphis-ink-border)] bg-[var(--memphis-teal)] text-[#171717] shadow-[2px_2px_0_var(--memphis-shadow)]"
+                        : "border-[var(--border-default)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex min-w-0 items-start gap-2.5">
-                        <div className="mt-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-2)] p-2 text-sky-400">
-                          <Icon className="size-4" />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <span className="truncate text-xs font-medium text-[var(--text-primary)]">{item.filename}</span>
-                            {item.pinned && <Pin className="size-3 shrink-0 text-amber-400" />}
-                          </div>
-                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-[var(--text-muted)]">
-                            <span>{item.size_human}</span>
-                            <span>·</span>
-                            <span className="inline-flex items-center gap-0.5">
-                              {item.direction === "telegram_to_aoi" ? (
-                                <ArrowDownLeft className="size-3 text-violet-400" />
-                              ) : (
-                                <ArrowUpRight className="size-3 text-sky-400" />
-                              )}
-                              {item.direction.replace(/_/g, " ")}
-                            </span>
-                            {item.telegram_status !== "none" && (
-                              <span className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 text-emerald-300">
-                                tg:{item.telegram_status}
-                              </span>
-                            )}
-                          </div>
-                          {item.caption && <p className="mt-1 text-xs text-[var(--text-secondary)]">{item.caption}</p>}
-                          {item.kind === "file" && item.mime_type.startsWith("audio/") && (
-                            <audio
-                              controls
-                              preload="none"
-                              src={`/api/beam/items/${encodeURIComponent(item.id)}/download?inline=true`}
-                              className="mt-2 h-8 w-full max-w-xs"
-                            />
-                          )}
-                          {item.kind === "snippet" && (
-                            <div className="mt-1.5">
-                              <div className="mb-1 flex flex-wrap items-center gap-1 font-mono text-[10px]">
-                                {item.content_format && (
-                                  <span className="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 uppercase text-sky-300">
-                                    {item.content_format}
-                                  </span>
-                                )}
-                                {item.language && item.language !== item.content_format && (
-                                  <span className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-1.5 py-0.5 text-[var(--text-secondary)]">
-                                    {item.language}
-                                  </span>
-                                )}
-                                {(item.est_tokens ?? 0) > 0 && (
-                                  <span className="text-[var(--text-muted)]">
-                                    {item.word_count ?? 0}w · ~{item.est_tokens} tok
-                                  </span>
-                                )}
-                              </div>
-                              {item.content_format === "text" || item.content_format === "prompt" || item.content_format === "markdown" ? (
-                                <p className="line-clamp-3 whitespace-pre-wrap text-justify text-xs leading-relaxed text-[#d4d4d8]">
-                                  {item.snippet_text}
-                                </p>
-                              ) : (
-                                <pre className="max-h-24 overflow-auto rounded bg-[var(--surface-2)] p-2 font-mono text-[11px] text-[var(--text-secondary)]">
-                                  {item.snippet_text}
-                                </pre>
-                              )}
-                            </div>
-                          )}
+                    {label}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  onClick={() => setShowTrash((t) => !t)}
+                  className={`inline-flex h-8 items-center gap-1 rounded-[5px] border-[1.5px] px-2.5 font-display text-xs font-semibold ${
+                    showTrash
+                      ? "border-[var(--memphis-ink-border)] bg-[var(--memphis-coral)] text-white shadow-[2px_2px_0_var(--memphis-shadow)]"
+                      : "border-[var(--border-default)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                  }`}
+                >
+                  <Trash2 className="size-3" />
+                  <span>Trash ({status?.trash_count ?? 0})</span>
+                </button>
+              </div>
+
+              <div className="min-h-0 flex-1 overflow-y-auto pr-1">
+                <DataTable
+                  compact
+                  columns={beamColumns}
+                  rows={pagedBeamItems}
+                  rowKey={(item) => item.id}
+                  ariaLabel="Beamed transfers stream"
+                  onRowClick={(item) => setSelectedBeamId(item.id)}
+                  emptyMessage={
+                    loading
+                      ? "Loading transfer stream..."
+                      : showTrash
+                        ? "Beam Trash is empty."
+                        : "No beamed files or snippets yet. Drop a file above, paste with Ctrl+V, or pull from Telegram."
+                  }
+                  footer={
+                    items.length > BEAM_PAGE_SIZE ? (
+                      <div className="flex w-full items-center justify-between font-mono text-[11px]">
+                        <span>
+                          {(safeBeamPage - 1) * BEAM_PAGE_SIZE + 1}–{Math.min(safeBeamPage * BEAM_PAGE_SIZE, items.length)} of {items.length} drops
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={safeBeamPage <= 1}
+                            onClick={() => setBeamPage((p) => Math.max(1, p - 1))}
+                            className="rounded border border-[var(--memphis-ink-border)] bg-[var(--surface-1)] px-2.5 py-1 text-[var(--text-primary)] disabled:opacity-40"
+                          >
+                            Prev
+                          </button>
+                          <span className="px-1">{safeBeamPage}/{totalBeamPages}</span>
+                          <button
+                            type="button"
+                            disabled={safeBeamPage >= totalBeamPages}
+                            onClick={() => setBeamPage((p) => Math.min(totalBeamPages, p + 1))}
+                            className="rounded border border-[var(--memphis-ink-border)] bg-[var(--surface-1)] px-2.5 py-1 text-[var(--text-primary)] disabled:opacity-40"
+                          >
+                            Next
+                          </button>
                         </div>
                       </div>
+                    ) : undefined
+                  }
+                />
+              </div>
+            </div>
+
+            {/* Right 4 Cols: Contextual Transfer Inspector */}
+            <aside className="flex min-h-0 flex-col overflow-y-auto rounded-[var(--radius-md)] border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] shadow-[var(--shadow-memphis-md)] lg:col-span-4">
+              <div className="flex items-center justify-between border-b-2 border-[var(--memphis-ink-border)] bg-[var(--surface-2)] px-4 py-2.5">
+                <span className="font-mono text-[10.5px] font-bold uppercase tracking-[0.14em] text-[var(--text-primary)]">
+                  Transfer Inspector
+                </span>
+                {selectedBeamItem && (
+                  <span className="rounded-[4px] border border-[var(--memphis-ink-border)] bg-[var(--memphis-teal-bg)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--status-success-text)]">
+                    {selectedBeamItem.kind.toUpperCase()}
+                  </span>
+                )}
+              </div>
+
+              {!selectedBeamItem ? (
+                <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+                  <div className="memphis-bacterio h-16 w-28 rounded-[6px] border-2 border-[var(--memphis-ink-border)] shadow-[4px_4px_0_var(--memphis-mustard)]" />
+                  <p className="font-editorial text-xl text-[var(--text-primary)]">Select a transfer</p>
+                  <p className="max-w-xs text-xs text-[var(--text-secondary)]">
+                    Click any row in the activity stream to inspect metadata, preview audio or snippets, generate signed links, or beam to Telegram.
+                  </p>
+                </div>
+              ) : (
+                <div className="flex flex-1 flex-col justify-between gap-4 p-4">
+                  <div className="space-y-3">
+                    <div>
+                      <h2 className="break-words font-display text-base font-bold text-[var(--text-primary)]">
+                        {selectedBeamItem.filename}
+                      </h2>
+                      <p className="mt-1 font-mono text-[11px] text-[var(--text-muted)]">
+                        {selectedBeamItem.size_human} · {selectedBeamItem.created_at.slice(0, 16).replace("T", " ")} · sha:{selectedBeamItem.sha256.slice(0, 8)}
+                      </p>
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--border-subtle)] pt-2">
-                      <span className="font-mono text-[10px] text-[var(--text-muted)]">
-                        {item.created_at.slice(0, 16).replace("T", " ")} · sha:{item.sha256.slice(0, 8)}
-                      </span>
-                      <div className="flex items-center gap-1">
-                        {!showTrash ? (
+                    {selectedBeamItem.caption && (
+                      <p className="rounded-[5px] border border-[var(--border-default)] bg-[var(--surface-inset)] p-2.5 text-xs text-[var(--text-secondary)]">
+                        {selectedBeamItem.caption}
+                      </p>
+                    )}
+
+                    {selectedBeamItem.kind === "file" && selectedBeamItem.mime_type.startsWith("audio/") && (
+                      <audio
+                        controls
+                        preload="none"
+                        src={`/api/beam/items/${encodeURIComponent(selectedBeamItem.id)}/download?inline=true`}
+                        className="h-9 w-full"
+                      />
+                    )}
+
+                    {selectedBeamItem.kind === "snippet" && (
+                      <pre className="max-h-56 overflow-auto rounded-[6px] border border-[var(--border-default)] bg-[var(--surface-inset)] p-3 font-mono text-xs leading-relaxed text-[var(--text-primary)]">
+                        {selectedBeamItem.snippet_text}
+                      </pre>
+                    )}
+                  </div>
+
+                  {/* Inspector Action Controls */}
+                  <div className="flex flex-wrap items-center gap-2 border-t-2 border-[var(--border-default)] pt-3">
+                    {!showTrash ? (
+                      <>
+                        {selectedBeamItem.kind === "snippet" ? (
                           <>
-                            {item.kind === "snippet" ? (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setReaderItem(item);
-                                    setReaderMode("rendered");
-                                  }}
-                                  className="inline-flex items-center gap-1 rounded border border-sky-500/30 bg-sky-500/10 px-2 py-1 text-[11px] text-sky-200 hover:bg-sky-500/20"
-                                >
-                                  <Eye className="size-3" />
-                                  <span>Read</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => void copyText(item.id, item.snippet_text)}
-                                  className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2 py-1 text-[11px] text-[var(--text-primary)]"
-                                >
-                                  {copiedId === item.id ? <Check className="size-3 text-emerald-400" /> : <Copy className="size-3" />}
-                                  <span>Copy</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => downloadSnippetAsFile(item)}
-                                  className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                  title="Export as file"
-                                >
-                                  <Download className="size-3.5" />
-                                </button>
-                              </>
-                            ) : (
-                              <>
-                                {item.previewable && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setPreviewItem(item)}
-                                    className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] p-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                                    title="Preview"
-                                  >
-                                    <Eye className="size-3.5" />
-                                  </button>
-                                )}
-                                <a
-                                  href={`/api/beam/items/${encodeURIComponent(item.id)}/download`}
-                                  className="inline-flex items-center gap-1 rounded border border-sky-500/30 bg-sky-500/10 px-2 py-1 text-[11px] text-sky-200 hover:bg-sky-500/20"
-                                >
-                                  <Download className="size-3" />
-                                  <span>Download</span>
-                                </a>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setShareModalItem(item);
-                                    setCreatedShareUrl(null);
-                                  }}
-                                  className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] p-1 text-[var(--text-secondary)] hover:text-emerald-300"
-                                  title="Create Signed Share Link"
-                                >
-                                  <Share2 className="size-3.5" />
-                                </button>
-                              </>
-                            )}
                             <button
                               type="button"
-                              onClick={() =>
-                                void nexusApi.sendBeamToTelegram(item.id).then((r) => {
-                                  setNotice(r.ok ? `Sent "${item.filename}" to Telegram (${r.status}).` : `Telegram failed: ${r.detail}`);
-                                  void loadBeam();
-                                })
-                              }
-                              className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] p-1 text-[var(--text-secondary)] hover:text-sky-300"
-                              title="Send to Telegram"
+                              onClick={() => {
+                                setReaderItem(selectedBeamItem);
+                                setReaderMode("rendered");
+                              }}
+                              className="aoi-btn-primary h-8 px-3 text-xs"
                             >
-                              <Send className="size-3.5" />
+                              <Eye className="size-3.5" />
+                              <span>Read</span>
                             </button>
                             <button
                               type="button"
-                              onClick={() => void nexusApi.patchBeamItem(item.id, { pinned: !item.pinned }).then(() => loadBeam())}
-                              className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] p-1 text-[var(--text-muted)] hover:text-amber-300"
-                              title="Pin"
+                              onClick={() => void copyText(selectedBeamItem.id, selectedBeamItem.snippet_text)}
+                              className="aoi-btn-secondary h-8 px-3 text-xs"
                             >
-                              <Pin className="size-3.5" />
+                              {copiedId === selectedBeamItem.id ? <Check className="size-3.5 text-[var(--memphis-teal)]" /> : <Copy className="size-3.5" />}
+                              <span>Copy</span>
                             </button>
                             <button
                               type="button"
-                              onClick={() => void nexusApi.deleteBeamItem(item.id, false).then(() => loadBeam())}
-                              className="rounded border border-rose-500/20 bg-rose-500/10 p-1 text-rose-300 hover:bg-rose-500/20"
-                              title="Move to Trash"
+                              onClick={() => downloadSnippetAsFile(selectedBeamItem)}
+                              className="aoi-btn-secondary h-8 px-2.5 text-xs"
+                              title="Export as file"
                             >
-                              <Trash2 className="size-3.5" />
+                              <Download className="size-3.5" />
                             </button>
                           </>
                         ) : (
                           <>
+                            <a
+                              href={`/api/beam/items/${encodeURIComponent(selectedBeamItem.id)}/download`}
+                              className="aoi-btn-primary h-8 px-3 text-xs"
+                            >
+                              <Download className="size-3.5" />
+                              <span>Download</span>
+                            </a>
+                            {selectedBeamItem.previewable && (
+                              <button
+                                type="button"
+                                onClick={() => setPreviewItem(selectedBeamItem)}
+                                className="aoi-btn-secondary h-8 px-2.5 text-xs"
+                                title="Preview"
+                              >
+                                <Eye className="size-3.5" />
+                              </button>
+                            )}
                             <button
                               type="button"
-                              onClick={() => void nexusApi.restoreBeamItem(item.id).then(() => loadBeam())}
-                              className="inline-flex items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/15 px-2 py-1 text-[11px] text-emerald-200"
+                              onClick={() => {
+                                setShareModalItem(selectedBeamItem);
+                                setCreatedShareUrl(null);
+                              }}
+                              className="aoi-btn-secondary h-8 px-2.5 text-xs"
+                              title="Create Signed Share Link"
                             >
-                              <RotateCcw className="size-3" /> Restore
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void nexusApi.deleteBeamItem(item.id, true).then(() => loadBeam())}
-                              className="inline-flex items-center gap-1 rounded border border-rose-500/35 bg-rose-500/15 px-2 py-1 text-[11px] text-rose-200"
-                            >
-                              <Trash2 className="size-3" /> Purge
+                              <Share2 className="size-3.5" />
                             </button>
                           </>
                         )}
-                      </div>
-                    </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void nexusApi.sendBeamToTelegram(selectedBeamItem.id).then((r) => {
+                              setNotice(r.ok ? `Sent "${selectedBeamItem.filename}" to Telegram (${r.status}).` : `Telegram failed: ${r.detail}`);
+                              void loadBeam();
+                            })
+                          }
+                          className="aoi-btn-secondary h-8 px-2.5 text-xs"
+                          title="Send to Telegram"
+                        >
+                          <Send className="size-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void nexusApi.patchBeamItem(selectedBeamItem.id, { pinned: !selectedBeamItem.pinned }).then(() => loadBeam())}
+                          className="aoi-btn-secondary h-8 px-2.5 text-xs"
+                          title="Pin"
+                        >
+                          <Pin className="size-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void nexusApi.deleteBeamItem(selectedBeamItem.id, false).then(() => loadBeam())}
+                          className="inline-flex h-8 items-center rounded-[6px] border-2 border-[var(--memphis-ink-border)] bg-[var(--memphis-coral)] px-2.5 text-xs text-white shadow-[var(--shadow-memphis-xs)]"
+                          title="Move to Trash"
+                        >
+                          <Trash2 className="size-3.5" />
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void nexusApi.restoreBeamItem(selectedBeamItem.id).then(() => loadBeam())}
+                          className="aoi-btn-primary h-8 px-3 text-xs"
+                        >
+                          <RotateCcw className="size-3.5" /> Restore
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void nexusApi.deleteBeamItem(selectedBeamItem.id, true).then(() => loadBeam())}
+                          className="inline-flex h-8 items-center gap-1 rounded-[6px] border-2 border-[var(--memphis-ink-border)] bg-[var(--memphis-coral)] px-3 text-xs font-semibold text-white shadow-[var(--shadow-memphis-xs)]"
+                        >
+                          <Trash2 className="size-3.5" /> Purge
+                        </button>
+                      </>
+                    )}
                   </div>
-                );
-              })
-            )}
+                </div>
+              )}
+            </aside>
           </div>
-          {items.length > BEAM_PAGE_SIZE && (
-            <div className="flex shrink-0 items-center justify-between border-t border-[var(--border-subtle)] pt-2.5 font-mono text-[11px] text-[var(--text-muted)]">
-              <span>
-                {(safeBeamPage - 1) * BEAM_PAGE_SIZE + 1}–{Math.min(safeBeamPage * BEAM_PAGE_SIZE, items.length)} of {items.length} drops
-              </span>
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={safeBeamPage <= 1}
-                  onClick={() => setBeamPage((p) => Math.max(1, p - 1))}
-                  className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2.5 py-1 text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  Prev
-                </button>
-                <span className="px-1 text-[var(--text-secondary)]">
-                  {safeBeamPage}/{totalBeamPages}
-                </span>
-                <button
-                  type="button"
-                  disabled={safeBeamPage >= totalBeamPages}
-                  onClick={() => setBeamPage((p) => Math.min(totalBeamPages, p + 1))}
-                  className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2.5 py-1 text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  Next
-                </button>
+        </div>
+      ) : tab === "snippets" ? (
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-5 lg:grid-cols-12 lg:overflow-hidden">
+          <form
+            onSubmit={(e) => void handleSendSnippet(e)}
+            className="flex min-h-0 flex-col gap-3 rounded-[var(--radius-md)] border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] p-5 shadow-[var(--shadow-memphis-md)] lg:col-span-7"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Sparkles className="size-4 text-[var(--memphis-teal)]" />
+                <h2 className="font-editorial text-2xl text-[var(--text-primary)]">Universal Snippet Desk</h2>
               </div>
+              <select
+                aria-label="Snippet format"
+                value={snippetFormat}
+                onChange={(e) => setSnippetFormat(e.target.value)}
+                className="h-8 rounded-[5px] border-[1.5px] border-[var(--memphis-ink-border)] bg-[var(--surface-2)] px-2.5 text-xs font-medium text-[var(--text-primary)]"
+              >
+                <option value="auto">Auto-Detect</option>
+                <option value="text">Prose / Paragraphs</option>
+                <option value="code">Code</option>
+                <option value="prompt">AI Prompt</option>
+                <option value="html">HTML / Rich</option>
+                <option value="markdown">Markdown</option>
+                <option value="json">JSON</option>
+                <option value="url">URL / Links</option>
+              </select>
             </div>
-          )}
+            <input
+              value={snippetTitle}
+              onChange={(e) => setSnippetTitle(e.target.value)}
+              placeholder="Optional title (auto-named & extension-detected if blank)..."
+              className="h-9 rounded-[5px] border-[1.5px] border-[var(--border-default)] bg-[var(--surface-inset)] px-3 text-xs text-[var(--text-primary)]"
+            />
+            <textarea
+              rows={10}
+              value={snippetText}
+              onChange={(e) => setSnippetText(e.target.value)}
+              placeholder="Paste prose, code, HTML, AI prompts, JSON, URLs, or screenshots (Ctrl+V)..."
+              className="min-h-[200px] flex-1 rounded-[6px] border-[1.5px] border-[var(--border-default)] bg-[var(--surface-inset)] p-3 font-mono text-xs text-[var(--text-primary)] focus:border-[var(--memphis-cobalt)] focus:outline-none"
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                {snippetText.trim()
+                  ? `${snippetText.trim().split(/\s+/).length} words · ~${Math.max(1, Math.round(snippetText.length / 4))} tokens`
+                  : "Supports justified prose, sandboxed HTML preview, syntax & JSON"}
+              </span>
+              <button
+                type="submit"
+                disabled={sendingSnippet || (!snippetText.trim() && !snippetRichHtml.trim())}
+                className="aoi-btn-primary h-9 px-4 text-xs disabled:opacity-40"
+              >
+                <Send className="size-3.5" />
+                <span>{sendingSnippet ? "Beaming..." : sendToTelegram ? "Beam to AOI & Telegram" : "Save Snippet"}</span>
+              </button>
             </div>
-          </div>
-        </>
+          </form>
+
+          <aside className="flex min-h-0 flex-col gap-3 overflow-y-auto rounded-[var(--radius-md)] border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] p-5 shadow-[var(--shadow-memphis-md)] lg:col-span-5">
+            <h3 className="font-editorial text-xl text-[var(--text-primary)]">Recent Snippets</h3>
+            <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
+              {items.filter((i) => i.kind === "snippet").slice(0, 8).map((s) => (
+                <div key={s.id} className="flex items-center justify-between gap-2 py-2.5">
+                  <div className="min-w-0">
+                    <div className="truncate text-xs font-semibold text-[var(--text-primary)]">{s.filename}</div>
+                    <p className="line-clamp-1 font-mono text-[11px] text-[var(--text-muted)]">{s.snippet_text}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void copyText(s.id, s.snippet_text)}
+                    className="aoi-btn-secondary h-7 px-2 text-[11px]"
+                  >
+                    {copiedId === s.id ? "Copied" : "Copy"}
+                  </button>
+                </div>
+              ))}
+              {items.filter((i) => i.kind === "snippet").length === 0 && (
+                <p className="py-4 text-xs text-[var(--text-muted)]">No snippets saved yet.</p>
+              )}
+            </div>
+          </aside>
+        </div>
       ) : (
         /* ── Autopilot & Fleet Radar Tab (Features #1-#5) ── */
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto pr-1">

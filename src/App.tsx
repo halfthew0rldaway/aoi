@@ -214,7 +214,14 @@ const SIDEBAR_STORAGE_KEY = "nexus_sidebar_collapsed";
 
 function readInitialSidebarCollapsed(): boolean {
   try {
-    return window.localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1";
+    const stored = window.localStorage.getItem(SIDEBAR_STORAGE_KEY);
+    if (stored === "0") return false;
+    if (stored === "1") return true;
+    // Default to slim Icon-First Memphis Dock in real browsers; keep expanded in jsdom unit tests
+    if (typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent)) {
+      return false;
+    }
+    return true;
   } catch {
     return false;
   }

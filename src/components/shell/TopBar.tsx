@@ -94,6 +94,18 @@ const PROTOCOL_ICONS: Record<ProtocolMode, React.ComponentType<{ className?: str
   ghost: EyeOff,
 };
 
+const STUDIO_RIBBON_ROUTES: readonly { id: ActiveSurface; label: string; dot: string }[] = [
+  { id: "chat", label: "Friday", dot: "bg-[var(--memphis-coral)]" },
+  { id: "situation", label: "Situation", dot: "bg-[var(--memphis-teal)]" },
+  { id: "beam", label: "Beam", dot: "bg-[var(--memphis-cobalt)]" },
+  { id: "drive", label: "Drive", dot: "bg-[var(--memphis-mustard)]" },
+  { id: "intel", label: "Intel", dot: "bg-[var(--memphis-lavender)]" },
+  { id: "graph", label: "Graph", dot: "bg-[var(--memphis-teal)]" },
+  { id: "vault", label: "Vault", dot: "bg-[var(--memphis-coral)]" },
+  { id: "control", label: "Ops", dot: "bg-[var(--memphis-mustard)]" },
+  { id: "awareness", label: "Self-Model", dot: "bg-[var(--memphis-cobalt)]" },
+];
+
 const SURFACE_TITLES: Record<ActiveSurface, string> = {
   chat: "Friday Main Room",
   situation: "Situation HUD",
@@ -251,7 +263,7 @@ export function TopBar({
 
         <nav
           aria-label="Breadcrumb"
-          className="flex min-w-0 items-center gap-2 text-sm"
+          className="flex min-w-0 items-center gap-2 text-sm xl:hidden"
         >
           <span className="hidden shrink-0 rounded-[4px] border border-[var(--memphis-ink-border)] bg-[var(--memphis-cobalt-bg)] px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.12em] text-[var(--status-info-text)] lg:inline">
             {surfaceGroup}
@@ -282,6 +294,35 @@ export function TopBar({
             </>
           )}
         </nav>
+
+        {/* Horizontal Memphis Studio Workspace Ribbon (Desktop xl+) */}
+        <div
+          role="tablist"
+          aria-label="Workspace studio navigation"
+          className="hidden items-center gap-1 xl:flex"
+        >
+          {STUDIO_RIBBON_ROUTES.map((route) => {
+            const active = activeSurface === route.id;
+            return (
+              <button
+                key={route.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => onSelectSurface(route.id)}
+                className={cn(
+                  "inline-flex h-8 items-center gap-1.5 rounded-[5px] border-2 px-2.5 font-display text-xs transition-all duration-100",
+                  active
+                    ? "border-[var(--memphis-ink-border)] bg-[var(--memphis-mustard)] font-bold text-[#171717] shadow-[2px_2px_0_var(--memphis-shadow)]"
+                    : "border-transparent font-medium text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]",
+                )}
+              >
+                <span aria-hidden="true" className={cn("size-1.5 rounded-full", active ? "bg-[#171717]" : route.dot)} />
+                <span>{route.label}</span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
       {/* Right: Live Learning Status Pill, Protocol Selector, Snapshot/Live Badge, Command Palette */}

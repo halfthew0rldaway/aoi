@@ -102,10 +102,10 @@ describe("BeamView", () => {
     render(<BeamView />);
 
     await waitFor(() => {
-      expect(screen.getByText("materi-kulon.pdf")).toBeInTheDocument();
+      expect(screen.getAllByText("materi-kulon.pdf").length).toBeGreaterThanOrEqual(1);
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /Fleet, Watchers & Renewals/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Fleet & Radar/i }));
 
     await waitFor(() => {
       expect(screen.getByText("Sumopod VPS")).toBeInTheDocument();
