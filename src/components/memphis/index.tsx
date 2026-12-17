@@ -195,3 +195,134 @@ export function MemphisChip({
     </span>
   );
 }
+
+export interface TelemetryMetric {
+  label: string;
+  value: React.ReactNode;
+  tone?: MemphisTone;
+  hint?: string;
+}
+
+const TONE_DOT: Record<MemphisTone, string> = {
+  default: "bg-[var(--text-muted)]",
+  teal: "bg-[var(--memphis-teal)]",
+  coral: "bg-[var(--memphis-coral)]",
+  mustard: "bg-[var(--memphis-mustard)]",
+  cobalt: "bg-[var(--memphis-cobalt)]",
+  lavender: "bg-[var(--memphis-lavender)]",
+};
+
+const TONE_TEXT: Record<MemphisTone, string> = {
+  default: "text-[var(--text-primary)]",
+  teal: "text-[var(--status-success-text)]",
+  coral: "text-[var(--status-danger-text)]",
+  mustard: "text-[var(--status-warning-text)]",
+  cobalt: "text-[var(--status-info-text)]",
+  lavender: "text-[var(--memphis-lavender)]",
+};
+
+/**
+ * Unboxed editorial telemetry ribbon — replaces generic 4–5 KPI card rows
+ * with calm, high-contrast inline typography and geometric accent pips.
+ */
+export function MemphisTelemetryRibbon({
+  metrics,
+  className,
+}: {
+  metrics: TelemetryMetric[];
+  className?: string;
+}) {
+  return (
+    <div
+      className={cn(
+        "flex flex-wrap items-center gap-x-7 gap-y-2.5 border-y border-[var(--border-default)] py-3",
+        className,
+      )}
+    >
+      {metrics.map((m, idx) => (
+        <div
+          key={m.label}
+          className={cn(
+            "flex items-baseline gap-2.5",
+            idx > 0 && "sm:border-l sm:border-[var(--border-subtle)] sm:pl-7",
+          )}
+        >
+          <span
+            aria-hidden="true"
+            className={cn("inline-block size-2 shrink-0 rounded-full", TONE_DOT[m.tone ?? "default"])}
+          />
+          <div className="flex items-baseline gap-2">
+            <span className={cn("font-editorial text-[26px] leading-none tabular-nums", TONE_TEXT[m.tone ?? "default"])}>
+              {m.value}
+            </span>
+            <span className="font-mono text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--text-muted)]">
+              {m.label}
+            </span>
+            {m.hint && (
+              <span className="hidden font-mono text-[10px] text-[var(--text-muted)] xl:inline">
+                · {m.hint}
+              </span>
+            )}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Art-directed asymmetric editorial masthead for AOI modules.
+ * Preserves Instrument Serif display typography and uses a restrained geometric
+ * accent signature rather than a heavy uniform box.
+ */
+export function MemphisEditorialMasthead({
+  eyebrow,
+  title,
+  subtitle,
+  tone = "teal",
+  badge,
+  actions,
+  className,
+}: {
+  eyebrow: string;
+  title: string;
+  subtitle?: string;
+  tone?: MemphisTone;
+  badge?: React.ReactNode;
+  actions?: React.ReactNode;
+  className?: string;
+}) {
+  return (
+    <header
+      className={cn(
+        "relative flex flex-col gap-4 pb-1 sm:flex-row sm:items-end sm:justify-between",
+        className,
+      )}
+    >
+      <div className="min-w-0 space-y-1.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            aria-hidden="true"
+            className={cn(
+              "inline-block h-2.5 w-6 rounded-full border border-[var(--memphis-ink-border)]",
+              TONE_ACCENT_BAR[tone],
+            )}
+          />
+          <span className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-[var(--text-muted)]">
+            {eyebrow}
+          </span>
+          {badge}
+        </div>
+        <h1 className="font-editorial text-[34px] leading-[1.02] tracking-[-0.015em] text-[var(--text-primary)] sm:text-[42px]">
+          {title}
+        </h1>
+        {subtitle && (
+          <p className="max-w-2xl text-[13px] leading-relaxed text-[var(--text-secondary)]">
+            {subtitle}
+          </p>
+        )}
+      </div>
+      {actions && <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>}
+    </header>
+  );
+}

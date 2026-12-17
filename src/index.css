@@ -543,6 +543,39 @@
     border-radius: var(--radius-sm);
   }
 
+  /* Experimental Memphis 3-Tier Surface Grammar:
+     1. .surface-editorial — calm, open, hairline-framed reading & workspace surface
+     2. .surface-memphis   — selective focal interactive object (2px ink + hard offset shadow)
+     3. .surface-ledger    — unboxed hairline-divided table/list container (zero card chrome) */
+  .surface-editorial {
+    background-color: var(--surface-1);
+    border: 1px solid var(--border-default);
+    border-radius: var(--radius-md);
+  }
+
+  .surface-memphis {
+    background-color: var(--surface-1);
+    border: 2px solid var(--memphis-ink-border);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-memphis-sm);
+  }
+
+  .surface-ledger {
+    background-color: transparent;
+    border-top: 2px solid var(--memphis-ink-border);
+    border-bottom: 1px solid var(--border-default);
+  }
+
+  .memphis-ribbon {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 1.25rem 2rem;
+    border-top: 1px solid var(--border-default);
+    border-bottom: 1px solid var(--border-default);
+    padding: 0.75rem 0;
+  }
+
   /* Memphis Group 1981 Bacterio Squiggle Laminate Pattern (Original Lightweight SVG) */
   .memphis-bacterio {
     background-color: #fffdf7;

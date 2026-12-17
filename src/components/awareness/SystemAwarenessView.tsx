@@ -240,6 +240,7 @@ export function SystemAwarenessView({ onAuthRequired }: SystemAwarenessViewProps
   return (
     <div className="flex h-full min-h-0 w-full flex-1 flex-col gap-5 p-4 sm:p-6 lg:overflow-hidden lg:px-8">
       <EditorialPageHeader
+        tone="lavender"
         eyebrow="OPERATIONS · SYSTEM SELF-MODEL"
         title="Operational Self-Awareness"
         subtitle="Evidence-grounded system manifest, live hosting introspection, 10-state capability registry, and chronological changelog."

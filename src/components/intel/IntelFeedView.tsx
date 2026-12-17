@@ -292,6 +292,7 @@ export function IntelFeedView({
     <div className="aoi-page-shell">
       {/* Unboxed Editorial Masthead */}
       <EditorialPageHeader
+        tone="coral"
         eyebrow="INTELLIGENCE · AUTONOMOUS RESEARCH & BRIEFINGS"
         title="Intel Feed & Autonomous Learning"
         subtitle="Grounded briefings, hardware radar, knowledge curation, and crawler operations with citations and rollback."
@@ -500,7 +501,7 @@ export function IntelFeedView({
       {showDigest && digest && (
         <section
           aria-label="Daily Intelligence Digest"
-          className="surface-card space-y-3 p-4"
+          className="surface-editorial space-y-3 p-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2.5">
             <div>
@@ -717,7 +718,7 @@ export function IntelFeedView({
           {markets && markets.assets.length > 0 && (
             <section
               aria-label="Live Crypto and Gold Markets"
-              className="surface-card flex flex-col gap-2.5 p-3.5"
+              className="surface-editorial flex flex-col gap-2.5 p-3.5"
             >
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex flex-wrap items-center gap-2">
@@ -795,7 +796,7 @@ export function IntelFeedView({
             </section>
           )}
           {pagedNodes.length === 0 ? (
-            <div className="surface-card p-8">
+            <div className="surface-editorial p-8">
               <EmptyState
                 icon={<Newspaper className="size-4" strokeWidth={1.5} />}
                 title={
@@ -1109,7 +1110,7 @@ export function IntelFeedView({
       {/* Tab 2: Hardware Upgrade Radar Table & Alert Dispatch Log */}
       {activeTab === "bom" && (
         <div className="space-y-5">
-          <section className="surface-card space-y-3 p-4">
+          <section className="surface-editorial space-y-3 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <Cpu className="size-4 text-[var(--accent-soft)]" strokeWidth={1.5} />
@@ -1243,7 +1244,7 @@ export function IntelFeedView({
             </div>
           </section>
 
-          <section className="surface-card space-y-3 p-4">
+          <section className="surface-editorial space-y-3 p-4">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <BellRing className="size-4 text-[var(--accent-soft)]" strokeWidth={1.5} />

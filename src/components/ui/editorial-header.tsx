@@ -8,13 +8,24 @@ export interface EditorialPageHeaderProps {
   serifTitle?: boolean;
   meta?: React.ReactNode;
   actions?: React.ReactNode;
+  tone?: "teal" | "coral" | "mustard" | "cobalt" | "lavender";
+  variant?: "editorial" | "studio";
   className?: string;
 }
 
+const TONE_PILL: Record<NonNullable<EditorialPageHeaderProps["tone"]>, string> = {
+  teal: "bg-[var(--memphis-teal)]",
+  coral: "bg-[var(--memphis-coral)]",
+  mustard: "bg-[var(--memphis-mustard)]",
+  cobalt: "bg-[var(--memphis-cobalt)]",
+  lavender: "bg-[var(--memphis-lavender)]",
+};
+
 /**
- * Memphis Group 1981 split-field editorial masthead:
- * - Left: Locked editorial typography (Instrument Serif + Space Grotesk + IBM Plex Mono) on solid warm ivory/charcoal plate
- * - Right: Expressive Memphis yellow/aubergine color field with Bacterio squiggle accent & coral semicircle framing actions
+ * AOI Experimental Memphis Editorial Masthead:
+ * - "editorial" (default): calm, open asymmetric composition with Instrument Serif display title,
+ *   signature Memphis geometric pip, hairline bottom rule, and generous negative space.
+ * - "studio": split Milan 1981 color-field plaque for hero feature studios.
  */
 export function EditorialPageHeader({
   eyebrow,
@@ -23,8 +34,67 @@ export function EditorialPageHeader({
   serifTitle = true,
   meta,
   actions,
+  tone = "mustard",
+  variant = "editorial",
   className,
 }: EditorialPageHeaderProps) {
+  if (variant === "editorial") {
+    return (
+      <header
+        className={cn(
+          "relative flex flex-col gap-4 border-b border-[var(--border-default)] pb-5",
+          className,
+        )}
+      >
+        <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+          <div className="min-w-0 space-y-2">
+            {eyebrow && (
+              <div className="flex items-center gap-2">
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "inline-block h-2.5 w-6 rounded-full border border-[var(--memphis-ink-border)]",
+                    TONE_PILL[tone],
+                  )}
+                />
+                <span className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-[var(--text-muted)]">
+                  {eyebrow}
+                </span>
+              </div>
+            )}
+            <h1
+              className={cn(
+                serifTitle
+                  ? "font-editorial text-[34px] leading-[1.03] tracking-[-0.015em] sm:text-[42px]"
+                  : "font-display text-2xl font-semibold tracking-tight",
+                "text-[var(--text-primary)]",
+              )}
+            >
+              {title}
+            </h1>
+            {subtitle && (
+              <p className="max-w-2xl text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
+                {subtitle}
+              </p>
+            )}
+          </div>
+
+          {actions && (
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              {actions}
+            </div>
+          )}
+        </div>
+
+        {meta && (
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 pt-1 text-xs text-[var(--text-secondary)]">
+            {meta}
+          </div>
+        )}
+      </header>
+    );
+  }
+
   return (
     <header
       className={cn(

@@ -36,6 +36,7 @@ import {
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { MemphisEditorialMasthead } from "@/components/memphis";
 import { PaginationControls } from "@/components/ui/pagination-controls";
 import { Skeleton } from "@/components/ui/skeleton";
 import { nexusApi, requiresCredentialPrompt } from "@/lib/api";
@@ -660,47 +661,46 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday, folderTarget }: G
       : null;
 
   return (
-    <div className="mx-auto flex w-full max-w-[1760px] lg:px-8 flex-col gap-5 bg-[var(--bg-base)] p-4 sm:p-6">
-      {/* Header + Independent Account Switcher */}
-      <section className="surface-card overflow-hidden">
-        <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0 space-y-0.5">
-            <h1 className="heading-page text-[var(--text-primary)]">
-              Google Drive &amp; Workspace
-            </h1>
-            <p className="text-[13px] text-[var(--text-secondary)]">
-              Separate OAuth accounts with strict namespace isolation, read-only default scopes, and selective incremental indexing.
-            </p>
-          </div>
+    <div className="mx-auto flex w-full max-w-[1640px] flex-col gap-5 bg-[var(--bg-base)] p-4 sm:p-6 lg:px-8">
+      {/* Unboxed Document Atelier Masthead */}
+      <MemphisEditorialMasthead
+        eyebrow="DOCUMENT ATELIER · NAMESPACE ISOLATED"
+        title="Google Drive & Workspace"
+        subtitle="Separate OAuth accounts with strict namespace isolation, read-only default scopes, and selective incremental indexing."
+        tone="cobalt"
+        actions={
           <Button variant="secondary" size="sm" onClick={() => void loadAccounts()}>
             <RefreshCw className="size-3.5" strokeWidth={1.5} />
             <span>Refresh</span>
           </Button>
-        </div>
+        }
+      />
 
-        {/* Account Cards (College Workspace vs Personal Drive) */}
-        <div className="grid grid-cols-1 divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)] md:grid-cols-2 md:divide-x md:divide-y-0">
-          {(accountsResp?.accounts ?? []).map((acct) => {
-            const isSelected = acct.account_key === activeAccount?.account_key;
-            const isCollege = acct.account_key === "college_workspace";
-            return (
-              <button
-                key={acct.account_key}
-                type="button"
-                onClick={() => {
-                  setSelectedKey(acct.account_key);
-                  setBreadcrumbs([{ id: "root", name: "My Drive" }]);
-                  setDriveSection("my_drive");
-                  setPreviewFile(null);
-                  setDetailItem(null);
-                  setSelectedIds(new Set());
-                  setSubTab("explorer");
-                }}
-                className={cn(
-                  "flex flex-col gap-1.5 p-4 text-left transition-colors",
-                  isSelected ? "bg-[var(--surface-2)]/70" : "hover:bg-[var(--surface-1)]",
-                )}
-              >
+      {/* Account Folio Switcher (College Workspace vs Personal Drive) */}
+      <section className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        {(accountsResp?.accounts ?? []).map((acct) => {
+          const isSelected = acct.account_key === activeAccount?.account_key;
+          const isCollege = acct.account_key === "college_workspace";
+          return (
+            <button
+              key={acct.account_key}
+              type="button"
+              onClick={() => {
+                setSelectedKey(acct.account_key);
+                setBreadcrumbs([{ id: "root", name: "My Drive" }]);
+                setDriveSection("my_drive");
+                setPreviewFile(null);
+                setDetailItem(null);
+                setSelectedIds(new Set());
+                setSubTab("explorer");
+              }}
+              className={cn(
+                "flex flex-col gap-1.5 overflow-hidden rounded-xl p-4 text-left transition-all",
+                isSelected
+                  ? "border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] shadow-[4px_4px_0_var(--memphis-shadow)]"
+                  : "border border-[var(--border-default)] bg-[var(--surface-1)]/60 hover:bg-[var(--surface-1)]",
+              )}
+            >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     {isCollege ? (
@@ -757,9 +757,8 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday, folderTarget }: G
                   )}
                 </div>
               </button>
-            );
-          })}
-        </div>
+          );
+        })}
       </section>
 
       {banner && (
@@ -800,9 +799,9 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday, folderTarget }: G
         </section>
       )}
 
-      {/* Active Account Control Strip */}
+      {/* Active Account Control Strip (Calm Editorial Bar) */}
       {activeAccount && (
-        <section className="surface-card flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
+        <section className="flex flex-col gap-3 border-y border-[var(--border-default)] py-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="space-y-1 text-xs">
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-semibold text-[var(--text-primary)]">{activeAccount.label}</span>
@@ -1023,8 +1022,8 @@ export function GoogleDriveView({ onAuthRequired, onAskFriday, folderTarget }: G
       {activeAccount && subTab === "explorer" && (
         <section
           className={cn(
-            "surface-card overflow-hidden transition-colors",
-            dragActive && "ring-2 ring-emerald-400/70",
+            "surface-editorial overflow-hidden transition-colors",
+            dragActive && "ring-2 ring-[var(--memphis-teal)]",
           )}
           onDragOver={(e) => {
             if (!activeAccount.connected || !activeAccount.has_write_scope) return;

@@ -1,4 +1,5 @@
 import * as React from "react";
+import { motion } from "motion/react";
 import {
   AlertTriangle,
   Check,
@@ -34,6 +35,7 @@ import {
   X,
 } from "lucide-react";
 
+import { MemphisEditorialMasthead, MemphisTelemetryRibbon } from "@/components/memphis";
 import { ApiAuthError, nexusApi } from "@/lib/api";
 import type {
   VaultAuditEvent,
@@ -51,28 +53,28 @@ export interface VaultViewProps {
 
 const CATEGORY_META: Record<
   VaultCategory,
-  { label: string; icon: React.ComponentType<{ className?: string }>; accent: string }
+  { label: string; icon: React.ComponentType<{ className?: string }>; accent: string; spine: string }
 > = {
-  vps_server: { label: "VPS & Servers", icon: Server, accent: "text-emerald-400" },
-  email: { label: "Email Accounts", icon: Mail, accent: "text-sky-400" },
-  api_key: { label: "API Keys & Tokens", icon: Key, accent: "text-amber-400" },
-  cloud_account: { label: "Cloud & Hosting", icon: Cloud, accent: "text-cyan-400" },
-  database: { label: "Databases", icon: Database, accent: "text-violet-400" },
-  web_login: { label: "Web & SaaS", icon: Globe, accent: "text-blue-400" },
-  ssh_key: { label: "SSH & Cert Keys", icon: FileKey2, accent: "text-teal-400" },
-  domain_dns: { label: "Domains & DNS", icon: Globe, accent: "text-indigo-400" },
-  finance_billing: { label: "Billing & Cards", icon: CreditCard, accent: "text-rose-400" },
-  software_license: { label: "Licenses", icon: KeyRound, accent: "text-orange-400" },
-  wifi_network: { label: "Wi-Fi & VPN", icon: Wifi, accent: "text-lime-400" },
-  other: { label: "Other Secrets", icon: Lock, accent: "text-zinc-400" },
+  vps_server: { label: "VPS & Servers", icon: Server, accent: "text-[var(--status-success-text)]", spine: "bg-[var(--memphis-teal)]" },
+  email: { label: "Email Accounts", icon: Mail, accent: "text-[var(--status-info-text)]", spine: "bg-[var(--memphis-cobalt)]" },
+  api_key: { label: "API Keys & Tokens", icon: Key, accent: "text-[var(--status-warning-text)]", spine: "bg-[var(--memphis-mustard)]" },
+  cloud_account: { label: "Cloud & Hosting", icon: Cloud, accent: "text-[var(--status-success-text)]", spine: "bg-[var(--memphis-teal)]" },
+  database: { label: "Databases", icon: Database, accent: "text-[var(--memphis-lavender)]", spine: "bg-[var(--memphis-lavender)]" },
+  web_login: { label: "Web & SaaS", icon: Globe, accent: "text-[var(--status-info-text)]", spine: "bg-[var(--memphis-cobalt)]" },
+  ssh_key: { label: "SSH & Cert Keys", icon: FileKey2, accent: "text-[var(--status-success-text)]", spine: "bg-[var(--memphis-teal)]" },
+  domain_dns: { label: "Domains & DNS", icon: Globe, accent: "text-[var(--memphis-lavender)]", spine: "bg-[var(--memphis-lavender)]" },
+  finance_billing: { label: "Billing & Cards", icon: CreditCard, accent: "text-[var(--status-danger-text)]", spine: "bg-[var(--memphis-coral)]" },
+  software_license: { label: "Licenses", icon: KeyRound, accent: "text-[var(--status-warning-text)]", spine: "bg-[var(--memphis-mustard)]" },
+  wifi_network: { label: "Wi-Fi & VPN", icon: Wifi, accent: "text-[var(--status-success-text)]", spine: "bg-[var(--memphis-teal)]" },
+  other: { label: "Other Secrets", icon: Lock, accent: "text-[var(--text-secondary)]", spine: "bg-[var(--border-strong)]" },
 };
 
 const ENV_BADGE: Record<VaultEnvironment, string> = {
-  prod: "border-rose-500/30 bg-rose-500/10 text-rose-300",
-  staging: "border-amber-500/30 bg-amber-500/10 text-amber-300",
-  dev: "border-sky-500/30 bg-sky-500/10 text-sky-300",
-  work: "border-violet-500/30 bg-violet-500/10 text-violet-300",
-  personal: "border-emerald-500/30 bg-emerald-500/10 text-emerald-300",
+  prod: "border-[var(--memphis-coral)]/50 bg-[var(--memphis-coral-bg)] text-[var(--status-danger-text)]",
+  staging: "border-[var(--memphis-mustard)]/60 bg-[var(--memphis-mustard-bg)] text-[var(--status-warning-text)]",
+  dev: "border-[var(--memphis-cobalt)]/50 bg-[var(--memphis-cobalt-bg)] text-[var(--status-info-text)]",
+  work: "border-[var(--memphis-lavender)]/50 bg-[var(--memphis-lavender-bg)] text-[var(--memphis-lavender)]",
+  personal: "border-[var(--memphis-teal)]/50 bg-[var(--memphis-teal-bg)] text-[var(--status-success-text)]",
 };
 
 const SECRET_LABELS: Record<string, string> = {
@@ -514,196 +516,213 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
   }, [selectedItem]);
 
   return (
-    <div className="flex h-full min-h-0 w-full flex-1 flex-col gap-3.5 p-4 sm:p-5 lg:overflow-hidden lg:px-7">
-      {/* Header & Security Health Strip */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-4 py-3.5">
-        <div className="flex items-center gap-3.5">
-          <div className="flex size-11 items-center justify-center rounded-xl border border-emerald-500/25 bg-emerald-500/10 text-emerald-400">
-            <KeyRound className="size-5" />
-          </div>
-          <div>
-            <div className="flex items-center gap-2.5">
-              <h1 className="text-lg font-semibold text-[var(--text-primary)]">Credentials Vault</h1>
-              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/25 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[11px] text-emerald-300">
-                <ShieldCheck className="size-3.5" />
-                {status?.encryption_backend ?? "encrypted"}
-              </span>
-            </div>
-            <p className="mt-0.5 text-[13px] text-[var(--text-muted)]">
-              Encrypted at rest · Zero-leak list API · Auto-hide 30s · Secret version history · Isolated from LLM chat
-            </p>
-          </div>
-        </div>
+    <div className="mx-auto flex h-full min-h-0 w-full max-w-[1520px] flex-1 flex-col gap-4 p-4 sm:p-6 lg:overflow-hidden lg:px-8">
+      {/* Unboxed Asymmetric Editorial Masthead */}
+      <MemphisEditorialMasthead
+        eyebrow="ENCRYPTED ARCHIVE · ZERO-LEAK STORAGE"
+        title="Credentials Vault"
+        subtitle="Encrypted at rest · Auto-hide 30s · Versioned secret rotation · Strictly isolated from LLM context."
+        tone="teal"
+        badge={
+          <span className="inline-flex items-center gap-1 rounded-full border border-[var(--memphis-ink-border)] bg-[var(--memphis-teal-bg)] px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-[var(--status-success-text)]">
+            <ShieldCheck className="size-3" />
+            {status?.encryption_backend ?? "encrypted"}
+          </span>
+        }
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={() => void openAuditDrawer()}
+              className="aoi-btn-secondary h-9 text-xs"
+            >
+              <History className="size-3.5" />
+              <span>Audit Log</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setBackupMsg(null);
+                setBackupOpen(true);
+              }}
+              className="aoi-btn-secondary h-9 text-xs"
+            >
+              <Download className="size-3.5" />
+              <span>Encrypted Backup</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openCreateModal()}
+              className="aoi-btn-primary h-9 text-xs"
+            >
+              <Plus className="size-3.5" />
+              <span>Add Credential</span>
+            </button>
+          </>
+        }
+      />
 
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void openAuditDrawer()}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-2)] px-3.5 text-[13px] text-[var(--text-secondary)] hover:border-white/[0.22] hover:text-[var(--text-primary)]"
-          >
-            <History className="size-4" />
-            <span>Audit Log</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setBackupMsg(null);
-              setBackupOpen(true);
-            }}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-2)] px-3.5 text-[13px] text-[var(--text-secondary)] hover:border-white/[0.22] hover:text-[var(--text-primary)]"
-          >
-            <Download className="size-4" />
-            <span>Encrypted Backup</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => openCreateModal()}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-4 text-[13px] font-medium text-emerald-200 hover:bg-emerald-500/25"
-          >
-            <Plus className="size-4" />
-            <span>Add Credential</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Health Warnings */}
+      {/* Unboxed Editorial Telemetry Ribbon (replaces generic 5-KPI-card row) */}
       {status && (
-        <div className="grid shrink-0 grid-cols-2 gap-2.5 sm:grid-cols-5">
-          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3.5 py-2.5">
-            <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Active Items</div>
-            <div className="mt-0.5 font-mono text-xl font-semibold text-[var(--text-primary)]">{status.total_active}</div>
-          </div>
-          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3.5 py-2.5">
-            <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Expiring / Expired</div>
-            <div
-              className={`mt-0.5 font-mono text-xl font-semibold ${
-                status.health.expired + status.health.expiring_soon > 0 ? "text-amber-400" : "text-emerald-400"
-              }`}
-            >
-              {status.health.expired + status.health.expiring_soon}
-            </div>
-          </div>
-          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3.5 py-2.5">
-            <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Rotation Overdue</div>
-            <div
-              className={`mt-0.5 font-mono text-xl font-semibold ${
-                status.health.rotation_overdue > 0 ? "text-amber-400" : "text-emerald-400"
-              }`}
-            >
-              {status.health.rotation_overdue}
-            </div>
-          </div>
-          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3.5 py-2.5">
-            <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Weak / Reused PW</div>
-            <div
-              className={`mt-0.5 font-mono text-xl font-semibold ${
-                status.health.weak_passwords + status.health.reused_passwords > 0 ? "text-rose-400" : "text-emerald-400"
-              }`}
-            >
-              {status.health.weak_passwords} / {status.health.reused_passwords}
-            </div>
-          </div>
-          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3.5 py-2.5">
-            <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">Trash (Recoverable)</div>
-            <div className="mt-0.5 font-mono text-xl font-semibold text-[var(--text-secondary)]">{status.trash_count}</div>
-          </div>
-        </div>
+        <MemphisTelemetryRibbon
+          metrics={[
+            { label: "Active", value: status.total_active, tone: "teal" },
+            {
+              label: "Expiring",
+              value: status.health.expired + status.health.expiring_soon,
+              tone: status.health.expired + status.health.expiring_soon > 0 ? "mustard" : "teal",
+            },
+            {
+              label: "Rotation Due",
+              value: status.health.rotation_overdue,
+              tone: status.health.rotation_overdue > 0 ? "mustard" : "teal",
+            },
+            {
+              label: "Weak / Reused",
+              value: `${status.health.weak_passwords} / ${status.health.reused_passwords}`,
+              tone: status.health.weak_passwords + status.health.reused_passwords > 0 ? "coral" : "teal",
+            },
+            { label: "Trash", value: status.trash_count, tone: "default" },
+          ]}
+        />
       )}
 
       {error && (
-        <div role="alert" className="flex items-center justify-between rounded-md border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+        <div role="alert" className="flex items-center justify-between rounded-lg border-2 border-[var(--memphis-coral)] bg-[var(--memphis-coral-bg)] px-3.5 py-2 text-xs text-[var(--status-danger-text)]">
           <div className="flex items-center gap-2">
             <AlertTriangle className="size-4 shrink-0" />
             <span>{error}</span>
           </div>
-          <button type="button" onClick={() => setError(null)} className="text-rose-300 hover:text-[var(--text-primary)]">
+          <button type="button" onClick={() => setError(null)} className="hover:opacity-75">
             <X className="size-3.5" />
           </button>
         </div>
       )}
 
-      {/* Search & Filters */}
-      <div className="flex shrink-0 flex-wrap items-center gap-2">
-        <div className="relative min-w-[260px] flex-1">
-          <Search className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-[var(--text-muted)]" />
-          <input
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search title, IP, email, username, provider, tag..."
-            className="h-10 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] pl-10 pr-3.5 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-emerald-500/50 focus:outline-none"
-          />
+      {/* Interactive Horizontal Category Shelf + Clean Search Strip */}
+      <div className="flex shrink-0 flex-col gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative min-w-[240px] flex-1">
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-[var(--text-muted)]" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search title, IP, email, username, provider, tag..."
+              className="h-10 w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface-1)] pl-10 pr-3.5 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--memphis-ink-border)] focus:outline-none"
+            />
+          </div>
+          <select
+            aria-label="Category filter"
+            value={category}
+            onChange={(e) => setCategory(e.target.value)}
+            className="h-10 rounded-lg border border-[var(--border-default)] bg-[var(--surface-1)] px-3 font-mono text-xs text-[var(--text-primary)] lg:hidden"
+          >
+            <option value="all">All Categories</option>
+            {Object.entries(CATEGORY_META).map(([key, meta]) => (
+              <option key={key} value={key}>
+                {meta.label} {status?.by_category?.[key] ? `(${status.by_category[key]})` : ""}
+              </option>
+            ))}
+          </select>
+          <select
+            aria-label="Environment filter"
+            value={environment}
+            onChange={(e) => setEnvironment(e.target.value)}
+            className="h-10 rounded-lg border border-[var(--border-default)] bg-[var(--surface-1)] px-3 font-mono text-xs text-[var(--text-primary)]"
+          >
+            <option value="all">All Envs</option>
+            <option value="prod">prod</option>
+            <option value="staging">staging</option>
+            <option value="dev">dev</option>
+            <option value="work">work</option>
+            <option value="personal">personal</option>
+          </select>
+          <button
+            type="button"
+            onClick={() => setOnlyPinned((p) => !p)}
+            className={`inline-flex h-10 items-center gap-1.5 rounded-lg border px-3 font-mono text-xs font-semibold transition-all ${
+              onlyPinned
+                ? "border-2 border-[var(--memphis-ink-border)] bg-[var(--memphis-mustard)] text-[#171717] shadow-[2px_2px_0_var(--memphis-shadow)]"
+                : "border-[var(--border-default)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Pin className="size-3.5" />
+            <span>Pinned</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowTrash((t) => !t)}
+            className={`inline-flex h-10 items-center gap-1.5 rounded-lg border px-3 font-mono text-xs font-semibold transition-all ${
+              showTrash
+                ? "border-2 border-[var(--memphis-ink-border)] bg-[var(--memphis-coral)] text-white shadow-[2px_2px_0_var(--memphis-shadow)]"
+                : "border-[var(--border-default)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Trash2 className="size-3.5" />
+            <span>Trash ({status?.trash_count ?? 0})</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => void loadVault()}
+            aria-label="Refresh vault"
+            className="flex size-10 items-center justify-center rounded-lg border border-[var(--border-default)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          >
+            <RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} />
+          </button>
         </div>
-        <select
-          aria-label="Category filter"
-          value={category}
-          onChange={(e) => setCategory(e.target.value)}
-          className="h-10 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 text-[13px] text-[var(--text-primary)]"
-        >
-          <option value="all">All Categories</option>
-          {Object.entries(CATEGORY_META).map(([key, meta]) => (
-            <option key={key} value={key}>
-              {meta.label} {status?.by_category?.[key] ? `(${status.by_category[key]})` : ""}
-            </option>
-          ))}
-        </select>
-        <select
-          aria-label="Environment filter"
-          value={environment}
-          onChange={(e) => setEnvironment(e.target.value)}
-          className="h-10 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 text-[13px] text-[var(--text-primary)]"
-        >
-          <option value="all">All Envs</option>
-          <option value="prod">prod</option>
-          <option value="staging">staging</option>
-          <option value="dev">dev</option>
-          <option value="work">work</option>
-          <option value="personal">personal</option>
-        </select>
-        <button
-          type="button"
-          onClick={() => setOnlyPinned((p) => !p)}
-          className={`inline-flex h-10 items-center gap-1.5 rounded-lg border px-3 text-[13px] ${
-            onlyPinned
-              ? "border-amber-500/40 bg-amber-500/15 text-amber-200"
-              : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-          }`}
-        >
-          <Pin className="size-3.5" />
-          <span>Pinned</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => setShowTrash((t) => !t)}
-          className={`inline-flex h-10 items-center gap-1.5 rounded-lg border px-3 text-[13px] ${
-            showTrash
-              ? "border-rose-500/40 bg-rose-500/15 text-rose-200"
-              : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-          }`}
-        >
-          <Trash2 className="size-3.5" />
-          <span>Trash ({status?.trash_count ?? 0})</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => void loadVault()}
-          aria-label="Refresh vault"
-          className="flex size-10 items-center justify-center rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-        >
-          <RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} />
-        </button>
+
+        {/* Horizontal Archival Category Shelf (Desktop) */}
+        <div className="hidden items-center gap-1.5 overflow-x-auto pb-0.5 lg:flex" role="tablist" aria-label="Vault categories">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={category === "all"}
+            onClick={() => setCategory("all")}
+            className={`shrink-0 rounded-full border px-3 py-1 font-mono text-[11px] font-semibold transition-all ${
+              category === "all"
+                ? "border-2 border-[var(--memphis-ink-border)] bg-[var(--memphis-mustard)] text-[#171717] shadow-[2px_2px_0_var(--memphis-shadow)]"
+                : "border-[var(--border-subtle)] bg-transparent text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            All ({status?.total_active ?? items.length})
+          </button>
+          {Object.entries(CATEGORY_META).map(([key, meta]) => {
+            const count = status?.by_category?.[key] ?? 0;
+            const active = category === key;
+            if (count === 0 && !active) return null;
+            return (
+              <button
+                key={key}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setCategory(key)}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1 font-mono text-[11px] font-semibold transition-all ${
+                  active
+                    ? "border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] text-[var(--text-primary)] shadow-[2px_2px_0_var(--memphis-shadow)]"
+                    : "border-[var(--border-subtle)] bg-transparent text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <span aria-hidden="true" className={`size-2 rounded-full ${meta.spine}`} />
+                <span>{meta.label}</span>
+                <span className="opacity-65">{count}</span>
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      {/* Main Split View: Independent Scroll List + Independent Scroll Inspector */}
-      <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 lg:grid-cols-12 lg:overflow-hidden">
-        {/* Left List */}
-        <div className="flex min-h-0 flex-col gap-2.5 overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-3.5 lg:col-span-5 xl:col-span-4">
+      {/* Asymmetric Secure Archive Workspace: Hover-Expanding Spine Ledger (Left) + Editorial Dossier Inspector (Right) */}
+      <div className="grid min-h-0 flex-1 grid-cols-1 gap-6 lg:grid-cols-12 lg:overflow-hidden">
+        {/* Left: Calm Hairline Credential Ledger */}
+        <div className="flex min-h-0 flex-col gap-2 overflow-hidden lg:col-span-5 xl:col-span-4">
           <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-1">
           {!loading && items.length === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-3.5 rounded-lg border border-dashed border-[var(--border-default)] bg-[var(--bg-base)]/60 p-8 text-center">
+            <div className="surface-editorial flex flex-1 flex-col items-center justify-center gap-3.5 p-8 text-center">
               <Lock className="size-10 text-[var(--text-muted)]" />
               <div>
-                <p className="text-sm font-semibold text-[var(--text-primary)]">
+                <p className="font-editorial text-xl text-[var(--text-primary)]">
                   {showTrash ? "Trash is empty" : "No credentials stored yet"}
                 </p>
                 <p className="mt-1.5 max-w-xs text-[13px] leading-relaxed text-[var(--text-muted)]">
@@ -714,7 +733,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                 <button
                   type="button"
                   onClick={() => openCreateModal("vps_server")}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-4 text-[13px] font-medium text-emerald-200 hover:bg-emerald-500/25"
+                  className="aoi-btn-primary h-9 text-xs"
                 >
                   <Plus className="size-4" />
                   <span>Add First Credential</span>
@@ -727,57 +746,63 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
               const Icon = meta.icon;
               const active = item.id === selectedId;
               return (
-                <button
+                <motion.button
                   key={item.id}
                   type="button"
                   onClick={() => setSelectedId(item.id)}
-                  className={`flex w-full items-start justify-between gap-3 rounded-lg border p-3 text-left transition-colors ${
+                  whileHover={{ x: 3 }}
+                  transition={{ type: "spring", stiffness: 460, damping: 28 }}
+                  className={`group relative flex w-full items-stretch overflow-hidden rounded-xl text-left transition-colors ${
                     active
-                      ? "border-emerald-500/40 bg-[#14171a]"
-                      : "border-[var(--border-subtle)] bg-[var(--surface-1)] hover:border-[var(--border-default)]"
+                      ? "border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] shadow-[4px_4px_0_var(--memphis-shadow)]"
+                      : "border border-[var(--border-subtle)] bg-[var(--surface-1)]/70 hover:border-[var(--border-default)] hover:bg-[var(--surface-1)]"
                   }`}
                 >
-                  <div className="flex min-w-0 items-start gap-2.5">
-                    <div className={`mt-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-2)] p-1.5 ${meta.accent}`}>
+                  {/* Color-coded Memphis provider spine */}
+                  <span aria-hidden="true" className={`w-1.5 shrink-0 ${meta.spine}`} />
+                  <div className="flex min-w-0 flex-1 items-start gap-3 px-3.5 py-3">
+                    <div className={`mt-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-2)] p-1.5 ${meta.accent}`}>
                       <Icon className="size-4" />
                     </div>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-1.5">
-                        <span className="truncate text-xs font-medium text-[var(--text-primary)]">{item.title}</span>
-                        {item.pinned && <Pin className="size-3 shrink-0 text-amber-400" />}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-display text-[13px] font-semibold text-[var(--text-primary)]">
+                          {item.title}
+                        </span>
+                        {item.pinned && <Pin className="size-3 shrink-0 text-[var(--status-warning-text)]" />}
                       </div>
                       <div className="mt-0.5 truncate font-mono text-[11px] text-[var(--text-muted)]">
                         {item.host || item.tailscale_ip || item.email || item.username || item.provider || meta.label}
                       </div>
-                      <div className="mt-1.5 flex flex-wrap items-center gap-1">
-                        <span className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${ENV_BADGE[item.environment]}`}>
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                        <span className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${ENV_BADGE[item.environment]}`}>
                           {item.environment}
                         </span>
                         {item.has_secret && (
-                          <span className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                          <span className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
                             {item.secret_keys.length} secret{item.secret_keys.length > 1 ? "s" : ""}
                           </span>
                         )}
                         {(item.expiry_status === "expired" || item.expiry_status === "expiring_soon") && (
-                          <span className="rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
+                          <span className="rounded border border-[var(--memphis-mustard)]/60 bg-[var(--memphis-mustard-bg)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--status-warning-text)]">
                             {item.expiry_status === "expired" ? "expired" : `exp ${item.days_until_expiry}d`}
                           </span>
                         )}
                         {item.password_reused && (
-                          <span className="rounded border border-rose-500/35 bg-rose-500/10 px-1.5 py-0.5 font-mono text-[10px] text-rose-300">
+                          <span className="rounded border border-[var(--memphis-coral)]/50 bg-[var(--memphis-coral-bg)] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[var(--status-danger-text)]">
                             reused pw
                           </span>
                         )}
                       </div>
                     </div>
                   </div>
-                </button>
+                </motion.button>
               );
             })
           )}
           </div>
           {items.length > VAULT_PAGE_SIZE && (
-            <div className="flex shrink-0 items-center justify-between border-t border-[var(--border-subtle)] pt-2.5 font-mono text-[11px] text-[var(--text-muted)]">
+            <div className="flex shrink-0 items-center justify-between border-t border-[var(--border-default)] pt-2.5 font-mono text-[11px] text-[var(--text-muted)]">
               <span>
                 {(safeVaultPage - 1) * VAULT_PAGE_SIZE + 1}–{Math.min(safeVaultPage * VAULT_PAGE_SIZE, items.length)} of {items.length}
               </span>
@@ -786,7 +811,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                   type="button"
                   disabled={safeVaultPage <= 1}
                   onClick={() => setListPage((p) => Math.max(1, p - 1))}
-                  className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2 py-1 text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:cursor-not-allowed disabled:opacity-40"
+                  className="rounded border border-[var(--border-default)] bg-[var(--surface-1)] px-2.5 py-1 text-[var(--text-primary)] hover:border-[var(--memphis-ink-border)] disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   Prev
                 </button>
@@ -797,7 +822,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                   type="button"
                   disabled={safeVaultPage >= totalVaultPages}
                   onClick={() => setListPage((p) => Math.min(totalVaultPages, p + 1))}
-                  className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2 py-1 text-[var(--text-primary)] hover:border-[var(--border-strong)] disabled:cursor-not-allowed disabled:opacity-40"
+                  className="rounded border border-[var(--border-default)] bg-[var(--surface-1)] px-2.5 py-1 text-[var(--text-primary)] hover:border-[var(--memphis-ink-border)] disabled:cursor-not-allowed disabled:opacity-40"
                 >
                   Next
                 </button>
@@ -806,29 +831,46 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
           )}
         </div>
 
-        {/* Right Detail Inspector */}
-        <div className="flex min-h-0 flex-col overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-5 lg:col-span-7 xl:col-span-8">
+        {/* Right: Editorial Dossier Inspector */}
+        <div className="surface-editorial flex min-h-0 flex-col overflow-y-auto p-5 sm:p-6 lg:col-span-7 xl:col-span-8">
           {!selectedItem ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-2 text-center text-sm text-[var(--text-muted)]">
-              <ShieldCheck className="size-9 text-[#3f3f46]" />
-              <p>Select a credential to inspect metadata or reveal encrypted secrets.</p>
+            <div className="flex flex-1 flex-col items-center justify-center gap-2.5 text-center">
+              <div className="flex size-12 items-center justify-center rounded-full border-2 border-[var(--memphis-ink-border)] bg-[var(--memphis-teal-bg)] text-[var(--status-success-text)]">
+                <ShieldCheck className="size-6" />
+              </div>
+              <p className="font-editorial text-2xl text-[var(--text-primary)]">Select a dossier to inspect</p>
+              <p className="max-w-sm text-xs text-[var(--text-muted)]">
+                Inspect structured connection metadata or explicitly decrypt secrets with 30-second auto-hide protection.
+              </p>
             </div>
           ) : (
-            <div className="flex flex-col gap-4">
-              {/* Top Bar */}
-              <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
-                <div>
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-sm font-semibold text-[var(--text-primary)]">{selectedItem.title}</h2>
-                    <span className={`rounded border px-1.5 py-0.5 font-mono text-[10px] ${ENV_BADGE[selectedItem.environment]}`}>
-                      {selectedItem.environment}
-                    </span>
-                    <span className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)]">
+            <motion.div
+              key={selectedItem.id}
+              initial={{ opacity: 0, y: 6 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.16, ease: "easeOut" }}
+              className="flex flex-col gap-5"
+            >
+              {/* Editorial Dossier Masthead */}
+              <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border-default)] pb-4">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      aria-hidden="true"
+                      className={`inline-block size-2.5 rounded-full ${(CATEGORY_META[selectedItem.category] ?? CATEGORY_META.other).spine}`}
+                    />
+                    <span className="font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-[var(--text-muted)]">
                       {CATEGORY_META[selectedItem.category]?.label ?? selectedItem.category}
                     </span>
+                    <span className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-semibold ${ENV_BADGE[selectedItem.environment]}`}>
+                      {selectedItem.environment}
+                    </span>
                   </div>
+                  <h2 className="mt-1.5 font-editorial text-[30px] leading-tight text-[var(--text-primary)]">
+                    {selectedItem.title}
+                  </h2>
                   {selectedItem.provider && (
-                    <p className="mt-0.5 text-xs text-[var(--text-muted)]">{selectedItem.provider}</p>
+                    <p className="mt-0.5 font-mono text-xs text-[var(--text-secondary)]">{selectedItem.provider}</p>
                   )}
                 </div>
 
@@ -838,7 +880,11 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                       <button
                         type="button"
                         onClick={() => void handleTogglePin(selectedItem)}
-                        className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] p-1.5 text-[var(--text-muted)] hover:text-amber-300"
+                        className={`rounded-lg border p-2 transition-colors ${
+                          selectedItem.pinned
+                            ? "border-[var(--memphis-ink-border)] bg-[var(--memphis-mustard)] text-[#171717]"
+                            : "border-[var(--border-default)] bg-[var(--surface-2)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                        }`}
                         title={selectedItem.pinned ? "Unpin" : "Pin"}
                       >
                         <Pin className="size-3.5" />
@@ -846,7 +892,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                       <button
                         type="button"
                         onClick={() => void openEditModal(selectedItem)}
-                        className="inline-flex items-center gap-1 rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+                        className="aoi-btn-secondary h-8 px-3 text-xs"
                       >
                         <Edit3 className="size-3.5" />
                         <span>Edit</span>
@@ -854,7 +900,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                       <button
                         type="button"
                         onClick={() => void handleDelete(selectedItem, false)}
-                        className="rounded border border-rose-500/25 bg-rose-500/10 p-1.5 text-rose-300 hover:bg-rose-500/20"
+                        className="rounded-lg border border-[var(--memphis-coral)]/45 bg-[var(--memphis-coral-bg)] p-2 text-[var(--status-danger-text)] hover:opacity-85"
                         title="Move to Trash"
                       >
                         <Trash2 className="size-3.5" />
@@ -865,7 +911,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                       <button
                         type="button"
                         onClick={() => void handleRestore(selectedItem)}
-                        className="inline-flex items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-1.5 text-xs text-emerald-200"
+                        className="aoi-btn-secondary h-8 px-3 text-xs"
                       >
                         <RotateCcw className="size-3.5" />
                         <span>Restore</span>
@@ -873,7 +919,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                       <button
                         type="button"
                         onClick={() => void handleDelete(selectedItem, true)}
-                        className="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-rose-500/15 px-2.5 py-1.5 text-xs text-rose-200"
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border-2 border-[var(--memphis-ink-border)] bg-[var(--memphis-coral)] px-3 font-mono text-xs font-bold text-white"
                       >
                         <Trash2 className="size-3.5" />
                         <span>Purge Forever</span>
@@ -883,17 +929,17 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                 </div>
               </div>
 
-              {/* Quick SSH Action for VPS */}
+              {/* Quick SSH Command Strip for VPS */}
               {selectedItem.category === "vps_server" && sshCommand && (
-                <div className="flex items-center justify-between rounded-md border border-emerald-500/20 bg-emerald-500/5 px-3 py-2">
-                  <div className="flex items-center gap-2 font-mono text-xs text-emerald-300">
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-[var(--memphis-teal)]/50 bg-[var(--memphis-teal-bg)] px-3.5 py-2.5">
+                  <div className="flex min-w-0 items-center gap-2 font-mono text-xs font-semibold text-[var(--status-success-text)]">
                     <Terminal className="size-3.5 shrink-0" />
                     <span className="truncate">{sshCommand}</span>
                   </div>
                   <button
                     type="button"
                     onClick={() => void copyValue("ssh", sshCommand)}
-                    className="inline-flex items-center gap-1 rounded border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-[11px] text-emerald-200 hover:bg-emerald-500/20"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--memphis-ink-border)] bg-[var(--surface-1)] px-2.5 py-1 font-mono text-[11px] font-semibold text-[var(--text-primary)] hover:bg-[var(--surface-2)]"
                   >
                     {copiedKey === "ssh" ? <Check className="size-3" /> : <Copy className="size-3" />}
                     <span>{copiedKey === "ssh" ? "Copied" : "Copy SSH"}</span>
@@ -901,8 +947,8 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                 </div>
               )}
 
-              {/* Structured Metadata Grid */}
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {/* Calm Hairline Metadata Ledger */}
+              <div className="grid grid-cols-1 gap-x-6 gap-y-1 border-y border-[var(--border-subtle)] py-2 sm:grid-cols-2">
                 {(
                   [
                     ["Username", selectedItem.username],
@@ -917,42 +963,42 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                   .map(([label, val]) => (
                     <div
                       key={label}
-                      className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-2)] px-3 py-2"
+                      className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)]/60 py-2 last:border-b-0"
                     >
                       <div className="min-w-0">
-                        <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">{label}</div>
-                        <div className="truncate font-mono text-xs text-[var(--text-primary)]">{val}</div>
+                        <div className="font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--text-muted)]">{label}</div>
+                        <div className="truncate font-mono text-xs font-medium text-[var(--text-primary)]">{val}</div>
                       </div>
                       <button
                         type="button"
                         onClick={() => void copyValue(label, val)}
-                        className="shrink-0 rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
+                        className="shrink-0 rounded p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
                         title={`Copy ${label}`}
                       >
-                        {copiedKey === label ? <Check className="size-3.5 text-emerald-400" /> : <Copy className="size-3.5" />}
+                        {copiedKey === label ? <Check className="size-3.5 text-[var(--status-success-text)]" /> : <Copy className="size-3.5" />}
                       </button>
                     </div>
                   ))}
 
                 {selectedItem.url && (
-                  <div className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-2)] px-3 py-2 sm:col-span-2">
+                  <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)]/60 py-2 sm:col-span-2">
                     <div className="min-w-0">
-                      <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">URL / Console</div>
-                      <div className="truncate font-mono text-xs text-sky-300">{selectedItem.url}</div>
+                      <div className="font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--text-muted)]">URL / Console</div>
+                      <div className="truncate font-mono text-xs font-medium text-[var(--status-info-text)]">{selectedItem.url}</div>
                     </div>
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
                         onClick={() => void copyValue("url", selectedItem.url)}
-                        className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
+                        className="rounded p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
                       >
-                        {copiedKey === "url" ? <Check className="size-3.5 text-emerald-400" /> : <Copy className="size-3.5" />}
+                        {copiedKey === "url" ? <Check className="size-3.5 text-[var(--status-success-text)]" /> : <Copy className="size-3.5" />}
                       </button>
                       <a
                         href={selectedItem.url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-sky-300"
+                        className="rounded p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--status-info-text)]"
                       >
                         <ExternalLink className="size-3.5" />
                       </a>
@@ -963,33 +1009,35 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                 {(selectedItem.public_fields ?? []).map((f) => (
                   <div
                     key={f.label}
-                    className="flex items-center justify-between gap-2 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-2)] px-3 py-2"
+                    className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)]/60 py-2"
                   >
                     <div className="min-w-0">
-                      <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">{f.label}</div>
-                      <div className="truncate font-mono text-xs text-[var(--text-primary)]">{f.value}</div>
+                      <div className="font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--text-muted)]">{f.label}</div>
+                      <div className="truncate font-mono text-xs font-medium text-[var(--text-primary)]">{f.value}</div>
                     </div>
                     <button
                       type="button"
                       onClick={() => void copyValue(`pub:${f.label}`, f.value)}
-                      className="shrink-0 rounded p-1 text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
+                      className="shrink-0 rounded p-1.5 text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
                     >
-                      {copiedKey === `pub:${f.label}` ? <Check className="size-3.5 text-emerald-400" /> : <Copy className="size-3.5" />}
+                      {copiedKey === `pub:${f.label}` ? <Check className="size-3.5 text-[var(--status-success-text)]" /> : <Copy className="size-3.5" />}
                     </button>
                   </div>
                 ))}
               </div>
 
-              {/* Encrypted Secrets Box */}
-              <div className="rounded-lg border border-[var(--border-subtle)] bg-[#0a0a0d] p-3">
-                <div className="flex items-center justify-between gap-2">
+              {/* Isolated Encrypted Secret Chamber (Strictly Theme-Aware, Zero-Leak) */}
+              <div className="surface-memphis p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <Lock className="size-3.5 text-emerald-400" />
-                    <span className="text-xs font-medium text-[var(--text-primary)]">
+                    <span className="inline-flex size-6 items-center justify-center rounded-md border border-[var(--memphis-ink-border)] bg-[var(--memphis-teal)] text-[#171717]">
+                      <Lock className="size-3.5" />
+                    </span>
+                    <span className="font-display text-xs font-bold uppercase tracking-wider text-[var(--text-primary)]">
                       Encrypted Secrets ({selectedItem.secret_keys.length})
                     </span>
                     {revealSecondsLeft > 0 && (
-                      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] text-amber-300">
+                      <span className="rounded-full border border-[var(--memphis-ink-border)] bg-[var(--memphis-mustard)] px-2 py-0.5 font-mono text-[10px] font-bold text-[#171717]">
                         auto-hide {revealSecondsLeft}s
                       </span>
                     )}
@@ -1003,7 +1051,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                           ? (setRevealed(null), setRevealSecondsLeft(0))
                           : void handleReveal(selectedItem.id)
                       }
-                      className="inline-flex items-center gap-1.5 rounded border border-emerald-500/35 bg-emerald-500/10 px-2.5 py-1 text-xs text-emerald-200 hover:bg-emerald-500/20"
+                      className={revealed ? "aoi-btn-secondary h-8 px-3 text-xs" : "aoi-btn-primary h-8 px-3 text-xs"}
                     >
                       {revealed ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
                       <span>{revealing ? "Decrypting..." : revealed ? "Hide Now" : "Reveal Secrets"}</span>
@@ -1012,13 +1060,13 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                 </div>
 
                 {!selectedItem.has_secret ? (
-                  <p className="mt-2 text-xs text-[var(--text-muted)]">No secret fields stored on this item.</p>
+                  <p className="mt-2.5 text-xs text-[var(--text-muted)]">No secret fields stored on this item.</p>
                 ) : !revealed ? (
-                  <div className="mt-2.5 flex flex-wrap gap-1.5">
+                  <div className="mt-3 flex flex-wrap gap-2">
                     {selectedItem.secret_keys.map((k) => (
                       <span
                         key={k}
-                        className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-2 py-1 font-mono text-[11px] text-[var(--text-muted)]"
+                        className="rounded-md border border-[var(--border-default)] bg-[var(--surface-inset)] px-2.5 py-1 font-mono text-[11px] text-[var(--text-secondary)]"
                       >
                         {SECRET_LABELS[k] ?? k.replace(/^custom:/, "")}: ••••••••••••
                       </span>
@@ -1031,20 +1079,20 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                       .map(([k, v]) => (
                         <div
                           key={k}
-                          className="flex items-start justify-between gap-2 rounded border border-emerald-500/20 bg-[var(--surface-2)] p-2.5"
+                          className="flex items-start justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-inset)] p-3"
                         >
                           <div className="min-w-0 flex-1">
-                            <div className="text-[10px] uppercase tracking-wider text-emerald-300/80">
+                            <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-[var(--status-success-text)]">
                               {SECRET_LABELS[k] ?? k}
                             </div>
-                            <pre className="mt-0.5 max-h-36 overflow-auto whitespace-pre-wrap break-all font-mono text-xs text-[var(--text-primary)]">
+                            <pre className="mt-1 max-h-36 overflow-auto whitespace-pre-wrap break-all font-mono text-xs text-[var(--text-primary)]">
                               {String(v)}
                             </pre>
                           </div>
                           <button
                             type="button"
                             onClick={() => void copyValue(`sec:${k}`, String(v), true)}
-                            className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                            className="aoi-btn-secondary h-7 shrink-0 px-2.5 text-[11px]"
                             title="Copy (auto-clears clipboard in 30s)"
                           >
                             {copiedKey === `sec:${k}` ? "Copied (30s)" : "Copy"}
@@ -1122,7 +1170,7 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
                   ))}
                 </div>
               )}
-            </div>
+            </motion.div>
           )}
         </div>
       </div>

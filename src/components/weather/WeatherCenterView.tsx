@@ -917,7 +917,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
   return (
     <div ref={containerRef} className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[var(--bg-base)] text-[var(--text-primary)]">
       {/* Top Command Bar */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[#0c0d12]/95 px-4 py-2.5 sm:px-6">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-default)] bg-[var(--surface-1)]/95 px-4 py-2.5 sm:px-6">
         <div className="flex items-center gap-3">
           <div>
             <div className="flex items-center gap-2">
@@ -959,7 +959,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
               className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] pr-3 pl-8 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-signal)] focus:outline-none"
             />
             {searchResults.length > 0 && (
-              <div className="absolute top-full right-0 left-0 z-50 mt-1 overflow-hidden rounded-lg border border-[var(--border-default)] bg-[#0f1117] shadow-2xl">
+              <div className="absolute top-full right-0 left-0 z-50 mt-1 overflow-hidden rounded-lg border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] shadow-[4px_4px_0_var(--memphis-shadow)]">
                 {searchResults.map((item, idx) => (
                   <button
                     key={`${item.name}-${idx}`}
@@ -1045,7 +1045,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
       {/* Main Split Workspace */}
       <div className="relative flex min-h-0 flex-1 flex-col lg:flex-row">
         {/* Interactive Map Canvas */}
-        <div className="relative min-h-[420px] flex-1 overflow-hidden bg-[#07080c] [&_.maplibregl-ctrl-group]:border [&_.maplibregl-ctrl-group]:border-[var(--border-default)] [&_.maplibregl-ctrl-group]:bg-[#0c0d12]/90 [&_.maplibregl-ctrl-group_button]:text-[#e4e4e7] [&_.maplibregl-ctrl-icon]:invert">
+        <div className="relative min-h-[420px] flex-1 overflow-hidden bg-[var(--surface-inset)]">
           <div ref={mapHostRef} className="absolute inset-0 h-full w-full" />
           <canvas
             ref={overlayCanvasRef}
@@ -1053,7 +1053,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
           />
 
           {/* Floating Layer Selector */}
-          <div className="absolute top-3 left-3 z-10 flex max-w-[calc(100%-24px)] flex-wrap gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[#0c0d12]/88 p-1.5 backdrop-blur-md">
+          <div className="absolute top-3 left-3 z-10 flex max-w-[calc(100%-24px)] flex-wrap gap-1.5 rounded-xl border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)]/92 p-1.5 shadow-[3px_3px_0_var(--memphis-shadow)] backdrop-blur-md">
             {(Object.keys(LAYER_META) as WeatherLayerId[]).map((id) => {
               const meta = LAYER_META[id];
               const Icon = meta.icon;
@@ -1078,7 +1078,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
           </div>
 
           {/* Floating Legend & Motion Toggle */}
-          <div className="absolute bottom-20 left-3 z-10 max-w-xs rounded-xl border border-[var(--border-subtle)] bg-[#0c0d12]/88 p-3 backdrop-blur-md">
+          <div className="absolute bottom-20 left-3 z-10 max-w-xs rounded-xl border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)]/92 p-3 shadow-[3px_3px_0_var(--memphis-shadow)] backdrop-blur-md">
             <div className="flex items-center justify-between gap-3">
               <span className="text-xs font-semibold text-[var(--text-primary)]">
                 {layerMeta.label} ({layerMeta.unit})
@@ -1112,7 +1112,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
           </div>
 
           {/* Bottom Timeline & Playback Control */}
-          <div className="absolute right-3 bottom-3 left-3 z-10 flex flex-wrap items-center gap-3 rounded-xl border border-[var(--border-subtle)] bg-[#0c0d12]/90 px-3.5 py-2.5 backdrop-blur-md">
+          <div className="absolute right-3 bottom-3 left-3 z-10 flex flex-wrap items-center gap-3 rounded-xl border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)]/92 px-3.5 py-2.5 shadow-[3px_3px_0_var(--memphis-shadow)] backdrop-blur-md">
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
@@ -1203,7 +1203,7 @@ export function WeatherCenterView({ onAuthRequired, onAskFriday }: WeatherCenter
 
         {/* Right Inspection & Intelligence Sidebar */}
         {sidebarOpen && (
-          <aside className="flex min-h-0 w-full shrink-0 flex-col overflow-hidden border-t border-[var(--border-subtle)] bg-[#0c0d12] lg:w-[370px] lg:border-t-0 lg:border-l">
+          <aside className="flex min-h-0 w-full shrink-0 flex-col overflow-hidden border-t border-[var(--border-default)] bg-[var(--surface-1)] lg:w-[370px] lg:border-t-0 lg:border-l">
             <ScrollArea className="h-full flex-1">
               <div className="min-w-0 space-y-5 p-4">
                 {/* Active Alerts */}

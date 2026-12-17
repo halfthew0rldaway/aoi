@@ -361,6 +361,7 @@ export function ControlCenterView({ onAuthRequired }: ControlCenterViewProps) {
       {/* Unboxed Editorial Header */}
       <div className="shrink-0">
         <EditorialPageHeader
+        tone="cobalt"
           eyebrow="OPERATIONS · TOKEN TELEMETRY & SCHEDULING"
           title="Token Usage & Core Ops Control"
           subtitle="Real-time LLM token telemetry, active-hours WIB scheduling, daily token caps, and live pause/resume for every AOI engine."

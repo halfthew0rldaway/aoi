@@ -353,6 +353,7 @@ export function SituationView({
   return (
     <div className="aoi-page-shell">
       <EditorialPageHeader
+        tone="mustard"
         eyebrow="AOI COMMAND · SITUATIONAL AWARENESS"
         title="Situation HUD"
         subtitle="Live host telemetry, Tailnet mesh latency, autonomous intel crawlers, Personal OS, and daily priorities."

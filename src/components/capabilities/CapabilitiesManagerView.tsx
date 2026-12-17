@@ -464,8 +464,8 @@ export function CapabilitiesManagerView({
               className={cn(
                 "rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
                 activeTab === tab.id
-                  ? "bg-[var(--surface-3)] text-[var(--text-primary)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                  ? "border border-[var(--memphis-ink-border)] bg-[var(--memphis-mustard)] text-[#171717] shadow-[2px_2px_0_var(--memphis-shadow)]"
+                  : "border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
               )}
             >
               {tab.label}
@@ -524,7 +524,7 @@ export function CapabilitiesManagerView({
 
       {/* AOI Native Capabilities Section */}
       {(activeTab === "all" || activeTab === "aoi") && (
-        <section className="surface-card overflow-hidden">
+        <section className="surface-editorial overflow-hidden">
           <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
             <div className="flex items-center gap-2">
               <Layers className="size-4 text-[var(--accent-soft)]" strokeWidth={1.5} />
@@ -682,7 +682,7 @@ export function CapabilitiesManagerView({
 
       {/* OpenClaw Plugins Section */}
       {(activeTab === "all" || activeTab === "openclaw") && (
-        <section className="surface-card overflow-hidden">
+        <section className="surface-editorial overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3">
             <div className="flex items-center gap-2">
               <Shield className="size-4 text-[var(--accent-soft)]" strokeWidth={1.5} />
@@ -948,7 +948,7 @@ export function CapabilitiesManagerView({
 
       {/* Shared Workspace Skills Tab */}
       {activeTab === "skills" && (
-        <section className="surface-card overflow-hidden">
+        <section className="surface-editorial overflow-hidden">
           <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
             <div className="flex items-center gap-2">
               <Wrench className="size-4 text-[var(--accent-soft)]" strokeWidth={1.5} />
@@ -1015,7 +1015,7 @@ export function CapabilitiesManagerView({
         <div className="space-y-5">
           {/* Continuity & Resource Summary */}
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <section className="surface-card space-y-3 p-4">
+            <section className="surface-editorial space-y-3 p-4">
               <div className="flex items-center gap-2">
                 <Lock className="size-4 text-[var(--accent-soft)]" strokeWidth={1.5} />
                 <h2 className="text-sm font-semibold text-[var(--text-primary)]">
@@ -1056,7 +1056,7 @@ export function CapabilitiesManagerView({
               </dl>
             </section>
 
-            <section className="surface-card space-y-3 p-4">
+            <section className="surface-editorial space-y-3 p-4">
               <div className="flex items-center gap-2">
                 <Cpu className="size-4 text-[var(--accent-soft)]" strokeWidth={1.5} />
                 <h2 className="text-sm font-semibold text-[var(--text-primary)]">
@@ -1103,7 +1103,7 @@ export function CapabilitiesManagerView({
           </div>
 
           {/* Authoritative Ownership Matrix Table */}
-          <section className="surface-card overflow-hidden">
+          <section className="surface-editorial overflow-hidden">
             <div className="border-b border-[var(--border-subtle)] px-4 py-3">
               <h2 className="text-sm font-semibold text-[var(--text-primary)]">
                 Authoritative Capability Ownership Matrix

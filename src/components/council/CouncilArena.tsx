@@ -115,27 +115,32 @@ export function CouncilArena({
         const Icon = col.Icon;
         const isVerdictCol = col.key === "verdict";
 
+        const colAccent =
+          col.key === "architect"
+            ? { bar: "bg-[var(--memphis-cobalt)]", iconBg: "bg-[var(--memphis-cobalt-bg)] text-[var(--status-info-text)]" }
+            : col.key === "red_team"
+              ? { bar: "bg-[var(--memphis-coral)]", iconBg: "bg-[var(--memphis-coral-bg)] text-[var(--status-danger-text)]" }
+              : { bar: "bg-[var(--memphis-mustard)]", iconBg: "bg-[var(--memphis-mustard)] text-[#171717]" };
+
         return (
           <article
             key={col.key}
             aria-label={col.title}
             className={cn(
-              "surface-card flex min-h-[300px] min-w-0 flex-col overflow-hidden lg:h-[460px]",
-              isVerdictCol && "border-[var(--accent-signal)]/30 bg-[#0e1017]",
+              "flex min-h-[300px] min-w-0 flex-col overflow-hidden lg:h-[460px]",
+              isVerdictCol ? "surface-memphis" : "surface-editorial",
             )}
           >
+            {/* Distinct Editorial Color Rule */}
+            <div aria-hidden="true" className={cn("h-1.5 w-full shrink-0", colAccent.bar)} />
             <header className="flex shrink-0 items-start gap-3 border-b border-[var(--border-subtle)] p-4">
               <div
                 className={cn(
-                  "flex size-9 shrink-0 items-center justify-center rounded-lg border transition-colors duration-150",
-                  isPending || isVerdictCol
-                    ? "border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
-                    : stage
-                      ? "border-[var(--border-default)] bg-[var(--surface-2)] text-[var(--text-primary)]"
-                      : "border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-secondary)]",
+                  "flex size-9 shrink-0 items-center justify-center rounded-lg border border-[var(--memphis-ink-border)] transition-colors duration-150",
+                  colAccent.iconBg,
                 )}
               >
-                <Icon className="size-4" strokeWidth={1.5} />
+                <Icon className="size-4" strokeWidth={1.8} />
               </div>
 
               <div className="min-w-0 flex-1 space-y-1">
