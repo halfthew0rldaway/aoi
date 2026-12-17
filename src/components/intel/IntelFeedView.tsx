@@ -15,7 +15,6 @@ import {
   Newspaper,
   Pin,
   RefreshCw,
-  Search,
   ShieldAlert,
   Sparkles,
 } from "lucide-react";
@@ -26,6 +25,15 @@ import { appendPinboardCard } from "@/components/chat/PinboardView";
 import { IntelOperationsPanel } from "@/components/situation/IntelOperationsPanel";
 import { Badge } from "@/components/ui/badge";
 import { EditorialPageHeader } from "@/components/ui/editorial-header";
+import {
+  CategoryExplorer,
+  FilterPopover,
+  SavedViewsControl,
+  SmartFilterBar,
+  useSavedViews,
+  type ActiveFilterToken,
+  type CategoryGroup,
+} from "@/components/filters";
 import { EmptyState } from "@/components/ui/empty-state";
 import { KeyValueStrip } from "@/components/ui/key-value-strip";
 import { PaginationControls } from "@/components/ui/pagination-controls";
@@ -60,6 +68,38 @@ const CATEGORY_OPTIONS: readonly { key: string; label: string }[] = [
   { key: "gaming", label: "Gaming" },
   { key: "weather_commute", label: "Weather & Commute" },
   { key: "indonesia_tech", label: "Indonesia Tech & IDR" },
+];
+
+const INTEL_TOPIC_FAMILIES: readonly {
+  id: string;
+  label: string;
+  tone: "cobalt" | "teal" | "mustard" | "coral";
+  keys: readonly string[];
+}[] = [
+  {
+    id: "ai_dev",
+    label: "AI & Software",
+    tone: "cobalt",
+    keys: ["ai_ml", "dev_tools", "infra_security"],
+  },
+  {
+    id: "hardware",
+    label: "Hardware & Devices",
+    tone: "teal",
+    keys: ["silicon", "laptops_computing", "monitors_displays", "smartphones_apple", "personal_audio", "gaming"],
+  },
+  {
+    id: "markets",
+    label: "Macro & Markets",
+    tone: "mustard",
+    keys: ["gold_markets", "crypto", "indonesia_tech", "indonesia_politics"],
+  },
+  {
+    id: "life",
+    label: "Campus & Life",
+    tone: "coral",
+    keys: ["campus", "weather_commute"],
+  },
 ];
 
 const IS_JSDOM =
@@ -120,6 +160,24 @@ export function IntelFeedView({
     "all" | "verified" | "candidate" | "contested"
   >("all");
   const [todayOnly, setTodayOnly] = React.useState(false);
+  const [recentTopics, setRecentTopics] = React.useState<string[]>([]);
+  const {
+    views: savedIntelViews,
+    saveView: saveIntelView,
+    deleteView: deleteIntelView,
+  } = useSavedViews<{
+    searchQuery: string;
+    categoryFilter: string;
+    statusFilter: "all" | "verified" | "candidate" | "contested";
+    todayOnly: boolean;
+  }>("intel-feed");
+
+  const handleSelectTopic = React.useCallback((key: string) => {
+    setCategoryFilter(key);
+    if (key !== "all") {
+      setRecentTopics((prev) => [key, ...prev.filter((k) => k !== key)].slice(0, 4));
+    }
+  }, []);
   const [showDigest, setShowDigest] = React.useState(false);
   const [showPipeline, setShowPipeline] = React.useState(false);
   const [customTopic, setCustomTopic] = React.useState("");
@@ -551,12 +609,12 @@ export function IntelFeedView({
       )}
 
       {/* Sub-Navigation Tabs + On-Demand Topic Research */}
-      <div className="flex flex-col gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)]/70 p-3.5">
+      <div className="surface-editorial flex flex-col gap-3 p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div
             role="tablist"
             aria-label="Intel views"
-            className="flex flex-wrap items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-1"
+            className="flex flex-wrap items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface-inset)] p-1"
           >
             {(
               [
@@ -576,10 +634,10 @@ export function IntelFeedView({
                   aria-selected={active}
                   onClick={() => setActiveTab(tab.id)}
                   className={cn(
-                    "inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors",
+                    "inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 font-display text-xs font-semibold transition-all",
                     active
-                      ? "bg-[var(--surface-2)] text-[var(--text-primary)]"
-                      : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                      ? "border-[var(--memphis-ink-border)] bg-[var(--memphis-mustard)] text-[#171717] shadow-[2px_2px_0_var(--memphis-shadow)]"
+                      : "border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
                   )}
                 >
                   <span>{tab.label}</span>
@@ -587,9 +645,11 @@ export function IntelFeedView({
                     <span
                       className={cn(
                         "rounded px-1.5 py-0.5 font-mono-tabular text-[11px]",
-                        tab.id === "review" && tab.count > 0
-                          ? "bg-amber-500/15 text-amber-300"
-                          : "text-[var(--text-muted)]",
+                        active
+                          ? "bg-[#171717]/10 text-[#171717]"
+                          : tab.id === "review" && tab.count > 0
+                            ? "bg-[var(--memphis-mustard-bg)] text-[var(--status-warning-text)]"
+                            : "text-[var(--text-muted)]",
                       )}
                     >
                       {tab.count}
@@ -610,106 +670,187 @@ export function IntelFeedView({
               onChange={(e) => setCustomTopic(e.target.value)}
               placeholder="Crawl any custom topic (e.g. DDR5 6000 price, ROCm Fedora)..."
               aria-label="Custom topic crawler input"
-              className="h-9 min-w-0 flex-1 rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-3 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-signal)] focus:outline-none"
+              className="h-9 min-w-0 flex-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface-1)] px-3 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--memphis-ink-border)] focus:outline-none"
             />
             <button
               type="submit"
               disabled={!customTopic.trim() || isLearning || guard?.allow_crawl === false}
-              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-2)] px-3 text-xs font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--accent-signal)] disabled:opacity-45"
+              className="aoi-btn-secondary h-9 shrink-0 px-3 text-xs disabled:opacity-45"
             >
-              <Sparkles className="size-3.5 text-[var(--accent-soft)]" />
+              <Sparkles className="size-3.5 text-[var(--status-info-text)]" />
               <span>Research Topic</span>
             </button>
           </form>
         </div>
 
-        {activeTab === "briefings" && (
-          <div className="space-y-2.5 border-t border-[var(--border-subtle)] pt-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative w-full min-w-0 sm:min-w-[220px] sm:flex-1">
-                <Search
-                  className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-[var(--text-muted)]"
-                  strokeWidth={1.5}
-                />
-                <input
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search news, RTX, DDR5, DeepSeek, UNDIRA, domains..."
-                  aria-label="Search gathered intelligence"
-                  className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] pl-8 pr-3 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-signal)] focus:outline-none"
-                />
-              </div>
+        {activeTab === "briefings" && (() => {
+          const catMap = new Map(CATEGORY_OPTIONS.map((c) => [c.key, c.label]));
+          const topicGroups: CategoryGroup[] = INTEL_TOPIC_FAMILIES.map((fam) => ({
+            id: fam.id,
+            label: fam.label,
+            tone: fam.tone,
+            items: fam.keys.map((k) => ({
+              key: k,
+              label: catMap.get(k) ?? k,
+              count: categoryCounts[k] ?? 0,
+              tone: fam.tone,
+            })),
+          }));
 
-              <button
-                type="button"
-                onClick={() => setTodayOnly((prev) => !prev)}
-                aria-pressed={todayOnly}
-                className={cn(
-                  "inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-colors",
-                  todayOnly
-                    ? "border-[var(--accent-signal)] bg-[var(--accent-signal)]/15 text-[var(--text-primary)]"
-                    : "border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-                )}
-              >
-                <Clock className="size-3.5" strokeWidth={1.5} />
-                <span>Updated Today</span>
-              </button>
+          const activeTokens: ActiveFilterToken[] = [];
+          if (categoryFilter !== "all") {
+            activeTokens.push({
+              id: "topic",
+              label: "Topic",
+              value: catMap.get(categoryFilter) ?? categoryFilter,
+              tone: "coral",
+              onRemove: () => setCategoryFilter("all"),
+            });
+          }
+          if (statusFilter !== "all") {
+            activeTokens.push({
+              id: "status",
+              label: "Status",
+              value: STATUS_OPTIONS.find((s) => s.key === statusFilter)?.label ?? statusFilter,
+              tone: "teal",
+              onRemove: () => setStatusFilter("all"),
+            });
+          }
+          if (todayOnly) {
+            activeTokens.push({
+              id: "today",
+              label: "Window",
+              value: "Updated Today",
+              tone: "mustard",
+              onRemove: () => setTodayOnly(false),
+            });
+          }
+          if (searchQuery.trim()) {
+            activeTokens.push({
+              id: "query",
+              label: "Search",
+              value: searchQuery.trim(),
+              tone: "cobalt",
+              onRemove: () => setSearchQuery(""),
+            });
+          }
 
-              <div className="flex flex-wrap items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-1">
-                {STATUS_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.key}
-                    type="button"
-                    onClick={() => setStatusFilter(opt.key)}
-                    className={cn(
-                      "rounded-md px-2.5 py-1 text-xs transition-colors",
-                      statusFilter === opt.key
-                        ? "bg-[var(--surface-2)] font-medium text-[var(--text-primary)]"
-                        : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-                    )}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
+          const clearAllBriefingFilters = () => {
+            setCategoryFilter("all");
+            setStatusFilter("all");
+            setTodayOnly(false);
+            setSearchQuery("");
+          };
 
-              <button
-                type="button"
-                onClick={() => void loadIntelStatus()}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-3 text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              >
-                <RefreshCw className="size-3.5" strokeWidth={1.5} />
-                <span>Sync</span>
-              </button>
+          const selectedTopicLabel =
+            categoryFilter === "all" ? "Topics" : (catMap.get(categoryFilter) ?? categoryFilter);
+
+          return (
+            <div className="border-t border-[var(--border-subtle)] pt-3">
+              <SmartFilterBar
+                searchValue={searchQuery}
+                onSearchChange={setSearchQuery}
+                searchPlaceholder="Search news, RTX, DDR5, DeepSeek, UNDIRA, domains..."
+                searchAriaLabel="Search gathered intelligence"
+                activeTokens={activeTokens}
+                onClearAll={clearAllBriefingFilters}
+                resultCount={filteredNodes.length}
+                resultLabel="briefings"
+                controls={
+                  <>
+                    {/* Searchable Hierarchical Topic Explorer (replaces 16-chip wall) */}
+                    <FilterPopover
+                      label={selectedTopicLabel}
+                      activeCount={categoryFilter === "all" ? 0 : 1}
+                      widthClassName="w-[min(92vw,600px)]"
+                    >
+                      {(close) => (
+                        <CategoryExplorer
+                          groups={topicGroups}
+                          selectedKeys={[categoryFilter]}
+                          recentKeys={recentTopics}
+                          allOption={{
+                            key: "all",
+                            label: "All Topics",
+                            count: categoryCounts.all ?? nodes.length,
+                          }}
+                          searchPlaceholder="Search 15+ intelligence topics..."
+                          onSelect={(key) => {
+                            handleSelectTopic(key);
+                            close();
+                          }}
+                        />
+                      )}
+                    </FilterPopover>
+
+                    {/* Compact Segmented Status Control (4 mutually exclusive states) */}
+                    <div
+                      role="group"
+                      aria-label="Verification status filter"
+                      className="flex items-center gap-0.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-inset)] p-0.5"
+                    >
+                      {STATUS_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.key}
+                          type="button"
+                          onClick={() => setStatusFilter(opt.key)}
+                          className={cn(
+                            "rounded-md px-2.5 py-1 font-mono text-[11px] font-semibold transition-all",
+                            statusFilter === opt.key
+                              ? "border border-[var(--memphis-ink-border)] bg-[var(--surface-1)] text-[var(--text-primary)] shadow-[1px_1px_0_var(--memphis-shadow)]"
+                              : "border border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                          )}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+
+                    {/* Quick Preset: Updated Today */}
+                    <button
+                      type="button"
+                      onClick={() => setTodayOnly((prev) => !prev)}
+                      aria-pressed={todayOnly}
+                      className={cn(
+                        "inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 font-mono text-xs font-semibold transition-all",
+                        todayOnly
+                          ? "border-2 border-[var(--memphis-ink-border)] bg-[var(--memphis-teal)] text-[#171717] shadow-[2px_2px_0_var(--memphis-shadow)]"
+                          : "border-[var(--border-default)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                      )}
+                    >
+                      <Clock className="size-3.5" strokeWidth={1.8} />
+                      <span>Updated Today</span>
+                    </button>
+
+                    {/* Saved Views */}
+                    <SavedViewsControl
+                      views={savedIntelViews}
+                      currentState={{ searchQuery, categoryFilter, statusFilter, todayOnly }}
+                      onApply={(s) => {
+                        setSearchQuery(s.searchQuery);
+                        setCategoryFilter(s.categoryFilter);
+                        setStatusFilter(s.statusFilter);
+                        setTodayOnly(s.todayOnly);
+                      }}
+                      onSave={saveIntelView}
+                      onDelete={deleteIntelView}
+                      onRestoreDefault={clearAllBriefingFilters}
+                    />
+
+                    <button
+                      type="button"
+                      onClick={() => void loadIntelStatus()}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--surface-1)] px-3 font-mono text-xs font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    >
+                      <RefreshCw className="size-3.5" strokeWidth={1.8} />
+                      <span>Sync</span>
+                    </button>
+                  </>
+                }
+              />
             </div>
-
-            <div className="flex flex-wrap gap-1.5">
-              {CATEGORY_OPTIONS.map((cat) => {
-                const count = categoryCounts[cat.key] ?? 0;
-                const active = categoryFilter === cat.key;
-                return (
-                  <button
-                    key={cat.key}
-                    type="button"
-                    onClick={() => setCategoryFilter(cat.key)}
-                    className={cn(
-                      "inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-colors",
-                      active
-                        ? "border-[var(--accent-signal)] bg-[var(--accent-signal)]/20 font-medium text-[var(--text-primary)]"
-                        : "border-[var(--border-subtle)] bg-[var(--bg-base)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
-                    )}
-                  >
-                    <span>{cat.label}</span>
-                    <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
-                      {count}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        )}
+          );
+        })()}
       </div>
 
       {/* Tab 1: Live Markets + Paginated Balanced 2-Column News & Knowledge Cards */}

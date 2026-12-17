@@ -36,6 +36,12 @@ import {
 } from "lucide-react";
 
 import { MemphisEditorialMasthead, MemphisTelemetryRibbon } from "@/components/memphis";
+import {
+  ActiveFilterSummary,
+  SavedViewsControl,
+  useSavedViews,
+  type ActiveFilterToken,
+} from "@/components/filters";
 import { ApiAuthError, nexusApi } from "@/lib/api";
 import type {
   VaultAuditEvent,
@@ -158,6 +164,16 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
   const [query, setQuery] = React.useState("");
   const [category, setCategory] = React.useState<string>("all");
   const [environment, setEnvironment] = React.useState<string>("all");
+  const {
+    views: savedVaultViews,
+    saveView: saveVaultView,
+    deleteView: deleteVaultView,
+  } = useSavedViews<{
+    query: string;
+    category: string;
+    environment: string;
+    onlyPinned: boolean;
+  }>("credentials-vault");
   const [showTrash, setShowTrash] = React.useState(false);
   const [onlyPinned, setOnlyPinned] = React.useState(false);
 
@@ -662,6 +678,26 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
             <Trash2 className="size-3.5" />
             <span>Trash ({status?.trash_count ?? 0})</span>
           </button>
+          <SavedViewsControl
+            views={savedVaultViews}
+            currentState={{ query, category, environment, onlyPinned }}
+            onApply={(s) => {
+              setQuery(s.query);
+              setCategory(s.category);
+              setEnvironment(s.environment);
+              setOnlyPinned(s.onlyPinned);
+              setShowTrash(false);
+            }}
+            onSave={saveVaultView}
+            onDelete={deleteVaultView}
+            onRestoreDefault={() => {
+              setQuery("");
+              setCategory("all");
+              setEnvironment("all");
+              setOnlyPinned(false);
+              setShowTrash(false);
+            }}
+          />
           <button
             type="button"
             onClick={() => void loadVault()}
@@ -671,6 +707,66 @@ export function VaultView({ onAuthRequired }: VaultViewProps) {
             <RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} />
           </button>
         </div>
+
+        {/* Active Vault Filter Tokens */}
+        <ActiveFilterSummary
+          tokens={[
+            ...(category !== "all"
+              ? [{
+                  id: "cat",
+                  label: "Category",
+                  value: CATEGORY_META[category as VaultCategory]?.label ?? category,
+                  tone: "teal" as const,
+                  onRemove: () => setCategory("all"),
+                }]
+              : []),
+            ...(environment !== "all"
+              ? [{
+                  id: "env",
+                  label: "Env",
+                  value: environment,
+                  tone: "cobalt" as const,
+                  onRemove: () => setEnvironment("all"),
+                }]
+              : []),
+            ...(onlyPinned
+              ? [{
+                  id: "pinned",
+                  label: "Scope",
+                  value: "Pinned",
+                  tone: "mustard" as const,
+                  onRemove: () => setOnlyPinned(false),
+                }]
+              : []),
+            ...(showTrash
+              ? [{
+                  id: "trash",
+                  label: "Scope",
+                  value: "Trash",
+                  tone: "coral" as const,
+                  onRemove: () => setShowTrash(false),
+                }]
+              : []),
+            ...(query.trim()
+              ? [{
+                  id: "q",
+                  label: "Search",
+                  value: query.trim(),
+                  tone: "default" as const,
+                  onRemove: () => setQuery(""),
+                }]
+              : []),
+          ] satisfies ActiveFilterToken[]}
+          resultCount={items.length}
+          resultLabel="credentials"
+          onClearAll={() => {
+            setQuery("");
+            setCategory("all");
+            setEnvironment("all");
+            setOnlyPinned(false);
+            setShowTrash(false);
+          }}
+        />
 
         {/* Horizontal Archival Category Shelf (Desktop) */}
         <div className="hidden items-center gap-1.5 overflow-x-auto pb-0.5 lg:flex" role="tablist" aria-label="Vault categories">

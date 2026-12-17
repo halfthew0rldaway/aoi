@@ -10,7 +10,6 @@ import {
   Play,
   Power,
   RefreshCw,
-  Search,
   Shield,
   ShieldCheck,
   ShieldOff,
@@ -18,6 +17,11 @@ import {
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import {
+  FilterPopover,
+  SmartFilterBar,
+  type ActiveFilterToken,
+} from "@/components/filters";
 import { EditorialPageHeader } from "@/components/ui/editorial-header";
 import { KeyValueStrip } from "@/components/ui/key-value-strip";
 import { PaginationControls } from "@/components/ui/pagination-controls";
@@ -473,53 +477,122 @@ export function CapabilitiesManagerView({
           ))}
         </div>
 
-        {activeTab !== "ownership" && (
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative min-w-[220px] flex-1 sm:flex-initial">
-              <Search
-                className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--text-muted)]"
-                strokeWidth={1.5}
-              />
-              <input
-                type="search"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Filter capabilities, plugins, or tools..."
-                className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] pl-8 pr-3 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:border-[var(--border-default)] focus:outline-none"
-              />
-            </div>
+        {activeTab !== "ownership" && (() => {
+          const capTokens: ActiveFilterToken[] = [];
+          if (kindFilter !== "all") {
+            capTokens.push({
+              id: "kind",
+              label: "Kind",
+              value: kindFilter.replace(/_/g, " "),
+              tone: "cobalt",
+              onRemove: () => setKindFilter("all"),
+            });
+          }
+          if (statusFilter !== "all") {
+            capTokens.push({
+              id: "status",
+              label: "State",
+              value: statusFilter.replace(/_/g, " "),
+              tone: "teal",
+              onRemove: () => setStatusFilter("all"),
+            });
+          }
+          if (query.trim()) {
+            capTokens.push({
+              id: "q",
+              label: "Search",
+              value: query.trim(),
+              tone: "mustard",
+              onRemove: () => setQuery(""),
+            });
+          }
 
-            {activeTab !== "skills" && (
-              <>
-                <select
-                  aria-label="Filter by kind"
-                  value={kindFilter}
-                  onChange={(e) => setKindFilter(e.target.value as KindFilter)}
-                  className="h-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 text-xs text-[var(--text-secondary)] focus:border-[var(--border-default)] focus:outline-none"
-                >
-                  <option value="all">All kinds</option>
-                  <option value="callable_tools">Callable Tools</option>
-                  <option value="runtime_hook">Runtime Hooks</option>
-                  <option value="channel_plugin">Channels</option>
-                  <option value="provider_plugin">Providers</option>
-                  <option value="unconfigured_tool_plugin">Unconfigured</option>
-                </select>
+          return (
+            <SmartFilterBar
+              searchValue={query}
+              onSearchChange={setQuery}
+              searchPlaceholder="Filter capabilities, plugins, or tools..."
+              searchAriaLabel="Filter capabilities"
+              activeTokens={capTokens}
+              onClearAll={() => {
+                setQuery("");
+                setKindFilter("all");
+                setStatusFilter("all");
+              }}
+              className="w-full sm:flex-1"
+              controls={
+                activeTab !== "skills" ? (
+                  <FilterPopover
+                    label="Facets"
+                    activeCount={(kindFilter !== "all" ? 1 : 0) + (statusFilter !== "all" ? 1 : 0)}
+                    align="right"
+                    widthClassName="w-[min(90vw,360px)]"
+                  >
+                    {(close) => (
+                      <div className="space-y-4">
+                        <div className="space-y-1.5">
+                          <label className="block font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[var(--text-muted)]">
+                            Capability Kind
+                          </label>
+                          <select
+                            aria-label="Filter by kind"
+                            value={kindFilter}
+                            onChange={(e) => setKindFilter(e.target.value as KindFilter)}
+                            className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface-inset)] px-2.5 text-xs text-[var(--text-primary)]"
+                          >
+                            <option value="all">All kinds</option>
+                            <option value="callable_tools">Callable Tools</option>
+                            <option value="runtime_hook">Runtime Hooks</option>
+                            <option value="channel_plugin">Channels</option>
+                            <option value="provider_plugin">Providers</option>
+                            <option value="unconfigured_tool_plugin">Unconfigured</option>
+                          </select>
+                        </div>
 
-                <select
-                  aria-label="Filter by status"
-                  value={statusFilter}
-                  onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
-                  className="h-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 text-xs text-[var(--text-secondary)] focus:border-[var(--border-default)] focus:outline-none"
-                >
-                  <option value="all">All states</option>
-                  <option value="operational">Operational</option>
-                  <option value="awaiting_approval">Awaiting Approval</option>
-                  <option value="missing_config">Missing Config</option>
-                </select>
-              </>
-            )}
-          </div>
-        )}
+                        <div className="space-y-1.5">
+                          <label className="block font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[var(--text-muted)]">
+                            Operational State
+                          </label>
+                          <select
+                            aria-label="Filter by status"
+                            value={statusFilter}
+                            onChange={(e) => setStatusFilter(e.target.value as StatusFilter)}
+                            className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface-inset)] px-2.5 text-xs text-[var(--text-primary)]"
+                          >
+                            <option value="all">All states</option>
+                            <option value="operational">Operational</option>
+                            <option value="awaiting_approval">Awaiting Approval</option>
+                            <option value="missing_config">Missing Config</option>
+                          </select>
+                        </div>
+
+                        <div className="flex items-center justify-between pt-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setKindFilter("all");
+                              setStatusFilter("all");
+                            }}
+                            className="font-mono text-[11px] font-semibold text-[var(--status-danger-text)] hover:underline"
+                          >
+                            Clear facets
+                          </button>
+                          <button
+                            type="button"
+                            onClick={close}
+                            className="aoi-btn-primary h-8 px-3 text-xs"
+                          >
+                            Done
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </FilterPopover>
+                ) : undefined
+              }
+            />
+          );
+        })()}
       </div>
 
       {/* AOI Native Capabilities Section */}
