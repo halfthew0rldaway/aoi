@@ -3,7 +3,8 @@ import { Activity, Bell, BookmarkCheck, Compass, ExternalLink, Inbox, Library, P
 
 import { AnimatedTabs } from "@/components/ui/animated-tabs";
 import { Badge } from "@/components/ui/badge";
-import { MetricReadout } from "@/components/ui/metric-readout";
+import { EditorialSection } from "@/components/ui/editorial-section";
+import { KeyValueStrip } from "@/components/ui/key-value-strip";
 import { PaginationControls } from "@/components/ui/pagination-controls";
 import { ApiAuthError, nexusApi } from "@/lib/api";
 import { ArtifactPreviewDrawer } from "@/components/chat/ArtifactPreviewDrawer";
@@ -392,9 +393,10 @@ export function PersonalOSPanel({ onAuthRequired, onAskFriday }: PersonalOSPanel
               ? `${openTasksCount} open thread${openTasksCount === 1 ? "" : "s"} in motion`
               : "Clear desk — steady focus";
         return (
-        <div className="mt-4 space-y-4">
-          <div className="flex flex-col gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-inset)] p-4 sm:p-5">
-            <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="mt-5 space-y-6">
+          {/* Editorial Masthead + Borderless KPI Strip */}
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--border-subtle)] pb-4">
               <div className="space-y-1">
                 <span className="eyebrow-label text-[var(--editorial-warm)]">
                   DAILY BRIEFING · {continuityNote}
@@ -403,174 +405,280 @@ export function PersonalOSPanel({ onAuthRequired, onAskFriday }: PersonalOSPanel
                   {todayLabel}
                 </h4>
               </div>
-              <span className="font-hand text-[20px] leading-none text-[var(--editorial-warm)]">
-                Asia/Jakarta
+              <span className="font-mono text-[11px] uppercase tracking-[0.14em] text-[var(--text-muted)]">
+                WIB · Asia/Jakarta
               </span>
             </div>
-            <MetricReadout
+            <KeyValueStrip
               items={[
                 { label: "Open tasks", value: openTasksCount, tone: openTasksCount > 0 ? "accent" : "default" },
                 { label: "Active goals", value: briefing?.active_goals?.length ?? goals.length },
                 { label: "Projects", value: briefing?.active_projects?.length ?? projects.length },
-                { label: "Inbox review", value: reviewCount, tone: reviewCount > 0 ? "warm" : "default" },
+                { label: "Inbox review", value: reviewCount, tone: reviewCount > 0 ? "warning" : "default" },
+                { label: "Integrations", value: integrationHealth?.overall ?? "nominal", tone: integrationHealth?.overall === "degraded" ? "warning" : "success" },
               ]}
             />
           </div>
-          {googleUpdates && (googleUpdates.statuses.length > 0 || googleUpdates.items.length > 0 || Boolean(googleUpdates.upcoming?.length)) && (
-            <section aria-label="Google Workspace updates" className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
-              <h4 className="text-xs font-semibold text-[var(--text-primary)]">Google Workspace</h4>
-              <div className="flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-[var(--text-muted)]">
-                {googleUpdates.statuses.map((status) => (
-                  <span key={status.account_key + status.service}>
-                    {status.account_key === "college_workspace" ? "College" : "Personal"} {status.service === "gmail" ? "Gmail" : status.service === "drive" ? "Drive" : "Calendar"} · {
-                      status.error ? "Sync will retry" : status.last_success ? formatDeadline(new Date(status.last_success * 1000).toISOString()) : "Waiting for sync"
-                    }
-                  </span>
-                ))}
-              </div>
-              {googleUpdates.items.slice(0, 4).map((item) => (
-                <a key={item.account_key + item.service + item.source_id} href={item.url} target="_blank" rel="noreferrer"
-                  className="flex items-center gap-1.5 text-xs text-[var(--accent-soft)] hover:text-[var(--text-primary)]">
-                  <ExternalLink className="size-3 shrink-0" />
-                  <span className="truncate">{item.title}</span>
-                  <span className="shrink-0 text-[10px] text-[var(--text-muted)]">{item.category.replaceAll("_", " ")}</span>
-                </a>
-              ))}
-              {googleUpdates.upcoming?.slice(0, 3).map((event) => (
-                <div key={event.id} className="flex items-center gap-1.5 text-xs">
-                  {event.url ? <a className="truncate text-[var(--accent-soft)] hover:text-[var(--text-primary)]" href={event.url} target="_blank" rel="noreferrer">{event.title}</a>
-                    : <span className="truncate">{event.title}</span>}
-                  <span className="shrink-0 text-[10px] text-[var(--text-muted)]">{formatDeadline(event.start_iso)}</span>
-                </div>
-              ))}
-            </section>
-          )}
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-            <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
-              <div className="flex items-center justify-between">
-                <h4 className="text-xs font-semibold text-[var(--text-primary)]">Daily briefing</h4>
-                <span className="text-[10px] text-[var(--text-muted)]">{briefing?.generated_at ? formatDeadline(briefing.generated_at) : "Not available"}</span>
-              </div>
-              {briefing?.suppressed ? (
-                <p className="text-xs text-[var(--text-muted)]">Briefing is paused by the current protocol.</p>
-              ) : (
-                <>
-                  <p className="text-[11px] text-[var(--text-secondary)]">{briefing?.open_tasks_count ?? 0} open tasks across {briefing?.active_projects?.length ?? projects.length} active projects.</p>
-                  {(briefing?.top_tasks ?? []).slice(0, 4).map((task, index) => (
-                    <div key={String(index) + "-" + task} className="text-xs text-[var(--text-primary)]">{index + 1}. {task}</div>
-                  ))}
-                  {visibleDeadlines.length > 0 && (
-                    <div className="space-y-1 border-t border-[var(--border-subtle)] pt-2">
-                      <div className="text-[10px] font-medium uppercase tracking-wide text-[var(--text-muted)]">Deadlines</div>
-                      {visibleDeadlines.slice(0, 6).map((deadline, index) => (
-                        <div key={deadline.source_type + "-" + deadline.title + "-" + index} className="flex items-center justify-between gap-2 text-[11px]">
-                          <span className={deadline.overdue ? "text-rose-300" : "text-[var(--text-secondary)]"}>{deadline.overdue ? "Overdue: " : ""}{deadline.title}</span>
-                          <span className="shrink-0 text-[10px] text-[var(--text-muted)]">{formatDeadline(deadline.due_at)}</span>
+
+          {/* Asymmetric 8/4 Swiss Editorial Workbench */}
+          <div className="aoi-grid-12">
+            {/* Primary 8-Column Reading & Action Column */}
+            <div className="lg:col-span-8 space-y-7 min-w-0">
+              <EditorialSection
+                index="01"
+                title="Daily briefing & deadlines"
+                subtitle={briefing?.generated_at ? `Updated ${formatDeadline(briefing.generated_at)}` : "Live synthesis"}
+              >
+                {briefing?.suppressed ? (
+                  <p className="text-xs text-[var(--text-muted)]">Briefing is paused by the current protocol.</p>
+                ) : (
+                  <div className="space-y-4">
+                    <p className="text-xs text-[var(--text-secondary)]">
+                      {briefing?.open_tasks_count ?? 0} open tasks across {briefing?.active_projects?.length ?? projects.length} active projects.
+                    </p>
+                    {(briefing?.top_tasks ?? []).length > 0 && (
+                      <ol className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
+                        {(briefing?.top_tasks ?? []).slice(0, 5).map((task, index) => (
+                          <li key={String(index) + "-" + task} className="flex items-baseline gap-3 py-2 text-xs text-[var(--text-primary)]">
+                            <span className="font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]">
+                              {String(index + 1).padStart(2, "0")}
+                            </span>
+                            <span>{task}</span>
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                    {visibleDeadlines.length > 0 && (
+                      <div className="space-y-1.5 border-t border-[var(--border-subtle)] pt-3">
+                        <div className="font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-[var(--text-muted)]">
+                          Deadlines
                         </div>
-                      ))}
-                    </div>
-                  )}
-                  {!!briefing?.campus_preparation?.length && (
-                    <div className="space-y-2 border-t border-[var(--border-subtle)] pt-2">
-                      <h5 className="text-[11px] font-medium text-[var(--text-primary)]">Prepare for upcoming KULON deadlines</h5>
-                      {briefing.campus_preparation.map((item) => (
-                        <div key={item.source_url} className="space-y-1 text-[11px]">
-                          <a className="break-words text-[var(--accent-soft)] hover:underline"
-                            href={item.source_url} target="_blank" rel="noreferrer">{item.title}</a>
-                          <p className="text-[var(--text-muted)]">
-                            {item.course} · Due {formatDeadline(item.due_at)} · Checked {formatDeadline(item.observed_at)}
-                          </p>
-                          {onAskFriday && (
-                            <button type="button" className="text-[var(--accent-soft)] hover:underline"
-                              onClick={() => onAskFriday(item.suggested_action, {
-                                kind: "kulon_activity", source_id: item.source_url, label: item.title,
-                              })}>
-                              Ask Friday for a checklist
-                            </button>
-                          )}
+                        <div className="divide-y divide-[var(--border-subtle)]">
+                          {visibleDeadlines.slice(0, 6).map((deadline, index) => (
+                            <div key={deadline.source_type + "-" + deadline.title + "-" + index} className="flex items-center justify-between gap-3 py-2 text-xs">
+                              <span className={deadline.overdue ? "font-medium text-rose-400" : "text-[var(--text-primary)]"}>
+                                {deadline.overdue ? "Overdue · " : ""}{deadline.title}
+                              </span>
+                              <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+                                {formatDeadline(deadline.due_at)}
+                              </span>
+                            </div>
+                          ))}
                         </div>
-                      ))}
-                    </div>
-                  )}
-                </>
-              )}
-            </div>
-            <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
-              <div className="flex items-center justify-between">
-                <h4 className="text-xs font-semibold text-[var(--text-primary)]">Integration health</h4>
-                <Badge variant="neutral" className="text-[10px]">{integrationHealth?.overall ?? "unknown"}</Badge>
-              </div>
-              {(integrationHealth?.checks ?? []).length === 0 ? <p className="text-[11px] text-[var(--text-muted)]">No integration status is available.</p> :
-                integrationHealth?.checks.map((check) => (
-                  <div key={check.id} className="flex items-start justify-between gap-3 border-t border-[var(--border-subtle)] pt-1.5">
-                    <span className="text-[11px] font-medium text-[var(--text-primary)]">{check.id.replaceAll("_", " ")}</span>
-                    <span className="text-right text-[10px] text-[var(--text-muted)]">{check.status}: {check.details}</span>
-                  </div>
-                ))}
-            </div>
-          </div>
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-            <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
-              <h4 className="text-xs font-semibold text-[var(--text-primary)]">Resumable work</h4>
-              {taskSessions.length === 0 ? <p className="text-[11px] text-[var(--text-muted)]">No saved task sessions.</p> :
-                taskSessions.slice(0, 5).map((session) => (
-                  <div key={session.id} className="rounded-md border border-[var(--border-subtle)] p-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-xs font-medium text-[var(--text-primary)]">{session.title}</span>
-                      <Badge variant="neutral" className="text-[10px]">{session.status}</Badge>
-                    </div>
-                    <div className="mt-1 text-[10px] text-[var(--text-muted)]">Step {Math.min(session.current_step + 1, session.steps.length)}/{session.steps.length}{session.last_error ? " - " + session.last_error : ""}</div>
-                    {session.status !== "completed" && session.status !== "cancelled" && (
-                      <div className="mt-2 flex gap-2">
-                        <button type="button" onClick={() => void handleResumeSession(session.id)} className="text-[10px] text-[var(--accent-soft)] hover:underline">Resume</button>
-                        <button type="button" onClick={() => void handleCancelSession(session.id)} className="text-[10px] text-rose-300 hover:underline">Cancel</button>
+                      </div>
+                    )}
+                    {!!briefing?.campus_preparation?.length && (
+                      <div className="space-y-2 border-t border-[var(--border-subtle)] pt-3">
+                        <h5 className="font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-[var(--text-muted)]">
+                          Prepare for upcoming KULON deadlines
+                        </h5>
+                        <div className="divide-y divide-[var(--border-subtle)]">
+                          {briefing.campus_preparation.map((item) => (
+                            <div key={item.source_url} className="space-y-1 py-2 text-xs">
+                              <a
+                                className="break-words font-medium text-[var(--accent-soft)] hover:underline"
+                                href={item.source_url}
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                {item.title}
+                              </a>
+                              <p className="font-mono text-[11px] text-[var(--text-muted)]">
+                                {item.course} · Due {formatDeadline(item.due_at)} · Checked {formatDeadline(item.observed_at)}
+                              </p>
+                              {onAskFriday && (
+                                <button
+                                  type="button"
+                                  className="text-[11px] font-medium text-[var(--accent-soft)] hover:underline"
+                                  onClick={() => onAskFriday(item.suggested_action, {
+                                    kind: "kulon_activity", source_id: item.source_url, label: item.title,
+                                  })}
+                                >
+                                  Ask Friday for a checklist
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
                       </div>
                     )}
                   </div>
-                ))}
-            </div>
-            <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
-              <div className="flex items-center justify-between">
-                <h4 className="text-xs font-semibold text-[var(--text-primary)]">Research dossiers</h4>
-                <button type="button" onClick={() => setTab("inbox")} className="text-[10px] text-[var(--accent-soft)] hover:underline">Review saved content</button>
-              </div>
-              {dossiers.length === 0 ? <p className="text-[11px] text-[var(--text-muted)]">No research dossiers yet.</p> :
-                dossiers.slice(0, 4).map((dossier) => (
-                  <div key={dossier.id} className="border-t border-[var(--border-subtle)] pt-2">
-                    <div className="text-xs font-medium text-[var(--text-primary)]">{dossier.topic}</div>
-                    <p className="mt-0.5 line-clamp-2 text-[11px] text-[var(--text-muted)]">{dossier.summary}</p>
-                    <div className="mt-1 text-[10px] text-[var(--text-muted)]">{dossier.sources.length} source references</div>
+                )}
+              </EditorialSection>
+
+              <EditorialSection
+                index="02"
+                title="Resumable work"
+                subtitle={`${taskSessions.length} saved sessions`}
+              >
+                {taskSessions.length === 0 ? (
+                  <p className="text-xs text-[var(--text-muted)]">No saved task sessions.</p>
+                ) : (
+                  <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
+                    {taskSessions.slice(0, 5).map((session) => (
+                      <div key={session.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-xs font-medium text-[var(--text-primary)]">{session.title}</span>
+                            <Badge variant="neutral" className="text-[10px]">{session.status}</Badge>
+                          </div>
+                          <div className="mt-0.5 font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]">
+                            Step {Math.min(session.current_step + 1, session.steps.length)}/{session.steps.length}
+                            {session.last_error ? " · " + session.last_error : ""}
+                          </div>
+                        </div>
+                        {session.status !== "completed" && session.status !== "cancelled" && (
+                          <div className="flex items-center gap-3">
+                            <button type="button" onClick={() => void handleResumeSession(session.id)} className="text-[11px] font-medium text-[var(--accent-soft)] hover:underline">Resume</button>
+                            <button type="button" onClick={() => void handleCancelSession(session.id)} className="text-[11px] font-medium text-rose-400 hover:underline">Cancel</button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
                   </div>
-                ))}
-            </div>
-          </div>
-          <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-            <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
-              <h4 className="text-xs font-semibold text-[var(--text-primary)]">Recent activity</h4>
-              {timeline.slice(0, 6).map((event) => (
-                <div key={event.id} className="border-t border-[var(--border-subtle)] pt-1.5">
-                  <div className="text-xs text-[var(--text-primary)]">{event.title}</div>
-                  {event.details && <p className="text-[10px] text-[var(--text-muted)]">{event.details}</p>}
-                </div>
-              ))}
-              {timeline.length === 0 && <p className="text-[11px] text-[var(--text-muted)]">No recent activity.</p>}
-            </div>
-            <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
-              <h4 className="text-xs font-semibold text-[var(--text-primary)]">Study pack</h4>
-              <form onSubmit={(event) => void handleCreateStudyPack(event)} className="flex gap-2">
-                <input value={studyTopic} onChange={(event) => setStudyTopic(event.target.value)} placeholder="Topic to review" className="h-8 min-w-0 flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs text-[var(--text-primary)]" />
-                <button type="submit" className="inline-flex h-8 items-center gap-1 rounded-md border border-[var(--accent-signal)]/40 bg-[var(--accent-signal)]/15 px-2.5 text-xs text-[var(--accent-soft)]"><Sparkles className="size-3.5" />Generate</button>
-              </form>
-              {studyPack && <div className="space-y-1.5">
-                <div className="text-[10px] text-[var(--text-muted)]">Grounded in {studyPack.grounded_notes_count} notes</div>
-                {studyPack.items.slice(0, 4).map((card, index) => (
-                  <div key={String(index) + "-" + card.prompt} className="rounded-md border border-[var(--border-subtle)] p-2">
-                    <div className="text-[11px] font-medium text-[var(--text-primary)]">{card.prompt}</div>
-                    <div className="mt-0.5 text-[10px] text-[var(--text-muted)]">{card.hint}</div>
+                )}
+              </EditorialSection>
+
+              <EditorialSection
+                index="03"
+                title="Research dossiers"
+                actions={
+                  <button type="button" onClick={() => setTab("inbox")} className="text-[11px] font-medium text-[var(--accent-soft)] hover:underline">
+                    Review saved content
+                  </button>
+                }
+              >
+                {dossiers.length === 0 ? (
+                  <p className="text-xs text-[var(--text-muted)]">No research dossiers yet.</p>
+                ) : (
+                  <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
+                    {dossiers.slice(0, 4).map((dossier) => (
+                      <div key={dossier.id} className="py-2.5">
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="text-xs font-medium text-[var(--text-primary)]">{dossier.topic}</span>
+                          <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--text-muted)]">
+                            {dossier.sources.length} sources
+                          </span>
+                        </div>
+                        <p className="mt-1 line-clamp-2 text-xs text-[var(--text-secondary)]">{dossier.summary}</p>
+                      </div>
+                    ))}
                   </div>
-                ))}
-              </div>}
+                )}
+              </EditorialSection>
             </div>
+
+            {/* Secondary 4-Column Telemetry & Utilities Rail */}
+            <aside className="lg:col-span-4 space-y-7 min-w-0 lg:border-l lg:border-[var(--border-subtle)] lg:pl-6">
+              {googleUpdates && (googleUpdates.statuses.length > 0 || googleUpdates.items.length > 0 || Boolean(googleUpdates.upcoming?.length)) && (
+                <section aria-label="Google Workspace updates" className="space-y-2.5">
+                  <div className="border-t border-[var(--border-subtle)] pt-3">
+                    <h4 className="font-display text-xs font-semibold uppercase tracking-[0.12em] text-[var(--text-primary)]">
+                      Google Workspace
+                    </h4>
+                  </div>
+                  <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[10.5px] text-[var(--text-muted)]">
+                    {googleUpdates.statuses.map((status) => (
+                      <span key={status.account_key + status.service}>
+                        {status.account_key === "college_workspace" ? "College" : "Personal"} {status.service === "gmail" ? "Gmail" : status.service === "drive" ? "Drive" : "Calendar"} · {
+                          status.error ? "Retry" : status.last_success ? formatDeadline(new Date(status.last_success * 1000).toISOString()) : "Waiting"
+                        }
+                      </span>
+                    ))}
+                  </div>
+                  <div className="divide-y divide-[var(--border-subtle)]">
+                    {googleUpdates.items.slice(0, 4).map((item) => (
+                      <a
+                        key={item.account_key + item.service + item.source_id}
+                        href={item.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="flex items-center gap-1.5 py-1.5 text-xs text-[var(--accent-soft)] hover:text-[var(--text-primary)]"
+                      >
+                        <ExternalLink className="size-3 shrink-0" />
+                        <span className="truncate">{item.title}</span>
+                      </a>
+                    ))}
+                    {googleUpdates.upcoming?.slice(0, 3).map((event) => (
+                      <div key={event.id} className="flex items-center justify-between gap-2 py-1.5 text-xs">
+                        {event.url ? (
+                          <a className="truncate text-[var(--accent-soft)] hover:text-[var(--text-primary)]" href={event.url} target="_blank" rel="noreferrer">{event.title}</a>
+                        ) : (
+                          <span className="truncate text-[var(--text-primary)]">{event.title}</span>
+                        )}
+                        <span className="shrink-0 font-mono text-[10px] tabular-nums text-[var(--text-muted)]">{formatDeadline(event.start_iso)}</span>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              <EditorialSection
+                index="04"
+                title="Integration health"
+                actions={<Badge variant="neutral" className="text-[10px]">{integrationHealth?.overall ?? "unknown"}</Badge>}
+              >
+                {(integrationHealth?.checks ?? []).length === 0 ? (
+                  <p className="text-xs text-[var(--text-muted)]">No integration status is available.</p>
+                ) : (
+                  <dl className="divide-y divide-[var(--border-subtle)]">
+                    {integrationHealth?.checks.map((check) => (
+                      <div key={check.id} className="flex items-start justify-between gap-3 py-2 text-xs">
+                        <dt className="font-medium text-[var(--text-primary)]">{check.id.replaceAll("_", " ")}</dt>
+                        <dd className="text-right font-mono text-[10.5px] text-[var(--text-muted)]">{check.status}: {check.details}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                )}
+              </EditorialSection>
+
+              <EditorialSection index="05" title="Recent activity">
+                {timeline.length === 0 ? (
+                  <p className="text-xs text-[var(--text-muted)]">No recent activity.</p>
+                ) : (
+                  <div className="divide-y divide-[var(--border-subtle)]">
+                    {timeline.slice(0, 6).map((event) => (
+                      <div key={event.id} className="py-2">
+                        <div className="text-xs text-[var(--text-primary)]">{event.title}</div>
+                        {event.details && <p className="mt-0.5 text-[11px] text-[var(--text-muted)]">{event.details}</p>}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </EditorialSection>
+
+              <EditorialSection index="06" title="Study pack">
+                <form onSubmit={(event) => void handleCreateStudyPack(event)} className="flex gap-2">
+                  <input
+                    value={studyTopic}
+                    onChange={(event) => setStudyTopic(event.target.value)}
+                    placeholder="Topic to review"
+                    className="h-8 min-w-0 flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 text-xs text-[var(--text-primary)]"
+                  />
+                  <button
+                    type="submit"
+                    className="inline-flex h-8 items-center gap-1 rounded-md border border-[var(--accent-signal)]/40 bg-[var(--accent-signal)]/15 px-2.5 text-xs text-[var(--accent-soft)]"
+                  >
+                    <Sparkles className="size-3.5" />Generate
+                  </button>
+                </form>
+                {studyPack && (
+                  <div className="mt-3 space-y-2">
+                    <div className="font-mono text-[10.5px] text-[var(--text-muted)]">
+                      Grounded in {studyPack.grounded_notes_count} notes
+                    </div>
+                    <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
+                      {studyPack.items.slice(0, 4).map((card, index) => (
+                        <div key={String(index) + "-" + card.prompt} className="py-2">
+                          <div className="text-xs font-medium text-[var(--text-primary)]">{card.prompt}</div>
+                          <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">{card.hint}</div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </EditorialSection>
+            </aside>
           </div>
         </div>
         );

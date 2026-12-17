@@ -25,7 +25,9 @@ import { AiLandscapePanel } from "@/components/intel/AiLandscapePanel";
 import { appendPinboardCard } from "@/components/chat/PinboardView";
 import { IntelOperationsPanel } from "@/components/situation/IntelOperationsPanel";
 import { Badge } from "@/components/ui/badge";
+import { EditorialPageHeader } from "@/components/ui/editorial-header";
 import { EmptyState } from "@/components/ui/empty-state";
+import { KeyValueStrip } from "@/components/ui/key-value-strip";
 import { PaginationControls } from "@/components/ui/pagination-controls";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
 import type { IntelOperationsController } from "@/hooks/useIntelOperations";
@@ -287,18 +289,14 @@ export function IntelFeedView({
   };
 
   return (
-    <div className="mx-auto flex w-full max-w-[1760px] flex-col gap-4 p-4 sm:p-6 lg:px-8">
-      {/* Header + Action Toolbar */}
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div className="min-w-0 space-y-1">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <Newspaper
-              className="size-5 shrink-0 text-[var(--editorial-warm)]"
-              strokeWidth={1.5}
-            />
-            <h1 className="heading-masthead text-[var(--text-primary)]">
-              Intel Feed &amp; Autonomous Learning
-            </h1>
+    <div className="aoi-page-shell bg-[var(--bg-base)]">
+      {/* Unboxed Editorial Masthead */}
+      <EditorialPageHeader
+        eyebrow="INTELLIGENCE · AUTONOMOUS RESEARCH & BRIEFINGS"
+        title="Intel Feed & Autonomous Learning"
+        subtitle="Grounded briefings, hardware radar, knowledge curation, and crawler operations with citations and rollback."
+        meta={
+          <>
             <Badge
               variant={
                 isLearning
@@ -325,167 +323,119 @@ export function IntelFeedView({
                   ? "Auto 30m: Active"
                   : "Standby · Ready"}
             </Badge>
-          </div>
-          <p className="max-w-2xl text-[13px] leading-relaxed text-[var(--text-secondary)]">
-            Grounded briefings, hardware radar, knowledge curation, and crawler operations with citations and rollback.
-          </p>
-        </div>
-
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() =>
-              void toggleScheduler(!(progress?.auto_scheduler ?? false))
-            }
-            className={cn(
-              "inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-all duration-150 active:scale-[0.98]",
-              progress?.auto_scheduler
-                ? "border-[var(--accent-signal)]/60 bg-[var(--accent-signal)]/15 text-[var(--text-primary)]"
-                : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]",
-            )}
-          >
-            <Activity className="size-3.5" strokeWidth={1.5} />
-            <span>
-              {progress?.auto_scheduler ? "Auto 30m: On" : "Auto 30m: Off"}
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              void triggerCrawl(
-                categoryFilter === "all" ? undefined : [categoryFilter],
-              )
-            }
-            disabled={isLearning || guard?.allow_crawl === false}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--accent-signal)]/55 bg-[var(--accent-signal)]/18 px-3.5 text-xs font-medium text-[var(--text-primary)] transition-all duration-150 hover:bg-[var(--accent-signal)]/28 active:scale-[0.98] disabled:opacity-45"
-          >
-            <RefreshCw
-              className={isLearning ? "size-3.5 animate-spin" : "size-3.5"}
-              strokeWidth={1.5}
-            />
-            <span>{isLearning ? "Learning..." : "Learn / Crawl Now"}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenGraph}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 text-xs text-[var(--text-secondary)] transition-all duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)] active:scale-[0.98]"
-          >
-            <Network className="size-3.5" strokeWidth={1.5} />
-            <span>View Neural Graph</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Compact Editorial Telemetry & Pipeline Ribbon (expands automatically while crawling) */}
-      <section
-        aria-label="Live Learning Status"
-        className="surface-card overflow-hidden"
-      >
-        <div className="grid grid-cols-2 divide-y divide-[var(--border-subtle)] sm:grid-cols-4 sm:divide-x sm:divide-y-0">
-          <div className="flex flex-col justify-between px-3.5 py-2.5">
-            <span className="text-[11px] text-[var(--text-muted)]">Knowledge Nodes</span>
-            <div className="mt-0.5 flex items-baseline justify-between gap-2">
-              <span className="font-mono-tabular text-base font-semibold text-[var(--text-primary)]">
-                {nodes.length}
-              </span>
-              <span className="font-mono-tabular text-[11px] text-[#86efac]">
-                {nodes.filter((n) => n.status === "verified").length} verified
-              </span>
-            </div>
-          </div>
-
-          <div className="flex flex-col justify-between px-3.5 py-2.5">
-            <span className="text-[11px] text-[var(--text-muted)]">Crawler Feeds</span>
-            <div className="mt-0.5 flex items-baseline justify-between gap-2">
-              <span className="font-mono-tabular text-base font-semibold text-[var(--text-primary)]">
-                {healthyFeedCount}/{feeds.length}
-              </span>
-              <span className="truncate font-mono-tabular text-[11px] text-[var(--text-secondary)]">
-                {latestBatch ? `${latestBatch.created_count + latestBatch.merged_count} last batch` : "Standby"}
-              </span>
-            </div>
-          </div>
-
-          <div className="flex flex-col justify-between px-3.5 py-2.5">
-            <span className="text-[11px] text-[var(--text-muted)]">Resource Guard</span>
-            <div className="mt-0.5 flex items-baseline justify-between gap-2">
-              <span
-                className={cn(
-                  "font-mono-tabular text-base font-semibold capitalize",
-                  guard?.level === "critical"
-                    ? "text-[var(--status-danger)]"
-                    : guard?.level === "caution"
-                      ? "text-[#fcd34d]"
-                      : "text-[#86efac]",
-                )}
-              >
-                {guard?.level ?? "nominal"}
-              </span>
-              <span className="font-mono-tabular text-[11px] text-[var(--text-secondary)]">
-                {guard ? `${guard.disk_free_gb} GB free` : "—"}
-              </span>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setShowDigest((prev) => !prev)}
-            aria-expanded={showDigest}
-            className="flex flex-col justify-between px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--surface-2)]/60"
-          >
-            <span className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
-              <span>Morning Brief</span>
-              <Sparkles className="size-3 text-[var(--accent-soft)]" />
-            </span>
-            <div className="mt-0.5 flex items-baseline justify-between gap-2">
-              <span className="font-mono-tabular text-base font-semibold text-[var(--text-primary)]">
-                {digest?.total_updated_today ?? 0} today
-              </span>
-              <span className="text-[11px] font-medium text-[var(--accent-soft)]">
-                {showDigest ? "Hide" : "Open"}
-              </span>
-            </div>
-          </button>
-        </div>
-
-        {/* Sleek 1-Line Pipeline Status Footer (auto-expands 4-stage pipeline during crawl or on click) */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-base)]/40 px-3.5 py-2 text-[11px]">
-          <div className="flex flex-wrap items-center gap-2 text-[var(--text-secondary)]">
-            <span className="font-medium text-[var(--text-primary)]">
+            <span className="font-mono-tabular">
               {progress?.stage || "Standby"}
               {progress?.active_feed ? ` · ${progress.active_feed}` : ""}
             </span>
+          </>
+        }
+        actions={
+          <>
+            <button
+              type="button"
+              onClick={() =>
+                void toggleScheduler(!(progress?.auto_scheduler ?? false))
+              }
+              className={cn(
+                "inline-flex h-9 items-center gap-1.5 rounded-lg border px-3 text-xs font-medium transition-all duration-150 active:scale-[0.98]",
+                progress?.auto_scheduler
+                  ? "border-[var(--accent-signal)]/60 bg-[var(--accent-signal)]/15 text-[var(--text-primary)]"
+                  : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]",
+              )}
+            >
+              <Activity className="size-3.5" strokeWidth={1.5} />
+              <span>
+                {progress?.auto_scheduler ? "Auto 30m: On" : "Auto 30m: Off"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                void triggerCrawl(
+                  categoryFilter === "all" ? undefined : [categoryFilter],
+                )
+              }
+              disabled={isLearning || guard?.allow_crawl === false}
+              className="aoi-btn-primary disabled:opacity-45"
+            >
+              <RefreshCw
+                className={isLearning ? "size-3.5 animate-spin" : "size-3.5"}
+                strokeWidth={1.5}
+              />
+              <span>{isLearning ? "Learning..." : "Learn / Crawl Now"}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenGraph}
+              className="aoi-btn-secondary"
+            >
+              <Network className="size-3.5" strokeWidth={1.5} />
+              <span>View Neural Graph</span>
+            </button>
+          </>
+        }
+      />
+
+      {/* Unboxed Borderless Telemetry Strip + Expandable Pipeline */}
+      <section aria-label="Live Learning Status" className="space-y-3">
+        <KeyValueStrip
+          items={[
+            {
+              label: "Knowledge Nodes",
+              value: nodes.length,
+              detail: `${nodes.filter((n) => n.status === "verified").length} verified`,
+              tone: "success",
+            },
+            {
+              label: "Crawler Feeds",
+              value: `${healthyFeedCount}/${feeds.length}`,
+              detail: latestBatch ? `${latestBatch.created_count + latestBatch.merged_count} last batch` : "Standby",
+            },
+            {
+              label: "Resource Guard",
+              value: guard?.level ?? "nominal",
+              detail: guard ? `${guard.disk_free_gb} GB free · RAM ${guard.mem_available_mb ?? "?"} MB` : "—",
+              tone: guard?.level === "critical" ? "danger" : guard?.level === "caution" ? "warning" : "success",
+            },
+            {
+              label: "Morning Brief",
+              value: `${digest?.total_updated_today ?? 0} today`,
+              detail: progress?.next_run_at && !isLearning ? `Next ${progress.next_run_at}` : "06:30 & 18:30 WIB",
+              tone: "accent",
+            },
+          ]}
+        />
+
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-2 text-[var(--text-secondary)]">
             {guard && guard.reasons.length > 0 && (
-              <span className="text-[#fcd34d]">· {guard.reasons[0]}</span>
-            )}
-            {progress?.next_run_at && !isLearning && (
-              <span className="font-mono-tabular text-[var(--text-muted)]">
-                · Next {progress.next_run_at}
-              </span>
-            )}
-          </div>
-          <div className="flex items-center gap-3">
-            {guard && (
-              <span className="hidden font-mono-tabular text-[var(--text-muted)] md:inline">
-                RAM {guard.mem_available_mb ?? "?"} MB · Swap {guard.swap_pct ?? "?"}%
-              </span>
+              <span className="font-mono text-amber-600 dark:text-amber-300">· {guard.reasons[0]}</span>
             )}
             <button
               type="button"
-              onClick={() => setShowPipeline((prev) => !prev)}
-              aria-expanded={isLearning || showPipeline}
-              className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
+              onClick={() => setShowDigest((prev) => !prev)}
+              aria-expanded={showDigest}
+              className="inline-flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 text-[11px] font-medium text-[var(--accent-soft)] hover:border-[var(--border-default)]"
             >
-              <span>{isLearning || showPipeline ? "Hide Pipeline" : "Pipeline"}</span>
-              <ChevronDown className={cn("size-3 transition-transform", (isLearning || showPipeline) && "rotate-180")} />
+              <Sparkles className="size-3" />
+              <span>{showDigest ? "Hide Morning Brief" : "Open Morning Brief"}</span>
             </button>
           </div>
+          <button
+            type="button"
+            onClick={() => setShowPipeline((prev) => !prev)}
+            aria-expanded={isLearning || showPipeline}
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-[11px] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
+          >
+            <span>{isLearning || showPipeline ? "Hide Pipeline" : "Pipeline"}</span>
+            <ChevronDown className={cn("size-3 transition-transform", (isLearning || showPipeline) && "rotate-180")} />
+          </button>
         </div>
 
         {(isLearning || showPipeline) && (
-          <div className="space-y-2.5 border-t border-[var(--border-subtle)] p-3.5">
+          <div className="space-y-2.5 border-t border-[var(--border-subtle)] pt-3">
             <div className="flex flex-wrap items-center justify-between gap-2 font-mono-tabular text-[11px] text-[var(--text-muted)]">
               <span>
                 {progress?.last_summary
@@ -818,8 +768,8 @@ export function IntelFeedView({
                           className={cn(
                             "rounded px-1.5 py-0.5 font-mono-tabular text-[10px] font-medium",
                             up
-                              ? "bg-[var(--status-success-bg)] text-[#86efac]"
-                              : "bg-[var(--status-danger-bg)] text-[#fca5a5]",
+                              ? "bg-[var(--status-success-bg)] text-emerald-700 dark:text-emerald-300"
+                              : "bg-[var(--status-danger-bg)] text-rose-700 dark:text-rose-300",
                           )}
                         >
                           {up ? "+" : ""}
@@ -902,17 +852,17 @@ export function IntelFeedView({
                           delay: Math.min(idx * 0.03, 0.15),
                         }}
                         className={cn(
-                          "surface-card group relative flex flex-col justify-between gap-4 overflow-hidden transition-colors hover:border-[var(--accent-signal)]/35",
+                          "group relative flex flex-col justify-between gap-4 border-t border-[var(--border-subtle)] pt-5 pb-4 transition-colors",
                           isWideSpread
-                            ? "border-[var(--border-default)] bg-gradient-to-br from-[#101118] via-[#0d0e14] to-[#0a0b10] p-5 sm:p-6 lg:col-span-2"
-                            : "border-[var(--border-subtle)] bg-[#0c0d12]/92 p-4 sm:p-5",
+                            ? "lg:col-span-2"
+                            : "",
                         )}
                       >
                         {/* Subtle architectural registration mark on featured spreads */}
                         {isWideSpread && (
                           <span
                             aria-hidden="true"
-                            className="pointer-events-none absolute right-3.5 top-2.5 select-none font-mono text-[11px] text-white/15"
+                            className="pointer-events-none absolute right-1 top-3 select-none font-mono text-[11px] text-[var(--border-strong)]"
                           >
                             +
                           </span>

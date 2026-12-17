@@ -521,6 +521,31 @@
     );
   }
 
+  /* 12-Column Swiss Editorial Grid System */
+  .aoi-grid-12 {
+    display: grid;
+    grid-template-columns: repeat(1, minmax(0, 1fr));
+    gap: 1.25rem;
+  }
+
+  @media (min-width: 1024px) {
+    .aoi-grid-12 {
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: 1.5rem;
+    }
+  }
+
+  /* Unboxed Editorial Band (replaces repetitive rounded cards) */
+  .aoi-editorial-band {
+    border-top: 1px solid var(--border-subtle);
+    padding-top: 1.25rem;
+  }
+
+  .font-kanit {
+    font-family: "Kanit", var(--font-display);
+    letter-spacing: -0.015em;
+  }
+
   .aoi-page-shell {
     margin-inline: auto;
     display: flex;

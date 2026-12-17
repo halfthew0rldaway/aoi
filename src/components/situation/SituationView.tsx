@@ -9,7 +9,6 @@ import { OpsStudioPanel } from "@/components/situation/OpsStudioPanel";
 import { PersonalOSPanel } from "@/components/situation/PersonalOSPanel";
 import { PocketDockPanel } from "@/components/situation/PocketDockPanel";
 import { TelemetryChartsGrid } from "@/components/situation/TelemetryChartsGrid";
-import { TelemetryStrip } from "@/components/situation/TelemetryStrip";
 import { WorkerActivityPanel } from "@/components/situation/WorkerActivityPanel";
 
 const LazyAdvancedCalendarView = React.lazy(
@@ -17,7 +16,10 @@ const LazyAdvancedCalendarView = React.lazy(
 );
 import { AnimatedTabs } from "@/components/ui/animated-tabs";
 import { Badge } from "@/components/ui/badge";
+import { DataTable, type DataTableColumn } from "@/components/ui/data-table";
 import { EditorialPageHeader } from "@/components/ui/editorial-header";
+import { EditorialSection } from "@/components/ui/editorial-section";
+import { KeyValueStrip } from "@/components/ui/key-value-strip";
 import {
   useIntelOperations,
   type IntelOperationsController,
@@ -280,6 +282,73 @@ export function SituationView({
 
   const onlineNodesCount = effectiveNodes.filter((n) => n.online).length;
   const openTasksCount = localTasks.filter((t) => t.statusName !== "DONE").length;
+  const primaryNode = effectiveNodes.find((n) => n.online) ?? effectiveNodes[0] ?? null;
+  const alertCount = sentinel?.alerts?.length ?? 0;
+
+  const fleetColumns: DataTableColumn<NodeInfo>[] = React.useMemo(
+    () => [
+      {
+        key: "name",
+        header: "Node",
+        sortValue: (n) => n.name,
+        render: (n) => (
+          <div className="flex items-center gap-2">
+            <span
+              className={
+                n.online
+                  ? "size-1.5 shrink-0 rounded-full bg-emerald-400"
+                  : "size-1.5 shrink-0 rounded-full bg-rose-400"
+              }
+            />
+            <span className="font-mono text-xs font-medium text-[var(--text-primary)]">
+              {n.name}
+            </span>
+          </div>
+        ),
+      },
+      {
+        key: "role",
+        header: "Role",
+        sortValue: (n) => n.role ?? "",
+        render: (n) => (
+          <span className="text-xs text-[var(--text-secondary)]">{n.role || "Peer"}</span>
+        ),
+      },
+      {
+        key: "ip",
+        header: "Tailscale IP",
+        sortValue: (n) => n.ip ?? "",
+        render: (n) => (
+          <span className="font-mono text-xs tabular-nums text-[var(--text-muted)]">
+            {n.ip || "—"}
+          </span>
+        ),
+      },
+      {
+        key: "os",
+        header: "OS",
+        sortValue: (n) => n.os ?? "",
+        render: (n) => (
+          <span className="font-mono text-[11px] uppercase text-[var(--text-muted)]">
+            {n.os || "—"}
+          </span>
+        ),
+      },
+      {
+        key: "latency",
+        header: "Latency",
+        align: "right",
+        numeric: true,
+        sortValue: (n) => (typeof n.latency_ms === "number" ? n.latency_ms : 9999),
+        render: (n) => (
+          <span className="font-mono text-xs tabular-nums text-[var(--text-primary)]">
+            {typeof n.latency_ms === "number" ? `${n.latency_ms} ms` : "—"}
+          </span>
+        ),
+      },
+    ],
+    [],
+  );
 
   return (
     <div className="aoi-page-shell bg-[var(--bg-base)]">
@@ -352,105 +421,195 @@ export function SituationView({
       />
 
       {sectionTab === "overview" && (
-        <div className="space-y-5">
-          <TelemetryStrip
-            pulse={effectivePulse}
-            nodes={effectiveNodes}
-            sentinel={sentinel}
-            liveTelemetry={liveTelemetry}
-            radarSyncing={radarSyncing}
-            onSelectNode={onSelectNode}
-            onSyncRadar={() => void handleSyncRadar()}
+        <div className="space-y-8">
+          {/* Unboxed Borderless Editorial Telemetry Strip */}
+          <KeyValueStrip
+            items={[
+              {
+                label: "Core Mood",
+                value: effectivePulse?.mood?.intelligence_index?.split(" ")[0] || "Lv.206",
+                detail: effectivePulse?.mood?.mood_name || "Focused Sentinel",
+                tone: "accent",
+              },
+              {
+                label: "Tailnet Mesh",
+                value: `${onlineNodesCount}/${effectiveNodes.length}`,
+                detail: primaryNode ? `Primary ${primaryNode.name} · ${primaryNode.latency_ms ?? "—"}ms` : "No peers",
+                tone: onlineNodesCount === effectiveNodes.length && effectiveNodes.length > 0 ? "success" : "warning",
+              },
+              {
+                label: "Sentinel",
+                value: alertCount === 0 ? "0 alerts" : `${alertCount} alerts`,
+                detail: sentinel?.listening_ports?.length ? `${sentinel.listening_ports.length} ports guarded` : "Nominal",
+                tone: alertCount === 0 ? "success" : "danger",
+              },
+              {
+                label: "Protocol & Host",
+                value: effectivePulse?.protocol?.mode ? effectivePulse.protocol.mode.toUpperCase() : "NORMAL",
+                detail: effectivePulse?.protocol?.title || "Standard Ops",
+              },
+              {
+                label: "PocketDock",
+                value: `${openTasksCount} open`,
+                detail: `${localTasks.length} total tasks`,
+                tone: openTasksCount > 0 ? "accent" : "default",
+              },
+            ]}
           />
 
-          <TelemetryChartsGrid
-            liveTelemetry={liveTelemetry}
-            telemetryError={telemetryError}
-            pollingEnabled={pollingEnabled}
-            onTogglePolling={() => setPollingEnabled((prev) => !prev)}
-            onSampleNow={() => void sampleTelemetry(true)}
-            graphData={graphData}
-            nodes={effectiveNodes}
-            pulse={effectivePulse}
-            doctor={radarData?.doctor ?? null}
-            radarSyncing={radarSyncing}
-            healingDoctor={healingDoctor}
-            onSyncRadar={() => void handleSyncRadar()}
-            onHealDoctor={() => void handleHealDoctor()}
-          />
+          {/* 01 — Live Host Telemetry & Diagnostics */}
+          <EditorialSection
+            index="01"
+            title="Live Host Telemetry & Diagnostics"
+            subtitle="Real-time compute stream, Hermes neural memory distribution, and system doctor probe"
+          >
+            <TelemetryChartsGrid
+              liveTelemetry={liveTelemetry}
+              telemetryError={telemetryError}
+              pollingEnabled={pollingEnabled}
+              onTogglePolling={() => setPollingEnabled((prev) => !prev)}
+              onSampleNow={() => void sampleTelemetry(true)}
+              graphData={graphData}
+              nodes={effectiveNodes}
+              pulse={effectivePulse}
+              doctor={radarData?.doctor ?? null}
+              radarSyncing={radarSyncing}
+              healingDoctor={healingDoctor}
+              onSyncRadar={() => void handleSyncRadar()}
+              onHealDoctor={() => void handleHealDoctor()}
+            />
+          </EditorialSection>
 
-          {/* Balanced 12-Col Row: Activity City + PocketDock Tasks */}
-          <div className="grid grid-cols-1 gap-4 xl:grid-cols-12 xl:items-stretch">
-            <div className="min-w-0 xl:col-span-7">
-              <ActivityCityCard
-                days={activityDays}
-                title="Daily Activity City"
-                subtitle="One day. One building. Recorded daily research, knowledge, and automation cadence."
-              />
+          {/* 02 — Asymmetric 7/5 Split: Tailnet Fleet DataTable + PocketDock Tasks */}
+          <div className="aoi-grid-12">
+            <div className="min-w-0 lg:col-span-7">
+              <EditorialSection
+                index="02"
+                title="Tailnet Fleet"
+                subtitle="Click any peer to open the live Node Inspector & remote actions"
+                actions={
+                  <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+                    {onlineNodesCount}/{effectiveNodes.length} online
+                  </span>
+                }
+              >
+                <DataTable
+                  columns={fleetColumns}
+                  rows={effectiveNodes}
+                  rowKey={(n) => n.name}
+                  ariaLabel="Tailnet fleet nodes"
+                  onRowClick={(n) => onSelectNode(n.name)}
+                  emptyMessage="No Tailnet peers discovered yet."
+                  footer={
+                    <div className="flex items-center justify-between text-[11px] text-[var(--text-muted)]">
+                      <span>Mesh latency sampled over WireGuard Tailnet</span>
+                      {primaryNode && (
+                        <button
+                          type="button"
+                          onClick={() => onSelectNode(primaryNode.name)}
+                          className="font-mono text-[var(--accent-soft)] hover:underline"
+                        >
+                          Inspect {primaryNode.name} →
+                        </button>
+                      )}
+                    </div>
+                  }
+                />
+              </EditorialSection>
             </div>
-            <div className="min-w-0 xl:col-span-5">
-              <PocketDockPanel
-                tasks={localTasks}
-                onTasksUpdated={(nextTasks) => setLocalTasks(nextTasks)}
-                onRefresh={onRefreshAll}
-                onAuthRequired={onAuthRequired}
-              />
+            <div className="min-w-0 lg:col-span-5 lg:border-l lg:border-[var(--border-subtle)] lg:pl-6">
+              <EditorialSection
+                index="03"
+                title="PocketDock Tasks"
+                subtitle="Canonical task queue synchronized with Friday Personal OS"
+              >
+                <PocketDockPanel
+                  tasks={localTasks}
+                  onTasksUpdated={(nextTasks) => setLocalTasks(nextTasks)}
+                  onRefresh={onRefreshAll}
+                  onAuthRequired={onAuthRequired}
+                />
+              </EditorialSection>
             </div>
           </div>
 
-          {/* Compact Autonomous Intel Strip */}
-          <section
-            aria-label="Autonomous Intel Summary"
-            className="surface-card flex flex-wrap items-center justify-between gap-3 px-4 py-3"
-          >
-            <div className="flex min-w-0 flex-wrap items-center gap-2.5">
-              <Layers className="size-4 shrink-0 text-[var(--editorial-warm)]" strokeWidth={1.5} />
-              <span className="font-display text-[13px] font-medium text-[var(--text-primary)]">
-                Autonomous Intel Engine
-              </span>
-              <Badge variant={effectiveIntel.intelCrawling ? "accent" : "neutral"}>
-                {effectiveIntel.intelCrawling
-                  ? `Learning · ${effectiveIntel.intelStatus?.progress.percent ?? 0}%`
-                  : `${effectiveIntel.intelStatus?.nodes_total ?? effectiveIntel.intelStatus?.nodes.length ?? 0} nodes`}
-              </Badge>
-              <span className="truncate font-mono-tabular text-xs text-[var(--text-muted)]">
-                {effectiveIntel.intelStatus?.progress.stage || "Guarded background research & briefings ready"}
-              </span>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void effectiveIntel.triggerCrawl()}
-                disabled={
-                  effectiveIntel.intelCrawling ||
-                  effectiveIntel.intelStatus?.guard.allow_crawl === false
-                }
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2.5 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:text-[var(--text-primary)] disabled:opacity-45"
+          {/* 04 — Asymmetric 8/4 Split: Daily Activity City + Autonomous Intel Rail */}
+          <div className="aoi-grid-12">
+            <div className="min-w-0 lg:col-span-8">
+              <EditorialSection
+                index="04"
+                title="Daily Activity City"
+                subtitle="One day. One building. Recorded daily research, knowledge, and automation cadence."
               >
-                <RefreshCw
-                  className={
-                    effectiveIntel.intelCrawling ? "size-3 animate-spin" : "size-3"
-                  }
-                  strokeWidth={1.5}
+                <ActivityCityCard
+                  days={activityDays}
+                  title="Daily Activity City"
+                  subtitle="One day. One building. Recorded daily research, knowledge, and automation cadence."
                 />
-                <span>
-                  {effectiveIntel.intelCrawling ? "Learning..." : "Crawl Now"}
-                </span>
-              </button>
-
-              {onOpenIntel && (
-                <button
-                  type="button"
-                  onClick={onOpenIntel}
-                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--accent-signal)]/40 bg-[var(--accent-signal)]/10 px-3 text-xs font-medium text-[var(--accent-soft)] transition-colors hover:bg-[var(--accent-signal)]/20"
-                >
-                  <span>Open Intel Feed</span>
-                  <ArrowUpRight className="size-3.5" strokeWidth={1.5} />
-                </button>
-              )}
+              </EditorialSection>
             </div>
-          </section>
+            <aside className="min-w-0 lg:col-span-4 lg:border-l lg:border-[var(--border-subtle)] lg:pl-6">
+              <EditorialSection
+                index="05"
+                title="Autonomous Intel"
+                subtitle="Background crawler & 12-hour digest readiness"
+                actions={
+                  <Badge variant={effectiveIntel.intelCrawling ? "accent" : "neutral"}>
+                    {effectiveIntel.intelCrawling
+                      ? `Learning · ${effectiveIntel.intelStatus?.progress.percent ?? 0}%`
+                      : `${effectiveIntel.intelStatus?.nodes_total ?? effectiveIntel.intelStatus?.nodes.length ?? 0} nodes`}
+                  </Badge>
+                }
+              >
+                <section aria-label="Autonomous Intel Summary" className="space-y-4">
+                  <div className="flex items-start gap-2.5">
+                    <Layers className="mt-0.5 size-4 shrink-0 text-[var(--editorial-warm)]" strokeWidth={1.5} />
+                    <div className="min-w-0 space-y-1">
+                      <div className="font-display text-xs font-medium text-[var(--text-primary)]">
+                        Autonomous Intel Engine
+                      </div>
+                      <p className="font-mono-tabular text-xs text-[var(--text-muted)]">
+                        {effectiveIntel.intelStatus?.progress.stage || "Guarded background research & briefings ready"}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-3">
+                    <button
+                      type="button"
+                      onClick={() => void effectiveIntel.triggerCrawl()}
+                      disabled={
+                        effectiveIntel.intelCrawling ||
+                        effectiveIntel.intelStatus?.guard.allow_crawl === false
+                      }
+                      className="aoi-btn-secondary h-8 px-3 text-xs disabled:opacity-45"
+                    >
+                      <RefreshCw
+                        className={
+                          effectiveIntel.intelCrawling ? "size-3 animate-spin" : "size-3"
+                        }
+                        strokeWidth={1.5}
+                      />
+                      <span>
+                        {effectiveIntel.intelCrawling ? "Learning..." : "Crawl Now"}
+                      </span>
+                    </button>
+
+                    {onOpenIntel && (
+                      <button
+                        type="button"
+                        onClick={onOpenIntel}
+                        className="aoi-btn-primary h-8 px-3 text-xs"
+                      >
+                        <span>Open Intel Feed</span>
+                        <ArrowUpRight className="size-3.5" strokeWidth={1.5} />
+                      </button>
+                    )}
+                  </div>
+                </section>
+              </EditorialSection>
+            </aside>
+          </div>
         </div>
       )}
 

@@ -522,8 +522,8 @@ describe("SituationView", () => {
       </TooltipProvider>,
     );
 
-    expect(screen.getAllByRole("img").length).toBeGreaterThanOrEqual(5);
-    expect(screen.getByText(/100\.111\.24\.88/)).toBeInTheDocument();
+    expect(screen.getByRole("table", { name: /Tailnet fleet nodes/i })).toBeInTheDocument();
+    expect(screen.getAllByText(/100\.111\.24\.88/).length).toBeGreaterThanOrEqual(1);
     expect(
       screen.getByRole("button", { name: /Run friday-doctor --heal/i }),
     ).toBeInTheDocument();

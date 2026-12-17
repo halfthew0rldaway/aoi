@@ -18,6 +18,8 @@ import {
 } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
+import { EditorialPageHeader } from "@/components/ui/editorial-header";
+import { KeyValueStrip } from "@/components/ui/key-value-strip";
 import { PaginationControls } from "@/components/ui/pagination-controls";
 import { Skeleton } from "@/components/ui/skeleton";
 import { ApiAuthError, nexusApi, requiresCredentialPrompt } from "@/lib/api";
@@ -86,11 +88,11 @@ function StatusIndicator({
           : "bg-[var(--text-muted)]";
   const textClass =
     tone === "ok"
-      ? "text-emerald-300"
+      ? "text-emerald-700 dark:text-emerald-300"
       : tone === "warn"
-        ? "text-amber-300"
+        ? "text-amber-700 dark:text-amber-300"
         : tone === "danger"
-          ? "text-red-300"
+          ? "text-rose-700 dark:text-rose-300"
           : "text-[var(--text-secondary)]";
   return (
     <span className={cn("inline-flex items-center gap-1.5 text-xs font-medium", textClass)}>
@@ -350,101 +352,60 @@ export function CapabilitiesManagerView({
   const continuity = registry?.continuity;
 
   return (
-    <div className="mx-auto flex w-full max-w-[1760px] lg:px-8 flex-col gap-5 bg-[var(--bg-base)] p-4 sm:p-6">
-      {/* Header + Hairline Summary Ribbon */}
-      <section className="surface-card overflow-hidden">
-        <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="min-w-0 space-y-0.5">
-            <h1 className="heading-page text-[var(--text-primary)]">
-              Capabilities &amp; Plugins
-            </h1>
-            <p className="text-[13px] text-[var(--text-secondary)]">
-              Unified AOI native capabilities, explicitly authorized OpenClaw plugins, shared skills, and resource coordination.
-            </p>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <Button
-              variant="secondary"
-              size="md"
-              onClick={() => void loadRegistry(true)}
-              disabled={refreshing}
-            >
-              <RefreshCw
-                className={cn("size-3.5", refreshing && "animate-spin")}
-                strokeWidth={1.5}
-              />
-              <span>{refreshing ? "Refreshing..." : "Refresh Registry"}</span>
-            </Button>
-          </div>
-        </div>
+    <div className="aoi-page-shell bg-[var(--bg-base)]">
+      {/* Unboxed Editorial Header + Borderless KPI Strip */}
+      <EditorialPageHeader
+        eyebrow="OPERATIONS · UNIFIED CAPABILITY REGISTRY"
+        title="Capabilities & Plugins"
+        subtitle="Unified AOI native capabilities, explicitly authorized OpenClaw plugins, shared skills, and resource coordination."
+        actions={
+          <Button
+            variant="secondary"
+            size="md"
+            onClick={() => void loadRegistry(true)}
+            disabled={refreshing}
+          >
+            <RefreshCw
+              className={cn("size-3.5", refreshing && "animate-spin")}
+              strokeWidth={1.5}
+            />
+            <span>{refreshing ? "Refreshing..." : "Refresh Registry"}</span>
+          </Button>
+        }
+      />
 
-        <div className="grid grid-cols-2 divide-x divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)] lg:grid-cols-4 lg:divide-y-0">
-          <div className="px-4 py-3">
-            <div className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
-              AOI Native Domains
-            </div>
-            <div className="mt-1 flex items-baseline gap-2">
-              <span className="font-mono-tabular text-lg font-semibold text-[var(--text-primary)]">
-                {summary?.aoi_native_count ?? 0}
-              </span>
-              <span className="text-xs text-[var(--text-secondary)]">primary engines</span>
-            </div>
-          </div>
-
-          <div className="px-4 py-3">
-            <div className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
-              OpenClaw Plugins
-            </div>
-            <div className="mt-1 flex items-baseline gap-2">
-              <span className="font-mono-tabular text-lg font-semibold text-[var(--text-primary)]">
-                {summary?.openclaw_authorized_plugins_count ?? 0}
-                <span className="text-sm font-normal text-[var(--text-muted)]">
-                  /{summary?.openclaw_plugins_count ?? 0}
-                </span>
-              </span>
-              <span className="text-xs text-[var(--text-secondary)]">
-                authorized · {summary?.openclaw_callable_authorized_tools ?? 0} tools
-              </span>
-            </div>
-          </div>
-
-          <div className="px-4 py-3">
-            <div className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
-              Gateway Discovery
-            </div>
-            <div className="mt-1 flex items-center gap-2">
-              <StatusIndicator
-                tone={summary?.gateway_reachable ? "ok" : "warn"}
-                label={summary?.gateway_reachable ? "Connected" : "Offline"}
-              />
-              <span className="font-mono-tabular text-xs text-[var(--text-muted)]">
-                {summary?.discovery_transport ?? "cache"}
-                {summary?.discovery_ms != null ? ` · ${summary.discovery_ms}ms` : ""}
-              </span>
-            </div>
-          </div>
-
-          <div className="px-4 py-3">
-            <div className="text-[11px] uppercase tracking-wider text-[var(--text-muted)]">
-              Cgroup Memory Guard
-            </div>
-            <div className="mt-1 flex items-baseline gap-2">
-              <span className="font-mono-tabular text-sm font-semibold text-[var(--text-primary)]">
-                {res?.memory_current_mb != null
-                  ? `${res.memory_current_mb} / ${res.memory_max_mb ?? "—"} MB`
-                  : "Host Mode"}
-              </span>
-              <span className="text-xs text-[var(--text-muted)]">
-                {res?.openclaw_dreaming_active
-                  ? "Dreaming active"
-                  : res?.active_workload
-                    ? `Active: ${res.active_workload}`
-                    : "Headroom clear"}
-              </span>
-            </div>
-          </div>
-        </div>
-      </section>
+      <KeyValueStrip
+        items={[
+          {
+            label: "AOI Native Domains",
+            value: summary?.aoi_native_count ?? 0,
+            detail: "primary engines",
+          },
+          {
+            label: "OpenClaw Plugins",
+            value: `${summary?.openclaw_authorized_plugins_count ?? 0}/${summary?.openclaw_plugins_count ?? 0}`,
+            detail: `authorized · ${summary?.openclaw_callable_authorized_tools ?? 0} tools`,
+            tone: "accent",
+          },
+          {
+            label: "Gateway Discovery",
+            value: summary?.gateway_reachable ? "Connected" : "Offline",
+            detail: `${summary?.discovery_transport ?? "cache"}${summary?.discovery_ms != null ? ` · ${summary.discovery_ms}ms` : ""}`,
+            tone: summary?.gateway_reachable ? "success" : "warning",
+          },
+          {
+            label: "Cgroup Memory Guard",
+            value: res?.memory_current_mb != null
+              ? `${res.memory_current_mb}/${res.memory_max_mb ?? "—"} MB`
+              : "Host Mode",
+            detail: res?.openclaw_dreaming_active
+              ? "Dreaming active"
+              : res?.active_workload
+                ? `Active: ${res.active_workload}`
+                : "Headroom clear",
+          },
+        ]}
+      />
 
       {/* Inline Feedback / Error */}
       {(error || feedback) && (
