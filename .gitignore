@@ -2,6 +2,7 @@ node_modules/
 dist/
 tsconfig.tsbuildinfo
 .venv/
+.vitest/
 __pycache__/
 *.pyc
 .pytest_cache/
@@ -12,3 +13,6 @@ __pycache__/
 bridge/.env
 .serena/
 *.local.md
+*.egg-info/
+friday-desktop/src-tauri/target/
+friday-desktop/stt-worker/.venv/

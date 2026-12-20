@@ -1,0 +1,528 @@
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopPermissions {
+    pub media_sessions: bool,
+    pub active_window_metadata: bool,
+    pub system_telemetry: bool,
+    pub clipboard_access: bool,
+    pub file_shelf: bool,
+    pub microphone: bool,
+}
+
+impl Default for DesktopPermissions {
+    fn default() -> Self {
+        Self {
+            media_sessions: true,
+            active_window_metadata: false,
+            system_telemetry: true,
+            clipboard_access: true,
+            file_shelf: true,
+            microphone: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopSettings {
+    pub aoi_base_url: String,
+    pub aoi_bearer_token: String,
+    pub monitor_index: usize,
+    pub hover_expand_delay_ms: u64,
+    pub hover_collapse_delay_ms: u64,
+    pub hide_in_fullscreen: bool,
+    pub start_with_windows: bool,
+    pub mascot_detached: bool,
+    pub mascot_x: i32,
+    pub mascot_y: i32,
+    pub mascot_paused: bool,
+    pub sound_enabled: bool,
+    pub sound_volume: f32,
+    #[serde(default = "default_true")]
+    pub sound_ui: bool,
+    #[serde(default = "default_true")]
+    pub sound_mascot: bool,
+    #[serde(default = "default_true")]
+    pub sound_notifications: bool,
+    #[serde(default = "default_true")]
+    pub sound_water: bool,
+    #[serde(default = "default_true")]
+    pub sound_prayer: bool,
+    #[serde(default = "default_true")]
+    pub sound_todo: bool,
+    #[serde(default = "default_true")]
+    pub sound_focus: bool,
+    #[serde(default)]
+    pub sound_media: bool,
+    pub reduced_motion: bool,
+    pub weather_location: String,
+    pub prayer_city: String,
+    pub water_goal_ml: u32,
+    #[serde(default = "default_true")]
+    pub lyrics_enabled: bool,
+    #[serde(default = "default_true")]
+    pub lyrics_auto_lookup: bool,
+    #[serde(default = "default_true")]
+    pub lyrics_prefer_synced: bool,
+    #[serde(default = "default_true")]
+    pub lyrics_auto_scroll: bool,
+    #[serde(default = "default_lyrics_font_size")]
+    pub lyrics_font_size: u8,
+    #[serde(default)]
+    pub lyrics_offset_ms: i32,
+    #[serde(default = "default_notch_scale")]
+    pub notch_scale: String,
+    #[serde(default = "default_true")]
+    pub minimal_notch: bool,
+    #[serde(default = "default_true")]
+    pub live_activity_pill: bool,
+    #[serde(default = "default_true")]
+    pub global_hotkey_enabled: bool,
+    #[serde(default = "default_true")]
+    pub show_mascot_in_notch: bool,
+    #[serde(default = "default_true")]
+    pub show_date_time: bool,
+    #[serde(default = "default_classic")]
+    pub notch_style: String,
+    #[serde(default = "default_hover")]
+    pub open_trigger: String,
+    #[serde(default = "default_normal")]
+    pub animation_speed: String,
+    #[serde(default = "default_auto")]
+    pub ring_mode: String,
+    #[serde(default = "default_enabled_pages")]
+    pub enabled_pages: Vec<String>,
+    #[serde(default)]
+    pub launcher_page_migrated: bool,
+    #[serde(default = "default_true")]
+    pub show_notifications: bool,
+    #[serde(default)]
+    pub show_message_preview: bool,
+    #[serde(default = "default_widget_left")]
+    pub widget_left: String,
+    #[serde(default = "default_widget_right")]
+    pub widget_right: String,
+    #[serde(default = "default_true")]
+    pub todo_remind_start: bool,
+    #[serde(default)]
+    pub todo_remind_end: bool,
+    #[serde(default = "default_todo_snooze")]
+    pub todo_snooze_min: u32,
+    #[serde(default = "default_monday")]
+    pub week_starts_on: String,
+    #[serde(default = "default_pomo_focus")]
+    pub pomodoro_focus_min: u32,
+    #[serde(default = "default_pomo_short")]
+    pub pomodoro_short_break_min: u32,
+    #[serde(default = "default_pomo_long")]
+    pub pomodoro_long_break_min: u32,
+    #[serde(default = "default_true")]
+    pub water_reminders: bool,
+    #[serde(default = "default_water_bottle")]
+    pub water_bottle_ml: u32,
+    #[serde(default = "default_true")]
+    pub prayer_reminder_at_time: bool,
+    #[serde(default)]
+    pub prayer_reminder_before_10m: bool,
+    #[serde(default)]
+    pub prayer_sound: bool,
+    #[serde(default)]
+    pub prayer_pause_media: bool,
+    #[serde(default)]
+    pub prayer_shift_min: i32,
+    #[serde(default)]
+    pub shelf_start_empty: bool,
+    #[serde(default = "default_true")]
+    pub clipboard_history_enabled: bool,
+    #[serde(default = "default_clipboard_max")]
+    pub clipboard_max_items: usize,
+    #[serde(default = "default_true")]
+    pub clipboard_remember_restart: bool,
+    #[serde(default = "default_true")]
+    pub hud_volume: bool,
+    #[serde(default = "default_true")]
+    pub hud_brightness: bool,
+    #[serde(default = "default_true")]
+    pub hud_caps_lock: bool,
+    #[serde(default = "default_true")]
+    pub hud_battery: bool,
+    #[serde(default)]
+    pub hud_wifi: bool,
+    #[serde(default)]
+    pub hud_bluetooth: bool,
+    // Voice-first companion settings
+    #[serde(default = "default_true")]
+    pub voice_enabled: bool,
+    #[serde(default)]
+    pub wake_word_enabled: bool,
+    #[serde(default = "default_wake_phrase")]
+    pub wake_phrase: String,
+    #[serde(default = "default_voice_id")]
+    pub voice_id: String,
+    #[serde(default = "default_auto")]
+    pub voice_lang: String,
+    #[serde(default = "default_voice_rate")]
+    pub voice_rate: f32,
+    #[serde(default = "default_voice_volume")]
+    pub voice_volume: f32,
+    #[serde(default = "default_true")]
+    pub voice_auto_speak: bool,
+    #[serde(default = "default_command")]
+    pub voice_mode: String,
+    #[serde(default = "default_auto")]
+    pub voice_stt_provider: String,
+    #[serde(default = "default_cloud_first")]
+    pub voice_privacy_mode: String,
+    #[serde(default)]
+    pub voice_allow_local_gpu: bool,
+    #[serde(default = "default_balanced")]
+    pub voice_stt_profile: String,
+    #[serde(default)]
+    pub voice_mic_device_id: String,
+    #[serde(default = "default_true")]
+    pub voice_noise_suppression: bool,
+    #[serde(default)]
+    pub voice_custom_vocab: String,
+    #[serde(default)]
+    pub voice_diagnostics: bool,
+    // Persistent overlay & Game Mode settings
+    #[serde(default)]
+    pub notch_locked: bool,
+    #[serde(default = "default_true")]
+    pub game_mode_enabled: bool,
+    #[serde(default = "default_true")]
+    pub game_mode_auto_detect: bool,
+    #[serde(default)]
+    pub game_mode_manual: bool,
+    #[serde(default = "default_true")]
+    pub game_mode_borderless_trigger: bool,
+    #[serde(default = "default_compact")]
+    pub game_mode_presence: String,
+    #[serde(default = "default_top_right")]
+    pub game_mode_notify_position: String,
+    #[serde(default = "default_game_notify_ms")]
+    pub game_mode_notify_duration_ms: u32,
+    #[serde(default = "default_true")]
+    pub game_mode_notify_critical: bool,
+    #[serde(default = "default_true")]
+    pub game_mode_notify_messages: bool,
+    #[serde(default = "default_true")]
+    pub game_mode_notify_reminders: bool,
+    #[serde(default)]
+    pub game_mode_notify_media: bool,
+    #[serde(default = "default_true")]
+    pub game_mode_voice_enabled: bool,
+    #[serde(default = "default_game_voice_vol")]
+    pub game_mode_voice_volume: f32,
+    #[serde(default = "default_game_apps")]
+    pub game_mode_apps: String,
+    #[serde(default = "default_game_exclusions")]
+    pub game_mode_exclusions: String,
+    // GPU resource protection & thermal scheduling
+    #[serde(default = "default_auto")]
+    pub gpu_resource_policy: String,
+    #[serde(default = "default_true")]
+    pub gpu_gaming_aware: bool,
+    #[serde(default = "default_gpu_idle_unload")]
+    pub gpu_idle_unload_sec: u32,
+    pub permissions: DesktopPermissions,
+}
+
+fn default_true() -> bool {
+    true
+}
+fn default_lyrics_font_size() -> u8 {
+    12
+}
+fn default_notch_scale() -> String {
+    "auto".to_string()
+}
+fn default_classic() -> String {
+    "classic".to_string()
+}
+fn default_hover() -> String {
+    "hover".to_string()
+}
+fn default_normal() -> String {
+    "normal".to_string()
+}
+fn default_auto() -> String {
+    "auto".to_string()
+}
+fn default_widget_left() -> String {
+    "week".to_string()
+}
+fn default_widget_right() -> String {
+    "weather".to_string()
+}
+fn default_todo_snooze() -> u32 {
+    10
+}
+fn default_monday() -> String {
+    "monday".to_string()
+}
+fn default_pomo_focus() -> u32 {
+    25
+}
+fn default_pomo_short() -> u32 {
+    5
+}
+fn default_pomo_long() -> u32 {
+    15
+}
+fn default_water_bottle() -> u32 {
+    250
+}
+fn default_clipboard_max() -> usize {
+    25
+}
+fn default_wake_phrase() -> String {
+    "hey friday".to_string()
+}
+fn default_voice_id() -> String {
+    "en-US-AvaMultilingualNeural".to_string()
+}
+fn default_voice_rate() -> f32 {
+    1.04
+}
+fn default_voice_volume() -> f32 {
+    0.92
+}
+fn default_balanced() -> String {
+    "balanced".to_string()
+}
+fn default_cloud_first() -> String {
+    "cloud_first".to_string()
+}
+fn default_command() -> String {
+    "command".to_string()
+}
+fn default_compact() -> String {
+    "compact".to_string()
+}
+fn default_top_right() -> String {
+    "top_right".to_string()
+}
+fn default_game_notify_ms() -> u32 {
+    3200
+}
+fn default_game_voice_vol() -> f32 {
+    0.70
+}
+fn default_game_apps() -> String {
+    "dota2.exe, cs2.exe, valorant-win64-shipping.exe, genshinimpact.exe".to_string()
+}
+fn default_game_exclusions() -> String {
+    "antigravity.exe, chrome.exe, blender.exe, code.exe".to_string()
+}
+fn default_gpu_idle_unload() -> u32 {
+    600
+}
+fn default_enabled_pages() -> Vec<String> {
+    vec![
+        "media".to_string(),
+        "controls".to_string(),
+        "launcher".to_string(),
+        "weather".to_string(),
+        "todo".to_string(),
+        "notifications".to_string(),
+        "device".to_string(),
+        "focus".to_string(),
+        "water".to_string(),
+        "prayer".to_string(),
+        "shelf".to_string(),
+    ]
+}
+
+impl Default for DesktopSettings {
+    fn default() -> Self {
+        Self {
+            aoi_base_url: "https://aoi-batam.taila787fd.ts.net".to_string(),
+            aoi_bearer_token: String::new(),
+            monitor_index: 0,
+            hover_expand_delay_ms: 95,
+            hover_collapse_delay_ms: 340,
+            hide_in_fullscreen: true,
+            start_with_windows: true,
+            mascot_detached: false,
+            mascot_x: 160,
+            mascot_y: 180,
+            mascot_paused: false,
+            sound_enabled: true,
+            sound_volume: 0.36,
+            sound_ui: true,
+            sound_mascot: true,
+            sound_notifications: true,
+            sound_water: true,
+            sound_prayer: true,
+            sound_todo: true,
+            sound_focus: true,
+            sound_media: false,
+            reduced_motion: false,
+            weather_location: "Pekayon".to_string(),
+            prayer_city: "Bekasi".to_string(),
+            water_goal_ml: 2400,
+            lyrics_enabled: true,
+            lyrics_auto_lookup: true,
+            lyrics_prefer_synced: true,
+            lyrics_auto_scroll: true,
+            lyrics_font_size: 12,
+            lyrics_offset_ms: 0,
+            notch_scale: default_notch_scale(),
+            minimal_notch: true,
+            live_activity_pill: true,
+            global_hotkey_enabled: true,
+            show_mascot_in_notch: true,
+            show_date_time: true,
+            notch_style: default_classic(),
+            open_trigger: default_hover(),
+            animation_speed: default_normal(),
+            ring_mode: default_auto(),
+            enabled_pages: default_enabled_pages(),
+            launcher_page_migrated: true,
+            show_notifications: true,
+            show_message_preview: false,
+            widget_left: default_widget_left(),
+            widget_right: default_widget_right(),
+            todo_remind_start: true,
+            todo_remind_end: false,
+            todo_snooze_min: default_todo_snooze(),
+            week_starts_on: default_monday(),
+            pomodoro_focus_min: default_pomo_focus(),
+            pomodoro_short_break_min: default_pomo_short(),
+            pomodoro_long_break_min: default_pomo_long(),
+            water_reminders: true,
+            water_bottle_ml: default_water_bottle(),
+            prayer_reminder_at_time: true,
+            prayer_reminder_before_10m: false,
+            prayer_sound: false,
+            prayer_pause_media: false,
+            prayer_shift_min: 0,
+            shelf_start_empty: false,
+            clipboard_history_enabled: true,
+            clipboard_max_items: default_clipboard_max(),
+            clipboard_remember_restart: true,
+            hud_volume: true,
+            hud_brightness: true,
+            hud_caps_lock: true,
+            hud_battery: true,
+            hud_wifi: false,
+            hud_bluetooth: false,
+            voice_enabled: true,
+            wake_word_enabled: false,
+            wake_phrase: default_wake_phrase(),
+            voice_id: default_voice_id(),
+            voice_lang: default_auto(),
+            voice_rate: default_voice_rate(),
+            voice_volume: default_voice_volume(),
+            voice_auto_speak: true,
+            voice_mode: default_command(),
+            voice_stt_provider: default_auto(),
+            voice_privacy_mode: default_cloud_first(),
+            voice_allow_local_gpu: false,
+            voice_stt_profile: default_balanced(),
+            voice_mic_device_id: String::new(),
+            voice_noise_suppression: true,
+            voice_custom_vocab: String::new(),
+            voice_diagnostics: false,
+            game_mode_enabled: true,
+            game_mode_auto_detect: true,
+            game_mode_manual: false,
+            game_mode_borderless_trigger: true,
+            game_mode_presence: default_compact(),
+            game_mode_notify_position: default_top_right(),
+            game_mode_notify_duration_ms: default_game_notify_ms(),
+            game_mode_notify_critical: true,
+            game_mode_notify_messages: true,
+            game_mode_notify_reminders: true,
+            game_mode_notify_media: false,
+            game_mode_voice_enabled: true,
+            game_mode_voice_volume: default_game_voice_vol(),
+            game_mode_apps: default_game_apps(),
+            game_mode_exclusions: default_game_exclusions(),
+            gpu_resource_policy: default_auto(),
+            gpu_gaming_aware: true,
+            gpu_idle_unload_sec: default_gpu_idle_unload(),
+            notch_locked: false,
+            permissions: DesktopPermissions::default(),
+        }
+    }
+}
+
+fn config_file_path() -> PathBuf {
+    #[cfg(windows)]
+    let base = std::env::var("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| PathBuf::from("."));
+    #[cfg(not(windows))]
+    let base = std::env::var("HOME")
+        .map(|h| PathBuf::from(h).join(".config"))
+        .unwrap_or_else(|_| PathBuf::from("."));
+
+    base.join("friday-desktop").join("settings.json")
+}
+
+pub fn load_settings() -> DesktopSettings {
+    let path = config_file_path();
+    let mut cfg = match fs::read_to_string(&path) {
+        Ok(raw) => serde_json::from_str::<DesktopSettings>(raw.trim_start_matches('\u{feff}'))
+            .unwrap_or_default(),
+        Err(_) => return DesktopSettings::default(),
+    };
+
+    // One-time migration: replace legacy "aoi" tab with native "controls" & add "notifications"
+    let mut migrated = false;
+    if cfg.enabled_pages.iter().any(|p| p == "aoi") {
+        cfg.enabled_pages.retain(|p| p != "aoi");
+        if !cfg.enabled_pages.iter().any(|p| p == "controls") {
+            let insert_at = cfg
+                .enabled_pages
+                .iter()
+                .position(|p| p == "media")
+                .map(|i| i + 1)
+                .unwrap_or(0);
+            cfg.enabled_pages.insert(insert_at, "controls".to_string());
+        }
+        if !cfg.enabled_pages.iter().any(|p| p == "notifications") {
+            let insert_at = cfg
+                .enabled_pages
+                .iter()
+                .position(|p| p == "todo")
+                .map(|i| i + 1)
+                .unwrap_or(cfg.enabled_pages.len());
+            cfg.enabled_pages
+                .insert(insert_at, "notifications".to_string());
+        }
+        migrated = true;
+    }
+    if !cfg.launcher_page_migrated {
+        if !cfg.enabled_pages.iter().any(|p| p == "launcher") {
+            let insert_at = cfg
+                .enabled_pages
+                .iter()
+                .position(|p| p == "controls")
+                .map(|i| i + 1)
+                .unwrap_or(1.min(cfg.enabled_pages.len()));
+            cfg.enabled_pages.insert(insert_at, "launcher".to_string());
+        }
+        cfg.launcher_page_migrated = true;
+        migrated = true;
+    }
+    if migrated {
+        let _ = save_settings(&cfg);
+    }
+    cfg
+}
+
+pub fn save_settings(settings: &DesktopSettings) -> Result<(), String> {
+    let path = config_file_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    fs::write(&path, json).map_err(|e| e.to_string())
+}

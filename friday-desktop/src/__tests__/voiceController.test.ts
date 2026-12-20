@@ -1,0 +1,149 @@
+import { describe, expect, it } from "vitest";
+import { selectBestMicrophoneId, uint8ToBase64, type MicDeviceInfo } from "../lib/audioPipeline";
+import { classifyIntent } from "../lib/capabilityRouter";
+import { buildContextualVocabulary, interpretTranscript } from "../lib/voiceContext";
+import {
+  encodePcm16Wav,
+  extractReadySentences,
+  matchWakePhrase,
+  stabilizePartialTranscript,
+  voiceStateToExpression,
+} from "../lib/voiceController";
+
+describe("voiceController helpers", () => {
+  it("matches wake phrase variants and extracts inline remainder command", () => {
+    expect(matchWakePhrase("Hey Friday open Spotify")).toEqual({
+      matched: true,
+      remainder: "open spotify",
+    });
+    expect(matchWakePhrase("hei friday, jam berapa sekarang?")).toEqual({
+      matched: true,
+      remainder: "jam berapa sekarang",
+    });
+    expect(matchWakePhrase("just talking about friday night")).toEqual({
+      matched: false,
+      remainder: "",
+    });
+  });
+
+  it("extracts streaming sentences cleanly for low-latency TTS", () => {
+    const first = extractReadySentences("Hello Bleu! How is your day going? More to come");
+    expect(first.sentences).toEqual(["Hello Bleu! How is your day going?"]);
+    expect(first.remainder).toBe("More to come");
+  });
+
+  it("maps voice states to Friday Mk-II expressions", () => {
+    expect(voiceStateToExpression("listening")).toBe("curious");
+    expect(voiceStateToExpression("speech_detected")).toBe("curious");
+    expect(voiceStateToExpression("clarifying")).toBe("thinking");
+    expect(voiceStateToExpression("thinking")).toBe("thinking");
+    expect(voiceStateToExpression("speaking")).toBe("happy");
+    expect(voiceStateToExpression("interrupted")).toBe("surprised");
+    expect(voiceStateToExpression("error")).toBe("annoyed");
+  });
+
+  it("routes bilingual voice commands locally with zero LLM latency and keeps VPS queries on AOI", () => {
+    expect(classifyIntent("Set volume to 30 percent")).toMatchObject({
+      provider: "native_local",
+      capabilityId: "local.set_volume",
+      level: 30,
+    });
+    expect(classifyIntent("Set volume ke 45 persen")).toMatchObject({
+      provider: "native_local",
+      capabilityId: "local.set_volume",
+      level: 45,
+    });
+    expect(classifyIntent("Mute")).toMatchObject({
+      provider: "native_local",
+      capabilityId: "local.set_mute",
+      muted: true,
+    });
+    expect(classifyIntent("Lock my computer")).toMatchObject({
+      provider: "native_local",
+      capabilityId: "local.lock_pc",
+    });
+    expect(classifyIntent("Take a screenshot")).toMatchObject({
+      provider: "native_local",
+      capabilityId: "local.take_screenshot",
+    });
+    expect(classifyIntent("Friday, bukain Antigravity.")).toMatchObject({
+      provider: "native_local",
+      capabilityId: "local.launch_app",
+      query: "Antigravity",
+    });
+    expect(classifyIntent("Tolong focus window Chrome yang tadi.")).toMatchObject({
+      provider: "native_local",
+      capabilityId: "local.launch_app",
+      query: "Chrome",
+    });
+    expect(classifyIntent("Coba check CPU usage sekarang.")).toMatchObject({
+      provider: "native_local",
+      capabilityId: "local.device_metrics",
+    });
+    // VPS memory queries must go to AOI VPS, never local PC metrics
+    expect(classifyIntent("Can you check VPS memory usage?")).toMatchObject({
+      provider: "aoi_vps",
+      capabilityId: "aoi.hybrid_intelligence",
+    });
+  });
+
+  it("encodes 48kHz Float32 PCM chunks into a valid 16kHz mono 16-bit RIFF/WAVE clip", () => {
+    const chunk = new Float32Array(48000);
+    for (let i = 0; i < chunk.length; i++) {
+      chunk[i] = Math.sin((2 * Math.PI * 440 * i) / 48000) * 0.25;
+    }
+    const wav = encodePcm16Wav([chunk], 48000, 16000);
+    const header = String.fromCharCode(wav[0], wav[1], wav[2], wav[3]);
+    const format = String.fromCharCode(wav[8], wav[9], wav[10], wav[11]);
+    expect(header).toBe("RIFF");
+    expect(format).toBe("WAVE");
+    expect(wav.byteLength).toBe(44 + 16000 * 2);
+  });
+
+  it("respects Windows Default Microphone in Auto mode and honors explicit user selection", () => {
+    const devices: MicDeviceInfo[] = [
+      { deviceId: "default", label: "Default", isDefault: true, isBluetoothHandsFree: false, isVirtual: false },
+      { deviceId: "hfp-1", label: "Headset (Loops-X08 Hands-Free)", isDefault: false, isBluetoothHandsFree: true, isVirtual: false },
+      { deviceId: "vm-1", label: "MAIN VOICEMEETER INPUT", isDefault: false, isBluetoothHandsFree: false, isVirtual: true },
+      { deviceId: "realtek-1", label: "mic (Realtek(R) Audio)", isDefault: false, isBluetoothHandsFree: false, isVirtual: false },
+    ];
+    expect(selectBestMicrophoneId(devices)).toBeUndefined();
+    expect(selectBestMicrophoneId(devices, "vm-1")).toBe("vm-1");
+    expect(selectBestMicrophoneId(devices, "hfp-1")).toBe("hfp-1");
+  });
+
+  it("builds bounded contextual vocabulary and preserves two-layer raw vs interpreted transcript", () => {
+    const vocab = buildContextualVocabulary(["Spotify", "Blender", "Chrome"], "Qdrant, CTranslate2", "App.tsx - VS Code");
+    expect(vocab.hotwords).toContain("Qdrant");
+    expect(vocab.hotwords).toContain("Antigravity");
+    expect(vocab.hotwords.split(",").length).toBeLessThanOrEqual(35);
+
+    const highConf = interpretTranscript("Friday, bukain anti gravity dan open claw", 0.91);
+    expect(highConf.rawTranscript).toBe("Friday, bukain anti gravity dan open claw");
+    expect(highConf.interpretedTranscript).toBe("Friday, bukain Antigravity dan OpenClaw");
+    expect(highConf.changed).toBe(true);
+    expect(highConf.needsClarification).toBe(false);
+
+    // Low-confidence actionable command must trigger clarification instead of blind execution
+    const lowConf = interpretTranscript("lock my computer", 0.38);
+    expect(lowConf.needsClarification).toBe(true);
+    expect(lowConf.clarificationReason).toContain("Low confidence");
+  });
+
+  it("stabilizes streaming partial words without duplication and detects continuation clauses", () => {
+    const step1 = stabilizePartialTranscript("", "Friday bukain");
+    expect(step1.stableText).toBe("");
+    expect(step1.provisionalText).toBe("Friday bukain");
+
+    const step2 = stabilizePartialTranscript("Friday bukain", "Friday bukain Antigravity");
+    expect(step2.stableText).toBe("Friday bukain");
+    expect(step2.provisionalText).toBe("Antigravity");
+    expect(step2.isContinuing).toBe(false);
+
+    const step3 = stabilizePartialTranscript("Open Spotify", "Open Spotify terus");
+    expect(step3.isContinuing).toBe(true);
+
+    const b64 = uint8ToBase64(new Uint8Array([82, 73, 70, 70]));
+    expect(b64).toBe("UklGRg==");
+  });
+});

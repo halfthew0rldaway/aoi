@@ -1,0 +1,2112 @@
+/**
+ * Unified Voice-First Companion Controller for Friday Desktop.
+ *
+ * Architecture (Phases 1–8):
+ * 1. Adaptive WebAudio DSP Capture (85Hz high-pass, soft compressor, 380ms pre-roll, noise-floor + ZCR VAD).
+ * 2. Live Streaming Partial Transcription via local GPU/CPU faster-whisper (every ~750ms while speaking).
+ * 3. Adaptive Recognition Routing (Local faster-whisper primary -> AOI Cloud fallback on low confidence).
+ * 4. Dynamic Contextual Vocabulary (installed apps + custom vocab) & Two-Layer Correction (raw vs interpreted).
+ * 5. Low-Confidence Clarification Gate (never blindly executes uncertain system commands).
+ * 6. Fast Tier 1/2 native Rust execution (< 25ms) or canonical AOI /api/chat/stream with sentence-level TTS.
+ * 7. Instant barge-in interruption (< 50ms).
+ */
+
+import {
+  AdaptiveAudioCapture,
+  encodePcm16Wav,
+  resolveEndpointingProfile,
+  uint8ToBase64,
+  type EndpointingProfile,
+  type LiveAudioDiagnostics,
+  type VoiceCaptureMode,
+} from "./audioPipeline";
+import { desktopBridge } from "./bridge";
+import { classifyIntent } from "./capabilityRouter";
+import { playFridaySfx, soundManager } from "./sfx";
+import { ActionStreamGuard } from "./actionStreamGuard";
+import { VoiceTurnClock, voiceClockStore, type VoiceTurnSummary } from "./voiceClock";
+import { evaluateVoiceDecision } from "./voiceDecisionGate";
+import { buildContextualVocabulary, interpretTranscript } from "./voiceContext";
+import {
+  SpeechSentenceChunker,
+  extractSpeakableSentences,
+  normalizeForSpeech,
+} from "./speechNormalizer";
+import type { DesktopSettings, FridayExpression } from "../types";
+
+export { encodePcm16Wav };
+
+export type VoiceState =
+  | "idle"
+  | "wake_detected"
+  | "listening"
+  | "speech_detected"
+  | "transcribing"
+  | "understanding"
+  | "clarifying"
+  | "awaiting_confirmation"
+  | "thinking"
+  | "executing"
+  | "completed"
+  | "speaking"
+  | "interrupted"
+  | "cancelled"
+  | "error";
+
+export interface ActionStepFeedback {
+  label: string;
+  status: "pending" | "running" | "done" | "failed" | "skipped";
+  detail?: string;
+}
+
+export interface ActionFeedback {
+  intent: string;
+  actionLabel: string;
+  capability: string;
+  verified: boolean;
+  steps?: ActionStepFeedback[];
+  pendingConfirmation?: boolean;
+}
+
+export interface VoiceSnapshot {
+  state: VoiceState;
+  voiceMode: VoiceCaptureMode;
+  partialTranscript: string;
+  stableTranscript: string;
+  provisionalTranscript: string;
+  preparedIntentLabel: string | null;
+  rawTranscript: string;
+  finalTranscript: string;
+  responseText: string;
+  errorText: string | null;
+  action: ActionFeedback | null;
+  micLevel: number;
+  wakeActive: boolean;
+  captureMode: "local_stream" | "remote_cloud" | "recorder";
+  lastLatencyMs: number | null;
+  firstPartialMs: number | null;
+  speechEndToFinalMs: number | null;
+  intentResolveMs: number | null;
+  confidence: number | null;
+  detectedLanguage: string | null;
+  engineUsed: string | null;
+  deviceUsed: string | null;
+  usedFallback: boolean;
+  clarificationReason: string | null;
+  audioWarning: string | null;
+  diagnostics: LiveAudioDiagnostics | null;
+}
+
+export function createInitialVoiceSnapshot(): VoiceSnapshot {
+  return {
+    state: "idle",
+    voiceMode: "command",
+    partialTranscript: "",
+    stableTranscript: "",
+    provisionalTranscript: "",
+    preparedIntentLabel: null,
+    rawTranscript: "",
+    finalTranscript: "",
+    responseText: "",
+    errorText: null,
+    action: null,
+    micLevel: 0,
+    wakeActive: false,
+    captureMode: "local_stream",
+    lastLatencyMs: null,
+    firstPartialMs: null,
+    speechEndToFinalMs: null,
+    intentResolveMs: null,
+    confidence: null,
+    detectedLanguage: null,
+    engineUsed: null,
+    deviceUsed: null,
+    usedFallback: false,
+    clarificationReason: null,
+    audioWarning: null,
+    diagnostics: null,
+  };
+}
+
+/**
+ * Longest-common-prefix streaming partial stabilizer (zero flicker, zero duplicated words).
+ */
+export function stabilizePartialTranscript(
+  prevPartial: string,
+  nextPartial: string,
+): { stableText: string; provisionalText: string; isContinuing: boolean } {
+  const prevWords = prevPartial.trim().split(/\s+/).filter(Boolean);
+  const nextWords = nextPartial.trim().split(/\s+/).filter(Boolean);
+  let common = 0;
+  const limit = Math.min(prevWords.length, nextWords.length);
+  while (
+    common < limit &&
+    prevWords[common].toLowerCase().replace(/[.,!?]+$/g, "") ===
+      nextWords[common].toLowerCase().replace(/[.,!?]+$/g, "")
+  ) {
+    common += 1;
+  }
+  const stableText = nextWords.slice(0, common).join(" ");
+  const provisionalText = nextWords.slice(common).join(" ");
+  const lastWord = (nextWords[nextWords.length - 1] || "").toLowerCase().replace(/[.,!?]+$/g, "");
+  const isContinuing = /^(terus|dan|yang|kalau|kalo|sama|buat|untuk|and|then|with|to|in|for|or)$/.test(lastWord);
+  return { stableText, provisionalText, isContinuing };
+}
+
+function previewSpeculativeIntent(text: string): string | null {
+  const clean = text.trim();
+  if (clean.length < 5) return null;
+  const routed = classifyIntent(clean);
+  if (routed.provider !== "native_local") return null;
+  switch (routed.capabilityId) {
+    case "local.launch_app":
+      return `Ready: Open ${routed.query}`;
+    case "local.set_volume":
+      return `Ready: Volume ${routed.level}%`;
+    case "local.set_mute":
+      return routed.muted ? "Ready: Mute audio" : "Ready: Unmute audio";
+    case "local.device_metrics":
+      return "Ready: Check PC metrics";
+    case "local.take_screenshot":
+      return "Ready: Take screenshot";
+    case "local.media_control":
+      return `Ready: Media ${routed.mediaAction}`;
+    default:
+      return null;
+  }
+}
+
+export function formatActionLabel(routed: ReturnType<typeof classifyIntent>): string {
+  switch (routed.capabilityId) {
+    case "local.launch_app":
+      return routed.folderArg ? `Open ${routed.folderArg} in ${routed.query}` : `Launch ${routed.query}`;
+    case "local.close_app":
+      return `Close ${routed.query}`;
+    case "local.open_browser_tabs":
+      return routed.browser
+        ? `Open ${routed.tabs.length} tabs in ${routed.browser}`
+        : `Open ${routed.tabs.length} browser tabs`;
+    case "local.spotify_workflow":
+      return routed.queueQuery
+        ? `Spotify: play & queue`
+        : `Spotify: play ${routed.playQuery || ""}`.trim();
+    case "local.open_url":
+      return `Open ${routed.url}`;
+    case "local.open_folder":
+      return `Open folder ${routed.folder}`;
+    case "local.set_volume":
+      return `Set volume to ${routed.level}%`;
+    case "local.set_mute":
+      return routed.muted ? "Mute system audio" : "Unmute system audio";
+    case "local.device_metrics":
+      return "Inspect local PC metrics";
+    case "local.device_diagnosis":
+      return "Diagnose local PC metrics";
+    case "local.take_screenshot":
+      return "Capture screenshot";
+    case "local.media_control":
+      return `Media: ${routed.mediaAction.replace("_", "/")}`;
+    case "local.lock_pc":
+      return "Lock computer";
+    case "aoi.web_search":
+      return `Web search: ${routed.query.slice(0, 32)}`;
+    default:
+      return "AOI Assistant";
+  }
+}
+
+export function voiceStateToExpression(state: VoiceState): FridayExpression {
+  switch (state) {
+    case "wake_detected":
+      return "curious";
+    case "listening":
+    case "speech_detected":
+    case "transcribing":
+    case "understanding":
+      return "curious";
+    case "clarifying":
+    case "awaiting_confirmation":
+      return "thinking";
+    case "thinking":
+      return "thinking";
+    case "executing":
+    case "completed":
+      return "happy";
+    case "speaking":
+      return "happy";
+    case "interrupted":
+    case "cancelled":
+      return "surprised";
+    case "error":
+      return "annoyed";
+    default:
+      return "neutral";
+  }
+}
+
+export function matchWakePhrase(
+  rawTranscript: string,
+  wakePhrase = "hey friday",
+): { matched: boolean; remainder: string } {
+  const cleanPhrase = wakePhrase.trim().toLowerCase() || "hey friday";
+  const normalized = rawTranscript
+    .toLowerCase()
+    .replace(/[.,!?]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+
+  const variants = new Set<string>([cleanPhrase]);
+  if (cleanPhrase === "hey friday") {
+    variants.add("hei friday");
+    variants.add("hi friday");
+    variants.add("hai friday");
+    variants.add("ok friday");
+    variants.add("okay friday");
+  }
+
+  for (const v of variants) {
+    const idx = normalized.indexOf(v);
+    if (idx >= 0) {
+      const remainder = normalized.slice(idx + v.length).trim();
+      return { matched: true, remainder };
+    }
+  }
+  return { matched: false, remainder: "" };
+}
+
+export function extractReadySentences(buffer: string): { sentences: string[]; remainder: string } {
+  return extractSpeakableSentences(buffer, 0, { firstChunkMinChars: 18, subsequentChunkMinChars: 22 });
+}
+
+export function normalizeVoiceMode(raw: unknown): VoiceCaptureMode {
+  if (raw === "conversation" || raw === "chat") return "conversation";
+  return "command";
+}
+
+export class FridayVoiceController {
+  private settings: DesktopSettings;
+  private snapshot: VoiceSnapshot = createInitialVoiceSnapshot();
+  private listeners = new Set<(snap: VoiceSnapshot) => void>();
+  private generation = 0;
+  private voiceMode: VoiceCaptureMode = "command";
+
+  private capture: AdaptiveAudioCapture | null = null;
+  private partialInFlight = false;
+  private partialSeq = 0;
+  private lastPartialRaw = "";
+  private listenStartedAt = 0;
+  private firstPartialRecorded = false;
+  private lastTurnWasConversational = false;
+  private idleReturnTimer: number | null = null;
+
+  // Dynamic contextual vocabulary cache (top indexed app names)
+  private cachedAppNames: string[] = [];
+  private appsFetchedAt = 0;
+
+  // Streaming TTS playback queue (single authoritative audio element — zero overlap!)
+  private ttsQueue: Array<{
+    gen: number;
+    promise: Promise<string | null>;
+    fallbackText: string;
+    clock: VoiceTurnClock | null;
+  }> = [];
+  private ttsPlaying = false;
+  private currentAudio: HTMLAudioElement | null = null;
+  private currentPlaybackAbort: (() => void) | null = null;
+  private streamChunker = new SpeechSentenceChunker();
+  private activeReqId: string | null = null;
+  private activeThreadId: string | null = null;
+  private pendingConfirmationToken: string | null = null;
+  private pendingPosClarification = false;
+  private lastActionText: string | null = null;
+  private turnClock: VoiceTurnClock | null = null;
+  private pendingClockRoute: VoiceTurnSummary["route"] | null = null;
+  private turnAbort: AbortController | null = null;
+  private streamGuard: ActionStreamGuard | null = null;
+  private unlistenChat: (() => void) | null = null;
+
+  constructor(settings: DesktopSettings) {
+    this.settings = settings;
+    this.voiceMode = normalizeVoiceMode(settings.voiceMode);
+    this.snapshot = { ...this.snapshot, voiceMode: this.voiceMode };
+    this.bindChatStream();
+    void this.refreshContextualApps();
+  }
+
+  public updateSettings(next: DesktopSettings): void {
+    const profileChanged = next.voiceSttProfile !== this.settings.voiceSttProfile;
+    this.settings = next;
+    if (next.voiceMode !== undefined) {
+      const normalized = normalizeVoiceMode(next.voiceMode);
+      if (normalized !== this.voiceMode) {
+        this.setVoiceMode(normalized);
+      }
+    }
+    if (profileChanged && next.voiceSttProfile) {
+      void desktopBridge.voiceSttSetProfile(next.voiceSttProfile);
+    }
+  }
+
+  public subscribe(listener: (snap: VoiceSnapshot) => void): () => void {
+    this.listeners.add(listener);
+    listener(this.snapshot);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  public getSnapshot(): VoiceSnapshot {
+    return this.snapshot;
+  }
+
+  public getVoiceMode(): VoiceCaptureMode {
+    return this.voiceMode;
+  }
+
+  public getActiveEndpointingProfile(): EndpointingProfile {
+    return this.capture
+      ? this.capture.getActiveProfile()
+      : resolveEndpointingProfile({ mode: this.voiceMode });
+  }
+
+  public setVoiceMode(mode: VoiceCaptureMode): void {
+    const normalized = normalizeVoiceMode(mode);
+    if (this.voiceMode === normalized && this.snapshot.voiceMode === normalized) return;
+    this.voiceMode = normalized;
+    // Live-reconfigure active audio capture session without dropping audio or interrupting actions
+    if (this.capture) {
+      this.capture.setMode(normalized);
+    }
+    this.turnClock?.setMetadata({ voiceMode: normalized });
+    this.emit({ voiceMode: normalized });
+  }
+
+  private emit(patch: Partial<VoiceSnapshot>): void {
+    this.snapshot = { ...this.snapshot, ...patch };
+    for (const fn of this.listeners) fn(this.snapshot);
+  }
+
+  private clearIdleReturnTimer(): void {
+    if (this.idleReturnTimer !== null) {
+      globalThis.clearTimeout(this.idleReturnTimer);
+      this.idleReturnTimer = null;
+    }
+  }
+
+  private scheduleReturnToIdle(delayMs: number, gen: number): void {
+    this.clearIdleReturnTimer();
+    this.idleReturnTimer = globalThis.setTimeout(() => {
+      this.idleReturnTimer = null;
+      if (gen !== this.generation) return;
+      if (
+        this.ttsPlaying ||
+        this.activeReqId ||
+        this.snapshot.state === "listening" ||
+        this.snapshot.state === "speech_detected" ||
+        this.snapshot.state === "clarifying"
+      ) {
+        return;
+      }
+      this.emit({ state: "idle", micLevel: 0 });
+    }, delayMs);
+  }
+
+  private async refreshContextualApps(): Promise<void> {
+    if (Date.now() - this.appsFetchedAt < 120_000 && this.cachedAppNames.length > 0) return;
+    try {
+      const apps = await desktopBridge.localListApps();
+      this.cachedAppNames = apps
+        .slice(0, 40)
+        .map((a) => a.displayName)
+        .filter(Boolean);
+      this.appsFetchedAt = Date.now();
+    } catch {
+      // Non-fatal
+    }
+  }
+
+  private bindChatStream(): void {
+    void desktopBridge
+      .listenChatStream((chunk) => {
+        if (!this.activeReqId || chunk.requestId !== this.activeReqId) return;
+        const gen = this.generation;
+        if (
+          chunk.event === "tool_start" ||
+          chunk.event === "tool_call" ||
+          chunk.event === "tool_status"
+        ) {
+          const toolName = String(chunk.data?.tool || chunk.data?.name || "capability");
+          this.turnClock?.mark("firstExecutedAction");
+          this.emit({
+            state: "executing",
+            action: {
+              intent: toolName,
+              actionLabel: `Running ${toolName.replace(/_/g, " ")}`,
+              capability: `aoi.${toolName}`,
+              verified: false,
+            },
+          });
+          return;
+        }
+        if (chunk.event === "tool_end" || chunk.event === "tool_result") {
+          const toolName = String(chunk.data?.tool || chunk.data?.name || this.snapshot.action?.intent || "capability");
+          const ok = chunk.data?.ok !== false;
+          this.turnClock?.mark("persistenceConfirm");
+          this.emit({
+            action: {
+              intent: toolName,
+              actionLabel: `${ok ? "Verified" : "Failed"}: ${toolName.replace(/_/g, " ")}`,
+              capability: `aoi.${toolName}`,
+              verified: ok,
+            },
+          });
+          return;
+        }
+        if (chunk.event === "token" || chunk.event === "delta" || chunk.event === "message") {
+          const rawPiece =
+            typeof chunk.data?.delta === "string"
+              ? chunk.data.delta
+              : typeof chunk.data?.text === "string"
+                ? chunk.data.text
+                : typeof chunk.data?.content === "string"
+                  ? chunk.data.content
+                  : "";
+          if (!rawPiece) return;
+          const offset = typeof chunk.data?.offset === "number" ? chunk.data.offset : undefined;
+          const attempt = typeof chunk.data?.attempt === "number" ? chunk.data.attempt : undefined;
+          const piece = this.streamGuard
+            ? this.streamGuard.feedTextChunk(
+                offset !== undefined ? { text: rawPiece, offset, attempt } : rawPiece,
+                gen,
+              )
+            : rawPiece;
+          if (this.streamGuard?.divergedReason) {
+            this.activeReqId = null;
+            this.streamGuard = null;
+            this.emit({ state: "error", errorText: "Stream diverged — halted safely." });
+            return;
+          }
+          if (!piece) return;
+          this.turnClock?.mark("plannerFirstToken");
+          this.turnClock?.mark("firstVisibleResponse");
+          const nextFull = this.snapshot.responseText + piece;
+          this.emit({ responseText: nextFull });
+          if (this.settings.voiceAutoSpeak !== false) {
+            const sentences = this.streamChunker.push(piece);
+            for (const s of sentences) {
+              this.enqueueSpeak(s, gen);
+            }
+          }
+        } else if (chunk.event === "error") {
+          const err = String(chunk.data?.error || "AOI connection failed");
+          this.activeReqId = null;
+          this.streamChunker.reset();
+          this.finalizeTurnClock("error");
+          this.emit({ state: "error", errorText: err });
+          playFridaySfx("error_gentle", this.settings.soundEnabled, this.settings.soundVolume);
+        } else if (chunk.event === "done") {
+          this.activeReqId = null;
+          this.streamGuard = null;
+          if (typeof chunk.data?.thread_id === "string") {
+            this.activeThreadId = chunk.data.thread_id;
+          }
+          if (this.turnClock) {
+            this.turnClock.mark("persistenceConfirm");
+            this.turnClock.mark("firstVisibleResponse");
+          }
+          const leftovers = this.streamChunker.flush();
+          if (leftovers.length > 0 && this.settings.voiceAutoSpeak !== false) {
+            for (const s of leftovers) {
+              this.enqueueSpeak(s, gen);
+            }
+          }
+          const willSpeak = this.settings.voiceAutoSpeak !== false && (this.ttsPlaying || this.ttsQueue.length > 0);
+          if (!willSpeak) {
+            this.finalizeTurnClock("llm_planner");
+            if (this.snapshot.action && !this.snapshot.errorText) {
+              this.emit({
+                state: "completed",
+                action: { ...this.snapshot.action, verified: true },
+              });
+            }
+            this.scheduleReturnToIdle(2200, gen);
+          } else {
+            this.pendingClockRoute = "llm_planner";
+          }
+        }
+      })
+      .then((fn) => {
+        this.unlistenChat = fn;
+      });
+  }
+
+  private finalizeTurnClock(route: VoiceTurnSummary["route"]): void {
+    this.pendingClockRoute = null;
+    if (!this.turnClock) return;
+    if (!this.turnClock.isFinalized()) {
+      voiceClockStore.record(this.turnClock.finish(route));
+    }
+    this.turnClock = null;
+  }
+
+  private stopTtsPlayback(): void {
+    this.streamChunker.reset();
+    this.ttsQueue = [];
+    this.ttsPlaying = false;
+    if (this.currentAudio) {
+      const audio = this.currentAudio;
+      this.currentAudio = null;
+      try {
+        audio.onplaying = null;
+        audio.onended = null;
+        audio.onerror = null;
+        audio.pause();
+        audio.src = "";
+      } catch {}
+    }
+    try {
+      if (typeof window !== "undefined") {
+        window.speechSynthesis?.cancel();
+      }
+    } catch {}
+    if (this.currentPlaybackAbort) {
+      const abort = this.currentPlaybackAbort;
+      this.currentPlaybackAbort = null;
+      abort();
+    }
+  }
+
+  /**
+   * Instant barge-in / interruption: stops TTS, active LLM stream & mic cleanly in < 50ms.
+   */
+  public interrupt(relisten = false): void {
+    this.generation += 1;
+    this.clearIdleReturnTimer();
+    this.streamGuard?.cancel("interrupted");
+    this.streamGuard = null;
+    this.activeReqId = null;
+    this.partialInFlight = false;
+    this.stopTtsPlayback();
+    this.finalizeTurnClock("cancelled");
+    this.stopCaptureHardware();
+    if (relisten) {
+      this.emit({
+        state: "interrupted",
+        partialTranscript: "",
+        errorText: null,
+        clarificationReason: null,
+        micLevel: 0,
+      });
+      void this.startListening();
+    } else {
+      this.emit({
+        state: "idle",
+        partialTranscript: "",
+        responseText: "",
+        errorText: null,
+        clarificationReason: null,
+        micLevel: 0,
+      });
+    }
+  }
+
+  /**
+   * Phase B — Idempotent emergency cancellation (triggered by double-Esc or programmatic abort).
+   * Stops active LLM/planner streams, pending voice actions, TTS playback, mic capture,
+   * and invalidates pending confirmation tokens without falsely rolling back committed actions.
+   */
+  public emergencyCancel(_source = "double_esc"): boolean {
+    const hasWork =
+      this.snapshot.state !== "idle" ||
+      this.activeReqId !== null ||
+      this.capture !== null ||
+      this.ttsPlaying ||
+      this.ttsQueue.length > 0 ||
+      this.currentAudio !== null ||
+      this.pendingConfirmationToken !== null;
+    if (!hasWork) return false;
+
+    this.turnClock?.mark("cancelRequested");
+    this.generation += 1;
+    this.clearIdleReturnTimer();
+    if (this.turnAbort) {
+      try {
+        this.turnAbort.abort();
+      } catch {}
+      this.turnAbort = null;
+    }
+    this.streamGuard?.cancel(_source);
+    this.streamGuard = null;
+    this.activeReqId = null;
+    this.pendingConfirmationToken = null;
+    this.pendingPosClarification = false;
+    this.partialInFlight = false;
+    this.stopTtsPlayback();
+    this.turnClock?.mark("cancelAudioStopped");
+    this.stopCaptureHardware();
+
+    if (this.turnClock) {
+      this.turnClock.mark("cancelCompleted");
+      this.finalizeTurnClock("cancelled");
+    }
+    this.emit({
+      state: "interrupted",
+      partialTranscript: "",
+      provisionalTranscript: "",
+      preparedIntentLabel: null,
+      responseText: "Cancelled.",
+      errorText: null,
+      clarificationReason: null,
+      action: this.snapshot.action
+        ? { ...this.snapshot.action, verified: false, pendingConfirmation: false }
+        : null,
+      micLevel: 0,
+    });
+    soundManager.playEvent("ui.click", this.settings);
+    this.scheduleReturnToIdle(1200, this.generation);
+    return true;
+  }
+
+  /**
+   * Approve a pending Personal OS confirmation token directly from the Shelf UI.
+   */
+  public approvePendingConfirmation(): void {
+    if (!this.pendingConfirmationToken) return;
+    void this.executeInterpretedUtterance("ya", this.generation, 1.0);
+  }
+
+  /**
+   * Reject/cancel a pending Personal OS confirmation token directly from the Shelf UI.
+   */
+  public rejectPendingConfirmation(): void {
+    if (!this.pendingConfirmationToken) return;
+    void this.executeInterpretedUtterance("batal", this.generation, 1.0);
+  }
+
+  /**
+   * Confirm a low-confidence interpreted utterance and execute it immediately.
+   */
+  public confirmClarification(editedText?: string): void {
+    const target = (editedText ?? this.snapshot.finalTranscript).trim();
+    if (!target) return;
+    this.emit({ clarificationReason: null });
+    void this.executeInterpretedUtterance(target, this.generation);
+  }
+
+  /**
+   * Start listening with ultra-responsive 21ms DSP capture, 280ms streaming partials,
+   * and optional silent follow-up turn timeout for continuous ChatGPT-like conversation.
+   */
+  public async startListening(followUpTimeoutMs = 0): Promise<void> {
+    if (!this.settings.permissions.microphone) {
+      this.emit({
+        state: "error",
+        errorText: "Microphone permission is off. Enable it in Tray menu or Settings → Voice.",
+      });
+      return;
+    }
+
+    this.clearIdleReturnTimer();
+    if (this.snapshot.state === "speaking" || this.snapshot.state === "thinking") {
+      this.interrupt(false);
+    } else {
+      this.stopCaptureHardware();
+    }
+
+    void this.refreshContextualApps();
+
+    const myGen = ++this.generation;
+    this.partialInFlight = false;
+    this.partialSeq = 0;
+    this.lastPartialRaw = "";
+    this.listenStartedAt = performance.now();
+    this.firstPartialRecorded = false;
+
+    const provider = this.settings.voiceSttProvider || "cloud_first";
+    const localPartialsSupported = provider === "local";
+    this.emit({
+      state: "listening",
+      voiceMode: this.voiceMode,
+      partialTranscript: "",
+      stableTranscript: "",
+      provisionalTranscript: "",
+      preparedIntentLabel: null,
+      rawTranscript: "",
+      finalTranscript: "",
+      responseText: "",
+      errorText: null,
+      clarificationReason: null,
+      audioWarning: null,
+      micLevel: 0,
+      confidence: null,
+      detectedLanguage: null,
+      firstPartialMs: null,
+      speechEndToFinalMs: null,
+      intentResolveMs: null,
+      usedFallback: false,
+      captureMode: provider === "remote" ? "remote_cloud" : "local_stream",
+    });
+    if (followUpTimeoutMs === 0) {
+      soundManager.playEvent("ui.click", this.settings);
+    }
+
+    const vocab = buildContextualVocabulary(
+      this.cachedAppNames,
+      this.settings.voiceCustomVocab || "",
+    );
+    const lang = this.settings.voiceLang || "auto";
+    this.turnClock = new VoiceTurnClock();
+    this.turnClock.setMetadata({ voiceMode: this.voiceMode });
+    this.turnClock.mark("firstAudioFrame", this.listenStartedAt);
+
+    const capture = new AdaptiveAudioCapture({
+      onLevel: (level, speechActive, diag) => {
+        if (myGen !== this.generation) return;
+        if (speechActive && this.snapshot.state === "listening") {
+          this.turnClock?.mark("firstSpeechDetected");
+        }
+        const nextState: VoiceState =
+          speechActive && this.snapshot.state === "listening"
+            ? "speech_detected"
+            : this.snapshot.state;
+        this.emit({
+          state: nextState,
+          micLevel: level,
+          audioWarning: diag.warning,
+          diagnostics: diag,
+        });
+      },
+      onPartialAudio: (wavBytes) => {
+        // Avoid duplicate cloud HTTP requests on non-streaming cloud STT providers
+        if (myGen !== this.generation || this.partialInFlight || !localPartialsSupported) return;
+        this.partialInFlight = true;
+        const seq = ++this.partialSeq;
+        const b64 = uint8ToBase64(wavBytes);
+        void desktopBridge
+          .voiceSttTranscribe(b64, {
+            lang,
+            hotwords: vocab.hotwords,
+            prompt: vocab.prompt,
+            isPartial: true,
+          })
+          .then((res) => {
+            if (myGen !== this.generation || seq !== this.partialSeq) return;
+            const text = res.text?.trim() || "";
+            if (res.ok && text) {
+              const { stableText, provisionalText, isContinuing } = stabilizePartialTranscript(
+                this.lastPartialRaw,
+                text,
+              );
+              this.lastPartialRaw = text;
+              this.capture?.setContinuationHint(isContinuing);
+              const preparedIntentLabel = previewSpeculativeIntent(stableText || text);
+              const timing = this.capture?.getTimingMetrics();
+              const patch: Partial<VoiceSnapshot> = {
+                partialTranscript: text,
+                stableTranscript: stableText,
+                provisionalTranscript: provisionalText,
+                preparedIntentLabel,
+                detectedLanguage: res.language || null,
+                engineUsed: res.engine || null,
+                deviceUsed: res.device || null,
+              };
+              if (!this.firstPartialRecorded) {
+                this.firstPartialRecorded = true;
+                this.turnClock?.mark("firstPartial");
+                const onsetBase = timing?.firstSpeechAt || this.listenStartedAt;
+                patch.firstPartialMs = Math.round(performance.now() - onsetBase);
+              }
+              this.emit(patch);
+            }
+          })
+          .catch(() => {
+            // Partial streaming is best-effort; final decode handles fallback cleanly
+          })
+          .finally(() => {
+            this.partialInFlight = false;
+          });
+      },
+      onSpeechEnd: (wavBytes, diag) => {
+        if (myGen !== this.generation) return;
+        const timing = this.capture?.getTimingMetrics();
+        const speechEndAt = timing?.lastSpeechAt || performance.now();
+        const endpointAt = timing?.endpointDetectedAt || performance.now();
+        this.turnClock?.mark("speechEnd", speechEndAt);
+        this.turnClock?.mark("speechEndpointDetected", endpointAt);
+        this.capture = null;
+        void this.transcribeFinalClip(myGen, wavBytes, diag, vocab, lang, speechEndAt);
+      },
+      onError: (msg) => {
+        if (myGen !== this.generation) return;
+        this.capture = null;
+        if (msg === "__FOLLOWUP_TIMEOUT__") {
+          this.emit({ state: "idle", micLevel: 0, errorText: null });
+          return;
+        }
+        this.emit({ state: "error", errorText: msg, micLevel: 0 });
+      },
+    });
+
+    this.capture = capture;
+    await capture.start({
+      mode: this.voiceMode,
+      deviceId: this.settings.voiceMicDeviceId || undefined,
+      noiseSuppression: this.settings.voiceNoiseSuppression !== false,
+      partialIntervalMs: this.voiceMode === "command" ? 240 : 320,
+      noSpeechTimeoutMs: followUpTimeoutMs,
+    });
+  }
+
+  private async transcribeFinalClip(
+    myGen: number,
+    wavBytes: Uint8Array,
+    diag: LiveAudioDiagnostics,
+    vocab: { hotwords: string; prompt: string },
+    lang: string,
+    speechEndAt: number,
+  ): Promise<void> {
+    this.emit({
+      state: "transcribing",
+      micLevel: 0,
+      diagnostics: diag,
+      audioWarning: diag.warning,
+    });
+
+    try {
+      const b64 = uint8ToBase64(wavBytes);
+      this.turnClock?.mark("sttRequestSent");
+      const res = await desktopBridge.voiceSttTranscribe(b64, {
+        lang,
+        hotwords: vocab.hotwords,
+        prompt: vocab.prompt,
+        isPartial: false,
+      });
+      if (myGen !== this.generation) return;
+      this.turnClock?.mark("finalTranscript");
+      this.turnClock?.setMetadata({
+        provider: res.engine || "unknown",
+        device: res.device || "unknown",
+        usedFallback: Boolean(res.usedFallback),
+      });
+
+      const speechEndToFinalMs = Math.round(performance.now() - speechEndAt);
+      if (!res.ok || !res.text.trim()) {
+        this.emit({
+          state: "error",
+          errorText:
+            res.error ||
+            diag.warning ||
+            "Didn't catch clear speech — click Speak again or check your microphone.",
+          engineUsed: res.engine || null,
+          deviceUsed: res.device || null,
+          lastLatencyMs: res.latencyMs || null,
+          speechEndToFinalMs,
+        });
+        return;
+      }
+
+      // Phase 5: Two-Layer Separation (rawTranscript verbatim + conservative interpretedTranscript)
+      const tIntent = performance.now();
+      const interpreted = interpretTranscript(
+        res.text,
+        res.confidence,
+        this.settings.voiceCustomVocab || "",
+      );
+      this.turnClock?.mark("intentDecision");
+      const intentResolveMs = Math.max(1, Math.round(performance.now() - tIntent));
+
+      this.emit({
+        rawTranscript: interpreted.rawTranscript,
+        finalTranscript: interpreted.interpretedTranscript,
+        partialTranscript: interpreted.interpretedTranscript,
+        stableTranscript: interpreted.interpretedTranscript,
+        provisionalTranscript: "",
+        preparedIntentLabel: null,
+        confidence: res.confidence,
+        detectedLanguage: res.language || null,
+        engineUsed: res.engine || null,
+        deviceUsed: res.device || null,
+        usedFallback: res.usedFallback,
+        lastLatencyMs: res.latencyMs,
+        speechEndToFinalMs,
+        intentResolveMs,
+      });
+
+      if (interpreted.needsClarification) {
+        this.emit({
+          state: "clarifying",
+          clarificationReason: interpreted.clarificationReason,
+        });
+        return;
+      }
+
+      await this.executeInterpretedUtterance(interpreted.interpretedTranscript, myGen, res.confidence);
+    } catch (err) {
+      if (myGen !== this.generation) return;
+      this.emit({
+        state: "error",
+        errorText: `Speech transcription error: ${String(err)}`,
+      });
+    }
+  }
+
+  public stopListening(): void {
+    if (this.capture) {
+      this.capture.finishNow();
+    }
+  }
+
+  private stopCaptureHardware(): void {
+    if (this.capture) {
+      this.capture.stop(false);
+      this.capture = null;
+    }
+  }
+
+  /**
+   * Public entrypoint for direct transcript execution (used by tests & wake-word triggers).
+   */
+  public async handleTranscript(rawText: string): Promise<void> {
+    const interpreted = interpretTranscript(rawText, 0.95, this.settings.voiceCustomVocab || "");
+    if (!interpreted.interpretedTranscript) return;
+    this.emit({
+      rawTranscript: interpreted.rawTranscript,
+      finalTranscript: interpreted.interpretedTranscript,
+      partialTranscript: interpreted.interpretedTranscript,
+      errorText: null,
+      micLevel: 0,
+    });
+    await this.executeInterpretedUtterance(interpreted.interpretedTranscript, this.generation, 0.95);
+  }
+
+  private async executeSingleLocalAction(
+    routed: ReturnType<typeof classifyIntent>,
+  ): Promise<{ ok: boolean; reply: string }> {
+    if (routed.provider !== "native_local") {
+      return { ok: false, reply: "Requested capability is not available locally." };
+    }
+    if (routed.capabilityId === "local.launch_app") {
+      const res = await desktopBridge.localLaunchApp(routed.query, routed.folderArg);
+      return { ok: res.ok !== false, reply: res.message || (res.ok === false ? `Could not launch ${routed.query}.` : `Launched ${routed.query}.`) };
+    }
+    if (routed.capabilityId === "local.close_app") {
+      const res = await desktopBridge.localCloseApp(routed.query);
+      return { ok: res.ok !== false, reply: res.message || (res.ok === false ? `Could not close ${routed.query}.` : `Closed ${routed.query}.`) };
+    }
+    if (routed.capabilityId === "local.open_url") {
+      const res = await desktopBridge.localOpenUrl(routed.url);
+      return { ok: res.ok !== false, reply: res.message || `Opened ${routed.url}.` };
+    }
+    if (routed.capabilityId === "local.open_folder") {
+      const res = await desktopBridge.localOpenFolder(routed.folder);
+      return { ok: res.ok !== false, reply: res.message || `Opened folder ${routed.folder}.` };
+    }
+    if (routed.capabilityId === "local.media_control") {
+      await desktopBridge.sendMediaCommand(routed.mediaAction);
+      return {
+        ok: true,
+        reply:
+          routed.mediaAction === "next"
+            ? "Skipped to next track."
+            : routed.mediaAction === "previous"
+              ? "Back to previous track."
+              : "Toggled playback.",
+      };
+    }
+    if (routed.capabilityId === "local.set_volume") {
+      await desktopBridge.setSystemVolume(routed.level);
+      return { ok: true, reply: `Volume set to ${routed.level}%.` };
+    }
+    if (routed.capabilityId === "local.set_mute") {
+      await desktopBridge.setSystemMute(routed.muted);
+      return { ok: true, reply: routed.muted ? "System audio muted." : "System audio unmuted." };
+    }
+    if (routed.capabilityId === "local.lock_pc") {
+      await desktopBridge.localLockPc();
+      return { ok: true, reply: "Locking your computer." };
+    }
+    if (routed.capabilityId === "local.take_screenshot") {
+      const saved = await desktopBridge.localTakeScreenshot();
+      return {
+        ok: Boolean(saved),
+        reply: saved ? `Screenshot saved to ${saved.split("\\").pop()}.` : "Screenshot failed.",
+      };
+    }
+    if (routed.capabilityId === "local.device_metrics") {
+      const m = await desktopBridge.getLocalDeviceMetrics();
+      return {
+        ok: true,
+        reply: `CPU ${m.cpuPercent.toFixed(0)}%, RAM ${m.ramUsedGb.toFixed(1)}/${m.ramTotalGb.toFixed(0)} GB.`,
+      };
+    }
+    return { ok: false, reply: "Unsupported local capability." };
+  }
+
+  private async executeInterpretedUtterance(
+    text: string,
+    myGen: number,
+    confidence: number | null = null,
+  ): Promise<void> {
+    if (!text) return;
+    const t0 = performance.now();
+    this.turnAbort = new AbortController();
+    this.emit({ state: "understanding", errorText: null, clarificationReason: null });
+    const decision = evaluateVoiceDecision({
+      text,
+      voiceMode: this.voiceMode,
+      isPartial: false,
+      confidence,
+      hasPendingConfirmation: Boolean(this.pendingConfirmationToken),
+      hasPendingClarification: this.pendingPosClarification,
+      lastActionText: this.lastActionText,
+    });
+    this.turnClock?.mark("intentDecision");
+
+    if (!decision.allowExecution) {
+      if (decision.route === "clarify") {
+        this.emit({
+          state: "clarifying",
+          clarificationReason: "Confidence too low for automatic action — please confirm.",
+          action: {
+            intent: decision.intent,
+            actionLabel: decision.localRoute ? formatActionLabel(decision.localRoute) : "Clarify command",
+            capability: decision.intent,
+            verified: false,
+          },
+        });
+        return;
+      }
+      const reply =
+        decision.localRoute?.capabilityId === "security.blocked_high_risk"
+          ? decision.localRoute.reason
+          : "Siap, tidak ada perubahan yang dilakukan.";
+      if (this.turnClock) {
+        this.turnClock.mark("firstVisibleResponse");
+        this.finalizeTurnClock("deterministic_pos");
+      }
+      this.emit({
+        state: decision.localRoute?.capabilityId === "security.blocked_high_risk" ? "error" : "completed",
+        responseText: decision.localRoute?.capabilityId === "security.blocked_high_risk" ? "" : reply,
+        errorText: decision.localRoute?.capabilityId === "security.blocked_high_risk" ? reply : null,
+        action: {
+          intent: decision.intent,
+          actionLabel:
+            decision.localRoute?.capabilityId === "security.blocked_high_risk"
+              ? "Blocked high-risk action"
+              : "No changes made",
+          capability: decision.intent,
+          verified: decision.localRoute?.capabilityId !== "security.blocked_high_risk",
+        },
+        lastLatencyMs: Math.round(performance.now() - t0),
+      });
+      if (this.settings.voiceAutoSpeak !== false && reply) this.enqueueSpeak(reply, myGen);
+      else this.scheduleReturnToIdle(1800, myGen);
+      return;
+    }
+
+    // ── Cross-Capability Multi-Step Orchestration (Local + Personal OS) ────
+    if (decision.route === "cross_capability_multi" && decision.crossSteps?.length) {
+      const steps: ActionStepFeedback[] = decision.crossSteps.map((s) => ({
+        label:
+          s.decision.route === "native_local" && s.decision.localRoute
+            ? formatActionLabel(s.decision.localRoute)
+            : `Personal OS: ${s.text.slice(0, 28)}`,
+        status: "pending",
+      }));
+      this.lastTurnWasConversational = false;
+      this.turnClock?.mark("firstValidatedAction");
+      this.emit({
+        state: "executing",
+        action: {
+          intent: "cross_capability.multi_step",
+          actionLabel: `Running ${steps.length} orchestrated steps`,
+          capability: "cross_capability.multi_step",
+          verified: false,
+          steps: [...steps],
+        },
+      });
+      const replies: string[] = [];
+      let completedCount = 0;
+      let failedIdx = -1;
+      let pausedForConfirmation = false;
+
+      for (let i = 0; i < decision.crossSteps.length; i += 1) {
+        if (myGen !== this.generation) return;
+        const item = decision.crossSteps[i];
+        steps[i] = { ...steps[i], status: "running" };
+        this.emit({
+          state: "executing",
+          action: {
+            intent: "cross_capability.multi_step",
+            actionLabel: steps[i].label,
+            capability: item.decision.intent,
+            verified: false,
+            steps: [...steps],
+          },
+        });
+        this.turnClock?.mark("firstExecutedAction");
+        try {
+          if (item.decision.route === "native_local" && item.decision.localRoute) {
+            const res = await this.executeSingleLocalAction(item.decision.localRoute);
+            if (myGen !== this.generation) return;
+            if (res.ok) {
+              steps[i] = { ...steps[i], status: "done", detail: res.reply };
+              replies.push(res.reply);
+              completedCount += 1;
+            } else {
+              steps[i] = { ...steps[i], status: "failed", detail: res.reply };
+              replies.push(res.reply);
+              failedIdx = i;
+              break;
+            }
+          } else if (item.decision.route === "deterministic_pos") {
+            const nlRes = await desktopBridge.aoiPost<{
+              ok?: boolean;
+              handled?: boolean;
+              requires_confirmation?: boolean;
+              confirmation_token?: string;
+              summary?: string;
+              error?: string;
+              message?: string;
+            }>("/api/os/nl", {
+              text: item.text,
+              thread_id: this.activeThreadId || "desktop-voice",
+              client_surface: "desktop_voice",
+            });
+            if (myGen !== this.generation) return;
+            if (nlRes?.requires_confirmation && nlRes.confirmation_token) {
+              this.pendingConfirmationToken = nlRes.confirmation_token;
+              steps[i] = { ...steps[i], status: "pending", detail: "Approval required" };
+              pausedForConfirmation = true;
+              const confirmPrompt = nlRes.summary || "Confirm this Personal OS action?";
+              this.emit({
+                state: "awaiting_confirmation",
+                responseText: `${completedCount > 0 ? `Completed ${completedCount} step(s). ` : ""}${confirmPrompt}`,
+                action: {
+                  intent: "cross_capability.multi_step",
+                  actionLabel: "Approval required for next step",
+                  capability: "personal_os.nl",
+                  verified: false,
+                  pendingConfirmation: true,
+                  steps: [...steps],
+                },
+                lastLatencyMs: Math.round(performance.now() - t0),
+              });
+              break;
+            }
+            const ok = nlRes?.ok !== false && nlRes?.handled !== false;
+            const rep = ok
+              ? nlRes?.summary || "Personal OS updated."
+              : nlRes?.message || nlRes?.error || "Personal OS step failed.";
+            if (ok) {
+              steps[i] = { ...steps[i], status: "done", detail: rep };
+              replies.push(rep);
+              completedCount += 1;
+              window.dispatchEvent(new CustomEvent("friday-tasks-updated"));
+            } else {
+              steps[i] = { ...steps[i], status: "failed", detail: rep };
+              replies.push(rep);
+              failedIdx = i;
+              break;
+            }
+          }
+        } catch (err) {
+          steps[i] = { ...steps[i], status: "failed", detail: String(err) };
+          replies.push(String(err));
+          failedIdx = i;
+          break;
+        }
+      }
+
+      if (pausedForConfirmation) return;
+      if (failedIdx >= 0) {
+        for (let j = failedIdx + 1; j < steps.length; j += 1) {
+          steps[j] = { ...steps[j], status: "skipped" };
+        }
+      }
+      const allOk = failedIdx < 0;
+      const elapsed = Math.round(performance.now() - t0);
+      const summary = allOk
+        ? replies.join(" ")
+        : `Completed ${completedCount}/${steps.length} steps. Stopped at: ${steps[failedIdx].label} (${steps[failedIdx].detail || "failed"}).`;
+      if (this.turnClock) {
+        this.turnClock.mark("persistenceConfirm");
+        this.turnClock.mark("firstVisibleResponse");
+      }
+      this.emit({
+        state: allOk ? "completed" : "error",
+        responseText: allOk ? summary : "",
+        errorText: allOk ? null : summary,
+        action: {
+          intent: "cross_capability.multi_step",
+          actionLabel: allOk ? `Completed ${steps.length} steps` : `Partial (${completedCount}/${steps.length} done)`,
+          capability: "cross_capability.multi_step",
+          verified: allOk,
+          steps: [...steps],
+        },
+        lastLatencyMs: elapsed,
+      });
+      if (allOk) soundManager.playEvent("todo.complete", this.settings);
+      if (this.settings.voiceAutoSpeak !== false && summary) {
+        this.pendingClockRoute = allOk ? "deterministic_pos" : "error";
+        this.enqueueSpeak(summary, myGen);
+      } else {
+        this.finalizeTurnClock(allOk ? "deterministic_pos" : "error");
+        this.scheduleReturnToIdle(2400, myGen);
+      }
+      return;
+    }
+
+    // ── Browser Multi-Tab Workflow (Verified Ordered Opening) ──────────────
+    if (
+      decision.route === "native_local" &&
+      decision.localRoute?.provider === "native_local" &&
+      decision.localRoute.capabilityId === "local.open_browser_tabs"
+    ) {
+      const flow = decision.localRoute;
+      const steps: ActionStepFeedback[] = [
+        ...(flow.browser ? [{ label: `Launch ${flow.browser}`, status: "pending" as const }] : []),
+        ...flow.tabs.map((tab) => ({ label: tab.label, status: "pending" as const })),
+      ];
+      this.lastTurnWasConversational = false;
+      this.turnClock?.mark("firstValidatedAction");
+      this.emit({
+        state: "executing",
+        action: {
+          intent: "local.open_browser_tabs",
+          actionLabel: formatActionLabel(flow),
+          capability: "local.open_browser_tabs",
+          verified: false,
+          steps: [...steps],
+        },
+      });
+      let stepIdx = 0;
+      let openedCount = 0;
+      let failedDetail: string | null = null;
+
+      if (flow.browser) {
+        steps[stepIdx] = { ...steps[stepIdx], status: "running" };
+        this.emit({
+          state: "executing",
+          action: {
+            intent: "local.open_browser_tabs",
+            actionLabel: `Launching ${flow.browser}`,
+            capability: "local.launch_app",
+            verified: false,
+            steps: [...steps],
+          },
+        });
+        this.turnClock?.mark("firstExecutedAction");
+        try {
+          const bRes = await desktopBridge.localLaunchApp(flow.browser);
+          if (myGen !== this.generation) return;
+          if (bRes.ok === false) {
+            steps[stepIdx] = { ...steps[stepIdx], status: "failed", detail: bRes.message };
+            failedDetail = bRes.message || `Could not launch ${flow.browser}.`;
+          } else {
+            steps[stepIdx] = { ...steps[stepIdx], status: "done" };
+          }
+        } catch (err) {
+          steps[stepIdx] = { ...steps[stepIdx], status: "failed", detail: String(err) };
+          failedDetail = String(err);
+        }
+        stepIdx += 1;
+      }
+
+      if (!failedDetail) {
+        for (const tab of flow.tabs) {
+          if (myGen !== this.generation) return;
+          steps[stepIdx] = { ...steps[stepIdx], status: "running" };
+          this.emit({
+            state: "executing",
+            action: {
+              intent: "local.open_browser_tabs",
+              actionLabel: `Opening ${tab.label}`,
+              capability: "local.open_url",
+              verified: false,
+              steps: [...steps],
+            },
+          });
+          this.turnClock?.mark("firstExecutedAction");
+          try {
+            const tRes = await desktopBridge.localOpenUrl(tab.url);
+            if (myGen !== this.generation) return;
+            if (tRes.ok === false) {
+              steps[stepIdx] = { ...steps[stepIdx], status: "failed", detail: tRes.message };
+              failedDetail = `Failed opening ${tab.label}: ${tRes.message}`;
+              break;
+            }
+            steps[stepIdx] = { ...steps[stepIdx], status: "done" };
+            openedCount += 1;
+          } catch (err) {
+            steps[stepIdx] = { ...steps[stepIdx], status: "failed", detail: String(err) };
+            failedDetail = `Failed opening ${tab.label}: ${String(err)}`;
+            break;
+          }
+          stepIdx += 1;
+        }
+      }
+
+      if (failedDetail) {
+        for (let j = stepIdx; j < steps.length; j += 1) {
+          if (steps[j].status === "pending") steps[j] = { ...steps[j], status: "skipped" };
+        }
+      }
+
+      const allOk = !failedDetail && openedCount === flow.tabs.length;
+      const elapsed = Math.round(performance.now() - t0);
+      const labels = flow.tabs.map((t) => t.label).join(", ");
+      const summary = allOk
+        ? `Opened ${openedCount} tabs${flow.browser ? ` in ${flow.browser}` : ""}: ${labels}.`
+        : `Opened ${openedCount}/${flow.tabs.length} tabs. ${failedDetail}`;
+      if (this.turnClock) {
+        this.turnClock.mark("persistenceConfirm");
+        this.turnClock.mark("firstVisibleResponse");
+      }
+      this.emit({
+        state: allOk ? "completed" : "error",
+        responseText: allOk ? summary : "",
+        errorText: allOk ? null : summary,
+        action: {
+          intent: "local.open_browser_tabs",
+          actionLabel: allOk
+            ? `Opened ${openedCount} tabs`
+            : `Partial (${openedCount}/${flow.tabs.length} tabs)`,
+          capability: "local.open_browser_tabs",
+          verified: allOk,
+          steps: [...steps],
+        },
+        lastLatencyMs: elapsed,
+      });
+      if (allOk) soundManager.playEvent("todo.complete", this.settings);
+      if (this.settings.voiceAutoSpeak !== false && summary) {
+        this.pendingClockRoute = allOk ? "native_local" : "error";
+        this.enqueueSpeak(summary, myGen);
+      } else {
+        this.finalizeTurnClock(allOk ? "native_local" : "error");
+        this.scheduleReturnToIdle(2400, myGen);
+      }
+      return;
+    }
+
+    // ── Spotify Play / Queue Workflow (Honest Native Launch + API/Node Guard) ─
+    if (
+      decision.route === "native_local" &&
+      decision.localRoute?.provider === "native_local" &&
+      decision.localRoute.capabilityId === "local.spotify_workflow"
+    ) {
+      const flow = decision.localRoute;
+      const steps: ActionStepFeedback[] = [
+        { label: "Launch Spotify", status: "running" },
+        ...(flow.playQuery ? [{ label: `Play: ${flow.playQuery}`, status: "pending" as const }] : []),
+        ...(flow.queueQuery ? [{ label: `Queue: ${flow.queueQuery}`, status: "pending" as const }] : []),
+      ];
+      this.lastTurnWasConversational = false;
+      this.turnClock?.mark("firstValidatedAction");
+      this.turnClock?.mark("firstExecutedAction");
+      this.emit({
+        state: "executing",
+        action: {
+          intent: "local.spotify_workflow",
+          actionLabel: "Launching Spotify",
+          capability: "local.spotify_workflow",
+          verified: false,
+          steps: [...steps],
+        },
+      });
+      const launchRes = await desktopBridge.localLaunchApp("Spotify").catch((err) => ({
+        ok: false,
+        message: String(err),
+      }));
+      if (myGen !== this.generation) return;
+      if (launchRes.ok === false) {
+        steps[0] = { ...steps[0], status: "failed", detail: launchRes.message };
+        for (let j = 1; j < steps.length; j += 1) steps[j] = { ...steps[j], status: "skipped" };
+        this.finalizeTurnClock("error");
+        this.emit({
+          state: "error",
+          errorText: `Could not launch Spotify: ${launchRes.message}`,
+          action: {
+            intent: "local.spotify_workflow",
+            actionLabel: "Spotify launch failed",
+            capability: "local.spotify_workflow",
+            verified: false,
+            steps: [...steps],
+          },
+          lastLatencyMs: Math.round(performance.now() - t0),
+        });
+        return;
+      }
+
+      steps[0] = { ...steps[0], status: "done" };
+      // Windows GSMTC only supports play/pause/next/prev — NOT verified track search or queue insertion.
+      // Never pretend keyboard input succeeded; report the exact capability limitation honestly!
+      for (let j = 1; j < steps.length; j += 1) {
+        steps[j] = { ...steps[j], status: "skipped", detail: "Requires Spotify API or OpenClaw node" };
+      }
+      const requestedActions = [
+        flow.playQuery ? `play "${flow.playQuery}"` : null,
+        flow.queueQuery ? `queue "${flow.queueQuery}"` : null,
+      ]
+        .filter(Boolean)
+        .join(" and ");
+      const honestMsg = `Launched Spotify. Verified track selection (${requestedActions}) is not yet connected — Windows media controls only support play/pause/skip, and Spotify Web API / OpenClaw UI automation is not configured.`;
+      if (this.turnClock) {
+        this.turnClock.mark("persistenceConfirm");
+        this.turnClock.mark("firstVisibleResponse");
+      }
+      this.emit({
+        state: "completed",
+        responseText: honestMsg,
+        action: {
+          intent: "local.spotify_workflow",
+          actionLabel: "Spotify launched (track/queue unavailable)",
+          capability: "local.spotify_workflow",
+          verified: false,
+          steps: [...steps],
+        },
+        lastLatencyMs: Math.round(performance.now() - t0),
+      });
+      if (this.settings.voiceAutoSpeak !== false) {
+        this.pendingClockRoute = "native_local";
+        this.enqueueSpeak(honestMsg, myGen);
+      } else {
+        this.finalizeTurnClock("native_local");
+        this.scheduleReturnToIdle(2800, myGen);
+      }
+      return;
+    }
+
+    // ── Multi-Step Local Fast Path (Ordered, Stop-on-Failure, Verified) ─────
+    if (decision.route === "native_local_multi" && decision.compoundLocalSteps?.length) {
+      const steps: ActionStepFeedback[] = decision.compoundLocalSteps.map((s) => ({
+        label: formatActionLabel(s),
+        status: "pending",
+      }));
+      this.lastTurnWasConversational = false;
+      this.turnClock?.mark("firstValidatedAction");
+      this.emit({
+        state: "executing",
+        action: {
+          intent: "local.multi_step",
+          actionLabel: `Running ${steps.length} local steps`,
+          capability: "local.multi_step",
+          verified: false,
+          steps: [...steps],
+        },
+      });
+      const replies: string[] = [];
+      let completedCount = 0;
+      let failedIdx = -1;
+      for (let i = 0; i < decision.compoundLocalSteps.length; i += 1) {
+        if (myGen !== this.generation) return;
+        steps[i] = { ...steps[i], status: "running" };
+        this.emit({
+          state: "executing",
+          action: {
+            intent: "local.multi_step",
+            actionLabel: steps[i].label,
+            capability: decision.compoundLocalSteps[i].capabilityId,
+            verified: false,
+            steps: [...steps],
+          },
+        });
+        this.turnClock?.mark("firstExecutedAction");
+        try {
+          const res = await this.executeSingleLocalAction(decision.compoundLocalSteps[i]);
+          if (myGen !== this.generation) return;
+          if (res.ok) {
+            steps[i] = { ...steps[i], status: "done", detail: res.reply };
+            replies.push(res.reply);
+            completedCount += 1;
+          } else {
+            steps[i] = { ...steps[i], status: "failed", detail: res.reply };
+            replies.push(res.reply);
+            failedIdx = i;
+            break;
+          }
+        } catch (err) {
+          steps[i] = { ...steps[i], status: "failed", detail: String(err) };
+          replies.push(String(err));
+          failedIdx = i;
+          break;
+        }
+      }
+      if (failedIdx >= 0) {
+        for (let j = failedIdx + 1; j < steps.length; j += 1) {
+          steps[j] = { ...steps[j], status: "skipped" };
+        }
+      }
+      const allOk = failedIdx < 0;
+      if (allOk) this.lastActionText = text;
+      const elapsed = Math.round(performance.now() - t0);
+      const summary = allOk
+        ? replies.join(" ")
+        : `Completed ${completedCount}/${steps.length} steps. Stopped at: ${steps[failedIdx].label} (${steps[failedIdx].detail || "failed"}).`;
+      if (this.turnClock) {
+        this.turnClock.mark("persistenceConfirm");
+        this.turnClock.mark("firstVisibleResponse");
+      }
+      this.emit({
+        state: allOk ? "completed" : "error",
+        responseText: allOk ? summary : "",
+        errorText: allOk ? null : summary,
+        action: {
+          intent: "local.multi_step",
+          actionLabel: allOk ? `Completed ${steps.length} actions` : `Partial (${completedCount}/${steps.length} done)`,
+          capability: "local.multi_step",
+          verified: allOk,
+          steps: [...steps],
+        },
+        lastLatencyMs: elapsed,
+      });
+      if (allOk) soundManager.playEvent("todo.complete", this.settings);
+      if (this.settings.voiceAutoSpeak !== false && summary) {
+        this.pendingClockRoute = allOk ? "native_local" : "error";
+        this.enqueueSpeak(summary, myGen);
+      } else {
+        this.finalizeTurnClock(allOk ? "native_local" : "error");
+        this.scheduleReturnToIdle(2400, myGen);
+      }
+      return;
+    }
+
+    // ── Local Fast Path (Zero LLM / Zero OpenClaw — Verified!) ─────────────
+    if (decision.route === "native_local" && decision.localRoute && decision.localRoute.provider === "native_local") {
+      const routed = decision.localRoute;
+      const actionLabel = formatActionLabel(routed);
+      this.lastTurnWasConversational = false;
+      this.turnClock?.mark("firstValidatedAction");
+      this.emit({
+        state: "executing",
+        clarificationReason: null,
+        action: {
+          intent: routed.capabilityId,
+          actionLabel,
+          capability: routed.capabilityId,
+          verified: false,
+        },
+      });
+      try {
+        this.turnClock?.mark("firstExecutedAction");
+        const { ok, reply } = await this.executeSingleLocalAction(routed);
+        const elapsed = Math.round(performance.now() - t0);
+        if (myGen !== this.generation) return;
+        if (ok) this.lastActionText = text;
+        if (this.turnClock) {
+          this.turnClock.mark("persistenceConfirm");
+          this.turnClock.mark("firstVisibleResponse");
+        }
+        this.emit({
+          state: ok ? "completed" : "error",
+          responseText: ok ? reply : "",
+          errorText: ok ? null : reply,
+          action: {
+            intent: routed.capabilityId,
+            actionLabel,
+            capability: routed.capabilityId,
+            verified: ok,
+          },
+          lastLatencyMs: elapsed,
+        });
+        if (ok) soundManager.playEvent("todo.complete", this.settings);
+        if (this.settings.voiceAutoSpeak !== false && reply) {
+          this.pendingClockRoute = ok ? "native_local" : "error";
+          this.enqueueSpeak(reply, myGen);
+        } else {
+          this.finalizeTurnClock(ok ? "native_local" : "error");
+          this.scheduleReturnToIdle(2000, myGen);
+        }
+      } catch (err) {
+        if (myGen !== this.generation) return;
+        this.finalizeTurnClock("error");
+        this.emit({
+          state: "error",
+          errorText: String(err),
+          action: {
+            intent: routed.capabilityId,
+            actionLabel,
+            capability: routed.capabilityId,
+            verified: false,
+          },
+        });
+      }
+      return;
+    }
+
+    // ── Pending Confirmation Follow-up (Bound Single-Use Token) ───────────────
+    if (decision.route === "cancel_pending" && this.pendingConfirmationToken) {
+      this.pendingConfirmationToken = null;
+      const reply = "Sip, aksi dibatalkan.";
+      if (this.turnClock) {
+        this.turnClock.mark("firstVisibleResponse");
+        this.finalizeTurnClock("cancelled");
+      }
+      this.emit({
+        state: "cancelled",
+        responseText: reply,
+        action: {
+          intent: "cancel_confirmation",
+          actionLabel: "Action cancelled",
+          capability: "personal_os.confirm",
+          verified: true,
+          pendingConfirmation: false,
+        },
+      });
+      if (this.settings.voiceAutoSpeak !== false) this.enqueueSpeak(reply, myGen);
+      else this.scheduleReturnToIdle(2000, myGen);
+      return;
+    }
+    if (decision.route === "confirm_pending" && this.pendingConfirmationToken) {
+      const tok = this.pendingConfirmationToken;
+      this.pendingConfirmationToken = null;
+      this.emit({
+        state: "executing",
+        action: {
+          intent: "confirm_token",
+          actionLabel: "Executing confirmed action",
+          capability: "personal_os.confirm",
+          verified: false,
+          pendingConfirmation: false,
+        },
+      });
+      try {
+        this.turnClock?.mark("firstValidatedAction");
+        this.turnClock?.mark("firstExecutedAction");
+        const cRes = await desktopBridge.aoiPost<{
+          ok?: boolean;
+          handled?: boolean;
+          summary?: string;
+          message?: string;
+          error?: string;
+        }>("/api/os/nl", {
+          text,
+          thread_id: this.activeThreadId || "desktop-voice",
+          client_surface: "desktop_voice",
+          confirmation_token: tok,
+        });
+        if (myGen === this.generation) {
+          const ok = cRes?.ok !== false;
+          const reply = ok
+            ? cRes?.summary || "Berhasil dikonfirmasi."
+            : cRes?.message || cRes?.error || "Konfirmasi gagal atau kedaluwarsa.";
+          if (this.turnClock) {
+            this.turnClock.mark("persistenceConfirm");
+            this.turnClock.mark("firstVisibleResponse");
+          }
+          this.emit({
+            state: ok ? "completed" : "error",
+            responseText: ok ? reply : "",
+            errorText: ok ? null : reply,
+            action: {
+              intent: "confirm_token",
+              actionLabel: ok ? "Confirmed action completed" : "Confirmation failed",
+              capability: "personal_os.confirm",
+              verified: ok,
+              pendingConfirmation: false,
+            },
+          });
+          if (ok) {
+            window.dispatchEvent(new CustomEvent("friday-tasks-updated"));
+            soundManager.playEvent("todo.complete", this.settings);
+          }
+          if (this.settings.voiceAutoSpeak !== false && reply) {
+            this.pendingClockRoute = ok ? "deterministic_pos" : "error";
+            this.enqueueSpeak(reply, myGen);
+          } else {
+            this.finalizeTurnClock(ok ? "deterministic_pos" : "error");
+            this.scheduleReturnToIdle(2200, myGen);
+          }
+          return;
+        }
+      } catch {
+        // Fall through if offline
+      }
+    }
+
+    // ── Fast Canonical Personal OS & Task NL Path (Zero LLM!) ───────────────
+    if (decision.route === "deterministic_pos") {
+      this.emit({
+        state: "executing",
+        action: {
+          intent: decision.intent,
+          actionLabel:
+            decision.intent === "personal_os_read"
+              ? "Checking Personal OS"
+              : decision.intent === "personal_os_risky_mutation"
+                ? "Preparing Personal OS change"
+                : "Updating Personal OS",
+          capability: "personal_os.nl",
+          verified: false,
+        },
+      });
+      try {
+        const nlRes = await desktopBridge.aoiPost<{
+          ok?: boolean;
+          handled?: boolean;
+          needs_clarification?: boolean;
+          requires_confirmation?: boolean;
+          confirmation_token?: string;
+          clarification_question?: string;
+          summary?: string;
+          error?: string;
+          message?: string;
+        }>("/api/os/nl", {
+          text,
+          thread_id: this.activeThreadId || "desktop-voice",
+          client_surface: "desktop_voice",
+        });
+        if (nlRes?.handled && myGen === this.generation) {
+          const ok = nlRes.ok !== false;
+          const awaitingConfirm = Boolean(ok && nlRes.requires_confirmation && nlRes.confirmation_token);
+          const needsClarify = Boolean(ok && nlRes.needs_clarification);
+          this.pendingPosClarification = needsClarify;
+          if (awaitingConfirm && nlRes.confirmation_token) {
+            this.pendingConfirmationToken = nlRes.confirmation_token;
+          } else {
+            this.pendingConfirmationToken = null;
+          }
+          const reply = !ok
+            ? nlRes.message || nlRes.error || "Gagal memproses permintaan."
+            : needsClarify
+              ? nlRes.clarification_question || "Boleh diperjelas jadwalnya?"
+              : nlRes.summary || "Berhasil diproses.";
+          const elapsed = Math.round(performance.now() - t0);
+          this.lastTurnWasConversational = Boolean(needsClarify || awaitingConfirm);
+          if (this.turnClock) {
+            this.turnClock.mark("firstValidatedAction");
+            this.turnClock.mark("firstExecutedAction");
+            this.turnClock.mark("persistenceConfirm");
+            this.turnClock.mark("firstVisibleResponse");
+          }
+          const nextState: VoiceState = !ok
+            ? "error"
+            : awaitingConfirm
+              ? "awaiting_confirmation"
+              : needsClarify
+                ? "clarifying"
+                : "completed";
+          this.emit({
+            state: nextState,
+            responseText: ok ? reply : "",
+            errorText: ok ? null : reply,
+            clarificationReason: needsClarify ? reply : null,
+            action: {
+              intent: decision.intent,
+              actionLabel: awaitingConfirm
+                ? "Approval required"
+                : needsClarify
+                  ? "Needs clarification"
+                  : ok
+                    ? "Personal OS updated"
+                    : "Personal OS failed",
+              capability: "personal_os.nl",
+              verified: ok && !awaitingConfirm && !needsClarify,
+              pendingConfirmation: awaitingConfirm,
+            },
+            lastLatencyMs: elapsed,
+          });
+          if (ok && !needsClarify && !awaitingConfirm) {
+            window.dispatchEvent(new CustomEvent("friday-tasks-updated"));
+            soundManager.playEvent("todo.complete", this.settings);
+          }
+          if (this.settings.voiceAutoSpeak !== false && reply) {
+            this.pendingClockRoute = ok ? "deterministic_pos" : "error";
+            this.enqueueSpeak(reply, myGen);
+          } else if (!awaitingConfirm && !needsClarify) {
+            this.finalizeTurnClock(ok ? "deterministic_pos" : "error");
+            this.scheduleReturnToIdle(2200, myGen);
+          }
+          return;
+        }
+      } catch {
+        // Graceful fallback to AOI Chat if VPS hasn't deployed /api/os/nl yet
+      }
+    }
+
+    // ── Local Hardware Diagnosis -> Gather Real Telemetry Before AOI Reasoning ─
+    let llmContent = text;
+    let initialAction: ActionFeedback | null = null;
+    if (decision.route === "local_diagnose_then_llm") {
+      this.emit({
+        state: "executing",
+        responseText: "",
+        clarificationReason: null,
+        action: {
+          intent: "local.device_diagnosis",
+          actionLabel: "Gathering local PC metrics",
+          capability: "local.device_metrics",
+          verified: false,
+        },
+      });
+      try {
+        const m = await desktopBridge.getLocalDeviceMetrics();
+        if (myGen !== this.generation) return;
+        const summaryLine = `CPU ${m.cpuPercent.toFixed(0)}%, RAM ${m.ramUsedGb.toFixed(1)}/${m.ramTotalGb.toFixed(0)} GB`;
+        llmContent = `${text}\n\n[Live Local Windows Telemetry: ${summaryLine}]`;
+        initialAction = {
+          intent: "local.device_diagnosis",
+          actionLabel: `Diagnosing (${summaryLine})`,
+          capability: "local.device_diagnosis",
+          verified: true,
+        };
+      } catch {
+        initialAction = {
+          intent: "local.device_diagnosis",
+          actionLabel: "Diagnosing device issue",
+          capability: "local.device_diagnosis",
+          verified: false,
+        };
+      }
+    } else if (decision.intent === "aoi.web_search" && decision.localRoute) {
+      initialAction = {
+        intent: "aoi.web_search",
+        actionLabel: formatActionLabel(decision.localRoute),
+        capability: "aoi.web_search",
+        verified: false,
+      };
+    }
+
+    // ── AOI Intelligence Path (Canonical Shared Thread + Streaming TTS) ─────
+    this.lastTurnWasConversational = true;
+    this.emit({
+      state: initialAction ? "executing" : "thinking",
+      responseText: "",
+      clarificationReason: null,
+      action: initialAction,
+    });
+    this.streamChunker.reset();
+    const reqId = `voice-${Date.now()}`;
+    this.activeReqId = reqId;
+    this.streamGuard?.cancel("superseded_by_new_turn");
+    this.streamGuard = new ActionStreamGuard(reqId, myGen, this.turnClock ?? undefined);
+    if (!this.activeThreadId) {
+      try {
+        const res = await desktopBridge.aoiGet<{ threads?: Array<{ id: string }> }>("/api/chat/threads?limit=1");
+        this.activeThreadId = res?.threads?.[0]?.id || `thr-voice-${Date.now()}`;
+      } catch {
+        this.activeThreadId = `thr-voice-${Date.now()}`;
+      }
+    }
+    try {
+      await desktopBridge.aoiChatStream(
+        reqId,
+        [{ role: "user", content: llmContent }],
+        this.activeThreadId,
+        undefined,
+        "desktop_notch",
+      );
+      if (myGen === this.generation) {
+        this.emit({ lastLatencyMs: Math.round(performance.now() - t0) });
+      }
+    } catch (err) {
+      this.activeReqId = null;
+      if (myGen !== this.generation) return;
+      this.finalizeTurnClock("error");
+      this.emit({
+        state: "error",
+        errorText: `AOI unreachable: ${String(err)}`,
+        action: initialAction ? { ...initialAction, verified: false } : null,
+      });
+    }
+  }
+
+  private enqueueSpeak(sentence: string, gen: number): void {
+    const clean = normalizeForSpeech(sentence);
+    if (!clean || gen !== this.generation) return;
+    const clock = this.turnClock;
+    clock?.mark("firstSpeakableSentence");
+    clock?.mark("ttsRequestStart");
+    const promise = desktopBridge
+      .aoiVoiceTts(clean, this.settings.voiceLang || "auto", this.settings.voiceId, this.settings.voiceRate || 1.04)
+      .catch(() => null);
+    this.ttsQueue.push({ gen, promise, fallbackText: clean, clock });
+    if (!this.ttsPlaying) {
+      void this.pumpTtsQueue();
+    }
+  }
+
+  private async pumpTtsQueue(): Promise<void> {
+    this.ttsPlaying = true;
+    let lastGen = this.generation;
+    let prevChunkEndedAt: number | null = null;
+    while (this.ttsQueue.length > 0) {
+      const next = this.ttsQueue.shift()!;
+      lastGen = next.gen;
+      if (next.gen !== this.generation) {
+        this.ttsQueue = [];
+        break;
+      }
+      if (
+        this.snapshot.state !== "awaiting_confirmation" &&
+        this.snapshot.state !== "completed" &&
+        this.snapshot.state !== "error" &&
+        this.snapshot.state !== "cancelled"
+      ) {
+        this.emit({ state: "speaking" });
+      }
+      const dataUrl = await next.promise;
+      if (next.gen !== this.generation) {
+        this.ttsQueue = [];
+        break;
+      }
+
+      if (dataUrl) {
+        next.clock?.mark("firstAudioChunk");
+        const played = await this.playAudioDataUrl(dataUrl, next.gen, next.clock, prevChunkEndedAt);
+        if (!played && next.gen === this.generation) {
+          await this.speakOfflineFallback(next.fallbackText, next.gen, next.clock, prevChunkEndedAt);
+        }
+      } else {
+        await this.speakOfflineFallback(next.fallbackText, next.gen, next.clock, prevChunkEndedAt);
+      }
+
+      if (next.gen !== this.generation) {
+        this.ttsQueue = [];
+        break;
+      }
+      prevChunkEndedAt = performance.now();
+    }
+    this.ttsPlaying = false;
+    if (!this.activeReqId && lastGen === this.generation) {
+      if (this.turnClock && this.pendingClockRoute) {
+        this.turnClock.mark("speechComplete");
+        this.finalizeTurnClock(this.pendingClockRoute);
+      }
+      if (
+        this.snapshot.state === "speaking" ||
+        this.snapshot.state === "completed" ||
+        this.snapshot.state === "cancelled"
+      ) {
+        if (
+          this.voiceMode === "conversation" &&
+          this.lastTurnWasConversational &&
+          this.settings.permissions.microphone
+        ) {
+          // Conversation Mode: natural follow-up window (4.5s silent timeout)
+          this.lastTurnWasConversational = false;
+          void this.startListening(4500);
+        } else {
+          this.scheduleReturnToIdle(1800, lastGen);
+        }
+      }
+    }
+  }
+
+  private playAudioDataUrl(
+    dataUrl: string,
+    gen: number,
+    clock: VoiceTurnClock | null,
+    prevChunkEndedAt: number | null,
+  ): Promise<boolean> {
+    return new Promise((resolve) => {
+      if (gen !== this.generation || typeof Audio === "undefined") {
+        resolve(false);
+        return;
+      }
+      const audio = new Audio(dataUrl);
+      audio.volume = Math.max(0, Math.min(1, this.settings.voiceVolume ?? 0.92));
+      this.currentAudio = audio;
+      let settled = false;
+      let startedAudible = false;
+
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        audio.onplaying = null;
+        audio.onended = null;
+        audio.onerror = null;
+        if (this.currentAudio === audio) this.currentAudio = null;
+        if (this.currentPlaybackAbort === abortFn) this.currentPlaybackAbort = null;
+        resolve(ok);
+      };
+
+      const abortFn = () => finish(true);
+      this.currentPlaybackAbort = abortFn;
+
+      audio.onplaying = () => {
+        if (gen !== this.generation) {
+          try {
+            audio.pause();
+            audio.src = "";
+          } catch {}
+          finish(true);
+          return;
+        }
+        startedAudible = true;
+        if (prevChunkEndedAt !== null) {
+          clock?.recordChunkGap(performance.now() - prevChunkEndedAt);
+        }
+        clock?.setMetadata({ ttsProvider: "edge" });
+        // Mark firstSpokenResponse ONLY when audible playback actually begins
+        clock?.mark("firstSpokenResponse");
+      };
+      audio.onended = () => finish(true);
+      audio.onerror = () => finish(startedAudible);
+
+      void Promise.resolve(audio.play())
+        .then(() => {
+          if (gen !== this.generation) {
+            try {
+              audio.pause();
+              audio.src = "";
+            } catch {}
+            finish(true);
+          }
+        })
+        .catch(() => finish(false));
+    });
+  }
+
+  private speakOfflineFallback(
+    text: string,
+    gen: number,
+    clock: VoiceTurnClock | null,
+    prevChunkEndedAt: number | null,
+  ): Promise<void> {
+    return new Promise((resolve) => {
+      if (gen !== this.generation || typeof window === "undefined" || !window.speechSynthesis) {
+        resolve();
+        return;
+      }
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        if (this.currentPlaybackAbort === finish) this.currentPlaybackAbort = null;
+        resolve();
+      };
+      this.currentPlaybackAbort = finish;
+
+      const u = new SpeechSynthesisUtterance(text);
+      u.rate = this.settings.voiceRate ?? 1.04;
+      u.volume = this.settings.voiceVolume ?? 0.92;
+      u.onstart = () => {
+        if (gen !== this.generation) {
+          try {
+            window.speechSynthesis?.cancel();
+          } catch {}
+          finish();
+          return;
+        }
+        if (prevChunkEndedAt !== null) {
+          clock?.recordChunkGap(performance.now() - prevChunkEndedAt);
+        }
+        clock?.setMetadata({ ttsProvider: "browser_speech" });
+        clock?.mark("firstSpokenResponse");
+      };
+      u.onend = finish;
+      u.onerror = finish;
+      window.speechSynthesis.speak(u);
+    });
+  }
+
+  public syncWakeListener(): void {
+    // Wake word is intentionally push-to-talk or local VAD-triggered; no broken cloud WebSpeech spin-loop.
+  }
+
+  public dispose(): void {
+    this.interrupt(false);
+    this.unlistenChat?.();
+  }
+}

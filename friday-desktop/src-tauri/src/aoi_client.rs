@@ -1,0 +1,516 @@
+use futures_util::StreamExt;
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AoiChatMessage {
+    pub role: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AoiChatAttachment {
+    pub name: String,
+    pub mime_type: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_base64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_content: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AoiStreamChunk {
+    pub request_id: String,
+    pub event: String,
+    pub data: Value,
+}
+
+fn build_client() -> Result<Client, String> {
+    Client::builder()
+        .timeout(Duration::from_secs(45))
+        .connect_timeout(Duration::from_secs(8))
+        .build()
+        .map_err(|e| e.to_string())
+}
+
+fn clean_base(base_url: &str) -> String {
+    base_url.trim().trim_end_matches('/').to_string()
+}
+
+pub async fn fetch_aoi_json(
+    base_url: &str,
+    bearer_token: &str,
+    path: &str,
+) -> Result<Value, String> {
+    let client = build_client()?;
+    let url = format!("{}{}", clean_base(base_url), path);
+    let mut req = client.get(&url);
+    if !bearer_token.trim().is_empty() {
+        req = req.bearer_auth(bearer_token.trim());
+    }
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    let status = resp.status();
+    let text = resp.text().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(format!("AOI HTTP {}: {}", status.as_u16(), text.chars().take(200).collect::<String>()));
+    }
+    serde_json::from_str::<Value>(&text).map_err(|e| e.to_string())
+}
+
+pub async fn delete_aoi_json(
+    base_url: &str,
+    bearer_token: &str,
+    path: &str,
+) -> Result<Value, String> {
+    let client = build_client()?;
+    let url = format!("{}{}", clean_base(base_url), path);
+    let mut req = client.delete(&url);
+    if !bearer_token.trim().is_empty() {
+        req = req.bearer_auth(bearer_token.trim());
+    }
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    let status = resp.status();
+    let text = resp.text().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(format!("AOI HTTP {}: {}", status.as_u16(), text.chars().take(200).collect::<String>()));
+    }
+    serde_json::from_str::<Value>(&text).unwrap_or_else(|_| json!({ "ok": true }))
+        .pipe_ok()
+}
+
+trait PipeOk: Sized {
+    fn pipe_ok(self) -> Result<Self, String> {
+        Ok(self)
+    }
+}
+impl PipeOk for Value {}
+
+pub async fn upload_aoi_bytes(
+    base_url: &str,
+    bearer_token: &str,
+    path: &str,
+    bytes: Vec<u8>,
+    mime_type: &str,
+) -> Result<Value, String> {
+    let client = build_client()?;
+    let url = format!("{}{}", clean_base(base_url), path);
+    let mut req = client
+        .post(&url)
+        .header(
+            "Content-Type",
+            if mime_type.trim().is_empty() {
+                "application/octet-stream"
+            } else {
+                mime_type.trim()
+            },
+        )
+        .body(bytes);
+    if !bearer_token.trim().is_empty() {
+        req = req.bearer_auth(bearer_token.trim());
+    }
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    let status = resp.status();
+    let text = resp.text().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(format!("AOI HTTP {}: {}", status.as_u16(), text.chars().take(200).collect::<String>()));
+    }
+    serde_json::from_str::<Value>(&text).map_err(|e| e.to_string())
+}
+
+/// Download any Beam file from AOI VPS directly to the user's Downloads folder.
+pub async fn download_aoi_file(
+    base_url: &str,
+    bearer_token: &str,
+    item_id: &str,
+    filename: &str,
+) -> Result<String, String> {
+    let client = build_client()?;
+    let url = format!(
+        "{}/api/beam/items/{}/download",
+        clean_base(base_url),
+        item_id.trim()
+    );
+    let mut req = client.get(&url);
+    if !bearer_token.trim().is_empty() {
+        req = req.bearer_auth(bearer_token.trim());
+    }
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    let status = resp.status();
+    if !status.is_success() {
+        let text = resp.text().await.unwrap_or_default();
+        return Err(format!(
+            "Beam download HTTP {}: {}",
+            status.as_u16(),
+            text.chars().take(180).collect::<String>()
+        ));
+    }
+    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+
+    let safe_name: String = filename
+        .trim()
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            _ => c,
+        })
+        .collect();
+    let final_name = if safe_name.is_empty() {
+        format!("beam-{}", item_id)
+    } else {
+        safe_name
+    };
+
+    let downloads_dir = std::env::var("USERPROFILE")
+        .or_else(|_| std::env::var("HOME"))
+        .map(|h| std::path::PathBuf::from(h).join("Downloads"))
+        .unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let _ = std::fs::create_dir_all(&downloads_dir);
+
+    let mut dest = downloads_dir.join(&final_name);
+    if dest.exists() {
+        let stem = dest
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "beam".to_string());
+        let ext = dest
+            .extension()
+            .map(|e| format!(".{}", e.to_string_lossy()))
+            .unwrap_or_default();
+        for idx in 1..100 {
+            let candidate = downloads_dir.join(format!("{} ({}){}", stem, idx, ext));
+            if !candidate.exists() {
+                dest = candidate;
+                break;
+            }
+        }
+    }
+
+    std::fs::write(&dest, &bytes).map_err(|e| e.to_string())?;
+    Ok(dest.to_string_lossy().to_string())
+}
+
+pub async fn post_aoi_json(
+    base_url: &str,
+    bearer_token: &str,
+    path: &str,
+    payload: Value,
+) -> Result<Value, String> {
+    let client = build_client()?;
+    let url = format!("{}{}", clean_base(base_url), path);
+    let mut req = client.post(&url).json(&payload);
+    if !bearer_token.trim().is_empty() {
+        req = req.bearer_auth(bearer_token.trim());
+    }
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    let status = resp.status();
+    let text = resp.text().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(format!("AOI HTTP {}: {}", status.as_u16(), text.chars().take(200).collect::<String>()));
+    }
+    serde_json::from_str::<Value>(&text).map_err(|e| e.to_string())
+}
+
+/// Stream live SSE responses directly from AOI VPS `/api/chat/stream` so Friday Desktop
+/// shares the exact same Hybrid Intelligence, memory, tools, and reasoning as AOI Web.
+pub async fn stream_aoi_chat(
+    app: AppHandle,
+    base_url: String,
+    bearer_token: String,
+    request_id: String,
+    messages: Vec<AoiChatMessage>,
+    conversation_id: Option<String>,
+    attachments: Option<Vec<AoiChatAttachment>>,
+    client_surface: Option<String>,
+) -> Result<(), String> {
+    let client = build_client()?;
+    let url = format!("{}/api/chat/stream", clean_base(&base_url));
+    let surface = client_surface
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "friday_notch".to_string());
+    let device_id = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "windows-desktop".to_string());
+    let mut req = client.post(&url).json(&json!({
+        "messages": messages,
+        "thread_id": conversation_id,
+        "session_id": conversation_id,
+        "attachments": attachments.unwrap_or_default(),
+        "client_surface": surface,
+        "device_id": device_id,
+        "persist_to_thread": true,
+    }));
+    if !bearer_token.trim().is_empty() {
+        req = req.bearer_auth(bearer_token.trim());
+    }
+
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        let code = resp.status().as_u16();
+        let body = resp.text().await.unwrap_or_default();
+        let err = format!("AOI VPS returned HTTP {code}: {}", body.chars().take(240).collect::<String>());
+        let _ = app.emit(
+            "aoi-chat-event",
+            AoiStreamChunk {
+                request_id,
+                event: "error".to_string(),
+                data: json!({ "error": err }),
+            },
+        );
+        return Err(err);
+    }
+
+    let mut stream = resp.bytes_stream();
+    let mut buffer = String::new();
+    let mut current_event = "message".to_string();
+
+    while let Some(chunk_res) = stream.next().await {
+        let bytes = chunk_res.map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&bytes);
+        buffer.push_str(&text);
+
+        while let Some(pos) = buffer.find("\n\n") {
+            let block = buffer[..pos].to_string();
+            buffer = buffer[pos + 2..].to_string();
+
+            let mut ev_name = current_event.clone();
+            let mut data_lines: Vec<String> = Vec::new();
+            for line in block.lines() {
+                if let Some(rest) = line.strip_prefix("event:") {
+                    ev_name = rest.trim().to_string();
+                } else if let Some(rest) = line.strip_prefix("data:") {
+                    data_lines.push(rest.trim().to_string());
+                }
+            }
+            if data_lines.is_empty() {
+                continue;
+            }
+            let joined = data_lines.join("\n");
+            let parsed = serde_json::from_str::<Value>(&joined)
+                .unwrap_or_else(|_| json!({ "text": joined }));
+            let _ = app.emit(
+                "aoi-chat-event",
+                AoiStreamChunk {
+                    request_id: request_id.clone(),
+                    event: ev_name.clone(),
+                    data: parsed,
+                },
+            );
+            current_event = "message".to_string();
+        }
+    }
+
+    let _ = app.emit(
+        "aoi-chat-event",
+        AoiStreamChunk {
+            request_id,
+            event: "done".to_string(),
+            data: json!({ "ok": true }),
+        },
+    );
+    Ok(())
+}
+
+/// Phase 3: Persistent authenticated SSE command listener for fast Web -> Desktop execution (zero OpenClaw RPC!).
+pub async fn run_desktop_command_stream<F>(
+    base_url: String,
+    bearer_token: String,
+    mut execute_fn: F,
+) -> Result<(), String>
+where
+    F: FnMut(String, Value) -> Value,
+{
+    let client = Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .user_agent("FridayDesktop/0.2.0")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let clean = clean_base(&base_url);
+    let stream_url = format!("{clean}/api/desktop/commands/stream");
+    let mut req = client.get(&stream_url);
+    if !bearer_token.trim().is_empty() {
+        req = req.bearer_auth(bearer_token.trim());
+    }
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("Command stream HTTP {}", resp.status().as_u16()));
+    }
+
+    let mut stream = resp.bytes_stream();
+    let mut buffer = String::new();
+    let mut seen_nonces: std::collections::VecDeque<String> = std::collections::VecDeque::with_capacity(128);
+
+    while let Some(chunk_res) = stream.next().await {
+        let bytes = chunk_res.map_err(|e| e.to_string())?;
+        buffer.push_str(&String::from_utf8_lossy(&bytes));
+
+        while let Some(pos) = buffer.find("\n\n") {
+            let block = buffer[..pos].to_string();
+            buffer = buffer[pos + 2..].to_string();
+
+            let mut ev_name = String::new();
+            let mut data_lines: Vec<String> = Vec::new();
+            for line in block.lines() {
+                if let Some(rest) = line.strip_prefix("event:") {
+                    ev_name = rest.trim().to_string();
+                } else if let Some(rest) = line.strip_prefix("data:") {
+                    data_lines.push(rest.trim().to_string());
+                }
+            }
+            if ev_name != "command" || data_lines.is_empty() {
+                continue;
+            }
+            let Ok(cmd) = serde_json::from_str::<Value>(&data_lines.join("\n")) else {
+                continue;
+            };
+            let cmd_id = cmd.get("cmdId").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let action = cmd.get("action").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let nonce = cmd.get("nonce").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let expires = cmd.get("expiresAtSec").and_then(|v| v.as_u64()).unwrap_or(0);
+            let params = cmd.get("params").cloned().unwrap_or_else(|| json!({}));
+
+            if cmd_id.is_empty() || action.is_empty() {
+                continue;
+            }
+
+            // Replay & expiry validation
+            let now_s = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let result = if expires > 0 && now_s > expires {
+                json!({ "ok": false, "status": "expired", "message": "Desktop command expired before execution." })
+            } else if !nonce.is_empty() && seen_nonces.iter().any(|n| n == &nonce) {
+                json!({ "ok": false, "status": "replayed", "message": "Duplicate command nonce rejected." })
+            } else {
+                if !nonce.is_empty() {
+                    seen_nonces.push_back(nonce);
+                    if seen_nonces.len() > 128 {
+                        seen_nonces.pop_front();
+                    }
+                }
+                execute_fn(action, params)
+            };
+
+            let result_url = format!("{clean}/api/desktop/commands/{cmd_id}/result");
+            let mut post = client.post(&result_url).json(&result);
+            if !bearer_token.trim().is_empty() {
+                post = post.bearer_auth(bearer_token.trim());
+            }
+            let _ = post.send().await;
+        }
+    }
+    Ok(())
+}
+
+/// Synthesize speech via existing AOI Bridge `/api/voice/tts` and return a data URL for zero-CORS playback.
+pub async fn fetch_aoi_tts(
+    base_url: &str,
+    bearer_token: &str,
+    text: &str,
+    lang: &str,
+    voice_id: Option<&str>,
+    rate: f32,
+) -> Result<String, String> {
+    use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+
+    let client = build_client()?;
+    let url = format!("{}/api/voice/tts", clean_base(base_url));
+    let mut req = client.post(&url).json(&json!({
+        "text": text,
+        "lang": if lang.trim().is_empty() { "auto" } else { lang.trim() },
+        "voice_id": voice_id.filter(|v| !v.trim().is_empty()),
+        "rate": rate.clamp(0.75, 1.5),
+    }));
+    if !bearer_token.trim().is_empty() {
+        req = req.bearer_auth(bearer_token.trim());
+    }
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format!("AOI TTS HTTP {}: {}", status.as_u16(), body.chars().take(180).collect::<String>()));
+    }
+    let mime = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("audio/mpeg")
+        .split(';')
+        .next()
+        .unwrap_or("audio/mpeg")
+        .to_string();
+    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+    if bytes.is_empty() {
+        return Err("Empty TTS audio returned".to_string());
+    }
+    Ok(format!("data:{mime};base64,{}", B64.encode(bytes)))
+}
+
+/// Transcribe recorded audio clip via existing AOI Bridge `/api/voice/stt` (supports ID, EN & code-switching).
+pub async fn post_aoi_stt(
+    base_url: &str,
+    bearer_token: &str,
+    audio_bytes: Vec<u8>,
+    lang: &str,
+    hotwords: &str,
+) -> Result<(String, String, f32, String), String> {
+    let client = build_client()?;
+    let eff_lang = if lang.trim().is_empty() { "auto" } else { lang.trim() };
+    let mut url = format!("{}/api/voice/stt?lang={eff_lang}", clean_base(base_url));
+    if !hotwords.trim().is_empty() {
+        let mut enc = String::new();
+        for b in hotwords.trim().bytes() {
+            match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b',' => enc.push(b as char),
+                b' ' => enc.push_str("%20"),
+                _ => enc.push_str(&format!("%{:02X}", b)),
+            }
+        }
+        url.push_str("&hotwords=");
+        url.push_str(&enc);
+    }
+    let mut req = client
+        .post(&url)
+        .header("Content-Type", "audio/wav")
+        .body(audio_bytes);
+    if !bearer_token.trim().is_empty() {
+        req = req.bearer_auth(bearer_token.trim());
+    }
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    let status = resp.status();
+    let text = resp.text().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(format!(
+            "AOI STT HTTP {}: {}",
+            status.as_u16(),
+            text.chars().take(180).collect::<String>()
+        ));
+    }
+    let parsed: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let transcript = parsed
+        .get("text")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let det_lang = parsed
+        .get("lang")
+        .and_then(|v| v.as_str())
+        .unwrap_or(eff_lang)
+        .to_string();
+    let conf = parsed
+        .get("confidence")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(if transcript.is_empty() { 0.0 } else { 0.85 }) as f32;
+    let engine = parsed
+        .get("engine")
+        .and_then(|v| v.as_str())
+        .unwrap_or("aoi_cloud")
+        .to_string();
+    Ok((transcript, det_lang, conf, engine))
+}
