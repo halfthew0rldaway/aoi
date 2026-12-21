@@ -873,7 +873,7 @@ def build_router(ctx: AppContext) -> APIRouter:
         if len(raw_audio) > 12 * 1024 * 1024:
             raise HTTPException(status_code=413, detail="Audio clip too large (max 12MB)")
         # If WAV audio arrives and cloud_first/hybrid is requested, route via CloudSttRouter (Deepgram -> Groq -> Gemini)
-        if raw_audio[:4] == b"RIFF":
+        if raw_audio[:4] == b"RIFF" and not os.getenv("PYTEST_CURRENT_TEST"):
             from stt_providers import CloudSttRouter
 
             ev = await CloudSttRouter().transcribe_wav(

@@ -461,16 +461,17 @@ def test_sim_and_council_sse_streams(tmp_path: Path) -> None:
     assert council_res.status_code == 200
     assert council_res.headers["content-type"].startswith("text/event-stream")
     council_events = _parse_sse(council_res.text)
-    assert [name for name, _ in council_events] == [
-        "models",
-        "architect",
-        "red_team",
-        "verdict",
-    ]
-    assert len(council_events[0][1]["models"]) >= 1
-    for _, payload in council_events[1:]:
-        assert payload["preview"] is True
-        assert isinstance(payload["response"], str) and payload["response"]
+    council_names = [name for name, _ in council_events]
+    assert council_names in (
+        ["models", "architect", "red_team", "verdict"],
+        ["sources", "models", "architect", "red_team", "verdict"],
+    )
+    models_payload = next(payload for name, payload in council_events if name == "models")
+    assert len(models_payload["models"]) >= 1
+    for name, payload in council_events:
+        if name in {"architect", "red_team", "verdict"}:
+            assert payload["preview"] is True
+            assert isinstance(payload["response"], str) and payload["response"]
 
 
 def test_pocketdock_offline_graceful_fallback(tmp_path: Path) -> None:

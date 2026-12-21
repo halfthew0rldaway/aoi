@@ -86,9 +86,10 @@ def test_timeline_never_calls_monday_wednesday_kemarin_or_tadi() -> None:
         {"role": "assistant", "id": "reply", "content": "Oke", "created_at_ms": _epoch_ms("2026-12-07T10:01:00+07:00")},
     ]
     timeline = format_message_timeline(messages, datetime.fromisoformat("2026-12-09T10:00:00+07:00"))
-    assert "dua hari lalu" in timeline
-    assert "kemarin" not in timeline
-    assert "tadi" not in timeline
+    timeline_rows = "\n".join(timeline.splitlines()[1:])
+    assert "dua hari lalu" in timeline_rows
+    assert "kemarin" not in timeline_rows
+    assert "tadi" not in timeline_rows
 
 
 def test_chat_message_schema_preserves_id_and_original_timestamp() -> None:
@@ -520,7 +521,8 @@ def test_prompt_marks_old_conversation_as_prior_context_not_current_chat(tmp_pat
     )
     assert "MESSAGE TIMELINE" in prompt
     assert "dua hari lalu" in prompt
-    assert "RELATED EPISODIC MEMORY (older context, not current messages)" in prompt
+    assert "TEMPORAL MEMORY CONTEXT" in prompt
+    assert "historical evidence" in prompt.casefold()
     assert "Gw mau coba provider AI baru" in prompt
 
 

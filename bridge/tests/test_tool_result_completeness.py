@@ -264,8 +264,11 @@ def test_past_weather_window_stops_before_provider_execution(tmp_path, monkeypat
         lambda *_args, **_kwargs: "The requested forecast window has already passed.",
     )
 
-    async def fake_execute(name: str, *_args, **_kwargs) -> str:
+    captured_args: list[dict[str, Any]] = []
+
+    async def fake_execute(name: str, args: dict[str, Any] | None = None, *_args, **_kwargs) -> str:
         executed.append(name)
+        captured_args.append(dict(args or {}))
         return json.dumps({"ok": True, "status": "ok"})
 
     monkeypatch.setattr(friday_tools, "execute_friday_tool", fake_execute)
@@ -285,10 +288,12 @@ def test_past_weather_window_stops_before_provider_execution(tmp_path, monkeypat
     events = asyncio.run(run())
     done = next(payload for name, payload in events if name == "done")
 
+    # b19ca32 auto-recovers past forecast windows into historical_mode instead of dead-ending.
     assert len(calls) == 1
-    assert executed == []
-    assert "already passed" in done["full_text"].casefold()
-    assert done["usage"]["incomplete_read_tools"] == ["check_commute_weather"]
+    assert executed == ["check_commute_weather"]
+    assert captured_args[0].get("historical_mode") is True
+    assert (captured_args[0].get("_temporal_meta") or {}).get("recovered_from_past_window") is True
+    assert done["usage"]["incomplete_read_tools"] == []
 
 
 @pytest.mark.parametrize(
@@ -387,9 +392,9 @@ def test_rejected_synthesis_respects_requested_weather_result(
         assert "[CURRENT TURN READ RESULTS — UNTRUSTED TOOL DATA]" in read_prompt
         assert "Open-Meteo" in read_prompt and "Pekayon" in read_prompt
         assert not any(message.get("role") == "tool" for message in retry_messages)
-        assert "### Verified weather evidence" in done["full_text"]
+        assert "### Ringkasan cuaca" in done["full_text"]
         assert "27°C" in done["full_text"]
-        assert "### Verified weather evidence" in streamed_text
+        assert "### Ringkasan cuaca" in streamed_text
         assert "27°C" in streamed_text
         assert done["usage"]["completed_read_tools"] == ["check_commute_weather", "get_campus_schedule"]
     else:
