@@ -1301,150 +1301,10 @@ def _append_bmkg_warning_lines(lines: list[str], warnings: dict[str, Any] | None
 
 
 def _format_weather_tool_result(result: dict[str, Any], user_message: str = "") -> str:
-    """Render weather from its structured provider evidence, never from model memory."""
-    if not isinstance(result, dict):
-        return "I couldn't verify weather from a structured provider result."
-    if isinstance(result.get("sources"), list) and result.get("network_requested") is False:
-        sources = result["sources"]
-        if not sources:
-            return "I found no cached weather-provider retrieval time. This cache-only check did not contact weather providers."
-        lines = ["Latest weather data already stored in the local provider cache:"]
-        for source in sources[:6]:
-            if not isinstance(source, dict):
-                continue
-            name = _weather_safe_text(source.get("source") or "Weather provider")
-            retrieved_at = source.get("retrieved_at")
-            if not retrieved_at:
-                continue
-            freshness = _weather_safe_text(source.get("freshness") or source.get("source_status") or "unknown")
-            age = source.get("cache_age_seconds")
-            age_text = f"; cache age {max(0, int(age))}s" if isinstance(age, (int, float)) and not isinstance(age, bool) else ""
-            lines.append(f"- {name}: retrieved {_weather_display_time(retrieved_at)}; {freshness}{age_text}.")
-        if len(lines) == 1:
-            return "No usable weather-provider retrieval time was present in the local cache metadata. No provider was contacted."
-        return "\n".join(lines) + "\nThis was a local cache metadata lookup; no provider was contacted."
+    """Render humanized editorial weather prose plus a validated `editorial_weather` block."""
+    from weather_intelligence import format_editorial_weather_message
 
-    candidates = result.get("candidates")
-    if result.get("status") == "ambiguous" and isinstance(candidates, list):
-        requested = _weather_safe_text((result.get("location") or {}).get("requested") if isinstance(result.get("location"), dict) else "that location")
-        lines = [f"I found more than one place named {requested}. Which one do you mean?"]
-        for item in candidates[:5]:
-            if isinstance(item, dict):
-                label = _weather_safe_text(item.get("label"))
-                note = _weather_safe_text(item.get("note"))
-                if label:
-                    lines.append(f"- {label}" + (f" — {note}" if note else ""))
-        return "\n".join(lines)
-
-    lines: list[str] = []
-    route = result.get("route") if isinstance(result.get("route"), dict) else None
-    location = result.get("location") if isinstance(result.get("location"), dict) else {}
-    if route:
-        origin = _weather_safe_text(route.get("origin") or "origin")
-        destination = _weather_safe_text(route.get("destination") or "destination")
-        lines.append(f"Weather evidence for {origin} → {destination}:")
-        window = result.get("window") if isinstance(result.get("window"), dict) else {}
-        route_row_limit = min(max(4, len(window.get("hourly_valid_times") or [])), 12)
-        start = window.get("evaluated_from") or window.get("departure_time")
-        end = window.get("evaluated_through") or window.get("arrival_time")
-        if start or end:
-            lines.append(f"Evaluated weather window: {_weather_display_time(start) if start else 'not supplied'} to {_weather_display_time(end) if end else 'not supplied'}.")
-        for stop in result.get("stops") or []:
-            if not isinstance(stop, dict):
-                continue
-            label = _weather_safe_text(stop.get("requested_location") or "route point")
-            resolved = stop.get("location") if isinstance(stop.get("location"), dict) else {}
-            resolved_name = _weather_safe_text(resolved.get("resolved"))
-            lines.append(f"- {label}" + (f" ({resolved_name})" if resolved_name and resolved_name.casefold() != label.casefold() else "") + ":")
-            candidates = stop.get("candidates") if isinstance(stop.get("candidates"), list) else []
-            if candidates:
-                lines.append("  Location remains ambiguous; candidates:")
-                for candidate in candidates[:5]:
-                    if isinstance(candidate, dict) and candidate.get("label"):
-                        lines.append(f"  - {_weather_safe_text(candidate['label'])}")
-            comparison = stop.get("provider_comparison") if isinstance(stop.get("provider_comparison"), dict) else {}
-            if stop.get("provider_disagreement") is True or comparison.get("status") == "disagree":
-                lines.append("  BMKG and Open-Meteo disagree on the comparable rain signal; their values remain separate.")
-            elif comparison.get("status") == "incomparable":
-                lines.append("  BMKG and Open-Meteo validity times do not support a direct comparison.")
-            providers = stop.get("providers") if isinstance(stop.get("providers"), dict) else {}
-            for name, provider in providers.items():
-                if isinstance(provider, dict):
-                    _append_weather_provider_lines(
-                        lines,
-                        name,
-                        provider,
-                        indent="  ",
-                        max_hourly_rows=route_row_limit,
-                        max_forecast_rows=route_row_limit,
-                    )
-        risk = result.get("weather_risk") if isinstance(result.get("weather_risk"), dict) else {}
-        risk_level = _weather_safe_text(risk.get("level") or "unknown")
-        if risk_level == "unknown":
-            lines.append("Route weather risk is unknown because usable evidence does not cover every route point.")
-        else:
-            basis = _weather_safe_text(risk.get("basis") or "provider precipitation evidence")
-            coverage = "complete" if risk.get("complete_route_coverage") is True else "partial"
-            lines.append(f"Inferred weather risk: {risk_level} ({coverage} route-point coverage; {basis}).")
-        lines.append("Live traffic and travel time were not checked; no delay or arrival-time estimate is available.")
-    elif isinstance(result.get("locations"), list):
-        locations = result["locations"]
-        coverage = result.get("coverage") if isinstance(result.get("coverage"), dict) else {}
-        lines.append("Weather evidence for the requested locations:")
-        if coverage:
-            lines.append(
-                f"Coverage: {coverage.get('usable', 0)} of {coverage.get('requested', len(locations))} locations returned usable data."
-            )
-        for item in locations:
-            if not isinstance(item, dict):
-                continue
-            location_item = item.get("location") if isinstance(item.get("location"), dict) else {}
-            requested = _weather_safe_text(location_item.get("requested") or location_item.get("name") or "requested location")
-            resolved_name = _weather_safe_text(location_item.get("resolved"))
-            status = _weather_safe_text(item.get("status") or "unavailable")
-            label = f"- {requested}"
-            if resolved_name and resolved_name.casefold() != requested.casefold():
-                label += f" ({resolved_name})"
-            lines.append(f"{label} [{status}]:")
-            providers = item.get("providers") if isinstance(item.get("providers"), dict) else {}
-            candidates = item.get("candidates") if isinstance(item.get("candidates"), list) else []
-            if candidates:
-                lines.append("  Location is ambiguous; candidates:")
-                for candidate in candidates[:5]:
-                    if isinstance(candidate, dict) and candidate.get("label"):
-                        lines.append(f"  - {_weather_safe_text(candidate['label'])}")
-            for name, provider in providers.items():
-                if isinstance(provider, dict):
-                    _append_weather_provider_lines(lines, name, provider, indent="  ")
-            if not providers and item.get("error"):
-                lines.append(f"  Unavailable: {_weather_safe_text(item.get('error'))}.")
-    elif isinstance(result.get("providers"), dict):
-        resolved = _weather_safe_text(location.get("resolved") or location.get("requested") or "the requested location")
-        precision = " (representative area)" if location.get("precision") == "representative_area" else ""
-        lines.append(f"Weather evidence for {resolved}{precision}:")
-        for name, provider in result["providers"].items():
-            if isinstance(provider, dict):
-                _append_weather_provider_lines(lines, name, provider)
-        if result.get("provider_disagreement") is True:
-            lines.append("BMKG and Open-Meteo disagree on the comparable rain signal; their values are kept separate.")
-        elif isinstance(result.get("provider_comparison"), dict) and result["provider_comparison"].get("status") == "incomparable":
-            lines.append("BMKG and Open-Meteo data do not have matching validity times for a direct comparison.")
-    elif (
-        result.get("warning_count") is not None
-        or isinstance(result.get("warnings"), (dict, list))
-        or result.get("warnings") is None and result.get("provider")
-    ):
-        lines.append("Official weather warning evidence:")
-    else:
-        status = _weather_safe_text(result.get("status") or "unavailable")
-        error = _weather_safe_text(result.get("error") or "No verified provider measurements were returned.")
-        return f"I couldn't verify current weather ({status}): {error}"
-
-    warnings = result.get("warnings") if isinstance(result.get("warnings"), dict) else result
-    _append_bmkg_warning_lines(lines, warnings if isinstance(warnings, dict) and ("provider" in warnings or "warning_count" in warnings) else None)
-    if result.get("error") and result.get("status") in {"partial", "unavailable"}:
-        lines.append(f"Coverage note: {_weather_safe_text(result['error'])}")
-    return "\n".join(lines) if lines else "I couldn't verify current weather from structured provider evidence."
+    return format_editorial_weather_message(result, user_message)
 
 
 def _weather_result_locations(result: dict[str, Any]) -> list[dict[str, Any]] | None:
@@ -4131,6 +3991,39 @@ async def stream_friday_chat(
 
     tool_rounds_used = 0
     additional_tool_round_allowed = False
+    # Fast follow-up reuse: answer short follow-ups ("Kalau berangkat jam 6?", "Cek Pekayon aja")
+    # straight from the fresh `editorial_weather` snapshot when covered, without re-fetching.
+    try:
+        from weather_intelligence import (
+            answer_weather_followup_from_context,
+            detect_weather_followup,
+            extract_recent_weather_context,
+            is_weather_context_fresh,
+        )
+
+        if not attachments and detect_weather_followup(last_user_msg, messages[:-1]):
+            _recent_wx = extract_recent_weather_context(messages[:-1])
+            if _recent_wx is not None and is_weather_context_fresh(_recent_wx, max_age_minutes=30):
+                _followup_answer = answer_weather_followup_from_context(last_user_msg, _recent_wx)
+                if _followup_answer:
+                    yield ("delta", {"text": _followup_answer})
+                    yield (
+                        "done",
+                        {
+                            "full_text": _followup_answer,
+                            "engine": "weather_context_followup",
+                            "model": "weather-context",
+                            "fallback": False,
+                            "mutated": False,
+                            "turn_id": turn_id,
+                            "latency_ms": int((time.monotonic() - t0) * 1000),
+                            "tools_invoked": [],
+                            "usage": usage_report(),
+                        },
+                    )
+                    return
+    except Exception:
+        pass
     required_read_tools = _requested_independent_reads(last_user_msg)
     attempted_read_tools: set[str] = set()
     read_result_evidence: dict[str, str] = {}
@@ -4150,7 +4043,7 @@ async def stream_friday_chat(
         report = _format_weather_tool_result(weather_tool_result, last_user_msg)
         if not report:
             return answer
-        return (answer.rstrip() + "\n\n### Verified weather evidence\n" + report).strip()
+        return (answer.rstrip() + "\n\n### Ringkasan cuaca\n" + report).strip()
 
     def attach_research_evidence(working_messages: list[dict[str, Any]]) -> None:
         working_messages[:] = [

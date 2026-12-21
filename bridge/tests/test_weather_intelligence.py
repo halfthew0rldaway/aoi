@@ -607,10 +607,11 @@ def test_unavailable_bmkg_warning_tool_result_keeps_failure_provenance() -> None
 
     answer = _format_weather_tool_result(payload)
 
-    assert "BMKG CAP warning check (Jabodetabek)" in answer
+    assert "BMKG CAP Nowcast" in answer
+    assert "Jabodetabek" in answer
     assert "2026-12-01T14:20:00+07:00" in answer
-    assert "stale" in answer
-    assert "can't confirm an all-clear" in answer
+    assert "stale" in answer.casefold()
+    assert "belum dapat dipastikan" in answer.casefold() or "can't confirm an all-clear" in answer.casefold()
 
 
 def test_weather_answer_renderer_preserves_providers_and_never_invents_route_delays() -> None:
@@ -668,7 +669,7 @@ def test_weather_answer_renderer_preserves_providers_and_never_invents_route_del
     assert "2026-12-01T14:34:00+07:00" in answer
     assert "2026-12-01T14:00" in answer
     assert "28.3" in answer and "70%" in answer
-    assert "precipitation 0.6 mm over preceding 900 seconds" in answer
+    assert "0,6 mm (15 menit terakhir)" in answer
     assert "wttr.in" not in answer
     assert "delay" not in answer.casefold()
     assert "ETA" not in answer
@@ -782,9 +783,9 @@ def test_partial_bmkg_warning_result_keeps_verified_alerts_and_discloses_incompl
 
     assert "Heavy Rain" in answer
     assert "Bekasi" in answer
-    assert "incomplete or unavailable" in answer
-    assert "no active warnings" not in answer
-    assert "can't confirm an all-clear" in answer
+    assert "belum lengkap atau tidak tersedia" in answer.casefold() or "incomplete or unavailable" in answer.casefold()
+    assert "no active warnings" not in answer.casefold()
+    assert "belum dapat dipastikan" in answer.casefold() or "can't confirm an all-clear" in answer.casefold()
 
 
 def test_weather_evidence_keeps_route_sources_and_warnings_inside_chat_bound() -> None:

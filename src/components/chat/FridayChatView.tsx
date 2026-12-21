@@ -2213,6 +2213,7 @@ export function FridayChatView({
                   onSaveToBrain={(m) => void handleSaveMessageToBrain(m)}
                   onUpdateNote={handleUpdateMessageNote}
                   onPinCard={handlePinCard}
+                  onSendPrompt={(prompt) => void handleSendMessage(prompt)}
                   onOpenArtifact={handleOpenArtifact}
                   onOpenReference={handleOpenReference}
                   onOpenLightbox={setLightboxMedia}

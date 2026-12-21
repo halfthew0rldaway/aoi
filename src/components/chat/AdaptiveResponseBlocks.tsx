@@ -17,6 +17,10 @@ import {
 } from "lucide-react";
 
 import { fridayCharacterController } from "@/character/controller";
+import {
+  EditorialWeatherCard,
+  type EditorialWeatherBlock,
+} from "@/components/chat/EditorialWeatherCard";
 import { cn } from "@/lib/utils";
 
 export interface PinnableCardPayload {
@@ -35,6 +39,7 @@ export interface PinnableCardPayload {
  * All URLs are sanitized to https?:// only.
  */
 export type AdaptiveBlock =
+  | EditorialWeatherBlock
   | {
       type: "editorial_spread";
       status?: string;
@@ -155,6 +160,27 @@ export function parseValidatedAdaptiveBlock(rawJson: string): AdaptiveBlock | nu
     if (!parsed || typeof parsed !== "object") return null;
 
     switch (parsed.type) {
+      case "editorial_weather": {
+        if (!isNonEmptyString(parsed.headline)) return null;
+        const locations = Array.isArray(parsed.locations)
+          ? parsed.locations
+              .filter((loc): loc is Record<string, unknown> => Boolean(loc && typeof loc === "object"))
+              .slice(0, 6)
+          : [];
+        const recommendations = Array.isArray(parsed.recommendations)
+          ? parsed.recommendations
+              .filter((rec): rec is Record<string, unknown> => Boolean(rec && typeof rec === "object"))
+              .slice(0, 6)
+          : [];
+        return {
+          ...(parsed as unknown as EditorialWeatherBlock),
+          type: "editorial_weather",
+          headline: parsed.headline.trim().slice(0, 180),
+          locations: locations as unknown as EditorialWeatherBlock["locations"],
+          recommendations: recommendations as unknown as EditorialWeatherBlock["recommendations"],
+        };
+      }
+
       case "editorial_spread": {
         if (!isNonEmptyString(parsed.headline) || !isNonEmptyString(parsed.body)) return null;
         const meta = Array.isArray(parsed.meta)
@@ -454,9 +480,11 @@ export function parseValidatedAdaptiveBlock(rawJson: string): AdaptiveBlock | nu
 export function AdaptiveBlockView({
   block,
   onPinCard,
+  onSendPrompt,
 }: {
   block: AdaptiveBlock;
   onPinCard?: (card: PinnableCardPayload) => void;
+  onSendPrompt?: (prompt: string) => void;
 }) {
   const [checkedMap, setCheckedMap] = React.useState<Record<number, boolean>>(() => {
     if (block.type !== "checklist") return {};
@@ -466,6 +494,10 @@ export function AdaptiveBlockView({
   const [cardsLayout, setCardsLayout] = React.useState<"grid" | "list">("grid");
   const [diffMode, setDiffMode] = React.useState<"both" | "before" | "after">("both");
   const [diffCopied, setDiffCopied] = React.useState(false);
+
+  if (block.type === "editorial_weather") {
+    return <EditorialWeatherCard block={block} onSendPrompt={onSendPrompt} />;
+  }
 
   if (block.type === "editorial_spread") {
     return (

@@ -33,6 +33,7 @@ export interface MessageContentProps {
   references?: ChatReference[];
   onOpenReference?: (reference: ChatReference) => void;
   onPinCard?: (card: PinnableCardPayload) => void;
+  onSendPrompt?: (prompt: string) => void;
 }
 
 function CodeBlock({
@@ -266,11 +267,30 @@ export const MessageContent = React.memo(function MessageContent({
   references,
   onOpenReference,
   onPinCard,
+  onSendPrompt,
 }: MessageContentProps) {
-  const cleanContent = React.useMemo(
-    () => normalizeMarkdownCodeFences(stripEmojisPreserveMarkdown(content)),
-    [content],
-  );
+  const cleanContent = React.useMemo(() => {
+    let text = normalizeMarkdownCodeFences(stripEmojisPreserveMarkdown(content));
+    // Hide partial `aoi-block` JSON fences while streaming so raw JSON never flashes
+    if (isStreaming) {
+      text = text.replace(/```aoi-block[\s\S]*$/i, "").trimEnd();
+    } else if (text.includes('"editorial_weather"')) {
+      // When a standalone `editorial_weather` card is rendered, keep any unrelated prefix
+      // (e.g. "### Ringkasan cuaca" multi-tool answer) and avoid repeating the exact lead prose.
+      const match = text.match(/([\s\S]*?)```aoi-block\s*\n([\s\S]*?)\n```/i);
+      if (match && match[2].includes('"editorial_weather"')) {
+        const before = match[1].trim();
+        const blockFence = text.slice(match.index! + match[1].length);
+        const multiToolIdx = before.search(/###\s*(?:Ringkasan cuaca|Verified weather evidence)/i);
+        if (multiToolIdx > 0) {
+          text = before.slice(0, multiToolIdx).trimEnd() + "\n\n" + blockFence;
+        } else if (before.length <= 720) {
+          text = blockFence;
+        }
+      }
+    }
+    return text;
+  }, [content, isStreaming]);
   const mediaEmbeds = React.useMemo(
     () => (isStreaming ? [] : extractMediaEmbeds(cleanContent)),
     [cleanContent, isStreaming],
@@ -419,7 +439,13 @@ export const MessageContent = React.memo(function MessageContent({
             if (lang === "aoi-block" && !isStreaming) {
               const validated = parseValidatedAdaptiveBlock(rawText);
               if (validated) {
-                return <AdaptiveBlockView block={validated} onPinCard={onPinCard} />;
+                return (
+                  <AdaptiveBlockView
+                    block={validated}
+                    onPinCard={onPinCard}
+                    onSendPrompt={onSendPrompt}
+                  />
+                );
               }
             }
             return (

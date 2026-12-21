@@ -104,6 +104,7 @@ py-modules = [
   "vector_engine",
   "vector_worker",
   "voice_engine",
+  "weather_intelligence",
   "web_intelligence",
 ]
 

@@ -18,6 +18,7 @@ from typing import Any
 ALLOWLISTED_BLOCK_TYPES = frozenset(
     {
         "editorial_spread",
+        "editorial_weather",
         "news_digest",
         "curated_cards",
         "code_diff",

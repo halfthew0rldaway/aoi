@@ -50,6 +50,7 @@ export interface ChatMessageRowProps {
   onSaveToBrain?: (msg: ChatMessageRecord) => void;
   onUpdateNote?: (msgId: string, note: string) => void;
   onPinCard?: (card: PinnableCardPayload) => void;
+  onSendPrompt?: (prompt: string) => void;
   onOpenReference?: (reference: ChatReference) => void;
   onOpenArtifact: (artifact: ArtifactPreviewSelection, messageId?: string) => void;
   onOpenLightbox?: (media: { url: string; name: string; mimeType?: string; sizeBytes?: number }) => void;
@@ -82,6 +83,7 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
   onSaveToBrain,
   onUpdateNote,
   onPinCard,
+  onSendPrompt,
   onOpenArtifact,
   onOpenReference,
   onOpenLightbox,
@@ -269,6 +271,7 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
                 references={msg.references}
                 onOpenReference={onOpenReference}
                 onPinCard={onPinCard}
+                onSendPrompt={onSendPrompt}
               />
             ) : (
               <div
