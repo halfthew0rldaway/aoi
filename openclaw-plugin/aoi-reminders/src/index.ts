@@ -200,42 +200,82 @@ export async function callAoiReminderApi(
   return { ok: response.ok, status: response.status, data: parsed };
 }
 
+function parseRevToken(raw: string | undefined): number | undefined {
+  if (!raw) return undefined;
+  const m = /^r([1-9]\d{0,8})$/.exec(raw.trim());
+  return m ? Number(m[1]) : undefined;
+}
+
 export function parseInteractiveAction(
   rawPayload: string,
-): { action: "ack" | "snooze" | "done" | "cancel"; reminderId: string; minutes?: number } | null {
+): {
+  action: "ack" | "dismiss" | "snooze" | "done" | "cancel";
+  reminderId: string;
+  minutes?: number;
+  expectedRevision?: number;
+} | null {
   const trimmed = rawPayload.trim();
   const cleaned = trimmed.startsWith(`${REMINDER_CALLBACK_NAMESPACE}:`)
     ? trimmed.slice(REMINDER_CALLBACK_NAMESPACE.length + 1)
     : trimmed;
   const parts = cleaned.split(":");
-  if (parts.length < 2 || parts.length > 3) return null;
-  const [act, reminderId, extra] = parts;
+  if (parts.length < 2 || parts.length > 4) return null;
+  const [act, reminderId, extra, extra2] = parts;
   if (!reminderId || !/^[A-Za-z0-9_-]{3,80}$/.test(reminderId)) return null;
-  if (act === "ack" || act === "done" || act === "cancel") {
-    return parts.length === 2 ? { action: act, reminderId } : null;
+  if (act === "ack" || act === "dismiss" || act === "done" || act === "cancel") {
+    if (parts.length === 2) return { action: act, reminderId };
+    if (parts.length === 3) {
+      const rev = parseRevToken(extra);
+      return rev !== undefined ? { action: act, reminderId, expectedRevision: rev } : null;
+    }
+    return null;
   }
   if (act === "snooze") {
-    if (extra !== undefined && !/^[1-9]\d{0,4}$/.test(extra)) return null;
-    const mins = extra ? Math.max(1, Math.min(10080, Number(extra))) : 15;
-    return { action: "snooze", reminderId, minutes: mins };
+    if (parts.length === 2) return { action: "snooze", reminderId, minutes: 15 };
+    if (parts.length === 3) {
+      const revOnly = parseRevToken(extra);
+      if (revOnly !== undefined) return { action: "snooze", reminderId, minutes: 15, expectedRevision: revOnly };
+      if (!/^[1-9]\d{0,4}$/.test(extra)) return null;
+      return { action: "snooze", reminderId, minutes: Math.max(1, Math.min(10080, Number(extra))) };
+    }
+    if (!/^[1-9]\d{0,4}$/.test(extra)) return null;
+    const rev = parseRevToken(extra2);
+    if (rev === undefined) return null;
+    return {
+      action: "snooze",
+      reminderId,
+      minutes: Math.max(1, Math.min(10080, Number(extra))),
+      expectedRevision: rev,
+    };
   }
   return null;
+}
+
+function conflictMessage(data: Record<string, unknown>, fallbackId: string): string {
+  const cur = isRecord(data.current) ? data.current : null;
+  const state = cur ? String(cur.lifecycle_state ?? "updated") : "updated";
+  const title = cur ? String(cur.title ?? fallbackId) : fallbackId;
+  return `ℹ️ "${title}" was already updated (status: ${state}).`;
 }
 
 export async function executeInteractiveCallback(
   config: AOIReminderPluginConfig,
   rawPayload: string,
-): Promise<{ handled: boolean; text: string; data?: Record<string, unknown> }> {
+): Promise<{ handled: boolean; stale?: boolean; text: string; data?: Record<string, unknown> }> {
   const parsed = parseInteractiveAction(rawPayload);
   if (!parsed) {
     return { handled: false, text: "Unrecognized reminder action." };
   }
   const id = encodeURIComponent(parsed.reminderId);
+  const revField = parsed.expectedRevision !== undefined ? { expected_revision: parsed.expectedRevision } : {};
   if (parsed.action === "ack") {
     const res = await callAoiReminderApi(config, `api/reminders/${id}/ack`, {
       method: "POST",
-      body: { via: "telegram" },
+      body: { via: "telegram", ...revField },
     });
+    if (res.status === 409) {
+      return { handled: true, stale: true, text: conflictMessage(res.data, parsed.reminderId), data: res.data };
+    }
     const title = isRecord(res.data.reminder) ? String(res.data.reminder.title ?? parsed.reminderId) : parsed.reminderId;
     return {
       handled: true,
@@ -243,12 +283,30 @@ export async function executeInteractiveCallback(
       data: res.data,
     };
   }
+  if (parsed.action === "dismiss") {
+    const res = await callAoiReminderApi(config, `api/reminders/${id}/dismiss`, {
+      method: "POST",
+      body: { via: "telegram", ...revField },
+    });
+    if (res.status === 409) {
+      return { handled: true, stale: true, text: conflictMessage(res.data, parsed.reminderId), data: res.data };
+    }
+    const title = isRecord(res.data.reminder) ? String(res.data.reminder.title ?? parsed.reminderId) : parsed.reminderId;
+    return {
+      handled: true,
+      text: res.ok ? `🔕 Dismissed: ${title}` : `Could not dismiss reminder (${res.status}).`,
+      data: res.data,
+    };
+  }
   if (parsed.action === "snooze") {
     const mins = parsed.minutes ?? 15;
     const res = await callAoiReminderApi(config, `api/reminders/${id}/snooze`, {
       method: "POST",
-      body: { minutes: mins, source_interface: "telegram" },
+      body: { minutes: mins, source_interface: "telegram", ...revField },
     });
+    if (res.status === 409) {
+      return { handled: true, stale: true, text: conflictMessage(res.data, parsed.reminderId), data: res.data };
+    }
     const rem = isRecord(res.data.reminder) ? res.data.reminder : null;
     const title = rem ? String(rem.title ?? parsed.reminderId) : parsed.reminderId;
     return {
@@ -260,8 +318,11 @@ export async function executeInteractiveCallback(
   if (parsed.action === "done") {
     const res = await callAoiReminderApi(config, `api/reminders/${id}/complete`, {
       method: "POST",
-      body: { sync_task: true, source_interface: "telegram" },
+      body: { sync_task: true, source_interface: "telegram", ...revField },
     });
+    if (res.status === 409) {
+      return { handled: true, stale: true, text: conflictMessage(res.data, parsed.reminderId), data: res.data };
+    }
     const rem = isRecord(res.data.reminder) ? res.data.reminder : null;
     const title = rem ? String(rem.title ?? parsed.reminderId) : parsed.reminderId;
     return {
@@ -272,8 +333,11 @@ export async function executeInteractiveCallback(
   }
   const res = await callAoiReminderApi(config, `api/reminders/${id}/cancel`, {
     method: "POST",
-    body: { scope: "series", source_interface: "telegram" },
+    body: { scope: "series", source_interface: "telegram", ...revField },
   });
+  if (res.status === 409) {
+    return { handled: true, stale: true, text: conflictMessage(res.data, parsed.reminderId), data: res.data };
+  }
   return {
     handled: true,
     text: res.ok ? `✖ Cancelled reminder ${parsed.reminderId}.` : `Could not cancel reminder (${res.status}).`,

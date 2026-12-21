@@ -36,6 +36,7 @@ _REMINDER_PRIORITY_ICON: dict[str, str] = {
     "high": "⏰",
     "normal": "🗓️",
     "low": "📌",
+    "informational": "ℹ️",
 }
 
 
@@ -59,17 +60,20 @@ def format_reminder_telegram_message(
     """Render a clean, conversational HTML reminder message for Telegram without noisy raw telemetry."""
     title = html_lib.escape(str(reminder.get("title") or "Reminder"))
     desc = html_lib.escape(str(reminder.get("description") or "").strip()[:300])
-    prio = str(reminder.get("priority") or "normal").lower()
+    pres = reminder.get("notification_presentation") if isinstance(reminder.get("notification_presentation"), dict) else {}
+    sev = str(pres.get("severity") or reminder.get("priority") or "normal").lower()
     cat = str(reminder.get("category") or "personal").replace("_", " ").title()
     tz_name = str(reminder.get("timezone") or "Asia/Jakarta")
     when_lbl = _fmt_local_time(reminder.get("scheduled_at_ms"), tz_name)
-    icon = _REMINDER_PRIORITY_ICON.get(prio, "⏰")
+    icon = _REMINDER_PRIORITY_ICON.get(sev, "⏰")
+    sev_tag = f" · {sev.upper()}" if sev in ("high", "urgent", "critical") else ""
+    overdue_tag = f" · {html_lib.escape(str(pres.get('due_label')))}" if pres.get("is_overdue") and pres.get("due_label") else ""
 
     header = f"{icon} <b>{title}</b>"
     if escalation_step_idx > 0:
         header = f"🔔 <b>Follow-up (Step {escalation_step_idx + 1}) · {title}</b>"
 
-    lines = [header, f"<i>{html_lib.escape(cat)} · {html_lib.escape(when_lbl)}</i>"]
+    lines = [header, f"<i>{html_lib.escape(cat)}{sev_tag} · {html_lib.escape(when_lbl)}{overdue_tag}</i>"]
     if desc and desc.lower() != str(reminder.get("title") or "").strip().lower():
         lines.append(desc)
     if reminder.get("rrule"):
@@ -84,23 +88,33 @@ def build_reminder_inline_keyboard(
     reminder_id: str,
     *,
     default_snooze_min: int = 15,
+    revision: int | None = None,
 ) -> dict[str, Any]:
-    """Build canonical `aoirem:` inline buttons matching the OpenClaw Telegram interactive handler."""
+    """Build canonical revision-stamped `aoirem:` inline buttons matching the OpenClaw Telegram handler."""
     sn = max(5, min(120, int(default_snooze_min or 15)))
     sn2 = 30 if sn != 30 else 60
+    rev_sfx = f":r{int(revision)}" if isinstance(revision, int) and revision >= 1 else ""
     return {
         "inline_keyboard": [
             [
-                {"text": "✓ Ack", "callback_data": f"aoirem:ack:{reminder_id}"},
-                {"text": f"⏰ +{sn}m", "callback_data": f"aoirem:snooze:{reminder_id}:{sn}"},
-                {"text": f"⏰ +{sn2}m", "callback_data": f"aoirem:snooze:{reminder_id}:{sn2}"},
+                {"text": "✓ Ack", "callback_data": f"aoirem:ack:{reminder_id}{rev_sfx}"},
+                {"text": f"⏰ +{sn}m", "callback_data": f"aoirem:snooze:{reminder_id}:{sn}{rev_sfx}"},
+                {"text": f"⏰ +{sn2}m", "callback_data": f"aoirem:snooze:{reminder_id}:{sn2}{rev_sfx}"},
             ],
             [
-                {"text": "✅ Done", "callback_data": f"aoirem:done:{reminder_id}"},
-                {"text": "✕ Cancel", "callback_data": f"aoirem:cancel:{reminder_id}"},
+                {"text": "✅ Done", "callback_data": f"aoirem:done:{reminder_id}{rev_sfx}"},
+                {"text": "Dismiss", "callback_data": f"aoirem:dismiss:{reminder_id}{rev_sfx}"},
+                {"text": "✕ Cancel", "callback_data": f"aoirem:cancel:{reminder_id}{rev_sfx}"},
             ],
         ]
     }
+
+
+def _parse_revision_token(token: str | None) -> int | None:
+    if not token:
+        return None
+    m = re.fullmatch(r"r([1-9]\d{0,8})", str(token).strip())
+    return int(m.group(1)) if m else None
 
 
 def sync_telegram_message_state(
@@ -112,7 +126,8 @@ def sync_telegram_message_state(
 ) -> dict[str, Any]:
     """
     Update an already-sent Telegram reminder message in place whenever the reminder is
-    acknowledged, snoozed, completed, or cancelled from ANY interface (Web, Desktop, Chat, Telegram).
+    acknowledged, dismissed, snoozed, rescheduled, updated, completed, or cancelled from
+    ANY interface (Web, Desktop, Chat, Telegram).
     """
     meta = reminder.get("metadata") if isinstance(reminder.get("metadata"), dict) else {}
     msg_id = meta.get("telegram_message_id")
@@ -122,8 +137,16 @@ def sync_telegram_message_state(
     state = str(reminder.get("lifecycle_state") or "").lower()
     ev_norm = str(event_type or "").lower()
     tz_name = str(reminder.get("timezone") or "Asia/Jakarta")
-    via = (source_interface or reminder.get("acknowledged_via") or reminder.get("source_interface") or "AOI").replace("_", " ").title()
+    via = (
+        source_interface
+        or meta.get("last_action_via")
+        or reminder.get("acknowledged_via")
+        or reminder.get("source_interface")
+        or "AOI"
+    ).replace("_", " ").title()
     now_lbl = _fmt_local_time(int(reminder.get("updated_at_ms") or 0) or None, tz_name)
+    rev = int(reminder.get("revision") or 1) if reminder.get("revision") else None
+    dismissed = bool(meta.get("active_notification_dismissed"))
 
     if state == "acknowledged" or ev_norm == "acknowledged":
         note = f"✅ <b>Acknowledged</b> via {html_lib.escape(via)} · {html_lib.escape(now_lbl)}"
@@ -134,10 +157,22 @@ def sync_telegram_message_state(
     elif state == "cancelled" or ev_norm == "cancelled":
         note = f"✕ <b>Cancelled</b> via {html_lib.escape(via)} · {html_lib.escape(now_lbl)}"
         markup = {"inline_keyboard": []}
+    elif ev_norm == "dismissed" or (dismissed and state not in ("snoozed", "scheduled")):
+        note = f"🔕 <b>Dismissed</b> via {html_lib.escape(via)} · {html_lib.escape(now_lbl)}"
+        markup = {"inline_keyboard": []}
     elif state == "snoozed" or ev_norm == "snoozed":
         until_lbl = _fmt_local_time(reminder.get("snoozed_until_ms") or reminder.get("scheduled_at_ms"), tz_name)
         note = f"⏰ <b>Snoozed</b> via {html_lib.escape(via)} until {html_lib.escape(until_lbl)}"
-        markup = build_reminder_inline_keyboard(str(reminder["id"]))
+        markup = build_reminder_inline_keyboard(str(reminder["id"]), revision=rev)
+    elif ev_norm in ("rescheduled", "updated"):
+        when_lbl = _fmt_local_time(reminder.get("scheduled_at_ms"), tz_name)
+        label_word = "Rescheduled" if ev_norm == "rescheduled" else "Updated"
+        note = f"🗓️ <b>{label_word}</b> via {html_lib.escape(via)} · {html_lib.escape(when_lbl)}"
+        markup = (
+            {"inline_keyboard": []}
+            if state in ("acknowledged", "completed", "cancelled", "expired") or dismissed
+            else build_reminder_inline_keyboard(str(reminder["id"]), revision=rev)
+        )
     else:
         return {"ok": False, "skipped": f"non_sync_state:{state}"}
 
@@ -616,23 +651,54 @@ class TelegramExperienceEngine:
             rid = parts[2] if len(parts) > 2 else ""
             if not rid:
                 return {"ok": False, "authorized": True, "error": "missing_reminder_id", "toast": "Missing reminder ID."}
+            from reminder_service import RevisionConflictError
+
+            # Parse optional revision suffix (aoirem:<act>:<rid>:r<rev> or aoirem:snooze:<rid>:<mins>:r<rev>)
+            expected_rev: int | None = None
+            mins = 15
+            if act == "snooze":
+                if len(parts) > 3 and parts[3].isascii() and parts[3].isdigit():
+                    mins = max(1, min(10080, int(parts[3])))
+                    expected_rev = _parse_revision_token(parts[4]) if len(parts) > 4 else None
+                else:
+                    expected_rev = _parse_revision_token(parts[3]) if len(parts) > 3 else None
+            else:
+                expected_rev = _parse_revision_token(parts[3]) if len(parts) > 3 else None
+
             try:
                 if act == "ack":
-                    res = self.reminders.acknowledge_reminder(rid, via="telegram")
+                    res = self.reminders.acknowledge_reminder(rid, via="telegram", expected_revision=expected_rev)
                     rem = res["reminder"]
                     return {
                         "ok": True,
                         "authorized": True,
-                        "toast": "Reminder acknowledged.",
+                        "toast": "Reminder acknowledged." if not res.get("already_resolved") else "Already resolved.",
                         "text": format_reminder_telegram_message(
                             rem,
                             state_note="✅ <b>Acknowledged</b> via Telegram",
                         ),
                         "reply_markup": {"inline_keyboard": []},
                     }
+                if act == "dismiss":
+                    res = self.reminders.dismiss_reminder(rid, via="telegram", expected_revision=expected_rev)
+                    rem = res["reminder"]
+                    return {
+                        "ok": True,
+                        "authorized": True,
+                        "toast": "Notification dismissed.",
+                        "text": format_reminder_telegram_message(
+                            rem,
+                            state_note="🔕 <b>Dismissed</b> via Telegram",
+                        ),
+                        "reply_markup": {"inline_keyboard": []},
+                    }
                 if act == "snooze":
-                    mins = int(parts[3]) if len(parts) > 3 and parts[3].isascii() and parts[3].isdigit() else 15
-                    res = self.reminders.snooze_reminder(rid, minutes=mins, source_interface="telegram")
+                    res = self.reminders.snooze_reminder(
+                        rid,
+                        minutes=mins,
+                        source_interface="telegram",
+                        expected_revision=expected_rev,
+                    )
                     rem = res["reminder"]
                     until_lbl = _fmt_local_time(rem.get("snoozed_until_ms") or rem.get("scheduled_at_ms"), str(rem.get("timezone") or "Asia/Jakarta"))
                     return {
@@ -643,15 +709,19 @@ class TelegramExperienceEngine:
                             rem,
                             state_note=f"⏰ <b>Snoozed +{mins}m</b> until {html_lib.escape(until_lbl)}",
                         ),
-                        "reply_markup": build_reminder_inline_keyboard(rid),
+                        "reply_markup": build_reminder_inline_keyboard(rid, revision=int(rem.get("revision") or 1)),
                     }
                 if act in ("done", "complete"):
-                    res = self.reminders.complete_reminder(rid, source_interface="telegram")
+                    res = self.reminders.complete_reminder(
+                        rid,
+                        source_interface="telegram",
+                        expected_revision=expected_rev,
+                    )
                     rem = res["reminder"]
                     return {
                         "ok": True,
                         "authorized": True,
-                        "toast": "Reminder completed.",
+                        "toast": "Reminder completed." if not res.get("already_resolved") else "Already completed.",
                         "text": format_reminder_telegram_message(
                             rem,
                             state_note="✅ <b>Completed</b> via Telegram",
@@ -659,18 +729,44 @@ class TelegramExperienceEngine:
                         "reply_markup": {"inline_keyboard": []},
                     }
                 if act == "cancel":
-                    res = self.reminders.cancel_reminder(rid, source_interface="telegram")
+                    res = self.reminders.cancel_reminder(
+                        rid,
+                        source_interface="telegram",
+                        expected_revision=expected_rev,
+                    )
                     rem = res["reminder"]
                     return {
                         "ok": True,
                         "authorized": True,
-                        "toast": "Reminder cancelled.",
+                        "toast": "Reminder cancelled." if not res.get("already_resolved") else "Already cancelled.",
                         "text": format_reminder_telegram_message(
                             rem,
                             state_note="✕ <b>Cancelled</b> via Telegram",
                         ),
                         "reply_markup": {"inline_keyboard": []},
                     }
+            except RevisionConflictError as exc:
+                cur = exc.current
+                cur_state = str(cur.get("lifecycle_state") or "").lower()
+                cur_meta = cur.get("metadata") if isinstance(cur.get("metadata"), dict) else {}
+                cur_dismissed = bool(cur_meta.get("active_notification_dismissed"))
+                still_active = cur_state not in ("acknowledged", "completed", "cancelled", "expired") and not cur_dismissed
+                return {
+                    "ok": False,
+                    "authorized": True,
+                    "stale": True,
+                    "error": "revision_conflict",
+                    "toast": f"Already updated ({cur_state or 'stale'}).",
+                    "text": format_reminder_telegram_message(
+                        cur,
+                        state_note=f"ℹ️ <b>Already updated</b> — status is now <code>{html_lib.escape(cur_state)}</code> (rev {cur.get('revision')}).",
+                    ),
+                    "reply_markup": (
+                        build_reminder_inline_keyboard(rid, revision=int(cur.get("revision") or 1))
+                        if still_active
+                        else {"inline_keyboard": []}
+                    ),
+                }
             except KeyError:
                 return {"ok": False, "authorized": True, "error": f"reminder_not_found:{rid}", "toast": "Reminder not found."}
             except ValueError as exc:

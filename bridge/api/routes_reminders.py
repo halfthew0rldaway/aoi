@@ -76,6 +76,14 @@ class ReminderUpdateRequest(BaseModel):
 
 class ReminderAckRequest(BaseModel):
     via: str = Field(default="web", max_length=32)
+    expected_revision: int | None = Field(default=None, ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=160)
+
+
+class ReminderDismissRequest(BaseModel):
+    via: str = Field(default="web", max_length=32)
+    expected_revision: int | None = Field(default=None, ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=160)
 
 
 class ReminderSnoozeRequest(BaseModel):
@@ -83,17 +91,23 @@ class ReminderSnoozeRequest(BaseModel):
     until_ms: int | None = Field(default=None, ge=0, le=4_102_444_800_000)
     until_iso: str | None = Field(default=None, max_length=64)
     source_interface: str = Field(default="web", max_length=32)
+    expected_revision: int | None = Field(default=None, ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=160)
 
 
 class ReminderCompleteRequest(BaseModel):
     source_interface: str = "web"
     sync_task: bool = False
+    expected_revision: int | None = Field(default=None, ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=160)
 
 
 class ReminderCancelRequest(BaseModel):
     scope: str = "series"  # series | future | single
     occurrence_date: str | None = None
     source_interface: str = "web"
+    expected_revision: int | None = Field(default=None, ge=1)
+    idempotency_key: str | None = Field(default=None, max_length=160)
 
 
 class ReminderRecurrenceRequest(BaseModel):
@@ -105,7 +119,7 @@ class ReminderRecurrenceRequest(BaseModel):
 
 class ReminderBulkRequest(BaseModel):
     reminder_ids: list[str] = Field(..., min_length=1, max_length=100)
-    action: str  # ack | snooze | complete | cancel
+    action: str  # ack | dismiss | snooze | complete | cancel
     minutes: int | None = Field(default=None, ge=1, le=10080)
     source_interface: str = "web"
 
@@ -130,6 +144,15 @@ class ReminderSettingsPatchRequest(BaseModel):
     grouping_enabled: bool | None = None
     grouping_window_min: int | None = Field(default=None, ge=1, le=30)
     cross_device_dedup_enabled: bool | None = None
+    notification_animation_enabled: bool | None = None
+    notch_shake_enabled: bool | None = None
+    animation_intensity: str | None = None
+    sound_enabled: bool | None = None
+    browser_notifications_enabled: bool | None = None
+    desktop_notch_enabled: bool | None = None
+    telegram_delivery_enabled: bool | None = None
+    reduced_motion_override: str | None = None
+    severity_attention_overrides: dict[str, Any] | None = None
     source_interface: str = "web"
 
 
@@ -1223,16 +1246,50 @@ def build_router(ctx: AppContext) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    @router.post("/api/reminders/{reminder_id}/ack", dependencies=[Depends(require_auth)])
-    async def ack_reminder(reminder_id: str, body: ReminderAckRequest | None = None) -> dict[str, Any]:
-        via = body.via if body is not None else "web"
+    def _conflict_response(exc: RevisionConflictError) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "ok": False,
+                "error": "revision_conflict",
+                "detail": str(exc),
+                "expected_revision": exc.expected_revision,
+                "current": exc.current,
+            },
+        )
+
+    @router.post("/api/reminders/{reminder_id}/ack", dependencies=[Depends(require_auth)], response_model=None)
+    async def ack_reminder(reminder_id: str, body: ReminderAckRequest | None = None) -> dict[str, Any] | JSONResponse:
+        req = body or ReminderAckRequest()
         try:
-            return _get_service(ctx).acknowledge_reminder(reminder_id, via=via)
+            return _get_service(ctx).acknowledge_reminder(
+                reminder_id,
+                via=req.via,
+                expected_revision=req.expected_revision,
+                idempotency_key=req.idempotency_key,
+            )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RevisionConflictError as exc:
+            return _conflict_response(exc)
 
-    @router.post("/api/reminders/{reminder_id}/snooze", dependencies=[Depends(require_auth)])
-    async def snooze_reminder(reminder_id: str, body: ReminderSnoozeRequest | None = None) -> dict[str, Any]:
+    @router.post("/api/reminders/{reminder_id}/dismiss", dependencies=[Depends(require_auth)], response_model=None)
+    async def dismiss_reminder(reminder_id: str, body: ReminderDismissRequest | None = None) -> dict[str, Any] | JSONResponse:
+        req = body or ReminderDismissRequest()
+        try:
+            return _get_service(ctx).dismiss_reminder(
+                reminder_id,
+                via=req.via,
+                expected_revision=req.expected_revision,
+                idempotency_key=req.idempotency_key,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RevisionConflictError as exc:
+            return _conflict_response(exc)
+
+    @router.post("/api/reminders/{reminder_id}/snooze", dependencies=[Depends(require_auth)], response_model=None)
+    async def snooze_reminder(reminder_id: str, body: ReminderSnoozeRequest | None = None) -> dict[str, Any] | JSONResponse:
         req = body or ReminderSnoozeRequest()
         try:
             return _get_service(ctx).snooze_reminder(
@@ -1241,19 +1298,30 @@ def build_router(ctx: AppContext) -> APIRouter:
                 until_ms=req.until_ms,
                 until_iso=req.until_iso,
                 source_interface=req.source_interface,
+                expected_revision=req.expected_revision,
+                idempotency_key=req.idempotency_key,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RevisionConflictError as exc:
+            return _conflict_response(exc)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    @router.post("/api/reminders/{reminder_id}/complete", dependencies=[Depends(require_auth)])
-    async def complete_reminder(reminder_id: str, body: ReminderCompleteRequest | None = None) -> dict[str, Any]:
+    @router.post("/api/reminders/{reminder_id}/complete", dependencies=[Depends(require_auth)], response_model=None)
+    async def complete_reminder(reminder_id: str, body: ReminderCompleteRequest | None = None) -> dict[str, Any] | JSONResponse:
         req = body or ReminderCompleteRequest()
         try:
-            result = _get_service(ctx).complete_reminder(reminder_id, source_interface=req.source_interface)
+            result = _get_service(ctx).complete_reminder(
+                reminder_id,
+                source_interface=req.source_interface,
+                expected_revision=req.expected_revision,
+                idempotency_key=req.idempotency_key,
+            )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RevisionConflictError as exc:
+            return _conflict_response(exc)
         if req.sync_task and result["reminder"].get("task_id"):
             tid = str(result["reminder"]["task_id"])
             repo = PocketDockRepository(
@@ -1274,8 +1342,8 @@ def build_router(ctx: AppContext) -> APIRouter:
                 result["synced_task_id"] = tid
         return result
 
-    @router.post("/api/reminders/{reminder_id}/cancel", dependencies=[Depends(require_auth)])
-    async def cancel_reminder(reminder_id: str, body: ReminderCancelRequest | None = None) -> dict[str, Any]:
+    @router.post("/api/reminders/{reminder_id}/cancel", dependencies=[Depends(require_auth)], response_model=None)
+    async def cancel_reminder(reminder_id: str, body: ReminderCancelRequest | None = None) -> dict[str, Any] | JSONResponse:
         req = body or ReminderCancelRequest()
         try:
             return _get_service(ctx).cancel_reminder(
@@ -1283,9 +1351,13 @@ def build_router(ctx: AppContext) -> APIRouter:
                 scope=req.scope,
                 occurrence_date=req.occurrence_date,
                 source_interface=req.source_interface,
+                expected_revision=req.expected_revision,
+                idempotency_key=req.idempotency_key,
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RevisionConflictError as exc:
+            return _conflict_response(exc)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 

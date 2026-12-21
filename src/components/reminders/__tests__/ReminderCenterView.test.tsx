@@ -85,6 +85,8 @@ function makeReminder(overrides: Partial<CanonicalReminder> = {}): CanonicalRemi
 function makeSyncController(reminders: CanonicalReminder[]): ReminderSyncController {
   return {
     reminders,
+    incomingAlerts: [],
+    settings: null,
     counts: {
       all: reminders.length,
       upcoming: 1,
@@ -101,8 +103,11 @@ function makeSyncController(reminders: CanonicalReminder[]): ReminderSyncControl
     lastError: null,
     conflictNotice: null,
     clearConflictNotice: vi.fn(),
+    dismissAlertLocally: vi.fn(),
+    pushPreviewAlert: vi.fn(),
     refresh: vi.fn().mockResolvedValue(undefined),
     ackReminder: vi.fn().mockResolvedValue(undefined),
+    dismissReminder: vi.fn().mockResolvedValue(undefined),
     snoozeReminder: vi.fn().mockResolvedValue(undefined),
     completeReminder: vi.fn().mockResolvedValue(undefined),
     cancelReminder: vi.fn().mockResolvedValue(undefined),

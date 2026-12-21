@@ -30,9 +30,19 @@ import {
 import {
   NotificationQueue,
   notificationHistory,
+  shouldPreemptActiveNotification,
   shouldShowNotificationInGameMode,
   type FridayNotificationEvent,
 } from "../lib/notificationBus";
+import {
+  DESKTOP_SEVERITY_PROFILES,
+  isUrgentSeverity,
+  mapPriorityFromSeverity,
+  normalizeSeverity,
+  resolveNotchMotionClass,
+  type CanonicalMotionProfile,
+  type RawReminderPresentation,
+} from "../lib/notificationContract";
 import { playFridaySfx, soundManager } from "../lib/sfx";
 import {
   createInitialVoiceSnapshot,
@@ -92,6 +102,9 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
   const [fileDropUploading, setFileDropUploading] = React.useState(false);
   const [hudToast, setHudToast] = React.useState<string | null>(null);
   const [activeNotif, setActiveNotif] = React.useState<FridayNotificationEvent | null>(null);
+  const [notifSnoozeOpen, setNotifSnoozeOpen] = React.useState(false);
+  const [notifActionBusy, setNotifActionBusy] = React.useState(false);
+  const [queuedNotifCount, setQueuedNotifCount] = React.useState(0);
   const [hudVolume, setHudVolume] = React.useState<{ level: number; muted: boolean } | null>(null);
   const [liveActivity, setLiveActivity] = React.useState<string | null>(null);
   const [compactActive, setCompactActive] = React.useState(false);
@@ -182,11 +195,14 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
     const next = notifQueueRef.current.next();
     activeNotifRef.current = next;
     setActiveNotif(next);
+    setNotifSnoozeOpen(false);
+    setQueuedNotifCount(notifQueueRef.current.size());
     if (notifTimerRef.current !== null) {
       window.clearTimeout(notifTimerRef.current);
       notifTimerRef.current = null;
     }
-    if (next) {
+    // Sticky (durationMs === 0) urgent/critical alerts remain until user explicitly acts
+    if (next && next.durationMs > 0) {
       notifTimerRef.current = window.setTimeout(() => {
         pumpNextNotification();
       }, next.durationMs);
@@ -196,6 +212,7 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
   const dismissActiveReminderToast = React.useCallback(
     (reminderId: string) => {
       notifQueueRef.current.removeByReminderId(reminderId);
+      setQueuedNotifCount(notifQueueRef.current.size());
       if (activeNotifRef.current?.reminderId === reminderId) {
         pumpNextNotification();
       }
@@ -208,13 +225,35 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
     (ev: FridayNotificationEvent) => {
       const curSettings = settingsRef.current;
       if (!curSettings.showNotifications) return;
+      if (curSettings.desktopNotchEnabled === false && ev.reminderId) return;
       if (overlayPolicyRef.current.gameModeActive && !shouldShowNotificationInGameMode(ev, curSettings)) {
         return;
       }
       const adjusted: FridayNotificationEvent = overlayPolicyRef.current.gameModeActive
         ? { ...ev, durationMs: curSettings.gameModeNotifyDurationMs ?? 3200 }
         : ev;
+      if (shouldPreemptActiveNotification(activeNotifRef.current, adjusted)) {
+        const prev = activeNotifRef.current;
+        if (prev && (!adjusted.reminderId || prev.reminderId !== adjusted.reminderId)) {
+          notifQueueRef.current.requeueFront(prev);
+        }
+        activeNotifRef.current = adjusted;
+        setActiveNotif(adjusted);
+        setNotifSnoozeOpen(false);
+        setQueuedNotifCount(notifQueueRef.current.size());
+        if (notifTimerRef.current !== null) {
+          window.clearTimeout(notifTimerRef.current);
+          notifTimerRef.current = null;
+        }
+        if (adjusted.durationMs > 0) {
+          notifTimerRef.current = window.setTimeout(() => {
+            pumpNextNotification();
+          }, adjusted.durationMs);
+        }
+        return;
+      }
       const accepted = notifQueueRef.current.enqueue(adjusted);
+      setQueuedNotifCount(notifQueueRef.current.size());
       if (accepted && !activeNotifRef.current) {
         pumpNextNotification();
       }
@@ -295,9 +334,14 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
       return { width: 196, height: 26, radiusBottom: 13 };
     }
     if (activeNotif) {
+      if (activeNotif.reminderId && isUrgentSeverity(activeNotif.severity)) {
+        return { width: 326, height: notifSnoozeOpen ? 104 : 80, radiusBottom: 18 };
+      }
       return activeNotif.category === "media_track"
         ? { width: 242, height: 30, radiusBottom: 15 }
-        : { width: 222, height: 28, radiusBottom: 14 };
+        : activeNotif.reminderId
+          ? { width: 302, height: notifSnoozeOpen ? 98 : 70, radiusBottom: 16 }
+          : { width: 222, height: 28, radiusBottom: 14 };
     }
     if (hudToast) {
       return { width: 204, height: 26, radiusBottom: 13 };
@@ -318,6 +362,7 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
     hudToast,
     hudVolume,
     activeNotif,
+    notifSnoozeOpen,
     compactActive,
   ]);
 
@@ -646,10 +691,19 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
       delivery_status?: string;
       task_id?: string | null;
       revision?: number;
-    }) => {
+      metadata?: Record<string, unknown>;
+      notification_presentation?: RawReminderPresentation;
+    }, eventPres?: RawReminderPresentation) => {
       const state = String(rem.lifecycle_state || "");
       const deliv = String(rem.delivery_status || "");
-      if (state === "acknowledged" || state === "completed" || state === "cancelled" || state === "snoozed") {
+      const dismissed = Boolean(rem.metadata?.active_notification_dismissed);
+      if (
+        state === "acknowledged" ||
+        state === "completed" ||
+        state === "cancelled" ||
+        state === "snoozed" ||
+        dismissed
+      ) {
         notificationHistory.dismissByReminderId(rem.id);
         dismissActiveReminderToast(rem.id);
         return;
@@ -667,17 +721,29 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
       const dedupKey = `rem:${rem.id}:rev${rem.revision ?? 1}`;
       if (shownRemRef.current.has(dedupKey)) return;
       rememberShown(dedupKey);
-      const prio = String(rem.priority || "normal");
+      const pres = eventPres ?? rem.notification_presentation;
+      const severity = normalizeSeverity(pres?.severity, rem.priority);
+      const profile = DESKTOP_SEVERITY_PROFILES[severity];
       const ev: FridayNotificationEvent = {
         id: `canon-rem-${rem.id}-${Date.now()}`,
+        notificationId: pres?.notification_id ?? `notif-${rem.id}-r${rem.revision ?? 1}`,
         source: "todo",
         category: "todo_deadline",
-        title: `Reminder: ${rem.title || "Scheduled alert"}`,
+        title: rem.title || "Scheduled reminder",
         body: rem.description || rem.scheduled_at_iso || undefined,
-        priority: prio === "high" || prio === "urgent" || prio === "critical" ? "high" : "normal",
+        priority: mapPriorityFromSeverity(severity),
+        severity,
+        outlineHex: pres?.outline_hex ?? profile.outlineHex,
+        motionProfile: (pres?.motion_profile as CanonicalMotionProfile | undefined) ?? profile.motionProfile,
+        shakeRepeats: typeof pres?.shake_repeats === "number" ? pres.shake_repeats : profile.shakeRepeats,
+        dueLabel: pres?.due_label ?? (state === "due" ? "Due now" : state),
+        isOverdue: Boolean(pres?.is_overdue),
+        overdueMinutes: Number(pres?.overdue_minutes ?? 0),
+        actionable: pres?.actionable ?? true,
+        availableActions: pres?.available_actions ?? ["done", "ack", "snooze", "dismiss"],
         dedupKey,
         timestampMs: Date.now(),
-        durationMs: 7500,
+        durationMs: typeof pres?.auto_dismiss_ms === "number" ? pres.auto_dismiss_ms : profile.autoDismissMs,
         targetTab: "notifications",
         reminderId: rem.id,
         taskId: rem.task_id || undefined,
@@ -694,12 +760,14 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
         if (!alive) return;
         const payload = (msg.data?.payload ?? msg.data ?? {}) as Record<string, unknown>;
         const rem = payload.reminder as Record<string, unknown> | undefined;
+        const eventPres = payload.notification as RawReminderPresentation | undefined;
         window.dispatchEvent(new CustomEvent("friday-reminders-updated", { detail: msg }));
         window.dispatchEvent(new Event("friday-tasks-updated"));
         if (!rem || typeof rem.id !== "string") return;
         const evName = String(msg.event || msg.data?.event_type || "");
         if (
           evName === "acknowledged" ||
+          evName === "dismissed" ||
           evName === "completed" ||
           evName === "cancelled" ||
           evName === "snoozed" ||
@@ -709,12 +777,39 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
           dismissActiveReminderToast(rem.id);
           return;
         }
+        if (evName === "rescheduled" || evName === "updated") {
+          const nextTitle = String(rem.title || "Scheduled reminder");
+          const nextBody = String(rem.description || rem.scheduled_at_iso || "");
+          const nextRev = typeof rem.revision === "number" ? rem.revision : undefined;
+          const nextDue = eventPres?.due_label;
+          notifQueueRef.current.updateByReminderId(rem.id, {
+            title: nextTitle,
+            body: nextBody || undefined,
+            revision: nextRev,
+            dueLabel: nextDue,
+          });
+          if (activeNotifRef.current?.reminderId === rem.id) {
+            const updated: FridayNotificationEvent = {
+              ...activeNotifRef.current,
+              title: nextTitle,
+              body: nextBody || undefined,
+              revision: nextRev,
+              dueLabel: nextDue ?? activeNotifRef.current.dueLabel,
+            };
+            activeNotifRef.current = updated;
+            setActiveNotif(updated);
+          }
+          return;
+        }
         const remState = String(rem.lifecycle_state || "");
         if (
           (evName === "delivery_updated" || evName === "escalation_step") &&
           (remState === "due" || remState === "notified" || remState === "escalating")
         ) {
-          enqueueCanonicalReminder(rem as Parameters<typeof enqueueCanonicalReminder>[0]);
+          enqueueCanonicalReminder(
+            rem as Parameters<typeof enqueueCanonicalReminder>[0],
+            eventPres,
+          );
         }
       })
       .then((fn) => {
@@ -1221,6 +1316,167 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
                 </div>
                 <span className="fd-vol-pct">{hudVolume.muted ? "Mute" : `${hudVolume.level}%`}</span>
               </div>
+            ) : activeNotif && activeNotif.reminderId ? (
+              (() => {
+                const sev = activeNotif.severity ?? "normal";
+                const prof = DESKTOP_SEVERITY_PROFILES[sev];
+                const outline = activeNotif.outlineHex ?? prof.outlineHex;
+                const motionCls = resolveNotchMotionClass(activeNotif.motionProfile ?? prof.motionProfile, {
+                  reducedMotion: Boolean(settings.reducedMotion),
+                  shakeEnabled: settings.notchShakeEnabled !== false,
+                });
+                const runNotchAction = (action: "done" | "ack" | "dismiss" | "snooze", mins?: number) => {
+                  if (notifActionBusy) return;
+                  const snap = activeNotif;
+                  setNotifActionBusy(true);
+                  void (async () => {
+                    try {
+                      const rid = encodeURIComponent(snap.reminderId!);
+                      if (action === "done") {
+                        await desktopBridge.aoiPost(`/api/reminders/${rid}/complete`, {
+                          sync_task: true,
+                          source_interface: "desktop",
+                          expected_revision: snap.revision,
+                        });
+                      } else if (action === "ack") {
+                        await desktopBridge.aoiPost(`/api/reminders/${rid}/ack`, {
+                          via: "desktop",
+                          expected_revision: snap.revision,
+                        });
+                      } else if (action === "dismiss") {
+                        await desktopBridge.aoiPost(`/api/reminders/${rid}/dismiss`, {
+                          via: "desktop",
+                          expected_revision: snap.revision,
+                        });
+                      } else {
+                        await desktopBridge.aoiPost(`/api/reminders/${rid}/snooze`, {
+                          minutes: mins ?? (settings.todoSnoozeMin || 15),
+                          source_interface: "desktop",
+                          expected_revision: snap.revision,
+                        });
+                      }
+                      notificationHistory.dismissByReminderId(snap.reminderId!);
+                      pumpNextNotification();
+                    } catch {
+                      showToast(`${action} failed — AOI offline`, false);
+                    } finally {
+                      setNotifActionBusy(false);
+                    }
+                  })();
+                };
+                return (
+                  <div
+                    className={`fd-notif-card sev-${sev} ${motionCls}`}
+                    style={{
+                      borderColor: outline,
+                      ["--fd-shake-repeats" as string]: String(activeNotif.shakeRepeats ?? prof.shakeRepeats),
+                    }}
+                  >
+                    <div className="fd-notif-card-head">
+                      <span className="fd-notif-sev-dot" style={{ background: outline }} />
+                      <span className="fd-notif-sev-label" style={{ color: outline }}>
+                        {prof.label}
+                      </span>
+                      <span className={`fd-notif-due ${activeNotif.isOverdue ? "overdue" : ""}`}>
+                        {activeNotif.dueLabel || "Due"}
+                      </span>
+                      {queuedNotifCount > 0 && (
+                        <span className="fd-notif-queue-badge">+{queuedNotifCount}</span>
+                      )}
+                      {!overlayPolicy.clickThroughLocked && (
+                        <button
+                          type="button"
+                          className="fd-notif-close"
+                          disabled={notifActionBusy}
+                          aria-label="Dismiss notification"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            runNotchAction("dismiss");
+                          }}
+                        >
+                          ×
+                        </button>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      className="fd-notif-card-title-btn"
+                      onClick={() => {
+                        if (activeNotif.targetTab) setActiveTab(activeNotif.targetTab);
+                        setIslandState((s) => transitionIslandState(s, { type: "HOVER_TIMER_FIRED" }));
+                      }}
+                    >
+                      <span className="fd-truncate">{activeNotif.title}</span>
+                    </button>
+                    {!overlayPolicy.clickThroughLocked && (
+                      <div className="fd-notif-card-actions">
+                        <button
+                          type="button"
+                          className="fd-pill-action active"
+                          disabled={notifActionBusy}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            runNotchAction("done");
+                          }}
+                        >
+                          Done
+                        </button>
+                        <button
+                          type="button"
+                          className="fd-pill-action"
+                          disabled={notifActionBusy}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            runNotchAction("ack");
+                          }}
+                        >
+                          Ack
+                        </button>
+                        <button
+                          type="button"
+                          className="fd-pill-action"
+                          disabled={notifActionBusy}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setNotifSnoozeOpen((cur) => !cur);
+                          }}
+                        >
+                          Snooze
+                        </button>
+                        <button
+                          type="button"
+                          className="fd-pill-action"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (activeNotif.targetTab) setActiveTab(activeNotif.targetTab);
+                            setIslandState((s) => transitionIslandState(s, { type: "HOVER_TIMER_FIRED" }));
+                          }}
+                        >
+                          Open
+                        </button>
+                      </div>
+                    )}
+                    {notifSnoozeOpen && !overlayPolicy.clickThroughLocked && (
+                      <div className="fd-notif-snooze-row">
+                        {[5, 15, 30, 60].map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            className="fd-pill-action"
+                            disabled={notifActionBusy}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              runNotchAction("snooze", m);
+                            }}
+                          >
+                            +{m >= 60 ? `${m / 60}h` : `${m}m`}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()
             ) : activeNotif ? (
               <div className={`fd-notif-pill cat-${activeNotif.category}`} style={{ display: "flex", alignItems: "center", gap: 6 }}>
                 <button
@@ -1259,7 +1515,7 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
                         : activeNotif.title}
                   </span>
                 </button>
-                {(activeNotif.reminderId || activeNotif.taskId) && !overlayPolicy.clickThroughLocked && (
+                {activeNotif.taskId && !overlayPolicy.clickThroughLocked && (
                   <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
                     <button
                       type="button"
@@ -1271,19 +1527,11 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
                         const notifSnap = activeNotif;
                         void (async () => {
                           try {
-                            if (notifSnap.reminderId) {
-                              await desktopBridge.aoiPost(
-                                `/api/reminders/${encodeURIComponent(notifSnap.reminderId)}/ack`,
-                                { via: "desktop" },
-                              );
-                              notificationHistory.dismissByReminderId(notifSnap.reminderId);
-                            } else if (notifSnap.taskId) {
-                              await desktopBridge.aoiPost("/api/tasks/reminders/ack", {
-                                task_id: notifSnap.taskId,
-                                dedup_key: notifSnap.dedupKey,
-                                client_surface: "desktop_notch",
-                              });
-                            }
+                            await desktopBridge.aoiPost("/api/tasks/reminders/ack", {
+                              task_id: notifSnap.taskId,
+                              dedup_key: notifSnap.dedupKey,
+                              client_surface: "desktop_notch",
+                            });
                             pumpNextNotification();
                           } catch {
                             showToast("Ack failed — AOI offline", false);
@@ -1304,21 +1552,10 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
                         const mins = settings.todoSnoozeMin || 15;
                         void (async () => {
                           try {
-                            if (notifSnap.reminderId) {
-                              await desktopBridge.aoiPost(
-                                `/api/reminders/${encodeURIComponent(notifSnap.reminderId)}/snooze`,
-                                {
-                                  minutes: mins,
-                                  source_interface: "desktop",
-                                },
-                              );
-                              notificationHistory.dismissByReminderId(notifSnap.reminderId);
-                            } else if (notifSnap.taskId) {
-                              await desktopBridge.aoiPost(
-                                `/api/tasks/${encodeURIComponent(notifSnap.taskId)}/snooze`,
-                                { minutes: mins },
-                              );
-                            }
+                            await desktopBridge.aoiPost(
+                              `/api/tasks/${encodeURIComponent(notifSnap.taskId!)}/snooze`,
+                              { minutes: mins },
+                            );
                             pumpNextNotification();
                           } catch {
                             showToast("Snooze failed — AOI offline", false);

@@ -14,8 +14,14 @@ import {
 } from "lucide-react";
 
 import { ApiAuthError, nexusApi } from "@/lib/api";
+import {
+  readLocalNotificationMute,
+  writeLocalNotificationMute,
+} from "@/lib/notificationContract";
 import { cn } from "@/lib/utils";
 import type {
+  CanonicalReminder,
+  NotificationSeverity,
   PhoneRingStatusResponse,
   PhoneTestRingResponse,
   ReminderCategorySpec,
@@ -27,6 +33,7 @@ import type {
 export interface ReminderSettingsPanelProps {
   onAuthRequired: () => void;
   onSettingsSaved?: (settings: ReminderSettings) => void;
+  onPreviewAlert?: (reminder: CanonicalReminder) => void;
 }
 
 const TIMEZONE_OPTIONS = [
@@ -64,8 +71,10 @@ const CATEGORY_SWATCH: Record<string, string> = {
 export function ReminderSettingsPanel({
   onAuthRequired,
   onSettingsSaved,
+  onPreviewAlert,
 }: ReminderSettingsPanelProps) {
   const [settings, setSettings] = React.useState<ReminderSettings | null>(null);
+  const [localMuted, setLocalMuted] = React.useState<boolean>(() => readLocalNotificationMute());
   const [categories, setCategories] = React.useState<ReminderCategorySpec[]>([]);
   const [phoneStatus, setPhoneStatus] = React.useState<PhoneRingStatusResponse | null>(null);
   const [loading, setLoading] = React.useState(true);
@@ -140,6 +149,15 @@ export function ReminderSettingsPanel({
         grouping_enabled: settings.grouping_enabled ?? true,
         grouping_window_min: settings.grouping_window_min ?? 5,
         cross_device_dedup_enabled: settings.cross_device_dedup_enabled ?? true,
+        notification_animation_enabled: settings.notification_animation_enabled ?? true,
+        notch_shake_enabled: settings.notch_shake_enabled ?? true,
+        animation_intensity: settings.animation_intensity ?? "balanced",
+        sound_enabled: settings.sound_enabled ?? false,
+        browser_notifications_enabled: settings.browser_notifications_enabled ?? true,
+        desktop_notch_enabled: settings.desktop_notch_enabled ?? true,
+        telegram_delivery_enabled: settings.telegram_delivery_enabled ?? true,
+        reduced_motion_override: settings.reduced_motion_override ?? "system",
+        severity_attention_overrides: settings.severity_attention_overrides ?? {},
       });
       setSettings(res.settings);
       setDirty(false);
@@ -1050,6 +1068,212 @@ export function ReminderSettingsPanel({
               )}
             </div>
           </div>
+        </section>
+
+        {/* Global Live Notification Experience & Accessibility */}
+        <section className="rounded-[10px] border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] p-4 shadow-[var(--shadow-memphis-sm)]">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="flex items-center gap-1.5 font-display text-sm font-bold text-[var(--text-primary)]">
+                <Bell className="size-4 text-[var(--memphis-teal)]" />
+                <span>Live Notification Experience &amp; Accessibility</span>
+              </h3>
+              <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
+                Global preferences synced across AOI Web and Friday Desktop Notch. Shake is CSS visual motion only (not hardware haptics).
+              </p>
+            </div>
+            <label className="flex items-center gap-1.5 rounded-[6px] border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 py-1 text-[11px] text-[var(--text-primary)]">
+              <input
+                type="checkbox"
+                checked={localMuted}
+                onChange={(e) => {
+                  setLocalMuted(e.target.checked);
+                  writeLocalNotificationMute(e.target.checked);
+                }}
+                className="size-3.5 accent-[var(--memphis-coral)]"
+              />
+              <span>Mute this browser tab</span>
+            </label>
+          </div>
+
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            <label className="flex items-center gap-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-base)] px-3 py-2 text-xs text-[var(--text-primary)]">
+              <input
+                type="checkbox"
+                checked={settings.notification_animation_enabled ?? true}
+                onChange={(e) =>
+                  patchLocal((s) => ({ ...s, notification_animation_enabled: e.target.checked }))
+                }
+                className="size-3.5 accent-[var(--memphis-teal)]"
+              />
+              <span>Enable alert animations</span>
+            </label>
+
+            <label className="flex items-center gap-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-base)] px-3 py-2 text-xs text-[var(--text-primary)]">
+              <input
+                type="checkbox"
+                checked={settings.notch_shake_enabled ?? true}
+                onChange={(e) =>
+                  patchLocal((s) => ({ ...s, notch_shake_enabled: e.target.checked }))
+                }
+                className="size-3.5 accent-[var(--memphis-coral)]"
+              />
+              <span>Finite shake for urgent/critical</span>
+            </label>
+
+            <label className="flex items-center gap-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-base)] px-3 py-2 text-xs text-[var(--text-primary)]">
+              <input
+                type="checkbox"
+                checked={settings.sound_enabled ?? false}
+                onChange={(e) =>
+                  patchLocal((s) => ({ ...s, sound_enabled: e.target.checked }))
+                }
+                className="size-3.5 accent-[var(--memphis-mustard)]"
+              />
+              <span>Opt-in Web Audio chime (default off)</span>
+            </label>
+
+            <label className="flex items-center gap-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-base)] px-3 py-2 text-xs text-[var(--text-primary)]">
+              <input
+                type="checkbox"
+                checked={settings.browser_notifications_enabled ?? true}
+                onChange={(e) =>
+                  patchLocal((s) => ({ ...s, browser_notifications_enabled: e.target.checked }))
+                }
+                className="size-3.5 accent-[var(--memphis-cobalt)]"
+              />
+              <span>Browser OS notifications</span>
+            </label>
+
+            <label className="flex items-center gap-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-base)] px-3 py-2 text-xs text-[var(--text-primary)]">
+              <input
+                type="checkbox"
+                checked={settings.desktop_notch_enabled ?? true}
+                onChange={(e) =>
+                  patchLocal((s) => ({ ...s, desktop_notch_enabled: e.target.checked }))
+                }
+                className="size-3.5 accent-[var(--memphis-cobalt)]"
+              />
+              <span>Desktop Notch alerts</span>
+            </label>
+
+            <label className="flex items-center gap-2 rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-base)] px-3 py-2 text-xs text-[var(--text-primary)]">
+              <input
+                type="checkbox"
+                checked={settings.telegram_delivery_enabled ?? true}
+                onChange={(e) =>
+                  patchLocal((s) => ({ ...s, telegram_delivery_enabled: e.target.checked }))
+                }
+                className="size-3.5 accent-[var(--memphis-cobalt)]"
+              />
+              <span>Telegram delivery &amp; live edits</span>
+            </label>
+          </div>
+
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            <label className="block space-y-1">
+              <span className="font-display text-xs font-semibold text-[var(--text-primary)]">
+                Motion Intensity
+              </span>
+              <select
+                value={settings.animation_intensity ?? "balanced"}
+                onChange={(e) =>
+                  patchLocal((s) => ({
+                    ...s,
+                    animation_intensity: e.target.value as "subtle" | "balanced" | "strong",
+                  }))
+                }
+                className="h-8 w-full rounded-[6px] border-2 border-[var(--memphis-ink-border)] bg-[var(--bg-base)] px-2 text-xs text-[var(--text-primary)]"
+              >
+                <option value="subtle">Subtle (max 1 shake)</option>
+                <option value="balanced">Balanced (1–3 shakes)</option>
+                <option value="strong">Strong (2–4 shakes)</option>
+              </select>
+            </label>
+
+            <label className="block space-y-1">
+              <span className="font-display text-xs font-semibold text-[var(--text-primary)]">
+                Reduced Motion Preference
+              </span>
+              <select
+                value={settings.reduced_motion_override ?? "system"}
+                onChange={(e) =>
+                  patchLocal((s) => ({
+                    ...s,
+                    reduced_motion_override: e.target.value as "system" | "always" | "never",
+                  }))
+                }
+                className="h-8 w-full rounded-[6px] border-2 border-[var(--memphis-ink-border)] bg-[var(--bg-base)] px-2 text-xs text-[var(--text-primary)]"
+              >
+                <option value="system">Follow system preference</option>
+                <option value="always">Always reduce motion</option>
+                <option value="never">Allow finite alert motion</option>
+              </select>
+            </label>
+          </div>
+
+          {onPreviewAlert && (
+            <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[var(--border-subtle)] pt-3">
+              <span className="font-mono text-[10.5px] font-semibold text-[var(--text-secondary)]">
+                Test Live Preview:
+              </span>
+              {(["normal", "high", "urgent", "critical"] as NotificationSeverity[]).map((sev) => (
+                <button
+                  key={sev}
+                  type="button"
+                  onClick={() => {
+                    const now = Date.now();
+                    onPreviewAlert({
+                      id: `preview-${sev}`,
+                      task_id: null,
+                      event_id: null,
+                      scheduled_at_ms: now - (sev === "critical" ? 180_000 : 0),
+                      scheduled_at_iso: new Date(now).toISOString(),
+                      timezone: settings.timezone,
+                      offset_minutes: 0,
+                      status: "notified",
+                      muted: false,
+                      snoozed_until_ms: null,
+                      delivery_status: "delivered",
+                      created_at_ms: now,
+                      updated_at_ms: now,
+                      title: `${sev.toUpperCase()} preview reminder`,
+                      description: "Sample live notification card using your current motion and accessibility settings.",
+                      owner_user_id: "owner",
+                      thread_id: null,
+                      source_interface: "web",
+                      entity_type: null,
+                      entity_id: null,
+                      reminder_type: sev === "urgent" ? "wake_up" : "one_time",
+                      category: "personal",
+                      priority: sev === "normal" ? "normal" : sev === "high" ? "high" : sev === "urgent" ? "urgent" : "critical",
+                      lifecycle_state: sev === "critical" ? "escalating" : "notified",
+                      rrule: null,
+                      recurrence_id: null,
+                      recurrence_paused: false,
+                      exceptions: [],
+                      channels: ["web"],
+                      escalation_policy: [],
+                      allow_phone_call: false,
+                      ack_required: sev === "critical" || sev === "urgent",
+                      acknowledged_at_ms: null,
+                      acknowledged_via: null,
+                      completed_at_ms: null,
+                      cancelled_at_ms: null,
+                      snooze_count: 0,
+                      revision: 1,
+                      idempotency_key: null,
+                      last_synced_at_ms: now,
+                      metadata: {},
+                    });
+                  }}
+                  className="rounded-[5px] border border-[var(--memphis-ink-border)] bg-[var(--surface-2)] px-2 py-1 font-mono text-[10px] font-bold uppercase text-[var(--text-primary)] hover:bg-[var(--memphis-mustard)] hover:text-[#171717]"
+                >
+                  Preview {sev}
+                </button>
+              ))}
+            </div>
+          )}
         </section>
       </div>
     </div>

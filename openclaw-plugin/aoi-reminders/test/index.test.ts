@@ -25,7 +25,61 @@ describe("aoi-reminders OpenClaw plugin", () => {
       action: "done",
       reminderId: "rem-abc",
     });
+    expect(parseInteractiveAction("aoirem:dismiss:rem-abc:r4")).toEqual({
+      action: "dismiss",
+      reminderId: "rem-abc",
+      expectedRevision: 4,
+    });
+    expect(parseInteractiveAction("aoirem:snooze:rem-abc:15:r7")).toEqual({
+      action: "snooze",
+      reminderId: "rem-abc",
+      minutes: 15,
+      expectedRevision: 7,
+    });
     expect(parseInteractiveAction("aoirem:invalid:../escape")).toBeNull();
+  });
+
+  it("handles stale HTTP 409 callbacks safely and forwards dismiss + expected_revision", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            ok: false,
+            error: "revision_conflict",
+            current: { id: "rem-stale", title: "Take meds", lifecycle_state: "completed", revision: 3 },
+          }),
+          { status: 409, headers: { "Content-Type": "application/json" } },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: true, reminder: { id: "rem-dis", title: "Check mail" } }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      );
+
+    const staleOut = await executeInteractiveCallback(
+      { baseUrl: "http://127.0.0.1:18895", apiToken: "secret-tok" },
+      "aoirem:ack:rem-stale:r1",
+    );
+    expect(staleOut.handled).toBe(true);
+    expect(staleOut.stale).toBe(true);
+    expect(staleOut.text).toContain("already updated");
+
+    const disOut = await executeInteractiveCallback(
+      { baseUrl: "http://127.0.0.1:18895", apiToken: "secret-tok" },
+      "aoirem:dismiss:rem-dis:r2",
+    );
+    expect(disOut.handled).toBe(true);
+    expect(disOut.text).toContain("Dismissed");
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      "http://127.0.0.1:18895/api/reminders/rem-dis/dismiss",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ via: "telegram", expected_revision: 2 }),
+      }),
+    );
   });
 
   it("forwards inline button callbacks directly to AOI canonical endpoints", async () => {

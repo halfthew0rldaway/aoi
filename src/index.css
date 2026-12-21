@@ -827,3 +827,86 @@
 .light .text-violet-300 {
   color: #4338ca;
 }
+
+/* Canonical Unified Live Notification motion profiles (finite, calm, Memphis-crisp) */
+@keyframes aoiNotifFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes aoiNotifSlideIn {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -10px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes aoiNotifPulse {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(0, -2px, 0) scale(1.012);
+  }
+}
+
+@keyframes aoiNotifShakeMedium {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  20% { transform: translate3d(-3px, 0, 0); }
+  45% { transform: translate3d(3px, 0, 0); }
+  70% { transform: translate3d(-2px, 0, 0); }
+  88% { transform: translate3d(1px, 0, 0); }
+}
+
+@keyframes aoiNotifShakeStrong {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  18% { transform: translate3d(-5px, 0, 0); }
+  38% { transform: translate3d(5px, 0, 0); }
+  58% { transform: translate3d(-4px, 0, 0); }
+  76% { transform: translate3d(3px, 0, 0); }
+  90% { transform: translate3d(-1px, 0, 0); }
+}
+
+.aoi-notif-fade {
+  animation: aoiNotifFadeIn 220ms ease-out both;
+}
+
+.aoi-notif-slide {
+  animation: aoiNotifSlideIn 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.aoi-notif-pulse {
+  animation:
+    aoiNotifSlideIn 240ms cubic-bezier(0.22, 1, 0.36, 1) both,
+    aoiNotifPulse 460ms ease-in-out var(--aoi-shake-repeats, 1);
+}
+
+.aoi-notif-shake-medium {
+  animation:
+    aoiNotifSlideIn 220ms cubic-bezier(0.22, 1, 0.36, 1) both,
+    aoiNotifShakeMedium 340ms cubic-bezier(0.36, 0.07, 0.19, 0.97) 180ms var(--aoi-shake-repeats, 2);
+}
+
+.aoi-notif-shake-strong {
+  animation:
+    aoiNotifSlideIn 200ms cubic-bezier(0.22, 1, 0.36, 1) both,
+    aoiNotifShakeStrong 360ms cubic-bezier(0.36, 0.07, 0.19, 0.97) 160ms var(--aoi-shake-repeats, 3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aoi-notif-fade,
+  .aoi-notif-slide,
+  .aoi-notif-pulse,
+  .aoi-notif-shake-medium,
+  .aoi-notif-shake-strong {
+    animation: aoiNotifFadeIn 120ms ease-out both !important;
+  }
+}

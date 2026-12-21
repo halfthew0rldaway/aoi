@@ -886,6 +886,7 @@ export function ReminderCenterView({
         <ReminderSettingsPanel
           onAuthRequired={onAuthRequired}
           onSettingsSaved={() => void reminderSync.refresh()}
+          onPreviewAlert={reminderSync.pushPreviewAlert}
         />
       ) : centerTab === "diagnostics" ? (
         <ReminderDiagnosticsPanel onAuthRequired={onAuthRequired} />

@@ -582,42 +582,72 @@ export function TopBar({
                     );
                   }
                   return (
-                    <div className="max-h-40 space-y-1 overflow-y-auto">
-                      {attentionReminders.map((rem) => (
-                        <div
-                          key={rem.id}
-                          className="rounded-md border border-[var(--memphis-ink-border)] bg-[var(--bg-base)] px-2.5 py-1.5 text-[11px]"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="truncate font-semibold text-[var(--text-primary)]">
-                              {rem.title}
-                            </span>
-                            <span className="shrink-0 font-mono text-[9.5px] uppercase text-[var(--memphis-coral)]">
-                              {rem.lifecycle_state.replace("_", " ")}
-                            </span>
+                    <div className="max-h-48 space-y-1 overflow-y-auto">
+                      {attentionReminders.map((rem) => {
+                        const sev = rem.notification_presentation?.severity ?? rem.priority;
+                        const sevColor =
+                          sev === "critical"
+                            ? "#dc2626"
+                            : sev === "urgent"
+                              ? "var(--memphis-coral)"
+                              : sev === "high"
+                                ? "var(--memphis-mustard)"
+                                : "var(--memphis-cobalt)";
+                        return (
+                          <div
+                            key={rem.id}
+                            style={{ borderLeftColor: sevColor }}
+                            className="rounded-md border border-l-[3px] border-[var(--memphis-ink-border)] bg-[var(--bg-base)] px-2.5 py-1.5 text-[11px]"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate font-semibold text-[var(--text-primary)]">
+                                {rem.title}
+                              </span>
+                              <span className="shrink-0 font-mono text-[9.5px] uppercase text-[var(--memphis-coral)]">
+                                {rem.notification_presentation?.due_label || rem.lifecycle_state.replace("_", " ")}
+                              </span>
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void reminderSync.completeReminder(rem.id, true).catch(() => {});
+                                }}
+                                className="rounded border border-[var(--memphis-ink-border)] bg-[var(--memphis-mint)] px-1.5 py-0.5 font-display text-[10px] font-bold text-[#171717]"
+                              >
+                                Done
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void reminderSync.ackReminder(rem.id).catch(() => {});
+                                }}
+                                className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-1.5 py-0.5 font-display text-[10px] font-bold text-[var(--text-primary)]"
+                              >
+                                Ack
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void reminderSync.snoozeReminder(rem.id, 15).catch(() => {});
+                                }}
+                                className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-primary)]"
+                              >
+                                +15m
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void reminderSync.dismissReminder(rem.id).catch(() => {});
+                                }}
+                                className="ml-auto rounded border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono text-[9.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                              >
+                                Dismiss
+                              </button>
+                            </div>
                           </div>
-                          <div className="mt-1 flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                void reminderSync.ackReminder(rem.id).catch(() => {});
-                              }}
-                              className="rounded border border-[var(--memphis-ink-border)] bg-[var(--memphis-mint)] px-1.5 py-0.5 font-display text-[10px] font-bold text-[#171717]"
-                            >
-                              Ack
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                void reminderSync.snoozeReminder(rem.id, 15).catch(() => {});
-                              }}
-                              className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-primary)]"
-                            >
-                              +15m
-                            </button>
-                          </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   );
                 })()}

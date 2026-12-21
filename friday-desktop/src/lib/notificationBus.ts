@@ -1,4 +1,9 @@
 import type { DesktopSettings, MiniAppId } from "../types";
+import {
+  CANONICAL_SEVERITY_RANK,
+  type CanonicalMotionProfile,
+  type CanonicalSeverity,
+} from "./notificationContract";
 
 export function shouldShowNotificationInGameMode(
   ev: Pick<FridayNotificationEvent, "category" | "priority" | "source">,
@@ -35,12 +40,22 @@ export type NotificationPriority = "high" | "normal" | "low";
 
 export interface FridayNotificationEvent {
   id: string;
+  notificationId?: string;
   source: NotificationSource;
   category: NotificationCategory;
   title: string;
   body?: string;
   artworkDataUrl?: string | null;
   priority: NotificationPriority;
+  severity?: CanonicalSeverity;
+  outlineHex?: string;
+  motionProfile?: CanonicalMotionProfile;
+  shakeRepeats?: number;
+  dueLabel?: string;
+  isOverdue?: boolean;
+  overdueMinutes?: number;
+  actionable?: boolean;
+  availableActions?: string[];
   dedupKey: string;
   timestampMs: number;
   durationMs: number;
@@ -55,6 +70,23 @@ const PRIORITY_RANK: Record<NotificationPriority, number> = {
   normal: 2,
   low: 1,
 };
+
+function eventRank(ev: FridayNotificationEvent): number {
+  if (ev.severity) return CANONICAL_SEVERITY_RANK[ev.severity] + 10;
+  return PRIORITY_RANK[ev.priority];
+}
+
+export function shouldPreemptActiveNotification(
+  active: FridayNotificationEvent | null,
+  incoming: FridayNotificationEvent,
+): boolean {
+  if (!active) return true;
+  if (incoming.reminderId && active.reminderId === incoming.reminderId) return true;
+  const activeSev = active.severity ? CANONICAL_SEVERITY_RANK[active.severity] : PRIORITY_RANK[active.priority];
+  const incomingSev = incoming.severity ? CANONICAL_SEVERITY_RANK[incoming.severity] : PRIORITY_RANK[incoming.priority];
+  // Urgent/critical always preempts lower-severity or media notifications cleanly
+  return incomingSev >= 4 && incomingSev > activeSev;
+}
 
 export class NotificationQueue {
   private queue: FridayNotificationEvent[] = [];
@@ -89,14 +121,31 @@ export class NotificationQueue {
 
     this.queue.push(event);
     this.queue.sort((a, b) => {
-      const pDiff = PRIORITY_RANK[b.priority] - PRIORITY_RANK[a.priority];
+      const pDiff = eventRank(b) - eventRank(a);
       return pDiff !== 0 ? pDiff : a.timestampMs - b.timestampMs;
     });
 
-    if (this.queue.length > 6) {
-      this.queue.length = 6;
+    if (this.queue.length > 8) {
+      this.queue.length = 8;
     }
     return true;
+  }
+
+  requeueFront(event: FridayNotificationEvent): void {
+    this.queue = [event, ...this.queue.filter((x) => x.id !== event.id)].slice(0, 8);
+  }
+
+  updateByReminderId(
+    reminderId: string,
+    patch: Partial<FridayNotificationEvent>,
+  ): boolean {
+    let updated = false;
+    this.queue = this.queue.map((item) => {
+      if (item.reminderId !== reminderId) return item;
+      updated = true;
+      return { ...item, ...patch };
+    });
+    return updated;
   }
 
   next(): FridayNotificationEvent | null {

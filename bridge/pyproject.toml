@@ -73,6 +73,7 @@ py-modules = [
   "live_telemetry",
   "media_engine",
   "nlp_engine",
+  "notification_contract",
   "notification_grouper",
   "notification_intelligence",
   "ocr_engine",

@@ -3920,3 +3920,163 @@ textarea {
   background: #dc2626;
   color: #ffffff;
 }
+
+/* Unified Live Notification Notch Card (6-tier severity, finite CSS visual shake only) */
+@keyframes fdNotifFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes fdNotifSlide {
+  from { opacity: 0; transform: translate3d(0, -6px, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes fdNotifPulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.015); }
+}
+
+@keyframes fdNotifShakeMedium {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  20% { transform: translate3d(-3px, 0, 0); }
+  45% { transform: translate3d(3px, 0, 0); }
+  70% { transform: translate3d(-2px, 0, 0); }
+  88% { transform: translate3d(1px, 0, 0); }
+}
+
+@keyframes fdNotifShakeStrong {
+  0%, 100% { transform: translate3d(0, 0, 0); }
+  18% { transform: translate3d(-4px, 0, 0); }
+  38% { transform: translate3d(4px, 0, 0); }
+  58% { transform: translate3d(-3px, 0, 0); }
+  78% { transform: translate3d(2px, 0, 0); }
+}
+
+.fd-notif-motion-fade {
+  animation: fdNotifFade 200ms ease-out both;
+}
+
+.fd-notif-motion-slide {
+  animation: fdNotifSlide 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.fd-notif-motion-pulse {
+  animation: fdNotifPulse 440ms ease-in-out var(--fd-shake-repeats, 1);
+}
+
+.fd-notif-motion-shake-medium {
+  animation: fdNotifShakeMedium 340ms cubic-bezier(0.36, 0.07, 0.19, 0.97) var(--fd-shake-repeats, 2);
+}
+
+.fd-notif-motion-shake-strong {
+  animation: fdNotifShakeStrong 360ms cubic-bezier(0.36, 0.07, 0.19, 0.97) var(--fd-shake-repeats, 3);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fd-notif-motion-fade,
+  .fd-notif-motion-slide,
+  .fd-notif-motion-pulse,
+  .fd-notif-motion-shake-medium,
+  .fd-notif-motion-shake-strong {
+    animation: fdNotifFade 120ms ease-out both !important;
+  }
+}
+
+.fd-notif-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 100%;
+  padding: 5px 8px;
+  border-radius: 12px;
+  border: 1.5px solid #5475f0;
+  background: rgba(20, 18, 24, 0.96);
+  color: #f4f4f5;
+  box-sizing: border-box;
+}
+
+.fd-notif-card-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 9.5px;
+  line-height: 1;
+}
+
+.fd-notif-sev-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.fd-notif-sev-label {
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.fd-notif-due {
+  color: #a1a1aa;
+  margin-left: 2px;
+}
+
+.fd-notif-due.overdue {
+  color: #f87171;
+  font-weight: 700;
+}
+
+.fd-notif-queue-badge {
+  margin-left: auto;
+  background: #27272a;
+  color: #f4f4f5;
+  border-radius: 999px;
+  padding: 1px 5px;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.fd-notif-close {
+  margin-left: auto;
+  border: none;
+  background: transparent;
+  color: #a1a1aa;
+  font-size: 13px;
+  line-height: 1;
+  padding: 0 2px;
+  cursor: pointer;
+}
+
+.fd-notif-queue-badge + .fd-notif-close {
+  margin-left: 2px;
+}
+
+.fd-notif-card-title-btn {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  background: transparent;
+  border: none;
+  color: #ffffff;
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.fd-notif-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 1px;
+}
+
+.fd-notif-snooze-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-top: 3px;
+  border-top: 1px solid #27272a;
+}

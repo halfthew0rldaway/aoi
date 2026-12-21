@@ -2652,48 +2652,143 @@ export const nexusApi = {
     return { ok: true, conflict: false, reminder: data.reminder };
   },
 
-  ackReminder(
+  async ackReminder(
     reminderId: string,
     via = "web",
-  ): Promise<{ ok: boolean; reminder: import("@/types/nexus").CanonicalReminder; cancelled_jobs: number }> {
-    return requestJson(
-      `/api/reminders/${encodeURIComponent(reminderId)}/ack`,
-      { method: "POST", body: JSON.stringify({ via }) },
-      true,
-    );
+    opts: { expected_revision?: number; idempotency_key?: string } = {},
+  ): Promise<{ ok: boolean; reminder: import("@/types/nexus").CanonicalReminder; cancelled_jobs: number; already_resolved?: boolean }> {
+    const response = await fetch(`/api/reminders/${encodeURIComponent(reminderId)}/ack`, {
+      method: "POST",
+      headers: buildHeaders("POST", true, true),
+      credentials: "same-origin",
+      body: JSON.stringify({ via, ...opts }),
+    });
+    if (response.status === 409) {
+      const body = (await response.json()) as { detail?: string; current: import("@/types/nexus").CanonicalReminder };
+      const err = new Error(body.detail ?? "Reminder was updated on another device.") as Error & {
+        status: number;
+        current: import("@/types/nexus").CanonicalReminder;
+      };
+      err.status = 409;
+      err.current = body.current;
+      throw err;
+    }
+    await ensureOk(response);
+    return (await response.json()) as { ok: boolean; reminder: import("@/types/nexus").CanonicalReminder; cancelled_jobs: number; already_resolved?: boolean };
   },
 
-  snoozeReminder(
+  async dismissReminder(
     reminderId: string,
-    opts: { minutes?: number; until_ms?: number; until_iso?: string; source_interface?: string } = {},
+    opts: { via?: string; expected_revision?: number; idempotency_key?: string } = {},
+  ): Promise<{ ok: boolean; reminder: import("@/types/nexus").CanonicalReminder; cancelled_jobs?: number }> {
+    const response = await fetch(`/api/reminders/${encodeURIComponent(reminderId)}/dismiss`, {
+      method: "POST",
+      headers: buildHeaders("POST", true, true),
+      credentials: "same-origin",
+      body: JSON.stringify({ via: opts.via ?? "web", expected_revision: opts.expected_revision, idempotency_key: opts.idempotency_key }),
+    });
+    if (response.status === 409) {
+      const body = (await response.json()) as { detail?: string; current: import("@/types/nexus").CanonicalReminder };
+      const err = new Error(body.detail ?? "Reminder was updated on another device.") as Error & {
+        status: number;
+        current: import("@/types/nexus").CanonicalReminder;
+      };
+      err.status = 409;
+      err.current = body.current;
+      throw err;
+    }
+    await ensureOk(response);
+    return (await response.json()) as { ok: boolean; reminder: import("@/types/nexus").CanonicalReminder; cancelled_jobs?: number };
+  },
+
+  async snoozeReminder(
+    reminderId: string,
+    opts: {
+      minutes?: number;
+      until_ms?: number;
+      until_iso?: string;
+      source_interface?: string;
+      expected_revision?: number;
+      idempotency_key?: string;
+    } = {},
   ): Promise<{ ok: boolean; reminder: import("@/types/nexus").CanonicalReminder }> {
-    return requestJson(
-      `/api/reminders/${encodeURIComponent(reminderId)}/snooze`,
-      { method: "POST", body: JSON.stringify({ source_interface: "web", ...opts }) },
-      true,
-    );
+    const response = await fetch(`/api/reminders/${encodeURIComponent(reminderId)}/snooze`, {
+      method: "POST",
+      headers: buildHeaders("POST", true, true),
+      credentials: "same-origin",
+      body: JSON.stringify({ source_interface: "web", ...opts }),
+    });
+    if (response.status === 409) {
+      const body = (await response.json()) as { detail?: string; current: import("@/types/nexus").CanonicalReminder };
+      const err = new Error(body.detail ?? "Reminder was updated on another device.") as Error & {
+        status: number;
+        current: import("@/types/nexus").CanonicalReminder;
+      };
+      err.status = 409;
+      err.current = body.current;
+      throw err;
+    }
+    await ensureOk(response);
+    return (await response.json()) as { ok: boolean; reminder: import("@/types/nexus").CanonicalReminder };
   },
 
-  completeReminder(
+  async completeReminder(
     reminderId: string,
-    opts: { sync_task?: boolean; source_interface?: string } = {},
-  ): Promise<{ ok: boolean; reminder: import("@/types/nexus").CanonicalReminder; next_occurrence_ms?: number | null }> {
-    return requestJson(
-      `/api/reminders/${encodeURIComponent(reminderId)}/complete`,
-      { method: "POST", body: JSON.stringify({ source_interface: "web", ...opts }) },
-      true,
-    );
+    opts: {
+      sync_task?: boolean;
+      source_interface?: string;
+      expected_revision?: number;
+      idempotency_key?: string;
+    } = {},
+  ): Promise<{ ok: boolean; reminder: import("@/types/nexus").CanonicalReminder; next_occurrence_ms?: number | null; already_resolved?: boolean }> {
+    const response = await fetch(`/api/reminders/${encodeURIComponent(reminderId)}/complete`, {
+      method: "POST",
+      headers: buildHeaders("POST", true, true),
+      credentials: "same-origin",
+      body: JSON.stringify({ source_interface: "web", ...opts }),
+    });
+    if (response.status === 409) {
+      const body = (await response.json()) as { detail?: string; current: import("@/types/nexus").CanonicalReminder };
+      const err = new Error(body.detail ?? "Reminder was updated on another device.") as Error & {
+        status: number;
+        current: import("@/types/nexus").CanonicalReminder;
+      };
+      err.status = 409;
+      err.current = body.current;
+      throw err;
+    }
+    await ensureOk(response);
+    return (await response.json()) as { ok: boolean; reminder: import("@/types/nexus").CanonicalReminder; next_occurrence_ms?: number | null; already_resolved?: boolean };
   },
 
-  cancelReminder(
+  async cancelReminder(
     reminderId: string,
-    opts: { scope?: "series" | "future" | "single"; occurrence_date?: string; source_interface?: string } = {},
-  ): Promise<{ ok: boolean; reminder: import("@/types/nexus").CanonicalReminder }> {
-    return requestJson(
-      `/api/reminders/${encodeURIComponent(reminderId)}/cancel`,
-      { method: "POST", body: JSON.stringify({ source_interface: "web", ...opts }) },
-      true,
-    );
+    opts: {
+      scope?: "series" | "future" | "single";
+      occurrence_date?: string;
+      source_interface?: string;
+      expected_revision?: number;
+      idempotency_key?: string;
+    } = {},
+  ): Promise<{ ok: boolean; reminder: import("@/types/nexus").CanonicalReminder; already_resolved?: boolean }> {
+    const response = await fetch(`/api/reminders/${encodeURIComponent(reminderId)}/cancel`, {
+      method: "POST",
+      headers: buildHeaders("POST", true, true),
+      credentials: "same-origin",
+      body: JSON.stringify({ source_interface: "web", ...opts }),
+    });
+    if (response.status === 409) {
+      const body = (await response.json()) as { detail?: string; current: import("@/types/nexus").CanonicalReminder };
+      const err = new Error(body.detail ?? "Reminder was updated on another device.") as Error & {
+        status: number;
+        current: import("@/types/nexus").CanonicalReminder;
+      };
+      err.status = 409;
+      err.current = body.current;
+      throw err;
+    }
+    await ensureOk(response);
+    return (await response.json()) as { ok: boolean; reminder: import("@/types/nexus").CanonicalReminder; already_resolved?: boolean };
   },
 
   manageReminderRecurrence(
@@ -2715,7 +2810,7 @@ export const nexusApi = {
 
   bulkReminderAction(payload: {
     reminder_ids: string[];
-    action: "ack" | "snooze" | "complete" | "cancel";
+    action: "ack" | "dismiss" | "snooze" | "complete" | "cancel";
     minutes?: number;
     source_interface?: string;
   }): Promise<{ ok: boolean; succeeded: number; total: number }> {

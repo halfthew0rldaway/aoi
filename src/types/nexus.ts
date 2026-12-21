@@ -3208,6 +3208,48 @@ export interface ReminderAttemptRecord {
   metadata: Record<string, unknown>;
 }
 
+export type NotificationSeverity =
+  | "informational"
+  | "low"
+  | "normal"
+  | "high"
+  | "urgent"
+  | "critical";
+
+export type NotificationMotionProfile =
+  | "none"
+  | "fade"
+  | "slide"
+  | "pulse"
+  | "shake_medium"
+  | "shake_strong";
+
+export interface NotificationPresentation {
+  notification_id: string;
+  reminder_id: string;
+  task_id: string | null;
+  revision: number;
+  lifecycle_state: string;
+  delivery_status: string;
+  severity: NotificationSeverity;
+  severity_rank: number;
+  label: string;
+  attention_level: string;
+  outline_token: string;
+  outline_hex: string;
+  motion_profile: NotificationMotionProfile;
+  shake_repeats: number;
+  animation_duration_ms: number;
+  sound_cue: "none" | "soft" | "chime" | "alert" | "urgent";
+  auto_dismiss_ms: number;
+  is_overdue: boolean;
+  overdue_minutes: number;
+  due_label: string;
+  actionable: boolean;
+  available_actions: string[];
+  dismissed: boolean;
+}
+
 export interface ReminderSyncEvent {
   seq: number;
   event_id: string;
@@ -3216,7 +3258,10 @@ export interface ReminderSyncEvent {
   source_interface: string;
   actor: string;
   revision: number;
-  payload: Record<string, unknown>;
+  payload: Record<string, unknown> & {
+    reminder?: CanonicalReminder;
+    notification?: NotificationPresentation;
+  };
   created_at_ms: number;
 }
 
@@ -3262,6 +3307,7 @@ export interface CanonicalReminder {
   idempotency_key: string | null;
   last_synced_at_ms: number | null;
   metadata: Record<string, unknown>;
+  notification_presentation?: NotificationPresentation;
   project_id?: string | null;
   parent_reminder_id?: string | null;
   location_key?: string | null;
@@ -3315,6 +3361,24 @@ export interface ReminderSettings {
   grouping_enabled?: boolean;
   grouping_window_min?: number;
   cross_device_dedup_enabled?: boolean;
+  notification_animation_enabled?: boolean;
+  notch_shake_enabled?: boolean;
+  animation_intensity?: "subtle" | "balanced" | "strong";
+  sound_enabled?: boolean;
+  browser_notifications_enabled?: boolean;
+  desktop_notch_enabled?: boolean;
+  telegram_delivery_enabled?: boolean;
+  reduced_motion_override?: "system" | "always" | "never";
+  severity_attention_overrides?: Partial<
+    Record<
+      NotificationSeverity,
+      {
+        motion_profile?: NotificationMotionProfile;
+        shake_repeats?: number;
+        sound_cue?: "none" | "soft" | "chime" | "alert" | "urgent";
+      }
+    >
+  >;
   updated_at_ms?: number | null;
 }
 

@@ -3,6 +3,7 @@ import { motion } from "motion/react";
 import { AlertTriangle, RefreshCw, RotateCcw } from "lucide-react";
 
 import { FridayChatView } from "@/components/chat/FridayChatView";
+import { IncomingNotificationOverlay } from "@/components/reminders/IncomingNotificationOverlay";
 import { CommandPalette } from "@/components/shell/CommandPalette";
 import { DockedMediaPlayer } from "@/components/shell/DockedMediaPlayer";
 import { LeftRail } from "@/components/shell/LeftRail";
@@ -1129,6 +1130,15 @@ export function App() {
           open={tokenModalOpen}
           onSubmit={handleTokenSubmit}
           onClose={handleTokenClose}
+        />
+        <IncomingNotificationOverlay
+          alerts={reminderSync.incomingAlerts}
+          onDone={(id) => reminderSync.completeReminder(id, true)}
+          onAck={(id) => reminderSync.ackReminder(id)}
+          onSnooze={(id, mins) => reminderSync.snoozeReminder(id, mins)}
+          onDismiss={(id) => reminderSync.dismissReminder(id)}
+          onDismissLocal={reminderSync.dismissAlertLocally}
+          onOpenDetails={() => handleSelectSurface("reminders")}
         />
         <DockedMediaPlayer
           onOpenDeck={() => {

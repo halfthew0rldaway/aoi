@@ -114,6 +114,8 @@ export interface DesktopSettings {
   gpuResourcePolicy?: "auto" | "performance" | "balanced" | "conservative";
   gpuGamingAware?: boolean;
   gpuIdleUnloadSec?: number;
+  notchShakeEnabled?: boolean;
+  desktopNotchEnabled?: boolean;
   permissions: DesktopPermissions;
 }
 

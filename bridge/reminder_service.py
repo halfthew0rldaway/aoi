@@ -27,6 +27,10 @@ from datetime import datetime, timezone
 from typing import Any, Callable
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from notification_contract import (
+    DEFAULT_NOTIFICATION_EXPERIENCE_SETTINGS,
+    build_notification_presentation,
+)
 from persistent_scheduler import (
     PersistentScheduler,
     compute_next_occurrence_ms,
@@ -194,6 +198,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "grouping_enabled": True,
     "grouping_window_min": 5,
     "cross_device_dedup_enabled": True,
+    **DEFAULT_NOTIFICATION_EXPERIENCE_SETTINGS,
 }
 
 _REMINDER_SELECT_COLS = (
@@ -286,6 +291,16 @@ _RESERVED_METADATA_KEYS = frozenset(
         "telegram_message_id",
         "telegram_chat_id",
         "telegram_last_step_idx",
+        "telegram_bundle_id",
+        "telegram_last_edit_status",
+        "telegram_last_edit_at_ms",
+        "telegram_last_edit_error",
+        "active_notification_id",
+        "active_notification_dismissed",
+        "channel_delivery",
+        "last_action",
+        "last_action_at_ms",
+        "last_action_via",
         "completed_count",
         "last_completed_at_ms",
         "anchor_scheduled_at_ms",
@@ -515,19 +530,37 @@ class ReminderService:
                         conn.execute(alter_sql)
                         migrated_existing = True
 
-                # Guarded additive columns on pos_reminder_settings (Phase N5)
+                # Guarded additive columns on pos_reminder_settings (Phase N5 + Unified Notification Experience)
                 s_cols = {r[1] for r in conn.execute("PRAGMA table_info(pos_reminder_settings)").fetchall()}
                 for scol, ssql in (
                     ("grouping_enabled", "ALTER TABLE pos_reminder_settings ADD COLUMN grouping_enabled INTEGER NOT NULL DEFAULT 1"),
                     ("grouping_window_min", "ALTER TABLE pos_reminder_settings ADD COLUMN grouping_window_min INTEGER NOT NULL DEFAULT 5"),
                     ("cross_device_dedup_enabled", "ALTER TABLE pos_reminder_settings ADD COLUMN cross_device_dedup_enabled INTEGER NOT NULL DEFAULT 1"),
+                    ("notification_animation_enabled", "ALTER TABLE pos_reminder_settings ADD COLUMN notification_animation_enabled INTEGER NOT NULL DEFAULT 1"),
+                    ("notch_shake_enabled", "ALTER TABLE pos_reminder_settings ADD COLUMN notch_shake_enabled INTEGER NOT NULL DEFAULT 1"),
+                    ("animation_intensity", "ALTER TABLE pos_reminder_settings ADD COLUMN animation_intensity TEXT NOT NULL DEFAULT 'balanced'"),
+                    ("sound_enabled", "ALTER TABLE pos_reminder_settings ADD COLUMN sound_enabled INTEGER NOT NULL DEFAULT 0"),
+                    ("browser_notifications_enabled", "ALTER TABLE pos_reminder_settings ADD COLUMN browser_notifications_enabled INTEGER NOT NULL DEFAULT 1"),
+                    ("desktop_notch_enabled", "ALTER TABLE pos_reminder_settings ADD COLUMN desktop_notch_enabled INTEGER NOT NULL DEFAULT 1"),
+                    ("telegram_delivery_enabled", "ALTER TABLE pos_reminder_settings ADD COLUMN telegram_delivery_enabled INTEGER NOT NULL DEFAULT 1"),
+                    ("reduced_motion_override", "ALTER TABLE pos_reminder_settings ADD COLUMN reduced_motion_override TEXT NOT NULL DEFAULT 'system'"),
+                    ("severity_attention_json", "ALTER TABLE pos_reminder_settings ADD COLUMN severity_attention_json TEXT NOT NULL DEFAULT '{}'"),
                 ):
                     if scol not in s_cols:
                         conn.execute(ssql)
 
-                # Phase N2 / N6 additive tables: Dependencies & Saved Views
+                # Phase N2 / N6 / Action Dedup additive tables
                 conn.executescript(
                     """
+                    CREATE TABLE IF NOT EXISTS pos_reminder_action_dedup (
+                        idempotency_key TEXT PRIMARY KEY,
+                        reminder_id TEXT NOT NULL,
+                        action TEXT NOT NULL,
+                        result_json TEXT NOT NULL,
+                        created_at_ms INTEGER NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_pos_rem_act_dedup_ts ON pos_reminder_action_dedup(created_at_ms DESC);
+
                     CREATE TABLE IF NOT EXISTS pos_reminder_dependencies (
                         id TEXT PRIMARY KEY,
                         reminder_id TEXT NOT NULL,
@@ -754,7 +787,11 @@ class ReminderService:
     ) -> dict[str, Any]:
         ts = ts_ms if ts_ms is not None else int(time.time() * 1000)
         eid = f"revt-{uuid.uuid4().hex[:12]}"
-        p_obj = payload or {}
+        p_obj = dict(payload or {})
+        # Attach canonical notification presentation on every reminder event
+        rem_in_payload = p_obj.get("reminder")
+        if isinstance(rem_in_payload, dict) and "notification" not in p_obj:
+            p_obj["notification"] = build_notification_presentation(rem_in_payload, now_ms=ts)
         cur = conn.execute(
             """
             INSERT INTO pos_reminder_events
@@ -800,7 +837,7 @@ class ReminderService:
                 )
             except Exception:
                 scheduled_iso = None
-        return {
+        rem_dict = {
             "id": row[0],
             "task_id": row[1],
             "event_id": row[2],
@@ -848,6 +885,8 @@ class ReminderService:
             "context": _json_loads(row[43], {}) if len(row) > 43 else {},
             "grouping_key": row[44] if len(row) > 44 else None,
         }
+        rem_dict["notification_presentation"] = build_notification_presentation(rem_dict)
+        return rem_dict
 
     # ── Settings & Categories ─────────────────────────────────────────────────
 
@@ -863,7 +902,10 @@ class ReminderService:
                            verified_phone_masked, phone_verified_at_ms, ring_duration_sec, max_call_attempts,
                            retry_interval_sec, daily_call_cap, monthly_call_cap, call_quiet_hours_policy,
                            allowed_call_priorities_json, answer_counts_as_ack, updated_at_ms,
-                           grouping_enabled, grouping_window_min, cross_device_dedup_enabled
+                           grouping_enabled, grouping_window_min, cross_device_dedup_enabled,
+                           notification_animation_enabled, notch_shake_enabled, animation_intensity,
+                           sound_enabled, browser_notifications_enabled, desktop_notch_enabled,
+                           telegram_delivery_enabled, reduced_motion_override, severity_attention_json
                     FROM pos_reminder_settings WHERE owner_key = ?
                     """,
                     (owner_key,),
@@ -897,6 +939,15 @@ class ReminderService:
             "grouping_enabled": bool(row[20]) if len(row) > 20 and row[20] is not None else True,
             "grouping_window_min": int(row[21] or 5) if len(row) > 21 else 5,
             "cross_device_dedup_enabled": bool(row[22]) if len(row) > 22 and row[22] is not None else True,
+            "notification_animation_enabled": bool(row[23]) if len(row) > 23 and row[23] is not None else True,
+            "notch_shake_enabled": bool(row[24]) if len(row) > 24 and row[24] is not None else True,
+            "animation_intensity": str(row[25] or "balanced") if len(row) > 25 else "balanced",
+            "sound_enabled": bool(row[26]) if len(row) > 26 and row[26] is not None else False,
+            "browser_notifications_enabled": bool(row[27]) if len(row) > 27 and row[27] is not None else True,
+            "desktop_notch_enabled": bool(row[28]) if len(row) > 28 and row[28] is not None else True,
+            "telegram_delivery_enabled": bool(row[29]) if len(row) > 29 and row[29] is not None else True,
+            "reduced_motion_override": str(row[30] or "system") if len(row) > 30 else "system",
+            "severity_attention_overrides": _json_loads(row[31], {}) if len(row) > 31 else {},
         }
 
     def get_quiet_hours_config(self) -> dict[str, Any] | None:
@@ -964,6 +1015,23 @@ class ReminderService:
         grouping_enabled = bool(patch.get("grouping_enabled", cur.get("grouping_enabled", True)))
         grouping_window_min = max(1, min(30, int(patch.get("grouping_window_min", cur.get("grouping_window_min", 5)))))
         cross_device_dedup = bool(patch.get("cross_device_dedup_enabled", cur.get("cross_device_dedup_enabled", True)))
+        notif_anim = bool(patch.get("notification_animation_enabled", cur.get("notification_animation_enabled", True)))
+        notch_shake = bool(patch.get("notch_shake_enabled", cur.get("notch_shake_enabled", True)))
+        anim_intensity = str(patch.get("animation_intensity") or cur.get("animation_intensity") or "balanced").strip().lower()
+        if anim_intensity not in ("subtle", "balanced", "strong"):
+            anim_intensity = "balanced"
+        sound_en = bool(patch.get("sound_enabled", cur.get("sound_enabled", False)))
+        browser_notifs = bool(patch.get("browser_notifications_enabled", cur.get("browser_notifications_enabled", True)))
+        desktop_notch_en = bool(patch.get("desktop_notch_enabled", cur.get("desktop_notch_enabled", True)))
+        tg_deliv_en = bool(patch.get("telegram_delivery_enabled", cur.get("telegram_delivery_enabled", True)))
+        rm_override = str(patch.get("reduced_motion_override") or cur.get("reduced_motion_override") or "system").strip().lower()
+        if rm_override not in ("system", "always", "never"):
+            rm_override = "system"
+        sev_overrides = (
+            dict(patch["severity_attention_overrides"])
+            if isinstance(patch.get("severity_attention_overrides"), dict)
+            else dict(cur.get("severity_attention_overrides") or {})
+        )
 
         event: dict[str, Any]
         with self._lock:
@@ -987,8 +1055,11 @@ class ReminderService:
                      verified_phone_e164_enc, verified_phone_masked, phone_verified_at_ms, phone_verification_code_hash,
                      ring_duration_sec, max_call_attempts, retry_interval_sec, daily_call_cap, monthly_call_cap,
                      call_quiet_hours_policy, allowed_call_priorities_json, answer_counts_as_ack, updated_at_ms,
-                     grouping_enabled, grouping_window_min, cross_device_dedup_enabled)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     grouping_enabled, grouping_window_min, cross_device_dedup_enabled,
+                     notification_animation_enabled, notch_shake_enabled, animation_intensity,
+                     sound_enabled, browser_notifications_enabled, desktop_notch_enabled,
+                     telegram_delivery_enabled, reduced_motion_override, severity_attention_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(owner_key) DO UPDATE SET
                         timezone = excluded.timezone,
                         quiet_hours_json = excluded.quiet_hours_json,
@@ -1009,7 +1080,16 @@ class ReminderService:
                         updated_at_ms = excluded.updated_at_ms,
                         grouping_enabled = excluded.grouping_enabled,
                         grouping_window_min = excluded.grouping_window_min,
-                        cross_device_dedup_enabled = excluded.cross_device_dedup_enabled
+                        cross_device_dedup_enabled = excluded.cross_device_dedup_enabled,
+                        notification_animation_enabled = excluded.notification_animation_enabled,
+                        notch_shake_enabled = excluded.notch_shake_enabled,
+                        animation_intensity = excluded.animation_intensity,
+                        sound_enabled = excluded.sound_enabled,
+                        browser_notifications_enabled = excluded.browser_notifications_enabled,
+                        desktop_notch_enabled = excluded.desktop_notch_enabled,
+                        telegram_delivery_enabled = excluded.telegram_delivery_enabled,
+                        reduced_motion_override = excluded.reduced_motion_override,
+                        severity_attention_json = excluded.severity_attention_json
                     """,
                     (
                         owner_key,
@@ -1037,6 +1117,15 @@ class ReminderService:
                         1 if grouping_enabled else 0,
                         grouping_window_min,
                         1 if cross_device_dedup else 0,
+                        1 if notif_anim else 0,
+                        1 if notch_shake else 0,
+                        anim_intensity,
+                        1 if sound_en else 0,
+                        1 if browser_notifs else 0,
+                        1 if desktop_notch_en else 0,
+                        1 if tg_deliv_en else 0,
+                        rm_override,
+                        _json_dumps(sev_overrides),
                     ),
                 )
                 updated = self.get_settings(owner_key) if False else None  # populated after commit
@@ -1047,7 +1136,19 @@ class ReminderService:
                     source_interface=source_interface,
                     actor=actor,
                     revision=1,
-                    payload={"owner_key": owner_key, "phone_call_enabled": phone_enabled, "timezone": tz_name},
+                    payload={
+                        "owner_key": owner_key,
+                        "phone_call_enabled": phone_enabled,
+                        "timezone": tz_name,
+                        "notification_animation_enabled": notif_anim,
+                        "notch_shake_enabled": notch_shake,
+                        "animation_intensity": anim_intensity,
+                        "sound_enabled": sound_en,
+                        "browser_notifications_enabled": browser_notifs,
+                        "desktop_notch_enabled": desktop_notch_en,
+                        "telegram_delivery_enabled": tg_deliv_en,
+                        "reduced_motion_override": rm_override,
+                    },
                     ts_ms=ts,
                 )
                 conn.commit()
@@ -1730,6 +1831,11 @@ class ReminderService:
                         if not is_trusted_source and mk in _RESERVED_METADATA_KEYS:
                             continue
                         new_meta[mk] = mv
+                if event_type == "rescheduled":
+                    new_meta.pop("active_notification_dismissed", None)
+                    new_meta["last_action"] = "rescheduled"
+                    new_meta["last_action_at_ms"] = ts
+                    new_meta["last_action_via"] = source_interface
 
                 new_project_id = patch["project_id"] if "project_id" in patch else current.get("project_id")
                 new_parent_id = patch["parent_reminder_id"] if "parent_reminder_id" in patch else current.get("parent_reminder_id")
@@ -1815,12 +1921,108 @@ class ReminderService:
         self._notify_listeners(event)
         return {"ok": True, "reminder": updated, "scheduled_job": scheduled_job, "event": event}
 
+    def _check_action_dedup(self, conn: sqlite3.Connection, idempotency_key: str | None) -> dict[str, Any] | None:
+        key = (idempotency_key or "").strip()
+        if not key:
+            return None
+        row = conn.execute(
+            "SELECT result_json FROM pos_reminder_action_dedup WHERE idempotency_key = ?",
+            (key,),
+        ).fetchone()
+        if not row:
+            return None
+        parsed = _json_loads(row[0], None)
+        if isinstance(parsed, dict):
+            return {**parsed, "deduplicated": True}
+        return None
+
+    def _record_action_dedup(
+        self,
+        conn: sqlite3.Connection,
+        idempotency_key: str | None,
+        reminder_id: str,
+        action: str,
+        result: dict[str, Any],
+        ts_ms: int,
+    ) -> None:
+        key = (idempotency_key or "").strip()
+        if not key:
+            return
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO pos_reminder_action_dedup
+            (idempotency_key, reminder_id, action, result_json, created_at_ms)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (key, reminder_id, action, _json_dumps(result), ts_ms),
+        )
+
+    def record_telegram_message_ref(
+        self,
+        reminder_id: str,
+        *,
+        message_id: int | str,
+        step_idx: int = 0,
+        is_bundle: bool = False,
+        bundle_id: str | None = None,
+    ) -> None:
+        """Persist Telegram message reference (including grouped bundles) so future edits invalidate stale buttons."""
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    "SELECT metadata_json FROM pos_reminders WHERE id = ?",
+                    (reminder_id,),
+                ).fetchone()
+                if not row:
+                    return
+                meta = _json_loads(row[0], {})
+                meta["telegram_message_id"] = message_id
+                meta["telegram_last_step_idx"] = int(step_idx)
+                if is_bundle:
+                    meta["telegram_is_bundle"] = True
+                    if bundle_id:
+                        meta["telegram_bundle_id"] = bundle_id
+                cd = dict(meta.get("channel_delivery") or {})
+                cd["telegram"] = "delivered"
+                meta["channel_delivery"] = cd
+                conn.execute(
+                    "UPDATE pos_reminders SET metadata_json = ? WHERE id = ?",
+                    (_json_dumps(meta), reminder_id),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+    def record_telegram_edit_status(self, reminder_id: str, *, ok: bool, detail: str = "") -> None:
+        """Record latest Telegram edit-in-place health without modifying lifecycle state or revision."""
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute("SELECT metadata_json FROM pos_reminders WHERE id = ?", (reminder_id,)).fetchone()
+                if not row:
+                    return
+                meta = _json_loads(row[0], {})
+                meta["telegram_last_edit_status"] = "ok" if ok else "failed"
+                meta["telegram_last_edit_detail"] = str(detail or "")[:160]
+                meta["telegram_last_edit_at_ms"] = int(time.time() * 1000)
+                conn.execute("UPDATE pos_reminders SET metadata_json = ? WHERE id = ?", (_json_dumps(meta), reminder_id))
+                conn.commit()
+            finally:
+                conn.close()
+
     def acknowledge_reminder(
         self,
         reminder_id: str,
         *,
         via: str = "web",
         actor: str = "owner",
+        expected_revision: int | None = None,
+        idempotency_key: str | None = None,
         now_ms: int | None = None,
     ) -> dict[str, Any]:
         """Acknowledge a reminder and immediately halt any pending retries or escalation steps.
@@ -1837,6 +2039,10 @@ class ReminderService:
             conn = self._connect()
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                dup = self._check_action_dedup(conn, idempotency_key)
+                if dup is not None:
+                    conn.commit()
+                    return dup
                 row = conn.execute(
                     f"SELECT {_REMINDER_SELECT_COLS} FROM pos_reminders WHERE id = ?",
                     (reminder_id,),
@@ -1845,7 +2051,21 @@ class ReminderService:
                     conn.rollback()
                     raise KeyError(f"Reminder '{reminder_id}' not found.")
                 current = self._row_to_reminder(row)
+                if expected_revision is not None and int(expected_revision) != int(current["revision"]):
+                    conn.rollback()
+                    raise RevisionConflictError(reminder_id, int(expected_revision), current)
+                if current["lifecycle_state"] in ("completed", "cancelled"):
+                    conn.commit()
+                    return {"ok": True, "already_resolved": True, "reminder": current, "cancelled_jobs": 0}
+                if current["lifecycle_state"] == "acknowledged" and not current.get("rrule"):
+                    conn.commit()
+                    return {"ok": True, "already_resolved": True, "reminder": current, "cancelled_jobs": 0}
                 new_rev = int(current["revision"]) + 1
+                meta = dict(current.get("metadata") or {})
+                meta["last_action"] = "acknowledged"
+                meta["last_action_at_ms"] = ts
+                meta["last_action_via"] = via
+                meta["active_notification_dismissed"] = True
 
                 if current.get("rrule") and not current.get("recurrence_paused"):
                     meta_next = (current.get("metadata") or {}).get("next_occurrence_ms")
@@ -1862,16 +2082,17 @@ class ReminderService:
                         )
 
                 if next_occurrence_ms is not None:
+                    meta.pop("active_notification_dismissed", None)
                     conn.execute(
                         """
                         UPDATE pos_reminders
                         SET lifecycle_state = 'scheduled', delivery_status = 'acknowledged',
                             scheduled_at_ms = ?, snoozed_until_ms = NULL,
                             acknowledged_at_ms = ?, acknowledged_via = ?, revision = ?,
-                            updated_at_ms = ?, last_synced_at_ms = ?
+                            updated_at_ms = ?, last_synced_at_ms = ?, metadata_json = ?
                         WHERE id = ?
                         """,
-                        (next_occurrence_ms, ts, via, new_rev, ts, ts, reminder_id),
+                        (next_occurrence_ms, ts, via, new_rev, ts, ts, _json_dumps(meta), reminder_id),
                     )
                 else:
                     conn.execute(
@@ -1879,10 +2100,10 @@ class ReminderService:
                         UPDATE pos_reminders
                         SET lifecycle_state = 'acknowledged', delivery_status = 'acknowledged',
                             acknowledged_at_ms = ?, acknowledged_via = ?, revision = ?,
-                            updated_at_ms = ?, last_synced_at_ms = ?
+                            updated_at_ms = ?, last_synced_at_ms = ?, metadata_json = ?
                         WHERE id = ?
                         """,
-                        (ts, via, new_rev, ts, ts, reminder_id),
+                        (ts, via, new_rev, ts, ts, _json_dumps(meta), reminder_id),
                     )
                 conn.execute(
                     """
@@ -1912,6 +2133,14 @@ class ReminderService:
                         "recurring_preserved": next_occurrence_ms is not None,
                     },
                     ts_ms=ts,
+                )
+                self._record_action_dedup(
+                    conn,
+                    idempotency_key,
+                    reminder_id,
+                    "ack",
+                    {"ok": True, "reminder": updated, "next_occurrence_ms": next_occurrence_ms, "event": event},
+                    ts,
                 )
                 conn.commit()
             except Exception:
@@ -1951,6 +2180,144 @@ class ReminderService:
             "event": event,
         }
 
+    def dismiss_reminder(
+        self,
+        reminder_id: str,
+        *,
+        via: str = "web",
+        actor: str = "owner",
+        expected_revision: int | None = None,
+        idempotency_key: str | None = None,
+        now_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Dismiss the active notification across all platforms without deleting future recurring occurrences."""
+        self.ensure_schema()
+        ts = now_ms if now_ms is not None else int(time.time() * 1000)
+        next_occurrence_ms: int | None = None
+        event: dict[str, Any]
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                dup = self._check_action_dedup(conn, idempotency_key)
+                if dup is not None:
+                    conn.commit()
+                    return dup
+                row = conn.execute(
+                    f"SELECT {_REMINDER_SELECT_COLS} FROM pos_reminders WHERE id = ?",
+                    (reminder_id,),
+                ).fetchone()
+                if not row:
+                    conn.rollback()
+                    raise KeyError(f"Reminder '{reminder_id}' not found.")
+                current = self._row_to_reminder(row)
+                if expected_revision is not None and int(expected_revision) != int(current["revision"]):
+                    conn.rollback()
+                    raise RevisionConflictError(reminder_id, int(expected_revision), current)
+                if current["lifecycle_state"] in ("completed", "cancelled"):
+                    conn.commit()
+                    return {"ok": True, "already_resolved": True, "reminder": current, "cancelled_jobs": 0}
+                new_rev = int(current["revision"]) + 1
+                meta = dict(current.get("metadata") or {})
+                meta["active_notification_dismissed"] = True
+                meta["dismissed_at_ms"] = ts
+                meta["dismissed_via"] = via
+                meta["last_action"] = "dismissed"
+                meta["last_action_at_ms"] = ts
+                meta["last_action_via"] = via
+
+                if current.get("rrule") and not current.get("recurrence_paused") and current.get("scheduled_at_ms"):
+                    meta_next = meta.get("next_occurrence_ms")
+                    if isinstance(meta_next, (int, float)) and int(meta_next) > ts:
+                        next_occurrence_ms = int(meta_next)
+                    else:
+                        next_occurrence_ms = compute_next_occurrence_ms(
+                            int(current["scheduled_at_ms"]),
+                            current["rrule"],
+                            tz=current["timezone"],
+                            skipped_dates=current.get("exceptions") or [],
+                            after_ms=max(ts, int(current["scheduled_at_ms"])),
+                            misfire_policy="coalesce",
+                        )
+
+                if next_occurrence_ms is not None:
+                    meta.pop("active_notification_dismissed", None)
+                    conn.execute(
+                        """
+                        UPDATE pos_reminders
+                        SET lifecycle_state = 'scheduled', delivery_status = 'dismissed',
+                            scheduled_at_ms = ?, snoozed_until_ms = NULL,
+                            acknowledged_at_ms = ?, acknowledged_via = ?, revision = ?,
+                            updated_at_ms = ?, last_synced_at_ms = ?, metadata_json = ?
+                        WHERE id = ?
+                        """,
+                        (next_occurrence_ms, ts, via, new_rev, ts, ts, _json_dumps(meta), reminder_id),
+                    )
+                else:
+                    conn.execute(
+                        """
+                        UPDATE pos_reminders
+                        SET lifecycle_state = 'acknowledged', delivery_status = 'dismissed',
+                            acknowledged_at_ms = COALESCE(acknowledged_at_ms, ?),
+                            acknowledged_via = COALESCE(acknowledged_via, ?),
+                            revision = ?, updated_at_ms = ?, last_synced_at_ms = ?, metadata_json = ?
+                        WHERE id = ?
+                        """,
+                        (ts, via, new_rev, ts, ts, _json_dumps(meta), reminder_id),
+                    )
+                updated = self._row_to_reminder(
+                    conn.execute(
+                        f"SELECT {_REMINDER_SELECT_COLS} FROM pos_reminders WHERE id = ?",
+                        (reminder_id,),
+                    ).fetchone()
+                )
+                event = self._emit_event(
+                    conn,
+                    reminder_id=reminder_id,
+                    event_type="dismissed",
+                    source_interface=via,
+                    actor=actor,
+                    revision=new_rev,
+                    payload={"reminder": updated, "via": via, "next_occurrence_ms": next_occurrence_ms},
+                    ts_ms=ts,
+                )
+                self._record_action_dedup(
+                    conn,
+                    idempotency_key,
+                    reminder_id,
+                    "dismiss",
+                    {"ok": True, "reminder": updated, "next_occurrence_ms": next_occurrence_ms, "event": event},
+                    ts,
+                )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+
+        scheduled_job = None
+        if next_occurrence_ms is not None:
+            cancelled_jobs = self.scheduler.cancel_occurrence_jobs_for_reminder(
+                reminder_id, preserve_future_after_ms=ts, now_ms=ts
+            )
+            if not self.scheduler.has_queued_job_for_reminder(reminder_id, min_run_at_ms=ts + 1, escalation_step_idx=0):
+                scheduled_job = self._schedule_reminder_job(
+                    updated, run_at_ms=next_occurrence_ms, idempotency_suffix=f"rec_dis_{next_occurrence_ms}", now_ms=ts
+                )
+        else:
+            cancelled_jobs = self.scheduler.cancel_jobs_for_reminder(reminder_id, now_ms=ts)
+        self._run_resolve_hooks(reminder_id)
+        self._notify_listeners(event)
+        return {
+            "ok": True,
+            "reminder": updated,
+            "cancelled_jobs": cancelled_jobs,
+            "next_occurrence_ms": next_occurrence_ms,
+            "scheduled_job": scheduled_job,
+            "event": event,
+        }
+
     def snooze_reminder(
         self,
         reminder_id: str,
@@ -1960,6 +2327,8 @@ class ReminderService:
         until_iso: str | None = None,
         source_interface: str = "web",
         actor: str = "owner",
+        expected_revision: int | None = None,
+        idempotency_key: str | None = None,
         now_ms: int | None = None,
     ) -> dict[str, Any]:
         self.ensure_schema()
@@ -1970,6 +2339,10 @@ class ReminderService:
             conn = self._connect()
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                dup = self._check_action_dedup(conn, idempotency_key)
+                if dup is not None:
+                    conn.commit()
+                    return dup
                 row = conn.execute(
                     f"SELECT {_REMINDER_SELECT_COLS} FROM pos_reminders WHERE id = ?",
                     (reminder_id,),
@@ -1978,6 +2351,9 @@ class ReminderService:
                     conn.rollback()
                     raise KeyError(f"Reminder '{reminder_id}' not found.")
                 current = self._row_to_reminder(row)
+                if expected_revision is not None and int(expected_revision) != int(current["revision"]):
+                    conn.rollback()
+                    raise RevisionConflictError(reminder_id, int(expected_revision), current)
                 if current["lifecycle_state"] in ("cancelled", "completed"):
                     conn.rollback()
                     raise ValueError(f"Cannot snooze reminder in terminal state '{current['lifecycle_state']}'.")
@@ -1995,16 +2371,22 @@ class ReminderService:
 
                 new_rev = int(current["revision"]) + 1
                 new_count = int(current["snooze_count"]) + 1
+                meta = dict(current.get("metadata") or {})
+                meta.pop("active_notification_dismissed", None)
+                meta["last_action"] = "snoozed"
+                meta["last_action_at_ms"] = ts
+                meta["last_action_via"] = source_interface
                 conn.execute(
                     """
                     UPDATE pos_reminders
                     SET lifecycle_state = 'snoozed', status = 'scheduled', muted = 0,
                         delivery_status = 'pending', scheduled_at_ms = ?, snoozed_until_ms = ?,
                         acknowledged_at_ms = NULL, acknowledged_via = NULL,
-                        snooze_count = ?, revision = ?, updated_at_ms = ?, last_synced_at_ms = ?
+                        snooze_count = ?, revision = ?, updated_at_ms = ?, last_synced_at_ms = ?,
+                        metadata_json = ?
                     WHERE id = ?
                     """,
-                    (target_ms, target_ms, new_count, new_rev, ts, ts, reminder_id),
+                    (target_ms, target_ms, new_count, new_rev, ts, ts, _json_dumps(meta), reminder_id),
                 )
                 updated = self._row_to_reminder(
                     conn.execute(
@@ -2021,6 +2403,14 @@ class ReminderService:
                     revision=new_rev,
                     payload={"reminder": updated, "snoozed_until_ms": target_ms},
                     ts_ms=ts,
+                )
+                self._record_action_dedup(
+                    conn,
+                    idempotency_key,
+                    reminder_id,
+                    "snooze",
+                    {"ok": True, "reminder": updated, "event": event},
+                    ts,
                 )
                 conn.commit()
             except Exception:
@@ -2046,6 +2436,8 @@ class ReminderService:
         *,
         source_interface: str = "web",
         actor: str = "owner",
+        expected_revision: int | None = None,
+        idempotency_key: str | None = None,
         now_ms: int | None = None,
     ) -> dict[str, Any]:
         self.ensure_schema()
@@ -2056,6 +2448,10 @@ class ReminderService:
             conn = self._connect()
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                dup = self._check_action_dedup(conn, idempotency_key)
+                if dup is not None:
+                    conn.commit()
+                    return dup
                 row = conn.execute(
                     f"SELECT {_REMINDER_SELECT_COLS} FROM pos_reminders WHERE id = ?",
                     (reminder_id,),
@@ -2064,10 +2460,20 @@ class ReminderService:
                     conn.rollback()
                     raise KeyError(f"Reminder '{reminder_id}' not found.")
                 current = self._row_to_reminder(row)
+                if expected_revision is not None and int(expected_revision) != int(current["revision"]):
+                    conn.rollback()
+                    raise RevisionConflictError(reminder_id, int(expected_revision), current)
+                if current["lifecycle_state"] in ("completed", "cancelled"):
+                    conn.commit()
+                    return {"ok": True, "already_resolved": True, "reminder": current, "next_occurrence_ms": None, "unblocked_reminder_ids": []}
                 new_rev = int(current["revision"]) + 1
                 meta = dict(current["metadata"])
                 meta["last_completed_at_ms"] = ts
                 meta["completed_count"] = int(meta.get("completed_count") or 0) + 1
+                meta["last_action"] = "completed"
+                meta["last_action_at_ms"] = ts
+                meta["last_action_via"] = source_interface
+                meta["active_notification_dismissed"] = True
 
                 if current.get("rrule") and not current.get("recurrence_paused") and current.get("scheduled_at_ms"):
                     next_occurrence_ms = compute_next_occurrence_ms(
@@ -2080,6 +2486,7 @@ class ReminderService:
                     )
 
                 if next_occurrence_ms is not None:
+                    meta.pop("active_notification_dismissed", None)
                     conn.execute(
                         """
                         UPDATE pos_reminders
@@ -2158,6 +2565,14 @@ class ReminderService:
                                     ts_ms=ts,
                                 )
                             )
+                self._record_action_dedup(
+                    conn,
+                    idempotency_key,
+                    reminder_id,
+                    "complete",
+                    {"ok": True, "reminder": updated, "next_occurrence_ms": next_occurrence_ms, "unblocked_reminder_ids": unblocked_ids, "event": event},
+                    ts,
+                )
                 conn.commit()
             except Exception:
                 conn.rollback()
@@ -2195,6 +2610,8 @@ class ReminderService:
         occurrence_date: str | None = None,
         source_interface: str = "web",
         actor: str = "owner",
+        expected_revision: int | None = None,
+        idempotency_key: str | None = None,
         now_ms: int | None = None,
     ) -> dict[str, Any]:
         self.ensure_schema()
@@ -2213,6 +2630,10 @@ class ReminderService:
             conn = self._connect()
             try:
                 conn.execute("BEGIN IMMEDIATE")
+                dup = self._check_action_dedup(conn, idempotency_key)
+                if dup is not None:
+                    conn.commit()
+                    return dup
                 row = conn.execute(
                     f"SELECT {_REMINDER_SELECT_COLS} FROM pos_reminders WHERE id = ?",
                     (reminder_id,),
@@ -2221,16 +2642,28 @@ class ReminderService:
                     conn.rollback()
                     raise KeyError(f"Reminder '{reminder_id}' not found.")
                 current = self._row_to_reminder(row)
+                if expected_revision is not None and int(expected_revision) != int(current["revision"]):
+                    conn.rollback()
+                    raise RevisionConflictError(reminder_id, int(expected_revision), current)
+                if current["lifecycle_state"] == "cancelled":
+                    conn.commit()
+                    return {"ok": True, "already_resolved": True, "reminder": current, "cancelled_jobs": 0}
                 new_rev = int(current["revision"]) + 1
+                meta = dict(current.get("metadata") or {})
+                meta["active_notification_dismissed"] = True
+                meta["last_action"] = "cancelled"
+                meta["last_action_at_ms"] = ts
+                meta["last_action_via"] = source_interface
                 conn.execute(
                     """
                     UPDATE pos_reminders
                     SET lifecycle_state = 'cancelled', status = 'muted', muted = 1,
                         delivery_status = 'muted', recurrence_paused = 1,
-                        cancelled_at_ms = ?, revision = ?, updated_at_ms = ?, last_synced_at_ms = ?
+                        cancelled_at_ms = ?, revision = ?, updated_at_ms = ?, last_synced_at_ms = ?,
+                        metadata_json = ?
                     WHERE id = ?
                     """,
-                    (ts, new_rev, ts, ts, reminder_id),
+                    (ts, new_rev, ts, ts, _json_dumps(meta), reminder_id),
                 )
                 updated = self._row_to_reminder(
                     conn.execute(
@@ -2247,6 +2680,14 @@ class ReminderService:
                     revision=new_rev,
                     payload={"reminder": updated, "scope": scope},
                     ts_ms=ts,
+                )
+                self._record_action_dedup(
+                    conn,
+                    idempotency_key,
+                    reminder_id,
+                    "cancel",
+                    {"ok": True, "reminder": updated, "cancelled_jobs": 0, "event": event},
+                    ts,
                 )
                 conn.commit()
             except Exception:
@@ -2551,7 +2992,7 @@ class ReminderService:
         actor: str = "owner",
     ) -> dict[str, Any]:
         act = action.strip().lower()
-        if act not in ("ack", "snooze", "complete", "cancel"):
+        if act not in ("ack", "dismiss", "snooze", "complete", "cancel"):
             raise ValueError(f"Unsupported bulk action: {action}")
         results: list[dict[str, Any]] = []
         succeeded = 0
@@ -2559,6 +3000,8 @@ class ReminderService:
             try:
                 if act == "ack":
                     r = self.acknowledge_reminder(rid, via=source_interface, actor=actor)
+                elif act == "dismiss":
+                    r = self.dismiss_reminder(rid, via=source_interface, actor=actor)
                 elif act == "snooze":
                     r = self.snooze_reminder(rid, minutes=minutes, source_interface=source_interface, actor=actor)
                 elif act == "complete":
@@ -2611,13 +3054,23 @@ class ReminderService:
                 meta_changed = False
                 any_provider_accepted_only = False
                 any_non_phone_delivered = False
+                ch_delivery = dict(updated_meta.get("channel_delivery") or {})
                 for det in attempts_detail:
                     pres = det.get("result") if isinstance(det.get("result"), dict) else {}
                     ch_name = str(det.get("channel") or "unknown")
+                    ch_delivery[ch_name] = str(pres.get("status") or ("delivered" if det.get("ok") else "failed"))
+                    meta_changed = True
                     if ch_name == "telegram" and det.get("ok") and pres.get("message_id"):
                         updated_meta["telegram_message_id"] = pres.get("message_id")
                         updated_meta["telegram_last_step_idx"] = step_idx
-                        meta_changed = True
+                updated_meta["channel_delivery"] = ch_delivery
+                if outcome == "delivered":
+                    updated_meta["active_notification_id"] = f"notif-{rid}-r{int(current['revision']) + 1}"
+                    updated_meta.pop("active_notification_dismissed", None)
+                    meta_changed = True
+                for det in attempts_detail:
+                    pres = det.get("result") if isinstance(det.get("result"), dict) else {}
+                    ch_name = str(det.get("channel") or "unknown")
                     if det.get("ok"):
                         if ch_name == "phone_call" and str(pres.get("status") or "") == "queued":
                             any_provider_accepted_only = True

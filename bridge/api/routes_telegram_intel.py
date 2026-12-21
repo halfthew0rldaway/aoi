@@ -269,12 +269,26 @@ async def run_persistent_scheduler_loop(ctx: AppContext) -> None:
         }
         if reply_markup is not None:
             payload_edit["reply_markup"] = reply_markup
-        try:
-            r = _httpx.post(f"https://api.telegram.org/bot{tg_tok}/editMessageText", json=payload_edit, timeout=10.0)
-            body = r.json() if r.status_code == 200 else {}
-            return {"ok": r.status_code == 200 and body.get("ok") is True, "status_code": r.status_code}
-        except Exception as exc:
-            return {"ok": False, "error": f"telegram_edit_err:{type(exc).__name__}"}
+        last_err = ""
+        for attempt in range(2):
+            try:
+                r = _httpx.post(f"https://api.telegram.org/bot{tg_tok}/editMessageText", json=payload_edit, timeout=10.0)
+                body = r.json() if r.content else {}
+                if r.status_code == 200 and body.get("ok") is True:
+                    return {"ok": True, "status_code": r.status_code}
+                desc = str(body.get("description") or "")
+                if "message is not modified" in desc.lower():
+                    return {"ok": True, "status_code": r.status_code, "unchanged": True}
+                last_err = desc or f"http_{r.status_code}"
+                if r.status_code < 500 and r.status_code != 429:
+                    return {"ok": False, "status_code": r.status_code, "error": last_err}
+            except Exception as exc:
+                last_err = f"telegram_edit_err:{type(exc).__name__}"
+            if attempt == 0:
+                import time as _t
+
+                _t.sleep(0.35)
+        return {"ok": False, "error": last_err or "telegram_edit_failed"}
 
     from telegram_experience import (
         build_reminder_inline_keyboard,
@@ -298,6 +312,16 @@ async def run_persistent_scheduler_loop(ctx: AppContext) -> None:
                         source_interface=src_if,
                         event_type=ev_type,
                     )
+                    rid_ed = str(rem_obj.get("id") or "")
+                    if rid_ed and not res_ed.get("skipped"):
+                        try:
+                            rem_svc.record_telegram_edit_status(
+                                rid_ed,
+                                ok=bool(res_ed.get("ok")),
+                                detail=str(res_ed.get("error") or ("unchanged" if res_ed.get("unchanged") else "edited")),
+                            )
+                        except Exception:
+                            pass
                     if not res_ed.get("ok") and not res_ed.get("skipped"):
                         logger.warning("Telegram edit-in-place failed for %s: %s", rem_obj.get("id"), res_ed.get("error"))
                 except Exception as exc:
@@ -310,7 +334,7 @@ async def run_persistent_scheduler_loop(ctx: AppContext) -> None:
         def _on_rem_event(ev: dict[str, Any]) -> None:
             ev_type = str(ev.get("event_type") or "")
             src_if = str(ev.get("source_interface") or "")
-            if ev_type not in ("acknowledged", "snoozed", "completed", "cancelled"):
+            if ev_type not in ("acknowledged", "dismissed", "snoozed", "rescheduled", "updated", "completed", "cancelled"):
                 return
             rem_obj = (ev.get("payload") or {}).get("reminder")
             if not isinstance(rem_obj, dict):
@@ -353,6 +377,7 @@ async def run_persistent_scheduler_loop(ctx: AppContext) -> None:
                 kb = build_reminder_inline_keyboard(
                     rid,
                     default_snooze_min=int(settings.get("default_snooze_minutes") or 15),
+                    revision=int(rem_obj.get("revision") or 1),
                 )
                 return _tg_post(body, reply_markup=kb)
             safe_title = _html.escape(title)
@@ -387,7 +412,7 @@ async def run_persistent_scheduler_loop(ctx: AppContext) -> None:
                     f"🔔 <b>{_html.escape(title)}</b>"
                 )
                 if rem_obj is not None:
-                    kb = build_reminder_inline_keyboard(rid)
+                    kb = build_reminder_inline_keyboard(rid, revision=int(rem_obj.get("revision") or 1))
                     fb_res = _tg_post(fallback_msg, reply_markup=kb)
                 else:
                     fb_res = _tg_post(fallback_msg)
@@ -426,6 +451,19 @@ async def run_persistent_scheduler_loop(ctx: AppContext) -> None:
         body, kb = format_grouped_telegram_bundle(live_jobs, group_id=group_id)
         tg_res = _tg_post(body, reply_markup=kb if kb else None)
         if tg_res.get("ok"):
+            if rem_svc is not None and tg_res.get("message_id"):
+                for jb in live_jobs:
+                    b_rid = str(jb.get("reminder_id") or (jb.get("payload") or {}).get("reminder_id") or jb.get("entity_id") or "")
+                    if b_rid:
+                        try:
+                            rem_svc.record_telegram_message_ref(
+                                b_rid,
+                                message_id=tg_res["message_id"],
+                                is_bundle=True,
+                                bundle_id=group_id,
+                            )
+                        except Exception:
+                            pass
             return {**tg_res, "channel": "telegram", "grouped": True, "group_id": group_id}
         if rem_svc is not None and rem_svc.has_active_subscribers():
             return {"ok": True, "channel": "web", "status": "delivered", "grouped": True, "group_id": group_id}
