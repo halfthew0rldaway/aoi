@@ -620,7 +620,11 @@ export function SituationView({
 
       {sectionTab === "personal" && (
         <div className="space-y-4">
-          <PersonalOSPanel onAuthRequired={onAuthRequired} onAskFriday={onAskFriday} />
+          <PersonalOSPanel
+            onAuthRequired={onAuthRequired}
+            onAskFriday={onAskFriday}
+            onRefreshAll={onRefreshAll}
+          />
         </div>
       )}
 
@@ -660,7 +664,11 @@ export function SituationView({
                 </div>
               }
             >
-              <LazyAdvancedCalendarView onAuthRequired={onAuthRequired} referenceTarget={calendarTarget} />
+              <LazyAdvancedCalendarView
+                onAuthRequired={onAuthRequired}
+                referenceTarget={calendarTarget}
+                onTasksChanged={onRefreshAll}
+              />
             </React.Suspense>
           )}
         </section>

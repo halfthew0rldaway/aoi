@@ -1,6 +1,7 @@
 import * as React from "react";
 import {
   Bell,
+  BellRing,
   Check,
   ChevronDown,
   Code2,
@@ -36,6 +37,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { getSavedVoiceConfig } from "@/components/chat/useFridayVoice";
+import type { ReminderSyncController } from "@/hooks/useReminderSync";
 import { nexusApi } from "@/lib/api";
 import { PROTOCOL_META } from "@/lib/humanize";
 import { cn } from "@/lib/utils";
@@ -68,6 +70,7 @@ export interface TopBarProps {
   alerts?: IntelAlertRecord[];
   unackedAlertsCount?: number;
   morningBrief?: IntelMorningBrief;
+  reminderSync?: ReminderSyncController;
   onAckAlerts?: () => void;
   onRefreshMorningBrief?: () => void;
   sidebarCollapsed?: boolean;
@@ -97,6 +100,7 @@ const PROTOCOL_ICONS: Record<ProtocolMode, React.ComponentType<{ className?: str
 const STUDIO_RIBBON_ROUTES: readonly { id: ActiveSurface; label: string; dot: string }[] = [
   { id: "chat", label: "Friday", dot: "bg-[var(--memphis-coral)]" },
   { id: "situation", label: "Situation", dot: "bg-[var(--memphis-teal)]" },
+  { id: "reminders", label: "Reminders", dot: "bg-[var(--memphis-mustard)]" },
   { id: "beam", label: "Beam", dot: "bg-[var(--memphis-cobalt)]" },
   { id: "drive", label: "Drive", dot: "bg-[var(--memphis-mustard)]" },
   { id: "intel", label: "Intel", dot: "bg-[var(--memphis-lavender)]" },
@@ -109,6 +113,7 @@ const STUDIO_RIBBON_ROUTES: readonly { id: ActiveSurface; label: string; dot: st
 const SURFACE_TITLES: Record<ActiveSurface, string> = {
   chat: "Friday Main Room",
   situation: "Situation HUD",
+  reminders: "Reminder Center",
   intel: "Intel Feed & Autonomous Learning",
   weather: "Global Weather Intelligence Center",
   graph: "Neural Graph",
@@ -124,6 +129,7 @@ const SURFACE_TITLES: Record<ActiveSurface, string> = {
 const SURFACE_SHORT_TITLES: Record<ActiveSurface, string> = {
   chat: "Friday",
   situation: "Situation",
+  reminders: "Reminders",
   intel: "Intel Feed",
   weather: "Weather",
   graph: "Neural Graph",
@@ -139,6 +145,7 @@ const SURFACE_SHORT_TITLES: Record<ActiveSurface, string> = {
 const SURFACE_GROUPS: Record<ActiveSurface, string> = {
   chat: "Workspace",
   situation: "Workspace",
+  reminders: "Workspace",
   drive: "Workspace",
   beam: "Workspace",
   intel: "Intelligence",
@@ -169,6 +176,7 @@ export function TopBar({
   alerts = [],
   unackedAlertsCount = 0,
   morningBrief,
+  reminderSync,
   onAckAlerts,
   onRefreshMorningBrief,
   onToggleSidebar,
@@ -516,7 +524,13 @@ export function TopBar({
           </DropdownMenuContent>
         </DropdownMenu>
 
-        {/* Morning Brief & Live Alerts Bell */}
+        {/* Morning Brief, Active Reminders & Live Alerts Bell */}
+        {(() => {
+          const reminderAttentionCount =
+            reminderSync?.counts.attention ??
+            ((reminderSync?.counts.due ?? 0) + (reminderSync?.counts.overdue ?? 0));
+          const totalBellCount = unackedAlertsCount + reminderAttentionCount;
+          return (
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
             <button
@@ -525,14 +539,92 @@ export function TopBar({
               className="relative inline-flex h-8 min-w-8 items-center justify-center rounded-[6px] border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-2)] px-2 text-[var(--text-primary)] shadow-[var(--shadow-memphis-xs)] transition-all duration-100 hover:-translate-x-px hover:-translate-y-px hover:bg-[var(--surface-3)]"
             >
               <Bell className="size-3.5" strokeWidth={2} />
-              {unackedAlertsCount > 0 && (
+              {totalBellCount > 0 && (
                 <span className="ml-1 inline-flex min-w-[18px] items-center justify-center rounded-[4px] border border-[var(--memphis-ink-border)] bg-[var(--memphis-coral)] px-1 font-mono-tabular text-[10px] font-bold text-white">
-                  {unackedAlertsCount}
+                  {totalBellCount}
                 </span>
               )}
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-80 p-2">
+            {/* Active / Due Canonical Reminders */}
+            {reminderSync && (
+              <div className="mb-1.5">
+                <div className="flex items-center justify-between px-1 py-1">
+                  <span className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
+                    <BellRing className="size-3.5 text-[var(--memphis-mustard)]" />
+                    <span>
+                      Reminders ({reminderAttentionCount} due)
+                    </span>
+                  </span>
+                  <DropdownMenuItem
+                    onSelect={() => onSelectSurface("reminders")}
+                    className="h-auto cursor-pointer px-1.5 py-0.5 font-mono text-[10px] font-bold text-[var(--accent-soft)]"
+                  >
+                    Open Center
+                  </DropdownMenuItem>
+                </div>
+                {(() => {
+                  const nowMs = Date.now();
+                  const attentionReminders = reminderSync.reminders
+                    .filter((r) =>
+                      ["due", "notified", "escalating", "notification_pending", "delivery_failed", "partially_delivered"].includes(
+                        r.lifecycle_state,
+                      ) ||
+                      (r.lifecycle_state === "scheduled" && r.scheduled_at_ms !== null && r.scheduled_at_ms <= nowMs),
+                    )
+                    .slice(0, 4);
+                  if (attentionReminders.length === 0) {
+                    return (
+                      <div className="px-2 py-1.5 text-[11px] text-[var(--text-muted)]">
+                        All reminders caught up ({reminderSync.counts.upcoming ?? 0} upcoming).
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="max-h-40 space-y-1 overflow-y-auto">
+                      {attentionReminders.map((rem) => (
+                        <div
+                          key={rem.id}
+                          className="rounded-md border border-[var(--memphis-ink-border)] bg-[var(--bg-base)] px-2.5 py-1.5 text-[11px]"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate font-semibold text-[var(--text-primary)]">
+                              {rem.title}
+                            </span>
+                            <span className="shrink-0 font-mono text-[9.5px] uppercase text-[var(--memphis-coral)]">
+                              {rem.lifecycle_state.replace("_", " ")}
+                            </span>
+                          </div>
+                          <div className="mt-1 flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void reminderSync.ackReminder(rem.id).catch(() => {});
+                              }}
+                              className="rounded border border-[var(--memphis-ink-border)] bg-[var(--memphis-mint)] px-1.5 py-0.5 font-display text-[10px] font-bold text-[#171717]"
+                            >
+                              Ack
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void reminderSync.snoozeReminder(rem.id, 15).catch(() => {});
+                              }}
+                              className="rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-primary)]"
+                            >
+                              +15m
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
+                <DropdownMenuSeparator />
+              </div>
+            )}
+
             <div className="flex items-center justify-between px-1 py-1">
               <span className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
                 <Sun className="size-3.5 text-[var(--accent-soft)]" />
@@ -652,6 +744,8 @@ export function TopBar({
             )}
           </DropdownMenuContent>
         </DropdownMenu>
+          );
+        })()}
 
         {/* Command Palette Trigger */}
         <button

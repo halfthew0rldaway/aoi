@@ -28,6 +28,7 @@ FEDORA_ALLOWLISTED_COMMANDS: dict[str, list[str]] = {
 MUTATING_TOOLS: frozenset[str] = frozenset(
     {
         "set_tactical_protocol",
+        "manage_reminders",
         "manage_pocketdock_tasks",
         "manage_personal_os",
         "manage_friday_memory",
@@ -653,6 +654,74 @@ FRIDAY_TOOL_SCHEMAS: list[dict[str, Any]] = [
                     "include_system": {"type": "boolean", "description": "Include recurring AOI automation windows when the user asks about automation schedules"},
                 },
                 "required": ["start_iso", "end_iso"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "manage_reminders",
+            "description": (
+                "Manage Bleu's SINGLE canonical reminder system synchronized in real time across AOI Web, "
+                "Friday Chat, Friday Desktop, PocketDock, and Telegram. "
+                "Use this tool for ALL reminder requests: create, list, update, reschedule, ack, snooze, complete, "
+                "cancel, recurrence (pause/resume/skip_next/modify_future), settings, and diagnostics. "
+                "Supports categories (wake_up, personal, work, academic, health_habits, appointments, deadlines, finance, "
+                "travel_commute, conditional, emergency), escalation policies, and explicit phone-ring opt-in "
+                "(allow_phone_call=true ONLY when the user explicitly requests calling/ringing their phone). "
+                "Never invent missing dates/times — ask a brief clarification if time is missing."
+            ),
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": [
+                            "list",
+                            "create",
+                            "parse_nl",
+                            "update",
+                            "ack",
+                            "snooze",
+                            "complete",
+                            "cancel",
+                            "recurrence",
+                            "settings",
+                            "diagnostics",
+                        ],
+                    },
+                    "natural_text": {"type": "string", "description": "Raw Indonesian/English reminder sentence for action='parse_nl'."},
+                    "execute": {"type": "boolean", "description": "Whether action='parse_nl' should commit (default true) or only preview."},
+                    "reminder_id": {"type": "string", "description": "Canonical reminder ID for update/ack/snooze/complete/cancel/recurrence."},
+                    "title": {"type": "string", "description": "Reminder title or search phrase to resolve target reminder."},
+                    "description": {"type": "string", "description": "Optional extra reminder context."},
+                    "scheduled_at": {"type": "string", "description": "ISO 8601 datetime with offset (e.g. 2026-12-22T07:00:00+07:00)."},
+                    "timezone": {"type": "string", "description": "IANA timezone (default Asia/Jakarta)."},
+                    "category": {"type": "string", "description": "Category (wake_up, personal, work, academic, health_habits, appointments, deadlines, finance, travel_commute, conditional, emergency)."},
+                    "priority": {"type": "string", "enum": ["low", "normal", "high", "urgent", "critical"]},
+                    "reminder_type": {"type": "string", "enum": ["one_time", "recurring", "offset", "conditional", "wake_up"]},
+                    "rrule": {"type": "string", "description": "Recurrence rule (daily, weekdays, weekend, weekly:mon,thu, biweekly, monthly:15, or RFC-5545 RRULE)."},
+                    "channels": {
+                        "type": "array",
+                        "items": {"type": "string", "enum": ["telegram", "desktop", "web", "phone_call"]},
+                        "description": "Delivery channels.",
+                    },
+                    "escalation_policy": {
+                        "type": "array",
+                        "items": {"type": "object"},
+                        "description": "Ordered escalation steps: [{delay_min, channel, require_ack, ring_duration_sec?}].",
+                    },
+                    "allow_phone_call": {"type": "boolean", "description": "Set true ONLY when user explicitly asks to ring/call their phone."},
+                    "ack_required": {"type": "boolean", "description": "Whether escalation continues until acknowledged."},
+                    "snooze_minutes": {"type": "integer", "description": "Minutes to snooze when action='snooze'."},
+                    "scope": {"type": "string", "enum": ["series", "future", "single"], "description": "Cancellation scope for recurring reminders."},
+                    "recurrence_action": {"type": "string", "enum": ["pause", "resume", "skip_next", "modify_future"]},
+                    "view": {"type": "string", "enum": ["all", "upcoming", "due", "overdue", "snoozed", "recurring", "completed", "failed", "history"]},
+                    "task_id": {"type": "string", "description": "Optional linked PocketDock task ID."},
+                    "event_id": {"type": "string", "description": "Optional linked Calendar event ID."},
+                    "expected_revision": {"type": "integer", "description": "Optional optimistic concurrency revision for updates."},
+                },
+                "required": ["action"],
             },
         },
     },

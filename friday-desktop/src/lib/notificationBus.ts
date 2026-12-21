@@ -45,6 +45,9 @@ export interface FridayNotificationEvent {
   timestampMs: number;
   durationMs: number;
   targetTab?: MiniAppId;
+  reminderId?: string;
+  taskId?: string;
+  revision?: number;
 }
 
 const PRIORITY_RANK: Record<NotificationPriority, number> = {
@@ -108,6 +111,10 @@ export class NotificationQueue {
     return this.queue.length;
   }
 
+  removeByReminderId(reminderId: string): void {
+    this.queue = this.queue.filter((item) => item.reminderId !== reminderId);
+  }
+
   clear(): void {
     this.queue = [];
     this.recentDedup.clear();
@@ -125,7 +132,11 @@ class NotificationHistoryStore {
   record(ev: FridayNotificationEvent): void {
     this.items = [
       { ...ev, read: false },
-      ...this.items.filter((x) => x.dedupKey !== ev.dedupKey),
+      ...this.items.filter(
+        (x) =>
+          x.dedupKey !== ev.dedupKey &&
+          (!ev.reminderId || x.reminderId !== ev.reminderId),
+      ),
     ].slice(0, 30);
     this.notify();
   }
@@ -142,6 +153,14 @@ class NotificationHistoryStore {
   dismiss(id: string): void {
     this.items = this.items.filter((x) => x.id !== id);
     this.notify();
+  }
+
+  dismissByReminderId(reminderId: string): void {
+    const before = this.items.length;
+    this.items = this.items.filter((x) => x.reminderId !== reminderId);
+    if (this.items.length !== before) {
+      this.notify();
+    }
   }
 
   clearAll(): void {

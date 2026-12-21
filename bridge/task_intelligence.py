@@ -45,6 +45,31 @@ _DAY_NAMES: dict[str, int] = {
     "minggu": 6, "ahad": 6, "sunday": 6, "sun": 6,
 }
 
+_DAY_TO_RRULE: dict[str, str] = {
+    "senin": "MO", "monday": "MO", "mon": "MO",
+    "selasa": "TU", "tuesday": "TU", "tue": "TU",
+    "rabu": "WE", "wednesday": "WE", "wed": "WE",
+    "kamis": "TH", "thursday": "TH", "thu": "TH",
+    "jumat": "FR", "jum'at": "FR", "friday": "FR", "fri": "FR",
+    "sabtu": "SA", "saturday": "SA", "sat": "SA",
+    "minggu": "SU", "ahad": "SU", "sunday": "SU", "sun": "SU",
+}
+
+_MONTH_NAMES: dict[str, int] = {
+    "januari": 1, "january": 1, "jan": 1,
+    "februari": 2, "february": 2, "feb": 2,
+    "maret": 3, "march": 3, "mar": 3,
+    "april": 4, "apr": 4,
+    "mei": 5, "may": 5,
+    "juni": 6, "june": 6, "jun": 6,
+    "juli": 7, "july": 7, "jul": 7,
+    "agustus": 8, "august": 8, "agu": 8, "ags": 8, "aug": 8,
+    "september": 9, "sep": 9, "sept": 9,
+    "oktober": 10, "october": 10, "okt": 10, "oct": 10,
+    "november": 11, "nov": 11,
+    "desember": 12, "december": 12, "des": 12, "dec": 12,
+}
+
 _ID_NUM_WORDS: dict[str, int] = {
     "satu": 1, "dua": 2, "tiga": 3, "empat": 4, "lima": 5,
     "enam": 6, "tujuh": 7, "delapan": 8, "sembilan": 9, "sepuluh": 10,
@@ -124,8 +149,9 @@ class TemporalResolution:
     has_date: bool = False
     has_time: bool = False
     ambiguity: str | None = None  # "missing_time" | "ambiguous_ampm" | None
-    recurrence: str | None = None  # "daily" | "weekdays" | "weekly:mon" | "biweekly" | "monthly:15" | "weekend"
+    recurrence: str | None = None  # "daily" | "weekdays" | "weekly:mon" | "biweekly" | "monthly:15" | "weekend" | RFC-5545
     reminder_offset_min: int | None = None
+    reminder_offsets_min: list[int] = field(default_factory=list)
     matched_spans: list[str] = field(default_factory=list)
     local_iso: str | None = None
 
@@ -180,8 +206,64 @@ def resolve_temporal_expression(
     low = raw.lower()
     now_local = (now or datetime.now(tz)).astimezone(tz)
 
-    # 1. Recurrence extraction
-    if re.search(r"\b(setiap\s+hari|tiap\s+hari|every\s+day|daily)\b", low):
+    # 1. Recurrence extraction (single-day, weekday-range, multi-day, intervals, optional COUNT/UNTIL bounds)
+    _day_pat = r"(?:senin|selasa|rabu|kamis|jum'?at|sabtu|minggu|ahad|monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|wed|thu|fri|sat|sun)"
+    _ordered_rrule_days = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+    m_rec_interval = re.search(
+        r"\b(?:setiap|tiap|every)\s+(\d{1,2}|dua|tiga|empat|lima|enam|two|three|four|five|six)\s+"
+        r"(hari|days?|minggu|weeks?|bulan|months?|jam|hours?)\b",
+        low,
+    )
+    m_rec_range = re.search(
+        rf"\b(?:setiap|tiap|every)\s+(?:hari\s+)?({_day_pat})\s*(?:sampai(?:\s+dengan)?|s\.?d\.?|hingga|to|-|–)\s*({_day_pat})\b",
+        low,
+    )
+    m_rec_multiday = re.search(
+        rf"\b(?:setiap|tiap|every)\s+(?:hari\s+)?({_day_pat}(?:\s*(?:,|dan|and|&)\s*{_day_pat})+)\b",
+        low,
+    )
+    if m_rec_interval:
+        ival = _parse_num_token(m_rec_interval.group(1)) or 1
+        unit = m_rec_interval.group(2)
+        if unit.startswith(("minggu", "week")) and ival == 2:
+            res.recurrence = "biweekly"
+        elif unit.startswith(("hari", "day")):
+            res.recurrence = "daily" if ival == 1 else f"FREQ=DAILY;INTERVAL={ival}"
+        elif unit.startswith(("minggu", "week")):
+            res.recurrence = f"FREQ=WEEKLY;INTERVAL={ival}"
+        elif unit.startswith(("bulan", "month")):
+            res.recurrence = "monthly" if ival == 1 else f"FREQ=MONTHLY;INTERVAL={ival}"
+        elif unit.startswith(("jam", "hour")):
+            res.recurrence = f"FREQ=HOURLY;INTERVAL={ival}"
+        res.matched_spans.append(m_rec_interval.group(0))
+    elif m_rec_range:
+        c_start = _DAY_TO_RRULE.get(m_rec_range.group(1))
+        c_end = _DAY_TO_RRULE.get(m_rec_range.group(2))
+        if c_start and c_end:
+            i_start = _ordered_rrule_days.index(c_start)
+            i_end = _ordered_rrule_days.index(c_end)
+            codes: list[str] = []
+            idx_cur = i_start
+            for _ in range(7):
+                codes.append(_ordered_rrule_days[idx_cur])
+                if idx_cur == i_end:
+                    break
+                idx_cur = (idx_cur + 1) % 7
+            res.recurrence = f"FREQ=WEEKLY;BYDAY={','.join(codes)}"
+            res.matched_spans.append(m_rec_range.group(0))
+    elif m_rec_multiday:
+        raw_days = re.findall(_day_pat, m_rec_multiday.group(1))
+        codes: list[str] = []
+        for d in raw_days:
+            code = _DAY_TO_RRULE.get(d)
+            if code and code not in codes:
+                codes.append(code)
+        if len(codes) >= 2:
+            res.recurrence = f"FREQ=WEEKLY;BYDAY={','.join(codes)}"
+            res.matched_spans.append(m_rec_multiday.group(0))
+        elif len(codes) == 1:
+            res.recurrence = f"weekly:{raw_days[0]}"
+    elif re.search(r"\b(setiap\s+hari|tiap\s+hari|every\s+day|daily)\b", low):
         res.recurrence = "daily"
     elif re.search(r"\b(setiap\s+weekday|every\s+weekday|hari\s+kerja|weekdays)\b", low):
         res.recurrence = "weekdays"
@@ -198,12 +280,45 @@ def resolve_temporal_expression(
             day_key = m_rec_day.group(1)
             res.recurrence = f"weekly:{day_key}"
         else:
-            m_rec_dom = re.search(r"\b(?:setiap\s+tanggal|every)\s+(\d{1,2})(?:st|nd|rd|th)?\b", low)
+            m_rec_dom = re.search(r"\b(?:setiap\s+tanggal|tiap\s+tanggal|tiap\s+tgl|every)\s+(\d{1,2})(?:st|nd|rd|th)?\b", low)
             if m_rec_dom:
                 dom = max(1, min(31, int(m_rec_dom.group(1))))
                 res.recurrence = f"monthly:{dom}"
             elif re.search(r"\b(setiap\s+bulan|tiap\s+bulan|every\s+month|monthly)\b", low):
                 res.recurrence = "monthly"
+
+    # Optional recurrence bounds ("5 kali", "for 4 times", "sampai akhir bulan")
+    if res.recurrence:
+        m_cnt = re.search(r"\b(?:selama\s+|for\s+)?(\d{1,3})\s*(?:kali|times)\b", low)
+        m_until_eom = re.search(r"\b(?:sampai|hingga|until)\s+(?:akhir\s+bulan|end\s+of\s+(?:this\s+)?month)\b", low)
+        if m_cnt or m_until_eom:
+            # Normalize legacy shorthand to RFC-5545 only when appending COUNT/UNTIL
+            base_rule = res.recurrence
+            if not base_rule.upper().startswith("FREQ="):
+                if base_rule == "daily":
+                    base_rule = "FREQ=DAILY"
+                elif base_rule == "weekdays":
+                    base_rule = "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"
+                elif base_rule == "weekend":
+                    base_rule = "FREQ=WEEKLY;BYDAY=SA,SU"
+                elif base_rule == "biweekly":
+                    base_rule = "FREQ=WEEKLY;INTERVAL=2"
+                elif base_rule.startswith("weekly:"):
+                    code = _DAY_TO_RRULE.get(base_rule.split(":", 1)[1], "MO")
+                    base_rule = f"FREQ=WEEKLY;BYDAY={code}"
+                elif base_rule.startswith("monthly:"):
+                    dom = base_rule.split(":", 1)[1]
+                    base_rule = f"FREQ=MONTHLY;BYMONTHDAY={dom}"
+                elif base_rule == "monthly":
+                    base_rule = "FREQ=MONTHLY"
+            if m_cnt:
+                cnt_val = max(1, int(m_cnt.group(1)))
+                base_rule = f"{base_rule};COUNT={cnt_val}"
+            elif m_until_eom:
+                last_dom = calendar.monthrange(now_local.year, now_local.month)[1]
+                eom_utc = datetime(now_local.year, now_local.month, last_dom, 23, 59, 59, tzinfo=tz).astimezone(timezone.utc)
+                base_rule = f"{base_rule};UNTIL={eom_utc.strftime('%Y%m%dT%H%M%SZ')}"
+            res.recurrence = base_rule
 
     # 2. Relative offset ("in 30 minutes", "dalam 2 jam", "3 hari lagi", "two days from now")
     m_rel = re.search(
@@ -242,19 +357,103 @@ def resolve_temporal_expression(
     else:
         base_date = None
 
-    # 3. Pre-event reminder offset ("sejam sebelumnya", "30 menit sebelumnya", "H-1", "1 hour before")
-    if re.search(r"\b(sejam\s+sebelum(?:nya)?|1\s+jam\s+sebelum(?:nya)?|an?\s+hour\s+before|1\s+hour\s+before)\b", low):
-        res.reminder_offset_min = 60
-    else:
-        m_off = re.search(r"\b(\d{1,3})\s*(?:menit|mins?|minutes?)\s+(?:sebelum(?:nya)?|before)\b", low)
-        if m_off:
-            res.reminder_offset_min = int(m_off.group(1))
-        elif re.search(r"\bh-1\b", low):
-            res.reminder_offset_min = 24 * 60
+    # 3. Pre-event reminder offsets (supports multiple, e.g., "H-1 dan 30 menit sebelumnya", "1 jam dan 15 menit sebelum")
+    found_offsets: list[int] = []
+    if re.search(r"\b(sejam\s+sebelum(?:nya)?|an?\s+hour\s+before)\b", low):
+        found_offsets.append(60)
+    if re.search(r"\bsetengah\s+jam\s+(?:sebelum(?:nya)?|before)\b", low):
+        found_offsets.append(30)
+    if re.search(r"\bseperempat\s+jam\s+(?:sebelum(?:nya)?|before)\b", low):
+        found_offsets.append(15)
+    for m_hday in re.finditer(r"\bh-(\d{1,2})\b", low):
+        d_val = max(1, int(m_hday.group(1)))
+        found_offsets.append(d_val * 24 * 60)
+    for m_off in re.finditer(
+        r"\b(\d{1,3})\s*(menit|mins?|minutes?|jam|hours?|hrs?|hari|days?)(?=\s+(?:sebelum(?:nya)?|before)|\s+(?:dan|and)\s+\d{1,3}\s*(?:menit|mins?|minutes?|jam|hours?|hrs?)\s+(?:sebelum(?:nya)?|before))",
+        low,
+    ):
+        num_v = int(m_off.group(1))
+        unit_v = m_off.group(2)
+        if unit_v.startswith(("jam", "hour", "hr")):
+            found_offsets.append(num_v * 60)
+        elif unit_v.startswith(("hari", "day")):
+            found_offsets.append(num_v * 24 * 60)
+        else:
+            found_offsets.append(num_v)
+    if found_offsets:
+        deduped_offsets: list[int] = []
+        for off in found_offsets:
+            if off > 0 and off not in deduped_offsets:
+                deduped_offsets.append(off)
+        res.reminder_offsets_min = deduped_offsets
+        res.reminder_offset_min = deduped_offsets[0] if deduped_offsets else None
 
-    # 4. Date resolution
+    # 4. Date resolution (absolute ISO, Indonesian/English month names, tgl DD, DD/MM, and relative dates)
     if base_date is None:
-        if re.search(r"\b(lusa|day\s+after\s+tomorrow)\b", low):
+        _month_pat = "|".join(sorted(_MONTH_NAMES.keys(), key=len, reverse=True))
+        m_iso = re.search(r"\b(20\d{2})-(\d{1,2})-(\d{1,2})\b", low)
+        m_dmy_word = re.search(rf"\b(?:(?:tanggal|tgl\.?)\s+)?(\d{{1,2}})\s+({_month_pat})(?:\s+(20\d{{2}}))?\b", low)
+        m_mdy_word = re.search(rf"\b({_month_pat})\s+(\d{{1,2}})(?:st|nd|rd|th)?(?:,?\s+(20\d{{2}}))?\b", low)
+        m_slash = re.search(r"\b(\d{1,2})/(\d{1,2})(?:/(20\d{2}))?\b", low)
+        m_tgl_only = re.search(r"\b(?:tanggal|tgl\.?)\s+(\d{1,2})\b", low)
+
+        if m_iso:
+            try:
+                base_date = datetime(int(m_iso.group(1)), int(m_iso.group(2)), int(m_iso.group(3))).date()
+                res.has_date = True
+                res.matched_spans.append(m_iso.group(0))
+            except ValueError:
+                pass
+        elif m_dmy_word:
+            day_v = int(m_dmy_word.group(1))
+            mon_v = _MONTH_NAMES[m_dmy_word.group(2)]
+            yr_v = int(m_dmy_word.group(3)) if m_dmy_word.group(3) else now_local.year
+            max_d = calendar.monthrange(yr_v, mon_v)[1]
+            if 1 <= day_v <= max_d:
+                cand_d = datetime(yr_v, mon_v, day_v).date()
+                if not m_dmy_word.group(3) and cand_d < now_local.date():
+                    yr_v += 1
+                    max_d = calendar.monthrange(yr_v, mon_v)[1]
+                    cand_d = datetime(yr_v, mon_v, min(day_v, max_d)).date()
+                base_date = cand_d
+                res.has_date = True
+                res.matched_spans.append(m_dmy_word.group(0))
+        elif m_mdy_word:
+            mon_v = _MONTH_NAMES[m_mdy_word.group(1)]
+            day_v = int(m_mdy_word.group(2))
+            yr_v = int(m_mdy_word.group(3)) if m_mdy_word.group(3) else now_local.year
+            max_d = calendar.monthrange(yr_v, mon_v)[1]
+            if 1 <= day_v <= max_d:
+                cand_d = datetime(yr_v, mon_v, day_v).date()
+                if not m_mdy_word.group(3) and cand_d < now_local.date():
+                    yr_v += 1
+                    max_d = calendar.monthrange(yr_v, mon_v)[1]
+                    cand_d = datetime(yr_v, mon_v, min(day_v, max_d)).date()
+                base_date = cand_d
+                res.has_date = True
+                res.matched_spans.append(m_mdy_word.group(0))
+        elif m_slash:
+            d_v, m_v = int(m_slash.group(1)), int(m_slash.group(2))
+            yr_v = int(m_slash.group(3)) if m_slash.group(3) else now_local.year
+            if 1 <= m_v <= 12 and 1 <= d_v <= calendar.monthrange(yr_v, m_v)[1]:
+                cand_d = datetime(yr_v, m_v, d_v).date()
+                if not m_slash.group(3) and cand_d < now_local.date():
+                    yr_v += 1
+                    cand_d = datetime(yr_v, m_v, min(d_v, calendar.monthrange(yr_v, m_v)[1])).date()
+                base_date = cand_d
+                res.has_date = True
+                res.matched_spans.append(m_slash.group(0))
+        elif m_tgl_only and not re.search(r"\b(?:setiap|tiap|every)\s+(?:tanggal|tgl\.?)\s+\d{1,2}\b", low):
+            dom_v = max(1, min(31, int(m_tgl_only.group(1))))
+            yr_v, mon_v = now_local.year, now_local.month
+            cand_d = datetime(yr_v, mon_v, min(dom_v, calendar.monthrange(yr_v, mon_v)[1])).date()
+            if cand_d < now_local.date():
+                yr_v, mon_v = (yr_v + 1, 1) if mon_v == 12 else (yr_v, mon_v + 1)
+                cand_d = datetime(yr_v, mon_v, min(dom_v, calendar.monthrange(yr_v, mon_v)[1])).date()
+            base_date = cand_d
+            res.has_date = True
+            res.matched_spans.append(m_tgl_only.group(0))
+        elif re.search(r"\b(lusa|day\s+after\s+tomorrow)\b", low):
             base_date = (now_local + timedelta(days=2)).date()
             res.has_date = True
         elif re.search(r"\b(besok|tomorrow)\b", low):
@@ -325,6 +524,39 @@ def resolve_temporal_expression(
             res.has_time = True
             res.matched_spans.append(m_half.group(0))
 
+    # 5a2. Indonesian "jam X kurang Y" / "jam X lewat Y"
+    if hour is None:
+        m_kurang = re.search(
+            r"\b(?:jam|pukul)\s+(\d{1,2})\s+kurang\s+(seperempat|setengah|\d{1,2})\s*(?:menit)?\s*(pagi|siang|sore|malam|am|pm)?\b",
+            low,
+        )
+        m_lewat = re.search(
+            r"\b(?:jam|pukul)\s+(\d{1,2})\s+(?:lewat|lebih)\s+(seperempat|setengah|\d{1,2})\s*(?:menit)?\s*(pagi|siang|sore|malam|am|pm)?\b",
+            low,
+        )
+        if m_kurang:
+            h_v = int(m_kurang.group(1))
+            off_tok = m_kurang.group(2)
+            off_m = 15 if off_tok == "seperempat" else (30 if off_tok == "setengah" else int(off_tok))
+            if 0 <= h_v <= 23 and 1 <= off_m < 60:
+                hour = (h_v - 1) % 24
+                minute = 60 - off_m
+                if m_kurang.group(3):
+                    explicit_period = m_kurang.group(3)
+                res.has_time = True
+                res.matched_spans.append(m_kurang.group(0))
+        elif m_lewat:
+            h_v = int(m_lewat.group(1))
+            off_tok = m_lewat.group(2)
+            off_m = 15 if off_tok == "seperempat" else (30 if off_tok == "setengah" else int(off_tok))
+            if 0 <= h_v <= 23 and 1 <= off_m < 60:
+                hour = h_v
+                minute = off_m
+                if m_lewat.group(3):
+                    explicit_period = m_lewat.group(3)
+                res.has_time = True
+                res.matched_spans.append(m_lewat.group(0))
+
     # 5b. Explicit clock ("jam 8 pagi", "jam 10:30", "at 9:00", "20.30", "jam 3 sore")
     if hour is None:
         m_clk = re.search(
@@ -353,12 +585,20 @@ def resolve_temporal_expression(
                 res.has_time = True
                 res.matched_spans.append(m_clk.group(0))
 
-    # 5c. Named prayer / cultural anchors ("abis magrib" = 18:30, "abis isya" = 19:30)
+    # 5c. Named prayer / cultural / noon / midnight anchors
     if hour is None:
         if re.search(r"\b(abis|habis|setelah)\s+magh?rib\b", low):
             hour, minute, res.has_time = 18, 30, True
         elif re.search(r"\b(abis|habis|setelah)\s+isya\b", low):
             hour, minute, res.has_time = 19, 30, True
+        elif re.search(r"\b(abis|habis|setelah)\s+subuh\b", low):
+            hour, minute, res.has_time = 5, 30, True
+        elif re.search(r"\bsubuh\b", low):
+            hour, minute, res.has_time = 5, 0, True
+        elif re.search(r"\b(tengah\s+malam|midnight)\b", low):
+            hour, minute, res.has_time = 0, 0, True
+        elif re.search(r"\b(tengah\s+hari|noon)\b", low):
+            hour, minute, res.has_time = 12, 0, True
         elif re.search(r"\b(after\s+work|pas\s+pulang\s+kerja|abis\s+kerja|pulang\s+kerja)\b", low) and allow_period_defaults:
             hour, minute, res.has_time = 18, 0, True
 

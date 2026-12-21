@@ -13,6 +13,7 @@ import { fridayCharacterController } from "@/character/controller";
 import { MediaPlayerProvider } from "@/contexts/MediaPlayerContext";
 import { ThemeProvider } from "@/contexts/ThemeContext";
 import { useIntelOperations } from "@/hooks/useIntelOperations";
+import { useReminderSync } from "@/hooks/useReminderSync";
 import { Skeleton } from "@/components/ui/skeleton";
 import { SpiderCrawlerCursor } from "@/components/ui/SpiderCrawlerCursor";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -240,6 +241,9 @@ export function App() {
       SituationView: React.lazy(
         () => import("@/components/situation/SituationView"),
       ),
+      ReminderCenterView: React.lazy(
+        () => import("@/components/reminders/ReminderCenterView"),
+      ),
       IntelFeedView: React.lazy(
         () => import("@/components/intel/IntelFeedView"),
       ),
@@ -275,6 +279,7 @@ export function App() {
   );
   const {
     SituationView,
+    ReminderCenterView,
     IntelFeedView,
     WeatherCenterView,
     NeuralLabView,
@@ -698,6 +703,14 @@ export function App() {
     onAuthRequired: handleAuthRequired,
   });
 
+  const reminderSync = useReminderSync({
+    enabled: true,
+    onExternalChange: () => {
+      void loadAll();
+    },
+    onAuthRequired: handleAuthRequired,
+  });
+
   // Fire native OS notification (only when user granted permission) for new unacked alerts
   const seenAlertIdRef = React.useRef<number | null>(null);
   React.useEffect(() => {
@@ -759,6 +772,7 @@ export function App() {
   const activeProtocol = pulse?.protocol ?? DEFAULT_PROTOCOL;
   const activeSurfaceLabel = {
     situation: "Situation",
+    reminders: "Reminder Center",
     intel: "Intel Feed",
     weather: "Weather",
     graph: "Neural Graph",
@@ -792,6 +806,16 @@ export function App() {
             setChatSeed({ id: `ops-${Date.now()}`, text: prompt, context });
             handleSelectSurface("chat");
           }}
+        />
+      );
+    }
+
+    if (activeSurface === "reminders") {
+      return (
+        <ReminderCenterView
+          reminderSync={reminderSync}
+          onAuthRequired={handleAuthRequired}
+          onTasksChanged={() => void refreshPocketDockTasks()}
         />
       );
     }
@@ -903,6 +927,10 @@ export function App() {
             learning: intelSummary.learning,
             count: intelSummary.nodeCount,
           }}
+          reminderDueCount={
+            reminderSync.counts.attention ??
+            ((reminderSync.counts.due ?? 0) + (reminderSync.counts.overdue ?? 0))
+          }
           onSelectProtocol={(mode) => void handleSelectProtocol(mode)}
           onSelectSurface={handleSelectSurface}
           onSelectNode={handleSelectNode}
@@ -923,6 +951,7 @@ export function App() {
             alerts={intelOps.intelStatus?.alerts}
             unackedAlertsCount={intelOps.intelStatus?.unacked_alerts_count ?? 0}
             morningBrief={intelOps.intelStatus?.morning_brief}
+            reminderSync={reminderSync}
             onAckAlerts={() => void intelOps.ackAllAlerts()}
             onRefreshMorningBrief={() => void intelOps.refreshMorningBrief()}
             sidebarCollapsed={sidebarCollapsed}
@@ -935,7 +964,7 @@ export function App() {
 
           <main
             className={`safe-area-inset memphis-dots flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-[var(--bg-base)] ${
-              activeSurface === "vault" || activeSurface === "beam" || activeSurface === "control" || activeSurface === "awareness" || activeSurface === "weather"
+              activeSurface === "reminders" || activeSurface === "vault" || activeSurface === "beam" || activeSurface === "control" || activeSurface === "awareness" || activeSurface === "weather"
                 ? "overflow-y-auto lg:overflow-hidden"
                 : "overflow-y-auto"
             }`}

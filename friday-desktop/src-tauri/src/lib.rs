@@ -12,8 +12,8 @@ mod win_native;
 
 use aoi_client::{
     delete_aoi_json, download_aoi_file, fetch_aoi_json, fetch_aoi_tts, post_aoi_json, post_aoi_stt,
-    run_desktop_command_stream, stream_aoi_chat, upload_aoi_bytes, AoiChatAttachment,
-    AoiChatMessage,
+    run_desktop_command_stream, run_reminder_sync_stream, stream_aoi_chat, upload_aoi_bytes,
+    AoiChatAttachment, AoiChatMessage,
 };
 use clipboard::{ClipboardEntry, ClipboardHistory};
 use device_monitor::{DeviceMonitor, LocalDeviceMetrics};
@@ -1446,6 +1446,48 @@ pub fn run() {
                         backoff_sec = 2;
                     } else {
                         backoff_sec = (backoff_sec * 2).min(15);
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(backoff_sec)).await;
+                }
+            });
+
+            // 7c. Phase B: Persistent authenticated SSE stream for real-time canonical reminder sync
+            let rem_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut backoff_sec: u64 = 2;
+                let mut last_seq: u64 = 0;
+                loop {
+                    let (base, token) = match rem_handle.try_state::<AppState>() {
+                        Some(st) => {
+                            let cfg = st.settings.lock().unwrap();
+                            (cfg.aoi_base_url.clone(), cfg.aoi_bearer_token.clone())
+                        }
+                        None => {
+                            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                            continue;
+                        }
+                    };
+                    if base.trim().is_empty() {
+                        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                        continue;
+                    }
+                    let started = Instant::now();
+                    let res = run_reminder_sync_stream(rem_handle.clone(), base, token, &mut last_seq).await;
+                    match res {
+                        Ok(()) => {
+                            // If stream closed immediately (e.g. empty 200 or proxy restart), still back off
+                            if started.elapsed() >= std::time::Duration::from_secs(10) {
+                                backoff_sec = 2;
+                            } else {
+                                backoff_sec = (backoff_sec * 2).min(30);
+                            }
+                        }
+                        Err(err) if err.contains("HTTP_401_UNAUTHORIZED") => {
+                            backoff_sec = 60;
+                        }
+                        Err(_) => {
+                            backoff_sec = (backoff_sec * 2).min(30);
+                        }
                     }
                     tokio::time::sleep(std::time::Duration::from_secs(backoff_sec)).await;
                 }

@@ -44,6 +44,12 @@ VALID_INTENTS: frozenset[str] = frozenset(
         "COMPLETE_TASK",
         "DELETE_TASK",
         "MUTE_REMINDER",
+        "SNOOZE_REMINDER",
+        "ACK_REMINDER",
+        "CANCEL_REMINDER",
+        "COMPLETE_REMINDER",
+        "RESCHEDULE_REMINDER",
+        "UPDATE_REMINDER_ESCALATION",
         "LIST_TASKS",
         "CHECK_AVAILABILITY",
         "BREAKDOWN_TASK",
@@ -116,9 +122,84 @@ _NOTE_RE = re.compile(
 )
 
 _CONDITION_RE = re.compile(
-    r"\b(?:kalau|kalo|jika|if)\s+(?:sampai\s+|sampe\s+|by\s+)?(?P<when>[^,]+?)\s+(?:belum\s+(?:selesai|kelar|done|ada\s+balasan)|not\s+(?:done|finished))(?:\s*,?\s*(?P<then>.+))?$",
+    r"(?:(?P<lead_when>[^,]+?)\s*,\s*)?\b(?:kalau|kalo|jika|if)\s+(?:sampai\s+|sampe\s+|by\s+)?"
+    r"(?:(?P<when>[^,]+?)\s+)?(?:belum\s+(?:selesai|kelar|done|pulang|berangkat|bayar|kirim|ada\s+balasan|terkirim|bangun)|"
+    r"(?:not|haven'?t|hasn'?t)\s+(?:done|finished|home|replied|paid|sent))(?P<when_tail>[^,]*?)"
+    r"(?:\s*,\s*(?P<then>.+))?$",
     re.I,
 )
+
+_WAKE_UP_RE = re.compile(
+    r"\b(bangunin|bangunkan|wake\s+(?:me\s+)?up|alarm\s+bangun|morning\s+alarm)\b",
+    re.I,
+)
+
+_PHONE_RING_RE = re.compile(
+    r"\b(ring\s+(?:hp|hape|phone|my\s+phone|telepon)|telepon\s+(?:gw|gua|aku|saya|hp)|"
+    r"telpon\s+(?:gw|gua|aku|saya|hp)|call\s+(?:me|my\s+phone)|missed?\s*call|misscall|miscall|flash\s+call)\b",
+    re.I,
+)
+
+_ESCALATION_FOLLOWUP_RE = re.compile(
+    r"\b(?:kalau|kalo|jika|if)\b[^.!?]*\b(?:belum\s+(?:gw\s+|gua\s+|aku\s+|saya\s+)?(?:ack(?:nowledge)?|baca|balas|jawab|bangun)|"
+    r"(?:not|haven'?t)\s+(?:ack(?:nowledged)?|replied|woken))\b[^.!?]*"
+    r"\b(?:ring\s+(?:hp|hape|phone)|misscall|miscall|missed?\s*call|telepon|telpon|call\s+(?:me|my\s+phone)|flash\s+call)\b",
+    re.I,
+)
+
+_WEATHER_CONDITION_RE = re.compile(
+    r"\b(?:kalau|kalo|jika|if)\s+(?:(?:nanti|besok|pagi\s+ini|siang\s+ini|sore\s+ini|malam\s+ini)\s+)?"
+    r"(?P<weather>hujan(?:\s+deras)?|gerimis|badai|banjir|rain(?:s|ing)?|storms?)\b(?:\s*,\s*(?P<then>.+))?",
+    re.I,
+)
+
+_NEGATED_DATE_RESCHEDULE_RE = re.compile(
+    r"\b(?:besok|hari\s+ini|lusa|senin|selasa|rabu|kamis|jum'?at|sabtu|minggu|tomorrow|today)\s+jangan\b|"
+    r"\b(?:jangan|bukan)\s+(?:besok|hari\s+ini|lusa|tomorrow|today)\b",
+    re.I,
+)
+
+_REMINDER_VERB_RE = re.compile(
+    r"\b(ingetin|ingatkan|remind(?:\s+me)?|reminder|pengingat|jangan\s+lupa|bangunin|bangunkan|wake\s+(?:me\s+)?up)\b",
+    re.I,
+)
+
+_SNOOZE_REMINDER_RE = re.compile(
+    r"\b(?:snooze|tunda\s+(?:pengingat|reminder)|ingetin\s+lagi\s+(?:dalam\s+)?\d+|remind\s+me\s+again\s+in)\b",
+    re.I,
+)
+
+_ACK_REMINDER_RE = re.compile(
+    r"\b(?:ack(?:nowledge)?\s+(?:the\s+)?(?:reminder|pengingat)|"
+    r"(?:sudah|udah)\s+(?:gw\s+|gua\s+|aku\s+)?(?:baca|lihat|terima|ack)\s+(?:reminder|pengingat)|"
+    r"(?:reminder|pengingat)(?:nya)?\s+(?:sudah|udah)\s+(?:gw\s+|gua\s+|aku\s+)?(?:baca|ack|terima))\b",
+    re.I,
+)
+
+_CANCEL_REMINDER_RE = re.compile(
+    r"\b(?:cancel|batal(?:in|kan)?|hapus|delete|remove)\s+(?:the\s+)?(?:reminder|pengingat)\b|"
+    r"\b(?:reminder|pengingat)\s+(?:yang\s+tadi|itu|terakhir|sebelumnya)\s+(?:batal(?:in|kan)?|cancel|hapus)\b",
+    re.I,
+)
+
+_COMPLETE_REMINDER_RE = re.compile(
+    r"\b(?:complete|selesai(?:kan)?|mark\s+(?:as\s+)?done|tandai\s+selesai)\s+(?:the\s+)?(?:reminder|pengingat)\b|"
+    r"\b(?:reminder|pengingat)\b[^.!?]*\b(?:udah\s+selesai|sudah\s+selesai|udah\s+kelar|sudah\s+kelar|done)\b|"
+    r"\b(?:yang\s+tadi|yang\s+barusan|tadi\s+itu|that\s+one|previous\s+one)\b[^.!?]*\b(?:udah\s+selesai|sudah\s+selesai|udah\s+kelar|sudah\s+kelar|udah\s+done|sudah\s+done|beres|done)\b",
+    re.I,
+)
+
+_RESCHEDULE_REMINDER_RE = re.compile(
+    r"\b(?:reschedule|pindah(?:in|kan)?|geser|ubah|ganti|undur)\s+(?:the\s+)?(?:reminder|pengingat)\b",
+    re.I,
+)
+
+_DEFAULT_WAKE_UP_ESCALATION: list[dict[str, Any]] = [
+    {"delay_min": 0, "channel": "telegram", "require_ack": True},
+    {"delay_min": 3, "channel": "desktop", "require_ack": True},
+    {"delay_min": 5, "channel": "phone_call", "require_ack": True},
+    {"delay_min": 10, "channel": "telegram", "require_ack": False},
+]
 
 _EVENT_CUE_RE = re.compile(
     r"\b(ada\s+(?:kelas|meeting|rapat|kuliah|ujian|presentasi|interview|jadwal|acara)|kelas\s+jam|meeting\s+jam)\b",
@@ -274,8 +355,8 @@ def segment_clauses(normalized_text: str) -> list[str]:
     """
     if not normalized_text:
         return []
-    # Do not split conditional sentences on their internal comma
-    if _CONDITION_RE.search(normalized_text):
+    # Do not split conditional or weather-conditional sentences on their internal comma
+    if _CONDITION_RE.search(normalized_text) or _WEATHER_CONDITION_RE.search(normalized_text):
         return [normalized_text]
     # Do not split pure multi-item finance statements (handled by _extract_transactions)
     if _extract_transactions(normalized_text):
@@ -285,7 +366,9 @@ def segment_clauses(normalized_text: str) -> list[str]:
         return [normalized_text]
 
     raw_parts = re.split(
-        r"\s*(?:;\s*|,\s*(?:terus|lalu|kemudian|dan|and\s+then|and|then)\s+|\s+(?:terus|lalu|kemudian|and\s+then)\s+|,\s+(?=(?:ingetin|ingatkan|remind|jam\s+\d|tiap\s+|setiap\s+|every\s+|besok\b|senin\b|selasa\b|rabu\b|kamis\b|jumat\b|sabtu\b|minggu\b)))",
+        r"\s*(?:;\s*|,\s*(?:terus|lalu|kemudian|dan|and\s+then|and|then)\s+|\s+(?:terus|lalu|kemudian|and\s+then)\s+|"
+        r"\s+(?:dan|and)\s+(?=(?:jam\s+\d|pukul\s+\d|at\s+\d|ingetin\b|ingatkan\b|remind\b))|"
+        r",\s+(?=(?:ingetin|ingatkan|remind|jam\s+\d|tiap\s+|setiap\s+|every\s+|besok\b|senin\b|selasa\b|rabu\b|kamis\b|jumat\b|sabtu\b|minggu\b)))",
         normalized_text,
         flags=re.I,
     )
@@ -293,8 +376,9 @@ def segment_clauses(normalized_text: str) -> list[str]:
     return parts if parts else [normalized_text]
 
 
-def _clean_entity_title(clause: str) -> str:
+def _clean_entity_title(clause: str, *, allow_fallback: bool = True) -> str:
     """Extract a clean, concise human-readable title from a single clause."""
+    _d = r"(?:senin|selasa|rabu|kamis|jum'?at|sabtu|minggu|ahad|monday|tuesday|wednesday|thursday|friday|saturday|sunday)"
     t = clause.strip(" .!?")
     t = re.sub(
         r"^(?:(?:besok|lusa|hari\s+ini|nanti)\s+)?(?:(?:pagi|siang|sore|malam|malem)\s+)?",
@@ -303,7 +387,13 @@ def _clean_entity_title(clause: str) -> str:
         flags=re.I,
     )
     t = re.sub(
-        r"^(?:(?:tiap|setiap|every)\s+(?:hari|senin|selasa|rabu|kamis|jumat|jum'at|sabtu|minggu|monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+(?:pagi|siang|sore|malam|malem))?\s+)",
+        rf"^(?:(?:tiap|setiap|every)\s+(?:hari\s+)?{_d}\s*(?:sampai(?:\s+dengan)?|s\.?d\.?|hingga|to|-|–)\s*{_d}(?:\s+(?:pagi|siang|sore|malam|malem))?\s*)",
+        "",
+        t,
+        flags=re.I,
+    )
+    t = re.sub(
+        rf"^(?:(?:tiap|setiap|every)\s+(?:hari|{_d}(?:\s*(?:,|dan|and|&)\s*{_d})*)(?:\s+(?:pagi|siang|sore|malam|malem))?\s*)",
         "",
         t,
         flags=re.I,
@@ -326,7 +416,7 @@ def _clean_entity_title(clause: str) -> str:
     t = re.sub(r"^\s*(?:(?:gw|gua|aku|saya|i)\s+)?(?:mau|harus|perlu|ada)\s+", "", t, flags=re.I)
     t = re.sub(r"\s+", " ", t).strip(" ,.-")
     if not t:
-        return clause.strip(" .!?")[:80]
+        return clause.strip(" .!?")[:80] if allow_fallback else ""
     return t[0].upper() + t[1:]
 
 
@@ -344,9 +434,23 @@ def _detect_ambiguous_hour(clause: str) -> str | None:
     return None
 
 
-def _compute_idempotency_key(normalized_text: str, ref_day: str, intents: list[str]) -> str:
+def _compute_idempotency_key(
+    normalized_text: str,
+    ref_day: str,
+    intents: list[str],
+    *,
+    ref_minute_bucket: str | None = None,
+) -> str:
+    bucket = ref_day
+    if ref_minute_bucket and re.search(
+        r"\b(?:(?:dalam|in)\s+(?:\d+|satu|dua|tiga|empat|lima|enam|one|two|three|four|five|six|a|an)\s+(?:menit|mins?|minutes?|jam|hours?)|"
+        r"(?:\d+|satu|dua|tiga|empat|lima|enam|one|two|three|four|five|six)\s+(?:menit|mins?|minutes?|jam|hours?)\s+(?:lagi|from\s+now))\b",
+        normalized_text,
+        re.I,
+    ):
+        bucket = ref_minute_bucket
     canonical = json.dumps(
-        {"v": SCHEMA_VERSION, "day": ref_day, "intents": intents, "text": normalized_text.lower()},
+        {"v": SCHEMA_VERSION, "day": bucket, "intents": intents, "text": normalized_text.lower()},
         sort_keys=True,
         separators=(",", ":"),
     )
@@ -367,7 +471,9 @@ def extract_structured_intent(
     ref_now = now or datetime.now(tz)
     if ref_now.tzinfo is None:
         ref_now = ref_now.replace(tzinfo=tz)
-    ref_day = ref_now.astimezone(tz).date().isoformat()
+    ref_local = ref_now.astimezone(tz)
+    ref_day = ref_local.date().isoformat()
+    ref_minute_bucket = ref_local.strftime("%Y-%m-%dT%H:%M")
     normalized = normalize_conversational_text(raw_text)
 
     result: dict[str, Any] = {
@@ -398,7 +504,7 @@ def extract_structured_intent(
 
     if not normalized:
         result["intents"] = ["CONVERSATION"]
-        result["idempotency_key"] = _compute_idempotency_key("", ref_day, result["intents"])
+        result["idempotency_key"] = _compute_idempotency_key("", ref_day, result["intents"], ref_minute_bucket=ref_minute_bucket)
         return result
 
     # 1. Reminder mute ("Jangan ingetin gw soal itu lagi") -> mute reminder, NEVER delete task!
@@ -408,35 +514,148 @@ def extract_structured_intent(
         result["action_plan"].append({"action": "mute_reminder", "delete_task": False})
         result["confidence_by_field"] = {"intent": 0.95}
         result["overall_confidence"] = 0.95
-        result["idempotency_key"] = _compute_idempotency_key(normalized, ref_day, result["intents"])
+        result["idempotency_key"] = _compute_idempotency_key(normalized, ref_day, result["intents"], ref_minute_bucket=ref_minute_bucket)
         return result
 
-    # 2. Explicit negation -> hard NO_OP_NEGATED
+    # 2. Explicit negation -> clause-scoped when compound contrast sentence has a positive reminder clause,
+    #    otherwise hard NO_OP_NEGATED.
     if _NEGATION_RE.search(normalized):
-        result["intents"] = ["NO_OP_NEGATED"]
-        result["confidence_by_field"] = {"intent": 0.98}
-        result["overall_confidence"] = 0.98
-        result["idempotency_key"] = _compute_idempotency_key(normalized, ref_day, result["intents"])
-        return result
+        contrast_parts = [
+            p.strip(" ,.")
+            for p in re.split(r"\s*(?:;\s*|,\s*(?:tapi|tetapi|namun|but)\s+|\s+(?:tapi|tetapi|namun|but)\s+)", normalized, flags=re.I)
+            if p and p.strip(" ,.")
+        ]
+        positive_parts = [
+            p for p in contrast_parts
+            if not _NEGATION_RE.search(p) and (_REMINDER_VERB_RE.search(p) or _EVENT_CUE_RE.search(p))
+        ]
+        if len(contrast_parts) > 1 and positive_parts:
+            normalized = "; ".join(positive_parts)
+            result["normalized_text"] = normalized
+        else:
+            result["intents"] = ["NO_OP_NEGATED"]
+            result["confidence_by_field"] = {"intent": 0.98}
+            result["overall_confidence"] = 0.98
+            result["idempotency_key"] = _compute_idempotency_key(normalized, ref_day, result["intents"], ref_minute_bucket=ref_minute_bucket)
+            return result
 
     # 3. Hypothetical -> hard NO_OP_HYPOTHETICAL
     if _HYPOTHETICAL_RE.search(normalized):
         result["intents"] = ["NO_OP_HYPOTHETICAL"]
         result["confidence_by_field"] = {"intent": 0.95}
         result["overall_confidence"] = 0.95
-        result["idempotency_key"] = _compute_idempotency_key(normalized, ref_day, result["intents"])
+        result["idempotency_key"] = _compute_idempotency_key(normalized, ref_day, result["intents"], ref_minute_bucket=ref_minute_bucket)
         return result
 
     # 3b. Pure casual greeting / smalltalk (e.g. "Halo Friday, apa kabar hari ini?") -> CONVERSATION, zero mutations!
     if _CASUAL_GREETING_RE.search(normalized) and not re.search(
-        r"\b(ingetin|ingatkan|remind|reminder|catet|catat|todo|task|kelas|meeting|jadwal|beli|bayar|tiap|setiap|every)\b",
+        r"\b(ingetin|ingatkan|remind|reminder|pengingat|bangunin|catet|catat|todo|task|kelas|meeting|jadwal|beli|bayar|tiap|setiap|every)\b",
         normalized,
         re.I,
     ):
         result["intents"] = ["CONVERSATION"]
         result["confidence_by_field"] = {"intent": 0.94}
         result["overall_confidence"] = 0.94
-        result["idempotency_key"] = _compute_idempotency_key(normalized, ref_day, result["intents"])
+        result["idempotency_key"] = _compute_idempotency_key(normalized, ref_day, result["intents"], ref_minute_bucket=ref_minute_bucket)
+        return result
+
+    # 3c. Explicit reminder lifecycle intents (Ack, Snooze, Cancel, Complete, Reschedule specific reminder)
+    if _ACK_REMINDER_RE.search(normalized):
+        result["intents"] = ["ACK_REMINDER"]
+        result["entity_references"].append({"kind": "reminder_ref", "raw": normalized})
+        result["action_plan"].append({"action": "ack_reminder", "raw": normalized})
+        result["confidence_by_field"] = {"intent": 0.94}
+        result["overall_confidence"] = 0.94
+        result["idempotency_key"] = _compute_idempotency_key(normalized, ref_day, result["intents"], ref_minute_bucket=ref_minute_bucket)
+        return result
+
+    if _SNOOZE_REMINDER_RE.search(normalized):
+        temp_sn = resolve_temporal_expression(normalized, now=ref_now, tz=tz)
+        m_sn_min = re.search(r"\b(\d{1,3})\s*(menit|mins?|minutes?|jam|hours?)\b", normalized, re.I)
+        snooze_min = 15
+        if m_sn_min:
+            n_val = int(m_sn_min.group(1))
+            snooze_min = n_val * 60 if m_sn_min.group(2).lower().startswith(("jam", "hour")) else n_val
+        result["intents"] = ["SNOOZE_REMINDER"]
+        result["entity_references"].append({"kind": "reminder_ref", "raw": normalized})
+        result["action_plan"].append(
+            {"action": "snooze_reminder", "minutes": snooze_min, "until_ms": temp_sn.due_at_ms}
+        )
+        result["confidence_by_field"] = {"intent": 0.94, "time": 0.92 if m_sn_min or temp_sn.has_time else 0.78}
+        result["overall_confidence"] = 0.93
+        result["idempotency_key"] = _compute_idempotency_key(normalized, ref_day, result["intents"], ref_minute_bucket=ref_minute_bucket)
+        return result
+
+    if _CANCEL_REMINDER_RE.search(normalized):
+        result["intents"] = ["CANCEL_REMINDER"]
+        result["entity_references"].append({"kind": "reminder_ref", "raw": normalized})
+        result["action_plan"].append({"action": "cancel_reminder", "raw": normalized})
+        result["confidence_by_field"] = {"intent": 0.95}
+        result["overall_confidence"] = 0.95
+        result["idempotency_key"] = _compute_idempotency_key(normalized, ref_day, result["intents"], ref_minute_bucket=ref_minute_bucket)
+        return result
+
+    if _COMPLETE_REMINDER_RE.search(normalized):
+        result["intents"] = ["COMPLETE_REMINDER"]
+        result["entity_references"].append({"kind": "reminder_ref", "raw": normalized})
+        result["action_plan"].append({"action": "complete_reminder", "raw": normalized})
+        result["confidence_by_field"] = {"intent": 0.94}
+        result["overall_confidence"] = 0.94
+        result["idempotency_key"] = _compute_idempotency_key(normalized, ref_day, result["intents"], ref_minute_bucket=ref_minute_bucket)
+        return result
+
+    if _RESCHEDULE_REMINDER_RE.search(normalized):
+        temp_rr = resolve_temporal_expression(normalized, now=ref_now, tz=tz)
+        ambig_q = _detect_ambiguous_hour(normalized)
+        result["intents"] = ["RESCHEDULE_REMINDER"]
+        result["entity_references"].append({"kind": "reminder_ref", "raw": normalized})
+        result["action_plan"].append({"action": "reschedule_reminder", "due_at_ms": temp_rr.due_at_ms, "raw": normalized})
+        time_conf = 0.45 if ambig_q else (0.93 if temp_rr.has_time else 0.55)
+        result["confidence_by_field"] = {"intent": 0.94, "time": time_conf}
+        result["overall_confidence"] = round((0.94 + time_conf) / 2, 2)
+        if ambig_q:
+            result["clarification_requests"].append({"field": "time", "question": ambig_q})
+        elif not temp_rr.has_time and not temp_rr.has_date:
+            result["clarification_requests"].append({"field": "time", "question": "Mau dipindah ke tanggal dan jam berapa?"})
+        result["idempotency_key"] = _compute_idempotency_key(normalized, ref_day, result["intents"], ref_minute_bucket=ref_minute_bucket)
+        return result
+
+    # 3d. Contextual phone-call escalation follow-up ("Kalau belum gw acknowledge, misscall lagi sekali.")
+    if _ESCALATION_FOLLOWUP_RE.search(normalized) and not _WAKE_UP_RE.search(normalized):
+        result["intents"] = ["UPDATE_REMINDER_ESCALATION"]
+        result["entity_references"].append({"kind": "reminder_ref", "raw": normalized})
+        result["action_plan"].append(
+            {"action": "attach_phone_escalation", "allow_phone_call": True, "raw": normalized}
+        )
+        result["confidence_by_field"] = {"intent": 0.93}
+        result["overall_confidence"] = 0.93
+        result["idempotency_key"] = _compute_idempotency_key(normalized, ref_day, result["intents"], ref_minute_bucket=ref_minute_bucket)
+        return result
+
+    # 3e. Negated-date reschedule ("Besok jangan, pindahin ke Jumat.")
+    if _RESCHEDULE_RE.search(normalized) and _NEGATED_DATE_RESCHEDULE_RE.search(normalized):
+        target_clause = _NEGATED_DATE_RESCHEDULE_RE.sub("", normalized).strip(" ,.;")
+        temp_nr = resolve_temporal_expression(target_clause, now=ref_now, tz=tz)
+        ambig_q = _detect_ambiguous_hour(target_clause)
+        result["intents"] = ["RESCHEDULE_REMINDER"]
+        result["entity_references"].append({"kind": "reminder_ref", "raw": normalized})
+        result["action_plan"].append(
+            {
+                "action": "reschedule_reminder",
+                "due_at_ms": temp_nr.due_at_ms,
+                "has_date": temp_nr.has_date,
+                "has_time": temp_nr.has_time,
+                "raw": normalized,
+            }
+        )
+        time_conf = 0.45 if ambig_q else (0.93 if (temp_nr.has_time or temp_nr.has_date) else 0.55)
+        result["confidence_by_field"] = {"intent": 0.94, "time": time_conf}
+        result["overall_confidence"] = round((0.94 + time_conf) / 2, 2)
+        if ambig_q:
+            result["clarification_requests"].append({"field": "time", "question": ambig_q})
+        elif not temp_nr.has_time and not temp_nr.has_date:
+            result["clarification_requests"].append({"field": "time", "question": "Mau dipindah ke tanggal dan jam berapa?"})
+        result["idempotency_key"] = _compute_idempotency_key(normalized, ref_day, result["intents"], ref_minute_bucket=ref_minute_bucket)
         return result
 
     # 4. Idea / Note capture (must NOT become tasks!)
@@ -452,7 +671,7 @@ def extract_structured_intent(
         result["action_plan"].append({"action": "capture_idea", "target_store": "second_brain"})
         result["confidence_by_field"] = {"intent": 0.95, "title": 0.92}
         result["overall_confidence"] = 0.94
-        result["idempotency_key"] = _compute_idempotency_key(normalized, ref_day, result["intents"])
+        result["idempotency_key"] = _compute_idempotency_key(normalized, ref_day, result["intents"], ref_minute_bucket=ref_minute_bucket)
         return result
 
     if _NOTE_RE.search(normalized):
@@ -467,45 +686,173 @@ def extract_structured_intent(
         result["action_plan"].append({"action": "capture_note", "target_store": "second_brain"})
         result["confidence_by_field"] = {"intent": 0.94, "title": 0.9}
         result["overall_confidence"] = 0.92
-        result["idempotency_key"] = _compute_idempotency_key(normalized, ref_day, result["intents"])
+        result["idempotency_key"] = _compute_idempotency_key(normalized, ref_day, result["intents"], ref_minute_bucket=ref_minute_bucket)
         return result
 
     # 5. Financial transactions ("Gw tadi beli makan 35 ribu sama bensin 50 ribu")
+    #    IMPORTANT: Do NOT hijack future bill reminders ("Ingetin bayar kos 1.5jt besok jam 9") as past expenses!
     txs = _extract_transactions(normalized)
     if txs:
-        result["intents"] = ["RECORD_TRANSACTION"]
-        result["transactions"] = txs
-        result["needs_confirmation"] = True  # Layer 17: financial capture requires explicit confirmation
-        result["action_plan"].append(
-            {"action": "record_transactions", "count": len(txs), "requires_confirmation": True}
+        is_future_reminder_with_amount = False
+        if _REMINDER_VERB_RE.search(normalized):
+            t_chk = resolve_temporal_expression(normalized, now=ref_now, tz=tz)
+            if t_chk.has_date or t_chk.has_time or t_chk.recurrence:
+                is_future_reminder_with_amount = True
+        if not is_future_reminder_with_amount:
+            result["intents"] = ["RECORD_TRANSACTION"]
+            result["transactions"] = txs
+            result["needs_confirmation"] = True  # Layer 17: financial capture requires explicit confirmation
+            result["action_plan"].append(
+                {"action": "record_transactions", "count": len(txs), "requires_confirmation": True}
+            )
+            result["confidence_by_field"] = {"intent": 0.93, "amount": 0.95, "currency": 0.95}
+            result["overall_confidence"] = 0.94
+            result["idempotency_key"] = _compute_idempotency_key(normalized, ref_day, result["intents"], ref_minute_bucket=ref_minute_bucket)
+            return result
+
+    # 5b. Wake-up + phone-ring escalation pattern (e.g. "Besok jam 7 bangunin gw. Kalau belum gw acknowledge, coba ring HP gw.")
+    wants_phone_ring = bool(_PHONE_RING_RE.search(normalized))
+    if _WAKE_UP_RE.search(normalized):
+        # Strip trailing escalation sentence ("Kalau belum ... ring HP gw") before temporal/title parsing
+        primary_wake = re.split(
+            r"(?:[.!?]\s+|\s*,\s*)(?=(?:kalau|kalo|jika|if)\b)",
+            normalized,
+            maxsplit=1,
+            flags=re.I,
+        )[0].strip(" .!?")
+        # Wake-up hours 4..10 without explicit period naturally mean morning ("pagi")
+        m_wake_hr = _AMBIGUOUS_HOUR_RE.search(primary_wake)
+        wake_parse_text = primary_wake
+        if m_wake_hr and 4 <= int(m_wake_hr.group(1)) <= 10 and not re.search(
+            r"\b(pagi|siang|sore|malam|malem|morning|afternoon|evening|night|am|pm)\b", primary_wake, re.I
+        ):
+            wake_parse_text = f"{primary_wake} pagi"
+        temp_w = resolve_temporal_expression(wake_parse_text, now=ref_now, tz=tz)
+        ambig_w = _detect_ambiguous_hour(wake_parse_text)
+        missing_w = "Jam berapa mau dibangunin?" if (temp_w.has_date and not temp_w.has_time) else None
+        title_w = _clean_entity_title(primary_wake)
+        if not title_w or title_w.lower() in ("bangunin gw", "bangunin", "wake me up", "wake up"):
+            title_w = "Bangun"
+        esc_policy = list(_DEFAULT_WAKE_UP_ESCALATION) if wants_phone_ring else [
+            {"delay_min": 0, "channel": "telegram", "require_ack": True},
+            {"delay_min": 3, "channel": "desktop", "require_ack": True},
+            {"delay_min": 10, "channel": "telegram", "require_ack": False},
+        ]
+        time_conf = 0.45 if ambig_w else (0.25 if missing_w else (0.95 if temp_w.has_time else 0.7))
+        overall_w = round((0.96 + time_conf) / 2, 2)
+        if ambig_w:
+            result["clarification_requests"].append({"field": "time", "clause_index": 0, "question": ambig_w})
+        elif missing_w:
+            result["clarification_requests"].append({"field": "time", "clause_index": 0, "question": missing_w})
+        result["intents"] = ["CREATE_REMINDER"]
+        result["tasks"].append(
+            {
+                "title": title_w,
+                "due_at_ms": temp_w.due_at_ms,
+                "reminder_at_ms": temp_w.reminder_at_ms,
+                "has_date": temp_w.has_date,
+                "has_time": temp_w.has_time,
+                "category": "wake_up",
+                "priority": "urgent",
+                "confidence": overall_w,
+            }
         )
-        result["confidence_by_field"] = {"intent": 0.93, "amount": 0.95, "currency": 0.95}
-        result["overall_confidence"] = 0.94
-        result["idempotency_key"] = _compute_idempotency_key(normalized, ref_day, result["intents"])
+        result["reminders"].append(
+            {
+                "target_title": title_w,
+                "offset_minutes": 0,
+                "scheduled_at_ms": temp_w.reminder_at_ms,
+                "timezone": str(tz),
+                "category": "wake_up",
+                "reminder_type": "wake_up",
+                "priority": "urgent",
+                "allow_phone_call": wants_phone_ring,
+                "ack_required": True,
+                "escalation_policy": esc_policy,
+                "rrule": temp_w.recurrence,
+            }
+        )
+        result["action_plan"].append(
+            {
+                "action": "create_reminder",
+                "title": title_w,
+                "due_at_ms": temp_w.due_at_ms,
+                "reminder_type": "wake_up",
+                "allow_phone_call": wants_phone_ring,
+            }
+        )
+        result["confidence_by_field"] = {"intent": 0.96, "time": time_conf, "overall": overall_w}
+        result["overall_confidence"] = overall_w
+        result["idempotency_key"] = _compute_idempotency_key(normalized, ref_day, result["intents"], ref_minute_bucket=ref_minute_bucket)
         return result
 
-    # 6. Conditional automation ("Kalau sampai Jumat belum selesai, ingetin lagi")
+    # 6. Conditional automation ("Kalau sampai Jumat belum selesai, ingetin lagi" /
+    #    "Kalau gw belum pulang jam 9, remind gw buat kabarin Ataa" /
+    #    "Jam 5 sore besok, kalau belum selesai tugasnya, kasih notif lagi sejam kemudian")
     m_cond = _CONDITION_RE.search(normalized)
     if m_cond:
-        when_raw = m_cond.group("when").strip()
+        lead_when = (m_cond.group("lead_when") or "").strip()
+        when_core = (m_cond.group("when") or "").strip()
+        when_tail = (m_cond.group("when_tail") or "").strip()
+        when_raw = " ".join(part for part in (lead_when, when_core, when_tail) if part).strip()
         then_raw = (m_cond.group("then") or "ingetin lagi").strip()
         temp_cond = resolve_temporal_expression(when_raw, now=ref_now, tz=tz)
         action_type = "reschedule" if _RESCHEDULE_RE.search(then_raw) else "remind"
+        followup_delay_min = 0
+        if re.search(r"\b(sejam\s+kemudian|1\s+jam\s+kemudian|an?\s+hour\s+later|1\s+hour\s+later)\b", then_raw, re.I):
+            followup_delay_min = 60
+        else:
+            m_delay = re.search(r"\b(\d{1,3})\s*(menit|mins?|minutes?|jam|hours?)\s*(?:kemudian|lagi|later)\b", then_raw, re.I)
+            if m_delay:
+                dv = int(m_delay.group(1))
+                followup_delay_min = dv * 60 if m_delay.group(2).lower().startswith(("jam", "hour")) else dv
+        eval_ms = temp_cond.due_at_ms
+        if eval_ms and followup_delay_min > 0:
+            eval_ms = eval_ms + followup_delay_min * 60_000
         result["intents"] = ["CREATE_CONDITION"]
         result["conditions"].append(
             {
                 "trigger_type": "deadline_incomplete",
                 "when_text": when_raw,
-                "evaluate_at_ms": temp_cond.due_at_ms,
+                "evaluate_at_ms": eval_ms,
+                "base_at_ms": temp_cond.due_at_ms,
+                "followup_delay_min": followup_delay_min,
                 "then_text": then_raw,
                 "action_type": action_type,
-                "confidence": 0.9 if temp_cond.has_date else 0.65,
+                "confidence": 0.9 if (temp_cond.has_date or temp_cond.has_time) else 0.65,
             }
         )
         result["action_plan"].append({"action": "create_condition", "action_type": action_type})
-        result["confidence_by_field"] = {"intent": 0.92, "date": 0.9 if temp_cond.has_date else 0.5}
-        result["overall_confidence"] = 0.91 if temp_cond.has_date else 0.71
-        result["idempotency_key"] = _compute_idempotency_key(normalized, ref_day, result["intents"])
+        result["confidence_by_field"] = {"intent": 0.92, "date": 0.9 if (temp_cond.has_date or temp_cond.has_time) else 0.5}
+        result["overall_confidence"] = 0.91 if (temp_cond.has_date or temp_cond.has_time) else 0.71
+        result["idempotency_key"] = _compute_idempotency_key(normalized, ref_day, result["intents"], ref_minute_bucket=ref_minute_bucket)
+        return result
+
+    # 6b. Weather-conditional reminder ("Kalau hujan, ingetin gw bawa payung.")
+    m_weather = _WEATHER_CONDITION_RE.search(normalized)
+    if m_weather:
+        then_raw = (m_weather.group("then") or "").strip()
+        if not then_raw:
+            then_raw = _WEATHER_CONDITION_RE.sub("", normalized).strip(" ,.!?")
+        temp_wx = resolve_temporal_expression(normalized, now=ref_now, tz=tz)
+        eval_ms = temp_wx.due_at_ms if (temp_wx.has_date or temp_wx.has_time) else None
+        result["intents"] = ["CREATE_CONDITION"]
+        result["conditions"].append(
+            {
+                "trigger_type": "weather_rain",
+                "when_text": m_weather.group(0).strip(),
+                "evaluate_at_ms": eval_ms,
+                "base_at_ms": eval_ms,
+                "followup_delay_min": 0,
+                "then_text": then_raw or normalized,
+                "action_type": "remind",
+                "confidence": 0.9 if eval_ms else 0.72,
+            }
+        )
+        result["action_plan"].append({"action": "create_condition", "action_type": "remind", "trigger_type": "weather_rain"})
+        result["confidence_by_field"] = {"intent": 0.92, "time": 0.9 if eval_ms else 0.45}
+        result["overall_confidence"] = 0.91 if eval_ms else 0.69
+        result["idempotency_key"] = _compute_idempotency_key(normalized, ref_day, result["intents"], ref_minute_bucket=ref_minute_bucket)
         return result
 
     # 7. Calendar availability query ("Gw punya waktu kosong dua jam besok?")
@@ -574,9 +921,14 @@ def extract_structured_intent(
         # Check if this clause is purely an offset reminder attached to the previous event/task
         m_off = _REMINDER_OFFSET_ONLY_RE.match(clause)
         if m_off and last_parent_ref is not None:
-            num = int(m_off.group(1)) if m_off.group(1) else 30
-            unit = (m_off.group(2) or "menit").lower()
-            offset_min = num * 60 if unit in ("jam", "hour") else num
+            if m_off.group(1):
+                num = int(m_off.group(1))
+                unit = (m_off.group(2) or "menit").lower()
+                offset_min = num * 60 if unit in ("jam", "hour") else num
+            elif "seperempat" in clause.lower():
+                offset_min = 15
+            else:
+                offset_min = 30
             parent_due = last_parent_ref.get("start_at_ms") or last_parent_ref.get("due_at_ms")
             rem_ms = (parent_due - offset_min * 60_000) if parent_due else None
             result["reminders"].append(
@@ -633,7 +985,8 @@ def extract_structured_intent(
 
         temp = resolve_temporal_expression(effective_clause, now=ref_now, tz=tz)
         rec = temp.recurrence
-        title = _clean_entity_title(clause)
+        title_strict = _clean_entity_title(clause, allow_fallback=False)
+        title = title_strict if rec else _clean_entity_title(clause, allow_fallback=True)
         ambig_q = _detect_ambiguous_hour(effective_clause)
         is_reminder_req = bool(re.search(r"\b(ingetin|ingatkan|remind|reminder|jangan\s+lupa)\b", clause, re.I))
         is_event_req = bool(_EVENT_CUE_RE.search(clause))
@@ -642,16 +995,23 @@ def extract_structured_intent(
         missing_time_q: str | None = None
         if is_reminder_req and temp.has_date and not temp.has_time and not rec:
             missing_time_q = "Jam berapa pengingatnya?"
+        missing_title_q: str | None = None
+        if rec and not title_strict:
+            missing_title_q = "Reminder rutin ini untuk kegiatan apa?"
 
         time_conf = 0.45 if ambig_q else (0.25 if missing_time_q else (0.94 if temp.has_time else 0.7))
         date_conf = 0.94 if (temp.has_date or rec) else 0.65
         clause_conf = round((0.92 + time_conf + date_conf) / 3, 2)
+        if missing_title_q:
+            clause_conf = min(clause_conf, 0.55)
         conf_scores.append(clause_conf)
 
         if ambig_q:
             result["clarification_requests"].append({"field": "time", "clause_index": idx, "question": ambig_q})
         elif missing_time_q:
             result["clarification_requests"].append({"field": "time", "clause_index": idx, "question": missing_time_q})
+        if missing_title_q:
+            result["clarification_requests"].append({"field": "title", "clause_index": idx, "question": missing_title_q})
 
         if rec:
             item = {
@@ -680,13 +1040,14 @@ def extract_structured_intent(
                 result["intents"].append("CREATE_EVENT")
             result["action_plan"].append({"action": "create_event", "title": title, "start_at_ms": temp.due_at_ms})
             last_parent_ref = ev
-            # If the same clause also carries an inline reminder offset ("ingetin 30 menit sebelumnya")
-            if temp.reminder_offset_min:
-                rem_ms = (temp.due_at_ms - temp.reminder_offset_min * 60_000) if temp.due_at_ms else None
+            # If the same clause also carries inline reminder offset(s) ("ingetin 30 menit sebelumnya", "H-1 dan 30 menit sebelumnya")
+            offsets_to_emit = temp.reminder_offsets_min or ([temp.reminder_offset_min] if temp.reminder_offset_min else [])
+            for off_min in offsets_to_emit:
+                rem_ms = (temp.due_at_ms - off_min * 60_000) if temp.due_at_ms else None
                 result["reminders"].append(
                     {
                         "target_title": title,
-                        "offset_minutes": temp.reminder_offset_min,
+                        "offset_minutes": off_min,
                         "scheduled_at_ms": rem_ms,
                         "timezone": str(tz),
                     }
@@ -709,14 +1070,18 @@ def extract_structured_intent(
             result["action_plan"].append({"action": intent_name.lower(), "title": title, "due_at_ms": temp.due_at_ms})
             last_parent_ref = task_item
             if is_reminder_req and temp.reminder_at_ms:
-                result["reminders"].append(
-                    {
-                        "target_title": title,
-                        "offset_minutes": temp.reminder_offset_min or 0,
-                        "scheduled_at_ms": temp.reminder_at_ms,
-                        "timezone": str(tz),
-                    }
-                )
+                offsets_to_emit = temp.reminder_offsets_min or [0]
+                for off_min in offsets_to_emit:
+                    sched_ms = (temp.due_at_ms - off_min * 60_000) if (temp.due_at_ms and off_min > 0) else temp.reminder_at_ms
+                    result["reminders"].append(
+                        {
+                            "target_title": title,
+                            "offset_minutes": off_min,
+                            "scheduled_at_ms": sched_ms,
+                            "timezone": str(tz),
+                            "allow_phone_call": wants_phone_ring,
+                        }
+                    )
 
     if not result["intents"]:
         result["intents"] = ["CONVERSATION"]
@@ -731,7 +1096,9 @@ def extract_structured_intent(
         }
         result["overall_confidence"] = avg_conf
 
-    result["idempotency_key"] = _compute_idempotency_key(normalized, ref_day, result["intents"])
+    result["idempotency_key"] = _compute_idempotency_key(
+        normalized, ref_day, result["intents"], ref_minute_bucket=ref_minute_bucket
+    )
     return result
 
 
@@ -946,34 +1313,60 @@ class PendingClarificationManager:
             self.clear_pending(thread_id, user_id, is_owner_dm=is_owner_dm)
             return {"status": "cancelled", "extraction": pending}
 
-        # Resolve time from either a period word ("sore aja", "pagi") or explicit clock ("jam 7 pagi", "19:30")
+        # Resolve date and/or time from follow-up ("Sore aja", "Jam 7 pagi", "Besok jam 9 pagi", "25 Desember jam 10")
+        ref_now = now or datetime.now(tz)
+        temp_fu = resolve_temporal_expression(clean, now=ref_now, tz=tz)
         hour: int | None = None
         minute = 0
-        m_explicit = re.search(r"(?:jam|pukul|at)?\s*(\d{1,2})(?:[:.](\d{2}))?\s*(pagi|siang|sore|malam|malem|am|pm)?", clean, re.I)
-        if m_explicit:
-            h = int(m_explicit.group(1))
-            minute = int(m_explicit.group(2) or 0)
-            per = (m_explicit.group(3) or "").lower()
-            if per in ("sore", "malam", "malem", "pm") and h < 12:
-                h += 12
-            elif per in ("siang",) and 1 <= h <= 5:
-                h += 12
-            elif per == "am" and h == 12:
-                h = 0
-            if 0 <= h <= 23 and 0 <= minute <= 59:
-                hour = h
-        else:
-            for kw, (hh, mm) in _SLOT_PERIOD_MAP.items():
-                if re.search(rf"\b{kw}\b", clean):
-                    hour, minute = hh, mm
-                    break
+        resolved_date = None
+
+        if temp_fu.has_date and temp_fu.due_at_ms:
+            fu_dt = datetime.fromtimestamp(temp_fu.due_at_ms / 1000, tz=timezone.utc).astimezone(tz)
+            resolved_date = fu_dt.date()
+            if temp_fu.has_time:
+                hour, minute = fu_dt.hour, fu_dt.minute
 
         if hour is None:
+            m_explicit = re.search(
+                r"(?:jam|pukul|at)?\s*(\d{1,2})(?:[:.](\d{2}))?\s*(pagi|siang|sore|malam|malem|am|pm)?",
+                clean,
+                re.I,
+            )
+            if m_explicit:
+                h = int(m_explicit.group(1))
+                minute = int(m_explicit.group(2) or 0)
+                per = (m_explicit.group(3) or "").lower()
+                if per in ("sore", "malam", "malem", "pm") and h < 12:
+                    h += 12
+                elif per in ("siang",) and 1 <= h <= 5:
+                    h += 12
+                elif per == "am" and h == 12:
+                    h = 0
+                if 0 <= h <= 23 and 0 <= minute <= 59:
+                    hour = h
+            else:
+                # If pending text already had an ambiguous hour ("jam 7") and user answered "pagi"/"malam",
+                # preserve that hour instead of overwriting with generic _SLOT_PERIOD_MAP!
+                m_prev_hr = _AMBIGUOUS_HOUR_RE.search(str(pending.get("normalized_text") or ""))
+                if m_prev_hr and re.search(r"\b(pagi|siang|sore|malam|malem|morning|afternoon|evening|night|am|pm)\b", clean, re.I):
+                    h_prev = int(m_prev_hr.group(1))
+                    if re.search(r"\b(sore|malam|malem|evening|night|pm)\b", clean, re.I) and h_prev < 12:
+                        h_prev += 12
+                    elif re.search(r"\b(siang|afternoon)\b", clean, re.I) and 1 <= h_prev <= 5:
+                        h_prev += 12
+                    hour, minute = h_prev, 0
+                else:
+                    for kw, (hh, mm) in _SLOT_PERIOD_MAP.items():
+                        if re.search(rf"\b{kw}\b", clean):
+                            hour, minute = hh, mm
+                            break
+
+        if hour is None and resolved_date is None:
             return None
 
-        # Merge resolved hour/minute into the pending tasks/events without creating duplicates!
-        ref_now = now or datetime.now(tz)
+        # Merge resolved date/time into the pending tasks/events/reminders/action_plan without creating duplicates!
         updated = json.loads(json.dumps(pending))
+        resolved_ms_final: int | None = None
         for bucket in ("tasks", "events"):
             for item in updated.get(bucket) or []:
                 base_ms = item.get("due_at_ms") or item.get("start_at_ms")
@@ -981,15 +1374,55 @@ class PendingClarificationManager:
                     dt = datetime.fromtimestamp(base_ms / 1000, tz=timezone.utc).astimezone(tz)
                 else:
                     dt = ref_now + timedelta(days=1)
-                dt = dt.replace(hour=hour, minute=minute, second=0, microsecond=0)
+                if resolved_date is not None:
+                    dt = dt.replace(year=resolved_date.year, month=resolved_date.month, day=resolved_date.day)
+                if hour is not None:
+                    dt = dt.replace(hour=hour, minute=minute, second=0, microsecond=0)
+                    item["has_time"] = True
                 new_ms = int(dt.astimezone(timezone.utc).timestamp() * 1000)
+                resolved_ms_final = new_ms
                 if bucket == "tasks":
                     item["due_at_ms"] = new_ms
                     item["reminder_at_ms"] = new_ms
                 else:
                     item["start_at_ms"] = new_ms
-                item["has_time"] = True
                 item["confidence"] = 0.96
+
+        # Also update action_plan entries for RESCHEDULE_TASK / RESCHEDULE_REMINDER
+        for ap_item in updated.get("action_plan") or []:
+            if ap_item.get("action") in ("reschedule_previous", "reschedule_reminder"):
+                base_ms = ap_item.get("due_at_ms")
+                dt = (
+                    datetime.fromtimestamp(int(base_ms) / 1000, tz=timezone.utc).astimezone(tz)
+                    if base_ms
+                    else ref_now
+                )
+                if resolved_date is not None:
+                    dt = dt.replace(year=resolved_date.year, month=resolved_date.month, day=resolved_date.day)
+                if hour is not None:
+                    dt = dt.replace(hour=hour, minute=minute, second=0, microsecond=0)
+                    if resolved_date is None and dt <= ref_now:
+                        dt = dt + timedelta(days=1)
+                new_ms = int(dt.astimezone(timezone.utc).timestamp() * 1000)
+                ap_item["due_at_ms"] = new_ms
+                ap_item["has_date"] = resolved_date is not None
+                ap_item["has_time"] = hour is not None
+                resolved_ms_final = new_ms
+
+        for rem_item in updated.get("reminders") or []:
+            if resolved_ms_final is not None:
+                off_m = int(rem_item.get("offset_minutes") or 0)
+                rem_item["scheduled_at_ms"] = resolved_ms_final - off_m * 60_000
+        if not updated.get("reminders") and resolved_ms_final is not None and updated.get("tasks"):
+            t0 = updated["tasks"][0]
+            updated["reminders"] = [
+                {
+                    "target_title": t0.get("title") or "Reminder",
+                    "offset_minutes": 0,
+                    "scheduled_at_ms": resolved_ms_final,
+                    "timezone": str(tz),
+                }
+            ]
 
         updated["clarification_requests"] = []
         updated["confidence_by_field"]["time"] = 0.96

@@ -440,6 +440,7 @@ def build_router(ctx: AppContext) -> APIRouter:
             intel_engine=intel_engine,
             campus_data=store.get_campus(),
             notify_telegram=notify,
+            personal_os=ctx.personal_os,
         )
 
     @router.post("/api/ops/kulon/auto-draft", dependencies=[Depends(require_auth)])
@@ -541,6 +542,26 @@ def build_router(ctx: AppContext) -> APIRouter:
                 expected_revision=body.expected_revision,
                 occurrence_start=body.occurrence_start,
             )
+            rem_svc = getattr(ctx, "reminder_service", None)
+            if rem_svc is not None and isinstance(event, dict):
+                start_ms: int | None = None
+                if event.get("start_iso"):
+                    try:
+                        from datetime import datetime as _dt, timezone as _tz
+                        from zoneinfo import ZoneInfo as _ZI
+                        raw_s = str(event["start_iso"]).replace("Z", "+00:00")
+                        parsed = _dt.fromisoformat(raw_s)
+                        if parsed.tzinfo is None:
+                            parsed = parsed.replace(tzinfo=_ZI(str(event.get("timezone") or "Asia/Jakarta")))
+                        start_ms = int(parsed.astimezone(_tz.utc).timestamp() * 1000)
+                    except Exception:
+                        start_ms = None
+                rem_svc.sync_event_reminders(
+                    event_id=str(event_id),
+                    title=f"Reminder · {event.get('title') or 'Calendar event'}",
+                    start_ms=start_ms,
+                    source_interface="calendar",
+                )
             return {"ok": True, "event": event}
         except CalendarRevisionConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -557,6 +578,9 @@ def build_router(ctx: AppContext) -> APIRouter:
                 expected_revision=body.expected_revision,
                 occurrence_start=body.occurrence_start,
             )
+            rem_svc = getattr(ctx, "reminder_service", None)
+            if rem_svc is not None and not body.occurrence_start:
+                rem_svc.cancel_reminders_for_event(str(event_id), source_interface="calendar")
             return {"ok": True, **result}
         except CalendarRevisionConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc

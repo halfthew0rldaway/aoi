@@ -23,6 +23,7 @@ async def run_autonomous_personal_os_cycle(
     second_brain: Any,
     vector_engine: Any,
     google_workspace: Any = None,
+    reminder_service: Any = None,
 ) -> dict[str, Any]:
     run = ops_engine.start_automation_run("personal_os_cycle", "scheduled")
     if run is None:
@@ -52,7 +53,13 @@ async def run_autonomous_personal_os_cycle(
             except ValueError:
                 # A full mesh queue can defer this slot without interrupting other maintenance.
                 pass
-        reminder_result = proactive_engine.queue_calendar_reminders(personal_os)
+        if reminder_service is not None:
+            reminder_result = proactive_engine.queue_calendar_reminders(
+                personal_os,
+                reminder_service=reminder_service,
+            )
+        else:
+            reminder_result = proactive_engine.queue_calendar_reminders(personal_os)
         personal_os.evaluate_proactive_triggers(ops_engine=ops_engine, store=store)
         await personal_os.deliver_proactive_to_telegram(ops_engine, limit=2)
         await asyncio.to_thread(learning_engine.run_cognitive_cycle)

@@ -2547,4 +2547,555 @@ export const nexusApi = {
     if (refresh) qs.set("refresh", "true");
     return requestJson(`/api/weather/alerts?${qs.toString()}`, { signal });
   },
+
+  /* ── Unified Canonical Reminders (Phase A & B) ───────────────────────── */
+
+  fetchReminders(
+    params: {
+      view?: import("@/types/nexus").ReminderViewFilter | "active";
+      category?: string;
+      priority?: string;
+      channel?: string;
+      task_id?: string;
+      event_id?: string;
+      q?: string;
+      include_muted?: boolean;
+      page?: number;
+      page_size?: number;
+    } = {},
+    signal?: AbortSignal,
+  ): Promise<import("@/types/nexus").ReminderListResponse> {
+    const qs = new URLSearchParams();
+    if (params.view) qs.set("view", params.view);
+    if (params.category) qs.set("category", params.category);
+    if (params.priority) qs.set("priority", params.priority);
+    if (params.channel) qs.set("channel", params.channel);
+    if (params.task_id) qs.set("task_id", params.task_id);
+    if (params.event_id) qs.set("event_id", params.event_id);
+    if (params.q) qs.set("q", params.q);
+    if (params.include_muted !== undefined) qs.set("include_muted", String(params.include_muted));
+    if (params.page) qs.set("page", String(params.page));
+    if (params.page_size) qs.set("page_size", String(params.page_size));
+    const query = qs.toString();
+    return requestJson(`/api/reminders${query ? `?${query}` : ""}`, { signal }, true);
+  },
+
+  fetchReminderDetail(
+    reminderId: string,
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean; reminder: import("@/types/nexus").CanonicalReminder }> {
+    return requestJson(
+      `/api/reminders/${encodeURIComponent(reminderId)}?include_attempts=true&include_events=true`,
+      { signal },
+      true,
+    );
+  },
+
+  createReminder(payload: {
+    title: string;
+    description?: string;
+    scheduled_at?: string | number | null;
+    scheduled_at_ms?: number | null;
+    timezone?: string;
+    offset_minutes?: number;
+    task_id?: string | null;
+    event_id?: string | null;
+    reminder_type?: string;
+    category?: string;
+    priority?: import("@/types/nexus").ReminderPriority;
+    rrule?: string | null;
+    channels?: import("@/types/nexus").ReminderChannel[];
+    escalation_policy?: import("@/types/nexus").ReminderEscalationStep[];
+    allow_phone_call?: boolean;
+    ack_required?: boolean;
+    draft?: boolean;
+    source_interface?: string;
+    idempotency_key?: string;
+  }): Promise<{ ok: boolean; deduplicated?: boolean; reminder: import("@/types/nexus").CanonicalReminder }> {
+    return requestJson(
+      "/api/reminders",
+      {
+        method: "POST",
+        body: JSON.stringify({ source_interface: "web", ...payload }),
+      },
+      true,
+    );
+  },
+
+  async updateReminder(
+    reminderId: string,
+    patch: Record<string, unknown> & { expected_revision?: number; source_interface?: string },
+  ): Promise<
+    | { ok: true; conflict: false; reminder: import("@/types/nexus").CanonicalReminder }
+    | { ok: false; conflict: true; detail: string; current: import("@/types/nexus").CanonicalReminder }
+  > {
+    const response = await fetch(`/api/reminders/${encodeURIComponent(reminderId)}`, {
+      method: "PATCH",
+      headers: buildHeaders("PATCH", true, true),
+      credentials: "same-origin",
+      body: JSON.stringify({ source_interface: "web", ...patch }),
+    });
+    if (response.status === 409) {
+      const body = (await response.json()) as {
+        detail?: string;
+        current: import("@/types/nexus").CanonicalReminder;
+      };
+      return {
+        ok: false,
+        conflict: true,
+        detail: body.detail ?? "Revision conflict",
+        current: body.current,
+      };
+    }
+    await ensureOk(response);
+    const data = (await response.json()) as { ok: boolean; reminder: import("@/types/nexus").CanonicalReminder };
+    return { ok: true, conflict: false, reminder: data.reminder };
+  },
+
+  ackReminder(
+    reminderId: string,
+    via = "web",
+  ): Promise<{ ok: boolean; reminder: import("@/types/nexus").CanonicalReminder; cancelled_jobs: number }> {
+    return requestJson(
+      `/api/reminders/${encodeURIComponent(reminderId)}/ack`,
+      { method: "POST", body: JSON.stringify({ via }) },
+      true,
+    );
+  },
+
+  snoozeReminder(
+    reminderId: string,
+    opts: { minutes?: number; until_ms?: number; until_iso?: string; source_interface?: string } = {},
+  ): Promise<{ ok: boolean; reminder: import("@/types/nexus").CanonicalReminder }> {
+    return requestJson(
+      `/api/reminders/${encodeURIComponent(reminderId)}/snooze`,
+      { method: "POST", body: JSON.stringify({ source_interface: "web", ...opts }) },
+      true,
+    );
+  },
+
+  completeReminder(
+    reminderId: string,
+    opts: { sync_task?: boolean; source_interface?: string } = {},
+  ): Promise<{ ok: boolean; reminder: import("@/types/nexus").CanonicalReminder; next_occurrence_ms?: number | null }> {
+    return requestJson(
+      `/api/reminders/${encodeURIComponent(reminderId)}/complete`,
+      { method: "POST", body: JSON.stringify({ source_interface: "web", ...opts }) },
+      true,
+    );
+  },
+
+  cancelReminder(
+    reminderId: string,
+    opts: { scope?: "series" | "future" | "single"; occurrence_date?: string; source_interface?: string } = {},
+  ): Promise<{ ok: boolean; reminder: import("@/types/nexus").CanonicalReminder }> {
+    return requestJson(
+      `/api/reminders/${encodeURIComponent(reminderId)}/cancel`,
+      { method: "POST", body: JSON.stringify({ source_interface: "web", ...opts }) },
+      true,
+    );
+  },
+
+  manageReminderRecurrence(
+    reminderId: string,
+    payload: { action: "pause" | "resume" | "skip_next" | "modify_future"; rrule?: string; skip_date?: string; source_interface?: string },
+  ): Promise<{ ok: boolean; reminder: import("@/types/nexus").CanonicalReminder }> {
+    return requestJson(
+      `/api/reminders/${encodeURIComponent(reminderId)}/recurrence`,
+      { method: "POST", body: JSON.stringify({ source_interface: "web", ...payload }) },
+      true,
+    );
+  },
+
+  retryReminderDelivery(
+    reminderId: string,
+  ): Promise<{ ok: boolean; reminder: import("@/types/nexus").CanonicalReminder }> {
+    return requestJson(`/api/reminders/${encodeURIComponent(reminderId)}/retry`, { method: "POST" }, true);
+  },
+
+  bulkReminderAction(payload: {
+    reminder_ids: string[];
+    action: "ack" | "snooze" | "complete" | "cancel";
+    minutes?: number;
+    source_interface?: string;
+  }): Promise<{ ok: boolean; succeeded: number; total: number }> {
+    return requestJson(
+      "/api/reminders/bulk",
+      { method: "POST", body: JSON.stringify({ source_interface: "web", ...payload }) },
+      true,
+    );
+  },
+
+  fetchReminderSettings(
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean; settings: import("@/types/nexus").ReminderSettings }> {
+    return requestJson("/api/reminders/settings", { signal }, true);
+  },
+
+  patchReminderSettings(
+    patch: Partial<import("@/types/nexus").ReminderSettings> & { source_interface?: string },
+  ): Promise<{ ok: boolean; settings: import("@/types/nexus").ReminderSettings }> {
+    return requestJson(
+      "/api/reminders/settings",
+      { method: "PATCH", body: JSON.stringify({ source_interface: "web", ...patch }) },
+      true,
+    );
+  },
+
+  fetchReminderCategories(
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean; categories: import("@/types/nexus").ReminderCategorySpec[] }> {
+    return requestJson("/api/reminders/categories", { signal }, true);
+  },
+
+  fetchReminderDiagnostics(
+    signal?: AbortSignal,
+  ): Promise<import("@/types/nexus").ReminderDiagnostics> {
+    return requestJson("/api/reminders/diagnostics", { signal }, true);
+  },
+
+  requeueReminderDeadLetter(dlqId: string): Promise<{ ok: boolean; job?: Record<string, unknown> }> {
+    return requestJson(`/api/reminders/dlq/${encodeURIComponent(dlqId)}/requeue`, { method: "POST" }, true);
+  },
+
+  parseReminderNL(payload: {
+    text: string;
+    thread_id?: string;
+    timezone?: string;
+    source_interface?: string;
+    execute?: boolean;
+  }): Promise<import("@/types/nexus").ReminderParseNLResponse> {
+    return requestJson(
+      "/api/reminders/parse-nl",
+      { method: "POST", body: JSON.stringify({ source_interface: "web", ...payload }) },
+      true,
+    );
+  },
+
+  previewReminderEscalation(payload: {
+    scheduled_at?: string | number | null;
+    scheduled_at_ms?: number | null;
+    timezone?: string;
+    escalation_policy: import("@/types/nexus").ReminderEscalationStep[];
+    allow_phone_call?: boolean;
+    priority?: import("@/types/nexus").ReminderPriority;
+    category?: string;
+  }): Promise<import("@/types/nexus").ReminderEscalationPreviewResponse> {
+    return requestJson(
+      "/api/reminders/escalation-preview",
+      { method: "POST", body: JSON.stringify(payload) },
+      true,
+    );
+  },
+
+  fetchPhoneRingStatus(
+    signal?: AbortSignal,
+  ): Promise<import("@/types/nexus").PhoneRingStatusResponse> {
+    return requestJson("/api/reminders/phone/status", { signal }, true);
+  },
+
+  startPhoneVerification(payload: {
+    phone_number: string;
+    consent_confirmed: boolean;
+  }): Promise<import("@/types/nexus").PhoneVerifyStartResponse> {
+    return requestJson(
+      "/api/reminders/phone/verify/start",
+      { method: "POST", body: JSON.stringify(payload) },
+      true,
+    );
+  },
+
+  confirmPhoneVerification(payload: {
+    verification_id: string;
+    code: string;
+  }): Promise<import("@/types/nexus").PhoneVerifyConfirmResponse> {
+    return requestJson(
+      "/api/reminders/phone/verify/confirm",
+      { method: "POST", body: JSON.stringify(payload) },
+      true,
+    );
+  },
+
+  revokeVerifiedPhone(): Promise<{ ok: boolean; phone_verified: boolean; phone_call_enabled: boolean }> {
+    return requestJson("/api/reminders/phone/revoke", { method: "POST" }, true);
+  },
+
+  triggerPhoneTestRing(
+    ringDurationSec?: number,
+  ): Promise<import("@/types/nexus").PhoneTestRingResponse> {
+    return requestJson(
+      "/api/reminders/phone/test-ring",
+      { method: "POST", body: JSON.stringify(ringDurationSec ? { ring_duration_sec: ringDurationSec } : {}) },
+      true,
+    );
+  },
+
+  fetchReminderEventsSince(
+    sinceSeq: number,
+    limit = 100,
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean; events: import("@/types/nexus").ReminderSyncEvent[]; latest_seq: number }> {
+    return requestJson(
+      `/api/reminders/events?since_seq=${Math.max(0, Math.floor(sinceSeq))}&limit=${limit}`,
+      { signal },
+      true,
+    );
+  },
+
+  async streamReminderEvents(
+    options: {
+      sinceSeq?: number;
+      signal?: AbortSignal;
+      onEvent: (eventName: string, data: Record<string, unknown>) => void;
+    },
+  ): Promise<void> {
+    const seq = Math.max(0, Math.floor(options.sinceSeq ?? 0));
+    const headers = buildHeaders("GET", false, true);
+    headers.set("Accept", "text/event-stream");
+    if (seq > 0) {
+      headers.set("Last-Event-ID", String(seq));
+    }
+    const response = await fetch(`/api/reminders/stream?since_seq=${seq}&client=web`, {
+      method: "GET",
+      headers,
+      credentials: "same-origin",
+      signal: options.signal,
+    });
+    await ensureOk(response);
+    await parseSseStream<Record<string, unknown>>(response, options.onEvent);
+  },
+
+  // ── Next-Generation Reminder Intelligence (Phases N1–N6) ────────────────
+
+  fetchCommuteProfiles(
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean; profiles: import("@/types/nexus").CommuteProfile[] }> {
+    return requestJson("/api/reminders/commute-profiles", { signal }, true);
+  },
+
+  upsertCommuteProfile(
+    payload: Partial<import("@/types/nexus").CommuteProfile> & {
+      label: string;
+      destination_key: string;
+      destination_label: string;
+    },
+  ): Promise<{ ok: boolean; profile: import("@/types/nexus").CommuteProfile }> {
+    return requestJson("/api/reminders/commute-profiles", { method: "POST", body: JSON.stringify(payload) }, true);
+  },
+
+  deleteCommuteProfile(profileId: string): Promise<{ ok: boolean; deleted: boolean }> {
+    return requestJson(`/api/reminders/commute-profiles/${encodeURIComponent(profileId)}`, { method: "DELETE" }, true);
+  },
+
+  fetchReminderConditions(
+    status?: string,
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean; rules: import("@/types/nexus").ReminderConditionRule[] }> {
+    const qs = status ? `?status=${encodeURIComponent(status)}` : "";
+    return requestJson(`/api/reminders/conditions${qs}`, { signal }, true);
+  },
+
+  createReminderCondition(payload: {
+    title: string;
+    trigger_type: import("@/types/nexus").ReminderConditionRule["trigger_type"];
+    condition_config?: Record<string, unknown>;
+    task_id?: string | null;
+    eval_interval_sec?: number;
+    cooldown_sec?: number;
+    max_fires?: number;
+    ttl_hours?: number;
+  }): Promise<{ ok: boolean; rule: import("@/types/nexus").ReminderConditionRule }> {
+    return requestJson("/api/reminders/conditions", { method: "POST", body: JSON.stringify(payload) }, true);
+  },
+
+  patchReminderCondition(
+    ruleId: string,
+    patch: Partial<import("@/types/nexus").ReminderConditionRule>,
+  ): Promise<{ ok: boolean; rule: import("@/types/nexus").ReminderConditionRule }> {
+    return requestJson(
+      `/api/reminders/conditions/${encodeURIComponent(ruleId)}`,
+      { method: "PATCH", body: JSON.stringify(patch) },
+      true,
+    );
+  },
+
+  deleteReminderCondition(ruleId: string): Promise<{ ok: boolean; deleted: boolean }> {
+    return requestJson(`/api/reminders/conditions/${encodeURIComponent(ruleId)}`, { method: "DELETE" }, true);
+  },
+
+  evaluateReminderConditionsNow(): Promise<{ ok: boolean; evaluated: number; triggered: number; degraded_fallbacks: number }> {
+    return requestJson("/api/reminders/conditions/evaluate", { method: "POST" }, true);
+  },
+
+  fetchConditionEvaluations(
+    ruleId: string,
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean; evaluations: import("@/types/nexus").ReminderConditionEvaluation[] }> {
+    return requestJson(`/api/reminders/conditions/${encodeURIComponent(ruleId)}/evaluations`, { signal }, true);
+  },
+
+  fetchReminderDependencies(
+    reminderId: string,
+    signal?: AbortSignal,
+  ): Promise<import("@/types/nexus").ReminderBlockingStatus> {
+    return requestJson(`/api/reminders/${encodeURIComponent(reminderId)}/dependencies`, { signal }, true);
+  },
+
+  addReminderDependency(
+    reminderId: string,
+    payload: { depends_on_type?: string; depends_on_id: string; relation_type?: string; note?: string },
+  ): Promise<{ ok: boolean; dependency: Record<string, unknown> }> {
+    return requestJson(
+      `/api/reminders/${encodeURIComponent(reminderId)}/dependencies`,
+      { method: "POST", body: JSON.stringify(payload) },
+      true,
+    );
+  },
+
+  removeReminderDependency(reminderId: string, depId: string): Promise<{ ok: boolean; deleted: boolean }> {
+    return requestJson(
+      `/api/reminders/${encodeURIComponent(reminderId)}/dependencies/${encodeURIComponent(depId)}`,
+      { method: "DELETE" },
+      true,
+    );
+  },
+
+  toggleReminderChecklist(
+    reminderId: string,
+    payload: { item_id?: string; label?: string; done?: boolean },
+  ): Promise<{ ok: boolean; reminder: import("@/types/nexus").CanonicalReminder }> {
+    return requestJson(
+      `/api/reminders/${encodeURIComponent(reminderId)}/checklist`,
+      { method: "POST", body: JSON.stringify({ source_interface: "web", ...payload }) },
+      true,
+    );
+  },
+
+  fetchReminderSuggestions(
+    status = "pending",
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean; enabled: boolean; suggestions: import("@/types/nexus").ReminderAdaptiveSuggestion[] }> {
+    return requestJson(`/api/reminders/suggestions?status=${encodeURIComponent(status)}`, { signal }, true);
+  },
+
+  analyzeReminderSuggestions(): Promise<{
+    ok: boolean;
+    enabled: boolean;
+    generated: number;
+    conflicts: import("@/types/nexus").ReminderScheduleConflict[];
+    suggestions: import("@/types/nexus").ReminderAdaptiveSuggestion[];
+  }> {
+    return requestJson("/api/reminders/suggestions/analyze", { method: "POST" }, true);
+  },
+
+  respondReminderSuggestion(
+    suggestionId: string,
+    action: "accept" | "dismiss" | "snooze",
+  ): Promise<{ ok: boolean; status: string }> {
+    return requestJson(
+      `/api/reminders/suggestions/${encodeURIComponent(suggestionId)}/respond`,
+      { method: "POST", body: JSON.stringify({ action, source_interface: "web" }) },
+      true,
+    );
+  },
+
+  fetchReminderConflicts(
+    horizonDays = 7,
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean; conflicts: import("@/types/nexus").ReminderScheduleConflict[] }> {
+    return requestJson(`/api/reminders/conflicts?horizon_days=${horizonDays}`, { signal }, true);
+  },
+
+  fetchReminderPersonalization(
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean; personalization: import("@/types/nexus").ReminderPersonalizationProfile }> {
+    return requestJson("/api/reminders/personalization", { signal }, true);
+  },
+
+  patchReminderPersonalization(
+    patch: Partial<import("@/types/nexus").ReminderPersonalizationProfile>,
+  ): Promise<{ ok: boolean; personalization: import("@/types/nexus").ReminderPersonalizationProfile }> {
+    return requestJson("/api/reminders/personalization", { method: "PATCH", body: JSON.stringify(patch) }, true);
+  },
+
+  resetReminderPersonalization(): Promise<{ ok: boolean; personalization: import("@/types/nexus").ReminderPersonalizationProfile }> {
+    return requestJson("/api/reminders/personalization", { method: "DELETE" }, true);
+  },
+
+  fetchCommitmentInbox(
+    status = "pending",
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean; items: import("@/types/nexus").CommitmentInboxItem[] }> {
+    return requestJson(`/api/reminders/inbox?status=${encodeURIComponent(status)}`, { signal }, true);
+  },
+
+  promoteCommitmentItem(
+    itemId: string,
+    payload: { target?: "reminder" | "intention"; scheduled_at_ms?: number | null; title_override?: string; category?: string; priority?: string },
+  ): Promise<{ ok: boolean; status: string; reminder?: import("@/types/nexus").CanonicalReminder | null }> {
+    return requestJson(
+      `/api/reminders/inbox/${encodeURIComponent(itemId)}/promote`,
+      { method: "POST", body: JSON.stringify({ source_interface: "web", ...payload }) },
+      true,
+    );
+  },
+
+  dismissCommitmentItem(itemId: string): Promise<{ ok: boolean; status: string }> {
+    return requestJson(`/api/reminders/inbox/${encodeURIComponent(itemId)}/dismiss`, { method: "POST" }, true);
+  },
+
+  fetchDailyBriefing(signal?: AbortSignal): Promise<import("@/types/nexus").ReminderBriefingPayload> {
+    return requestJson("/api/reminders/briefings/daily", { signal }, true);
+  },
+
+  fetchWeeklyBriefing(signal?: AbortSignal): Promise<import("@/types/nexus").ReminderBriefingPayload> {
+    return requestJson("/api/reminders/briefings/weekly", { signal }, true);
+  },
+
+  fetchBriefingPreferences(
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean; preferences: import("@/types/nexus").ReminderBriefingPreferences }> {
+    return requestJson("/api/reminders/briefings/preferences", { signal }, true);
+  },
+
+  patchBriefingPreferences(
+    patch: Partial<import("@/types/nexus").ReminderBriefingPreferences>,
+  ): Promise<{ ok: boolean; preferences: import("@/types/nexus").ReminderBriefingPreferences }> {
+    return requestJson("/api/reminders/briefings/preferences", { method: "PATCH", body: JSON.stringify(patch) }, true);
+  },
+
+  deliverBriefingNow(payload: {
+    briefing_type: "daily" | "weekly";
+    dry_run?: boolean;
+    force?: boolean;
+  }): Promise<{ ok: boolean; delivered: boolean; deduplicated?: boolean; skipped_reason?: string; briefing?: import("@/types/nexus").ReminderBriefingPayload }> {
+    return requestJson("/api/reminders/briefings/deliver", { method: "POST", body: JSON.stringify(payload) }, true);
+  },
+
+  sendReminderPresence(payload: {
+    channel: "web" | "desktop";
+    client_id?: string;
+    focused: boolean;
+  }): Promise<{ ok: boolean; presence: import("@/types/nexus").ReminderChannelPresence }> {
+    return requestJson("/api/reminders/presence", { method: "POST", body: JSON.stringify(payload) }, true);
+  },
+
+  fetchSavedReminderViews(
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean; views: import("@/types/nexus").ReminderSavedView[] }> {
+    return requestJson("/api/reminders/saved-views", { signal }, true);
+  },
+
+  upsertSavedReminderView(payload: {
+    id?: string;
+    name: string;
+    filters: import("@/types/nexus").ReminderSavedView["filters"];
+    is_pinned?: boolean;
+  }): Promise<{ ok: boolean; view: import("@/types/nexus").ReminderSavedView }> {
+    return requestJson("/api/reminders/saved-views", { method: "POST", body: JSON.stringify(payload) }, true);
+  },
+
+  deleteSavedReminderView(viewId: string): Promise<{ ok: boolean; deleted: boolean }> {
+    return requestJson(`/api/reminders/saved-views/${encodeURIComponent(viewId)}`, { method: "DELETE" }, true);
+  },
 };

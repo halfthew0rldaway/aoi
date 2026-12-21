@@ -292,6 +292,11 @@ def build_router(ctx: AppContext) -> APIRouter:
                     automation_hub=ctx.automation_hub,
                     intel_engine=ctx.intel_engine,
                     system_awareness=ctx.system_awareness,
+                    **(
+                        {"reminder_service": ctx.reminder_service}
+                        if "reminder_service" in getattr(getattr(_stream_fn, "__code__", None), "co_varnames", ())
+                        else {}
+                    ),
                     artifact_service=_get_artifact_service_factory(),
                     conversation_id=conversation_id,
                     turn_id=turn_id,

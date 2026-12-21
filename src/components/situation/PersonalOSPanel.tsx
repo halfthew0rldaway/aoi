@@ -30,6 +30,7 @@ import type {
 export interface PersonalOSPanelProps {
   onAuthRequired: () => void;
   onAskFriday?: import("@/types/nexus").AskFriday;
+  onRefreshAll?: () => void;
 }
 
 type OsTab = "today" | "world" | "goals" | "proactive" | "inbox" | "library";
@@ -37,7 +38,7 @@ type OsTab = "today" | "world" | "goals" | "proactive" | "inbox" | "library";
 const IS_JSDOM =
   typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
 
-export function PersonalOSPanel({ onAuthRequired, onAskFriday }: PersonalOSPanelProps) {
+export function PersonalOSPanel({ onAuthRequired, onAskFriday, onRefreshAll }: PersonalOSPanelProps) {
   const [tab, setTab] = React.useState<OsTab>("today");
   const [world, setWorld] = React.useState<WorldStateResponse | null>(null);
   const [goals, setGoals] = React.useState<PersonalGoalItem[]>([]);
@@ -127,6 +128,13 @@ export function PersonalOSPanel({ onAuthRequired, onAskFriday }: PersonalOSPanel
     void loadAll(false);
   }, [loadAll]);
 
+  React.useEffect(() => {
+    if (typeof window === "undefined" || IS_JSDOM) return;
+    const onSynced = () => void loadAll(false);
+    window.addEventListener("aoi-reminders-synced", onSynced);
+    return () => window.removeEventListener("aoi-reminders-synced", onSynced);
+  }, [loadAll]);
+
   const handleAddGoal = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!goalTitle.trim()) return;
@@ -176,6 +184,9 @@ export function PersonalOSPanel({ onAuthRequired, onAskFriday }: PersonalOSPanel
       const result = await nexusApi.decideContentItem(item.id, action, projectId);
       setInboxItems((current) => action === "discard" ? current.filter((saved) => saved.id !== item.id) : current.map((saved) => saved.id === item.id ? result.item : saved));
       setInboxStatus(action === "discard" ? "Item moved out of the review list." : "Saved decision: " + action.replaceAll("_", " ") + ".");
+      if (action === "create_task") {
+        onRefreshAll?.();
+      }
     } catch (err) {
       if (err instanceof ApiAuthError) onAuthRequired();
       else setInboxStatus(err instanceof Error ? err.message : "Could not update this item.");

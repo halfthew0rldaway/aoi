@@ -560,6 +560,7 @@ async def execute_friday_tool(
     automation_hub: Any | None = None,
     intel_engine: Any | None = None,
     system_awareness: Any | None = None,
+    reminder_service: Any | None = None,
     attachments: list[dict[str, Any]] | None = None,
     correlation_id: str | None = None,
     delegation_depth: int = 0,
@@ -605,6 +606,7 @@ async def execute_friday_tool(
         automation_hub=automation_hub,
         intel_engine=intel_engine,
         system_awareness=system_awareness,
+        reminder_service=reminder_service,
         attachments=attachments,
         correlation_id=correlation_id,
         delegation_depth=delegation_depth,
@@ -653,6 +655,7 @@ async def _execute_friday_tool_body(
     automation_hub: Any | None = None,
     intel_engine: Any | None = None,
     system_awareness: Any | None = None,
+    reminder_service: Any | None = None,
     attachments: list[dict[str, Any]] | None = None,
     correlation_id: str | None = None,
     delegation_depth: int = 0,
@@ -1919,6 +1922,195 @@ async def _execute_friday_tool_body(
                 "memory_written": False,
             }, ensure_ascii=False)
 
+        if name == "manage_reminders":
+            from personal_os import PersonalOSEngine
+            from reminder_service import ReminderService, RevisionConflictError
+
+            rem_svc = reminder_service
+            if rem_svc is None:
+                pos = PersonalOSEngine(store.workspace_dir, auto_init=False)
+                rem_svc = ReminderService(connect_fn=pos._connect, lock=pos._lock)
+            rem_svc.ensure_schema()
+
+            action = str(args.get("action") or "list").strip().lower()
+            src_surface = str(source_platform or "chat").strip() or "chat"
+            if src_surface == "web":
+                src_surface = "chat"
+            rid = str(args.get("reminder_id") or "").strip()
+            title_q = str(args.get("title") or "").strip()
+
+            def _resolve_target_id() -> tuple[str, list[dict[str, Any]]]:
+                if rid:
+                    return rid, []
+                if title_q:
+                    listed = rem_svc.list_reminders(view="active", q=title_q, include_muted=False, page_size=15)
+                    active = list(listed["items"])
+                    if len(active) == 1:
+                        return str(active[0]["id"]), []
+                    if len(active) > 1:
+                        return "", active[:5]
+                # Fallback to most recently created/updated active reminder in this thread
+                listed_all = rem_svc.list_reminders(view="active", include_muted=False, page_size=50)
+                if conversation_id:
+                    thread_hits = [
+                        it for it in listed_all["items"]
+                        if it.get("thread_id") == conversation_id
+                    ]
+                    if thread_hits:
+                        thread_hits.sort(key=lambda x: int(x.get("updated_at_ms") or 0), reverse=True)
+                        return str(thread_hits[0]["id"]), []
+                return "", []
+
+            try:
+                if action == "list":
+                    view = str(args.get("view") or "active").strip().lower()
+                    res = rem_svc.list_reminders(
+                        view=view,
+                        category=args.get("category"),
+                        priority=args.get("priority"),
+                        task_id=args.get("task_id"),
+                        event_id=args.get("event_id"),
+                        q=title_q or None,
+                        page_size=30,
+                    )
+                    return json.dumps(res, ensure_ascii=False)
+
+                if action == "settings":
+                    sanitized = dict(rem_svc.get_settings())
+                    sanitized.pop("verified_phone_masked", None)
+                    return json.dumps({"ok": True, "settings": sanitized}, ensure_ascii=False)
+
+                if action == "diagnostics":
+                    diag = dict(rem_svc.get_diagnostics())
+                    diag.pop("verified_phone_masked", None)
+                    return json.dumps(diag, ensure_ascii=False)
+
+                if action == "parse_nl":
+                    from reminder_nlp import ReminderNLPService
+
+                    nl_text = str(args.get("natural_text") or title_q or "").strip()
+                    if not nl_text:
+                        return json.dumps({"ok": False, "error": "natural_text is required for action='parse_nl'"}, ensure_ascii=False)
+                    nlp_svc = ReminderNLPService(rem_svc)
+                    res = nlp_svc.parse_and_execute(
+                        nl_text,
+                        thread_id=conversation_id,
+                        timezone_name=args.get("timezone"),
+                        source_interface=src_surface,
+                        execute=bool(args.get("execute", True)),
+                    )
+                    return json.dumps(res, ensure_ascii=False)
+
+                if action == "create":
+                    if not title_q:
+                        return json.dumps({"ok": False, "error": "title is required to create a reminder"}, ensure_ascii=False)
+                    settings = rem_svc.get_settings()
+                    allow_call = bool(args.get("allow_phone_call", False))
+                    phone_notice = None
+                    if allow_call and not settings.get("phone_call_enabled"):
+                        phone_notice = (
+                            "Phone wake-up calls are currently OFF (requires explicit opt-in and a verified +62 number in Reminder Settings). "
+                            "Created the reminder with Telegram/Desktop/Web notifications instead."
+                        )
+                    res = rem_svc.create_reminder(
+                        title=title_q,
+                        description=str(args.get("description") or ""),
+                        scheduled_at=args.get("scheduled_at"),
+                        timezone_name=args.get("timezone"),
+                        task_id=args.get("task_id"),
+                        event_id=args.get("event_id"),
+                        reminder_type=str(args.get("reminder_type") or "one_time"),
+                        category=str(args.get("category") or "personal"),
+                        priority=str(args.get("priority") or "normal"),
+                        rrule=args.get("rrule"),
+                        channels=args.get("channels"),
+                        escalation_policy=args.get("escalation_policy"),
+                        allow_phone_call=allow_call,
+                        ack_required=args.get("ack_required"),
+                        thread_id=conversation_id,
+                        source_interface=src_surface,
+                    )
+                    if phone_notice:
+                        res["phone_call_notice"] = phone_notice
+                    return json.dumps(res, ensure_ascii=False)
+
+                target_id, ambiguous = _resolve_target_id()
+                if ambiguous:
+                    return json.dumps(
+                        {
+                            "ok": False,
+                            "needs_clarification": True,
+                            "error": "Multiple active reminders matched. Ask Bleu which one to modify.",
+                            "candidates": [
+                                {"id": c["id"], "title": c["title"], "scheduled_at_iso": c.get("scheduled_at_iso")}
+                                for c in ambiguous
+                            ],
+                        },
+                        ensure_ascii=False,
+                    )
+                if not target_id:
+                    return json.dumps(
+                        {"ok": False, "error": "Could not identify which reminder to modify. Ask the user to clarify."},
+                        ensure_ascii=False,
+                    )
+
+                if action == "update":
+                    patch: dict[str, Any] = {}
+                    for k in ("title", "description", "scheduled_at", "timezone", "reminder_type", "category", "priority", "rrule", "channels", "escalation_policy", "allow_phone_call", "ack_required"):
+                        if k in args and args[k] is not None:
+                            patch[k] = args[k]
+                    res = rem_svc.update_reminder(
+                        target_id,
+                        patch,
+                        expected_revision=args.get("expected_revision"),
+                        source_interface=src_surface,
+                    )
+                    return json.dumps(res, ensure_ascii=False)
+
+                if action == "ack":
+                    return json.dumps(rem_svc.acknowledge_reminder(target_id, via=src_surface), ensure_ascii=False)
+
+                if action == "snooze":
+                    mins = int(args.get("snooze_minutes") or 15)
+                    return json.dumps(
+                        rem_svc.snooze_reminder(target_id, minutes=mins, source_interface=src_surface),
+                        ensure_ascii=False,
+                    )
+
+                if action == "complete":
+                    return json.dumps(
+                        rem_svc.complete_reminder(target_id, source_interface=src_surface),
+                        ensure_ascii=False,
+                    )
+
+                if action == "cancel":
+                    scope = str(args.get("scope") or "series")
+                    return json.dumps(
+                        rem_svc.cancel_reminder(target_id, scope=scope, source_interface=src_surface),
+                        ensure_ascii=False,
+                    )
+
+                if action == "recurrence":
+                    rec_act = str(args.get("recurrence_action") or "pause")
+                    return json.dumps(
+                        rem_svc.manage_recurrence(
+                            target_id,
+                            action=rec_act,
+                            rrule=args.get("rrule"),
+                            source_interface=src_surface,
+                        ),
+                        ensure_ascii=False,
+                    )
+
+                return json.dumps({"ok": False, "error": f"Unsupported reminder action '{action}'"}, ensure_ascii=False)
+            except RevisionConflictError as exc:
+                return json.dumps(
+                    {"ok": False, "conflict": True, "error": str(exc), "current": exc.current},
+                    ensure_ascii=False,
+                )
+            except (KeyError, ValueError) as exc:
+                return json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)
+
         if name == "manage_pocketdock_tasks":
             action = str(args.get("action") or "list").lower()
             pd_url = os.getenv("POCKETDOCK_URL", "http://127.0.0.1:18880").rstrip("/")
@@ -1934,11 +2126,33 @@ async def _execute_friday_tool_body(
                 live_mode=store.live_mode,
             )
             svc = TaskIntelligenceService(repository)
-            conv_id = str(args.get("conversation_id") or "").strip() or None
+            conv_id = str(args.get("conversation_id") or conversation_id or "").strip() or None
+
+            def _sync_task_rem(task_obj: dict[str, Any], *, cancelled: bool = False) -> None:
+                if reminder_service is None or not isinstance(task_obj, dict) or not task_obj.get("id"):
+                    return
+                tid = str(task_obj["id"])
+                if cancelled or str(task_obj.get("statusName") or "").upper() in ("DONE", "CANCELLED"):
+                    reminder_service.cancel_reminders_for_task(tid, source_interface="chat")
+                    return
+                notes_s = str(task_obj.get("notes") or "")
+                rem_m = re.search(r"\[reminder_at:(\d+)\]", notes_s)
+                rec_m = re.search(r"\[recurrence:([^\]]+)\]", notes_s)
+                sched_ms = int(rem_m.group(1)) if rem_m else (int(task_obj["dueAt"]) if task_obj.get("dueAt") else None)
+                if sched_ms is not None:
+                    reminder_service.sync_task_reminder(
+                        task_id=tid,
+                        title=str(task_obj.get("title") or "Reminder"),
+                        scheduled_at_ms=sched_ms,
+                        rrule=rec_m.group(1).strip() if rec_m else None,
+                        source_interface="chat",
+                    )
 
             if action == "parse_nl":
                 nl_text = str(args.get("natural_text") or args.get("title") or "").strip()
                 res = await svc.execute_natural_language(nl_text, thread_id=conv_id, client_surface="friday_chat")
+                if res.get("ok") and isinstance(res.get("task"), dict):
+                    _sync_task_rem(res["task"], cancelled=str(res.get("intent") or "") in ("COMPLETE_TODO", "DELETE_TODO"))
                 return json.dumps(res, ensure_ascii=False)
 
             if action == "list":
@@ -2008,6 +2222,7 @@ async def _execute_friday_tool_body(
                         "updatedAt": now_ms,
                     }
                     result = await repository.push_tasks([updated])
+                    _sync_task_rem(updated)
                     return json.dumps({"ok": True, "deduplicated": True, "task": updated, **result}, ensure_ascii=False)
 
                 tags = ["friday-chat"] + ([category] if category != "general" else [])
@@ -2025,6 +2240,7 @@ async def _execute_friday_tool_body(
                     "completedAt": None,
                 }
                 result = await repository.push_tasks([new_task])
+                _sync_task_rem(new_task)
                 return json.dumps({"ok": True, "task": new_task, **result}, ensure_ascii=False)
 
             if action == "snooze":
@@ -2036,6 +2252,11 @@ async def _execute_friday_tool_body(
                     m = next((t for t in listed.get("tasks", []) if title_q and title_q in str(t.get("title", "")).lower()), None)
                     task_id = str(m["id"]) if m else ""
                 res = await svc.snooze_task(task_id, minutes=mins)
+                if reminder_service is not None and res.get("ok") and task_id:
+                    listed_rems = reminder_service.list_reminders(task_id=task_id, include_muted=False, page_size=20)
+                    for it in listed_rems["items"]:
+                        if it["lifecycle_state"] not in ("completed", "cancelled"):
+                            reminder_service.snooze_reminder(it["id"], minutes=mins, source_interface="chat")
                 return json.dumps(res, ensure_ascii=False)
 
             if action in ("complete", "reopen", "delete", "update", "reschedule"):
@@ -2052,6 +2273,7 @@ async def _execute_friday_tool_body(
 
                 if action == "complete":
                     res = await svc.execute_natural_language(f"selesaikan {match['title']}", thread_id=conv_id)
+                    _sync_task_rem(match, cancelled=True)
                     return json.dumps(res, ensure_ascii=False)
                 if action == "reopen":
                     updated = {**match, "statusName": "TODO", "updatedAt": now_ms, "completedAt": None}
@@ -2077,6 +2299,7 @@ async def _execute_friday_tool_body(
                         "updatedAt": now_ms,
                     }
                 result = await repository.push_tasks([updated])
+                _sync_task_rem(updated, cancelled=(action == "delete"))
                 return json.dumps({"ok": True, "task": updated, **result}, ensure_ascii=False)
 
             return json.dumps({"error": f"Unsupported action '{action}'"})
@@ -2103,6 +2326,9 @@ async def _execute_friday_tool_body(
                 second_brain=SecondBrainStore(store.workspace_dir, auto_init=False),
                 ops_engine=ops,
             )
+            if reminder_service is not None:
+                upos.reminders = reminder_service
+                upos.scheduler = reminder_service.scheduler
             entity = str(args.get("entity") or "nl").lower()
             action = str(args.get("action") or "execute_nl").lower()
             data = args.get("data") if isinstance(args.get("data"), dict) else {}
@@ -2111,6 +2337,7 @@ async def _execute_friday_tool_body(
             if entity == "nl" or action == "execute_nl":
                 res = await upos.execute_natural_language(
                     str(data.get("text") or args.get("entity_id") or ""),
+                    thread_id=conversation_id,
                     client_surface="friday_chat",
                     confirmation_token=conf_token,
                     confirmed=confirmed,
@@ -2121,6 +2348,7 @@ async def _execute_friday_tool_body(
                     action=action,
                     data=data,
                     entity_id=str(args.get("entity_id") or "").strip() or None,
+                    thread_id=conversation_id,
                     confirmation_token=conf_token,
                     confirmed=confirmed,
                     surface="friday_chat",

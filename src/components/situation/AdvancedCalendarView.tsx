@@ -203,9 +203,14 @@ function newDraft(start?: string, end?: string, allDay = false): CalendarDraft {
 export interface AdvancedCalendarViewProps {
   referenceTarget?: import("@/types/nexus").CalendarReferenceTarget;
   onAuthRequired: () => void;
+  onTasksChanged?: () => void;
 }
 
-export function AdvancedCalendarView({ onAuthRequired, referenceTarget }: AdvancedCalendarViewProps) {
+export function AdvancedCalendarView({
+  onAuthRequired,
+  referenceTarget,
+  onTasksChanged,
+}: AdvancedCalendarViewProps) {
   const calendarRef = React.useRef<CalendarRef>(null);
   const [snapshot, setSnapshot] = React.useState<UnifiedCalendarSnapshot | null>(null);
   const [accounts, setAccounts] = React.useState<GoogleAccountRecord[]>([]);
@@ -276,6 +281,13 @@ export function AdvancedCalendarView({ onAuthRequired, referenceTarget }: Advanc
 
   React.useEffect(() => {
     void loadCalendar();
+  }, [loadCalendar]);
+
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onSynced = () => void loadCalendar();
+    window.addEventListener("aoi-reminders-synced", onSynced);
+    return () => window.removeEventListener("aoi-reminders-synced", onSynced);
   }, [loadCalendar]);
 
   React.useEffect(() => {
@@ -445,8 +457,9 @@ export function AdvancedCalendarView({ onAuthRequired, referenceTarget }: Advanc
     const current = { ...task, ...patch, updatedAt: Date.now() };
     const result = await nexusApi.pushPocketDockTasks([current]);
     setSnapshot((prev) => prev ? { ...prev, tasks: result.tasks } : prev);
+    onTasksChanged?.();
     return result;
-  }, []);
+  }, [onTasksChanged]);
 
   const persistDrop = React.useCallback(async (info: EventDropInfo | EventResizeDoneInfo, oldStart?: string) => {
     const event = info.event;
@@ -772,7 +785,7 @@ export function AdvancedCalendarView({ onAuthRequired, referenceTarget }: Advanc
             </div>
           </div>
           <div className={`aoi-calendar ${mobileView ? "aoi-calendar-mobile" : ""} p-2 sm:p-3`} data-color-scheme="dark">
-            {loading ? (
+            {loading && !snapshot ? (
               <div className="flex min-h-[340px] items-center justify-center gap-2 text-xs text-[var(--text-muted)]"><LoaderCircle className="size-4 animate-spin" /> Loading calendar sources…</div>
             ) : (
               <FullCalendar

@@ -1,6 +1,7 @@
 export type ActiveSurface =
   | "chat"
   | "situation"
+  | "reminders"
   | "intel"
   | "weather"
   | "graph"
@@ -3147,4 +3148,557 @@ export interface AwarenessOverviewResponse {
     stale_reason: string;
   };
   recent_changelog: AwarenessChangelogEntry[];
+}
+
+/* ── Unified Canonical Reminder System (Phase A & B) ──────────────────────── */
+
+export type ReminderLifecycleState =
+  | "draft"
+  | "scheduled"
+  | "due"
+  | "notification_pending"
+  | "notified"
+  | "acknowledged"
+  | "completed"
+  | "snoozed"
+  | "escalating"
+  | "partially_delivered"
+  | "delivery_failed"
+  | "cancelled"
+  | "expired";
+
+export type ReminderPriority = "low" | "normal" | "high" | "urgent" | "critical";
+export type ReminderChannel = "telegram" | "desktop" | "web" | "phone_call";
+export type ReminderViewFilter =
+  | "all"
+  | "upcoming"
+  | "due"
+  | "overdue"
+  | "snoozed"
+  | "recurring"
+  | "completed"
+  | "failed"
+  | "history";
+
+export interface ReminderEscalationStep {
+  step?: number;
+  delay_min: number;
+  channel: ReminderChannel;
+  require_ack?: boolean;
+  ring_duration_sec?: number;
+}
+
+export interface ReminderAttemptRecord {
+  id: string;
+  reminder_id: string;
+  job_id: string | null;
+  escalation_step_idx: number;
+  channel: string;
+  scheduled_at_ms: number | null;
+  attempted_at_ms: number;
+  completed_at_ms: number | null;
+  provider: string | null;
+  provider_ref: string | null;
+  provider_status: string | null;
+  result: string;
+  failure_reason: string | null;
+  retry_count: number;
+  cost_estimate_usd: number | null;
+  acked_at_ms: number | null;
+  metadata: Record<string, unknown>;
+}
+
+export interface ReminderSyncEvent {
+  seq: number;
+  event_id: string;
+  reminder_id: string | null;
+  event_type: string;
+  source_interface: string;
+  actor: string;
+  revision: number;
+  payload: Record<string, unknown>;
+  created_at_ms: number;
+}
+
+export interface CanonicalReminder {
+  id: string;
+  task_id: string | null;
+  event_id: string | null;
+  scheduled_at_ms: number | null;
+  scheduled_at_iso: string | null;
+  timezone: string;
+  offset_minutes: number;
+  status: string;
+  muted: boolean;
+  snoozed_until_ms: number | null;
+  delivery_status: string;
+  created_at_ms: number;
+  updated_at_ms: number;
+  title: string;
+  description: string;
+  owner_user_id: string;
+  thread_id: string | null;
+  source_interface: string;
+  entity_type: string | null;
+  entity_id: string | null;
+  reminder_type: string;
+  category: string;
+  priority: ReminderPriority;
+  lifecycle_state: ReminderLifecycleState;
+  rrule: string | null;
+  recurrence_id: string | null;
+  recurrence_paused: boolean;
+  exceptions: string[];
+  channels: ReminderChannel[];
+  escalation_policy: ReminderEscalationStep[];
+  allow_phone_call: boolean;
+  ack_required: boolean;
+  acknowledged_at_ms: number | null;
+  acknowledged_via: string | null;
+  completed_at_ms: number | null;
+  cancelled_at_ms: number | null;
+  snooze_count: number;
+  revision: number;
+  idempotency_key: string | null;
+  last_synced_at_ms: number | null;
+  metadata: Record<string, unknown>;
+  project_id?: string | null;
+  parent_reminder_id?: string | null;
+  location_key?: string | null;
+  context?: Record<string, unknown>;
+  grouping_key?: string | null;
+  attempts?: ReminderAttemptRecord[];
+  history?: ReminderSyncEvent[];
+}
+
+export interface ReminderListResponse {
+  ok: boolean;
+  view: string;
+  items: CanonicalReminder[];
+  total: number;
+  page: number;
+  page_size: number;
+  total_pages: number;
+  counts: Record<ReminderViewFilter, number> & {
+    active?: number;
+    attention?: number;
+  };
+  latest_seq: number;
+}
+
+export interface ReminderSettings {
+  owner_key: string;
+  timezone: string;
+  quiet_hours: {
+    enabled: boolean;
+    start: string;
+    end: string;
+    timezone: string;
+  };
+  default_channels: ReminderChannel[];
+  default_escalation: ReminderEscalationStep[];
+  default_snooze_minutes: number;
+  retry_max_attempts: number;
+  phone_call_enabled: boolean;
+  phone_provider: string;
+  verified_phone_masked: string | null;
+  phone_verified: boolean;
+  phone_verified_at_ms: number | null;
+  ring_duration_sec: number;
+  max_call_attempts: number;
+  retry_interval_sec: number;
+  daily_call_cap: number;
+  monthly_call_cap: number;
+  call_quiet_hours_policy: "block_all" | "block_unless_wakeup" | "allow_urgent";
+  allowed_call_priorities: ReminderPriority[];
+  answer_counts_as_ack: boolean;
+  grouping_enabled?: boolean;
+  grouping_window_min?: number;
+  cross_device_dedup_enabled?: boolean;
+  updated_at_ms?: number | null;
+}
+
+export interface ReminderCategorySpec {
+  id: string;
+  label: string;
+  color_token: string;
+  default_priority: ReminderPriority;
+  default_channels: ReminderChannel[];
+  default_escalation: ReminderEscalationStep[];
+  is_custom: boolean;
+  updated_at_ms: number;
+}
+
+export interface ReminderDiagnostics {
+  ok: boolean;
+  scheduler: {
+    ok: boolean;
+    worker_id: string;
+    counts: Record<string, number>;
+    overdue_pending: number;
+    next_run_at_ms: number | null;
+    open_dead_letters: number;
+    recent_errors: Array<{
+      job_id: string;
+      job_type: string;
+      entity_id: string;
+      error: string;
+      updated_at_ms: number;
+    }>;
+  };
+  reminder_counts: Record<string, number>;
+  channels_7d: Record<string, Record<string, number>>;
+  dead_letters: Array<{
+    id: string;
+    job_id: string;
+    job_type: string;
+    entity_id: string;
+    attempts: number;
+    last_error: string;
+    failed_at_ms: number;
+  }>;
+  recent_failures: Array<{
+    id: string;
+    reminder_id: string;
+    channel: string;
+    result: string;
+    failure_reason: string | null;
+    attempted_at_ms: number;
+  }>;
+  last_phone_call: {
+    id: string;
+    reminder_id: string;
+    provider: string | null;
+    provider_status: string | null;
+    result: string;
+    failure_reason: string | null;
+    attempted_at_ms: number;
+  } | null;
+  phone_call_enabled: boolean;
+  phone_verified: boolean;
+  verified_phone_masked: string | null;
+  channel_presence?: ReminderChannelPresence;
+  grouping_enabled?: boolean;
+  grouping_window_min?: number;
+  cross_device_dedup_enabled?: boolean;
+  latest_event_seq: number;
+  last_scheduler_loop_error?: string | null;
+}
+
+export interface ReminderNLPlan {
+  action: "create" | "snooze" | "ack" | "cancel" | "complete" | "reschedule" | "mute" | "no_op";
+  title?: string;
+  description?: string;
+  reminder_id?: string;
+  scheduled_at_ms?: number | null;
+  scheduled_local_iso?: string | null;
+  timezone?: string;
+  category?: string;
+  priority?: ReminderPriority;
+  reminder_type?: string;
+  rrule?: string | null;
+  offset_minutes?: number;
+  channels?: ReminderChannel[];
+  escalation_policy?: ReminderEscalationStep[];
+  allow_phone_call?: boolean;
+  ack_required?: boolean;
+  minutes?: number;
+  confidence?: number;
+}
+
+export interface ReminderParseNLResponse {
+  ok: boolean;
+  intents: string[];
+  plans: ReminderNLPlan[];
+  executed: Array<Record<string, unknown>>;
+  reminders: CanonicalReminder[];
+  needs_clarification: boolean;
+  clarification_resolved?: boolean;
+  clarification_requests: Array<{ field: string; question: string; clause_index?: number }>;
+  confidence: number;
+  phone_call_warning: string | null;
+  conversational_preview: string;
+}
+
+export interface ReminderEscalationPreviewStep {
+  step_idx: number;
+  delay_min: number;
+  fire_at_ms: number;
+  fire_at_iso: string;
+  fire_at_label: string;
+  channel: ReminderChannel;
+  effective_channel: ReminderChannel;
+  require_ack: boolean;
+  ring_duration_sec: number | null;
+  gated_reason: string | null;
+}
+
+export interface ReminderEscalationPreviewResponse {
+  ok: boolean;
+  timezone: string;
+  base_at_ms: number;
+  base_at_iso: string;
+  phone_ready: boolean;
+  stops_immediately_on_ack: boolean;
+  steps: ReminderEscalationPreviewStep[];
+  warnings: string[];
+}
+
+export interface PhoneRingStatusResponse {
+  ok: boolean;
+  phone_call_enabled: boolean;
+  phone_verified: boolean;
+  verified_phone_masked: string | null;
+  phone_verified_at_ms: number | null;
+  provider: string;
+  provider_configured: boolean;
+  provider_issue: string | null;
+  env_kill_switch_enabled: boolean;
+  ready_to_dial: boolean;
+  ring_duration_sec: number;
+  max_call_attempts: number;
+  retry_interval_sec: number;
+  daily_call_cap: number;
+  monthly_call_cap: number;
+  daily_used: number;
+  monthly_used: number;
+  call_quiet_hours_policy: "block_all" | "block_unless_wakeup" | "allow_urgent";
+  allowed_call_priorities: ReminderPriority[];
+  answer_counts_as_ack: boolean;
+  last_call: ReminderDiagnostics["last_phone_call"];
+  webhook_url_configured: boolean;
+  carrier_limitation_note: string;
+}
+
+export interface PhoneVerifyStartResponse {
+  ok: boolean;
+  verification_id: string;
+  phone_masked: string;
+  expires_at_ms: number;
+  delivery: { delivered: boolean; channel: string; error?: string };
+  verification_code_local?: string;
+  carrier_limitation_note: string;
+}
+
+export interface PhoneVerifyConfirmResponse {
+  ok: boolean;
+  phone_verified: boolean;
+  verified_phone_masked: string;
+  phone_verified_at_ms: number;
+  phone_call_enabled: boolean;
+  next_step: string;
+}
+
+export interface PhoneTestRingResponse {
+  ok: boolean;
+  delivered: boolean;
+  provider: string;
+  call_sid?: string;
+  status: string;
+  to_masked?: string;
+  ring_duration_sec?: number;
+  error?: string;
+  error_detail?: string;
+  fallback_required?: boolean;
+  live_carrier_verified: boolean;
+  carrier_limitation_note: string;
+}
+
+// ── Next-Generation Reminder Intelligence Types (Phases N1–N6) ────────────────
+
+export interface CommuteProfile {
+  id: string;
+  label: string;
+  origin_key: string;
+  origin_label: string;
+  destination_key: string;
+  destination_label: string;
+  destination_aliases: string[];
+  travel_mode: "motorbike" | "car" | "transit" | "walk" | "bicycle";
+  baseline_minutes: number;
+  prep_buffer_minutes: number;
+  rain_buffer_minutes: number;
+  enabled: boolean;
+  notes: string;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface ReminderConditionRule {
+  id: string;
+  task_id: string | null;
+  trigger_type:
+    | "weather_rain_before_departure"
+    | "calendar_event_changed"
+    | "task_incomplete_near_deadline"
+    | "deadline_incomplete"
+    | "price_threshold_crossed"
+    | "gmail_response_received"
+    | "custom_condition";
+  evaluate_at_ms: number;
+  action_type: string;
+  action_payload: Record<string, unknown>;
+  status: "active" | "paused" | "satisfied" | "expired" | "exhausted" | "cancelled";
+  fired_count: number;
+  max_fires: number;
+  expires_at_ms: number;
+  created_at_ms: number;
+  updated_at_ms: number;
+  title: string;
+  reminder_id: string | null;
+  condition_config: Record<string, unknown>;
+  eval_interval_sec: number;
+  cooldown_sec: number;
+  last_evaluated_at_ms: number | null;
+  last_triggered_at_ms: number | null;
+  max_freshness_sec: number;
+  fallback_notified: boolean;
+  source_interface: string;
+}
+
+export interface ReminderConditionEvaluation {
+  id: string;
+  rule_id: string;
+  evaluated_at_ms: number;
+  outcome: string;
+  source_freshness_sec: number | null;
+  evidence: Record<string, unknown>;
+  triggered_reminder_id: string | null;
+  error: string | null;
+}
+
+export interface ReminderBlockingStatus {
+  ok: boolean;
+  reminder_id: string;
+  is_blocked: boolean;
+  blocking_count: number;
+  prerequisites: Array<{
+    id: string;
+    depends_on_type: string;
+    depends_on_id: string;
+    relation_type: string;
+    status: string;
+    note: string;
+    target_title: string;
+    target_state: string | null;
+  }>;
+  blocking_items: Array<{ id: string; depends_on_id: string; target_title: string; status: string }>;
+  dependents: Array<{ id: string; reminder_id: string; title: string; status: string; lifecycle_state: string | null }>;
+  checklist: Array<{ id: string; label: string; done: boolean }>;
+  checklist_done: number;
+  checklist_total: number;
+}
+
+export interface ReminderAdaptiveSuggestion {
+  id: string;
+  suggestion_type: string;
+  reminder_id: string | null;
+  title: string;
+  message: string;
+  rationale: Record<string, unknown>;
+  proposed_action: Record<string, unknown>;
+  evidence_count: number;
+  confidence: number;
+  status: "pending" | "accepted" | "dismissed" | "snoozed";
+  cooldown_until_ms: number | null;
+  dedup_key: string | null;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface ReminderScheduleConflict {
+  kind: string;
+  severity: "low" | "medium" | "high";
+  reminder_id: string;
+  other_reminder_id?: string;
+  reminder_title?: string;
+  day_iso: string;
+  colliding_events?: string[];
+  colliding_count?: number;
+  summary: string;
+}
+
+export interface ReminderPersonalizationProfile {
+  owner_key: string;
+  adaptive_suggestions_enabled: boolean;
+  learning_enabled: boolean;
+  preferred_snooze_minutes: number | null;
+  lead_time_by_category: Record<string, number>;
+  preferred_channels_by_priority: Record<string, string[]>;
+  availability_blocks: Array<{ label: string; days: string[]; start: string; end: string }>;
+  observed_stats: {
+    sample_count_completed?: number;
+    sample_count_snoozed?: number;
+    median_snooze_minutes?: number | null;
+    median_early_completion_minutes?: number | null;
+    min_samples_required?: number;
+    last_computed_at_ms?: number | null;
+  };
+  updated_at_ms: number | null;
+}
+
+export interface CommitmentInboxItem {
+  id: string;
+  classification: string;
+  title: string;
+  raw_excerpt: string;
+  trigger_condition: string | null;
+  suggested_at_ms: number | null;
+  confidence: number;
+  source_conversation_id: string | null;
+  source_interface: string;
+  status: "pending" | "promoted_reminder" | "saved_intention" | "dismissed";
+  linked_reminder_id: string | null;
+  linked_open_loop_id: string | null;
+  confirmation_prompt: string;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface ReminderBriefingPayload {
+  ok: boolean;
+  briefing_type: "daily" | "weekly";
+  window_key: string;
+  generated_at_ms: number;
+  timezone: string;
+  max_items_per_section: number;
+  summary_text: string;
+  sections: Record<string, unknown>;
+  counts: Record<string, number>;
+}
+
+export interface ReminderBriefingPreferences {
+  owner_key: string;
+  daily_enabled: boolean;
+  daily_time: string;
+  weekly_enabled: boolean;
+  weekly_day: "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
+  weekly_time: string;
+  timezone: string;
+  channels: string[];
+  categories: string[];
+  max_items_per_section: number;
+  updated_at_ms: number | null;
+}
+
+export interface ReminderChannelPresence {
+  web: { connected_subscribers: number; available: boolean; focused: boolean; last_seen_ms: number | null };
+  desktop: { connected_subscribers: number; available: boolean; focused: boolean; last_seen_ms: number | null };
+  telegram: { connected_subscribers: number; available: boolean; focused: boolean; last_seen_ms: number | null };
+}
+
+export interface ReminderSavedView {
+  id: string;
+  name: string;
+  filters: {
+    view?: ReminderViewFilter;
+    category?: string;
+    priority?: string;
+    channel?: string;
+    q?: string;
+  };
+  is_pinned: boolean;
+  sort_order: number;
+  created_at_ms: number;
+  updated_at_ms: number;
 }

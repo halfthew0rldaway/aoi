@@ -407,6 +407,160 @@ where
     Ok(())
 }
 
+fn find_sse_delimiter(buf: &[u8]) -> Option<(usize, usize)> {
+    for i in 0..buf.len() {
+        if i + 1 < buf.len() && buf[i] == b'\n' && buf[i + 1] == b'\n' {
+            return Some((i, 2));
+        }
+        if i + 3 < buf.len()
+            && buf[i] == b'\r'
+            && buf[i + 1] == b'\n'
+            && buf[i + 2] == b'\r'
+            && buf[i + 3] == b'\n'
+        {
+            return Some((i, 4));
+        }
+    }
+    None
+}
+
+/// Phase B/H: Persistent authenticated SSE listener for canonical AOI reminders (`/api/reminders/stream`).
+/// Bootstraps `last_seq` on cold start, uses TCP keepalive + 60s read timeout (survives OS sleep/wake),
+/// raw-byte SSE framing (multi-byte UTF-8 & split `\r\n\r\n` safe), and monotonic `Last-Event-ID`.
+pub async fn run_reminder_sync_stream(
+    app: AppHandle,
+    base_url: String,
+    bearer_token: String,
+    last_seq: &mut u64,
+) -> Result<(), String> {
+    let client = Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .tcp_keepalive(Some(Duration::from_secs(30)))
+        .user_agent("FridayDesktop/0.2.0")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let clean = clean_base(&base_url);
+
+    // Cold-start cursor bootstrap so Desktop does not replay 250 ancient events on every app launch
+    if *last_seq == 0 {
+        let boot_url = format!("{clean}/api/reminders/events?since_seq=0&limit=1");
+        let mut boot_req = client.get(&boot_url).timeout(Duration::from_secs(10));
+        if !bearer_token.trim().is_empty() {
+            boot_req = boot_req.bearer_auth(bearer_token.trim());
+        }
+        if let Ok(resp) = boot_req.send().await {
+            if resp.status().as_u16() == 401 || resp.status().as_u16() == 403 {
+                let _ = app.emit("aoi-reminder-auth-error", json!({ "status": resp.status().as_u16() }));
+                return Err(format!("HTTP_401_UNAUTHORIZED: {}", resp.status().as_u16()));
+            }
+            if resp.status().is_success() {
+                if let Ok(val) = resp.json::<Value>().await {
+                    if let Some(latest) = val.get("latest_seq").and_then(|v| v.as_u64()) {
+                        *last_seq = latest;
+                    }
+                }
+            }
+        }
+    }
+
+    let stream_url = format!("{clean}/api/reminders/stream?since_seq={}&client=desktop", *last_seq);
+    let mut req = client.get(&stream_url).header("Accept", "text/event-stream");
+    if *last_seq > 0 {
+        req = req.header("Last-Event-ID", last_seq.to_string());
+    }
+    if !bearer_token.trim().is_empty() {
+        req = req.bearer_auth(bearer_token.trim());
+    }
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    let status_code = resp.status().as_u16();
+    if status_code == 401 || status_code == 403 {
+        let _ = app.emit("aoi-reminder-auth-error", json!({ "status": status_code }));
+        return Err(format!("HTTP_401_UNAUTHORIZED: {status_code}"));
+    }
+    if !resp.status().is_success() {
+        return Err(format!("Reminder stream HTTP {status_code}"));
+    }
+
+    let mut stream = resp.bytes_stream();
+    let mut raw_buf: Vec<u8> = Vec::with_capacity(4096);
+    const MAX_FRAME_BYTES: usize = 262_144;
+
+    loop {
+        let next_chunk = tokio::time::timeout(Duration::from_secs(60), stream.next())
+            .await
+            .map_err(|_| "Reminder SSE read timeout (60s; reconnecting after sleep/stall)".to_string())?;
+        let Some(chunk_res) = next_chunk else {
+            break;
+        };
+        let bytes = chunk_res.map_err(|e| e.to_string())?;
+        raw_buf.extend_from_slice(&bytes);
+        if raw_buf.len() > MAX_FRAME_BYTES {
+            return Err("Reminder SSE frame buffer exceeded 256 KB safety cap".to_string());
+        }
+
+        while let Some((pos, delim_len)) = find_sse_delimiter(&raw_buf) {
+            let block_bytes: Vec<u8> = raw_buf.drain(..pos).collect();
+            raw_buf.drain(..delim_len);
+            let block = String::from_utf8_lossy(&block_bytes);
+
+            let mut ev_name = String::from("message");
+            let mut ev_id: Option<u64> = None;
+            let mut data_lines: Vec<String> = Vec::new();
+            for line in block.lines() {
+                let clean_line = line.trim_end_matches('\r');
+                if let Some(rest) = clean_line.strip_prefix("id:") {
+                    if let Ok(parsed) = rest.trim().parse::<u64>() {
+                        ev_id = Some(parsed);
+                    }
+                } else if let Some(rest) = clean_line.strip_prefix("event:") {
+                    ev_name = rest.trim().to_string();
+                } else if let Some(rest) = clean_line.strip_prefix("data:") {
+                    data_lines.push(rest.trim().to_string());
+                }
+            }
+            if data_lines.is_empty() {
+                continue;
+            }
+            let Ok(payload) = serde_json::from_str::<Value>(&data_lines.join("\n")) else {
+                continue;
+            };
+            // Never jump *last_seq past events about to be replayed on sync_ready!
+            if ev_name == "sync_ready" {
+                let replayed = payload.get("replayed_count").and_then(|v| v.as_u64()).unwrap_or(0);
+                if replayed == 0 {
+                    if let Some(seq) = payload.get("latest_seq").and_then(|v| v.as_u64()) {
+                        if seq > *last_seq {
+                            *last_seq = seq;
+                        }
+                    }
+                }
+            } else if let Some(seq) = ev_id.or_else(|| {
+                if ev_name == "heartbeat" {
+                    payload.get("latest_seq").and_then(|v| v.as_u64())
+                } else {
+                    None
+                }
+            }) {
+                if seq > *last_seq {
+                    *last_seq = seq;
+                }
+            }
+            if ev_name == "heartbeat" {
+                continue;
+            }
+            let _ = app.emit(
+                "aoi-reminder-event",
+                json!({
+                    "event": ev_name,
+                    "seq": ev_id.unwrap_or(*last_seq),
+                    "data": payload,
+                }),
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Synthesize speech via existing AOI Bridge `/api/voice/tts` and return a data URL for zero-CORS playback.
 pub async fn fetch_aoi_tts(
     base_url: &str,

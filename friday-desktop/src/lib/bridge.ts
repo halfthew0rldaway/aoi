@@ -447,6 +447,14 @@ export const desktopBridge = {
   listenChatStream: async (handler: (chunk: AoiStreamChunk) => void): Promise<() => void> => {
     return desktopBridge.listen<AoiStreamChunk>("aoi-chat-event", handler);
   },
+  listenReminderEvents: async (
+    handler: (ev: { event: string; seq: number; data: Record<string, unknown> }) => void,
+  ): Promise<() => void> => {
+    return desktopBridge.listen<{ event: string; seq: number; data: Record<string, unknown> }>(
+      "aoi-reminder-event",
+      handler,
+    );
+  },
   listenNativeDragDrop: async (
     handler: (ev: { type: "enter" | "over" | "drop" | "leave"; paths?: string[] }) => void,
   ): Promise<() => void> => {

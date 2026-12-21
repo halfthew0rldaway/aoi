@@ -661,7 +661,16 @@ def _select_tools_for_message(
     if any(w in raw for w in ("kuliah", "kelas", "kampus", "kulon", "jadwal", "class schedule", "college schedule")):
         wanted.add("get_campus_schedule")
     if any(w in raw for w in ("tugas", "assignment", "todo", "to-do", "pocketdock")):
-        wanted.add("manage_pocketdock_tasks")
+        wanted.update({"manage_pocketdock_tasks", "manage_reminders"})
+    if any(
+        w in raw
+        for w in (
+            "ingetin", "ingatkan", "pengingat", "bangunin", "jangan lupa",
+            "remind", "reminder", "reminders", "snooze", "acknowledge",
+            "ring hp", "telpon gw", "telepon gw", "alarm", "wake me", "wake-up", "wakeup",
+        )
+    ):
+        wanted.update({"manage_reminders", "manage_pocketdock_tasks"})
     if any(
         w in raw
         for w in (
@@ -801,7 +810,7 @@ def _select_tools_for_message(
     if any(w in raw for w in ("sim", "domino", "kausal", "causal", "council", "debate", "debat")):
         wanted.update({"run_domino_sim", "run_adversarial_council"})
     if any(w in raw for w in ("task", "todo", "pocketdock", "remind")):
-        wanted.add("manage_pocketdock_tasks")
+        wanted.update({"manage_pocketdock_tasks", "manage_reminders"})
     if any(w in raw for w in ("openclaw", "plugin", "plugins", "workboard", "wiki", "marketplace", "extension")):
         wanted.update({"list_openclaw_capabilities", "inspect_aoi_capabilities", "delegate_openclaw_agent"})
     if any(w in raw for w in ("skill", "skills", "skill.md")):
@@ -3589,6 +3598,7 @@ async def stream_friday_chat(
     automation_hub: Any | None = None,
     intel_engine: Any | None = None,
     system_awareness: Any | None = None,
+    reminder_service: Any | None = None,
     conversation_id: str | None = None,
     turn_id: str | None = None,
     execution_limits: TurnLimits | None = None,
@@ -3617,6 +3627,21 @@ async def stream_friday_chat(
 
     turn_id = turn_id or uuid.uuid4().hex
     conversation_id = conversation_id or session_id or "aoi-web"
+    # Phase N4a: Passive (<2ms) conversational commitment staging into Reminder Inbox (never auto-creates reminders)
+    if reminder_service is not None and last_user_msg.strip():
+        try:
+            from commitment_detector import CommitmentInboxService
+
+            CommitmentInboxService(
+                reminder_service=reminder_service,
+                personal_os=personal_os,
+            ).detect_and_stage(
+                last_user_msg,
+                conversation_id=conversation_id,
+                source_interface=client_surface or "chat",
+            )
+        except Exception:
+            pass
     last_user_record = next(
         (msg for msg in reversed(messages) if msg.get("role") == "user" and str(msg.get("content") or "").strip()),
         {},
@@ -3762,6 +3787,7 @@ async def stream_friday_chat(
                     automation_hub=automation_hub,
                     intel_engine=intel_engine,
                     system_awareness=system_awareness,
+                    reminder_service=reminder_service,
                     attachments=attachments,
                     correlation_id=turn_id,
                     delegation_depth=0,

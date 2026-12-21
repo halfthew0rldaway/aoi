@@ -56,7 +56,7 @@ export function buildHeaders(
     headers.set("Content-Type", "application/json");
   }
   const upper = method.toUpperCase();
-  if (authenticatedRead || upper === "POST" || upper === "PUT" || upper === "DELETE") {
+  if (authenticatedRead || upper === "POST" || upper === "PUT" || upper === "PATCH" || upper === "DELETE") {
     const token = getAuthToken();
     if (token) {
       headers.set("Authorization", `Bearer ${token}`);

@@ -585,6 +585,7 @@ class ProactiveEngine:
         intel_engine: Any | None = None,
         campus_data: dict[str, Any] | None = None,
         notify_telegram: bool = True,
+        personal_os: Any | None = None,
     ) -> dict[str, Any]:
         """Evaluate all proactive alert rules + Kulon new-drop detector with cooldown deduplication."""
         self.ensure_schema()
@@ -674,7 +675,9 @@ class ProactiveEngine:
                 try:
                     from notification_intelligence import NotificationIntelligenceEngine
 
-                    notif = NotificationIntelligenceEngine(connect_fn=self._connect, lock=self._lock)
+                    ni_connect = personal_os._connect if (personal_os is not None and hasattr(personal_os, "_connect")) else self._connect
+                    ni_lock = personal_os._lock if (personal_os is not None and hasattr(personal_os, "_lock")) else self._lock
+                    notif = NotificationIntelligenceEngine(connect_fn=ni_connect, lock=ni_lock)
                     res = notif.ingest_event(
                         {
                             "title": ev["title"],
@@ -1101,8 +1104,14 @@ class ProactiveEngine:
             finally:
                 conn.close()
 
-    def queue_calendar_reminders(self, personal_os: Any, *, now: datetime | None = None) -> dict[str, Any]:
-        """Queue configured event reminders through Personal OS's existing notification store."""
+    def queue_calendar_reminders(
+        self,
+        personal_os: Any,
+        *,
+        now: datetime | None = None,
+        reminder_service: Any | None = None,
+    ) -> dict[str, Any]:
+        """Queue configured event reminders through Personal OS and canonical ReminderService."""
         if personal_os is None or not hasattr(personal_os, "emit_proactive_notification"):
             return {"ok": False, "queued": 0, "error": "personal_os_unavailable"}
         current = (now or _now_wib()).astimezone(ZoneInfo("Asia/Jakarta"))
@@ -1134,18 +1143,41 @@ class ProactiveEngine:
                 continue
             title = str(event.get("title") or "Calendar event")[:120]
             occurrence_key = str(event.get("occurrence_start") or event.get("start_iso") or "")
-            emitted = personal_os.emit_proactive_notification(
-                topic="calendar_reminder",
-                title=f"Reminder · {title}",
-                body=f"Starts {start.astimezone(ZoneInfo('Asia/Jakarta')).strftime('%a, %d %b at %H:%M WIB')}.",
-                urgency="normal",
-                relevance_score=0.9,
-                source="calendar",
-                dedup_hint=f"{event.get('id')}:{occurrence_key}",
-                deduplicate_forever=True,
-            )
-            if emitted.get("ok") and not emitted.get("suppressed"):
-                queued += 1
+            if reminder_service is not None and hasattr(reminder_service, "create_reminder"):
+                # Canonical path ONLY — never emit a second proactive Telegram notification for the same event!
+                try:
+                    created = reminder_service.create_reminder(
+                        title=f"Reminder · {title}",
+                        description=f"Starts {start.astimezone(ZoneInfo('Asia/Jakarta')).strftime('%a, %d %b at %H:%M WIB')}.",
+                        scheduled_at_ms=int(trigger_at.astimezone(timezone.utc).timestamp() * 1000),
+                        timezone_name=str(event.get("timezone") or "Asia/Jakarta"),
+                        offset_minutes=max(0, int(event.get("reminder_minutes") or 0)),
+                        event_id=str(event.get("id") or "") or None,
+                        entity_type="event",
+                        entity_id=str(event.get("id") or "") or None,
+                        reminder_type="offset",
+                        category="appointments",
+                        priority="high",
+                        source_interface="calendar",
+                        idempotency_key=f"cal:{event.get('id')}:{occurrence_key}",
+                    )
+                    if created.get("ok") and not created.get("deduplicated"):
+                        queued += 1
+                except Exception:
+                    pass
+            else:
+                emitted = personal_os.emit_proactive_notification(
+                    topic="calendar_reminder",
+                    title=f"Reminder · {title}",
+                    body=f"Starts {start.astimezone(ZoneInfo('Asia/Jakarta')).strftime('%a, %d %b at %H:%M WIB')}.",
+                    urgency="normal",
+                    relevance_score=0.9,
+                    source="calendar",
+                    dedup_hint=f"{event.get('id')}:{occurrence_key}",
+                    deduplicate_forever=True,
+                )
+                if emitted.get("ok") and not emitted.get("suppressed"):
+                    queued += 1
         return {"ok": True, "checked": checked, "queued": queued, "checked_at": current.isoformat(timespec="seconds")}
 
     def list_campus_calendar_events(self) -> list[dict[str, Any]]:

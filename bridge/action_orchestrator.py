@@ -374,15 +374,30 @@ class ConditionalAutomationEngine:
                     data={"due_at": payload["target_due_at"]},
                     surface="conditional_automation",
                 )
-            elif action_type == "remind" and self.upos.scheduler is not None:
-                self.upos.scheduler.schedule_job(
-                    job_type="followup",
-                    entity_id=str(task_id),
-                    run_at_ms=ts,
-                    payload={"task_id": str(task_id), "title": task.get("title"), "condition_id": cid},
-                    idempotency_key=f"cond-fire:{cid}:{int(fired_count) + 1}",
-                    now_ms=ts,
-                )
+            elif action_type == "remind":
+                rem_svc = getattr(self.upos, "reminders", None)
+                if rem_svc is not None and hasattr(rem_svc, "create_reminder"):
+                    rem_svc.create_reminder(
+                        title=str(task.get("title") or f"Follow-up task {task_id}"),
+                        description=f"Triggered by conditional rule {cid}",
+                        scheduled_at_ms=ts,
+                        task_id=str(task_id),
+                        reminder_type="conditional",
+                        category="conditional",
+                        priority="high",
+                        source_interface="conditional_automation",
+                        idempotency_key=f"cond-fire:{cid}:{int(fired_count) + 1}",
+                        now_ms=ts,
+                    )
+                elif self.upos.scheduler is not None:
+                    self.upos.scheduler.schedule_job(
+                        job_type="followup",
+                        entity_id=str(task_id),
+                        run_at_ms=ts,
+                        payload={"task_id": str(task_id), "title": task.get("title"), "condition_id": cid},
+                        idempotency_key=f"cond-fire:{cid}:{int(fired_count) + 1}",
+                        now_ms=ts,
+                    )
 
             new_fired = int(fired_count) + 1
             next_status = "triggered" if new_fired >= int(max_fires) else "active"
@@ -402,6 +417,8 @@ class ConditionalAutomationEngine:
                 conn.commit()
             finally:
                 conn.close()
+        if status in ("satisfied", "expired", "triggered") and self.upos.scheduler is not None:
+            self.upos.scheduler.cancel_jobs_for_entity(cid, now_ms=ts_ms)
 
     async def detect_proactive_nudges(self, *, now_ms: int | None = None, limit: int = 5) -> dict[str, Any]:
         """Bounded proactive deadline/overdue detector (max `limit` items, never spams)."""

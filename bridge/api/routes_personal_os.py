@@ -789,6 +789,9 @@ def build_router(ctx: AppContext) -> APIRouter:
             second_brain=second_brain,
             ops_engine=ops_engine,
         )
+        if ctx.reminder_service is not None:
+            inst.reminders = ctx.reminder_service
+            inst.scheduler = ctx.reminder_service.scheduler
         _upos_singleton.append(inst)
         return inst
 
@@ -862,7 +865,7 @@ def build_router(ctx: AppContext) -> APIRouter:
         signals = upos.evaluator.list_signals(limit=20)
         return {"ok": True, "benchmark": bench, "recent_signal_count": len(signals)}
 
-    @router.get("/api/os/briefing/personal")
+    @router.get("/api/os/briefing/personal", dependencies=[Depends(require_auth)])
     async def get_os_personal_briefing() -> dict[str, Any]:
         upos = _get_unified_pos()
         return await upos.build_personal_briefing()

@@ -1,6 +1,6 @@
 import * as React from "react";
 import { motion } from "motion/react";
-import { Check, CheckSquare, Inbox, Plus } from "lucide-react";
+import { Bell, Check, CheckSquare, Inbox, Plus } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 import { EmptyState } from "@/components/ui/empty-state";
@@ -40,7 +40,9 @@ export function PocketDockPanel({
 }: PocketDockPanelProps) {
   const reducedMotion = usePrefersReducedMotion();
   const [draftTitle, setDraftTitle] = React.useState("");
+  const [draftDueLocal, setDraftDueLocal] = React.useState("");
   const [draftPriority, setDraftPriority] = React.useState<number>(2);
+  const [remindedTaskId, setRemindedTaskId] = React.useState<string | null>(null);
   const [filterMode, setFilterMode] = React.useState<TaskFilter>("all");
   const [taskPage, setTaskPage] = React.useState(1);
   const [busyId, setBusyId] = React.useState<string | null>(null);
@@ -90,6 +92,19 @@ export function PocketDockPanel({
 
     try {
       const response = await nexusApi.pushPocketDockTasks([updatedTask]);
+      if (nextStatus === "DONE") {
+        // Cancel any active canonical reminders linked to this completed task
+        try {
+          const linked = await nexusApi.fetchReminders({ task_id: task.id, include_muted: false, page_size: 20 });
+          await Promise.all(
+            linked.items
+              .filter((r) => !["completed", "cancelled", "expired"].includes(r.lifecycle_state))
+              .map((r) => nexusApi.cancelReminder(r.id, { scope: "series", source_interface: "pocketdock" })),
+          );
+        } catch {
+          // Non-fatal if canonical reminder cleanup fails offline
+        }
+      }
       onTasksUpdated?.(response.tasks);
       onRefresh?.();
     } catch (error) {
@@ -115,13 +130,15 @@ export function PocketDockPanel({
     setSubmittingNew(true);
     setErrorMessage(null);
     const now = Date.now();
+    const parsedDueMs = draftDueLocal ? new Date(draftDueLocal).getTime() : null;
+    const dueMs = parsedDueMs && Number.isFinite(parsedDueMs) ? parsedDueMs : null;
     const newTask: PocketDockTask = {
       id: crypto.randomUUID(),
       title: trimmed,
       notes: null,
       statusName: "TODO",
       priorityWeight: draftPriority,
-      dueAt: null,
+      dueAt: dueMs,
       serializedTags: '["nexus"]',
       sourcePocketItemId: null,
       createdAt: now,
@@ -131,7 +148,30 @@ export function PocketDockPanel({
 
     try {
       const response = await nexusApi.pushPocketDockTasks([newTask]);
+      if (dueMs) {
+        try {
+          await nexusApi.createReminder({
+            title: trimmed,
+            task_id: newTask.id,
+            scheduled_at_ms: dueMs,
+            priority: draftPriority >= 3 ? "high" : draftPriority === 1 ? "low" : "normal",
+            source_interface: "pocketdock",
+            idempotency_key: `pd-add:${newTask.id}:${dueMs}`,
+          });
+        } catch (remErr) {
+          if (remErr instanceof ApiAuthError) {
+            onAuthRequired();
+          } else {
+            setErrorMessage(
+              `Task saved, but linked reminder could not be scheduled: ${
+                remErr instanceof Error ? remErr.message : "unknown error"
+              }`,
+            );
+          }
+        }
+      }
       setDraftTitle("");
+      setDraftDueLocal("");
       onTasksUpdated?.(response.tasks);
       onRefresh?.();
     } catch (error) {
@@ -144,6 +184,33 @@ export function PocketDockPanel({
       }
     } finally {
       setSubmittingNew(false);
+    }
+  };
+
+  const handleQuickRemindTask = async (task: PocketDockTask) => {
+    setBusyId(task.id);
+    setErrorMessage(null);
+    try {
+      const targetMs = task.dueAt && task.dueAt > Date.now() ? task.dueAt : Date.now() + 60 * 60_000;
+      const bucket = Math.floor(targetMs / 60_000);
+      await nexusApi.createReminder({
+        title: stripEmojis(task.title),
+        task_id: task.id,
+        scheduled_at_ms: targetMs,
+        priority: task.priorityWeight >= 3 ? "high" : "normal",
+        source_interface: "pocketdock",
+        idempotency_key: `pd-quick:${task.id}:${bucket}`,
+      });
+      setRemindedTaskId(task.id);
+      window.setTimeout(() => setRemindedTaskId((cur) => (cur === task.id ? null : cur)), 2500);
+    } catch (error) {
+      if (error instanceof ApiAuthError) {
+        onAuthRequired();
+      } else {
+        setErrorMessage(error instanceof Error ? error.message : "Failed to create linked reminder");
+      }
+    } finally {
+      setBusyId(null);
     }
   };
 
@@ -209,7 +276,7 @@ export function PocketDockPanel({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-[var(--text-muted)]">Priority:</span>
             {[1, 2, 3].map((pw) => (
               <button
@@ -226,6 +293,14 @@ export function PocketDockPanel({
                 P{pw}
               </button>
             ))}
+            <input
+              type="datetime-local"
+              value={draftDueLocal}
+              onChange={(e) => setDraftDueLocal(e.target.value)}
+              aria-label="Optional task reminder time"
+              title="Optional due & canonical reminder time"
+              className="h-6 rounded border border-[var(--border-default)] bg-[var(--bg-base)] px-1.5 font-mono text-[10px] text-[var(--text-secondary)]"
+            />
           </div>
 
           <div className="flex items-center gap-1">
@@ -348,9 +423,29 @@ export function PocketDockPanel({
                       >
                         {cleanTitle}
                       </span>
-                      <span className="shrink-0 font-mono-tabular text-xs text-[var(--text-muted)]">
-                        P{task.priorityWeight}
-                      </span>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {!isDone && (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            onClick={() => void handleQuickRemindTask(task)}
+                            title={task.dueAt ? "Create reminder at task due time" : "Create reminder in +1 hour"}
+                            aria-label={`Set reminder for ${cleanTitle}`}
+                            className={cn(
+                              "inline-flex h-5 items-center gap-0.5 rounded border px-1.5 font-mono text-[10px] transition-colors disabled:opacity-40",
+                              remindedTaskId === task.id
+                                ? "border-[var(--memphis-ink-border)] bg-[var(--memphis-mint)] font-bold text-[#171717]"
+                                : "border-[var(--border-subtle)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]",
+                            )}
+                          >
+                            <Bell className="size-2.5" />
+                            <span>{remindedTaskId === task.id ? "Set" : "Remind"}</span>
+                          </button>
+                        )}
+                        <span className="font-mono-tabular text-xs text-[var(--text-muted)]">
+                          P{task.priorityWeight}
+                        </span>
+                      </div>
                     </div>
                     {(cleanNotes || tags.length > 0) && (
                       <div className="mt-1.5 flex flex-wrap items-center gap-1.5">

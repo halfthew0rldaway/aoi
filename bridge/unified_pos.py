@@ -142,6 +142,18 @@ class UnifiedPersonalOS:
             if has_db
             else None
         )
+        from reminder_service import ReminderService
+
+        self.reminders = (
+            ReminderService(
+                connect_fn=self._connect,
+                lock=self._local_lock,
+                scheduler=self.scheduler,
+                default_tz=str(tz),
+            )
+            if has_db
+            else None
+        )
         self.orchestrator = ActionPlanOrchestrator(self)
         self.conditions = ConditionalAutomationEngine(self) if has_db else None
         self.evaluator = ControlledEvaluationEngine(
@@ -1278,11 +1290,35 @@ class UnifiedPersonalOS:
         scheduled_at_ms: int | None = None,
         offset_minutes: int = 0,
         surface: str = "aoi_web",
+        title: str | None = None,
+        rrule: str | None = None,
+        priority: str = "normal",
+        category: str = "personal",
     ) -> dict[str, Any]:
-        """Create an independent reminder entity (always delivery_status='pending', never claims delivered on create)."""
+        """Create an independent canonical reminder entity (always delivery_status='pending', never claims delivered on create)."""
         self._ensure_schema()
-        if not task_id and not event_id:
-            return {"ok": False, "error": "task_id or event_id is required."}
+        if not task_id and not event_id and not (title or "").strip():
+            return {"ok": False, "error": "task_id, event_id, or title is required."}
+        if self.reminders is not None:
+            res = self.reminders.create_reminder(
+                title=(title or f"Reminder ({task_id or event_id})").strip(),
+                task_id=task_id,
+                event_id=event_id,
+                scheduled_at_ms=scheduled_at_ms,
+                offset_minutes=int(offset_minutes or 0),
+                rrule=rrule,
+                priority=priority,
+                category=category,
+                source_interface=surface,
+            )
+            self._record_audit(
+                entity="reminder",
+                action="create",
+                entity_id=str(res["reminder"]["id"]),
+                surface=surface,
+                summary=f"Created reminder {res['reminder']['id']} (pending)",
+            )
+            return res
         now_ms = int(time.time() * 1000)
         rid = f"rem-{uuid.uuid4().hex[:10]}"
         row = {
@@ -1299,32 +1335,7 @@ class UnifiedPersonalOS:
             "created_at_ms": now_ms,
             "updated_at_ms": now_ms,
         }
-        with self._local_lock:
-            conn = self._connect()
-            try:
-                conn.execute(
-                    """
-                    INSERT INTO pos_reminders
-                    (id, task_id, event_id, scheduled_at_ms, timezone, offset_minutes, status, muted, snoozed_until_ms, delivery_status, created_at_ms, updated_at_ms)
-                    VALUES (?, ?, ?, ?, ?, ?, 'scheduled', 0, NULL, 'pending', ?, ?)
-                    """,
-                    (rid, task_id, event_id, scheduled_at_ms, str(self.tz), int(offset_minutes or 0), now_ms, now_ms),
-                )
-                conn.commit()
-            finally:
-                conn.close()
-        self._record_audit(entity="reminder", action="create", entity_id=rid, surface=surface, summary=f"Created reminder {rid} (pending)")
-        scheduled_job = None
-        if self.scheduler is not None and scheduled_at_ms is not None:
-            j_res = self.scheduler.schedule_job(
-                job_type="reminder",
-                entity_id=rid,
-                run_at_ms=int(scheduled_at_ms),
-                payload={"reminder_id": rid, "task_id": task_id, "event_id": event_id, "offset_minutes": int(offset_minutes or 0)},
-                idempotency_key=f"rem:{rid}",
-            )
-            scheduled_job = j_res.get("job")
-        return {"ok": True, "reminder": row, "scheduled_job": scheduled_job}
+        return {"ok": True, "reminder": row, "scheduled_job": None}
 
     def list_reminders(self, *, task_id: str | None = None, include_muted: bool = True) -> list[dict[str, Any]]:
         self._ensure_schema()
@@ -1365,6 +1376,18 @@ class UnifiedPersonalOS:
         self._ensure_schema()
         if not task_id:
             return {"ok": False, "error": "task_id is required."}
+        rem_svc = getattr(self, "reminders", None)
+        if rem_svc is not None and hasattr(rem_svc, "update_reminder"):
+            listed = rem_svc.list_reminders(task_id=task_id, include_muted=True, page_size=50)["items"]
+            affected = 0
+            for rem in listed:
+                if rem.get("lifecycle_state") in ("completed", "cancelled"):
+                    continue
+                rem_svc.update_reminder(rem["id"], {"muted": muted}, source_interface=surface)
+                affected += 1
+            act = "mute" if muted else "unmute"
+            self._record_audit(entity="reminder", action=act, entity_id=task_id, surface=surface, summary=f"Reminders {act}d for task {task_id} (task untouched)")
+            return {"ok": True, "task_id": task_id, "muted": muted, "affected_reminders": affected, "cancelled_jobs": affected if muted else 0, "task_deleted": False}
         now_ms = int(time.time() * 1000)
         new_status = "muted" if muted else "scheduled"
         with self._local_lock:
@@ -2453,11 +2476,20 @@ class UnifiedPersonalOS:
                     entity_refs=proj_links,
                 )
                 conflicts: list[dict[str, Any]] = []
+                synced_rem = None
                 if due_ms:
                     day_str = datetime.fromtimestamp(due_ms / 1000, tz=timezone.utc).astimezone(self.tz).date().isoformat()
                     conflicts = self.detect_schedule_conflicts(target_date=day_str).get("conflicts", [])
+                    if self.reminders is not None:
+                        synced_rem = self.reminders.sync_task_reminder(
+                            task_id=new_t["id"],
+                            title=title,
+                            scheduled_at_ms=due_ms,
+                            rrule=payload.get("recurrence"),
+                            source_interface=surface,
+                        )
                 self._record_audit(entity="task", action="create", entity_id=new_t["id"], surface=surface, summary=f"Created task '{title}'")
-                out = {"ok": True, "task": new_t, "entity_links": proj_links, "schedule_conflicts": conflicts, **res}
+                out = {"ok": True, "task": new_t, "reminder": synced_rem, "entity_links": proj_links, "schedule_conflicts": conflicts, **res}
                 idemp_key = str(payload.get("idempotency_key") or "").strip()
                 if idemp_key:
                     self._idempotency_record(idemp_key, "task.create", out)
@@ -2492,6 +2524,16 @@ class UnifiedPersonalOS:
                     if payload.get("status"):
                         updated["statusName"] = str(payload["status"]).upper()
                 res = await self.repo.push_tasks([updated])
+                if self.reminders is not None:
+                    if act in ("complete", "cancel", "archive"):
+                        self.reminders.cancel_reminders_for_task(tid, source_interface=surface)
+                    elif updated.get("dueAt"):
+                        self.reminders.sync_task_reminder(
+                            task_id=tid,
+                            title=str(updated.get("title") or "Reminder"),
+                            scheduled_at_ms=int(updated["dueAt"]),
+                            source_interface=surface,
+                        )
                 self._record_audit(entity="task", action=act, entity_id=tid, surface=surface, summary=f"Task {act}: '{updated.get('title')}'")
                 return {"ok": True, "task": updated, **res}
             if act == "restore":
@@ -2504,6 +2546,8 @@ class UnifiedPersonalOS:
                 now_ms = int(time.time() * 1000)
                 updated = {**target, "statusName": "DONE", "notes": f"{target.get('notes') or ''} [deleted]".strip(), "updatedAt": now_ms, "completedAt": now_ms}
                 res = await self.repo.push_tasks([updated])
+                if self.reminders is not None:
+                    self.reminders.cancel_reminders_for_task(entity_id, source_interface=surface)
                 self._record_audit(entity="task", action="delete", entity_id=entity_id, surface=surface, risk="high", summary=f"Deleted task '{target.get('title')}'")
                 return {"ok": True, "task": updated, **res}
 
@@ -3220,6 +3264,35 @@ class UnifiedPersonalOS:
             message_timestamp=message_timestamp,
             source_message_id=source_message_id,
         )
+        # Ensure single reminders/tasks created via TaskIntelligenceService are durably registered
+        # in canonical pos_reminders + PersistentScheduler (fixes single-reminder bypass).
+        if (
+            self.reminders is not None
+            and task_res.get("ok")
+            and not task_res.get("needs_clarification")
+            and not task_res.get("requires_confirmation")
+        ):
+            t_obj = task_res.get("task")
+            intent_str = str(task_res.get("intent") or "")
+            if isinstance(t_obj, dict) and t_obj.get("id"):
+                tid = str(t_obj["id"])
+                if intent_str in ("COMPLETE_TODO", "DELETE_TODO") or str(t_obj.get("statusName") or "").upper() in ("DONE", "CANCELLED"):
+                    self.reminders.cancel_reminders_for_task(tid, source_interface=client_surface)
+                else:
+                    notes_s = str(t_obj.get("notes") or "")
+                    rem_m = re.search(r"\[reminder_at:(\d+)\]", notes_s)
+                    rec_m = re.search(r"\[recurrence:([^\]]+)\]", notes_s)
+                    sched_ms = int(rem_m.group(1)) if rem_m else (int(t_obj["dueAt"]) if t_obj.get("dueAt") else None)
+                    if sched_ms is not None:
+                        synced = self.reminders.sync_task_reminder(
+                            task_id=tid,
+                            title=str(t_obj.get("title") or "Reminder"),
+                            scheduled_at_ms=sched_ms,
+                            rrule=rec_m.group(1).strip() if rec_m else None,
+                            source_interface=client_surface,
+                        )
+                        if synced:
+                            task_res["reminder"] = synced
         # Wrap NL delete previews with a bound confirmation token!
         if task_res.get("requires_confirmation") and task_res.get("entity") == "task" and task_res.get("action") == "delete":
             eid = str(task_res.get("entity_id") or "")

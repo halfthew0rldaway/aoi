@@ -52,6 +52,7 @@ interface PaletteItem {
 const SURFACES: readonly { id: ActiveSurface; label: string; meta: string }[] = [
   { id: "chat", label: "Friday Main Room", meta: "Direct Chat, Voice & Live Preview" },
   { id: "situation", label: "Situation", meta: "Telemetry & Tailnet HUD" },
+  { id: "reminders", label: "Reminder Center", meta: "Unified Reminders, Escalations, Phone Ring & Diagnostics" },
   { id: "intel", label: "Intel Feed & News", meta: "Autonomous Learning, News & Sources" },
   { id: "graph", label: "Neural Graph", meta: "Obsidian & 3D Memory Constellation" },
   { id: "council", label: "Council", meta: "Multi-Brain War Room" },

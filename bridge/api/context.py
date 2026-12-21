@@ -75,6 +75,7 @@ from openclaw_bridge import OpenClawBridge
 from ops_engine import OpsEngine
 from personal_os import PersonalOSEngine
 from proactive_engine import ProactiveEngine
+from reminder_service import ReminderService
 from runtime_resources import ResourceAdmissionDenied, ResourceCoordinator
 from snapshot_store import SnapshotStore
 from system_awareness import SystemAwarenessEngine
@@ -184,6 +185,7 @@ class AppContext:
     control_center: ControlCenterEngine | None = None
     system_awareness: SystemAwarenessEngine | None = None
     hybrid_intelligence: HybridIntelligenceOrchestrator | None = None
+    reminder_service: ReminderService | None = None
     resource_coordinator: ResourceCoordinator = field(default_factory=ResourceCoordinator)
     artifact_service: ArtifactService | None = None
     _app_state: Any = field(default=None, repr=False)
@@ -246,6 +248,12 @@ class AppContext:
                 openclaw_bridge=self.openclaw_bridge,
                 ops_engine=self.ops_engine,
                 personal_os=self.personal_os,
+            )
+        if self.reminder_service is None:
+            self.reminder_service = ReminderService(
+                connect_fn=self.personal_os._connect,
+                lock=self.personal_os._lock,
+                auto_init=False,
             )
         if self.wire_vector_into_web:
             self.web_intel.attach_vector_engine(self.vector_engine)

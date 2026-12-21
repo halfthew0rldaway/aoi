@@ -18,7 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from api import (
     routes_artifacts, routes_awareness, routes_beam, routes_chat, routes_control, routes_core, routes_google,
     routes_hub, routes_intel, routes_learning, routes_mesh, routes_ops,
-    routes_personal_os, routes_telegram_intel, routes_vault, routes_web,
+    routes_personal_os, routes_reminders, routes_telegram_intel, routes_vault, routes_web,
 )
 from api.context import AppContext, env_bool, sanitize_json_value
 from api.middleware_auth import SessionCookieMiddleware
@@ -162,7 +162,7 @@ def create_app(
                         allowed, _ = ctx.control_center.should_run_now("personal_os_cycle", today_tokens_by_source=ctx.token_ledger.get_today_tokens_by_source())
                         if allowed:
                             t0 = ctx.control_center.mark_run_started("personal_os_cycle")
-                            await run_autonomous_personal_os_cycle(ops_engine=ctx.ops_engine, personal_os=ctx.personal_os, proactive_engine=ctx.proactive_engine, learning_engine=ctx.learning_engine, store=ctx.store, compute_mesh=ctx.compute_mesh, intel_engine=ctx.intel_engine, second_brain=ctx.second_brain, vector_engine=ctx.vector_engine, google_workspace=ctx.google_workspace)
+                            await run_autonomous_personal_os_cycle(ops_engine=ctx.ops_engine, personal_os=ctx.personal_os, proactive_engine=ctx.proactive_engine, learning_engine=ctx.learning_engine, store=ctx.store, compute_mesh=ctx.compute_mesh, intel_engine=ctx.intel_engine, second_brain=ctx.second_brain, vector_engine=ctx.vector_engine, google_workspace=ctx.google_workspace, reminder_service=ctx.reminder_service)
                             ctx.control_center.mark_run_finished("personal_os_cycle", t0, ok=True, note="scheduled cycle")
                     except Exception:
                         pass
@@ -211,7 +211,7 @@ def create_app(
     for module in (
         routes_artifacts, routes_awareness, routes_beam, routes_chat, routes_control, routes_core, routes_google,
         routes_hub, routes_intel, routes_ops, routes_learning, routes_mesh,
-        routes_telegram_intel, routes_vault, routes_web, routes_personal_os,
+        routes_reminders, routes_telegram_intel, routes_vault, routes_web, routes_personal_os,
     ):
         app.include_router(module.build_router(ctx))
 

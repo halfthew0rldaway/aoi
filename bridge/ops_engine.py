@@ -2574,10 +2574,25 @@ class OpsEngine:
         snap_dir = backup_root / stamp
         snap_dir.mkdir(parents=True, exist_ok=True)
 
-        db_names = ["hermes_memory.db", "second_brain.db", "intel_engine.db", "aoi_ops.db", "aoi_learning.db", "vector_sync.db"]
+        memory_db_names = [
+            "hermes_memory.db",
+            "second_brain.db",
+            "intel_brain.db",
+            "aoi_ops.db",
+            "aoi_learning.db",
+            "vector_sync.db",
+            "google_workspace.db",
+            "control_center.db",
+            "automation_hub.db",
+            "compute_mesh.db",
+            "vault.db",
+        ]
+        db_sources: list[tuple[str, Path]] = [
+            ("ops_state.db", self.workspace_dir / "ops_state.db"),
+            *((name, self.workspace_dir / "memory" / name) for name in memory_db_names),
+        ]
         backed_up: list[dict[str, Any]] = []
-        for name in db_names:
-            src = self.workspace_dir / "memory" / name
+        for name, src in db_sources:
             if not src.is_file():
                 continue
             dst = snap_dir / name

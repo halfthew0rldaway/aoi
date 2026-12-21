@@ -587,7 +587,7 @@ def build_router(ctx: AppContext) -> APIRouter:
 
         return StreamingResponse(event_stream(), media_type="text/event-stream")
 
-    @router.get("/api/pocketdock/tasks")
+    @router.get("/api/pocketdock/tasks", dependencies=[Depends(require_auth)])
     async def get_pocketdock_tasks() -> dict[str, Any]:
         result = await pocketdock_repository.list_tasks()
         return {"ok": True, **result}
@@ -601,6 +601,7 @@ def build_router(ctx: AppContext) -> APIRouter:
 
     @router.post("/api/tasks/nl", dependencies=[Depends(require_auth)])
     async def post_tasks_natural_language(request: Request) -> dict[str, Any]:
+        import re as _re
         from task_intelligence import TaskIntelligenceService
 
         payload = await request.json()
@@ -608,9 +609,31 @@ def build_router(ctx: AppContext) -> APIRouter:
         thread_id = str(payload.get("thread_id") or "").strip() or None
         surface = str(payload.get("client_surface") or "aoi_web").strip() or "aoi_web"
         svc = TaskIntelligenceService(pocketdock_repository)
-        return await svc.execute_natural_language(text, thread_id=thread_id, client_surface=surface)
+        res = await svc.execute_natural_language(text, thread_id=thread_id, client_surface=surface)
+        rem_svc = ctx.reminder_service
+        if rem_svc is not None and res.get("ok") and not res.get("needs_clarification"):
+            task_obj = res.get("task")
+            if isinstance(task_obj, dict) and task_obj.get("id"):
+                tid = str(task_obj["id"])
+                status_u = str(task_obj.get("statusName") or "").upper()
+                if status_u in ("DONE", "CANCELLED"):
+                    rem_svc.cancel_reminders_for_task(tid, source_interface=surface)
+                else:
+                    notes_s = str(task_obj.get("notes") or "")
+                    rem_m = _re.search(r"\[reminder_at:(\d+)\]", notes_s)
+                    rec_m = _re.search(r"\[recurrence:([^\]]+)\]", notes_s)
+                    sched_ms = int(rem_m.group(1)) if rem_m else (int(task_obj["dueAt"]) if task_obj.get("dueAt") else None)
+                    if sched_ms is not None:
+                        rem_svc.sync_task_reminder(
+                            task_id=tid,
+                            title=str(task_obj.get("title") or "Reminder"),
+                            scheduled_at_ms=sched_ms,
+                            rrule=rec_m.group(1).strip() if rec_m else None,
+                            source_interface=surface,
+                        )
+        return res
 
-    @router.get("/api/tasks/reminders/due")
+    @router.get("/api/tasks/reminders/due", dependencies=[Depends(require_auth)])
     async def get_due_task_reminders(window_minutes: int = Query(default=10, ge=1, le=120)) -> dict[str, Any]:
         from task_intelligence import TaskIntelligenceService
         from unified_pos import UnifiedPersonalOS
@@ -619,7 +642,23 @@ def build_router(ctx: AppContext) -> APIRouter:
         res = await svc.get_due_reminders(window_minutes=window_minutes)
         if personal_os is not None and res.get("reminders"):
             upos = UnifiedPersonalOS(pocketdock_repository=pocketdock_repository, personal_os=personal_os)
-            res["reminders"] = upos.filter_unacked_reminders(res["reminders"])
+            filtered = upos.filter_unacked_reminders(res["reminders"])
+            # Exclude tasks whose canonical reminder was already acknowledged/cancelled/completed
+            rem_svc = ctx.reminder_service
+            if rem_svc is not None and filtered:
+                cleaned = []
+                for item in filtered:
+                    tid = str(item.get("task_id") or "")
+                    if tid:
+                        rems = rem_svc.list_reminders(task_id=tid, include_muted=True, page_size=10)["items"]
+                        if rems and all(
+                            r.get("muted") or r.get("lifecycle_state") in ("acknowledged", "completed", "cancelled", "snoozed")
+                            for r in rems
+                        ):
+                            continue
+                    cleaned.append(item)
+                filtered = cleaned
+            res["reminders"] = filtered
             res["count"] = len(res["reminders"])
         return res
 
@@ -630,11 +669,29 @@ def build_router(ctx: AppContext) -> APIRouter:
         payload = await request.json()
         dedup_key = str(payload.get("dedup_key") or "").strip()
         task_id = str(payload.get("task_id") or "").strip()
+        reminder_id = str(payload.get("reminder_id") or "").strip()
         surface = str(payload.get("client_surface") or "desktop_notch").strip()
-        if not dedup_key:
-            raise HTTPException(status_code=422, detail="dedup_key is required")
+        if not dedup_key and not reminder_id:
+            raise HTTPException(status_code=422, detail="dedup_key or reminder_id is required")
         upos = UnifiedPersonalOS(pocketdock_repository=pocketdock_repository, personal_os=personal_os)
-        return upos.record_reminder_ack(dedup_key, task_id=task_id, surface=surface)
+        res = (
+            upos.record_reminder_ack(dedup_key, task_id=task_id, surface=surface)
+            if dedup_key
+            else {"ok": True, "acknowledged": True}
+        )
+        # Keep canonical ReminderService synchronized when acked through legacy task endpoint
+        rem_svc = ctx.reminder_service
+        if rem_svc is not None:
+            targets: list[str] = [reminder_id] if reminder_id else []
+            if not targets and task_id:
+                listed = rem_svc.list_reminders(task_id=task_id, include_muted=False, page_size=20)
+                targets = [it["id"] for it in listed["items"] if it["lifecycle_state"] not in ("completed", "cancelled")]
+            for rid in targets:
+                try:
+                    rem_svc.acknowledge_reminder(rid, via=surface)
+                except KeyError:
+                    pass
+        return res
 
     @router.post("/api/tasks/{task_id}/snooze", dependencies=[Depends(require_auth)])
     async def post_task_snooze(task_id: str, request: Request) -> dict[str, Any]:
@@ -642,8 +699,19 @@ def build_router(ctx: AppContext) -> APIRouter:
 
         payload = await request.json()
         mins = int(payload.get("minutes") or 15)
+        surface = str(payload.get("client_surface") or "web").strip()
         svc = TaskIntelligenceService(pocketdock_repository)
-        return await svc.snooze_task(task_id, minutes=mins)
+        res = await svc.snooze_task(task_id, minutes=mins)
+        rem_svc = ctx.reminder_service
+        if rem_svc is not None and res.get("ok"):
+            listed = rem_svc.list_reminders(task_id=task_id, include_muted=False, page_size=20)
+            for it in listed["items"]:
+                if it["lifecycle_state"] not in ("completed", "cancelled"):
+                    try:
+                        rem_svc.snooze_reminder(it["id"], minutes=mins, source_interface=surface)
+                    except KeyError:
+                        pass
+        return res
 
     @router.post("/api/tasks/{task_id}/complete", dependencies=[Depends(require_auth)])
     async def post_task_complete(task_id: str) -> dict[str, Any]:
@@ -654,7 +722,11 @@ def build_router(ctx: AppContext) -> APIRouter:
         if not match:
             raise HTTPException(status_code=404, detail="Task not found")
         svc = TaskIntelligenceService(pocketdock_repository)
-        return await svc.execute_natural_language(f"selesaikan {match['title']}", client_surface="notch_action")
+        res = await svc.execute_natural_language(f"selesaikan {match['title']}", client_surface="notch_action")
+        rem_svc = ctx.reminder_service
+        if rem_svc is not None and res.get("ok") and not res.get("needs_clarification"):
+            rem_svc.cancel_reminders_for_task(task_id, source_interface="notch_action")
+        return res
 
     @router.get("/api/voice/voices")
     async def get_voice_catalog() -> dict[str, Any]:

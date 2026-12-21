@@ -1,0 +1,55 @@
+{
+  "id": "aoi-reminders",
+  "name": "AOI Canonical Reminders",
+  "description": "Synchronize Telegram commands, inline button actions, and agent tools directly with AOI's single canonical reminder system.",
+  "version": "0.1.0",
+  "configSchema": {
+    "type": "object",
+    "required": [
+      "baseUrl",
+      "apiToken"
+    ],
+    "properties": {
+      "baseUrl": {
+        "type": "string",
+        "format": "uri",
+        "description": "Root URL of the authenticated AOI Bridge API (e.g. http://127.0.0.1:18895)."
+      },
+      "apiToken": {
+        "type": "string",
+        "minLength": 1,
+        "description": "SecretRef-backed AOI Bridge operator bearer token."
+      }
+    },
+    "additionalProperties": false
+  },
+  "activation": {
+    "onStartup": true,
+    "onCapabilities": [
+      "tool",
+      "hook"
+    ]
+  },
+  "configContracts": {
+    "secretInputs": {
+      "paths": [
+        {
+          "path": "apiToken",
+          "expected": "string",
+          "ownerKind": "capability"
+        }
+      ]
+    }
+  },
+  "contracts": {
+    "tools": [
+      "aoi_reminder_list",
+      "aoi_reminder_create",
+      "aoi_reminder_update",
+      "aoi_reminder_ack",
+      "aoi_reminder_snooze",
+      "aoi_reminder_complete",
+      "aoi_reminder_cancel"
+    ]
+  }
+}

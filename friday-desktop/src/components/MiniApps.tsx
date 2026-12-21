@@ -368,12 +368,18 @@ export function MiniApps({
         const list = Array.isArray(res?.tasks) ? res.tasks : [];
         const mapped: LocalTodo[] = list.map((item, idx) => {
           const obj = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
-          const st = String(obj.status || "").toLowerCase();
+          const st = String(obj.statusName || obj.status || "").toLowerCase();
+          let timeStr: string | undefined;
+          if (typeof obj.dueAt === "number" && Number.isFinite(obj.dueAt)) {
+            timeStr = new Date(obj.dueAt).toISOString();
+          } else if (obj.due_date) {
+            timeStr = String(obj.due_date);
+          }
           return {
             id: String(obj.id ?? `pd-${idx}`),
             text: String(obj.title ?? obj.text ?? obj.name ?? "Task"),
             done: st === "done" || st === "completed" || obj.done === true,
-            time: obj.due_date ? String(obj.due_date) : undefined,
+            time: timeStr,
             source: "pocketdock",
           };
         });
@@ -403,53 +409,45 @@ export function MiniApps({
     try {
       localStorage.setItem("friday.desktop.todos.v2", JSON.stringify(next));
     } catch {}
-    // Push live to AOI PocketDock so AOI Web stays in sync
-    const payloadTasks = next.map((t) => ({
-      id: t.id,
-      title: t.text,
-      status: t.done ? "done" : "todo",
-      completed: t.done,
-      ...(t.time ? { due_date: t.time } : {}),
-    }));
+    // Push live to AOI PocketDock using canonical camelCase fields so AOI Web & Telegram stay in sync
+    const nowMs = Date.now();
+    const payloadTasks = next.map((t) => {
+      let dueAt: number | null = null;
+      if (t.time) {
+        const parsed = Date.parse(t.time);
+        if (!Number.isNaN(parsed)) {
+          dueAt = parsed;
+        }
+      }
+      return {
+        id: t.id,
+        title: t.text,
+        statusName: t.done ? "DONE" : "TODO",
+        priorityWeight: 2,
+        dueAt,
+        updatedAt: nowMs,
+        completedAt: t.done ? nowMs : null,
+      };
+    });
     desktopBridge
       .aoiPost("/api/pocketdock/push", { tasks: payloadTasks })
       .then(() => setTodoSynced("synced"))
       .catch(() => setTodoSynced("local"));
   };
 
-  // Live To-do start reminder watcher (honors settings.todoRemindStart)
-  const firedTodoRef = React.useRef<Set<string>>(new Set());
-  React.useEffect(() => {
-    if (!settings.todoRemindStart) return;
-    const id = window.setInterval(() => {
-      const now = new Date();
-      const hhmm = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
-      for (const t of todos) {
-        if (t.done || !t.time) continue;
-        if (t.time.includes(hhmm)) {
-          const key = `${t.id}-${hhmm}`;
-          if (!firedTodoRef.current.has(key)) {
-            firedTodoRef.current.add(key);
-            void desktopBridge.emitNotification("Task starting", t.text);
-            playFridaySfx("confirm_soft", settings.soundEnabled, settings.soundVolume);
-          }
-        }
-      }
-    }, 30000);
-    return () => window.clearInterval(id);
-  }, [todos, settings.todoRemindStart, settings.soundEnabled, settings.soundVolume]);
+  // Canonical reminder firing is handled centrally by IslandSurface via ReminderService SSE + poll
+  // (removing legacy UTC-substring local timer that caused timezone-shifted duplicate alerts).
 
   // ── 4b. AOI Calendar Events Live Sync (/api/ops/calendar/events) ─────────
   const [calEvents, setCalEvents] = React.useState<AoiCalendarEvent[]>([]);
-  React.useEffect(() => {
-    if (activeTab !== "weather" && activeTab !== "todo" && activeTab !== "calendar") return;
+  const syncCalendarFromAoi = React.useCallback(() => {
     desktopBridge
       .aoiGet<Record<string, unknown>>("/api/ops/calendar/events")
       .then((res) => {
         const rawList = Array.isArray(res?.events) ? res.events : [];
         const parsed: AoiCalendarEvent[] = rawList.map((ev, idx) => {
           const o = (ev && typeof ev === "object" ? ev : {}) as Record<string, unknown>;
-          const start = String(o.start || o.date || o.due_date || "");
+          const start = String(o.start_iso || o.start || o.date || o.due_date || "");
           return {
             id: String(o.id ?? `cal-${idx}`),
             title: String(o.title ?? o.summary ?? "Event"),
@@ -460,7 +458,18 @@ export function MiniApps({
         setCalEvents(parsed);
       })
       .catch(() => {});
-  }, [activeTab]);
+  }, []);
+
+  React.useEffect(() => {
+    if (activeTab !== "weather" && activeTab !== "todo" && activeTab !== "calendar") return;
+    syncCalendarFromAoi();
+  }, [activeTab, syncCalendarFromAoi]);
+
+  React.useEffect(() => {
+    const onRemUpdated = () => syncCalendarFromAoi();
+    window.addEventListener("friday-reminders-updated", onRemUpdated);
+    return () => window.removeEventListener("friday-reminders-updated", onRemUpdated);
+  }, [syncCalendarFromAoi]);
 
   // ── 5. Focus Pomodoro (driven live by Settings durations) ────────────────
   const [focusMode, setFocusMode] = React.useState<"focus" | "short" | "long">("focus");
@@ -1711,6 +1720,77 @@ export function MiniApps({
                     <span className="fd-muted" style={{ fontSize: 9 }}>{formatAgo(n.timestampMs)}</span>
                   </div>
                   {n.body && <div className="fd-muted fd-truncate" style={{ fontSize: 10 }}>{n.body}</div>}
+                  {(n.reminderId || n.taskId) && (
+                    <div className="fd-row" style={{ gap: 4, marginTop: 4 }}>
+                      <button
+                        type="button"
+                        className="fd-chip"
+                        style={{ padding: "1px 6px", fontSize: 9 }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (n.reminderId) {
+                            void desktopBridge.aoiPost(`/api/reminders/${encodeURIComponent(n.reminderId)}/ack`, {
+                              via: "desktop",
+                            });
+                          } else if (n.taskId) {
+                            void desktopBridge.aoiPost("/api/tasks/reminders/ack", {
+                              dedup_key: n.dedupKey,
+                              task_id: n.taskId,
+                              client_surface: "desktop_notch",
+                            });
+                          }
+                          notificationHistory.dismiss(n.id);
+                          window.dispatchEvent(new Event("friday-tasks-updated"));
+                        }}
+                      >
+                        Ack
+                      </button>
+                      <button
+                        type="button"
+                        className="fd-chip"
+                        style={{ padding: "1px 6px", fontSize: 9 }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const snoozeMin = settings.todoSnoozeMin || 15;
+                          if (n.reminderId) {
+                            void desktopBridge.aoiPost(`/api/reminders/${encodeURIComponent(n.reminderId)}/snooze`, {
+                              minutes: snoozeMin,
+                              source_interface: "desktop",
+                            });
+                          } else if (n.taskId) {
+                            void desktopBridge.aoiPost(`/api/tasks/${encodeURIComponent(n.taskId)}/snooze`, {
+                              minutes: snoozeMin,
+                              client_surface: "desktop_notch",
+                            });
+                          }
+                          notificationHistory.dismiss(n.id);
+                          window.dispatchEvent(new Event("friday-tasks-updated"));
+                        }}
+                      >
+                        +{settings.todoSnoozeMin || 15}m
+                      </button>
+                      <button
+                        type="button"
+                        className="fd-chip"
+                        style={{ padding: "1px 6px", fontSize: 9 }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (n.reminderId) {
+                            void desktopBridge.aoiPost(`/api/reminders/${encodeURIComponent(n.reminderId)}/complete`, {
+                              sync_task: true,
+                              source_interface: "desktop",
+                            });
+                          } else if (n.taskId) {
+                            void desktopBridge.aoiPost(`/api/tasks/${encodeURIComponent(n.taskId)}/complete`, {});
+                          }
+                          notificationHistory.dismiss(n.id);
+                          window.dispatchEvent(new Event("friday-tasks-updated"));
+                        }}
+                      >
+                        Done
+                      </button>
+                    </div>
+                  )}
                 </div>
                 <button
                   type="button"

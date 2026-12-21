@@ -1,6 +1,7 @@
 import * as React from "react";
 import { motion } from "motion/react";
 import {
+  BellRing,
   Blocks,
   BookOpen,
   ChevronDown,
@@ -55,6 +56,7 @@ export interface LeftRailProps {
   protocol?: ProtocolState;
   collapsed?: boolean;
   intelBadge?: { learning: boolean; count: number };
+  reminderDueCount?: number;
   onSelectProtocol?: (mode: ProtocolMode) => void;
   onSelectSurface: (s: ActiveSurface) => void;
   onSelectNode: (name: string) => void;
@@ -103,6 +105,7 @@ const SURFACE_GROUPS: readonly {
     items: [
       { id: "chat", label: "Friday", icon: Sparkles },
       { id: "situation", label: "Situation", icon: LayoutDashboard },
+      { id: "reminders", label: "Reminders", icon: BellRing },
       { id: "drive", label: "Google Drive", icon: HardDrive },
       { id: "beam", label: "Beam", icon: Radio },
     ],
@@ -233,6 +236,7 @@ function SidebarContent({
   protocol = DEFAULT_PROTOCOL,
   collapsed = false,
   intelBadge,
+  reminderDueCount = 0,
   onSelectProtocol,
   onSelectSurface,
   onSelectNode,
@@ -337,6 +341,10 @@ function SidebarContent({
                                   />
                                 )}
                                 <span>{intelBadge.count}</span>
+                              </span>
+                            ) : item.id === "reminders" && reminderDueCount > 0 ? (
+                              <span className="inline-flex min-w-[18px] shrink-0 items-center justify-center rounded-[4px] border border-[var(--memphis-ink-border)] bg-[var(--memphis-coral)] px-1 font-mono-tabular text-[10px] font-bold text-white">
+                                {reminderDueCount}
                               </span>
                             ) : undefined
                           }
@@ -546,6 +554,7 @@ export function LeftRail({
   protocol = DEFAULT_PROTOCOL,
   collapsed = false,
   intelBadge,
+  reminderDueCount = 0,
   onSelectProtocol,
   onSelectSurface,
   onSelectNode,
@@ -606,6 +615,7 @@ export function LeftRail({
           protocol={protocol}
           collapsed={collapsed}
           intelBadge={intelBadge}
+          reminderDueCount={reminderDueCount}
           onSelectProtocol={onSelectProtocol}
           onSelectSurface={onSelectSurface}
           onSelectNode={onSelectNode}
@@ -626,6 +636,7 @@ export function LeftRail({
             protocol={protocol}
             collapsed={false}
             intelBadge={intelBadge}
+            reminderDueCount={reminderDueCount}
             onSelectProtocol={onSelectProtocol}
             onSelectSurface={onSelectSurface}
             onSelectNode={onSelectNode}

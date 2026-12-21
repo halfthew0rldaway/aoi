@@ -173,8 +173,14 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
   const volTimerRef = React.useRef<number | null>(null);
   const lastWheelRef = React.useRef<number>(0);
 
+  const activeNotifRef = React.useRef<FridayNotificationEvent | null>(activeNotif);
+  activeNotifRef.current = activeNotif;
+  const settingsRef = React.useRef(settings);
+  settingsRef.current = settings;
+
   const pumpNextNotification = React.useCallback(() => {
     const next = notifQueueRef.current.next();
+    activeNotifRef.current = next;
     setActiveNotif(next);
     if (notifTimerRef.current !== null) {
       window.clearTimeout(notifTimerRef.current);
@@ -187,21 +193,33 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
     }
   }, []);
 
-  const enqueueNotification = React.useCallback(
-    (ev: FridayNotificationEvent) => {
-      if (!settings.showNotifications) return;
-      if (overlayPolicyRef.current.gameModeActive && !shouldShowNotificationInGameMode(ev, settings)) {
-        return;
-      }
-      const adjusted: FridayNotificationEvent = overlayPolicyRef.current.gameModeActive
-        ? { ...ev, durationMs: settings.gameModeNotifyDurationMs ?? 3200 }
-        : ev;
-      const accepted = notifQueueRef.current.enqueue(adjusted);
-      if (accepted && !activeNotif) {
+  const dismissActiveReminderToast = React.useCallback(
+    (reminderId: string) => {
+      notifQueueRef.current.removeByReminderId(reminderId);
+      if (activeNotifRef.current?.reminderId === reminderId) {
         pumpNextNotification();
       }
     },
-    [settings, activeNotif, pumpNextNotification],
+    [pumpNextNotification],
+  );
+
+  // Stable callback via refs so effects (including Tauri listen hooks) do NOT tear down on every toast
+  const enqueueNotification = React.useCallback(
+    (ev: FridayNotificationEvent) => {
+      const curSettings = settingsRef.current;
+      if (!curSettings.showNotifications) return;
+      if (overlayPolicyRef.current.gameModeActive && !shouldShowNotificationInGameMode(ev, curSettings)) {
+        return;
+      }
+      const adjusted: FridayNotificationEvent = overlayPolicyRef.current.gameModeActive
+        ? { ...ev, durationMs: curSettings.gameModeNotifyDurationMs ?? 3200 }
+        : ev;
+      const accepted = notifQueueRef.current.enqueue(adjusted);
+      if (accepted && !activeNotifRef.current) {
+        pumpNextNotification();
+      }
+    },
+    [pumpNextNotification],
   );
   const showToast = React.useCallback((msg: string, isNotification = false) => {
     if (settings.notchLocked) return;
@@ -595,10 +613,10 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
     };
   }, [settings.showNotifications, settings.permissions.mediaSessions, enqueueNotification]);
 
-  // Global Canonical Reminder Watcher (/api/tasks/reminders/due, every 30s — persisted dedup + backend ack!)
-  const firedBackendRemRef = React.useRef<Set<string>>((() => {
+  // Global Canonical Reminder Sync (SSE real-time stream + resilient 30s fallback poll; NEVER auto-acks!)
+  const shownRemRef = React.useRef<Set<string>>((() => {
     try {
-      const saved = JSON.parse(window.localStorage.getItem("friday_acked_reminders_v1") || "[]");
+      const saved = JSON.parse(window.localStorage.getItem("friday_shown_reminders_v1") || "[]");
       return new Set<string>(Array.isArray(saved) ? saved.slice(-200) : []);
     } catch {
       return new Set<string>();
@@ -607,7 +625,133 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
   React.useEffect(() => {
     if (!settings.showNotifications || !settings.todoRemindStart || !settings.aoiBaseUrl) return;
     let alive = true;
+    const rememberShown = (key: string) => {
+      shownRemRef.current.add(key);
+      try {
+        window.localStorage.setItem(
+          "friday_shown_reminders_v1",
+          JSON.stringify(Array.from(shownRemRef.current).slice(-200)),
+        );
+      } catch {}
+    };
+
+    const enqueueCanonicalReminder = (rem: {
+      id: string;
+      title?: string;
+      description?: string;
+      scheduled_at_ms?: number | null;
+      scheduled_at_iso?: string | null;
+      priority?: string;
+      lifecycle_state?: string;
+      delivery_status?: string;
+      task_id?: string | null;
+      revision?: number;
+    }) => {
+      const state = String(rem.lifecycle_state || "");
+      const deliv = String(rem.delivery_status || "");
+      if (state === "acknowledged" || state === "completed" || state === "cancelled" || state === "snoozed") {
+        notificationHistory.dismissByReminderId(rem.id);
+        dismissActiveReminderToast(rem.id);
+        return;
+      }
+      // Never re-fire quiet-hours deferred, retrying, or future-scheduled reminders early!
+      if (deliv === "deferred_quiet_hours" || deliv === "retrying") {
+        return;
+      }
+      const isActivelyFiring = state === "due" || state === "notified" || state === "escalating";
+      if (!isActivelyFiring) {
+        if (typeof rem.scheduled_at_ms !== "number" || rem.scheduled_at_ms > Date.now() + 5_000) {
+          return;
+        }
+      }
+      const dedupKey = `rem:${rem.id}:rev${rem.revision ?? 1}`;
+      if (shownRemRef.current.has(dedupKey)) return;
+      rememberShown(dedupKey);
+      const prio = String(rem.priority || "normal");
+      const ev: FridayNotificationEvent = {
+        id: `canon-rem-${rem.id}-${Date.now()}`,
+        source: "todo",
+        category: "todo_deadline",
+        title: `Reminder: ${rem.title || "Scheduled alert"}`,
+        body: rem.description || rem.scheduled_at_iso || undefined,
+        priority: prio === "high" || prio === "urgent" || prio === "critical" ? "high" : "normal",
+        dedupKey,
+        timestampMs: Date.now(),
+        durationMs: 7500,
+        targetTab: "notifications",
+        reminderId: rem.id,
+        taskId: rem.task_id || undefined,
+        revision: rem.revision,
+      };
+      notificationHistory.record(ev);
+      enqueueNotification(ev);
+      soundManager.playEvent("todo.add", settingsRef.current);
+    };
+
+    let unlistenSse = () => {};
+    void desktopBridge
+      .listenReminderEvents((msg) => {
+        if (!alive) return;
+        const payload = (msg.data?.payload ?? msg.data ?? {}) as Record<string, unknown>;
+        const rem = payload.reminder as Record<string, unknown> | undefined;
+        window.dispatchEvent(new CustomEvent("friday-reminders-updated", { detail: msg }));
+        window.dispatchEvent(new Event("friday-tasks-updated"));
+        if (!rem || typeof rem.id !== "string") return;
+        const evName = String(msg.event || msg.data?.event_type || "");
+        if (
+          evName === "acknowledged" ||
+          evName === "completed" ||
+          evName === "cancelled" ||
+          evName === "snoozed" ||
+          evName === "muted"
+        ) {
+          notificationHistory.dismissByReminderId(rem.id);
+          dismissActiveReminderToast(rem.id);
+          return;
+        }
+        const remState = String(rem.lifecycle_state || "");
+        if (
+          (evName === "delivery_updated" || evName === "escalation_step") &&
+          (remState === "due" || remState === "notified" || remState === "escalating")
+        ) {
+          enqueueCanonicalReminder(rem as Parameters<typeof enqueueCanonicalReminder>[0]);
+        }
+      })
+      .then((fn) => {
+        if (!alive) {
+          fn();
+          return;
+        }
+        unlistenSse = fn;
+      });
+
     const pollReminders = async () => {
+      try {
+        // 1. Canonical due reminders from ReminderService (never auto-acked)
+        const canon = await desktopBridge.aoiGet<{
+          ok?: boolean;
+          items?: Array<{
+            id: string;
+            title?: string;
+            description?: string;
+            scheduled_at_ms?: number | null;
+            scheduled_at_iso?: string | null;
+            priority?: string;
+            lifecycle_state?: string;
+            delivery_status?: string;
+            task_id?: string | null;
+            revision?: number;
+          }>;
+        }>("/api/reminders?view=due&page_size=25");
+        if (alive && Array.isArray(canon?.items)) {
+          for (const rem of canon.items) {
+            enqueueCanonicalReminder(rem);
+          }
+          return;
+        }
+      } catch {
+        // Fall back to legacy task due endpoint if canonical endpoint unavailable
+      }
       try {
         const res = await desktopBridge.aoiGet<{
           ok?: boolean;
@@ -622,19 +766,8 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
         }>("/api/tasks/reminders/due?window_minutes=10");
         if (!alive || !res?.reminders) return;
         for (const r of res.reminders) {
-          if (firedBackendRemRef.current.has(r.dedup_key)) continue;
-          firedBackendRemRef.current.add(r.dedup_key);
-          try {
-            window.localStorage.setItem(
-              "friday_acked_reminders_v1",
-              JSON.stringify(Array.from(firedBackendRemRef.current).slice(-200)),
-            );
-          } catch {}
-          void desktopBridge.aoiPost("/api/tasks/reminders/ack", {
-            dedup_key: r.dedup_key,
-            task_id: r.id,
-            client_surface: "desktop_notch",
-          }).catch(() => {});
+          if (shownRemRef.current.has(r.dedup_key)) continue;
+          rememberShown(r.dedup_key);
           const ev: FridayNotificationEvent = {
             id: `task-rem-${r.id}-${Date.now()}`,
             source: "todo",
@@ -644,21 +777,23 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
             priority: r.overdue || r.priority >= 3 ? "high" : "normal",
             dedupKey: r.dedup_key,
             timestampMs: Date.now(),
-            durationMs: 4200,
-            targetTab: "todo",
+            durationMs: 5500,
+            targetTab: "notifications",
+            taskId: r.id,
           };
           notificationHistory.record(ev);
           enqueueNotification(ev);
           soundManager.playEvent("todo.add", settings);
         }
       } catch {
-        // Non-fatal if endpoint not yet deployed or offline
+        // Non-fatal when offline
       }
     };
     void pollReminders();
     const id = window.setInterval(pollReminders, 30_000);
     return () => {
       alive = false;
+      unlistenSse();
       window.clearInterval(id);
     };
   }, [settings.showNotifications, settings.todoRemindStart, settings.aoiBaseUrl, enqueueNotification]);
@@ -758,16 +893,23 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
     } else {
       if (settings.reducedMotion) {
         setMotionPhase("collapsed");
-        updateHitbox(COLLAPSED_DIMS.width, COLLAPSED_DIMS.height, false);
+        updateHitbox(collapsedDims.width, collapsedDims.height, false);
         return;
       }
       setMotionPhase("collapsing");
       shrinkWindowRef.current = window.setTimeout(() => {
         setMotionPhase("collapsed");
-        updateHitbox(COLLAPSED_DIMS.width, COLLAPSED_DIMS.height, false);
+        updateHitbox(collapsedDims.width, collapsedDims.height, false);
       }, MOTION_TIMING.windowShrinkAfterMs);
     }
-  }, [expanded, targetDims.width, targetDims.height, pinned, settings.reducedMotion, updateHitbox]);
+  }, [expanded, targetDims.width, targetDims.height, collapsedDims.width, collapsedDims.height, pinned, settings.reducedMotion, updateHitbox]);
+
+  // Keep collapsed Win32 hitbox aligned with transient toast widths so right-side Ack/+15m buttons stay clickable!
+  React.useEffect(() => {
+    if (!expanded && motionPhase === "collapsed") {
+      updateHitbox(collapsedDims.width, collapsedDims.height, false);
+    }
+  }, [expanded, motionPhase, collapsedDims.width, collapsedDims.height, updateHitbox]);
 
   const visibleTabs = React.useMemo(() => {
     const order = settings.enabledPages;
@@ -869,6 +1011,8 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
       shrinkWindowRef.current = null;
     }
     if (settings.openTrigger === "click" && !expanded) return;
+    // Do not auto-expand while an actionable reminder toast is active so the user can click Ack/+15m cleanly
+    if (!expanded && (activeNotifRef.current?.reminderId || activeNotifRef.current?.taskId)) return;
     setIslandState((s) => transitionIslandState(s, { type: "POINTER_ENTER" }));
     const delay = Math.min(settings.hoverExpandDelayMs || MOTION_TIMING.hoverEnterDelayMs, 55);
     hoverTimerRef.current = window.setTimeout(() => {
@@ -1078,42 +1222,115 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
                 <span className="fd-vol-pct">{hudVolume.muted ? "Mute" : `${hudVolume.level}%`}</span>
               </div>
             ) : activeNotif ? (
-              <button
-                type="button"
-                className={`fd-notif-pill cat-${activeNotif.category}`}
-                onClick={() => {
-                  if (activeNotif.targetTab) setActiveTab(activeNotif.targetTab);
-                  setActiveNotif(null);
-                  setIslandState((s) => transitionIslandState(s, { type: "HOVER_TIMER_FIRED" }));
-                }}
-              >
-                {activeNotif.category === "media_track" ? (
-                  activeNotif.artworkDataUrl ? (
-                    <img src={activeNotif.artworkDataUrl} alt="" className="fd-notif-art" />
+              <div className={`fd-notif-pill cat-${activeNotif.category}`} style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <button
+                  type="button"
+                  style={{ display: "flex", alignItems: "center", gap: 6, background: "transparent", border: "none", color: "inherit", padding: 0, cursor: "pointer", minWidth: 0, flex: 1 }}
+                  onClick={() => {
+                    if (activeNotif.targetTab) setActiveTab(activeNotif.targetTab);
+                    setActiveNotif(null);
+                    setIslandState((s) => transitionIslandState(s, { type: "HOVER_TIMER_FIRED" }));
+                  }}
+                >
+                  {activeNotif.category === "media_track" ? (
+                    activeNotif.artworkDataUrl ? (
+                      <img src={activeNotif.artworkDataUrl} alt="" className="fd-notif-art" />
+                    ) : (
+                      <Disc3 size={13} className="fd-accent" />
+                    )
+                  ) : activeNotif.source === "water" ? (
+                    <Droplets size={12} className="fd-accent" />
+                  ) : activeNotif.source === "prayer" ? (
+                    <Moon size={12} className="fd-ok" />
                   ) : (
-                    <Disc3 size={13} className="fd-accent" />
-                  )
-                ) : activeNotif.source === "water" ? (
-                  <Droplets size={12} className="fd-accent" />
-                ) : activeNotif.source === "prayer" ? (
-                  <Moon size={12} className="fd-ok" />
-                ) : (
-                  <CheckCircle2 size={12} className="fd-ok" />
+                    <CheckCircle2 size={12} className="fd-ok" />
+                  )}
+                  <span key={activeNotif.category === "media_track" ? mediaNotifStage : activeNotif.id} className="fd-truncate fd-notif-text fade-in">
+                    {activeNotif.category === "media_track"
+                      ? mediaNotifStage === "label"
+                        ? "Now Playing"
+                        : activeNotif.body
+                          ? `${activeNotif.title} · ${activeNotif.body}`
+                          : activeNotif.title
+                      : settings.showMessagePreview
+                        ? activeNotif.body
+                          ? `${activeNotif.title} · ${activeNotif.body}`
+                          : activeNotif.title
+                        : activeNotif.title}
+                  </span>
+                </button>
+                {(activeNotif.reminderId || activeNotif.taskId) && !overlayPolicy.clickThroughLocked && (
+                  <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
+                    <button
+                      type="button"
+                      className="fd-pill-action active"
+                      style={{ fontSize: 10, padding: "2px 6px" }}
+                      title="Acknowledge reminder"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const notifSnap = activeNotif;
+                        void (async () => {
+                          try {
+                            if (notifSnap.reminderId) {
+                              await desktopBridge.aoiPost(
+                                `/api/reminders/${encodeURIComponent(notifSnap.reminderId)}/ack`,
+                                { via: "desktop" },
+                              );
+                              notificationHistory.dismissByReminderId(notifSnap.reminderId);
+                            } else if (notifSnap.taskId) {
+                              await desktopBridge.aoiPost("/api/tasks/reminders/ack", {
+                                task_id: notifSnap.taskId,
+                                dedup_key: notifSnap.dedupKey,
+                                client_surface: "desktop_notch",
+                              });
+                            }
+                            pumpNextNotification();
+                          } catch {
+                            showToast("Ack failed — AOI offline", false);
+                          }
+                        })();
+                      }}
+                    >
+                      Ack
+                    </button>
+                    <button
+                      type="button"
+                      className="fd-pill-action"
+                      style={{ fontSize: 10, padding: "2px 6px" }}
+                      title={`Snooze +${settings.todoSnoozeMin || 15}m`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const notifSnap = activeNotif;
+                        const mins = settings.todoSnoozeMin || 15;
+                        void (async () => {
+                          try {
+                            if (notifSnap.reminderId) {
+                              await desktopBridge.aoiPost(
+                                `/api/reminders/${encodeURIComponent(notifSnap.reminderId)}/snooze`,
+                                {
+                                  minutes: mins,
+                                  source_interface: "desktop",
+                                },
+                              );
+                              notificationHistory.dismissByReminderId(notifSnap.reminderId);
+                            } else if (notifSnap.taskId) {
+                              await desktopBridge.aoiPost(
+                                `/api/tasks/${encodeURIComponent(notifSnap.taskId)}/snooze`,
+                                { minutes: mins },
+                              );
+                            }
+                            pumpNextNotification();
+                          } catch {
+                            showToast("Snooze failed — AOI offline", false);
+                          }
+                        })();
+                      }}
+                    >
+                      +{settings.todoSnoozeMin || 15}m
+                    </button>
+                  </div>
                 )}
-                <span key={activeNotif.category === "media_track" ? mediaNotifStage : activeNotif.id} className="fd-truncate fd-notif-text fade-in">
-                  {activeNotif.category === "media_track"
-                    ? mediaNotifStage === "label"
-                      ? "Now Playing"
-                      : activeNotif.body
-                        ? `${activeNotif.title} · ${activeNotif.body}`
-                        : activeNotif.title
-                    : settings.showMessagePreview
-                      ? activeNotif.body
-                        ? `${activeNotif.title} · ${activeNotif.body}`
-                        : activeNotif.title
-                      : activeNotif.title}
-                </span>
-              </button>
+              </div>
             ) : hudToast ? (
               <div className="fd-idle-pill-meta">
                 <span className="fd-status-dot online" />

@@ -130,8 +130,8 @@ class PersonalOSEngine:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(str(self.db_path), timeout=15.0)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA busy_timeout=10000")
+        conn.execute("PRAGMA busy_timeout=15000")
+        conn.execute("PRAGMA synchronous=NORMAL")
         return conn
 
     def ensure_schema(self) -> None:
@@ -142,6 +142,7 @@ class PersonalOSEngine:
                 return
             conn = self._connect()
             try:
+                conn.execute("PRAGMA journal_mode=WAL")
                 conn.executescript(
                     """
                     CREATE TABLE IF NOT EXISTS world_state_entries (
@@ -2043,7 +2044,34 @@ class PersonalOSEngine:
         """Deliver undelivered proactive notifications to Telegram, respecting quiet hours and dedup."""
         self.ensure_schema()
         now_dt = _now_wib()
-        if now_dt.hour >= 23 or now_dt.hour < 6:
+        # Respect canonical ReminderService quiet hours when configured; fall back to 23:00-06:00 WIB
+        in_quiet = now_dt.hour >= 23 or now_dt.hour < 6
+        try:
+            from reminder_service import ReminderService
+
+            rem_svc = ReminderService(connect_fn=self._connect, lock=self._lock, auto_init=False)
+            qh = rem_svc.get_quiet_hours_config()
+            if isinstance(qh, dict):
+                if not qh.get("enabled", True):
+                    in_quiet = False
+                else:
+                    from zoneinfo import ZoneInfo
+
+                    tz_name = str(qh.get("timezone") or "Asia/Jakarta")
+                    try:
+                        qh_now = datetime.now(ZoneInfo(tz_name))
+                    except Exception:
+                        qh_now = now_dt
+                    sh, sm = (int(x) for x in str(qh.get("start") or "23:00").split(":", 1))
+                    eh, em = (int(x) for x in str(qh.get("end") or "06:00").split(":", 1))
+                    if not (0 <= sh <= 23 and 0 <= sm <= 59 and 0 <= eh <= 23 and 0 <= em <= 59):
+                        sh, sm, eh, em = 23, 0, 6, 0
+                    cur_m = qh_now.hour * 60 + qh_now.minute
+                    s_m, e_m = sh * 60 + sm, eh * 60 + em
+                    in_quiet = (cur_m >= s_m or cur_m < e_m) if s_m > e_m else (s_m <= cur_m < e_m)
+        except Exception:
+            pass
+        if in_quiet:
             return {"ok": True, "delivered": 0, "skipped_reason": "quiet_hours"}
         if ops_engine is None or not hasattr(ops_engine, "send_telegram_message"):
             return {"ok": False, "delivered": 0, "error": "ops_engine_unavailable"}
@@ -2069,13 +2097,23 @@ class PersonalOSEngine:
             if "telegram" in channels or "telegram_digest" in channels:
                 continue
             topic = str(r["topic"] or "habit_nudges")
+            urgency = str(r["urgency"] or "normal").lower() if "urgency" in r.keys() else "normal"
+            if topic == "calendar_reminder":
+                mapped_cat = "personal_reminders"
+                mapped_sev = "high" if urgency in ("normal", "high", "urgent", "critical") else "medium"
+            elif topic in {"academic_work", "personal_reminders", "system_alerts", "weather"}:
+                mapped_cat = topic
+                mapped_sev = "high" if urgency in ("high", "urgent", "critical") else "medium"
+            else:
+                mapped_cat = "habit_nudges"
+                mapped_sev = "high" if urgency in ("urgent", "critical") else "low"
             ingested = notif_engine.ingest_event(
                 {
                     "title": str(r["title"] or "Personal Update"),
                     "summary": str(r["body"] or ""),
-                    "category": topic if topic in {"academic_work", "personal_reminders", "system_alerts", "weather"} else "habit_nudges",
+                    "category": mapped_cat,
                     "source": "personal_os_proactive",
-                    "severity": str(r["severity"] or "low") if "severity" in r.keys() else "low",
+                    "severity": mapped_sev,
                 },
                 send_fn=None,
             )
