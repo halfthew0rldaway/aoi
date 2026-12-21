@@ -578,6 +578,54 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
       const detail = (ev as CustomEvent<{ label: string | null }>).detail;
       setLiveActivity(detail?.label || null);
     };
+    // Canonical Focus Session sync (timestamp-authoritative recovery after sleep/restart)
+    let focusPollAlive = true;
+    let activeFocusMeta: { title: string; status: string; endsAtMs: number | null; remainingSec: number } | null = null;
+    const renderFocusPill = () => {
+      if (!activeFocusMeta) {
+        return;
+      }
+      if (activeFocusMeta.status === "paused") {
+        setLiveActivity(`Paused · ${activeFocusMeta.title.slice(0, 14)}`);
+        return;
+      }
+      const remSec =
+        activeFocusMeta.endsAtMs !== null
+          ? Math.max(0, Math.round((activeFocusMeta.endsAtMs - Date.now()) / 1000))
+          : activeFocusMeta.remainingSec;
+      const mm = String(Math.floor(remSec / 60)).padStart(2, "0");
+      const ss = String(remSec % 60).padStart(2, "0");
+      setLiveActivity(`Focus ${mm}:${ss} · ${activeFocusMeta.title.slice(0, 12)}`);
+    };
+    const pollFocus = () => {
+      if (!settingsRef.current.aoiBaseUrl) return;
+      void desktopBridge
+        .aoiGet<{
+          ok?: boolean;
+          active?: { title?: string; status?: string; ends_at_ms?: number | null; remaining_sec?: number } | null;
+        }>("/api/living/focus/active")
+        .then((res) => {
+          if (!focusPollAlive) return;
+          if (res?.active && (res.active.status === "running" || res.active.status === "paused")) {
+            activeFocusMeta = {
+              title: String(res.active.title || "Focus"),
+              status: String(res.active.status),
+              endsAtMs: typeof res.active.ends_at_ms === "number" ? res.active.ends_at_ms : null,
+              remainingSec: Number(res.active.remaining_sec ?? 0),
+            };
+            renderFocusPill();
+          } else if (activeFocusMeta !== null) {
+            activeFocusMeta = null;
+            setLiveActivity(null);
+          }
+        })
+        .catch(() => {});
+    };
+    pollFocus();
+    const focusPollId = window.setInterval(pollFocus, 30_000);
+    const focusTickId = window.setInterval(() => {
+      if (activeFocusMeta?.status === "running") renderFocusPill();
+    }, 1000);
     const onOnline = () => {
       if (settings.hudWifi) showToast("Wi-Fi Connected", false);
     };
@@ -590,6 +638,9 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
     return () => {
+      focusPollAlive = false;
+      window.clearInterval(focusPollId);
+      window.clearInterval(focusTickId);
       unlistenHud();
       unlistenNotify();
       unlistenVol();

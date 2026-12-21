@@ -29,6 +29,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
+import { livingApi, type ContextTokenSummaryResponse, type PromptShortcut } from "@/lib/livingApi";
 import { cn } from "@/lib/utils";
 import type { ChatContextSelection, ChatDraft } from "@/types/nexus";
 
@@ -201,6 +202,79 @@ export const ChatComposer = React.memo(function ChatComposer({
   const [attachments, setAttachments] = React.useState<DraftAttachment[]>([]);
   const [draggingOver, setDraggingOver] = React.useState(false);
   const prefersReducedMotion = usePrefersReducedMotion();
+  const [liveCtx, setLiveCtx] = React.useState<ContextTokenSummaryResponse["tokens"] | null>(null);
+  const [promptsOpen, setPromptsOpen] = React.useState(false);
+  const [promptChips, setPromptChips] = React.useState<PromptShortcut[]>([]);
+
+  React.useEffect(() => {
+    if (typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent)) return;
+    let alive = true;
+    const loadMeta = () => {
+      void livingApi
+        .getContextSummary()
+        .then((res) => {
+          if (alive && res.ok) setLiveCtx(res.tokens);
+        })
+        .catch(() => {});
+      void livingApi
+        .getPrompts()
+        .then((res) => {
+          if (alive && res.ok) setPromptChips(res.prompts);
+        })
+        .catch(() => {});
+    };
+    loadMeta();
+    const timer = window.setInterval(loadMeta, 60_000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  React.useEffect(() => {
+    const onSeed = (ev: Event) => {
+      const text = (ev as CustomEvent<string>).detail;
+      if (typeof text === "string" && text.trim()) {
+        setDraft(text.trim());
+        window.requestAnimationFrame(() => textareaRef.current?.focus());
+      }
+    };
+    window.addEventListener("aoi:seed-chat-prompt", onSeed);
+    return () => window.removeEventListener("aoi:seed-chat-prompt", onSeed);
+  }, [setDraft, textareaRef]);
+
+  React.useEffect(() => {
+    const onKey = (ev: KeyboardEvent) => {
+      if (!ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+      const t = ev.target as HTMLElement | null;
+      const isTyping =
+        t instanceof HTMLInputElement ||
+        t instanceof HTMLTextAreaElement ||
+        t instanceof HTMLSelectElement ||
+        Boolean(t?.isContentEditable);
+      if (isTyping) return;
+      if (ev.key === "1") {
+        ev.preventDefault();
+        onToggleMemory();
+      } else if (ev.key === "2") {
+        ev.preventDefault();
+        onTogglePulse();
+      } else if (ev.key === "3") {
+        ev.preventDefault();
+        onToggleGraph();
+      } else if (ev.key === "4") {
+        ev.preventDefault();
+        onToggleTasks();
+      } else if (ev.key.toLowerCase() === "m" && onChangeResponseMode && !isStreaming) {
+        ev.preventDefault();
+        const order: ReadonlyArray<"simple" | "auto" | "thinking"> = ["simple", "auto", "thinking"];
+        const idx = order.indexOf(responseMode ?? "auto");
+        onChangeResponseMode(order[(idx + 1) % order.length]);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isStreaming, onChangeResponseMode, onToggleGraph, onToggleMemory, onTogglePulse, onToggleTasks, responseMode]);
   const consumedDraftIdRef = React.useRef<string | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
@@ -599,6 +673,9 @@ export const ChatComposer = React.memo(function ChatComposer({
                           <p className="mt-1 text-[11px] leading-snug text-[var(--text-secondary)]">
                             {opt.title}
                           </p>
+                          <p className="mt-1 font-mono text-[9.5px] text-[var(--text-muted)]">
+                            Cycle: <kbd className="rounded border border-[var(--border-default)] px-1">Alt+M</kbd>
+                          </p>
                         </TooltipContent>
                       </Tooltip>
                     );
@@ -619,6 +696,9 @@ export const ChatComposer = React.memo(function ChatComposer({
                   [
                     {
                       id: "memory",
+                      shortcut: "Alt+1",
+                      liveLabel: liveCtx?.memory?.label,
+                      liveState: liveCtx?.memory?.state,
                       label: "Memory FTS5",
                       subtitle: "SQLite full-text recall of learned rules, notes & memories",
                       tag: "DB",
@@ -647,6 +727,9 @@ export const ChatComposer = React.memo(function ChatComposer({
                     },
                     {
                       id: "pulse",
+                      shortcut: "Alt+2",
+                      liveLabel: liveCtx?.pulse?.label,
+                      liveState: liveCtx?.pulse?.state,
                       label: "Live Pulse",
                       subtitle: "Real-time VPS metrics, host telemetry & service health",
                       tag: "LIVE",
@@ -676,6 +759,9 @@ export const ChatComposer = React.memo(function ChatComposer({
                     },
                     {
                       id: "graph",
+                      shortcut: "Alt+3",
+                      liveLabel: liveCtx?.graph?.label,
+                      liveState: liveCtx?.graph?.state,
                       label: "Causal Graph",
                       subtitle: "Multi-hop causal edges & linked concept graph context",
                       tag: "MAP",
@@ -700,6 +786,9 @@ export const ChatComposer = React.memo(function ChatComposer({
                     },
                     {
                       id: "tasks",
+                      shortcut: "Alt+4",
+                      liveLabel: liveCtx?.tasks?.label,
+                      liveState: liveCtx?.tasks?.state,
                       label: "PocketDock",
                       subtitle: "Active tasks, deadlines & schedules synced from PocketDock",
                       tag: "OPS",
@@ -796,6 +885,20 @@ export const ChatComposer = React.memo(function ChatComposer({
                               )}
                             />
                             <span className="whitespace-nowrap">{pill.label}</span>
+                            {pill.liveLabel && (
+                              <span
+                                className={cn(
+                                  "rounded px-1 py-0.5 font-mono text-[9px] font-bold leading-none",
+                                  pill.liveState === "degraded" || pill.liveState === "unavailable"
+                                    ? "bg-[var(--memphis-coral)] text-white"
+                                    : pill.active
+                                      ? "bg-[var(--surface-2)] text-[var(--text-secondary)]"
+                                      : "text-[var(--text-muted)] opacity-60",
+                                )}
+                              >
+                                {pill.liveLabel}
+                              </span>
+                            )}
                             <span
                               className={cn(
                                 "hidden items-center transition-opacity min-[1440px]:inline-flex",
@@ -837,6 +940,10 @@ export const ChatComposer = React.memo(function ChatComposer({
                         </div>
                         <p className="mt-1 text-[11px] leading-snug text-[var(--text-secondary)]">
                           {pill.subtitle}
+                        </p>
+                        <p className="mt-1 font-mono text-[9.5px] text-[var(--text-muted)]">
+                          Shortcut: <kbd className="rounded border border-[var(--border-default)] px-1">{pill.shortcut}</kbd>
+                          {pill.liveState ? ` · ${pill.liveState}` : ""}
                         </p>
                       </TooltipContent>
                     </Tooltip>
@@ -1009,6 +1116,58 @@ export const ChatComposer = React.memo(function ChatComposer({
               e.target.value = "";
             }}
           />
+
+          <button
+            type="button"
+            onClick={() => setPromptsOpen((v) => !v)}
+            disabled={isStreaming}
+            aria-label="Saved prompt shortcuts"
+            title="Recurring Prompt Chips (Morning Brief, Skripsi Critique, VPS Check)"
+            className="hidden size-10 shrink-0 items-center justify-center rounded-lg border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-2)] text-[var(--text-primary)] shadow-[2px_2px_0_var(--memphis-shadow)] transition-all duration-150 hover:-translate-x-[1px] hover:-translate-y-[1px] hover:bg-[var(--memphis-lavender)] hover:text-[#171717] active:translate-x-[1px] active:translate-y-[1px] active:shadow-none disabled:opacity-45 sm:inline-flex"
+          >
+            <StickyNote className="size-4" strokeWidth={2} />
+          </button>
+
+          {promptsOpen && (
+            <div
+              role="menu"
+              aria-label="Recurring prompt shortcuts"
+              className="absolute bottom-full left-0 z-40 mb-2 w-72 rounded-[10px] border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] p-2 shadow-[var(--shadow-memphis-md)]"
+            >
+              <div className="mb-1.5 flex items-center justify-between px-1">
+                <span className="font-mono text-[10px] font-bold uppercase tracking-wider text-[var(--text-secondary)]">
+                  Prompt Chips
+                </span>
+                <button type="button" onClick={() => setPromptsOpen(false)} className="text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)]">
+                  Close
+                </button>
+              </div>
+              <div className="space-y-1">
+                {(promptChips.length
+                  ? promptChips
+                  : [
+                      { id: "d1", label: "Morning Brief", prompt: "Give me a crisp Morning Brief: today's overdue & upcoming reminders, active deadlines, weather/commute notes, and my highest-leverage next step.", description: "Schedule, deadlines & priority" },
+                      { id: "d2", label: "Skripsi Critique", prompt: "Review my latest skripsi progress or notes I paste next. Identify logical gaps, weak claims, missing citations, and concrete revision steps.", description: "Thesis argument critique" },
+                      { id: "d3", label: "VPS Check", prompt: "Check live AOI service health, Live Pulse telemetry, recent worker/scheduler errors, and memory status.", description: "Live server health & telemetry" },
+                    ]
+                ).map((pc) => (
+                  <button
+                    key={pc.id}
+                    type="button"
+                    onClick={() => {
+                      setDraft(pc.prompt);
+                      setPromptsOpen(false);
+                      window.requestAnimationFrame(() => textareaRef.current?.focus());
+                    }}
+                    className="w-full rounded-[6px] border border-[var(--border-default)] bg-[var(--bg-base)] px-2.5 py-1.5 text-left transition-colors hover:border-[var(--memphis-ink-border)] hover:bg-[var(--surface-2)]"
+                  >
+                    <div className="font-display text-xs font-bold text-[var(--text-primary)]">{pc.label}</div>
+                    <div className="truncate text-[10.5px] text-[var(--text-secondary)]">{pc.description}</div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           <button
             type="button"

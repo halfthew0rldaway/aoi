@@ -74,6 +74,20 @@ class ReminderUpdateRequest(BaseModel):
     source_interface: str = Field(default="web", max_length=32)
 
 
+class ReminderUndoRequest(BaseModel):
+    previous_state: str = Field(default="due", max_length=24)
+    expected_revision: int | None = Field(default=None, ge=1)
+    via: str = Field(default="web", max_length=32)
+
+
+class ReminderPresentationOverrideRequest(BaseModel):
+    motion_profile: str | None = Field(default=None, max_length=32)
+    sound_cue: str | None = Field(default=None, max_length=24)
+    silent: bool | None = None
+    shake_repeats: int | None = Field(default=None, ge=0, le=4)
+    via: str = Field(default="web", max_length=32)
+
+
 class ReminderAckRequest(BaseModel):
     via: str = Field(default="web", max_length=32)
     expected_revision: int | None = Field(default=None, ge=1)
@@ -1204,6 +1218,10 @@ def build_router(ctx: AppContext) -> APIRouter:
             raise HTTPException(status_code=404, detail=f"Saved view '{view_id}' not found")
         return {"ok": True, "deleted": True, "view_id": view_id}
 
+    @router.get("/api/reminders/missed-summary", dependencies=[Depends(require_auth)])
+    async def get_missed_summary(since_ms: int = Query(..., ge=0)) -> dict[str, Any]:
+        return _get_service(ctx).get_missed_while_away(since_ms=since_ms)
+
     @router.get("/api/reminders/{reminder_id}", dependencies=[Depends(require_auth)])
     async def get_reminder(
         reminder_id: str,
@@ -1257,6 +1275,36 @@ def build_router(ctx: AppContext) -> APIRouter:
                 "current": exc.current,
             },
         )
+
+    @router.post("/api/reminders/{reminder_id}/undo", dependencies=[Depends(require_auth)], response_model=None)
+    async def undo_reminder(reminder_id: str, body: ReminderUndoRequest) -> dict[str, Any] | JSONResponse:
+        try:
+            return _get_service(ctx).undo_reminder_action(
+                reminder_id,
+                previous_state=body.previous_state,
+                expected_revision=body.expected_revision,
+                via=body.via,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except RevisionConflictError as exc:
+            return _conflict_response(exc)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.post("/api/reminders/{reminder_id}/presentation", dependencies=[Depends(require_auth)])
+    async def set_reminder_presentation(
+        reminder_id: str,
+        body: ReminderPresentationOverrideRequest,
+    ) -> dict[str, Any]:
+        try:
+            return _get_service(ctx).set_presentation_override(
+                reminder_id,
+                body.model_dump(exclude_none=True, exclude={"via"}),
+                via=body.via,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @router.post("/api/reminders/{reminder_id}/ack", dependencies=[Depends(require_auth)], response_model=None)
     async def ack_reminder(reminder_id: str, body: ReminderAckRequest | None = None) -> dict[str, Any] | JSONResponse:

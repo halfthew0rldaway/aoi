@@ -199,6 +199,18 @@ def build_notification_presentation(
         if settings.get("sound_enabled") is False:
             profile["sound_cue"] = "none"
 
+    # Per-reminder validated presentation override (never bypasses safety or critical policy)
+    rem_ov = meta.get("presentation_override")
+    if isinstance(rem_ov, dict):
+        if rem_ov.get("silent") is True:
+            profile["sound_cue"] = "none"
+        if rem_ov.get("motion_profile") in ("none", "fade", "slide", "pulse", "shake_medium", "shake_strong"):
+            profile["motion_profile"] = rem_ov["motion_profile"]
+        if isinstance(rem_ov.get("shake_repeats"), int):
+            profile["shake_repeats"] = max(0, min(4, rem_ov["shake_repeats"]))
+        if rem_ov.get("sound_cue") in ("none", "soft", "chime", "alert", "urgent"):
+            profile["sound_cue"] = rem_ov["sound_cue"]
+
     notif_id = str(meta.get("active_notification_id") or f"notif-{rid}-r{rev}")
     actionable = (state not in NON_ACTIONABLE_STATES) and not dismissed and not bool(reminder.get("muted"))
     available_actions: list[str] = (

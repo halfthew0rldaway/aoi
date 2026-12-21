@@ -39,6 +39,7 @@ import {
 import { getSavedVoiceConfig } from "@/components/chat/useFridayVoice";
 import type { ReminderSyncController } from "@/hooks/useReminderSync";
 import { nexusApi } from "@/lib/api";
+import { livingApi, type MissedSummaryResponse } from "@/lib/livingApi";
 import { PROTOCOL_META } from "@/lib/humanize";
 import { cn } from "@/lib/utils";
 import type {
@@ -192,6 +193,37 @@ export function TopBar({
       : "unsupported",
   );
   const [speakingBrief, setSpeakingBrief] = React.useState(false);
+  const [missedSummary, setMissedSummary] = React.useState<MissedSummaryResponse | null>(null);
+
+  // Surface a single grouped "Missed While Away" card when returning after >= 15 min offline
+  React.useEffect(() => {
+    if (typeof window === "undefined" || (typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent))) {
+      return;
+    }
+    const key = "aoi.lastSeenAt.v1";
+    const now = Date.now();
+    try {
+      const prev = Number(window.localStorage.getItem(key) || "0");
+      if (prev > 0 && now - prev >= 15 * 60_000) {
+        void livingApi
+          .getMissedSummary(prev)
+          .then((res) => {
+            if (res.ok && res.total > 0) setMissedSummary(res);
+          })
+          .catch(() => {});
+      }
+      window.localStorage.setItem(key, String(now));
+    } catch {
+      // ignore storage failures
+    }
+    const saveSeen = () => {
+      try {
+        window.localStorage.setItem(key, String(Date.now()));
+      } catch {}
+    };
+    window.addEventListener("pagehide", saveSeen);
+    return () => window.removeEventListener("pagehide", saveSeen);
+  }, []);
 
   const handleRequestDesktopNotif = async () => {
     if (typeof window === "undefined" || !("Notification" in window)) return;
@@ -548,6 +580,32 @@ export function TopBar({
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="w-80 p-2">
             {/* Active / Due Canonical Reminders */}
+            {missedSummary && missedSummary.total > 0 && (
+              <div className="mb-2 rounded-lg border-2 border-[var(--memphis-mustard)] bg-[var(--bg-base)] p-2.5 text-[11px]">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-display font-bold text-[var(--text-primary)]">
+                    Missed While Away ({missedSummary.total})
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setMissedSummary(null)}
+                    className="font-mono text-[9.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+                <ul className="mt-1.5 space-y-1">
+                  {missedSummary.items.slice(0, 3).map((mi) => (
+                    <li key={mi.id} className="flex items-center justify-between gap-2">
+                      <span className="truncate text-[var(--text-primary)]">{mi.title}</span>
+                      <span className="shrink-0 font-mono text-[9px] uppercase text-[var(--text-secondary)]">
+                        {mi.lifecycle_state.replace("_", " ")}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             {reminderSync && (
               <div className="mb-1.5">
                 <div className="flex items-center justify-between px-1 py-1">

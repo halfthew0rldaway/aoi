@@ -2,6 +2,7 @@ import * as React from "react";
 import { Activity, ArrowUpRight, Calendar, Compass, Layers, Radar, RefreshCw, Sliders } from "lucide-react";
 
 import { ActivityCityCard } from "@/components/situation/ActivityCityCard";
+import { LivingOSPanel } from "@/components/situation/LivingOSPanel";
 import { CampusCommutePanel } from "@/components/situation/CampusCommutePanel";
 import { NodeInspectorDrawer } from "@/components/situation/NodeInspectorDrawer";
 import { ComputeMeshPanel } from "@/components/situation/ComputeMeshPanel";
@@ -521,15 +522,18 @@ export function SituationView({
 
               <EditorialSection
                 index="03"
-                title="Daily Activity City"
-                subtitle="One day. One building. Recorded daily research, knowledge, and automation cadence."
+                title="Living Personal OS & Activity City"
+                subtitle="Event Fabric, Focus sessions, verified Activity City, Momentum, Knowledge Connections & Weekly Receipts."
               >
-                <ActivityCityCard
-                  embedded
-                  days={activityDays}
-                  title="Daily Activity City"
-                  subtitle="One day. One building. Recorded daily research, knowledge, and automation cadence."
-                />
+                <LivingOSPanel />
+                <div className="mt-4">
+                  <ActivityCityCard
+                    embedded
+                    days={activityDays}
+                    title="Daily Worker & System Cadence"
+                    subtitle="Background research, knowledge, and automation cadence."
+                  />
+                </div>
               </EditorialSection>
             </div>
 

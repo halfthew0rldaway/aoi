@@ -542,6 +542,21 @@ async def run_persistent_scheduler_loop(ctx: AppContext) -> None:
                     await asyncio.to_thread(briefing_engine.deliver_briefing, "daily", send_fn=_tg_post)
                 if b_prefs.get("weekly_enabled") and day3 == b_prefs.get("weekly_day") and hm == b_prefs.get("weekly_time"):
                     await asyncio.to_thread(briefing_engine.deliver_briefing, "weekly", send_fn=_tg_post)
+                # Sunday 20:00 deduplicated Weekly Receipts Digest (reuses existing loop, zero new daemon)
+                if day3 == "sun" and hm == "20:00":
+                    try:
+                        from api.routes_living_os import get_living_services as _get_living
+
+                        _, _, _pi = _get_living(ctx)
+                        await asyncio.to_thread(
+                            _pi.deliver_weekly_receipt_telegram,
+                            send_fn=_tg_post,
+                            reminder_service=rem_svc,
+                            token_ledger=getattr(ctx, "token_ledger", None),
+                            tz_name=b_prefs.get("timezone") or "Asia/Jakarta",
+                        )
+                    except Exception as _rec_exc:
+                        logger.warning("Weekly receipts Telegram delivery error: %s", _rec_exc)
             notif_eng = getattr(ctx, "notification_intel", None)
             if notif_eng is None:
                 notif_eng = NotificationIntelligenceEngine(

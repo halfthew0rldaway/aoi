@@ -374,6 +374,7 @@ class ReminderService:
         self._listeners_lock = threading.Lock()
         self._resolve_hooks: list[Callable[[str], None]] = []
         self._channel_presence: dict[str, dict[str, Any]] = {}
+        self._event_fabric: Any | None = None
         if auto_init:
             self.ensure_schema()
         if scheduler is not None:
@@ -813,6 +814,7 @@ class ReminderService:
         }
 
     def _notify_listeners(self, event: dict[str, Any]) -> None:
+        self._emit_to_fabric(event)
         with self._listeners_lock:
             listeners = list(self._listeners)
         for cb, _kind in listeners:
@@ -1956,6 +1958,220 @@ class ReminderService:
             """,
             (key, reminder_id, action, _json_dumps(result), ts_ms),
         )
+
+    def attach_event_fabric(self, event_fabric: Any) -> None:
+        """Attach the shared AOI Event Fabric so reminder actions emit canonical lifecycle events."""
+        self._event_fabric = event_fabric
+
+    def _emit_to_fabric(self, event_dict: dict[str, Any]) -> None:
+        ef = getattr(self, "_event_fabric", None)
+        if ef is None:
+            return
+        et_map = {
+            "created": "reminder.created",
+            "updated": "reminder.updated",
+            "completed": "reminder.completed",
+            "acknowledged": "reminder.acknowledged",
+            "dismissed": "reminder.dismissed",
+            "snoozed": "reminder.snoozed",
+            "rescheduled": "reminder.rescheduled",
+            "cancelled": "reminder.cancelled",
+            "undone": "reminder.undone",
+        }
+        mapped = et_map.get(str(event_dict.get("event_type") or ""))
+        rid = str(event_dict.get("reminder_id") or "")
+        if not mapped or not rid:
+            return
+        rem = (event_dict.get("payload") or {}).get("reminder") or {}
+        try:
+            ef.publish(
+                event_type=mapped,
+                source=str(event_dict.get("source_interface") or "reminders"),
+                entity_type="reminder",
+                entity_id=rid,
+                actor=str(event_dict.get("actor") or "owner"),
+                revision=int(event_dict.get("revision") or 1),
+                context={
+                    "title": rem.get("title") or rid,
+                    "priority": rem.get("priority"),
+                    "lifecycle_state": rem.get("lifecycle_state"),
+                },
+                provenance={"kind": "canonical", "verified": True},
+                occurred_at_ms=int(event_dict.get("created_at_ms") or time.time() * 1000),
+            )
+        except Exception:
+            pass
+
+    def undo_reminder_action(
+        self,
+        reminder_id: str,
+        *,
+        previous_state: str,
+        expected_revision: int | None = None,
+        window_ms: int = 10_000,
+        via: str = "web",
+        now_ms: int | None = None,
+    ) -> dict[str, Any]:
+        """Safely undo an accidental recent Done or Dismiss within the grace window."""
+        self.ensure_schema()
+        ts = now_ms if now_ms is not None else int(time.time() * 1000)
+        safe_prev = previous_state if previous_state in ("scheduled", "due", "notified", "escalating", "snoozed") else "due"
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    f"SELECT {_REMINDER_SELECT_COLS} FROM pos_reminders WHERE id = ?",
+                    (reminder_id,),
+                ).fetchone()
+                if not row:
+                    conn.rollback()
+                    raise KeyError(f"Reminder '{reminder_id}' not found.")
+                current = self._row_to_reminder(row)
+                if expected_revision is not None and int(expected_revision) != int(current["revision"]):
+                    conn.rollback()
+                    raise RevisionConflictError(reminder_id, int(expected_revision), current)
+                last_at = int((current.get("metadata") or {}).get("last_action_at_ms") or current["updated_at_ms"])
+                if ts - last_at > max(5_000, int(window_ms)):
+                    conn.rollback()
+                    raise ValueError("Undo grace window expired.")
+                meta = dict(current.get("metadata") or {})
+                meta.pop("active_notification_dismissed", None)
+                meta["last_action"] = "undone"
+                meta["last_action_at_ms"] = ts
+                meta["last_action_via"] = via
+                new_rev = int(current["revision"]) + 1
+                conn.execute(
+                    """
+                    UPDATE pos_reminders
+                    SET lifecycle_state = ?, completed_at_ms = NULL, acknowledged_at_ms = NULL,
+                        acknowledged_via = NULL, delivery_status = 'pending',
+                        revision = ?, updated_at_ms = ?, last_synced_at_ms = ?, metadata_json = ?
+                    WHERE id = ?
+                    """,
+                    (safe_prev, new_rev, ts, ts, _json_dumps(meta), reminder_id),
+                )
+                updated = self._row_to_reminder(
+                    conn.execute(
+                        f"SELECT {_REMINDER_SELECT_COLS} FROM pos_reminders WHERE id = ?",
+                        (reminder_id,),
+                    ).fetchone()
+                )
+                event = self._emit_event(
+                    conn,
+                    reminder_id=reminder_id,
+                    event_type="undone",
+                    source_interface=via,
+                    actor="owner",
+                    revision=new_rev,
+                    payload={"reminder": updated, "restored_state": safe_prev},
+                    ts_ms=ts,
+                )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+            finally:
+                conn.close()
+        self._notify_listeners(event)
+        return {"ok": True, "reminder": updated, "event": event}
+
+    def set_presentation_override(
+        self,
+        reminder_id: str,
+        override: dict[str, Any],
+        *,
+        via: str = "web",
+    ) -> dict[str, Any]:
+        """Set validated per-reminder visual/sound override without altering global defaults."""
+        self.ensure_schema()
+        allowed_motion = {"default", "none", "fade", "slide", "pulse", "shake_medium", "shake_strong"}
+        allowed_sound = {"default", "none", "soft", "chime", "alert", "urgent"}
+        clean: dict[str, Any] = {}
+        if "motion_profile" in override and str(override["motion_profile"]) in allowed_motion:
+            if override["motion_profile"] != "default":
+                clean["motion_profile"] = str(override["motion_profile"])
+        if "sound_cue" in override and str(override["sound_cue"]) in allowed_sound:
+            if override["sound_cue"] != "default":
+                clean["sound_cue"] = str(override["sound_cue"])
+        if "silent" in override:
+            clean["silent"] = bool(override["silent"])
+        if "shake_repeats" in override and isinstance(override["shake_repeats"], int):
+            clean["shake_repeats"] = max(0, min(4, override["shake_repeats"]))
+        ts = int(time.time() * 1000)
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    f"SELECT {_REMINDER_SELECT_COLS} FROM pos_reminders WHERE id = ?",
+                    (reminder_id,),
+                ).fetchone()
+                if not row:
+                    raise KeyError(f"Reminder '{reminder_id}' not found.")
+                current = self._row_to_reminder(row)
+                meta = dict(current.get("metadata") or {})
+                if clean:
+                    meta["presentation_override"] = clean
+                else:
+                    meta.pop("presentation_override", None)
+                new_rev = int(current["revision"]) + 1
+                conn.execute(
+                    "UPDATE pos_reminders SET metadata_json = ?, revision = ?, updated_at_ms = ? WHERE id = ?",
+                    (_json_dumps(meta), new_rev, ts, reminder_id),
+                )
+                updated = self._row_to_reminder(
+                    conn.execute(
+                        f"SELECT {_REMINDER_SELECT_COLS} FROM pos_reminders WHERE id = ?",
+                        (reminder_id,),
+                    ).fetchone()
+                )
+                event = self._emit_event(
+                    conn,
+                    reminder_id=reminder_id,
+                    event_type="updated",
+                    source_interface=via,
+                    actor="owner",
+                    revision=new_rev,
+                    payload={"reminder": updated, "presentation_override": clean},
+                    ts_ms=ts,
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        self._notify_listeners(event)
+        return {"ok": True, "reminder": updated, "presentation_override": clean}
+
+    def get_missed_while_away(self, *, since_ms: int, now_ms: int | None = None) -> dict[str, Any]:
+        """Return one compact grouped summary of reminders missed since `since_ms` with CURRENT canonical state."""
+        ts = now_ms if now_ms is not None else int(time.time() * 1000)
+        listed = self.list_reminders(view="all", page_size=200)
+        items = listed.get("items") or []
+        missed = []
+        for rem in items:
+            sched = rem.get("scheduled_at_ms")
+            if not isinstance(sched, (int, float)):
+                continue
+            if int(since_ms) <= int(sched) <= ts:
+                state = str(rem.get("lifecycle_state") or "")
+                if state in ("due", "notified", "escalating", "partially_delivered", "delivery_failed", "snoozed", "acknowledged"):
+                    missed.append({
+                        "id": rem["id"],
+                        "title": rem["title"],
+                        "priority": rem["priority"],
+                        "lifecycle_state": state,
+                        "scheduled_at_ms": int(sched),
+                        "actionable": bool((rem.get("notification_presentation") or {}).get("actionable", False)),
+                    })
+        rank = {"critical": 4, "urgent": 3, "high": 2, "normal": 1, "low": 0}
+        missed.sort(key=lambda x: (-rank.get(str(x["priority"]), 0), x["scheduled_at_ms"]))
+        return {
+            "ok": True,
+            "since_ms": int(since_ms),
+            "checked_at_ms": ts,
+            "total": len(missed),
+            "critical_count": sum(1 for x in missed if x["priority"] in ("critical", "urgent")),
+            "items": missed[:15],
+        }
 
     def record_telegram_message_ref(
         self,

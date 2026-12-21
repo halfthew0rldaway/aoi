@@ -4,6 +4,8 @@ import { AlertTriangle, RefreshCw, RotateCcw } from "lucide-react";
 
 import { FridayChatView } from "@/components/chat/FridayChatView";
 import { IncomingNotificationOverlay } from "@/components/reminders/IncomingNotificationOverlay";
+import { ReminderUndoSnackbar, type UndoReminderPayload } from "@/components/reminders/ReminderUndoSnackbar";
+import { livingApi } from "@/lib/livingApi";
 import { CommandPalette } from "@/components/shell/CommandPalette";
 import { DockedMediaPlayer } from "@/components/shell/DockedMediaPlayer";
 import { LeftRail } from "@/components/shell/LeftRail";
@@ -305,6 +307,7 @@ export function App() {
   const [commandPaletteOpen, setCommandPaletteOpen] = React.useState(false);
   const [tokenModalOpen, setTokenModalOpen] = React.useState(false);
   const [shareDraft, setShareDraft] = React.useState<string | null>(null);
+  const [undoItem, setUndoItem] = React.useState<UndoReminderPayload | null>(null);
   const [shareStatus, setShareStatus] = React.useState<string | null>(null);
 
   const [health, setHealth] = React.useState<HealthStatus | null>(null);
@@ -1133,12 +1136,50 @@ export function App() {
         />
         <IncomingNotificationOverlay
           alerts={reminderSync.incomingAlerts}
-          onDone={(id) => reminderSync.completeReminder(id, true)}
+          onDone={async (id) => {
+            const target = reminderSync.reminders.find((r) => r.id === id);
+            await reminderSync.completeReminder(id, true);
+            if (target) {
+              setUndoItem({
+                reminderId: id,
+                title: target.title,
+                action: "done",
+                previousState: target.lifecycle_state,
+                revision: target.revision + 1,
+                expiresAtMs: Date.now() + 5000,
+              });
+            }
+          }}
           onAck={(id) => reminderSync.ackReminder(id)}
           onSnooze={(id, mins) => reminderSync.snoozeReminder(id, mins)}
-          onDismiss={(id) => reminderSync.dismissReminder(id)}
+          onDismiss={async (id) => {
+            const target = reminderSync.reminders.find((r) => r.id === id);
+            await reminderSync.dismissReminder(id);
+            if (target) {
+              setUndoItem({
+                reminderId: id,
+                title: target.title,
+                action: "dismiss",
+                previousState: target.lifecycle_state,
+                revision: target.revision + 1,
+                expiresAtMs: Date.now() + 5000,
+              });
+            }
+          }}
           onDismissLocal={reminderSync.dismissAlertLocally}
           onOpenDetails={() => handleSelectSurface("reminders")}
+        />
+        <ReminderUndoSnackbar
+          item={undoItem}
+          onUndo={async (it) => {
+            await livingApi.undoReminder(it.reminderId, {
+              previous_state: it.previousState,
+              expected_revision: it.revision,
+              via: "web",
+            });
+            await reminderSync.refresh();
+          }}
+          onExpire={() => setUndoItem(null)}
         />
         <DockedMediaPlayer
           onOpenDeck={() => {

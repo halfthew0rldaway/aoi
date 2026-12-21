@@ -238,6 +238,80 @@ export function CommandPalette({
       run: () => void;
     }> = [
       {
+        id: "action-start-focus-45",
+        label: "Start 45m Focus Session",
+        meta: "Deep work timer synced with temp DND",
+        keywords: "focus deep work timer pomodoro skripsi coding",
+        icon: Sparkles,
+        run: () => {
+          void import("@/lib/livingApi").then(({ livingApi }) =>
+            livingApi.startFocus({ title: "Deep Focus", duration_min: 45, dnd_enabled: true, source_interface: "palette" }).catch(() => {}),
+          );
+          onSelectSurface("situation");
+        },
+      },
+      {
+        id: "action-open-living-today",
+        label: "Open Living Personal OS (Today & City)",
+        meta: "Focus, Momentum, Timeline, Connections & Weekly Receipts",
+        keywords: "today momentum activity city timeline receipts connections",
+        icon: Activity,
+        run: () => {
+          onSelectSurface("situation");
+        },
+      },
+      {
+        id: "action-prompt-morning-brief",
+        label: "Run Prompt: Morning Brief",
+        meta: "Seeds Friday Chat with today's brief prompt",
+        keywords: "morning brief prompt digest summary",
+        icon: Sun,
+        run: () => {
+          onSelectSurface("chat");
+          window.setTimeout(() => {
+            window.dispatchEvent(
+              new CustomEvent("aoi:seed-chat-prompt", {
+                detail: "Give me a crisp Morning Brief: today's overdue & upcoming reminders, active deadlines, weather/commute notes, and my highest-leverage next step.",
+              }),
+            );
+          }, 80);
+        },
+      },
+      {
+        id: "action-prompt-skripsi-critique",
+        label: "Run Prompt: Skripsi Critique",
+        meta: "Seeds Friday Chat with thesis critique prompt",
+        keywords: "skripsi thesis critique review prompt",
+        icon: Brain,
+        run: () => {
+          onSelectSurface("chat");
+          window.setTimeout(() => {
+            window.dispatchEvent(
+              new CustomEvent("aoi:seed-chat-prompt", {
+                detail: "Review my latest skripsi progress or notes I paste next. Identify logical gaps, weak claims, missing citations, and concrete revision steps.",
+              }),
+            );
+          }, 80);
+        },
+      },
+      {
+        id: "action-prompt-vps-check",
+        label: "Run Prompt: VPS Check",
+        meta: "Seeds Friday Chat with live health & telemetry check",
+        keywords: "vps check health pulse server diagnostics prompt",
+        icon: Server,
+        run: () => {
+          onSelectSurface("chat");
+          window.setTimeout(() => {
+            window.dispatchEvent(
+              new CustomEvent("aoi:seed-chat-prompt", {
+                detail: "Check live AOI service health, Live Pulse telemetry, recent worker/scheduler errors, and memory status.",
+              }),
+            );
+          }, 80);
+        },
+      },
+      {
         id: "action-open-pinboard",
         label: "Open Session Pinboard",
         meta: "Studio spatial board (local, 0 tokens)",

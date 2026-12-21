@@ -32,6 +32,7 @@ import {
 
 import { PaginationControls } from "@/components/ui/pagination-controls";
 import { ApiAuthError, nexusApi } from "@/lib/api";
+import { livingApi } from "@/lib/livingApi";
 import { cn } from "@/lib/utils";
 import type { ReminderSyncController } from "@/hooks/useReminderSync";
 import type {
@@ -1484,6 +1485,46 @@ export function ReminderCenterView({
                             <span>Cancel Reminder</span>
                           </button>
                         ))}
+                    </div>
+                  </div>
+
+                  {/* Per-Reminder Alert Style Override */}
+                  <div className="rounded-[8px] border-2 border-[var(--memphis-ink-border)] bg-[var(--bg-base)] p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-display text-xs font-bold uppercase tracking-wider text-[var(--text-primary)]">
+                        Alert Style Override
+                      </span>
+                      <select
+                        aria-label="Per-reminder alert motion override"
+                        value={
+                          String(
+                            ((selectedReminder.metadata?.presentation_override as Record<string, unknown> | undefined)?.silent
+                              ? "silent"
+                              : (selectedReminder.metadata?.presentation_override as Record<string, unknown> | undefined)?.motion_profile) ||
+                              "default",
+                          )
+                        }
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          const payload =
+                            v === "silent"
+                              ? { silent: true, motion_profile: "fade", sound_cue: "none" }
+                              : { silent: false, motion_profile: v, sound_cue: "default" };
+                          void livingApi
+                            .setReminderPresentation(selectedReminder.id, payload)
+                            .then(() => Promise.all([loadDetail(selectedReminder.id), reminderSync.refresh()]))
+                            .catch(() => {});
+                        }}
+                        className="h-7 rounded border border-[var(--memphis-ink-border)] bg-[var(--surface-1)] px-2 font-mono text-[10.5px] text-[var(--text-primary)]"
+                      >
+                        <option value="default">Global default</option>
+                        <option value="silent">Silent (no sound, fade)</option>
+                        <option value="fade">Subtle fade</option>
+                        <option value="slide">Slide</option>
+                        <option value="pulse">Pulse</option>
+                        <option value="shake_medium">Medium shake (2×)</option>
+                        <option value="shake_strong">Strong shake (3×)</option>
+                      </select>
                     </div>
                   </div>
 

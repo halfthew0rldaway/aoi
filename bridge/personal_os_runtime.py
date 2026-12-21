@@ -77,6 +77,18 @@ async def run_autonomous_personal_os_cycle(
             await asyncio.to_thread(lifecycle.run_lifecycle_cycle, batch_limit=30)
         except Exception:
             pass
+        # Idempotently sync cached GitHub commits & KULON submissions into AOI Event Fabric
+        try:
+            from event_fabric import AOIEventFabric
+            from focus_engine import FocusSessionEngine
+            from personal_os_intelligence import PersonalOSIntelligence
+
+            ef = AOIEventFabric(connect_fn=personal_os._connect, lock=personal_os._lock, auto_init=True)
+            fe = FocusSessionEngine(connect_fn=personal_os._connect, lock=personal_os._lock, event_fabric=ef, auto_init=True)
+            pi = PersonalOSIntelligence(connect_fn=personal_os._connect, lock=personal_os._lock, event_fabric=ef, focus_engine=fe, auto_init=True)
+            await asyncio.to_thread(pi.sync_external_activity_to_fabric, store=store)
+        except Exception:
+            pass
         ops_engine.finish_automation_run(
             int(run["id"]),
             "ok",
