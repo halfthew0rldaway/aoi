@@ -314,8 +314,8 @@ export const ChatComposer = React.memo(function ChatComposer({
   };
 
   return (
-    <div className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--surface-1)]/80 px-4 py-3 sm:px-6">
-      <div className="mx-auto flex w-full max-w-5xl flex-col gap-2.5">
+    <div className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--surface-1)]/80 px-2.5 py-2 sm:px-4 lg:px-5">
+      <div className="flex w-full flex-col gap-1.5">
         {streamError && (
           <div
             role="alert"
@@ -352,243 +352,6 @@ export const ChatComposer = React.memo(function ChatComposer({
             </button>
           </div>
         )}
-        {/* Expressive Memphis Context Source Tokens */}
-        <TooltipProvider delayDuration={240}>
-          <div
-            role="group"
-            aria-label="Friday context sources"
-            className="flex flex-wrap items-center gap-2"
-          >
-            {(
-              [
-                {
-                  id: "memory",
-                  label: "Memory FTS5",
-                  subtitle: "SQLite full-text recall of learned rules, notes & memories",
-                  tag: "DB",
-                  icon: Database,
-                  active: includeMemory,
-                  toggle: onToggleMemory,
-                  capClass: "bg-[var(--memphis-lavender)] text-[#171717]",
-                  dotClass: "bg-[var(--memphis-lavender)]",
-                  accentColor: "var(--memphis-lavender)",
-                  glyphColor: "text-[#7c5cc4] dark:text-[var(--memphis-lavender)]",
-                  hoverRotate: -1.4,
-                  shapeClass: "rounded-[6px] rounded-tr-[13px]",
-                  accentBarClass: "bottom-0 left-[29px] h-[3px] w-6 rounded-tr-[3px]",
-                  glyph: (
-                    <svg aria-hidden="true" viewBox="0 0 16 6" className="h-1.5 w-3.5 shrink-0 opacity-85">
-                      <path
-                        d="M0 3h4l2-2 2 4 2-2h6"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.6"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                  ),
-                },
-                {
-                  id: "pulse",
-                  label: "Live Pulse",
-                  subtitle: "Real-time VPS metrics, host telemetry & service health",
-                  tag: "LIVE",
-                  icon: Activity,
-                  active: includePulse,
-                  toggle: onTogglePulse,
-                  capClass: "bg-[var(--memphis-teal)] text-[#171717]",
-                  dotClass: "bg-[var(--memphis-teal)]",
-                  accentColor: "var(--memphis-teal)",
-                  glyphColor: "text-[#0f7d6e] dark:text-[var(--memphis-teal)]",
-                  hoverRotate: 1.3,
-                  shapeClass: "rounded-full",
-                  accentBarClass: "bottom-0 left-[38%] h-[3px] w-7 rounded-t-[3px]",
-                  beacon: true,
-                  glyph: (
-                    <svg aria-hidden="true" viewBox="0 0 16 8" className="h-2 w-3.5 shrink-0 opacity-90">
-                      <path
-                        d="M0 4h3.5l1.5-3 2.5 6L9.5 4H16"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="1.6"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                  ),
-                },
-                {
-                  id: "graph",
-                  label: "Causal Graph",
-                  subtitle: "Multi-hop causal edges & linked concept graph context",
-                  tag: "MAP",
-                  icon: Network,
-                  active: includeGraph,
-                  toggle: onToggleGraph,
-                  capClass: "bg-[var(--memphis-cobalt)] text-white",
-                  dotClass: "bg-[var(--memphis-cobalt)]",
-                  accentColor: "var(--memphis-cobalt)",
-                  glyphColor: "text-[#2748b8] dark:text-[#8ea5ff]",
-                  hoverRotate: -1.1,
-                  shapeClass: "rounded-[4px] rounded-bl-[12px] rounded-tr-[12px]",
-                  accentBarClass: "top-0 left-[30px] h-[3px] w-6 rounded-b-[3px]",
-                  glyph: (
-                    <svg aria-hidden="true" viewBox="0 0 14 8" className="h-2 w-3 shrink-0 opacity-90">
-                      <path d="M2 6L7 2L12 6" fill="none" stroke="currentColor" strokeWidth="1.4" />
-                      <circle cx="2" cy="6" r="1.4" fill="currentColor" />
-                      <circle cx="7" cy="2" r="1.4" fill="currentColor" />
-                      <circle cx="12" cy="6" r="1.4" fill="currentColor" />
-                    </svg>
-                  ),
-                },
-                {
-                  id: "tasks",
-                  label: "PocketDock",
-                  subtitle: "Active tasks, deadlines & schedules synced from PocketDock",
-                  tag: "OPS",
-                  icon: CheckSquare,
-                  active: includeTasks,
-                  toggle: onToggleTasks,
-                  capClass: "bg-[var(--memphis-mustard)] text-[#171717]",
-                  dotClass: "bg-[var(--memphis-mustard)]",
-                  accentColor: "var(--memphis-mustard)",
-                  glyphColor: "text-[#9c7a00] dark:text-[var(--memphis-mustard)]",
-                  hoverRotate: 1.5,
-                  shapeClass: "rounded-[8px] rounded-tl-[3px] rounded-br-[3px]",
-                  accentBarClass: "top-0 left-[30px] h-[3px] w-7 rounded-b-[3px]",
-                  glyph: (
-                    <span
-                      aria-hidden="true"
-                      className="inline-flex items-center gap-[2.5px] opacity-90"
-                    >
-                      <span className="size-1 rotate-45 bg-current" />
-                      <span className="size-1 rounded-full bg-current" />
-                    </span>
-                  ),
-                },
-              ] as const
-            ).map((pill) => {
-              const Icon = pill.icon;
-              return (
-                <Tooltip key={pill.id}>
-                  <TooltipTrigger asChild>
-                    <motion.button
-                      type="button"
-                      aria-pressed={pill.active}
-                      data-active={pill.active ? "true" : "false"}
-                      onClick={pill.toggle}
-                      initial={false}
-                      whileHover={
-                        prefersReducedMotion
-                          ? undefined
-                          : { y: -3, rotate: pill.hoverRotate, scale: 1.03 }
-                      }
-                      whileTap={
-                        prefersReducedMotion ? undefined : { y: 1, scale: 0.97, rotate: 0 }
-                      }
-                      transition={{ type: "spring", stiffness: 440, damping: 24, mass: 0.65 }}
-                      className={cn(
-                        "aoi-context-token group relative inline-flex h-[31px] cursor-pointer items-stretch overflow-hidden border-2 p-0 font-display text-[11px] font-bold tracking-[0.01em] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--memphis-mustard)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-base)]",
-                        pill.shapeClass,
-                        pill.active
-                          ? "border-[var(--memphis-ink-border)] bg-[var(--surface-1)] text-[var(--text-primary)]"
-                          : "border-dashed border-[var(--border-strong)]/65 bg-[var(--surface-2)]/45 text-[var(--text-muted)] hover:border-solid hover:border-[var(--memphis-ink-border)] hover:bg-[var(--surface-1)] hover:text-[var(--text-primary)]",
-                      )}
-                    >
-                      {/* Colored Memphis Icon Stamp Cap */}
-                      <span
-                        className={cn(
-                          "aoi-context-cap relative flex w-[27px] shrink-0 items-center justify-center border-r-2 transition-all duration-150",
-                          pill.active
-                            ? cn("border-[var(--memphis-ink-border)]", pill.capClass)
-                            : cn(
-                                "border-dashed border-[var(--border-strong)]/60 bg-[var(--surface-2)] text-[var(--text-muted)] group-hover:border-solid group-hover:border-[var(--memphis-ink-border)]",
-                                pill.id === "graph" ? "group-hover:text-white" : "group-hover:text-[#171717]",
-                              ),
-                        )}
-                        style={
-                          !pill.active
-                            ? ({ "--hover-cap": pill.accentColor } as React.CSSProperties)
-                            : undefined
-                        }
-                      >
-                        <Icon
-                          className={cn(
-                            "size-3.5 transition-transform duration-200",
-                            !prefersReducedMotion && "group-hover:scale-110 group-hover:-rotate-6",
-                          )}
-                          strokeWidth={2.25}
-                        />
-                        {pill.active && "beacon" in pill && pill.beacon && (
-                          <span
-                            aria-hidden="true"
-                            className="aoi-beacon-ring pointer-events-none absolute right-[3px] top-[3px] size-1.5 rounded-full bg-white"
-                          />
-                        )}
-                      </span>
-
-                      {/* Solid Label Plate + Geometric Micro-Ornament */}
-                      <span className="flex items-center gap-1.5 px-2.5 leading-none">
-                        <span
-                          aria-hidden="true"
-                          className={cn(
-                            "relative inline-flex size-[7px] shrink-0 items-center justify-center rounded-full border border-[var(--memphis-ink-border)]/70 transition-colors",
-                            pill.active
-                              ? pill.dotClass
-                              : "bg-transparent group-hover:bg-[var(--text-muted)]/35",
-                          )}
-                        />
-                        <span className="whitespace-nowrap">{pill.label}</span>
-                        <span
-                          className={cn(
-                            "hidden items-center transition-opacity sm:inline-flex",
-                            pill.active ? pill.glyphColor : "text-[var(--text-muted)] opacity-45 group-hover:opacity-80",
-                          )}
-                        >
-                          {pill.glyph}
-                        </span>
-                      </span>
-
-                      {/* Decorative Memphis Accent Edge Strip (positioned on straight edges to avoid corner clipping) */}
-                      {pill.active && (
-                        <span
-                          aria-hidden="true"
-                          className={cn("pointer-events-none absolute", pill.accentBarClass)}
-                          style={{ backgroundColor: pill.accentColor }}
-                        />
-                      )}
-                    </motion.button>
-                  </TooltipTrigger>
-                  <TooltipContent
-                    side="top"
-                    className="max-w-[240px] rounded-[8px] border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] px-3 py-2 text-[var(--text-primary)] shadow-[var(--shadow-memphis-sm)]"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-display text-[11.5px] font-bold">
-                        {pill.label}
-                      </span>
-                      <span
-                        className={cn(
-                          "rounded-[4px] border border-[var(--memphis-ink-border)] px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wider",
-                          pill.active
-                            ? pill.capClass
-                            : "bg-[var(--surface-2)] text-[var(--text-muted)]",
-                        )}
-                      >
-                        {pill.active ? "ON" : "OFF"}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-[11px] leading-snug text-[var(--text-secondary)]">
-                      {pill.subtitle}
-                    </p>
-                  </TooltipContent>
-                </Tooltip>
-              );
-            })}
-          </div>
-        </TooltipProvider>
-
         {attachments.length > 0 && (
           <div className="flex flex-wrap items-end gap-2">
             {attachments.map((att) =>
@@ -678,14 +441,14 @@ export const ChatComposer = React.memo(function ChatComposer({
         )}
 
         <div className="relative">
-          {/* Top Composer Strip: Simple/Auto/Thinking Mode Pill (Left) + Fanned Quick-Action Tabs (Right) */}
-          <div className="pointer-events-none flex items-end justify-between gap-2 px-1 sm:px-3">
+          {/* Top Composer Strip: Mode Deck (Left) + Context Tokens (Center on xl / Top row < xl) + Fanned Quick-Action Cards (Right) */}
+          <div className="pointer-events-none flex flex-wrap items-end justify-between gap-x-3 gap-y-1.5 px-1 sm:px-2 min-[1400px]:flex-nowrap">
             {onChangeResponseMode ? (
               <TooltipProvider delayDuration={260}>
                 <div
                   role="group"
                   aria-label="Friday response depth mode"
-                  className="aoi-mode-deck pointer-events-auto relative z-10 -mb-[2px] inline-flex items-center gap-1 rounded-t-[15px] border-2 border-b-0 border-[var(--memphis-ink-border)] px-1.5 pb-[7px] pt-[6px]"
+                  className="aoi-mode-deck pointer-events-auto relative z-10 order-2 -mb-[2px] inline-flex shrink-0 items-center gap-1 rounded-t-[15px] border-2 border-b-0 border-[var(--memphis-ink-border)] px-1.5 pb-[7px] pt-[6px] min-[1400px]:order-1"
                 >
                   {/* Decorative Milan 1981 Straight-Edge Accent Strips (kept clear of rounded corners) */}
                   <span
@@ -845,8 +608,244 @@ export const ChatComposer = React.memo(function ChatComposer({
             ) : (
               <div />
             )}
+            {/* Expressive Memphis Context Source Tokens */}
+            <TooltipProvider delayDuration={240}>
+              <div
+                role="group"
+                aria-label="Friday context sources"
+                className="pointer-events-auto order-1 flex w-full flex-wrap items-center gap-1.5 pb-1 min-[1400px]:order-2 min-[1400px]:w-auto min-[1400px]:flex-1 min-[1400px]:justify-center min-[1400px]:pb-2 min-[1440px]:gap-2"
+              >
+                {(
+                  [
+                    {
+                      id: "memory",
+                      label: "Memory FTS5",
+                      subtitle: "SQLite full-text recall of learned rules, notes & memories",
+                      tag: "DB",
+                      icon: Database,
+                      active: includeMemory,
+                      toggle: onToggleMemory,
+                      capClass: "bg-[var(--memphis-lavender)] text-[#171717]",
+                      dotClass: "bg-[var(--memphis-lavender)]",
+                      accentColor: "var(--memphis-lavender)",
+                      glyphColor: "text-[#7c5cc4] dark:text-[var(--memphis-lavender)]",
+                      hoverRotate: -1.4,
+                      shapeClass: "rounded-[6px] rounded-tr-[13px]",
+                      accentBarClass: "bottom-0 left-[29px] h-[3px] w-6 rounded-tr-[3px]",
+                      glyph: (
+                        <svg aria-hidden="true" viewBox="0 0 16 6" className="h-1.5 w-3.5 shrink-0 opacity-85">
+                          <path
+                            d="M0 3h4l2-2 2 4 2-2h6"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.6"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      ),
+                    },
+                    {
+                      id: "pulse",
+                      label: "Live Pulse",
+                      subtitle: "Real-time VPS metrics, host telemetry & service health",
+                      tag: "LIVE",
+                      icon: Activity,
+                      active: includePulse,
+                      toggle: onTogglePulse,
+                      capClass: "bg-[var(--memphis-teal)] text-[#171717]",
+                      dotClass: "bg-[var(--memphis-teal)]",
+                      accentColor: "var(--memphis-teal)",
+                      glyphColor: "text-[#0f7d6e] dark:text-[var(--memphis-teal)]",
+                      hoverRotate: 1.3,
+                      shapeClass: "rounded-full",
+                      accentBarClass: "bottom-0 left-[38%] h-[3px] w-7 rounded-t-[3px]",
+                      beacon: true,
+                      glyph: (
+                        <svg aria-hidden="true" viewBox="0 0 16 8" className="h-2 w-3.5 shrink-0 opacity-90">
+                          <path
+                            d="M0 4h3.5l1.5-3 2.5 6L9.5 4H16"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.6"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
+                          />
+                        </svg>
+                      ),
+                    },
+                    {
+                      id: "graph",
+                      label: "Causal Graph",
+                      subtitle: "Multi-hop causal edges & linked concept graph context",
+                      tag: "MAP",
+                      icon: Network,
+                      active: includeGraph,
+                      toggle: onToggleGraph,
+                      capClass: "bg-[var(--memphis-cobalt)] text-white",
+                      dotClass: "bg-[var(--memphis-cobalt)]",
+                      accentColor: "var(--memphis-cobalt)",
+                      glyphColor: "text-[#2748b8] dark:text-[#8ea5ff]",
+                      hoverRotate: -1.1,
+                      shapeClass: "rounded-[4px] rounded-bl-[12px] rounded-tr-[12px]",
+                      accentBarClass: "top-0 left-[30px] h-[3px] w-6 rounded-b-[3px]",
+                      glyph: (
+                        <svg aria-hidden="true" viewBox="0 0 14 8" className="h-2 w-3 shrink-0 opacity-90">
+                          <path d="M2 6L7 2L12 6" fill="none" stroke="currentColor" strokeWidth="1.4" />
+                          <circle cx="2" cy="6" r="1.4" fill="currentColor" />
+                          <circle cx="7" cy="2" r="1.4" fill="currentColor" />
+                          <circle cx="12" cy="6" r="1.4" fill="currentColor" />
+                        </svg>
+                      ),
+                    },
+                    {
+                      id: "tasks",
+                      label: "PocketDock",
+                      subtitle: "Active tasks, deadlines & schedules synced from PocketDock",
+                      tag: "OPS",
+                      icon: CheckSquare,
+                      active: includeTasks,
+                      toggle: onToggleTasks,
+                      capClass: "bg-[var(--memphis-mustard)] text-[#171717]",
+                      dotClass: "bg-[var(--memphis-mustard)]",
+                      accentColor: "var(--memphis-mustard)",
+                      glyphColor: "text-[#9c7a00] dark:text-[var(--memphis-mustard)]",
+                      hoverRotate: 1.5,
+                      shapeClass: "rounded-[8px] rounded-tl-[3px] rounded-br-[3px]",
+                      accentBarClass: "top-0 left-[30px] h-[3px] w-7 rounded-b-[3px]",
+                      glyph: (
+                        <span
+                          aria-hidden="true"
+                          className="inline-flex items-center gap-[2.5px] opacity-90"
+                        >
+                          <span className="size-1 rotate-45 bg-current" />
+                          <span className="size-1 rounded-full bg-current" />
+                        </span>
+                      ),
+                    },
+                  ] as const
+                ).map((pill) => {
+                  const Icon = pill.icon;
+                  return (
+                    <Tooltip key={pill.id}>
+                      <TooltipTrigger asChild>
+                        <motion.button
+                          type="button"
+                          aria-pressed={pill.active}
+                          data-active={pill.active ? "true" : "false"}
+                          onClick={pill.toggle}
+                          initial={false}
+                          whileHover={
+                            prefersReducedMotion
+                              ? undefined
+                              : { y: -3, rotate: pill.hoverRotate, scale: 1.03 }
+                          }
+                          whileTap={
+                            prefersReducedMotion ? undefined : { y: 1, scale: 0.97, rotate: 0 }
+                          }
+                          transition={{ type: "spring", stiffness: 440, damping: 24, mass: 0.65 }}
+                          className={cn(
+                            "aoi-context-token group relative inline-flex h-[31px] cursor-pointer items-stretch overflow-hidden border-2 p-0 font-display text-[11px] font-bold tracking-[0.01em] focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--memphis-mustard)] focus-visible:ring-offset-1 focus-visible:ring-offset-[var(--bg-base)]",
+                            pill.shapeClass,
+                            pill.active
+                              ? "border-[var(--memphis-ink-border)] bg-[var(--surface-1)] text-[var(--text-primary)]"
+                              : "border-dashed border-[var(--border-strong)]/65 bg-[var(--surface-2)]/45 text-[var(--text-muted)] hover:border-solid hover:border-[var(--memphis-ink-border)] hover:bg-[var(--surface-1)] hover:text-[var(--text-primary)]",
+                          )}
+                        >
+                          {/* Colored Memphis Icon Stamp Cap */}
+                          <span
+                            className={cn(
+                              "aoi-context-cap relative flex w-[27px] shrink-0 items-center justify-center border-r-2 transition-all duration-150",
+                              pill.active
+                                ? cn("border-[var(--memphis-ink-border)]", pill.capClass)
+                                : cn(
+                                    "border-dashed border-[var(--border-strong)]/60 bg-[var(--surface-2)] text-[var(--text-muted)] group-hover:border-solid group-hover:border-[var(--memphis-ink-border)]",
+                                    pill.id === "graph" ? "group-hover:text-white" : "group-hover:text-[#171717]",
+                                  ),
+                            )}
+                            style={
+                              !pill.active
+                                ? ({ "--hover-cap": pill.accentColor } as React.CSSProperties)
+                                : undefined
+                            }
+                          >
+                            <Icon
+                              className={cn(
+                                "size-3.5 transition-transform duration-200",
+                                !prefersReducedMotion && "group-hover:scale-110 group-hover:-rotate-6",
+                              )}
+                              strokeWidth={2.25}
+                            />
+                            {pill.active && "beacon" in pill && pill.beacon && (
+                              <span
+                                aria-hidden="true"
+                                className="aoi-beacon-ring pointer-events-none absolute right-[3px] top-[3px] size-1.5 rounded-full bg-white"
+                              />
+                            )}
+                          </span>
+
+                          {/* Solid Label Plate + Geometric Micro-Ornament */}
+                          <span className="flex items-center gap-1.5 px-2 leading-none min-[1440px]:px-2.5">
+                            <span
+                              aria-hidden="true"
+                              className={cn(
+                                "relative inline-flex size-[7px] shrink-0 items-center justify-center rounded-full border border-[var(--memphis-ink-border)]/70 transition-colors",
+                                pill.active
+                                  ? pill.dotClass
+                                  : "bg-transparent group-hover:bg-[var(--text-muted)]/35",
+                              )}
+                            />
+                            <span className="whitespace-nowrap">{pill.label}</span>
+                            <span
+                              className={cn(
+                                "hidden items-center transition-opacity min-[1440px]:inline-flex",
+                                pill.active ? pill.glyphColor : "text-[var(--text-muted)] opacity-45 group-hover:opacity-80",
+                              )}
+                            >
+                              {pill.glyph}
+                            </span>
+                          </span>
+
+                          {/* Decorative Memphis Accent Edge Strip (positioned on straight edges to avoid corner clipping) */}
+                          {pill.active && (
+                            <span
+                              aria-hidden="true"
+                              className={cn("pointer-events-none absolute", pill.accentBarClass)}
+                              style={{ backgroundColor: pill.accentColor }}
+                            />
+                          )}
+                        </motion.button>
+                      </TooltipTrigger>
+                      <TooltipContent
+                        side="top"
+                        className="max-w-[240px] rounded-[8px] border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] px-3 py-2 text-[var(--text-primary)] shadow-[var(--shadow-memphis-sm)]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-display text-[11.5px] font-bold">
+                            {pill.label}
+                          </span>
+                          <span
+                            className={cn(
+                              "rounded-[4px] border border-[var(--memphis-ink-border)] px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wider",
+                              pill.active
+                                ? pill.capClass
+                                : "bg-[var(--surface-2)] text-[var(--text-muted)]",
+                            )}
+                          >
+                            {pill.active ? "ON" : "OFF"}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[11px] leading-snug text-[var(--text-secondary)]">
+                          {pill.subtitle}
+                        </p>
+                      </TooltipContent>
+                    </Tooltip>
+                  );
+                })}
+              </div>
+            </TooltipProvider>
             <div
-              className="pointer-events-auto relative z-0 -mb-6 hidden items-end -space-x-2.5 pr-1 sm:flex"
+              className="pointer-events-auto relative z-0 order-3 -mb-6 hidden shrink-0 items-end -space-x-2.5 pr-1 sm:flex"
               role="group"
               aria-label="Quick action cards"
             >
