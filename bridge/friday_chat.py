@@ -26,6 +26,7 @@ from adaptive_response import (
     classify_response_intent,
     extract_news_items_from_tool,
     format_block_fence,
+    repair_truncated_news_editorial_fence,
 )
 from chat_execution import ExecutionBudget, ToolResultLedger, TurnLimits, iter_with_deadline, tool_policy_for
 from research_context import ResearchContext
@@ -4157,13 +4158,10 @@ async def stream_friday_chat(
     research_evidence_marker = "[UNTRUSTED TOOL DATA — RESEARCH EVIDENCE ONLY]"
 
     def append_news_evidence(answer: str) -> str:
-        if (
-            voice_mode
-            or not answer.strip()
-            or turn_adaptive_intent["category"] != "news"
-            or ('"news_editorial"' in answer and "```aoi-block" in answer.lower())
-        ):
+        if voice_mode or not answer.strip() or turn_adaptive_intent["category"] != "news":
             return answer
+        if '"news_editorial"' in answer and "```aoi-block" in answer.lower():
+            return repair_truncated_news_editorial_fence(answer, user_message=last_user_msg)
         news_blk = build_news_editorial_from_turn(
             answer,
             retrieved_items=news_tool_items,
@@ -4858,8 +4856,9 @@ async def stream_friday_chat(
                                     full_text = append_news_evidence(full_text)
                                 if full_text != before_weather_evidence:
                                     prior = before_weather_evidence.rstrip()
-                                    weather_suffix = full_text[len(prior):].lstrip() if prior else full_text
-                                    yield ("delta", {"text": "\n\n" + weather_suffix})
+                                    if full_text.startswith(prior):
+                                        weather_suffix = full_text[len(prior):].lstrip() if prior else full_text
+                                        yield ("delta", {"text": "\n\n" + weather_suffix})
                                 mark_unconfirmed_delivery()
                                 if explicit_artifact_request and not artifact_request_complete() and not artifact_records and not artifact_operation_succeeded:
                                     offline_record, offline_reason = await create_deterministic_dummy_label()
@@ -5262,8 +5261,9 @@ async def stream_friday_chat(
                         full_text = append_news_evidence(full_text)
                         if full_text != before_weather_evidence:
                             prior = before_weather_evidence.rstrip()
-                            weather_suffix = full_text[len(prior):].lstrip() if prior else full_text
-                            yield ("delta", {"text": "\n\n" + weather_suffix})
+                            if full_text.startswith(prior):
+                                weather_suffix = full_text[len(prior):].lstrip() if prior else full_text
+                                yield ("delta", {"text": "\n\n" + weather_suffix})
                         if not full_text.strip():
                             last_error = f"Empty completion ({model_id})"
                             if not execution_budget.should_continue(
@@ -5925,8 +5925,9 @@ async def stream_friday_chat(
                     full_text = append_news_evidence(full_text)
                     if full_text != before_weather_evidence:
                         prior = before_weather_evidence.rstrip()
-                        weather_suffix = full_text[len(prior):].lstrip() if prior else full_text
-                        yield ("delta", {"text": "\n\n" + weather_suffix})
+                        if full_text.startswith(prior):
+                            weather_suffix = full_text[len(prior):].lstrip() if prior else full_text
+                            yield ("delta", {"text": "\n\n" + weather_suffix})
                     if explicit_artifact_request and not artifact_request_complete() and not artifact_records and not artifact_operation_succeeded:
                         offline_record, offline_reason = await create_deterministic_dummy_label()
                         if offline_record and offline_record.get("turn_id") == turn_id:

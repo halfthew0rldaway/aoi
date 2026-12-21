@@ -8,6 +8,7 @@ import {
   parseValidatedAdaptiveBlock,
   type PinnableCardPayload,
 } from "@/components/chat/AdaptiveResponseBlocks";
+import { tryRecoverTruncatedNewsBlock } from "@/components/chat/editorial/validate";
 import {
   normalizePreviewKind,
   type PreviewArtifact,
@@ -456,7 +457,9 @@ export const MessageContent = React.memo(function MessageContent({
               );
             }
             if (lang === "aoi-block" && !isStreaming) {
-              const validated = parseValidatedAdaptiveBlock(rawText);
+              const validated =
+                parseValidatedAdaptiveBlock(rawText) ??
+                tryRecoverTruncatedNewsBlock(rawText);
               if (validated) {
                 return (
                   <AdaptiveBlockView

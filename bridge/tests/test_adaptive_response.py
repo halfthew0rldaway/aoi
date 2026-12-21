@@ -14,6 +14,7 @@ from adaptive_response import (
     compose_adaptive_tool_block,
     extract_news_items_from_tool,
     format_block_fence,
+    repair_truncated_news_editorial_fence,
 )
 from ui_block_cache import ALLOWLISTED_BLOCK_TYPES, extract_aoi_blocks
 
@@ -262,3 +263,62 @@ def test_casual_chat_never_triggers_news_editorial_directive() -> None:
     assert classify_response_intent("halo apa kabar")["category"] == "general"
     assert classify_response_intent("halo apa kabar")["should_render_rich"] is False
     assert classify_response_intent("apa itu HTTP?")["preferred_block"] == "plain_prose"
+
+
+def test_repair_truncated_news_editorial_fence_salvages_voyager_cut_mid_sources() -> None:
+    truncated = '''Gw udah nyisir beberapa kanal berita buat hari ini.
+
+```aoi-block
+{
+  "type": "news_editorial",
+  "version": 1,
+  "language": "id",
+  "editionLabel": "NEWS / TECHNOLOGY EDITION",
+  "headline": "OpenAI Buka Program Voyager",
+  "summary": "Ringkasan berita teknologi.",
+  "topics": ["AI", "Chips"],
+  "accessNote": "Semua item berasal dari snippet pencarian.",
+  "heroStory": {
+    "title": "OpenAI Luncurkan Program Voyager",
+    "source": "CNBC",
+    "date": "21 Desember 2026",
+    "url": "https://www.cnbc.com/2026/12/21/openai-launches-voyager.html",
+    "whyItMatters": "Akses terbatas ke model terkuat.",
+    "impact": "Tier kurasi jadi norma.",
+    "statusText": "Baru diumumkan hari ini.",
+    "evidenceKind": "confirmed",
+    "accessLevel": "snippet"
+  },
+  "stories": [
+    {
+      "title": "Anthropic Batasi Model Opus",
+      "source": "TechCrunch",
+      "date": "21 Desember 2026",
+      "url": "https://techcrunch.com/2026/12/21/anthropic-opus",
+      "whyItMatters": "Membatasi riset pretraining.",
+      "impact": "Dampak pada ekosistem AI terbuka.",
+      "statusText": "Masih berkembang",
+      "evidenceKind": "analysis",
+      "accessLevel": "snippet"
+    }
+  ],
+  "timeline": [
+    {"when": "21 Des 2026", "title": "Voyager diumumkan", "detail": "Akses awal dibuka."}
+  ],
+  "sources": [
+    {
+      "label": "Bloomberg",
+      "url": "https://news.google.com/rss/articles/CBMitgFBVV95cUxPc1g1SGxNcUlzOX'''
+
+    repaired = repair_truncated_news_editorial_fence(truncated, user_message="berita teknologi hari ini")
+    assert repaired != truncated
+    assert repaired.rstrip().endswith("```")
+    blocks = extract_aoi_blocks(repaired)
+    assert len(blocks) == 1
+    blk = blocks[0]
+    assert blk["type"] == "news_editorial"
+    assert blk["heroStory"]["title"] == "OpenAI Luncurkan Program Voyager"
+    assert len(blk["stories"]) == 1
+    assert len(blk["timeline"]) == 1
+    assert len(blk["sources"]) == 2
+    assert repaired.startswith("Gw udah nyisir beberapa kanal berita")

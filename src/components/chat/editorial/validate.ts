@@ -160,6 +160,46 @@ function cleanStory(row: unknown): NewsStoryItem | null {
   };
 }
 
+/**
+ * Salvage a truncated `news_editorial` JSON payload (e.g. an output-capped live turn
+ * cut off mid-`sources[]` or mid-URL) by trimming back to the last complete section
+ * and re-running full strict schema validation & URL sanitization.
+ */
+export function tryRecoverTruncatedNewsBlock(rawJson: string): NewsEditorialBlock | null {
+  if (!rawJson.includes('"news_editorial"')) return null;
+  const tryParse = (candidate: string): NewsEditorialBlock | null => {
+    try {
+      const parsed = JSON.parse(candidate) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== "object" || parsed.type !== "news_editorial") return null;
+      const validated = parseNewEditorialBlock(parsed);
+      return validated?.type === "news_editorial" ? validated : null;
+    } catch {
+      return null;
+    }
+  };
+
+  for (const key of ["sources", "timeline"] as const) {
+    const idx = rawJson.search(new RegExp(`,\\s*"${key}"\\s*:`));
+    if (idx > 0) {
+      const recovered = tryParse(`${rawJson.slice(0, idx).trimEnd().replace(/,+$/, "")}\n}`);
+      if (recovered) return recovered;
+    }
+  }
+
+  const storiesStart = rawJson.search(/"stories"\s*:\s*\[/);
+  if (storiesStart !== -1) {
+    let cursor = rawJson.length;
+    for (let i = 0; i < 12; i += 1) {
+      const brace = rawJson.lastIndexOf("}", cursor - 1);
+      if (brace <= storiesStart) break;
+      const recovered = tryParse(`${rawJson.slice(0, brace + 1).trimEnd().replace(/,+$/, "")}]}`);
+      if (recovered) return recovered;
+      cursor = brace;
+    }
+  }
+  return null;
+}
+
 export function parseNewEditorialBlock(parsed: Record<string, unknown>): NewEditorialBlock | null {
   switch (parsed.type) {
     case "news_editorial": {

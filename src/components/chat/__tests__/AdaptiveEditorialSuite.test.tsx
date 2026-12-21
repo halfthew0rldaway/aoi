@@ -388,4 +388,40 @@ describe("Adaptive Editorial Response Suite", () => {
     await waitFor(() => expect(screen.getByTestId("news-editorial-card")).toBeInTheDocument(), { timeout: 5000 });
     expect(screen.getByText(/Server Batam normal/i)).toBeInTheDocument();
   });
+
+  it("recovers and renders a truncated unclosed Voyager-style news_editorial aoi-block instead of raw code", async () => {
+    const truncatedMessage = [
+      "Gw udah nyisir beberapa kanal berita buat hari ini.",
+      "",
+      "```aoi-block",
+      "{",
+      '  "type": "news_editorial",',
+      '  "version": 1,',
+      '  "language": "id",',
+      '  "headline": "OpenAI Buka Program Voyager",',
+      '  "accessNote": "Semua item berasal dari snippet pencarian.",',
+      '  "heroStory": {',
+      '    "title": "OpenAI Luncurkan Program Voyager",',
+      '    "source": "CNBC",',
+      '    "date": "21 Desember 2026",',
+      '    "url": "https://www.cnbc.com/2026/12/21/openai-voyager.html",',
+      '    "whyItMatters": "Akses awal terbatas.",',
+      '    "impact": "Tier berbayar jadi norma.",',
+      '    "statusText": "Baru diumumkan hari ini.",',
+      '    "evidenceKind": "confirmed",',
+      '    "accessLevel": "snippet"',
+      "  },",
+      '  "stories": [',
+      '    { "title": "Anthropic Rem Model Opus", "source": "TechCrunch", "url": "https://techcrunch.com/opus", "accessLevel": "snippet" }',
+      "  ],",
+      '  "timeline": [{ "when": "21 Des 2026", "title": "Voyager dirilis" }],',
+      '  "sources": [{ "label": "Bloomberg", "url": "https://news.google.com/rss/articles/CBMitgFBVV95cUx',
+    ].join("\n");
+
+    render(<MessageContent content={truncatedMessage} />);
+    await waitFor(() => expect(screen.getByTestId("news-editorial-card")).toBeInTheDocument(), { timeout: 5000 });
+    expect(screen.getByRole("heading", { name: "OpenAI Luncurkan Program Voyager" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Anthropic Rem Model Opus" })).toBeInTheDocument();
+    expect(screen.queryByText(/Copy code/i)).not.toBeInTheDocument();
+  });
 });

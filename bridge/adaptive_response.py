@@ -558,16 +558,17 @@ def build_system_health_block(
 
 NEWS_EDITORIAL_PROMPT_DIRECTIVE = (
     "NEWS EDITORIAL FORMAT (ACTIVE FOR THIS TURN): You are composing a Digital Technology Newsroom briefing. "
-    "Output ONE ```aoi-block JSON fence of type `news_editorial` using ONLY verified retrieved sources, exact dates, "
-    "and real https:// URLs from tool results — NEVER fabricate headlines, images, dates, or full-article claims. "
-    "Required shape: "
+    "Output ONE compact single-line (no pretty indentation) ```aoi-block JSON fence of type `news_editorial` "
+    "using ONLY verified retrieved sources, exact dates, and real https:// URLs from tool results — "
+    "NEVER fabricate headlines, images, dates, or full-article claims. "
+    "Required shape (do NOT emit a top-level `sources` array — AOI builds the Sources ledger automatically "
+    "from heroStory, stories, and extraSources, keeping output compact so JSON never truncates): "
     '{"type":"news_editorial","version":1,"language":"id"|"en","editionLabel":"NEWS / TECHNOLOGY EDITION",'
     '"headline":"...","summary":"...","topics":["AI","Chips"],"accessNote":"...honestly state snippet-only if full articles were not fetched...",'
-    '"heroStory":{"title":"...","source":"...","date":"...","url":"https://...","articleTitle":"...","summary":"...","whyItMatters":"...","impact":"...","statusText":"...","evidenceKind":"confirmed"|"analysis"|"allegation"|"speculation","accessLevel":"snippet"|"full_article","imageUrl":"https://..."?,"extraSources":[{"label":"...","url":"https://...","date":"..."}]?},'
+    '"heroStory":{"title":"...","source":"...","date":"...","url":"https://...","summary":"...","whyItMatters":"...","impact":"...","statusText":"...","evidenceKind":"confirmed"|"analysis"|"allegation"|"speculation","accessLevel":"snippet"|"full_article","imageUrl":"https://..."?,"extraSources":[{"label":"...","url":"https://...","date":"..."}]?},'
     '"stories":[...remaining stories using the same item shape...],'
-    '"timeline":[{"when":"...","title":"...","detail":"...","source":"...","url":"https://..."}]?,'
-    '"sources":[{"label":"...","url":"https://...","date":"...","articleTitle":"...","accessLevel":"snippet"|"full_article"}]}. '
-    "Keep any text outside the ```aoi-block fence brief (1 short honest disclaimer if snippets only — do NOT repeat the numbered list in prose)."
+    '"timeline":[{"when":"...","title":"...","detail":"..."}]?}. '
+    "Keep text outside the ```aoi-block fence to 1 short honest disclaimer if snippets only — always close the fence with ``` and do NOT repeat the numbered list in prose."
 )
 
 
@@ -1016,6 +1017,83 @@ def build_news_editorial_from_turn(
 def format_block_fence(block: dict[str, Any]) -> str:
     """Serialize a validated block into a clean `aoi-block` Markdown fence."""
     return "```aoi-block\n" + json.dumps(block, ensure_ascii=False, separators=(",", ":")) + "\n```"
+
+
+def _recover_truncated_news_json(raw: str) -> dict[str, Any] | None:
+    """Recover a truncated `news_editorial` JSON payload by trimming back to the last complete section."""
+    if not raw or '"news_editorial"' not in raw:
+        return None
+    for key in ("sources", "timeline"):
+        m = re.search(rf',\s*"{key}"\s*:', raw)
+        if m:
+            candidate = raw[: m.start()].rstrip().rstrip(",") + "\n}"
+            try:
+                parsed = json.loads(candidate)
+                if isinstance(parsed, dict) and parsed.get("type") == "news_editorial":
+                    return parsed
+            except (json.JSONDecodeError, TypeError):
+                pass
+    stories_m = re.search(r'"stories"\s*:\s*\[', raw)
+    if stories_m:
+        search_from = stories_m.end()
+        pos = len(raw)
+        for _ in range(12):
+            brace = raw.rfind("}", search_from, pos)
+            if brace == -1:
+                break
+            candidate = raw[: brace + 1].rstrip().rstrip(",") + "]}"
+            try:
+                parsed = json.loads(candidate)
+                if isinstance(parsed, dict) and parsed.get("type") == "news_editorial":
+                    return parsed
+            except (json.JSONDecodeError, TypeError):
+                pos = brace
+    return None
+
+
+def repair_truncated_news_editorial_fence(
+    reply_text: str,
+    *,
+    user_message: str = "",
+) -> str:
+    """If a `news_editorial` `aoi-block` fence is unclosed or truncated, salvage & normalize it."""
+    text = str(reply_text or "")
+    fence_m = re.search(r"```aoi-block[ \t]*\n", text, re.IGNORECASE)
+    if not fence_m:
+        return text
+    body_start = fence_m.end()
+    close_m = re.search(r"\n?```", text[body_start:])
+    raw = text[body_start : body_start + close_m.start()] if close_m else text[body_start:]
+    if '"news_editorial"' not in raw:
+        return text
+    if close_m:
+        try:
+            parsed = json.loads(raw.strip())
+            if isinstance(parsed, dict) and parsed.get("type") == "news_editorial" and parsed.get("heroStory"):
+                return text
+        except (json.JSONDecodeError, TypeError):
+            pass
+    recovered = _recover_truncated_news_json(raw)
+    if not recovered or not isinstance(recovered.get("heroStory"), dict):
+        return text
+    items = [recovered["heroStory"]] + [
+        s for s in (recovered.get("stories") or []) if isinstance(s, dict)
+    ]
+    rebuilt = build_news_editorial_block(
+        items,
+        title=str(recovered.get("headline") or ""),
+        user_message=user_message,
+        edition_label=str(recovered.get("editionLabel") or ""),
+        access_note=str(recovered.get("accessNote") or ""),
+        topics=[str(t) for t in (recovered.get("topics") or []) if isinstance(t, str)],
+        timeline=[t for t in (recovered.get("timeline") or []) if isinstance(t, dict)] or None,
+    )
+    if rebuilt is None:
+        return text
+    prefix = text[: fence_m.start()].rstrip()
+    suffix = text[body_start + close_m.end() :].lstrip() if close_m else ""
+    parts = [p for p in (prefix, format_block_fence(rebuilt), suffix) if p]
+    return "\n\n".join(parts)
 
 
 def compose_adaptive_tool_block(
