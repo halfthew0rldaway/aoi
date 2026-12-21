@@ -910,3 +910,87 @@
     animation: aoiNotifFadeIn 120ms ease-out both !important;
   }
 }
+
+/* Expressive Memphis Mode Deck & Context Source Tokens (ChatComposer scoped) */
+@keyframes aoiBeaconRing {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.72;
+  }
+  70% {
+    transform: scale(2.05);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(2.05);
+    opacity: 0;
+  }
+}
+
+@keyframes aoiSparkShimmer {
+  0%, 100% {
+    transform: rotate(0deg) scale(1);
+    opacity: 0.85;
+  }
+  50% {
+    transform: rotate(12deg) scale(1.12);
+    opacity: 1;
+  }
+}
+
+.aoi-beacon-ring {
+  animation: aoiBeaconRing 2.1s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.aoi-spark-shimmer {
+  animation: aoiSparkShimmer 3.2s ease-in-out infinite;
+}
+
+.aoi-mode-deck {
+  background-color: var(--surface-1);
+  background-image: radial-gradient(
+    color-mix(in srgb, var(--memphis-ink-border) 22%, transparent) 1px,
+    transparent 1px
+  );
+  background-size: 7px 7px;
+  box-shadow: 3px 0 0 var(--memphis-shadow), -2px -2px 0 color-mix(in srgb, var(--memphis-mustard) 14%, transparent);
+}
+
+.aoi-context-token {
+  transition:
+    box-shadow 170ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 170ms ease,
+    background-color 170ms ease,
+    color 170ms ease;
+}
+
+.aoi-context-token[data-active="true"] {
+  box-shadow: 2.5px 2.5px 0 var(--memphis-shadow);
+}
+
+.aoi-context-token[data-active="true"]:hover:not(:disabled) {
+  box-shadow: 4.5px 4.5px 0 var(--memphis-shadow);
+}
+
+.aoi-context-token[data-active="true"]:active:not(:disabled) {
+  box-shadow: 0.5px 0.5px 0 var(--memphis-shadow);
+}
+
+.aoi-context-token[data-active="false"]:hover:not(:disabled) {
+  box-shadow: 3px 3px 0 var(--memphis-shadow);
+}
+
+.aoi-context-token[data-active="false"]:hover:not(:disabled) .aoi-context-cap {
+  background-color: var(--hover-cap);
+}
+
+.aoi-context-token[data-active="false"]:active:not(:disabled) {
+  box-shadow: 0.5px 0.5px 0 var(--memphis-shadow);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aoi-beacon-ring,
+  .aoi-spark-shimmer {
+    animation: none !important;
+  }
+}
