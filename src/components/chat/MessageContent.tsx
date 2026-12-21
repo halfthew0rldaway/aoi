@@ -76,8 +76,8 @@ function CodeBlock({
   };
 
   return (
-    <div className="my-3.5 overflow-hidden rounded-xl border border-[var(--border-default)]/80 bg-[#090b10] shadow-md">
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-2)]/90 px-3.5 py-2">
+    <div className="my-3.5 overflow-hidden rounded-xl border-2 border-[var(--memphis-ink-border)] bg-[var(--code-bg)] shadow-[3px_3px_0_var(--memphis-shadow)]">
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--surface-2)] px-3.5 py-2">
         <div className="flex items-center gap-2">
           <span className="font-mono text-xs font-medium lowercase text-[var(--text-primary)]">
             {language || "code"}
@@ -110,7 +110,7 @@ function CodeBlock({
             className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 text-xs text-[var(--text-secondary)] transition-colors duration-150 hover:border-[var(--border-default)] hover:text-[var(--text-primary)]"
           >
             {copied ? (
-              <Check className="size-3.5 text-[#4ade80]" strokeWidth={1.5} />
+              <Check className="size-3.5 text-[var(--status-success)]" strokeWidth={1.5} />
             ) : (
               <Copy className="size-3.5" strokeWidth={1.5} />
             )}
@@ -119,7 +119,7 @@ function CodeBlock({
         </div>
       </div>
       <pre
-        className={`max-h-[480px] overflow-auto p-4 font-mono text-[12.5px] leading-6 text-[#e4e4e7] ${
+        className={`max-h-[480px] overflow-auto p-4 font-mono text-[12.5px] leading-6 text-[var(--text-primary)] ${
           wrapLines ? "whitespace-pre-wrap break-words" : "whitespace-pre"
         }`}
       >
@@ -145,9 +145,9 @@ function MediaEmbedCard({
   const isPinned = Boolean(player?.queue.some((q) => q.id === item.id));
 
   return (
-    <article className="group flex flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[#0e0f14] transition-all duration-200 hover:border-[var(--accent-signal)]/45">
+    <article className="group flex flex-col overflow-hidden rounded-2xl border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] shadow-[3px_3px_0_var(--memphis-shadow)] transition-transform duration-200 hover:-translate-y-0.5">
       {!collapsed && (
-        <div className="relative bg-[#07080c]">
+        <div className="relative bg-[var(--surface-inset)]">
           {playing || !item.thumbnailUrl ? (
             <div className="p-2">
               <MediaEmbedFrame item={item} variant="card" />
@@ -165,12 +165,12 @@ function MediaEmbedCard({
                 loading="lazy"
                 className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
               />
-              <div className="absolute inset-0 bg-gradient-to-t from-[#09090b]/85 via-black/20 to-black/25" />
-              <span className="absolute left-3 top-3 rounded-full border border-white/15 bg-black/65 px-2.5 py-0.5 font-mono text-[10px] tracking-wide text-[#93c5fd] backdrop-blur-sm">
+              <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-black/15 to-black/20" />
+              <span className="absolute left-3 top-3 rounded-full border border-[var(--memphis-ink-border)] bg-[var(--surface-1)]/92 px-2.5 py-0.5 font-mono text-[10px] font-semibold tracking-wide text-[var(--text-primary)] backdrop-blur-sm">
                 {item.label}
               </span>
               <span className="absolute inset-0 flex items-center justify-center">
-                <span className="inline-flex size-12 items-center justify-center rounded-full border border-white/25 bg-[var(--bg-base)]/80 text-white shadow-xl backdrop-blur-md transition-transform duration-200 group-hover:scale-110 group-hover:border-[var(--accent-soft)] group-hover:bg-[var(--accent-signal)]/90">
+                <span className="inline-flex size-12 items-center justify-center rounded-full border-2 border-[var(--memphis-ink-border)] bg-[var(--memphis-mustard)] text-[#171717] shadow-[3px_3px_0_#171717] transition-transform duration-200 group-hover:scale-110">
                   <Play className="ml-0.5 size-5 fill-current" strokeWidth={1.5} />
                 </span>
               </span>
@@ -213,7 +213,7 @@ function MediaEmbedCard({
                 className={
                   isPinned
                     ? "inline-flex h-6 items-center gap-1 rounded-md border border-[var(--accent-signal)]/60 bg-[var(--accent-muted)] px-2 text-[10.5px] font-medium text-[var(--accent-soft)]"
-                    : "inline-flex h-6 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-white/[0.02] px-2 text-[10.5px] text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)]"
+                    : "inline-flex h-6 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--surface-2)] px-2 text-[10.5px] text-[var(--text-secondary)] hover:border-[var(--memphis-ink-border)] hover:text-[var(--text-primary)]"
                 }
               >
                 <Pin className="size-2.5" strokeWidth={1.5} />
@@ -234,7 +234,7 @@ function MediaEmbedCard({
                   })
                 }
                 aria-label={`Pin ${item.title} to Pinboard`}
-                className="inline-flex h-6 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-white/[0.02] px-2 text-[10.5px] text-[var(--text-secondary)] hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)]"
+                className="inline-flex h-6 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--surface-2)] px-2 text-[10.5px] text-[var(--text-secondary)] hover:border-[var(--memphis-ink-border)] hover:text-[var(--text-primary)]"
               >
                 <span>Board</span>
               </button>
@@ -345,7 +345,7 @@ export const MessageContent = React.memo(function MessageContent({
           ),
           li: ({ children }) => <li className="leading-[1.65]">{children}</li>,
           blockquote: ({ children }) => (
-            <blockquote className="max-w-[92ch] rounded-r-lg border-l-2 border-[var(--accent-soft)]/70 bg-white/[0.025] px-4 py-2.5 text-[13.5px] italic leading-relaxed text-[var(--text-secondary)]">
+            <blockquote className="max-w-[92ch] rounded-r-lg border-l-2 border-[var(--accent-soft)]/70 bg-[var(--surface-2)]/55 px-4 py-2.5 text-[13.5px] italic leading-relaxed text-[var(--text-secondary)]">
               {children}
             </blockquote>
           ),

@@ -4206,13 +4206,28 @@ async def stream_friday_chat(
         if incomplete_other:
             sections.append("I couldn't complete the requested " + " and ".join(incomplete_other) + " checks.")
 
-        completed_other = [
-            label_by_tool.get(name, name.replace("_", " "))
-            for name in sorted(completed - {"check_commute_weather"})
-        ]
-        if completed_other:
+        completed_other_keys = sorted(completed - {"check_commute_weather"})
+        remaining_other_labels: list[str] = []
+        for name in completed_other_keys:
+            if name == "check_all_devices_health":
+                try:
+                    raw_probe = read_result_evidence.get(name)
+                    parsed_probe = json.loads(raw_probe) if isinstance(raw_probe, str) else raw_probe
+                    if isinstance(parsed_probe, dict):
+                        from adaptive_response import build_system_health_block, format_block_fence
+
+                        health_blk = build_system_health_block(parsed_probe, last_user_msg)
+                        if health_blk is not None:
+                            sections.append(
+                                f"**{health_blk['headline']}**\n\n{format_block_fence(health_blk)}"
+                            )
+                            continue
+                except Exception as _health_fb_exc:
+                    logger.debug("system_health fallback formatting skipped: %s", _health_fb_exc)
+            remaining_other_labels.append(label_by_tool.get(name, name.replace("_", " ")))
+        if remaining_other_labels:
             sections.append(
-                "I retrieved the requested " + " and ".join(completed_other)
+                "I retrieved the requested " + " and ".join(remaining_other_labels)
                 + " data, but couldn't produce a grounded summary for it."
             )
         return "\n\n".join(sections) or "I couldn't complete the requested live checks in this turn."

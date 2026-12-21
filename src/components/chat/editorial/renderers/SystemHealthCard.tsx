@@ -81,7 +81,20 @@ function NodeTopologyMap({
 
       {/* Hub node */}
       {hub && (
-        <g onClick={() => onSelect(0)} style={{ cursor: "pointer" }}>
+        <g
+          role="button"
+          tabIndex={0}
+          aria-label={`Select hub node ${hub.name} (${hub.status})`}
+          aria-pressed={selectedIdx === 0}
+          onClick={() => onSelect(0)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              onSelect(0);
+            }
+          }}
+          className="cursor-pointer focus:outline-none focus-visible:opacity-90"
+        >
           <circle
             cx={cx}
             cy={cy}
@@ -119,7 +132,21 @@ function NodeTopologyMap({
                 ? "#16A995"
                 : "#7A6982";
         return (
-          <g key={`n-${node.name}-${i}`} onClick={() => onSelect(idx)} style={{ cursor: "pointer" }}>
+          <g
+            key={`n-${node.name}-${i}`}
+            role="button"
+            tabIndex={0}
+            aria-label={`Select node ${node.name} (${node.status})`}
+            aria-pressed={selectedIdx === idx}
+            onClick={() => onSelect(idx)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                onSelect(idx);
+              }
+            }}
+            className="cursor-pointer focus:outline-none focus-visible:opacity-90"
+          >
             <circle
               cx={x}
               cy={y}

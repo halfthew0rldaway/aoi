@@ -1,5 +1,7 @@
+import * as React from "react";
 import { ExternalLink, Newspaper, Pin, Radio } from "lucide-react";
 
+import { fridayCharacterController } from "@/character/controller";
 import type { PinnableCardPayload } from "@/components/chat/AdaptiveResponseBlocks";
 import {
   FollowUpChips,
@@ -39,6 +41,11 @@ export function NewsEditorialCard({
   const hero = block.heroStory;
   const heroBadge = evidenceBadge(hero.evidenceKind, lang);
   const allCount = 1 + (block.stories?.length ?? 0);
+  const [heroImgFailed, setHeroImgFailed] = React.useState(false);
+
+  React.useEffect(() => {
+    setHeroImgFailed(false);
+  }, [hero.imageUrl]);
 
   return (
     <RichResponseShell category="news" ariaLabel={block.headline} testId="news-editorial-card">
@@ -70,12 +77,13 @@ export function NewsEditorialCard({
         {/* Lead Hero Story */}
         <div className={cn("flex flex-col justify-between gap-4 p-4 sm:p-5 xl:p-6", block.stories.length > 0 && "lg:col-span-7")}>
           <div className="space-y-3">
-            {hero.imageUrl && (
+            {hero.imageUrl && !heroImgFailed && (
               <div className="overflow-hidden rounded-xl border-2 border-[var(--memphis-ink-border)] bg-[var(--bg-base)] shadow-[3px_3px_0_var(--memphis-shadow)]">
                 <img
                   src={hero.imageUrl}
                   alt={hero.title}
                   loading="lazy"
+                  onError={() => setHeroImgFailed(true)}
                   className="aspect-[16/8] w-full object-cover"
                 />
               </div>
@@ -168,9 +176,37 @@ export function NewsEditorialCard({
             </div>
             {block.stories.map((story, idx) => {
               const badge = evidenceBadge(story.evidenceKind, lang);
+              const articleId = `news-ed:${block.headline}:${idx}:${story.url || story.title}`;
               return (
                 <article
                   key={`${story.title}-${idx}`}
+                  onMouseEnter={(e) => {
+                    const r = e.currentTarget.getBoundingClientRect();
+                    fridayCharacterController.dispatchEvent({
+                      type: "article.hover_enter",
+                      article: {
+                        id: articleId,
+                        title: story.title,
+                        summary: story.summary || block.summary || "",
+                        source: story.source,
+                        url: story.url,
+                        rect: {
+                          left: r.left,
+                          top: r.top,
+                          right: r.right,
+                          bottom: r.bottom,
+                          width: r.width,
+                          height: r.height,
+                        },
+                      },
+                    });
+                  }}
+                  onMouseLeave={() => {
+                    fridayCharacterController.dispatchEvent({
+                      type: "article.hover_leave",
+                      articleId,
+                    });
+                  }}
                   className="flex items-start gap-3 p-3.5 transition-colors hover:bg-[var(--surface-2)]/55"
                 >
                   <span className="font-editorial text-[24px] leading-none text-[#F04432]">

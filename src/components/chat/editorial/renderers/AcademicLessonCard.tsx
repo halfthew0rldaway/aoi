@@ -36,6 +36,25 @@ export function AcademicLessonCard({
   const tabIdPrefix = React.useId();
 
   const currentCard = block.flashcards?.[cardIdx];
+  const quizTotal = block.quiz?.length ?? 0;
+  const quizAnsweredCount = Object.keys(answers).length;
+  const quizCorrectCount = (block.quiz ?? []).reduce(
+    (sum, q, qi) => sum + (answers[qi] === q.answerIndex ? 1 : 0),
+    0,
+  );
+
+  const handleFlashcardKeyDown = (e: React.KeyboardEvent) => {
+    if (!block.flashcards?.length) return;
+    if (e.key === "ArrowLeft" && cardIdx > 0) {
+      e.preventDefault();
+      setCardIdx((i) => Math.max(0, i - 1));
+      setFlipped(false);
+    } else if (e.key === "ArrowRight" && cardIdx < block.flashcards.length - 1) {
+      e.preventDefault();
+      setCardIdx((i) => Math.min(block.flashcards!.length - 1, i + 1));
+      setFlipped(false);
+    }
+  };
 
   return (
     <RichResponseShell category="academic" ariaLabel={block.title} testId="academic-lesson-card">
@@ -136,7 +155,7 @@ export function AcademicLessonCard({
 
       {/* Interactive Flashcards */}
       {tab === "flashcards" && currentCard && (
-        <div className="space-y-3 p-4 sm:p-5">
+        <div className="space-y-3 p-4 sm:p-5" onKeyDown={handleFlashcardKeyDown}>
           <div className="flex items-center justify-between font-mono text-[11px] text-[var(--text-muted)]">
             <span className="inline-flex items-center gap-1.5">
               <Layers className="size-3.5" />
@@ -145,10 +164,14 @@ export function AcademicLessonCard({
             <span>{flipped ? (lang === "id" ? "Jawaban" : "Answer") : (lang === "id" ? "Pertanyaan" : "Prompt")}</span>
           </div>
           <motion.button
+            key={`${cardIdx}-${flipped ? "back" : "front"}`}
             type="button"
             onClick={() => setFlipped((f) => !f)}
             aria-pressed={flipped}
-            whileTap={reduced ? undefined : { scale: 0.99 }}
+            initial={reduced ? false : { opacity: 0.7, scale: 0.985 }}
+            animate={{ opacity: 1, scale: 1 }}
+            transition={{ duration: 0.16, ease: "easeOut" }}
+            whileTap={reduced ? undefined : { scale: 0.98 }}
             className="flex min-h-[150px] w-full flex-col items-center justify-center gap-2 rounded-2xl border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-2)] p-6 text-center shadow-[4px_4px_0_var(--memphis-shadow)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-signal)]"
           >
             <span className="font-editorial text-[24px] leading-snug text-[var(--text-primary)]">
@@ -189,6 +212,23 @@ export function AcademicLessonCard({
       {/* Self-Check Practice Quiz */}
       {tab === "quiz" && hasQuiz && (
         <div className="space-y-3 p-4 sm:p-5">
+          {quizAnsweredCount > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--surface-2)]/65 px-3.5 py-2 text-[12px]">
+              <span className="font-mono-tabular font-semibold text-[var(--text-primary)]">
+                {lang === "id"
+                  ? `Skor: ${quizCorrectCount}/${quizTotal} benar (${quizAnsweredCount}/${quizTotal} dijawab)`
+                  : `Score: ${quizCorrectCount}/${quizTotal} correct (${quizAnsweredCount}/${quizTotal} answered)`}
+              </span>
+              <button
+                type="button"
+                onClick={() => setAnswers({})}
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--surface-1)] px-2.5 py-1 font-mono text-[10.5px] font-semibold text-[var(--text-secondary)] hover:border-[var(--memphis-ink-border)] hover:text-[var(--text-primary)]"
+              >
+                <RotateCw className="size-3" />
+                <span>{lang === "id" ? "Ulang Kuis" : "Reset Quiz"}</span>
+              </button>
+            </div>
+          )}
           {block.quiz!.map((q, qi) => {
             const chosen = answers[qi];
             const answered = chosen != null;

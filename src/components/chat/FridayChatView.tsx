@@ -1466,7 +1466,7 @@ export function FridayChatView({
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* Floating Sculpted Studio Top Dock */}
         <header className="flex shrink-0 items-center justify-between gap-2 px-3 py-2 sm:px-5">
-          <div className="floating-studio-dock flex min-w-0 flex-1 items-center justify-between gap-2 rounded-2xl px-2.5 py-1.5">
+          <div className="floating-studio-dock flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2 rounded-2xl px-2.5 py-1.5 lg:flex-nowrap">
           <div className="flex min-w-0 items-center gap-2">
             <button
               type="button"
@@ -1523,7 +1523,7 @@ export function FridayChatView({
             </div>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5 lg:shrink-0 lg:flex-nowrap lg:gap-2">
             <div className="inline-flex h-8 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-0.5 text-[11px]">
               <button
                 type="button"

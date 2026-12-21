@@ -187,6 +187,35 @@ No overlapping libraries were added; `recharts` was avoided inside chat cards to
   - `DiagnosticReportCard` & `TravelItineraryCard`: handle empty `causes` or empty `days` cleanly when other sections exist.
 - **Verification (kept local — uncommitted, unpushed, undeployed):**
   - Backend pytest: `71 passed in 1.59s` across `test_universal_adaptability.py` (incl. end-to-end `stream_friday_chat` regression for `"Cek Waluya aja"` fresh + stale empty-synthesis), `test_editorial_weather_intelligence.py`, `test_weather_intelligence.py`, `test_adaptive_response.py`, `test_ui_block_cache.py`.
-  - Pre-existing unrelated failures noted in `bridge/tests/test_budget_and_pairing.py`: 3 assertions failing from earlier commits (`_temporal_meta` key mismatch and `check_all_devices_health` including `web_search`/`fetch_webpage`/`hybrid_research`).
-  - Frontend: `npm run typecheck` exited `0`; Vitest `20 passed, 0 failed` (4 files); `npm run build` clean in `6.96s`; `git diff --check` clean.
-  - Live public provider checks verified: `Waluya` (`WIB`, `26.3°C`), `Bandung` (`WIB`, `23.3°C`), `Surabaya` (`WIB`, `25.9°C`), `Denpasar` (`WITA`, `26.1°C`), `Jayapura` (`WIT`, `26.8°C`), `Tokyo` (`Asia/Tokyo`/`JST`), `London` (`Europe/London`/`GMT`), and `Springfield` (`ambiguous`).
+  - Backend pytest: `103 passed in 2.93s` across `test_universal_adaptability.py`, `test_weather_intelligence.py`, `test_editorial_weather_intelligence.py`, `test_adaptive_response.py`, `test_ui_block_cache.py`, and `test_budget_and_pairing.py` (earlier 3 stale assertions in `test_budget_and_pairing.py` were resolved in `574a90e`).
+  - Live public provider checks re-verified (2026-12-21): `Waluya` (`26.5°C`, `GMT+7`), `Bandung` (`24.3°C`, `GMT+7`), `Surabaya` (`26.6°C`, `GMT+7`), `Denpasar` (`26°C`, `GMT+8`), `Jayapura` (`25.9°C`, `GMT+9`), `Tokyo` (`1.6°C`, `GMT+9`), `London` (`7.6°C`, `GMT`), `Springfield` (`ambiguous`), and `ZzzNoSuchCity999` (`unavailable`).
+  - Post-pull hardening (`bridge/friday_chat.py`): upgraded `requested_read_fallback_text()` so a completed `check_all_devices_health` probe emits a grounded `system_health_brief` visual report instead of the generic `"couldn't produce a grounded summary"` apology when synthesis text is empty.
+
+---
+
+## 14. Post-Pull Audit, Theme Cohesion Fixes & Interactive Polish Pass
+
+Following the fast-forward pull at `574a90e`, a full audit inspected every chat renderer, legacy block, schema validator, and rendered 2× Retina screenshot across desktop and mobile viewports:
+
+### Fixed Defects
+1. **Eliminated remaining Bright-Mode dark leaks in chat & legacy blocks:**
+   - `src/components/chat/MessageContent.tsx`: migrated `CodeBlock` (`bg-[#090b10]`, `text-[#e4e4e7]`, `text-[#4ade80]`), `MediaEmbedCard` (`bg-[#0e0f14]`, `bg-[#07080c]`, `bg-white/[0.02]`, `border-white/15`), and `blockquote` (`bg-white/[0.025]`) to semantic Warm Cream / Warm Aubergine tokens (`--code-bg`, `--surface-1`, `--surface-2`, `--surface-inset`, `--memphis-ink-border`, `--status-success`).
+   - `src/components/chat/AdaptiveResponseBlocks.tsx`: migrated all remaining dark-only classes (`bg-[#141218]`, `bg-[#1c1822]`, `bg-[#111116]`, `bg-white/[0.02]`, `bg-white/12`, `border-white/10`, `border-white/[0.11]`, `divide-white/[0.07]`, `divide-white/[0.08]`, `divide-white/[0.06]`, `bg-red-950/35`, `bg-emerald-950/35`) across `code_diff`, `news_digest`, `curated_cards`, `editorial_summary`, and `comparison` to theme-aware tokens.
+2. **Mobile studio header clipping (`390px`):**
+   - `src/components/chat/FridayChatView.tsx`: allowed `.floating-studio-dock` and its right action cluster to wrap cleanly below `lg` (`flex-wrap lg:flex-nowrap`) so `Chat / Pinboard / Deck / Studio / Usage / Engine / Voice` never clip on narrow portrait viewports while preserving the single-row desktop pill and unclipped popovers.
+3. **Flaky lazy-chunk test timeouts:**
+   - `src/components/chat/__tests__/AdaptiveEditorialSuite.test.tsx`: added explicit `{ timeout: 5000 }` on `React.lazy` `waitFor` assertions to eliminate spurious 1000ms timeouts under parallel jsdom load (fixed `academic-lesson-card` and `daily-briefing-card` baseline failures).
+
+### Interactive, Accessibility & Resilience Upgrades
+- **`NewsEditorialCard.tsx`:** Added `onError` graceful fallback hiding broken remote hero images instead of rendering a broken image icon, and connected supporting wire rows to `fridayCharacterController` hover events (`article.hover_enter` / `article.hover_leave`).
+- **`SystemHealthCard.tsx`:** Made SVG `NodeTopologyMap` hub and spoke nodes keyboard-accessible (`role="button"`, `tabIndex={0}`, `aria-label`, `aria-pressed`, `Enter`/`Space` activation).
+- **`AcademicLessonCard.tsx`:** Added flashcard keyboard arrow navigation (`ArrowLeft`/`ArrowRight`), subtle card flip transition, live quiz score counter (`Skor: X/Y benar` / `Score: X/Y correct`), and one-click `Reset Quiz` / `Ulang Kuis`.
+- **`DiagnosticReportCard.tsx`:** Added one-click Copy button with checkmark confirmation on `step.command` blocks, plus live checklist completion progress (`done/total`) with animated teal progress bar.
+- **`TechComparisonCard.tsx`:** Highlighted the leading value per benchmark metric (`Lead` / `Unggul`) honoring `higherIsBetter` (only when values differ across `>= 2` products), with safe clamping for `0` / negative values.
+
+### Verification (Local Only — Uncommitted, Unpushed, Undeployed)
+- **TypeScript (`npx tsc --noEmit`):** 0 errors.
+- **Vitest (`AdaptiveEditorialSuite`, `EditorialWeatherCard`, `UniversalEditorialAdaptability`, `chat`):** All tests passed (including new assertions for broken-image fallback, keyboard node selection, quiz score/reset, checklist progress, and benchmark leader pill).
+- **Backend pytest (`test_adaptive_response.py`, `test_universal_adaptability.py`, `test_editorial_weather_intelligence.py`, `test_ui_block_cache.py`):** 29/29 passed in `3.20s`.
+- **Production build (`npm run build`):** Passed cleanly; all 9 category renderers remain code-split (`5.90–10.64 kB` raw / `1.75–3.24 kB` gzip).
+- **Playwright 2× Retina Visual QA:** Verified `0px` horizontal overflow across `1440×900` Bright, `1440×900` Dark (Warm Aubergine), and `390×844` Mobile Portrait, including full inspection of `NewsEditorialCard`, `TechComparisonCard`, `SystemHealthCard`, `DiagnosticReportCard`, and theme-aware `code_diff`.

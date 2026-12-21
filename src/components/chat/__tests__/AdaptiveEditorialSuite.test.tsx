@@ -63,7 +63,7 @@ describe("Adaptive Editorial Response Suite", () => {
     render(<AdaptiveBlockView block={blk} />);
     await waitFor(() => {
       expect(screen.getByTestId("news-editorial-card")).toBeInTheDocument();
-    });
+    }, { timeout: 5000 });
     expect(screen.getByText("Panel OLED Generasi Baru Dirilis")).toBeInTheDocument();
     expect(screen.getByText("Kenapa ini penting")).toBeInTheDocument();
     expect(screen.getByText("Firmware Baru Monitor 27 inci")).toBeInTheDocument();
@@ -90,9 +90,10 @@ describe("Adaptive Editorial Response Suite", () => {
     render(<AdaptiveBlockView block={blk} />);
     await waitFor(() => {
       expect(screen.getByTestId("tech-comparison-card")).toBeInTheDocument();
-    });
+    }, { timeout: 5000 });
     fireEvent.click(screen.getByRole("tab", { name: "Benchmarks" }));
     expect(screen.getByText("Benchmark")).toBeInTheDocument();
+    expect(screen.getByText("Lead")).toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "Specs" }));
     expect(screen.getByText("QD-OLED")).toBeInTheDocument();
   });
@@ -120,7 +121,7 @@ describe("Adaptive Editorial Response Suite", () => {
     render(<AdaptiveBlockView block={blk} />);
     await waitFor(() => {
       expect(screen.getByTestId("academic-lesson-card")).toBeInTheDocument();
-    });
+    }, { timeout: 5000 });
     fireEvent.click(screen.getByRole("tab", { name: /Flashcards/i }));
     fireEvent.click(screen.getByRole("button", { name: /Syarat bobot sisi/i }));
     expect(screen.getByText("Non-negatif (>= 0).")).toBeInTheDocument();
@@ -128,6 +129,9 @@ describe("Adaptive Editorial Response Suite", () => {
     fireEvent.click(screen.getByRole("tab", { name: /Kuis/i }));
     fireEvent.click(screen.getByRole("button", { name: "Min-Heap Priority Queue" }));
     expect(screen.getByText(/extract-min menjadi O\(log V\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Skor: 1\/1 benar/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Ulang Kuis/i }));
+    expect(screen.queryByText(/Skor:/i)).not.toBeInTheDocument();
   });
 
   it("renders System Health, Project Brief, Finance, Travel, Diagnostic, and Daily Briefing", async () => {
@@ -149,7 +153,8 @@ describe("Adaptive Editorial Response Suite", () => {
     render(<AdaptiveBlockView block={health} onSendPrompt={onSend} />);
     await waitFor(() => {
       expect(screen.getByTestId("system-health-card")).toBeInTheDocument();
-    });
+    }, { timeout: 5000 });
+    fireEvent.keyDown(screen.getByRole("button", { name: /Select node Fedora/i }), { key: "Enter" });
     fireEvent.click(screen.getByRole("button", { name: "Jalankan Friday Doctor" }));
     expect(onSend).toHaveBeenCalledWith("Jalankan Friday Doctor");
     cleanup();
@@ -169,7 +174,7 @@ describe("Adaptive Editorial Response Suite", () => {
     render(<AdaptiveBlockView block={project} />);
     await waitFor(() => {
       expect(screen.getByTestId("project-brief-card")).toBeInTheDocument();
-    });
+    }, { timeout: 5000 });
     cleanup();
 
     const diag = parseValidatedAdaptiveBlock(
@@ -187,8 +192,9 @@ describe("Adaptive Editorial Response Suite", () => {
     render(<AdaptiveBlockView block={diag} />);
     await waitFor(() => {
       expect(screen.getByTestId("diagnostic-report-card")).toBeInTheDocument();
-    });
+    }, { timeout: 5000 });
     fireEvent.click(screen.getByRole("button", { name: /GET \/api\/health returns 200/i }));
+    expect(screen.getByText(/1\/1 selesai/i)).toBeInTheDocument();
     cleanup();
 
     const brief = parseValidatedAdaptiveBlock(
@@ -202,12 +208,36 @@ describe("Adaptive Editorial Response Suite", () => {
     render(<AdaptiveBlockView block={brief} />);
     await waitFor(() => {
       expect(screen.getByTestId("daily-briefing-card")).toBeInTheDocument();
-    });
+    }, { timeout: 5000 });
   });
 
   it("hides partial aoi-block JSON during streaming for any category", () => {
     render(<MessageContent content={'Halo Bleu!\n\n```aoi-block\n{"type":"news_editorial"'} isStreaming />);
     expect(screen.getByText(/Halo Bleu!/i)).toBeInTheDocument();
     expect(screen.queryByText(/news_editorial/)).not.toBeInTheDocument();
+  });
+
+  it("hides broken hero image gracefully in NewsEditorialCard", async () => {
+    const blk = parseValidatedAdaptiveBlock(
+      JSON.stringify({
+        type: "news_editorial",
+        language: "en",
+        headline: "Broken Image Test",
+        heroStory: {
+          title: "Remote Img Story",
+          source: "TestWire",
+          imageUrl: "https://example.invalid/missing.jpg",
+          evidenceKind: "confirmed",
+        },
+        stories: [],
+      }),
+    )!;
+    render(<AdaptiveBlockView block={blk} />);
+    await waitFor(() => {
+      expect(screen.getByTestId("news-editorial-card")).toBeInTheDocument();
+    }, { timeout: 5000 });
+    const img = screen.getByRole("img", { name: "Remote Img Story" });
+    fireEvent.error(img);
+    expect(screen.queryByRole("img", { name: "Remote Img Story" })).not.toBeInTheDocument();
   });
 });

@@ -570,7 +570,7 @@ export function AdaptiveBlockView({
 
         {block.meta && block.meta.length > 0 && (
           <div
-            className="grid divide-y divide-white/[0.07] border-b border-[var(--border-subtle)] sm:divide-x sm:divide-y-0"
+            className="grid divide-y divide-[var(--border-subtle)] border-b border-[var(--border-subtle)] sm:divide-x sm:divide-y-0"
             style={{ gridTemplateColumns: `repeat(${Math.min(block.meta.length, 3)}, minmax(0, 1fr))` }}
           >
             {block.meta.map((m, idx) => (
@@ -613,7 +613,7 @@ export function AdaptiveBlockView({
         </div>
 
         {block.highlights && block.highlights.length > 0 && (
-          <div className="grid grid-cols-1 divide-y divide-white/[0.07] border-t border-[var(--border-subtle)] sm:grid-cols-2 sm:divide-x sm:divide-y-0">
+          <div className="grid grid-cols-1 divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)] sm:grid-cols-2 sm:divide-x sm:divide-y-0">
             {block.highlights.map((hl, idx) => (
               <div key={idx} className="flex items-start gap-2.5 px-4 py-3 text-xs">
                 <Sparkles className="mt-0.5 size-3.5 shrink-0 text-[var(--editorial-warm)]" strokeWidth={1.5} />
@@ -667,7 +667,7 @@ export function AdaptiveBlockView({
           )}
         </div>
 
-        <div className="divide-y divide-white/[0.08] rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] lg:col-span-8">
+        <div className="divide-y divide-[var(--border-subtle)] rounded-xl border border-[var(--border-default)] bg-[var(--surface-1)] lg:col-span-8">
           {block.items.map((item, idx) => {
             const articleId = `news:${block.title}:${idx}:${item.url || item.title}`;
             return (
@@ -700,7 +700,7 @@ export function AdaptiveBlockView({
                   articleId,
                 });
               }}
-              className="flex items-start justify-between gap-3 p-3.5 transition-colors hover:bg-white/[0.02]"
+              className="flex items-start justify-between gap-3 p-3.5 transition-colors hover:bg-[var(--surface-2)]/60"
             >
               <div className="min-w-0 flex-1 space-y-1">
                 <div className="flex flex-wrap items-center gap-1.5 font-mono text-[10.5px] text-[var(--text-muted)]">
@@ -755,7 +755,7 @@ export function AdaptiveBlockView({
                       })
                     }
                     aria-label={`Pin ${item.title}`}
-                    className="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)] hover:border-white/25 hover:text-[var(--text-primary)]"
+                    className="rounded border border-[var(--border-default)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)] hover:border-[var(--memphis-ink-border)] hover:text-[var(--text-primary)]"
                   >
                     Pin
                   </button>
@@ -799,7 +799,7 @@ export function AdaptiveBlockView({
                       "rounded-full border px-2.5 py-0.5 text-[11px] transition-colors",
                       activeCategory === cat
                         ? "border-[var(--editorial-warm)]/60 bg-[var(--editorial-warm-soft)] text-[var(--editorial-warm)]"
-                        : "border-[var(--border-subtle)] bg-white/[0.02] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
+                        : "border-[var(--border-default)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]",
                     )}
                   >
                     {cat === "All" ? `All (${block.items.length})` : cat}
@@ -948,20 +948,20 @@ export function AdaptiveBlockView({
 
     return (
       <section aria-label={`Code diff ${block.filename}`} className="my-4 space-y-3">
-        <div className="overflow-hidden rounded-xl border-2 border-[var(--memphis-ink-border)] bg-[#141218] shadow-[3px_3px_0_var(--memphis-shadow)]">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#1c1822] px-3.5 py-2">
+        <div className="overflow-hidden rounded-xl border-2 border-[var(--memphis-ink-border)] bg-[var(--code-bg)] shadow-[3px_3px_0_var(--memphis-shadow)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--surface-2)] px-3.5 py-2">
             <div className="flex items-center gap-2 font-mono text-xs">
               <GitCompare className="size-3.5 text-[var(--text-secondary)]" />
               <span className="font-medium text-[var(--text-primary)]">{block.filename}</span>
-              <span className="rounded bg-red-500/15 px-1.5 py-0.5 text-[10.5px] text-red-300">
+              <span className="rounded bg-[var(--status-danger-bg)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--status-danger-text)]">
                 -{beforeLines.length}
               </span>
-              <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10.5px] text-emerald-300">
+              <span className="rounded bg-[var(--status-success-bg)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--status-success-text)]">
                 +{afterLines.length}
               </span>
             </div>
             <div className="flex items-center gap-1.5">
-              <div className="inline-flex rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] p-0.5 text-[11px]">
+              <div className="inline-flex rounded-md border border-[var(--border-default)] bg-[var(--surface-1)] p-0.5 text-[11px]">
                 {(["both", "before", "after"] as const).map((mode) => (
                   <button
                     key={mode}
@@ -971,7 +971,7 @@ export function AdaptiveBlockView({
                     className={cn(
                       "rounded px-2 py-0.5 capitalize transition-colors",
                       diffMode === mode
-                        ? "bg-white/12 font-medium text-white"
+                        ? "bg-[var(--memphis-mustard)] font-semibold text-[#171717]"
                         : "text-[var(--text-muted)] hover:text-[var(--text-primary)]",
                     )}
                   >
@@ -983,9 +983,9 @@ export function AdaptiveBlockView({
                 type="button"
                 onClick={() => void handleCopyAfter()}
                 aria-label="Copy updated code"
-                className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-base)] px-2 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                className="inline-flex h-7 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--surface-1)] px-2 text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
               >
-                {diffCopied ? <Check className="size-3 text-emerald-400" /> : <Copy className="size-3" />}
+                {diffCopied ? <Check className="size-3 text-[var(--status-success)]" /> : <Copy className="size-3" />}
                 <span>{diffCopied ? "Copied" : "Copy"}</span>
               </button>
             </div>
@@ -994,17 +994,17 @@ export function AdaptiveBlockView({
           <div className="max-h-[420px] overflow-auto font-mono text-[12px] leading-6">
             {(diffMode === "both" || diffMode === "before") &&
               beforeLines.map((line, i) => (
-                <div key={`b-${i}`} className="flex bg-red-950/35 px-3 text-red-200/90">
-                  <span className="w-6 shrink-0 select-none text-red-400/75">-</span>
-                  <span className="w-7 shrink-0 select-none text-right pr-2 text-red-400/50">{i + 1}</span>
+                <div key={`b-${i}`} className="flex bg-[var(--status-danger-bg)] px-3 text-[var(--status-danger-text)]">
+                  <span className="w-6 shrink-0 select-none opacity-80">-</span>
+                  <span className="w-7 shrink-0 select-none pr-2 text-right opacity-55">{i + 1}</span>
                   <span className="whitespace-pre">{line}</span>
                 </div>
               ))}
             {(diffMode === "both" || diffMode === "after") &&
               afterLines.map((line, i) => (
-                <div key={`a-${i}`} className="flex bg-emerald-950/35 px-3 text-emerald-200/95">
-                  <span className="w-6 shrink-0 select-none text-emerald-400/80">+</span>
-                  <span className="w-7 shrink-0 select-none text-right pr-2 text-emerald-400/50">{i + 1}</span>
+                <div key={`a-${i}`} className="flex bg-[var(--status-success-bg)] px-3 text-[var(--status-success-text)]">
+                  <span className="w-6 shrink-0 select-none opacity-80">+</span>
+                  <span className="w-7 shrink-0 select-none pr-2 text-right opacity-55">{i + 1}</span>
                   <span className="whitespace-pre">{line}</span>
                 </div>
               ))}
@@ -1022,7 +1022,7 @@ export function AdaptiveBlockView({
             )}
             <div className={cn("space-y-2.5", block.summaryTitle ? "md:col-span-8" : "md:col-span-12")}>
               {block.rootCause && (
-                <div className="rounded-lg border-l-2 border-[var(--editorial-warm)] bg-white/[0.025] px-3 py-2">
+                <div className="rounded-lg border-l-2 border-[var(--editorial-warm)] bg-[var(--surface-2)]/55 px-3 py-2">
                   <div className="font-mono text-[9.5px] uppercase tracking-wider text-[var(--text-muted)]">
                     Root Cause
                   </div>
@@ -1034,7 +1034,7 @@ export function AdaptiveBlockView({
               {block.factors && block.factors.length > 0 && (
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   {block.factors.map((f, idx) => (
-                    <div key={idx} className="rounded-lg border border-[var(--border-subtle)] bg-[#111116] px-3 py-2">
+                    <div key={idx} className="rounded-lg border border-[var(--border-default)] bg-[var(--surface-1)] px-3 py-2">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-xs font-medium text-[var(--text-primary)]">
                           {idx + 1}. {f.title}
@@ -1118,7 +1118,7 @@ export function AdaptiveBlockView({
     return (
       <section
         aria-label={block.headline}
-        className="my-3.5 overflow-hidden rounded-xl border border-white/[0.11] bg-[var(--surface-inset)] p-4 sm:p-5"
+        className="my-3.5 overflow-hidden rounded-xl border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-inset)] p-4 sm:p-5 shadow-[3px_3px_0_var(--memphis-shadow)]"
       >
         <div className="flex items-center justify-between gap-2">
           {block.eyebrow ? (
@@ -1291,9 +1291,9 @@ export function AdaptiveBlockView({
                 ))}
               </tr>
             </thead>
-            <tbody className="divide-y divide-white/[0.06]">
+            <tbody className="divide-y divide-[var(--border-subtle)]">
               {block.rows.map((row, rIdx) => (
-                <tr key={rIdx} className="hover:bg-white/[0.02]">
+                <tr key={rIdx} className="hover:bg-[var(--surface-2)]/50">
                   {row.map((cell, cIdx) => (
                     <td
                       key={cIdx}

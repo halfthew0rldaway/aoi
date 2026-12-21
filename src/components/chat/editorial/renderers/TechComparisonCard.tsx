@@ -238,7 +238,16 @@ export function TechComparisonCard({
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
             {block.benchmarks!.map((bm, bi) => {
               const entries = Object.entries(bm.values);
-              const maxVal = Math.max(...entries.map(([, v]) => v), 1);
+              const numericVals = entries.map(([, v]) => v);
+              const maxVal = Math.max(...numericVals.map((v) => Math.max(0, v)), 1);
+              const higherIsBetter = bm.higherIsBetter !== false;
+              const bestVal =
+                numericVals.length > 1
+                  ? higherIsBetter
+                    ? Math.max(...numericVals)
+                    : Math.min(...numericVals)
+                  : null;
+              const allEqual = bestVal != null && numericVals.every((v) => v === bestVal);
               const kindTone =
                 bm.sourceKind === "benchmark"
                   ? "success"
@@ -264,24 +273,43 @@ export function TechComparisonCard({
                       {bm.metric}
                       {bm.unit ? <span className="ml-1 font-mono text-[11px] font-normal text-[var(--text-muted)]">({bm.unit})</span> : null}
                     </span>
-                    <StatusBadge label={kindLabel} tone={kindTone} />
+                    <div className="flex items-center gap-1.5">
+                      {entries.length > 1 && (
+                        <span className="font-mono text-[9.5px] uppercase tracking-wider text-[var(--text-muted)]">
+                          {higherIsBetter ? "↑ higher" : "↓ lower"}
+                        </span>
+                      )}
+                      <StatusBadge label={kindLabel} tone={kindTone} />
+                    </div>
                   </div>
                   <div className="space-y-2">
-                    {entries.map(([name, val], vi) => (
-                      <div key={name} className="space-y-1">
-                        <div className="flex items-center justify-between text-[11.5px]">
-                          <span className="truncate text-[var(--text-secondary)]">{name}</span>
-                          <span className="font-mono-tabular font-bold text-[var(--text-primary)]">
-                            {val.toLocaleString()} {bm.unit || ""}
-                          </span>
+                    {entries.map(([name, val], vi) => {
+                      const isLeader = bestVal != null && !allEqual && val === bestVal;
+                      return (
+                        <div key={name} className="space-y-1">
+                          <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <span className={cn("truncate", isLeader ? "font-semibold text-[var(--text-primary)]" : "text-[var(--text-secondary)]")}>
+                                {name}
+                              </span>
+                              {isLeader && (
+                                <span className="shrink-0 rounded border border-[var(--memphis-ink-border)] bg-[var(--memphis-mustard)] px-1 py-0.2 font-mono text-[9px] font-bold uppercase text-[#171717]">
+                                  {lang === "id" ? "Unggul" : "Lead"}
+                                </span>
+                              )}
+                            </span>
+                            <span className="shrink-0 font-mono-tabular font-bold text-[var(--text-primary)]">
+                              {val.toLocaleString()} {bm.unit || ""}
+                            </span>
+                          </div>
+                          <AnimatedBar
+                            value={Math.max(0, val)}
+                            max={maxVal}
+                            color={BAR_COLORS[vi % BAR_COLORS.length]}
+                          />
                         </div>
-                        <AnimatedBar
-                          value={val}
-                          max={maxVal}
-                          color={BAR_COLORS[vi % BAR_COLORS.length]}
-                        />
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               );

@@ -1,7 +1,8 @@
 import * as React from "react";
-import { Check, Wrench } from "lucide-react";
+import { Check, Copy, Wrench } from "lucide-react";
 
 import {
+  AnimatedBar,
   EditorialHero,
   ExpandableDetails,
   FollowUpChips,
@@ -23,6 +24,19 @@ export function DiagnosticReportCard({
   const [checked, setChecked] = React.useState<Record<number, boolean>>(() =>
     Object.fromEntries((block.checklist ?? []).map((c, i) => [i, Boolean(c.done)])),
   );
+  const [copiedStepIdx, setCopiedStepIdx] = React.useState<number | null>(null);
+  const checklistTotal = block.checklist?.length ?? 0;
+  const checklistDone = (block.checklist ?? []).reduce((acc, _, i) => acc + (checked[i] ? 1 : 0), 0);
+
+  const handleCopyCommand = async (idx: number, cmd: string) => {
+    try {
+      await navigator.clipboard.writeText(cmd);
+      setCopiedStepIdx(idx);
+      window.setTimeout(() => setCopiedStepIdx((cur) => (cur === idx ? null : cur)), 1600);
+    } catch {
+      // Clipboard may be unavailable in restricted contexts
+    }
+  };
 
   const sevColor =
     block.severity === "critical" || block.severity === "high"
@@ -51,7 +65,7 @@ export function DiagnosticReportCard({
             </div>
             <div className="font-mono text-[10.5px] opacity-90">
               {block.causes.length > 0
-                ? `${block.causes.length} ${lang === "id" ? "kandidat" : "causes"}`
+                ? `${block.causes.length} ${lang === "id" ? "kandidat" : block.causes.length === 1 ? "cause" : "causes"}`
                 : lang === "id" ? "belum pasti" : "preliminary"}
             </div>
           </div>
@@ -138,9 +152,24 @@ export function DiagnosticReportCard({
                   </div>
                   <p className="mt-1 font-sans text-[12px] leading-relaxed text-[var(--text-secondary)]">{step.detail}</p>
                   {step.command && (
-                    <pre className="mt-2 overflow-x-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--code-bg)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--text-primary)]">
-                      <code>{step.command}</code>
-                    </pre>
+                    <div className="mt-2 flex items-start gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--code-bg)] p-1.5 pl-2.5">
+                      <pre className="min-w-0 flex-1 overflow-x-auto py-0.5 font-mono text-[11px] text-[var(--text-primary)]">
+                        <code>{step.command}</code>
+                      </pre>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyCommand(idx, step.command!)}
+                        aria-label={lang === "id" ? `Salin perintah langkah ${idx + 1}` : `Copy command for step ${idx + 1}`}
+                        className="inline-flex shrink-0 items-center gap-1 rounded border border-[var(--border-default)] bg-[var(--surface-1)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] hover:border-[var(--memphis-ink-border)] hover:text-[var(--text-primary)]"
+                      >
+                        {copiedStepIdx === idx ? (
+                          <Check className="size-3 text-[var(--status-success)]" />
+                        ) : (
+                          <Copy className="size-3" />
+                        )}
+                        <span>{copiedStepIdx === idx ? "Copied" : "Copy"}</span>
+                      </button>
+                    </div>
                   )}
                 </li>
               ))}
@@ -152,7 +181,17 @@ export function DiagnosticReportCard({
 
       {/* Interactive Verification Checklist */}
       {block.checklist && block.checklist.length > 0 && (
-        <ExpandableDetails label={lang === "id" ? `Checklist Verifikasi (${block.checklist.length})` : `Verification Checklist (${block.checklist.length})`} defaultOpen>
+        <ExpandableDetails
+          label={
+            lang === "id"
+              ? `Checklist Verifikasi (${checklistDone}/${checklistTotal} selesai)`
+              : `Verification Checklist (${checklistDone}/${checklistTotal} done)`
+          }
+          defaultOpen
+        >
+          <div className="mb-3">
+            <AnimatedBar value={checklistDone} max={checklistTotal} color="#16A995" heightClass="h-2" />
+          </div>
           <ul className="space-y-1.5">
             {block.checklist.map((item, idx) => {
               const done = Boolean(checked[idx]);
