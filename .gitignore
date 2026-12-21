@@ -8,6 +8,7 @@ __pycache__/
 .pytest_cache/
 .superpowers/
 .impeccable/
+.blender/
 .env
 .env.local
 bridge/.env

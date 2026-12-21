@@ -14,7 +14,45 @@ export interface IdleStageThresholdsSec {
   deepRest: number;
 }
 
+export type FridaySkinId = "memphis" | "classic";
+
+export interface FridaySkinSpec {
+  id: FridaySkinId;
+  label: string;
+  subtitle: string;
+  glbUrl: string;
+  fallbackUrl: string;
+  swatches: readonly [string, string, string, string];
+}
+
+export const FRIDAY_SKINS: Record<FridaySkinId, FridaySkinSpec> = {
+  memphis: {
+    id: "memphis",
+    label: "Milan 1981",
+    subtitle: "Warm Cream Bacterio & Memphis Color Fields",
+    glbUrl: "/character/friday_memphis.glb?v=memphis-1",
+    fallbackUrl: "/character/friday_memphis_fallback.png?v=memphis-1",
+    swatches: ["#FFF7E8", "#F04432", "#FFD400", "#315BEA"],
+  },
+  classic: {
+    id: "classic",
+    label: "Classic Mk-II",
+    subtitle: "Satin Ceramic Shell & Ice-Cobalt Optics",
+    glbUrl: "/character/friday_v2.glb?v=mk2-optics-2",
+    fallbackUrl: "/character/friday_fallback.png?v=mk2-optics-2",
+    swatches: ["#DDE2EB", "#1C212E", "#2994FF", "#A6E6FF"],
+  },
+};
+
+export const FRIDAY_SKIN_ORDER: readonly FridaySkinId[] = ["memphis", "classic"];
+
+export function getFridaySkinSpec(skin?: FridaySkinId | null): FridaySkinSpec {
+  return skin === "classic" ? FRIDAY_SKINS.classic : FRIDAY_SKINS.memphis;
+}
+
 export interface BehaviorConfig {
+  /** Active 3D mascot surface skin (Milan 1981 Memphis or Classic Mk-II). */
+  skin: FridaySkinId;
   /** Master toggle for autonomous reactions (idle personality, media & nav reactions). */
   reactionsEnabled: boolean;
   /** 0..1 multiplier for idle personality expressiveness & frequency. */
@@ -46,6 +84,7 @@ export interface BehaviorConfig {
 }
 
 export const DEFAULT_BEHAVIOR_CONFIG: BehaviorConfig = {
+  skin: "memphis",
   reactionsEnabled: true,
   idlePersonalityIntensity: 0.78,
   movementIntensity: 0.85,
@@ -98,6 +137,7 @@ export function mergeBehaviorConfig(
     typeof v === "number" && Number.isFinite(v) ? Math.max(10, Math.min(100, Math.round(v))) : fallback;
 
   return {
+    skin: patch.skin === "classic" || patch.skin === "memphis" ? patch.skin : base.skin,
     reactionsEnabled: typeof patch.reactionsEnabled === "boolean" ? patch.reactionsEnabled : base.reactionsEnabled,
     idlePersonalityIntensity: clamp01(patch.idlePersonalityIntensity, base.idlePersonalityIntensity),
     movementIntensity: clamp01(patch.movementIntensity, base.movementIntensity),

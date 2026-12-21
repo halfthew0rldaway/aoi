@@ -2,6 +2,7 @@ import * as React from "react";
 import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 
+import { FRIDAY_SKINS } from "@/character/behaviorConfig";
 import {
   fridayCharacterController,
   type FridayCharacterController,
@@ -20,6 +21,8 @@ export interface FridayCharacterCanvasProps {
   passThrough?: boolean;
   /** Apply alpha-channel silhouette drop-shadow so Friday separates cleanly over light and dark UI. */
   silhouetteShadow?: boolean;
+  /** Visual shadow treatment ("memphis" = crisp hard-offset ink shadow; "soft" = studio diffused shadow). */
+  shadowVariant?: "soft" | "memphis";
   onClickCharacter?: () => void;
 }
 
@@ -35,13 +38,14 @@ function hasWebGLSupport(): boolean {
 
 export function FridayCharacterCanvas({
   controller = fridayCharacterController,
-  glbUrl = "/character/friday_v2.glb?v=mk2-optics-2",
-  fallbackUrl = "/character/friday_fallback.png?v=mk2-optics-2",
+  glbUrl = FRIDAY_SKINS.memphis.glbUrl,
+  fallbackUrl = FRIDAY_SKINS.memphis.fallbackUrl,
   className,
   interactive = true,
   paused = false,
   passThrough = false,
   silhouetteShadow = true,
+  shadowVariant = "soft",
   onClickCharacter,
 }: FridayCharacterCanvasProps) {
   const hostRef = React.useRef<HTMLDivElement | null>(null);
@@ -49,6 +53,11 @@ export function FridayCharacterCanvas({
   const [loaded, setLoaded] = React.useState<boolean>(false);
   const pausedRef = React.useRef(paused);
   pausedRef.current = paused;
+
+  React.useEffect(() => {
+    setLoaded(false);
+    setFallbackMode(!hasWebGLSupport());
+  }, [glbUrl]);
 
   React.useEffect(() => {
     if (fallbackMode || !hostRef.current) return;
@@ -66,10 +75,12 @@ export function FridayCharacterCanvas({
       return;
     }
 
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    // Supersample at >=2x pixel ratio so thin bezel/optic edges stay crisp HD even on 1x monitors
+    const computePixelRatio = () => Math.min(Math.max(window.devicePixelRatio || 1, 2), 3);
+    renderer.setPixelRatio(computePixelRatio());
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.05;
+    renderer.toneMappingExposure = 1.06;
     renderer.setClearColor(0x000000, 0);
 
     const canvas = renderer.domElement;
@@ -78,9 +89,7 @@ export function FridayCharacterCanvas({
     canvas.style.display = "block";
     canvas.style.background = "transparent";
     canvas.style.pointerEvents = "none";
-    if (silhouetteShadow) {
-      canvas.style.filter = "drop-shadow(0 10px 18px rgba(0, 0, 0, 0.42))";
-    }
+    // Keep canvas filter-free so Chromium never downsamples HiDPI WebGL into a 1x bitmap
     container.appendChild(canvas);
 
     const onContextLost = (ev: Event) => {
@@ -127,6 +136,7 @@ export function FridayCharacterCanvas({
       if (!renderer) return;
       const w = Math.max(1, container.clientWidth);
       const h = Math.max(1, container.clientHeight);
+      renderer.setPixelRatio(computePixelRatio());
       camera.aspect = w / h;
       camera.updateProjectionMatrix();
       renderer.setSize(w, h, false);
@@ -171,6 +181,20 @@ export function FridayCharacterCanvas({
             const mesh = obj as THREE.Mesh;
             if (mesh.morphTargetDictionary && mesh.morphTargetInfluences) {
               morphMeshes.set(mesh.name, mesh);
+            }
+            const maxAniso = Math.min(8, renderer?.capabilities.getMaxAnisotropy() ?? 1);
+            const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+            for (const mat of mats) {
+              const std = mat as THREE.MeshStandardMaterial | null;
+              if (!std) continue;
+              for (const tex of [std.map, std.emissiveMap, std.roughnessMap, std.metalnessMap, std.normalMap]) {
+                if (tex) {
+                  tex.anisotropy = maxAniso;
+                  tex.minFilter = THREE.LinearMipmapLinearFilter;
+                  tex.magFilter = THREE.LinearFilter;
+                  tex.needsUpdate = true;
+                }
+              }
             }
           }
         });
@@ -331,7 +355,7 @@ export function FridayCharacterCanvas({
         container.removeChild(canvas);
       }
     };
-  }, [controller, fallbackMode, glbUrl, silhouetteShadow]);
+  }, [controller, fallbackMode, glbUrl]);
 
   const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!interactive || !hostRef.current) return;
@@ -379,12 +403,22 @@ export function FridayCharacterCanvas({
         className,
       )}
     >
+      {silhouetteShadow && (
+        <div
+          aria-hidden="true"
+          className={cn(
+            "pointer-events-none absolute inset-x-[20%] bottom-[13%] h-[11%] rounded-full",
+            shadowVariant === "memphis"
+              ? "bg-black/45 blur-md"
+              : "bg-black/38 blur-md",
+          )}
+        />
+      )}
       {(fallbackMode || !loaded) && (
         <img
           src={fallbackUrl}
           alt="Friday companion"
           draggable={false}
-          style={silhouetteShadow ? { filter: "drop-shadow(0 10px 18px rgba(0, 0, 0, 0.42))" } : undefined}
           className={cn(
             "pointer-events-none absolute inset-0 h-full w-full object-contain transition-opacity duration-300",
             !fallbackMode && loaded ? "opacity-0" : "opacity-100",

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { DEFAULT_BEHAVIOR_CONFIG, FRIDAY_SKINS, mergeBehaviorConfig } from "@/character/behaviorConfig";
 import { FridayCharacterController } from "@/character/controller";
 import { ALL_EXPRESSION_IDS, EXPRESSION_LIBRARY } from "@/character/expressions";
 
@@ -509,5 +510,21 @@ describe("FridayCharacterController & Expression Library", () => {
     const burstFrame = ctrl.step(0.1);
     expect(burstFrame.seqOffset[1]).toBeGreaterThan(0);
     expect(ctrl.getSnapshot().activeVfx.some((v) => v.kind === "amazement_stars")).toBe(true);
+  });
+
+  it("supports switching between Milan 1981 Memphis and preserved Classic Mk-II skins", () => {
+    const ctrl = new FridayCharacterController({ persistConfig: false });
+    expect(ctrl.getConfig().skin).toBe("memphis");
+    expect(FRIDAY_SKINS.memphis.glbUrl).toContain("friday_memphis.glb");
+    expect(FRIDAY_SKINS.classic.glbUrl).toContain("friday_v2.glb");
+
+    const switched = ctrl.updateConfig({ skin: "classic" });
+    expect(switched.skin).toBe("classic");
+
+    // Invalid persisted skin values safely fall back to base skin
+    const sanitized = mergeBehaviorConfig(DEFAULT_BEHAVIOR_CONFIG, {
+      skin: "unknown_skin" as typeof DEFAULT_BEHAVIOR_CONFIG.skin,
+    });
+    expect(sanitized.skin).toBe("memphis");
   });
 });

@@ -11,6 +11,6 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],
-    exclude: [...configDefaults.exclude, "openclaw-plugin/**"],
+    exclude: [...configDefaults.exclude, "openclaw-plugin/**", "friday-desktop/**"],
   },
 });

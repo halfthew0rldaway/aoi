@@ -111,5 +111,17 @@
       "viseme_fv",
       "viseme_mbp"
     ]
+  },
+  "skins": {
+    "memphis": {
+      "label": "Milan 1981",
+      "glb_url": "/character/friday_memphis.glb",
+      "fallback_image_url": "/character/friday_memphis_fallback.png"
+    },
+    "classic": {
+      "label": "Classic Mk-II",
+      "glb_url": "/character/friday_v2.glb",
+      "fallback_image_url": "/character/friday_fallback.png"
+    }
   }
 }

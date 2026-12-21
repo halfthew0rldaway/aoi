@@ -5,6 +5,7 @@ import {
   ExternalLink,
   MessageSquare,
   Minimize2,
+  Palette,
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
@@ -12,6 +13,8 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
+
+import { FRIDAY_SKINS, FRIDAY_SKIN_ORDER, getFridaySkinSpec, type FridaySkinId } from "@/character/behaviorConfig";
 
 import {
   fridayCharacterController,
@@ -473,6 +476,18 @@ export function FridayCompanionDock({
     setBehaviorCfg(next);
   };
 
+  const handleSelectSkin = (skin: FridaySkinId) => {
+    const next = controller.updateConfig({ skin });
+    setBehaviorCfg(next);
+  };
+
+  const handleCycleSkin = () => {
+    handleSelectSkin(behaviorCfg.skin === "memphis" ? "classic" : "memphis");
+  };
+
+  const activeSkin = getFridaySkinSpec(behaviorCfg.skin);
+  const shadowVariant = activeSkin.id === "memphis" ? "memphis" : "soft";
+
   if (hidden) {
     return (
       <button
@@ -598,9 +613,12 @@ export function FridayCompanionDock({
           {/* Pure Transparent 3D WebGL Canvas — Zero Box, Zero Border, Zero Background */}
           <FridayCharacterCanvas
             controller={controller}
+            glbUrl={activeSkin.glbUrl}
+            fallbackUrl={activeSkin.fallbackUrl}
             paused={expanded}
             passThrough
             silhouetteShadow
+            shadowVariant={shadowVariant}
             className="relative z-10 h-full w-full"
           />
 
@@ -686,6 +704,15 @@ export function FridayCompanionDock({
             </button>
             <button
               type="button"
+              onClick={handleCycleSkin}
+              title={`Skin: ${activeSkin.label} (click to switch)`}
+              aria-label={`Switch Friday skin from ${activeSkin.label}`}
+              className="inline-flex size-6 items-center justify-center rounded-full bg-black/55 text-white/70 backdrop-blur-md transition-colors hover:bg-[var(--overlay-backdrop)] hover:text-[var(--text-primary)]"
+            >
+              <Palette className="size-3" />
+            </button>
+            <button
+              type="button"
               onClick={() => {
                 controller.clearHoveredArticle();
                 setExpanded(true);
@@ -720,13 +747,23 @@ export function FridayCompanionDock({
           aria-label="Friday Character Studio"
           className="fixed inset-0 z-50 flex items-center justify-center bg-[var(--overlay-backdrop)] p-4 backdrop-blur-sm"
         >
-          <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[#0c0d12] shadow-2xl lg:flex-row">
+          <div className="flex max-h-[88vh] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-elevated)] shadow-2xl lg:flex-row">
             {/* Left 3D Stage */}
-            <div className="relative flex min-h-[300px] flex-1 flex-col items-center justify-center bg-[radial-gradient(circle_at_50%_35%,rgba(59,130,246,0.16),transparent_68%)] p-6">
+            <div
+              className={cn(
+                "relative flex min-h-[300px] flex-1 flex-col items-center justify-center p-6",
+                activeSkin.id === "memphis"
+                  ? "bg-[radial-gradient(circle_at_50%_35%,rgba(255,212,0,0.12),transparent_68%)]"
+                  : "bg-[radial-gradient(circle_at_50%_35%,rgba(59,130,246,0.16),transparent_68%)]",
+              )}
+            >
               <div className="absolute top-4 left-4 flex items-center gap-2">
                 <h2 className="font-editorial text-2xl text-[var(--text-primary)]">Friday Mk-II</h2>
                 <Badge variant="accent" className="font-mono text-[10px] uppercase">
                   {snap.state}
+                </Badge>
+                <Badge variant={activeSkin.id === "memphis" ? "warning" : "neutral"} className="font-mono text-[10px]">
+                  {activeSkin.label}
                 </Badge>
               </div>
               <button
@@ -742,6 +779,9 @@ export function FridayCompanionDock({
                 <FridayVfxOverlay cues={snap.activeVfx} layer="behind" reducedMotion={reducedMotion} />
                 <FridayCharacterCanvas
                   controller={controller}
+                  glbUrl={activeSkin.glbUrl}
+                  fallbackUrl={activeSkin.fallbackUrl}
+                  shadowVariant={shadowVariant}
                   className="relative z-10 h-full w-full"
                 />
                 <FridayVfxOverlay cues={snap.activeVfx} layer="front" reducedMotion={reducedMotion} />
@@ -833,6 +873,48 @@ export function FridayCompanionDock({
                         {clip}
                       </button>
                     ))}
+                  </div>
+                </div>
+
+                <div className="border-t border-[var(--border-subtle)] pt-3 space-y-2">
+                  <p className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                    Mascot Skin
+                  </p>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {FRIDAY_SKIN_ORDER.map((skinId) => {
+                      const spec = FRIDAY_SKINS[skinId];
+                      const selected = activeSkin.id === skinId;
+                      return (
+                        <button
+                          key={skinId}
+                          type="button"
+                          onClick={() => handleSelectSkin(skinId)}
+                          aria-pressed={selected}
+                          className={cn(
+                            "rounded-lg border px-2.5 py-2 text-left transition-colors",
+                            selected
+                              ? "border-[var(--accent-signal)]/70 bg-[var(--accent-muted)] text-[var(--text-primary)]"
+                              : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]",
+                          )}
+                        >
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="text-xs font-medium leading-none">{spec.label}</span>
+                            <span className="flex items-center -space-x-1" aria-hidden="true">
+                              {spec.swatches.map((hex) => (
+                                <span
+                                  key={hex}
+                                  className="size-2.5 rounded-full border border-black/40"
+                                  style={{ backgroundColor: hex }}
+                                />
+                              ))}
+                            </span>
+                          </div>
+                          <p className="mt-1 line-clamp-1 text-[10px] text-[var(--text-muted)]">
+                            {spec.subtitle}
+                          </p>
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
 
