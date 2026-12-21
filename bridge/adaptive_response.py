@@ -556,20 +556,127 @@ def build_system_health_block(
     }
 
 
+NEWS_EDITORIAL_PROMPT_DIRECTIVE = (
+    "NEWS EDITORIAL FORMAT (ACTIVE FOR THIS TURN): You are composing a Digital Technology Newsroom briefing. "
+    "Output ONE ```aoi-block JSON fence of type `news_editorial` using ONLY verified retrieved sources, exact dates, "
+    "and real https:// URLs from tool results — NEVER fabricate headlines, images, dates, or full-article claims. "
+    "Required shape: "
+    '{"type":"news_editorial","version":1,"language":"id"|"en","editionLabel":"NEWS / TECHNOLOGY EDITION",'
+    '"headline":"...","summary":"...","topics":["AI","Chips"],"accessNote":"...honestly state snippet-only if full articles were not fetched...",'
+    '"heroStory":{"title":"...","source":"...","date":"...","url":"https://...","articleTitle":"...","summary":"...","whyItMatters":"...","impact":"...","statusText":"...","evidenceKind":"confirmed"|"analysis"|"allegation"|"speculation","accessLevel":"snippet"|"full_article","imageUrl":"https://..."?,"extraSources":[{"label":"...","url":"https://...","date":"..."}]?},'
+    '"stories":[...remaining stories using the same item shape...],'
+    '"timeline":[{"when":"...","title":"...","detail":"...","source":"...","url":"https://..."}]?,'
+    '"sources":[{"label":"...","url":"https://...","date":"...","articleTitle":"...","accessLevel":"snippet"|"full_article"}]}. '
+    "Keep any text outside the ```aoi-block fence brief (1 short honest disclaimer if snippets only — do NOT repeat the numbered list in prose)."
+)
+
+
+def _domain_label(url: str | None) -> str:
+    if not url:
+        return ""
+    m = re.match(r"^https?://(?:www\.)?([^/:?#]+)", url.strip(), re.IGNORECASE)
+    if not m:
+        return ""
+    return m.group(1)
+
+
+def extract_news_items_from_tool(tool_name: str, payload: Any) -> list[dict[str, Any]]:
+    """Extract normalized article candidates from real AOI search/intel tool payloads."""
+    if not isinstance(payload, dict):
+        return []
+    tool = (tool_name or "").strip().lower()
+    raw_rows: list[dict[str, Any]] = []
+    default_access = "snippet"
+
+    if tool in {"query_intel_nodes", "list_intel_nodes"}:
+        nodes = payload.get("nodes") or payload.get("items") or []
+        if isinstance(nodes, list):
+            raw_rows.extend(r for r in nodes if isinstance(r, dict))
+    elif tool == "list_acquired_articles":
+        articles = payload.get("articles") or payload.get("items") or []
+        if isinstance(articles, list):
+            raw_rows.extend(r for r in articles if isinstance(r, dict))
+        default_access = "full_article"
+    elif tool == "web_search":
+        if payload.get("ok") is True and isinstance(payload.get("results"), list):
+            raw_rows.extend(r for r in payload["results"] if isinstance(r, dict))
+        else:
+            for key in ("news_results", "web_results", "results"):
+                vals = payload.get(key)
+                if isinstance(vals, list):
+                    raw_rows.extend(r for r in vals if isinstance(r, dict))
+    elif tool in {"hybrid_research", "research_grounded", "run_deep_research"}:
+        for key in ("sources", "results", "articles", "news_results"):
+            vals = payload.get(key)
+            if isinstance(vals, list):
+                raw_rows.extend(r for r in vals if isinstance(r, dict))
+    elif tool in {"fetch_webpage", "browse_page"} and payload.get("ok") is True and payload.get("url"):
+        raw_rows.append(payload)
+        default_access = "full_article"
+    else:
+        return []
+
+    out: list[dict[str, Any]] = []
+    for row in raw_rows:
+        title = _safe_str(row.get("title") or row.get("headline") or "", 180)
+        url = _safe_url(row.get("url") or row.get("link"))
+        if not title and not url:
+            continue
+        raw_text = str(row.get("content") or row.get("text") or row.get("body") or "")
+        text_status = str(row.get("text_status") or "").lower()
+        access = (
+            "full_article"
+            if (default_access == "full_article" or text_status == "stored" or len(raw_text) > 650)
+            else "snippet"
+        )
+        src_field = row.get("source") or row.get("publisher") or row.get("site_name")
+        if not src_field and isinstance(row.get("sources"), list) and row["sources"]:
+            first_src = row["sources"][0]
+            if isinstance(first_src, dict):
+                src_field = first_src.get("name") or first_src.get("label")
+                url = url or _safe_url(first_src.get("url"))
+        source_label = _safe_str(src_field or _domain_label(url) or "Source", 56)
+        snippet = _safe_str(
+            row.get("summary") or row.get("snippet") or row.get("excerpt") or row.get("description") or "",
+            340,
+        )
+        out.append(
+            {
+                "title": title or source_label,
+                "articleTitle": title or None,
+                "summary": snippet,
+                "source": source_label,
+                "date": _safe_str(
+                    row.get("date") or row.get("published_at") or row.get("published") or row.get("created_at") or "",
+                    48,
+                ) or None,
+                "tag": _safe_str(row.get("tag") or row.get("category") or row.get("topic") or "", 32) or None,
+                "url": url,
+                "imageUrl": _safe_url(row.get("imageUrl") or row.get("image_url") or row.get("thumbnail") or row.get("og_image")),
+                "accessLevel": access,
+            }
+        )
+    return out
+
+
 def build_news_editorial_block(
     items: list[dict[str, Any]],
     *,
     title: str = "",
     user_message: str = "",
+    edition_label: str = "",
+    access_note: str = "",
+    topics: list[str] | None = None,
+    timeline: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
-    """Build `news_editorial` strictly from real sourced articles/intel nodes."""
+    """Build `news_editorial` strictly from real sourced articles/intel nodes (1 to 12 stories)."""
     lang = _detect_lang(user_message)
     cleaned: list[dict[str, Any]] = []
     seen_titles: set[str] = set()
     for row in items or []:
         if not isinstance(row, dict):
             continue
-        headline = _safe_str(row.get("title") or row.get("headline") or "", 160)
+        headline = _safe_str(row.get("title") or row.get("headline") or "", 180)
         if not headline:
             continue
         dedupe = headline.casefold()
@@ -577,53 +684,333 @@ def build_news_editorial_block(
             continue
         seen_titles.add(dedupe)
         sources = row.get("sources") if isinstance(row.get("sources"), list) else []
-        src_name = _safe_str(row.get("source") or (sources[0].get("name") if sources and isinstance(sources[0], dict) else "") or "Source", 48)
-        url = _safe_url(row.get("url") or (sources[0].get("url") if sources and isinstance(sources[0], dict) else None))
-        image_url = _safe_url(row.get("imageUrl") or row.get("image_url") or row.get("thumbnail"))
-        cleaned.append(
-            {
-                "title": headline,
-                "summary": _safe_str(row.get("summary") or row.get("snippet") or row.get("excerpt") or "", 320),
-                "source": src_name,
-                "date": _safe_str(row.get("date") or row.get("published_at") or row.get("created_at") or "", 36) or None,
-                "tag": _safe_str(row.get("tag") or row.get("category") or "", 28) or None,
-                "url": url,
-                "imageUrl": image_url,
-                "evidenceKind": (
-                    row.get("evidenceKind")
-                    if row.get("evidenceKind") in {"confirmed", "analysis", "allegation", "speculation"}
-                    else "confirmed"
-                ),
-            }
+        first_src = sources[0] if sources and isinstance(sources[0], dict) else {}
+        url = _safe_url(row.get("url") or first_src.get("url"))
+        src_name = _safe_str(
+            row.get("source")
+            or first_src.get("name")
+            or first_src.get("label")
+            or _domain_label(url)
+            or "Source",
+            56,
         )
-        if len(cleaned) >= 8:
+        image_url = _safe_url(row.get("imageUrl") or row.get("image_url") or row.get("thumbnail"))
+        access_level = "full_article" if row.get("accessLevel") == "full_article" else "snippet"
+        ev_kind = row.get("evidenceKind")
+        story: dict[str, Any] = {
+            "title": headline,
+            "summary": _safe_str(row.get("summary") or row.get("snippet") or row.get("excerpt") or "", 360),
+            "source": src_name,
+            "date": _safe_str(row.get("date") or row.get("published_at") or row.get("created_at") or "", 48) or None,
+            "tag": _safe_str(row.get("tag") or row.get("category") or "", 32) or None,
+            "url": url,
+            "imageUrl": image_url,
+            "articleTitle": _safe_str(row.get("articleTitle") or headline, 180) or None,
+            "accessLevel": access_level,
+            "evidenceKind": (
+                ev_kind
+                if ev_kind in {"confirmed", "analysis", "allegation", "speculation"}
+                else "confirmed"
+            ),
+        }
+        if row.get("whyItMatters"):
+            story["whyItMatters"] = _safe_str(row["whyItMatters"], 360)
+        if row.get("impact"):
+            story["impact"] = _safe_str(row["impact"], 360)
+        if row.get("statusText"):
+            story["statusText"] = _safe_str(row["statusText"], 220)
+        extra_sources_raw = row.get("extraSources")
+        if isinstance(extra_sources_raw, list) and extra_sources_raw:
+            es_out: list[dict[str, Any]] = []
+            for es in extra_sources_raw[:6]:
+                if not isinstance(es, dict):
+                    continue
+                lbl = _safe_str(es.get("label") or es.get("name") or _domain_label(_safe_url(es.get("url"))), 64)
+                if not lbl:
+                    continue
+                es_out.append({
+                    "label": lbl,
+                    "url": _safe_url(es.get("url")),
+                    "date": _safe_str(es.get("date") or "", 40) or None,
+                    "articleTitle": _safe_str(es.get("articleTitle") or "", 140) or None,
+                    "accessLevel": "full_article" if es.get("accessLevel") == "full_article" else "snippet",
+                })
+            if es_out:
+                story["extraSources"] = es_out
+        cleaned.append(story)
+        if len(cleaned) >= 12:
             break
 
     if not cleaned:
         return None
 
     hero = cleaned[0]
-    source_list = list(dict.fromkeys(c["source"] for c in cleaned if c.get("source")))[:8]
-    return {
+    snippet_only_count = sum(1 for c in cleaned if c.get("accessLevel") != "full_article")
+    computed_access_note = _safe_str(access_note, 320)
+    if not computed_access_note and snippet_only_count > 0:
+        if snippet_only_count == len(cleaned):
+            computed_access_note = (
+                "Berdasarkan snippet judul & tanggal dari hasil pencarian — isi artikel lengkap belum diakses."
+                if lang == "id"
+                else "Based on search snippets & headlines only — full article bodies were not fetched."
+            )
+        else:
+            computed_access_note = (
+                f"{snippet_only_count} dari {len(cleaned)} berita bersumber dari snippet pencarian."
+                if lang == "id"
+                else f"{snippet_only_count} of {len(cleaned)} stories come from search snippets."
+            )
+
+    source_entries: list[dict[str, Any]] = []
+    seen_src_keys: set[tuple[str, str]] = set()
+    for c in cleaned:
+        for src_obj in (
+            [{"label": c["source"], "url": c.get("url"), "date": c.get("date"), "articleTitle": c.get("articleTitle"), "accessLevel": c.get("accessLevel")}]
+            + list(c.get("extraSources") or [])
+        ):
+            lbl = str(src_obj.get("label") or "").strip()
+            url = str(src_obj.get("url") or "").strip()
+            if not lbl:
+                continue
+            key = (lbl.casefold(), url.casefold())
+            if key in seen_src_keys:
+                continue
+            seen_src_keys.add(key)
+            rec: dict[str, Any] = {"label": lbl}
+            if url:
+                rec["url"] = url
+            if src_obj.get("date"):
+                rec["date"] = src_obj["date"]
+            if src_obj.get("articleTitle"):
+                rec["articleTitle"] = src_obj["articleTitle"]
+            if src_obj.get("accessLevel"):
+                rec["accessLevel"] = src_obj["accessLevel"]
+            source_entries.append(rec)
+            if len(source_entries) >= 16:
+                break
+        if len(source_entries) >= 16:
+            break
+
+    derived_topics = list(dict.fromkeys([t for t in (topics or []) if t] + [str(c["tag"]) for c in cleaned if c.get("tag")]))[:6]
+    default_edition = (
+        "EDISI BERITA / TEKNOLOGI"
+        if re.search(r"\b(?:teknologi|tech|ai|chip|gpu|cpu|semiconductor|hardware|software)\b", (user_message or "") + " " + " ".join(c["title"] for c in cleaned), re.I)
+        else "EDISI BERITA"
+        if lang == "id"
+        else "NEWSROOM EDITION"
+    )
+    if lang == "en" and default_edition == "EDISI BERITA / TEKNOLOGI":
+        default_edition = "NEWS / TECHNOLOGY EDITION"
+
+    out: dict[str, Any] = {
         "type": "news_editorial",
         "version": 1,
         "language": lang,
         "eyebrow": "EDISI BERITA" if lang == "id" else "NEWSROOM BRIEF",
-        "headline": _safe_str(title, 120) or hero["title"],
+        "editionLabel": _safe_str(edition_label, 56) or default_edition,
+        "generatedAt": datetime.now(WIB).strftime("%d %b %Y, %H:%M WIB"),
+        "headline": _safe_str(title, 160) or hero["title"],
         "summary": hero.get("summary") or (
-            f"Merangkum {len(cleaned)} kabar terverifikasi dari {len(source_list)} sumber."
+            f"Merangkum {len(cleaned)} kabar bersumber dari {len(source_entries)} referensi."
             if lang == "id"
-            else f"Tracking {len(cleaned)} sourced stories across {len(source_list)} publications."
+            else f"Tracking {len(cleaned)} sourced stories across {len(source_entries)} references."
         ),
         "heroStory": hero,
         "stories": cleaned[1:],
-        "sources": [{"label": s} for s in source_list],
+        "sources": source_entries,
         "follow_ups": (
-            ["Bahas dampak berita utama", "Cari sumber pembanding"]
+            ["Bahas dampak berita utama", "Cari sumber pembanding", "Mana yang paling relevan buat gw?"]
             if lang == "id"
-            else ["Analyze the lead story", "Check corroborating sources"]
+            else ["Analyze the lead story", "Check corroborating sources", "What changes next?"]
         ),
     }
+    if computed_access_note:
+        out["accessNote"] = computed_access_note
+    if derived_topics:
+        out["topics"] = derived_topics
+    if timeline:
+        out["timeline"] = timeline[:12]
+    return out
+
+
+_MD_LINK_RE = re.compile(r"\[([^\]]{1,120})\]\((https?://[^\s)\"'<>]+)\)")
+_NUMBERED_STORY_START_RE = re.compile(r"(?m)^\s*(?:\*\*)?(\d{1,2})[.)]\s+(?:\*\*)?(.+?)(?:\*\*)?\s*$")
+_SOURCE_LINE_RE = re.compile(r"(?i)(?:\*\*)?(?:sumber|sources?)\s*:(?:\*\*)?\s*(.+)")
+_WHY_FIELD_RE = re.compile(
+    r"(?i)(?:\*\*)?(?:kenapa\s+penting|why\s+it\s+matters)\s*:(?:\*\*)?\s*(.*?)(?=(?:\*\*)?(?:dampak|impact|status|sumber|sources?)\s*:|\Z)",
+    re.DOTALL,
+)
+_IMPACT_FIELD_RE = re.compile(
+    r"(?i)(?:\*\*)?(?:dampak|impact)\s*:(?:\*\*)?\s*(.*?)(?=(?:\*\*)?(?:status|kenapa\s+penting|why\s+it\s+matters|sumber|sources?)\s*:|\Z)",
+    re.DOTALL,
+)
+_STATUS_FIELD_RE = re.compile(
+    r"(?i)(?:\*\*)?(?:status)\s*:(?:\*\*)?\s*(.*?)(?=(?:\*\*)?(?:kenapa\s+penting|why\s+it\s+matters|dampak|impact|sumber|sources?)\s*:|\Z)",
+    re.DOTALL,
+)
+
+
+def _strip_md_bold(text: str) -> str:
+    return re.sub(r"\*{1,2}|_{1,2}", "", text or "").strip()
+
+
+def _match_retrieved_item(
+    title: str,
+    urls: list[str],
+    retrieved_items: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    if not retrieved_items:
+        return None
+    url_set = {u.rstrip("/").casefold() for u in urls if u}
+    for item in retrieved_items:
+        iurl = str(item.get("url") or "").rstrip("/").casefold()
+        if iurl and iurl in url_set:
+            return item
+    title_tokens = {tok for tok in re.findall(r"[a-z0-9]{3,}", title.casefold())}
+    best_item = None
+    best_score = 0
+    for item in retrieved_items:
+        itokens = {tok for tok in re.findall(r"[a-z0-9]{3,}", str(item.get("title") or "").casefold())}
+        overlap = len(title_tokens & itokens)
+        if overlap >= 2 and overlap > best_score:
+            best_score = overlap
+            best_item = item
+    return best_item
+
+
+def _infer_evidence_kind(status_text: str) -> str:
+    low = (status_text or "").casefold()
+    if any(w in low for w in ("spekulasi", "rumor", "speculat", "belum pasti")):
+        return "speculation"
+    if any(w in low for w in ("dugaan", "klaim", "allegation")):
+        return "allegation"
+    if any(w in low for w in ("berkembang", "developing", "diuji", "bertahap", "ongoing", "belum kelihatan", "partial")):
+        return "analysis"
+    return "confirmed"
+
+
+def build_news_editorial_from_turn(
+    reply_text: str,
+    *,
+    retrieved_items: list[dict[str, Any]] | None = None,
+    user_message: str = "",
+) -> dict[str, Any] | None:
+    """Upgrade a news-turn prose reply into a structured, zero-fabrication `news_editorial` block.
+
+    Preserves the model's analytical prose (whyItMatters, impact, statusText, honest snippet disclaimer)
+    while anchoring URLs, dates, images, and accessLevel to real retrieved tool items.
+    Returns `None` when the turn already has a valid `news_editorial` block or lacks sourced news.
+    """
+    text = str(reply_text or "").strip()
+    if not text:
+        return None
+    if '"news_editorial"' in text and "```aoi-block" in text.lower():
+        return None
+
+    retrieved = list(retrieved_items or [])
+    lang = _detect_lang(user_message)
+    matches = list(_NUMBERED_STORY_START_RE.finditer(text))
+    parsed_stories: list[dict[str, Any]] = []
+
+    if len(matches) >= 1:
+        lead_preamble = _strip_md_bold(text[: matches[0].start()].strip())
+        snippet_mentioned = bool(re.search(r"snippet|cuplikan|bukan isi artikel|not full article", lead_preamble, re.I))
+        for idx, m in enumerate(matches):
+            raw_title = _strip_md_bold(m.group(2))
+            if len(raw_title) < 8 or re.match(r"^(?:sumber|kenapa|dampak|status|catatan)\b", raw_title, re.I):
+                continue
+            body_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(text)
+            body = text[m.end():body_end].strip()
+            # Stop trailing unrelated outro after last horizontal rule
+            if idx == len(matches) - 1:
+                body = re.split(r"\n\s*---\s*\n\s*(?!(?:\*\*)?(?:sumber|kenapa|dampak|status))", body, maxsplit=1)[0]
+
+            links_in_body = [(lbl.strip(), url.strip()) for lbl, url in _MD_LINK_RE.findall(body)]
+            src_line_match = _SOURCE_LINE_RE.search(body)
+            source_line = src_line_match.group(1).strip() if src_line_match else ""
+            src_links = [(lbl.strip(), url.strip()) for lbl, url in _MD_LINK_RE.findall(source_line)] if source_line else links_in_body
+            urls = [u for _, u in src_links]
+            matched = _match_retrieved_item(raw_title, urls, retrieved)
+
+            why_m = _WHY_FIELD_RE.search(body)
+            imp_m = _IMPACT_FIELD_RE.search(body)
+            sta_m = _STATUS_FIELD_RE.search(body)
+            why_txt = _safe_str(_strip_md_bold(why_m.group(1)), 360) if why_m else ""
+            imp_txt = _safe_str(_strip_md_bold(imp_m.group(1)), 360) if imp_m else ""
+            sta_txt = _safe_str(_strip_md_bold(sta_m.group(1)), 220) if sta_m else ""
+
+            # Derive date from source line or matched item
+            date_m = re.search(
+                r"\b(?:\d{1,2}\s+(?:Jan|Feb|Mar|Apr|Mei|May|Jun|Jul|Agu|Aug|Sep|Okt|Oct|Nov|Des|Dec)[a-z]*\s+\d{4}(?:,\s*\d{1,2}:\d{2}\s*(?:WIB|WITA|WIT|UTC|GMT)?)?|sekitar\s+\d{1,2}\s+\w+\s+\d{4}|\d{4}-\d{2}-\d{2})\b",
+                source_line,
+                re.I,
+            )
+            pub_date = (date_m.group(0).strip() if date_m else None) or (matched.get("date") if matched else None)
+            primary_lbl = (src_links[0][0] if src_links else "") or (matched.get("source") if matched else "")
+            primary_url = (src_links[0][1] if src_links else None) or (matched.get("url") if matched else None)
+            if not primary_lbl and not primary_url and not matched:
+                # Require real attribution before elevating a numbered prose item into a news card
+                continue
+            primary_source = _strip_md_bold(re.split(r"\s*[—–-]\s*\d", primary_lbl)[0]) if primary_lbl else _domain_label(primary_url) or "Source"
+            extra_sources = [
+                {
+                    "label": _strip_md_bold(re.split(r"\s*[—–-]\s*\d", lbl)[0]) or _domain_label(u) or "Source",
+                    "url": u,
+                    "date": (re.search(r"\d{1,2}\s+[A-Za-z]+\s+\d{4}", lbl).group(0) if re.search(r"\d{1,2}\s+[A-Za-z]+\s+\d{4}", lbl) else None),
+                    "accessLevel": "snippet",
+                }
+                for lbl, u in src_links[1:6]
+            ]
+
+            summary_txt = ""
+            if matched and matched.get("summary"):
+                summary_txt = str(matched["summary"])
+            elif why_txt:
+                summary_txt = why_txt
+
+            access_level = (
+                "full_article"
+                if (matched and matched.get("accessLevel") == "full_article" and not snippet_mentioned)
+                else "snippet"
+            )
+            parsed_stories.append(
+                {
+                    "title": raw_title,
+                    "articleTitle": (matched.get("articleTitle") if matched else None) or raw_title,
+                    "summary": summary_txt,
+                    "source": primary_source,
+                    "date": pub_date,
+                    "tag": matched.get("tag") if matched else None,
+                    "url": primary_url,
+                    "imageUrl": matched.get("imageUrl") if matched else None,
+                    "whyItMatters": why_txt or None,
+                    "impact": imp_txt or None,
+                    "statusText": sta_txt or None,
+                    "evidenceKind": _infer_evidence_kind(sta_txt),
+                    "accessLevel": access_level,
+                    "extraSources": extra_sources or None,
+                }
+            )
+
+        if len(parsed_stories) >= 2 or (len(parsed_stories) == 1 and (parsed_stories[0].get("url") or parsed_stories[0].get("whyItMatters"))):
+            access_note = lead_preamble[:320] if snippet_mentioned and lead_preamble else ""
+            block_title = (
+                f"Rangkuman {len(parsed_stories)} Berita Teknologi Terpenting"
+                if lang == "id" and re.search(r"\b(?:teknologi|tech|ai|chip|hardware|semiconductor)\b", user_message, re.I)
+                else f"Top {len(parsed_stories)} Tech News Briefing"
+                if lang == "en" and re.search(r"\b(?:tech|technology|ai|chip|hardware)\b", user_message, re.I)
+                else ""
+            )
+            return build_news_editorial_block(
+                parsed_stories,
+                title=block_title,
+                user_message=user_message,
+                access_note=access_note,
+            )
+
+    if retrieved:
+        return build_news_editorial_block(retrieved, user_message=user_message)
+    return None
 
 
 def format_block_fence(block: dict[str, Any]) -> str:

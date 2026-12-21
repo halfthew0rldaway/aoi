@@ -64,9 +64,9 @@ describe("Adaptive Editorial Response Suite", () => {
     await waitFor(() => {
       expect(screen.getByTestId("news-editorial-card")).toBeInTheDocument();
     }, { timeout: 5000 });
-    expect(screen.getByText("Panel OLED Generasi Baru Dirilis")).toBeInTheDocument();
-    expect(screen.getByText("Kenapa ini penting")).toBeInTheDocument();
-    expect(screen.getByText("Firmware Baru Monitor 27 inci")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Panel OLED Generasi Baru Dirilis" })).toBeInTheDocument();
+    expect(screen.getByText("Kenapa Penting")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Firmware Baru Monitor 27 inci" })).toBeInTheDocument();
     expect(screen.getByText("Pengumuman resmi")).toBeInTheDocument();
   });
 
@@ -239,5 +239,153 @@ describe("Adaptive Editorial Response Suite", () => {
     const img = screen.getByRole("img", { name: "Remote Img Story" });
     fireEvent.error(img);
     expect(screen.queryByRole("img", { name: "Remote Img Story" })).not.toBeInTheDocument();
+  });
+
+  it("renders varied NewsEditorialCard layouts for 1, 3, 5, and 10 stories with access notes and timeline interaction", async () => {
+    const mkStory = (n: number, extra: Record<string, unknown> = {}) => ({
+      title: `Tech Story ${n}`,
+      source: `Source${n}`,
+      date: `2${n} Des 2026`,
+      url: `https://example.com/story-${n}`,
+      summary: `Ringkasan faktual berita ${n}.`,
+      whyItMatters: `Alasan penting berita ${n}.`,
+      impact: `Dampak praktis berita ${n}.`,
+      statusText: n % 2 === 0 ? "Masih berkembang" : "Terkonfirmasi",
+      evidenceKind: n % 2 === 0 ? "analysis" : "confirmed",
+      accessLevel: "snippet",
+      ...extra,
+    });
+
+    // 1-story hero-only briefing (no supporting section, no image -> typography poster)
+    const one = parseValidatedAdaptiveBlock(
+      JSON.stringify({
+        type: "news_editorial",
+        language: "id",
+        headline: "Edisi Tunggal",
+        heroStory: mkStory(1),
+        stories: [],
+      }),
+    )!;
+    render(<AdaptiveBlockView block={one} />);
+    await waitFor(() => expect(screen.getByTestId("news-editorial-card")).toBeInTheDocument(), { timeout: 5000 });
+    expect(screen.getByRole("heading", { name: "Tech Story 1" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Berita pendukung")).not.toBeInTheDocument();
+    cleanup();
+
+    // 3-story briefing (hero + 2 supporting stories)
+    const three = parseValidatedAdaptiveBlock(
+      JSON.stringify({
+        type: "news_editorial",
+        language: "id",
+        headline: "Edisi Tiga Berita",
+        heroStory: mkStory(1),
+        stories: [mkStory(2), mkStory(3)],
+      }),
+    )!;
+    render(<AdaptiveBlockView block={three} />);
+    await waitFor(() => expect(screen.getByTestId("news-editorial-card")).toBeInTheDocument(), { timeout: 5000 });
+    expect(screen.getByText("3 Berita")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Tech Story 3" })).toBeInTheDocument();
+    expect(screen.queryByText(/Arsip Kilat Tambahan/i)).not.toBeInTheDocument();
+    cleanup();
+
+    // 5-story briefing (#01 hero + #02 wide spread expanded + #03-#05 expandable strip + snippet banner + timeline)
+    const five = parseValidatedAdaptiveBlock(
+      JSON.stringify({
+        type: "news_editorial",
+        language: "id",
+        editionLabel: "EDISI BERITA / TEKNOLOGI",
+        headline: "Rangkuman 5 Berita Teknologi Terpenting",
+        accessNote: "Berdasarkan snippet judul & tanggal saja — bukan artikel lengkap.",
+        topics: ["AI", "Chips"],
+        heroStory: mkStory(1, {
+          extraSources: [{ label: "Kompas Tekno", url: "https://tekno.kompas.com/a", date: "21 Des 2026" }],
+        }),
+        stories: [mkStory(2), mkStory(3), mkStory(4), mkStory(5)],
+        timeline: [
+          { when: "14 Des 2026", title: "Sell-off chip", detail: "Tekanan saham semikonduktor." },
+          { when: "17 Des 2026", title: "Rebound Nasdaq", detail: "Naik +4,1% pasca data." },
+        ],
+      }),
+    )!;
+    render(<AdaptiveBlockView block={five} />);
+    await waitFor(() => expect(screen.getByTestId("news-editorial-card")).toBeInTheDocument(), { timeout: 5000 });
+    expect(screen.getByRole("note")).toHaveTextContent(/snippet judul/i);
+    expect(screen.getByText("5 Berita")).toBeInTheDocument();
+    // Story #2 is featured wide and starts expanded so impact is visible immediately
+    expect(screen.getByText("Dampak praktis berita 2.")).toBeInTheDocument();
+    // Story #3-#5 start collapsed and expand on click
+    const expandBtns = screen.getAllByRole("button", { name: /Lihat dampak & status/i });
+    expect(expandBtns.length).toBe(3);
+    fireEvent.click(expandBtns[0]);
+    expect(screen.getByText("Dampak praktis berita 3.")).toBeInTheDocument();
+    // Timeline milestone interaction
+    fireEvent.click(screen.getByRole("button", { name: /17 Des 2026/i }));
+    expect(screen.getAllByText(/Naik \+4,1% pasca data/i).length).toBeGreaterThanOrEqual(1);
+    // Structured source ledger
+    expect(screen.getByText(/Sumber Asli & Status Akses/i)).toBeInTheDocument();
+    cleanup();
+
+    // 10-story briefing verifies zero truncation below 12 and compact wire archive for #07-#10
+    const ten = parseValidatedAdaptiveBlock(
+      JSON.stringify({
+        type: "news_editorial",
+        language: "id",
+        headline: "Edisi Sepuluh Berita",
+        heroStory: mkStory(1),
+        stories: Array.from({ length: 9 }, (_, i) => mkStory(i + 2)),
+      }),
+    )!;
+    expect(ten.type === "news_editorial" ? ten.stories.length : 0).toBe(9);
+    render(<AdaptiveBlockView block={ten} />);
+    await waitFor(() => expect(screen.getByTestId("news-editorial-card")).toBeInTheDocument(), { timeout: 5000 });
+    expect(screen.getByText("10 Berita")).toBeInTheDocument();
+    expect(screen.getByText(/Arsip Kilat Tambahan \(4\)/i)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Tech Story 10" })).toBeInTheDocument();
+  });
+
+  it("deduplicates numbered news prose before a news_editorial block while preserving unrelated headings", async () => {
+    const dupContent = [
+      "Oke Bleu, ini cuma snippet judul + tanggal, bukan isi artikel lengkap.",
+      "",
+      "1. Chip Baru Rilis",
+      "Sumber: [Kompas.com](https://kompas.com/chip) — 21 Des 2026",
+      "Kenapa penting: Efisiensi naik.",
+      "",
+      "```aoi-block",
+      JSON.stringify({
+        type: "news_editorial",
+        language: "id",
+        headline: "Rangkuman Berita",
+        heroStory: { title: "Chip Baru Rilis", source: "Kompas.com", url: "https://kompas.com/chip", accessLevel: "snippet" },
+        stories: [],
+      }),
+      "```",
+    ].join("\n");
+    render(<MessageContent content={dupContent} />);
+    await waitFor(() => expect(screen.getByTestId("news-editorial-card")).toBeInTheDocument(), { timeout: 5000 });
+    expect(screen.queryByText(/Oke Bleu, ini cuma snippet/i)).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Chip Baru Rilis" })).toBeInTheDocument();
+    cleanup();
+
+    const multiToolContent = [
+      "Server Batam normal dan tidak ada insiden.",
+      "",
+      "### Rangkuman berita",
+      "1. Chip Baru Rilis",
+      "",
+      "```aoi-block",
+      JSON.stringify({
+        type: "news_editorial",
+        language: "id",
+        headline: "Rangkuman Berita",
+        heroStory: { title: "Chip Baru Rilis", source: "Kompas.com", url: "https://kompas.com/chip" },
+        stories: [],
+      }),
+      "```",
+    ].join("\n");
+    render(<MessageContent content={multiToolContent} />);
+    await waitFor(() => expect(screen.getByTestId("news-editorial-card")).toBeInTheDocument(), { timeout: 5000 });
+    expect(screen.getByText(/Server Batam normal/i)).toBeInTheDocument();
   });
 });

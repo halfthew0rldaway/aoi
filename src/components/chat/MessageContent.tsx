@@ -288,6 +288,25 @@ export const MessageContent = React.memo(function MessageContent({
           text = blockFence;
         }
       }
+    } else if (text.includes('"news_editorial"')) {
+      // When a `news_editorial` magazine spread is attached, drop any duplicate numbered
+      // prose briefing preceding it while preserving unrelated multi-tool prefixes.
+      const match = text.match(/([\s\S]*?)```aoi-block[ \t]*\n([\s\S]*?)\n```/i);
+      if (match && match[2].includes('"news_editorial"')) {
+        const before = match[1].trim();
+        const blockFence = text.slice(match.index! + match[1].length);
+        const multiToolIdx = before.search(/###\s*(?:Rangkuman berita|Berita|News)/i);
+        if (multiToolIdx > 0) {
+          text = before.slice(0, multiToolIdx).trimEnd() + "\n\n" + blockFence;
+        } else if (
+          !before ||
+          /(?:^|\n)\s*(?:\*\*)?1[.)]\s+\S/.test(before) ||
+          /\b(?:snippet|cuplikan|rangkuman berita|news briefing)\b/i.test(before) ||
+          before.length <= 420
+        ) {
+          text = blockFence;
+        }
+      }
     }
     return text;
   }, [content, isStreaming]);

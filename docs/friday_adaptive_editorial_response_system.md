@@ -219,3 +219,22 @@ Following the fast-forward pull at `574a90e`, a full audit inspected every chat 
 - **Backend pytest (`test_adaptive_response.py`, `test_universal_adaptability.py`, `test_editorial_weather_intelligence.py`, `test_ui_block_cache.py`):** 29/29 passed in `3.20s`.
 - **Production build (`npm run build`):** Passed cleanly; all 9 category renderers remain code-split (`5.90–10.64 kB` raw / `1.75–3.24 kB` gzip).
 - **Playwright 2× Retina Visual QA:** Verified `0px` horizontal overflow across `1440×900` Bright, `1440×900` Dark (Warm Aubergine), and `390×844` Mobile Portrait, including full inspection of `NewsEditorialCard`, `TechComparisonCard`, `SystemHealthCard`, `DiagnosticReportCard`, and theme-aware `code_diff`.
+
+## 15. News Editorial Flat-Response Fix (Local Only — Awaiting Approval)
+
+- **Root Cause:** `bridge/friday_chat.py` never wired `classify_response_intent()`, `extract_news_items_from_tool()`, or a deterministic `append_news_evidence()` safety net; the model wrote strong analytical numbered prose (`Sumber:`, `Kenapa penting:`, `Dampak:`, `Status:`) without an `aoi-block` fence, `validate.ts` capped `stories` at `7` (truncating 10-story briefings), and `MessageContent.tsx` only deduplicated prose for `editorial_weather`.
+- **Backend Pipeline Fix (`bridge/adaptive_response.py`, `bridge/friday_chat.py`):**
+  - Added `NEWS_EDITORIAL_PROMPT_DIRECTIVE` (full `news_editorial` JSON schema) injected when `not voice_mode` and `classify_response_intent(last_user_message)["category"] == "news"`.
+  - Added `extract_news_items_from_tool()` for `web_search`, `query_intel_nodes`, `list_intel_nodes`, `list_acquired_articles`, `hybrid_research`, `research_grounded`, `run_deep_research`, `fetch_webpage`, and `browse_page`, honestly distinguishing `snippet` vs `full_article`.
+  - Upgraded `build_news_editorial_block()` (up to `12` stories, `editionLabel`, `generatedAt` WIB, `topics[]`, `accessNote`, `articleTitle`, `impact`, `statusText`, `extraSources[]`, and up to `16` rich `sources[]`).
+  - Added `build_news_editorial_from_turn()` and `append_news_evidence()` across all 4 exit paths in `stream_friday_chat` (skipped in `voice_mode` and no-op when a valid `news_editorial` block already exists). Unattributed numbered lists are never elevated into news cards.
+- **Frontend Renderer Rebuild (`NewsEditorialCard.tsx`, `types.ts`, `validate.ts`, `MessageContent.tsx`, `ChatMessageRow.tsx`):**
+  - Rebuilt `NewsEditorialCard` into a Milan 1981 Memphis × Digital Technology Magazine with `NewsMasthead`, `NewsAccessBanner`, `NewsHeroStory` (image w/ `onError` fallback OR typography-led `#F04432` coral `01` cover poster), `NewsImpactPanel` (`Kenapa Penting` coral rail + `Dampak` cobalt panel + `Status`), varied `NewsSupportingStories` (1-story hero-only, 2–3 story asymmetric 2-col, 4–5 story `#02` wide horizontal spread + `#03–#05` expandable 3-col strip, 6–12 story pair + strip + compact `Arsip Kilat Tambahan` wire ledger), clickable `NewsTimeline` (responsive 5-col grid for 5 milestones), and `NewsSourceList` (`SNIPPET` / `ARTIKEL PENUH` ledger).
+  - Updated `MessageContent.tsx` to strip duplicate numbered news prose before `news_editorial` blocks while preserving unrelated multi-tool headings (`### Rangkuman berita` / `### News`).
+  - Fixed remaining dark-mode leak (`bg-[#0c0d12]/80` → `bg-[var(--surface-2)]/75`) on `ChatMessageRow.tsx`'s source references bar.
+- **Verification (Local Only — Not Committed/Deployed):**
+  - `npx tsc --noEmit`: 0 errors.
+  - `pytest`: **108/108 passed** (`2.63s`), including 5 new tests for news extraction, Bleu's exact 5-story Indonesian prose upgrade, 10-story non-truncation, unattributed-list guard, and casual-chat guard.
+  - `vitest`: **35/35 passed** across 4 test files (`AdaptiveEditorialSuite.test.tsx`: `9/9`, including 1/3/5/10-story layouts, snippet banner, expand toggle, timeline click, and deduplication).
+  - `npm run build`: clean production build (`NewsEditorialCard-DbAZNMv_.js` `25.16 kB` / `6.19 kB` gzipped).
+  - **Playwright 2× Retina Visual QA:** `0` console errors, `0px` horizontal overflow at `1440×900` Dark/Bright, `1920×1080` Ultrawide, and `390×844` Mobile; verified full spread width (`1341px` at `1440px`, `1821px` at `1920px`), Warm Cream Bright Mode (`rgb(255, 247, 232)` / `rgb(255, 253, 247)`), casual chat staying plain prose, and 1/3/5/10-story layout variety. Fixed 4 visual polish issues caught during QA (masthead pill/chip overlap, `items-start` grid alignment on expand, balanced `01` coral poster, and 5-column ultrawide timeline).

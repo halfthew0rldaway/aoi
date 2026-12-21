@@ -22,6 +22,8 @@ export interface EditorialSourceRef {
   label: string;
   url?: string;
   date?: string;
+  articleTitle?: string;
+  accessLevel?: "snippet" | "full_article";
   kind?: "official" | "independent" | "connected" | "user_provided" | "analysis";
 }
 
@@ -45,8 +47,13 @@ export interface NewsStoryItem {
   tag?: string;
   url?: string;
   imageUrl?: string;
+  articleTitle?: string;
   whyItMatters?: string;
+  impact?: string;
+  statusText?: string;
   evidenceKind?: NewsEvidenceKind;
+  accessLevel?: "snippet" | "full_article";
+  extraSources?: EditorialSourceRef[];
 }
 
 export interface NewsEditorialBlock {
@@ -54,11 +61,15 @@ export interface NewsEditorialBlock {
   version?: number;
   language?: "id" | "en";
   eyebrow?: string;
+  editionLabel?: string;
+  generatedAt?: string;
+  topics?: string[];
+  accessNote?: string;
   headline: string;
   summary?: string;
   heroStory: NewsStoryItem;
   stories: NewsStoryItem[];
-  timeline?: Array<{ when: string; title: string; detail?: string }>;
+  timeline?: Array<{ when: string; title: string; detail?: string; source?: string; url?: string }>;
   sources?: EditorialSourceRef[];
   follow_ups?: string[];
 }

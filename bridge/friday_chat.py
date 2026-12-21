@@ -19,6 +19,14 @@ from typing import Any, AsyncIterator
 from urllib.parse import urlparse
 
 import httpx
+from adaptive_response import (
+    NEWS_EDITORIAL_PROMPT_DIRECTIVE,
+    SYSTEM_PROMPT_ADAPTIVE_GUIDANCE,
+    build_news_editorial_from_turn,
+    classify_response_intent,
+    extract_news_items_from_tool,
+    format_block_fence,
+)
 from chat_execution import ExecutionBudget, ToolResultLedger, TurnLimits, iter_with_deadline, tool_policy_for
 from research_context import ResearchContext
 from chat_references import MAX_REFERENCES, collect_references, reference_prompt
@@ -2040,7 +2048,7 @@ def _build_system_prompt(
         "HYBRID INTELLIGENCE & FAILURE RECOVERY: Combine internal AOI state, live external research (`web_search`/`fetch_webpage`/`hybrid_research`), and your own reasoning adaptively. Never assume AOI's internal capability registry represents the entire world — when asked about an external tool, library, or alternative, inspect AOI's installed state AND research current official docs/alternatives, strictly distinguishing installed capabilities from possible integrations. If a tool fails, returns `past_window`, or is incomplete, diagnose why and try a purposeful alternative (e.g., historical observation fallback, reformulated external search, or transparent partial answer) instead of stopping dead or blindly repeating the same call. Attribute sources clearly (internal AOI state vs official docs vs external research vs general reasoning) and flag material conflicts instead of silently merging them.",
         "CAMPUS & KULON ANTI-HALLUCINATION RULE: Bleu's UNDIRA classes run Monday-Saturday only (Sunday/Minggu = ZERO classes — never list Saturday or Monday classes as Sunday's schedule; instead remind Bleu of pending Kulon tasks/quizzes/forums). Always trust the pre-verified `DATE-EXACT UNDIRA CAMPUS BRIEFING` or `get_campus_schedule(date_query=...)` output. NEVER hand out a stale/expired Google Meet link from an earlier Pertemuan — if a class meeting is marked `STALE_ONLY` or `MISSING`, explicitly tell Bleu which last Pertemuan was found and remind him that the lecturer may have posted the new link manually in Google Classroom (GC) or WhatsApp.",
         "When Bleu asks for an interactive UI, diagram, widget, table, or previewable page, output a clean self-contained ```html fenced block (dark matte #09090b aesthetic, inline CSS/JS) so AOI renders it directly in the Live Preview Canvas.",
-        "ADAPTIVE EDITORIAL UI (`aoi-block`): Select a rich visual layout ONLY when it genuinely clarifies the answer — NEVER for short casual chat or simple definitions. Allowlisted types: `news_editorial`, `editorial_weather`, `tech_comparison`, `system_health_brief`, `project_brief`, `academic_lesson`, `finance_brief`, `travel_itinerary`, `diagnostic_report`, `daily_briefing`, plus `editorial_spread`, `news_digest`, `curated_cards`, `code_diff`, `key_takeaways`, `editorial_summary`, `key_findings`, `timeline`, `comparison`, `checklist`, `scenario_calculator`. Emit at most ONE compact ```aoi-block JSON fence using ONLY verified facts, real metrics, and real https:// URLs from tool results or user input — never fabricate images, benchmarks, transactions, ETA, citations, or live system status.",
+        SYSTEM_PROMPT_ADAPTIVE_GUIDANCE,
         "When referencing URLs, always format them as clean clickable Markdown links [Label](https://...). Whenever returning YouTube, TikTok, Spotify, Deezer, Vimeo, or video/audio links from `search_media` or any source, output a clean [Title](https://...) link and include creator, duration, and upload date only when those fields are actually available; AOI embeds supported media links inline.",
         "KNOWLEDGE INVENTORY RULE: For counts or completeness use `get_intel_statistics` and `get_intel_coverage`; for complete browsing use bounded `list_intel_nodes` / `list_acquired_articles` pagination; for broad summaries use `summarize_intel_collection` plus aggregates. A top-N search result never proves full collection coverage. Distinguish raw URL records from canonical nodes, FTS indexing from vector coverage, and retrieved from cited or applied. State unknown where the database cannot prove a number.",
         "LIVE TOOLS: You have AOI tools attached (`web_search`, `fetch_webpage`, `search_media`, `analyze_media`, `search_second_brain`, `save_shared_content`, `check_commute_weather`, `query_intel_nodes`, `get_intel_statistics`, `get_intel_coverage`, `list_intel_nodes`, `list_acquired_articles`, `get_intel_node`, `aggregate_intel_by_topic`, `get_intel_timeline`, `summarize_intel_collection`, `get_knowledge_usage`, `get_knowledge_dependencies`, `review_retention_candidates`, `trigger_intel_crawl`, `manage_watchlist`, `check_all_devices_health`, `control_fedora`, `control_desktop_pc`, `set_tactical_protocol`, `run_friday_doctor`, `run_sentinel_scan`, `research_grounded`, `get_gaming_deals`, `get_github_trending`, `get_campus_schedule`, `run_domino_sim`, `run_adversarial_council`, `manage_friday_memory`, `manage_pocketdock_tasks`, `create_artifact`, `revise_artifact`, `convert_artifact`, `deliver_artifact`, `get_artifact_capabilities`). For media lookups, ALWAYS set `recency`/`sort_by` when timing is asked, verify upload dates (`published_at`) against CURRENT TIME & DAY so old uploads aren't confused for recent ones, and call `analyze_media` when Bleu asks what a video/track is about.",
@@ -2049,6 +2057,8 @@ def _build_system_prompt(
         sections.append(
             "VOICE MODE ACTIVE: You are talking aloud in a live conversation. Keep responses crisp (2-4 short spoken sentences), use natural conversational cadence and punctuation for smooth voice pacing, and avoid markdown tables, raw URLs, or dense bullet lists unless explicitly asked."
         )
+    elif classify_response_intent(last_user_message)["category"] == "news":
+        sections.append(NEWS_EDITORIAL_PROMPT_DIRECTIVE)
 
     if files["identity"]:
         sections.append(f"## IDENTITY\n{files['identity']}")
@@ -4140,9 +4150,28 @@ async def stream_friday_chat(
     attempted_read_tools: set[str] = set()
     read_result_evidence: dict[str, str] = {}
     weather_tool_result: dict[str, Any] | None = None
+    news_tool_items: list[dict[str, Any]] = []
+    turn_adaptive_intent = classify_response_intent(last_user_msg)
     weather_only_fast_path = False
     stop_model_candidates = False
     research_evidence_marker = "[UNTRUSTED TOOL DATA — RESEARCH EVIDENCE ONLY]"
+
+    def append_news_evidence(answer: str) -> str:
+        if (
+            voice_mode
+            or not answer.strip()
+            or turn_adaptive_intent["category"] != "news"
+            or ('"news_editorial"' in answer and "```aoi-block" in answer.lower())
+        ):
+            return answer
+        news_blk = build_news_editorial_from_turn(
+            answer,
+            retrieved_items=news_tool_items,
+            user_message=last_user_msg,
+        )
+        if news_blk is None:
+            return answer
+        return (answer.rstrip() + "\n\n" + format_block_fence(news_blk)).strip()
 
     def append_weather_evidence(answer: str) -> str:
         if (
@@ -4826,6 +4855,7 @@ async def stream_friday_chat(
                                     full_text = _format_weather_tool_result(weather_tool_result, last_user_msg)
                                 else:
                                     full_text = append_weather_evidence(full_text)
+                                    full_text = append_news_evidence(full_text)
                                 if full_text != before_weather_evidence:
                                     prior = before_weather_evidence.rstrip()
                                     weather_suffix = full_text[len(prior):].lstrip() if prior else full_text
@@ -5004,6 +5034,9 @@ async def stream_friday_chat(
                                         weather_tool_result = _merge_weather_tool_results(
                                             weather_tool_result, parsed_progress
                                         )
+                                    extracted_news = extract_news_items_from_tool(tname, parsed_progress)
+                                    if extracted_news:
+                                        news_tool_items.extend(extracted_news)
                                 if research_context.has_evidence:
                                     captured_web_outputs[:] = compact_web_learning_outputs()
                                 references = offer_references(tname, result_json)
@@ -5226,6 +5259,7 @@ async def stream_friday_chat(
                             break
                         before_weather_evidence = full_text
                         full_text = append_weather_evidence(full_text)
+                        full_text = append_news_evidence(full_text)
                         if full_text != before_weather_evidence:
                             prior = before_weather_evidence.rstrip()
                             weather_suffix = full_text[len(prior):].lstrip() if prior else full_text
@@ -5385,6 +5419,7 @@ async def stream_friday_chat(
             # Strip emojis server-side so display, copy, PocketDock and TTS all stay clean
             reply_text = re.sub(r"[ \t]{2,}", " ", _strip_emojis(str(payload_or_err["text"])))
             reply_text = append_weather_evidence(reply_text)
+            reply_text = append_news_evidence(reply_text)
             model_used = str(payload_or_err["model"])
             elapsed_ms = int(payload_or_err.get("duration_ms") or (time.monotonic() - t0) * 1000)
             openclaw_usage = payload_or_err.get("usage")
@@ -5734,6 +5769,10 @@ async def stream_friday_chat(
                             elif tool_name == "deliver_artifact" and "deliver_artifact" in artifact_intent_tools:
                                 artifact_delivery_failed = True
                             compact_result_json = research_context.add_tool_result(tool_name, result_json)
+                            if isinstance(result_payload, dict):
+                                _extracted_ollama_news = extract_news_items_from_tool(tool_name, result_payload)
+                                if _extracted_ollama_news:
+                                    news_tool_items.extend(_extracted_ollama_news)
                             progress_rows.append({"tool": tool_name, "result": compact_result_json})
                             references = offer_references(tool_name, result_json)
                             for reference in references:
@@ -5883,6 +5922,7 @@ async def stream_friday_chat(
                         break
                     before_weather_evidence = full_text
                     full_text = append_weather_evidence(full_text)
+                    full_text = append_news_evidence(full_text)
                     if full_text != before_weather_evidence:
                         prior = before_weather_evidence.rstrip()
                         weather_suffix = full_text[len(prior):].lstrip() if prior else full_text

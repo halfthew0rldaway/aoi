@@ -67,10 +67,10 @@ function cleanFollowUps(v: unknown): string[] | undefined {
   return out.length > 0 ? out : undefined;
 }
 
-function cleanSources(v: unknown): EditorialSourceRef[] | undefined {
+function cleanSources(v: unknown, limit = 16): EditorialSourceRef[] | undefined {
   if (!Array.isArray(v)) return undefined;
   const out: EditorialSourceRef[] = [];
-  for (const row of v.slice(0, 10)) {
+  for (const row of v.slice(0, limit)) {
     if (isStr(row)) {
       out.push({ label: row.trim().slice(0, 64) });
     } else if (row && typeof row === "object") {
@@ -85,10 +85,16 @@ function cleanSources(v: unknown): EditorialSourceRef[] | undefined {
         r.kind === "analysis"
           ? r.kind
           : undefined;
+      const accessLevel =
+        r.accessLevel === "full_article" || r.accessLevel === "snippet"
+          ? r.accessLevel
+          : undefined;
       out.push({
         label,
         url: safeUrl(r.url),
-        date: optStr(r.date, 36),
+        date: optStr(r.date, 48),
+        articleTitle: optStr(r.articleTitle, 180),
+        accessLevel,
         kind,
       });
     }
@@ -132,16 +138,25 @@ function cleanStory(row: unknown): NewsStoryItem | null {
     r.evidenceKind === "speculation"
       ? r.evidenceKind
       : undefined;
+  const accessLevel =
+    r.accessLevel === "full_article" || r.accessLevel === "snippet"
+      ? r.accessLevel
+      : undefined;
   return {
     title,
-    summary: optStr(r.summary, 360),
+    summary: optStr(r.summary, 420),
     source: str(r.source, 56) || "Source",
-    date: optStr(r.date, 40),
+    date: optStr(r.date, 48),
     tag: optStr(r.tag, 32),
     url: safeUrl(r.url),
     imageUrl: safeUrl(r.imageUrl),
-    whyItMatters: optStr(r.whyItMatters, 260),
+    articleTitle: optStr(r.articleTitle, 180),
+    whyItMatters: optStr(r.whyItMatters, 400),
+    impact: optStr(r.impact, 400),
+    statusText: optStr(r.statusText, 240),
     evidenceKind: ek,
+    accessLevel,
+    extraSources: cleanSources(r.extraSources, 6),
   };
 }
 
@@ -151,30 +166,39 @@ export function parseNewEditorialBlock(parsed: Record<string, unknown>): NewEdit
       const heroStory = cleanStory(parsed.heroStory);
       if (!heroStory) return null;
       const stories = Array.isArray(parsed.stories)
-        ? parsed.stories.map(cleanStory).filter((s): s is NewsStoryItem => Boolean(s)).slice(0, 7)
+        ? parsed.stories.map(cleanStory).filter((s): s is NewsStoryItem => Boolean(s)).slice(0, 11)
         : [];
       const timeline = Array.isArray(parsed.timeline)
         ? parsed.timeline
             .filter((t): t is Record<string, unknown> => Boolean(t && typeof t === "object"))
             .map((t) => ({
-              when: str(t.when, 40),
-              title: str(t.title, 120),
-              detail: optStr(t.detail, 220),
+              when: str(t.when, 48),
+              title: str(t.title, 140),
+              detail: optStr(t.detail, 260),
+              source: optStr(t.source, 64),
+              url: safeUrl(t.url),
             }))
             .filter((t) => t.when && t.title)
-            .slice(0, 8)
+            .slice(0, 12)
+        : undefined;
+      const topics = Array.isArray(parsed.topics)
+        ? parsed.topics.filter(isStr).map((t) => t.trim().slice(0, 32)).slice(0, 8)
         : undefined;
       return {
         type: "news_editorial",
         version: num(parsed.version),
         language: langOf(parsed.language),
         eyebrow: optStr(parsed.eyebrow, 48),
+        editionLabel: optStr(parsed.editionLabel, 64),
+        generatedAt: optStr(parsed.generatedAt, 64),
+        topics: topics && topics.length > 0 ? topics : undefined,
+        accessNote: optStr(parsed.accessNote, 360),
         headline: str(parsed.headline, 160) || heroStory.title,
-        summary: optStr(parsed.summary, 320),
+        summary: optStr(parsed.summary, 360),
         heroStory,
         stories,
         timeline: timeline && timeline.length > 0 ? timeline : undefined,
-        sources: cleanSources(parsed.sources),
+        sources: cleanSources(parsed.sources, 16),
         follow_ups: cleanFollowUps(parsed.follow_ups),
       } satisfies NewsEditorialBlock;
     }

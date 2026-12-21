@@ -306,7 +306,7 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
           {onOpenReference && msg.references && msg.references.length > 0 && (
             <div
               aria-label="Source references"
-              className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[#0c0d12]/80 px-3 py-2"
+              className="flex min-w-0 flex-wrap items-center gap-1.5 rounded-xl border border-[var(--border-default)] bg-[var(--surface-2)]/75 px-3 py-2"
             >
               <span className="mr-1 font-mono text-[9.5px] uppercase tracking-[0.14em] text-[var(--text-muted)]">
                 Sources ({msg.references.length})
