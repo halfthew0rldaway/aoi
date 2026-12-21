@@ -1,0 +1,50 @@
+name: Friday Desktop Windows Check
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "friday-desktop/**"
+      - ".github/workflows/friday-desktop-windows.yml"
+  pull_request:
+    paths:
+      - "friday-desktop/**"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-check:
+    name: Windows Typecheck, Test, Vite Build & Cargo Check
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: friday-desktop
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+          cache-dependency-path: friday-desktop/package-lock.json
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: friday-desktop/src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Typecheck & build frontend
+        run: npm run build
+
+      - name: Run frontend tests
+        run: npm test
+
+      - name: Check native Windows Rust/Tauri crate
+        run: cargo check --manifest-path src-tauri/Cargo.toml

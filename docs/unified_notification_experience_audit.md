@@ -123,13 +123,16 @@ Pre-existing unrelated backend failures on `main` (from prior audit, untouched b
 
 ## 9. Mocked vs Real Platform Coverage & Honest Limitations
 
-- **Real Local Code Verified:** SQLite persistence (`pos_reminders`, `pos_reminder_action_dedup`, `pos_reminder_settings`), FastAPI HTTP routing & `409` responses, `ReminderService` SSE event payloads, `TelegramExperienceEngine` revision parsing/conflict rejection/keyboard stripping, `notification_contract.py` classification & overrides, Web React overlay/settings/TopBar rendering, and Desktop `NotificationQueue` preemption/reschedule/dismiss logic.
-- **Mocked / Synthetic:** Telegram `sendMessage`/`editMessageText` HTTP calls, OpenClaw plugin `fetch` calls, browser `Notification` API / `AudioContext`, and Tauri IPC event streams.
-- **Not Executed on This Linux Host:**
-  1. **Windows Rust/Tauri Native Compilation** (`friday-desktop/src-tauri` uses `cfg(windows)` Win32/WebView2 APIs).
-  2. **Live Telegram Bot API Network Edit Round-Trip** (requires live token & production/staging bot).
-  3. **Manual Multi-Tab Chromium Visual QA** (real `BroadcastChannel` tab timing & visual shake inspection).
-  4. **Telephony / Real Outbound Phone Calls** (kept strictly OFF per safety rules).
+- **Real Local & Live Verified (Updated 2026-12-21):**
+  - SQLite persistence (`pos_reminders`, `pos_reminder_action_dedup`, `pos_reminder_settings`), FastAPI HTTP routing & `409` responses, `ReminderService` SSE event payloads, `TelegramExperienceEngine` revision parsing/conflict rejection/keyboard stripping, `notification_contract.py` classification & overrides, and Desktop `NotificationQueue` preemption/reschedule/dismiss logic.
+  - **Live Telegram Bot API Round-Trip (VPS `85723dd`):** Verified real `sendMessage` (`HTTP 200`, `:r1` keyboard), `editMessageText` snooze (`HTTP 200`, `:r2` keyboard), `editMessageText` done/strip (`HTTP 200`, empty keyboard), idempotent duplicate re-edit (`HTTP 400`, `unchanged: True`), and cleanup `deleteMessage` (`HTTP 200`). Zero secrets printed; test message deleted.
+  - **Real Two-Tab Chromium Visual & `BroadcastChannel` QA:** Verified live in two real tabs against built `dist/` (`BC_SYNC_VISIBLE: TabA=3, TabB=3`, `BC_CLEAR_AFTER: TabB=2`, `OS_DEDUP_SLOT: TabA_won=True, TabB_won=False`). Visually inspected Dark & Light 2× Retina screenshots of `IncomingNotificationOverlay` (`critical`, `urgent`, `normal` cards).
+  - **Production Deployment Status:** Deployed live as `85723dd` (with subsequent UI polish commits `febb515`, `92ee2b6`); `aoi` healthy (`ok: true`, `mode: live`, `db_ok: true`), unauthenticated `/api/reminders` returns `HTTP 401`, `TELEGRAM_CONFIGURED=True`, `TWILIO_CONFIGURED=False`, `pos_reminder_settings` uninitialized (defaults to `phone_call_enabled=0`).
+- **Mocked / Synthetic in Automated Suites:**
+  - OpenClaw plugin `fetch` calls, browser `Notification` API / `AudioContext`, and Tauri IPC event streams.
+- **Remaining Gaps (By Design / Platform Constraint):**
+  1. **Windows Rust/Tauri Native Compilation (`cfg(windows)`):** Added `.github/workflows/friday-desktop-windows.yml` to run `npm ci`, `npm run build`, `npm test`, and `cargo check --manifest-path src-tauri/Cargo.toml` on GitHub `windows-latest` runners automatically.
+  2. **Real Telephony / Outbound Wake-Up Calls:** Remains strictly **OFF** (`TWILIO_CONFIGURED=False`, no verified `+62` number). Never enabled or called without Bleu's explicit opt-in.
 
 ---
 
