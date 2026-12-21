@@ -78,6 +78,9 @@ export interface EditorialWeatherLocationCard {
   display_name: string;
   precision?: string;
   role?: "origin" | "corridor" | "destination" | "point";
+  timezone?: string;
+  timezone_label?: string;
+  country_code?: string;
   condition: string;
   bmkg_condition?: string | null;
   icon_kind?: WeatherIconKind;
@@ -139,6 +142,10 @@ export interface EditorialWeatherBlock {
   version?: number;
   intent?: string;
   language?: "id" | "en";
+  unit_system?: "metric" | "imperial";
+  temp_unit?: "°C" | "°F";
+  wind_unit?: "km/h" | "mph";
+  timezone_label?: string;
   eyebrow?: string;
   headline: string;
   summary?: string;
@@ -370,9 +377,25 @@ function TrendIcon({ kind }: { kind?: string }) {
   return <ArrowRight className="size-3.5 text-[var(--text-muted)]" strokeWidth={2} />;
 }
 
-function formatTemp(value?: number | null, suffix = "°C"): string {
+function formatTemp(
+  value?: number | null,
+  suffix = "°C",
+  unitSystem: "metric" | "imperial" = "metric",
+): string {
   if (value == null || Number.isNaN(value)) return "—";
-  return `${Math.round(value)}${suffix}`;
+  const converted = unitSystem === "imperial" ? (value * 9) / 5 + 32 : value;
+  return `${Math.round(converted)}${suffix}`;
+}
+
+function formatWind(
+  value?: number | null,
+  unitSystem: "metric" | "imperial" = "metric",
+): string {
+  if (value == null || Number.isNaN(value)) return "—";
+  if (unitSystem === "imperial") {
+    return `${(value * 0.621371).toFixed(1).replace(/\.0$/, "")} mph`;
+  }
+  return `${value} km/h`;
 }
 
 function formatMm(value?: number | null, lang: "id" | "en" = "id"): string {
@@ -397,6 +420,9 @@ export function EditorialWeatherCard({
 }) {
   const prefersReduced = useReducedMotion();
   const lang = block.language === "en" ? "en" : "id";
+  const unitSystem: "metric" | "imperial" =
+    block.unit_system === "imperial" || block.temp_unit === "°F" ? "imperial" : "metric";
+  const tempUnit = block.temp_unit || (unitSystem === "imperial" ? "°F" : "°C");
   const locations = block.locations ?? [];
   const defaultLocId =
     block.lead_location_id && locations.some((l) => l.id === block.lead_location_id)
@@ -544,95 +570,110 @@ export function EditorialWeatherCard({
           </div>
           <div className="relative z-10 text-right sm:text-center">
             <div className="font-mono-tabular text-[40px] font-bold leading-none tracking-[-0.04em] sm:text-[44px]">
-              {formatTemp(activeLoc?.temp_c, "°")}
+              {activeLoc?.temp_c != null ? formatTemp(activeLoc.temp_c, "°", unitSystem) : "—"}
             </div>
             <div className="mt-1 font-display text-[12px] font-semibold opacity-95">
               {activeLoc?.feels_like_c != null
                 ? lang === "id"
-                  ? `Terasa ${formatTemp(activeLoc.feels_like_c)}`
-                  : `Feels ${formatTemp(activeLoc.feels_like_c)}`
-                : activeLoc?.condition ?? ""}
+                  ? `Terasa ${formatTemp(activeLoc.feels_like_c, tempUnit, unitSystem)}`
+                  : `Feels ${formatTemp(activeLoc.feels_like_c, tempUnit, unitSystem)}`
+                : activeLoc?.error
+                  ? activeLoc.error
+                  : activeLoc?.condition ?? ""}
             </div>
           </div>
         </div>
       </div>
 
-      {/* B. Balanced Weather Overview Metrics */}
-      {activeLoc && (
-        <div className="grid grid-cols-2 gap-px border-b border-[var(--border-subtle)] bg-[var(--border-subtle)] sm:grid-cols-4">
-          <div className="flex flex-col gap-0.5 bg-[var(--surface-2)]/95 px-4 py-3">
-            <span className="inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--text-muted)]">
-              <Umbrella className="size-3" strokeWidth={2} />
-              <span>{lang === "id" ? "Peluang Hujan" : "Rain Chance"}</span>
-            </span>
-            <span className="font-mono-tabular text-[16px] font-bold text-[var(--text-primary)]">
-              {activeLoc.rain_prob_pct != null ? `${activeLoc.rain_prob_pct}%` : "—"}
-            </span>
-            <span className="font-sans text-[11px] text-[var(--text-muted)]">
-              {activeLoc.rain_risk?.intensity_note ||
-                (activeLoc.precip_mm != null
-                  ? formatMm(activeLoc.precip_mm, lang)
-                  : activeLoc.rain_risk?.label || "")}
-            </span>
-          </div>
+      {/* B. Balanced Weather Overview Metrics (omits completely unavailable cells) */}
+      {activeLoc && (() => {
+        const metricCards = [
+          activeLoc.rain_prob_pct != null || activeLoc.precip_mm != null
+            ? {
+                key: "rain",
+                icon: <Umbrella className="size-3" strokeWidth={2} />,
+                label: lang === "id" ? "Peluang Hujan" : "Rain Chance",
+                value: activeLoc.rain_prob_pct != null ? `${activeLoc.rain_prob_pct}%` : formatMm(activeLoc.precip_mm, lang),
+                sub:
+                  activeLoc.rain_risk?.intensity_note ||
+                  (activeLoc.precip_mm != null ? formatMm(activeLoc.precip_mm, lang) : activeLoc.rain_risk?.label || ""),
+              }
+            : null,
+          activeLoc.humidity_pct != null
+            ? {
+                key: "humidity",
+                icon: <Droplets className="size-3" strokeWidth={2} />,
+                label: lang === "id" ? "Kelembapan" : "Humidity",
+                value: `${activeLoc.humidity_pct}%`,
+                sub:
+                  activeLoc.humidity_pct >= 80
+                    ? lang === "id" ? "Terasa lembap" : "Humid air"
+                    : lang === "id" ? "Cukup nyaman" : "Moderate",
+              }
+            : null,
+          activeLoc.wind_kmh != null
+            ? {
+                key: "wind",
+                icon: <Wind className="size-3" strokeWidth={2} />,
+                label: lang === "id" ? "Angin" : "Wind",
+                value: formatWind(activeLoc.wind_kmh, unitSystem),
+                sub:
+                  activeLoc.wind_kmh >= 25
+                    ? lang === "id" ? "Cukup kencang" : "Breezy"
+                    : lang === "id" ? "Tenang–ringan" : "Calm to light",
+              }
+            : null,
+          activeLoc.trend?.label || activeLoc.peak_hour
+            ? {
+                key: "trend",
+                icon: <Thermometer className="size-3" strokeWidth={2} />,
+                label: lang === "id" ? "Tren" : "Trend",
+                value: (
+                  <span className="inline-flex items-center gap-1 font-display text-[15px] font-bold text-[var(--text-primary)]">
+                    <TrendIcon kind={activeLoc.trend?.kind} />
+                    <span>{activeLoc.trend?.label || (lang === "id" ? "Stabil" : "Steady")}</span>
+                  </span>
+                ),
+                sub: activeLoc.peak_hour
+                  ? lang === "id" ? `Puncak ~${activeLoc.peak_hour}` : `Peak ~${activeLoc.peak_hour}`
+                  : activeLoc.trend?.detail || "",
+              }
+            : null,
+        ].filter(Boolean) as Array<{ key: string; icon: React.ReactNode; label: string; value: React.ReactNode; sub: string }>;
 
-          <div className="flex flex-col gap-0.5 bg-[var(--surface-2)]/95 px-4 py-3">
-            <span className="inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--text-muted)]">
-              <Droplets className="size-3" strokeWidth={2} />
-              <span>{lang === "id" ? "Kelembapan" : "Humidity"}</span>
-            </span>
-            <span className="font-mono-tabular text-[16px] font-bold text-[var(--text-primary)]">
-              {activeLoc.humidity_pct != null ? `${activeLoc.humidity_pct}%` : "—"}
-            </span>
-            <span className="font-sans text-[11px] text-[var(--text-muted)]">
-              {activeLoc.humidity_pct != null && activeLoc.humidity_pct >= 80
-                ? lang === "id"
-                  ? "Terasa lembap"
-                  : "Humid air"
-                : lang === "id"
-                  ? "Cukup nyaman"
-                  : "Moderate"}
-            </span>
+        if (metricCards.length === 0) return null;
+        return (
+          <div
+            className={cn(
+              "grid gap-px border-b border-[var(--border-subtle)] bg-[var(--border-subtle)]",
+              metricCards.length === 1
+                ? "grid-cols-1"
+                : metricCards.length === 2
+                  ? "grid-cols-2"
+                  : metricCards.length === 3
+                    ? "grid-cols-1 sm:grid-cols-3"
+                    : "grid-cols-2 sm:grid-cols-4",
+            )}
+          >
+            {metricCards.map((mc) => (
+              <div key={mc.key} className="flex flex-col gap-0.5 bg-[var(--surface-2)]/95 px-4 py-3">
+                <span className="inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--text-muted)]">
+                  {mc.icon}
+                  <span>{mc.label}</span>
+                </span>
+                <span className="font-mono-tabular text-[16px] font-bold text-[var(--text-primary)]">
+                  {mc.value}
+                </span>
+                {mc.sub ? (
+                  <span className="truncate font-sans text-[11px] text-[var(--text-muted)]" title={mc.sub}>
+                    {mc.sub}
+                  </span>
+                ) : null}
+              </div>
+            ))}
           </div>
-
-          <div className="flex flex-col gap-0.5 bg-[var(--surface-2)]/95 px-4 py-3">
-            <span className="inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--text-muted)]">
-              <Wind className="size-3" strokeWidth={2} />
-              <span>{lang === "id" ? "Angin" : "Wind"}</span>
-            </span>
-            <span className="font-mono-tabular text-[16px] font-bold text-[var(--text-primary)]">
-              {activeLoc.wind_kmh != null ? `${activeLoc.wind_kmh} km/h` : "—"}
-            </span>
-            <span className="font-sans text-[11px] text-[var(--text-muted)]">
-              {activeLoc.wind_kmh != null && activeLoc.wind_kmh >= 25
-                ? lang === "id"
-                  ? "Cukup kencang"
-                  : "Breezy"
-                : lang === "id"
-                  ? "Tenang–ringan"
-                  : "Calm to light"}
-            </span>
-          </div>
-
-          <div className="flex flex-col gap-0.5 bg-[var(--surface-2)]/95 px-4 py-3">
-            <span className="inline-flex items-center gap-1 font-mono text-[10px] uppercase tracking-[0.08em] text-[var(--text-muted)]">
-              <Thermometer className="size-3" strokeWidth={2} />
-              <span>{lang === "id" ? "Tren" : "Trend"}</span>
-            </span>
-            <span className="inline-flex items-center gap-1 font-display text-[15px] font-bold text-[var(--text-primary)]">
-              <TrendIcon kind={activeLoc.trend?.kind} />
-              <span>{activeLoc.trend?.label || (lang === "id" ? "Stabil" : "Steady")}</span>
-            </span>
-            <span className="truncate font-sans text-[11px] text-[var(--text-muted)]" title={activeLoc.trend?.detail}>
-              {activeLoc.peak_hour
-                ? lang === "id"
-                  ? `Puncak ~${activeLoc.peak_hour}`
-                  : `Peak ~${activeLoc.peak_hour}`
-                : activeLoc.trend?.detail || "—"}
-            </span>
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* C. Interactive Route / Location Comparison Cards */}
       {hasMultiLocations && (
@@ -709,7 +750,7 @@ export function EditorialWeatherCard({
                   <div className="flex items-end justify-between gap-2 border-t border-[var(--border-subtle)] pt-2">
                     <div className="flex items-baseline gap-2.5">
                       <span className="font-mono-tabular text-[19px] font-bold leading-none text-[var(--text-primary)]">
-                        {formatTemp(loc.temp_c)}
+                        {loc.temp_c != null ? formatTemp(loc.temp_c, tempUnit, unitSystem) : "—"}
                       </span>
                       <span
                         className="inline-flex items-center gap-1 font-mono-tabular text-[11.5px] font-semibold"
@@ -820,7 +861,7 @@ export function EditorialWeatherCard({
                     onMouseEnter={() => setHoveredHourIdx(idx)}
                     onFocus={() => setHoveredHourIdx(idx)}
                     onClick={() => setHoveredHourIdx(idx)}
-                    aria-label={`${slot.hour} ${slot.condition ?? ""} ${formatTemp(slot.temp_c)} ${slot.rain_prob_pct ?? 0}% rain`}
+                    aria-label={`${slot.hour} ${slot.condition ?? ""} ${formatTemp(slot.temp_c, tempUnit, unitSystem)} ${slot.rain_prob_pct ?? 0}% rain`}
                     className={cn(
                       "flex flex-col items-center gap-1 rounded-xl border px-1 py-2 transition-colors focus:outline-none focus:ring-2 focus:ring-[#315BEA]",
                       isSelected
@@ -844,7 +885,7 @@ export function EditorialWeatherCard({
                     </div>
                     <MemphisWeatherGlyph kind={slot.icon_kind ?? "partly_cloudy"} size={24} />
                     <span className="font-mono-tabular text-[11px] font-bold text-[var(--text-primary)]">
-                      {formatTemp(slot.temp_c, "°")}
+                      {slot.temp_c != null ? formatTemp(slot.temp_c, "°", unitSystem) : "—"}
                     </span>
                     <span className="font-mono-tabular text-[9.5px] text-[var(--text-muted)]">
                       {slot.hour}
@@ -987,7 +1028,7 @@ export function EditorialWeatherCard({
               {block.warnings && (block.warnings.items.length > 0 || block.warnings.incomplete_note) && (
                 <div className="rounded-xl border border-[#F04432]/50 bg-[#F04432]/[0.07] px-3.5 py-2.5 font-sans text-[12px] text-[var(--text-primary)]">
                   <div className="font-display text-[11.5px] font-bold uppercase tracking-wide text-[#F04432]">
-                    BMKG CAP Nowcast · {block.warnings.scope}
+                    {lang === "id" ? "Peringatan Cuaca · " : "Weather Warning · "}{block.warnings.scope}
                   </div>
                   {block.warnings.items.length > 0 ? (
                     <ul className="mt-1 space-y-1 text-[12px] text-[var(--text-secondary)]">

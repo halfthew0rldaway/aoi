@@ -49,6 +49,7 @@ build-backend = "setuptools.build_meta"
 packages = ["api", "artifacts", "intel", "tools", "web_intel"]
 py-modules = [
   "action_orchestrator",
+  "adaptive_response",
   "automation_hub",
   "beam_engine",
   "brain_notes",

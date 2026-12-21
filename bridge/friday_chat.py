@@ -1052,8 +1052,33 @@ def _weather_tool_time_matches_user(value: Any, user_message: str, *, arrival: b
     )
 
 
-def _weather_tool_arguments(user_message: str, arguments: dict[str, Any]) -> dict[str, Any]:
-    """Apply safety-critical defaults and timezone-aware window normalization for weather queries."""
+def _is_contextual_weather_followup(
+    user_message: str,
+    recent_messages: list[dict[str, Any]] | None,
+) -> bool:
+    """Detect weather follow-ups that omit 'cuaca'/'weather' (e.g. 'Cek Waluya aja', 'Ganti tujuan ke Bandung')."""
+    if not recent_messages:
+        return False
+    raw = str(user_message or "").strip()
+    if not raw or len(raw) > 160:
+        return False
+    try:
+        from weather_intelligence import detect_weather_followup, extract_recent_weather_context
+
+        if extract_recent_weather_context(recent_messages) is None:
+            return False
+        return detect_weather_followup(raw, recent_messages)
+    except Exception:
+        return False
+
+
+def _weather_tool_arguments(
+    user_message: str,
+    arguments: dict[str, Any],
+    *,
+    recent_weather_context: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Apply safety-critical defaults, contextual follow-up resolution, and timezone-aware window normalization."""
     from temporal_context import normalize_weather_window
 
     result = dict(arguments)
@@ -1064,15 +1089,72 @@ def _weather_tool_arguments(user_message: str, arguments: dict[str, Any]) -> dic
         result["metadata_only"] = True
     if _is_weather_warning_request(user_message):
         result["include_warnings"] = True
-        if not result.get("origin") and not result.get("destination"):
+        if not result.get("origin") and not result.get("destination") and not result.get("locations"):
             result["location"] = "Indonesia"
         if not result.get("provinces"):
             result["provinces"] = ["Jabodetabek"]
-    raw_low = str(user_message or "").casefold()
+    raw_low = str(user_message or "").casefold().strip()
+    if re.search(r"\b(?:fahrenheit|°\s*f|\bin\s+f\b|imperial|\bmph\b)\b", raw_low):
+        result["unit_system"] = "imperial"
+
+    # Destination replacement ("ganti tujuan ke Bandung" / "change destination to Osaka")
+    dest_match = re.search(
+        r"\b(?:ganti\s+tujuan(?:\s+ke)?|change\s+destination(?:\s+to)?|arah\s+ke)\s+([a-z0-9\s.'-]{2,48}?)(?:[?.!,]|$)",
+        str(user_message or "").strip(),
+        re.IGNORECASE,
+    )
+    if dest_match and not result.get("metadata_only"):
+        new_dest = dest_match.group(1).strip(" ?!.,")
+        if new_dest:
+            result["destination"] = new_dest
+            result.pop("location", None)
+            if not result.get("origin") and isinstance(recent_weather_context, dict):
+                prev_route = str(recent_weather_context.get("route_label") or "")
+                if "→" in prev_route:
+                    result["origin"] = prev_route.split("→", 1)[0].strip()
+
+    # Single-location focus follow-up ("Cek Waluya aja", "Cek Bandung aja", "yang kedua")
     if (
         not result.get("metadata_only")
         and not result.get("include_warnings")
         and not result.get("location")
+        and not result.get("locations")
+        and not result.get("origin")
+        and not result.get("destination")
+    ):
+        focus_match = re.search(
+            r"^\s*(?:cek|lihat|check|fokus(?:\s+di|\s+ke)?|tampilkan|show)\s+([a-z0-9\s.'-]{2,40}?)\s+(?:aja|saja|only)\s*[?.!]*$",
+            str(user_message or "").strip(),
+            re.IGNORECASE,
+        )
+        if focus_match:
+            focus_loc = focus_match.group(1).strip()
+            if focus_loc and not re.search(r"\b(?:yang|itu|tadi)\b", focus_loc, re.I):
+                result["location"] = focus_loc
+        if not result.get("location") and isinstance(recent_weather_context, dict):
+            prev_locs = [loc for loc in (recent_weather_context.get("locations") or []) if isinstance(loc, dict)]
+            if prev_locs:
+                try:
+                    from weather_intelligence import _match_locations_in_context
+
+                    matched = _match_locations_in_context(user_message, prev_locs)
+                    if len(matched) == 1:
+                        result["location"] = str(matched[0].get("name") or matched[0].get("display_name") or "")
+                    elif len(matched) >= 2:
+                        result["locations"] = [str(m.get("name") or m.get("display_name") or "") for m in matched[:12] if m.get("name") or m.get("display_name")]
+                    elif re.search(r"\b(?:lokasi\s+(?:itu|yang\s+tadi)|tempat\s+itu|yang\s+tadi|same\s+place|that\s+(?:place|location|city))\b", raw_low):
+                        lead_id = str(recent_weather_context.get("lead_location_id") or "")
+                        lead = next((l for l in prev_locs if str(l.get("id") or "") == lead_id), prev_locs[0])
+                        if lead.get("name"):
+                            result["location"] = str(lead["name"])
+                except Exception:
+                    pass
+
+    if (
+        not result.get("metadata_only")
+        and not result.get("include_warnings")
+        and not result.get("location")
+        and not result.get("locations")
         and _contains_phrase(raw_low, ("pulang", "balik ke rumah", "heading home", "going home", "commute home", "way home"))
         and not _contains_phrase(raw_low, ("dari pekayon", "ke cikarang", "ke waluya", "ke kantor", "to work", "to cikarang"))
     ):
@@ -1958,7 +2040,7 @@ def _build_system_prompt(
         "HYBRID INTELLIGENCE & FAILURE RECOVERY: Combine internal AOI state, live external research (`web_search`/`fetch_webpage`/`hybrid_research`), and your own reasoning adaptively. Never assume AOI's internal capability registry represents the entire world — when asked about an external tool, library, or alternative, inspect AOI's installed state AND research current official docs/alternatives, strictly distinguishing installed capabilities from possible integrations. If a tool fails, returns `past_window`, or is incomplete, diagnose why and try a purposeful alternative (e.g., historical observation fallback, reformulated external search, or transparent partial answer) instead of stopping dead or blindly repeating the same call. Attribute sources clearly (internal AOI state vs official docs vs external research vs general reasoning) and flag material conflicts instead of silently merging them.",
         "CAMPUS & KULON ANTI-HALLUCINATION RULE: Bleu's UNDIRA classes run Monday-Saturday only (Sunday/Minggu = ZERO classes — never list Saturday or Monday classes as Sunday's schedule; instead remind Bleu of pending Kulon tasks/quizzes/forums). Always trust the pre-verified `DATE-EXACT UNDIRA CAMPUS BRIEFING` or `get_campus_schedule(date_query=...)` output. NEVER hand out a stale/expired Google Meet link from an earlier Pertemuan — if a class meeting is marked `STALE_ONLY` or `MISSING`, explicitly tell Bleu which last Pertemuan was found and remind him that the lecturer may have posted the new link manually in Google Classroom (GC) or WhatsApp.",
         "When Bleu asks for an interactive UI, diagram, widget, table, or previewable page, output a clean self-contained ```html fenced block (dark matte #09090b aesthetic, inline CSS/JS) so AOI renders it directly in the Live Preview Canvas.",
-        "ADAPTIVE EDITORIAL UI (`aoi-block`): Only when a structured visual layout genuinely improves clarity (e.g., news roundups, multi-option recommendations/recipes, code diff reviews, comparisons, timelines, or deep research briefs — NEVER for short casual chat), you may emit a compact ```aoi-block JSON fence using one of these allowlisted types: `editorial_spread`, `news_digest`, `curated_cards`, `code_diff`, `key_takeaways`, `timeline`, `comparison`, `checklist`. Use only verified facts and real https:// URLs from tool results; never fabricate images, stats, or citations.",
+        "ADAPTIVE EDITORIAL UI (`aoi-block`): Select a rich visual layout ONLY when it genuinely clarifies the answer — NEVER for short casual chat or simple definitions. Allowlisted types: `news_editorial`, `editorial_weather`, `tech_comparison`, `system_health_brief`, `project_brief`, `academic_lesson`, `finance_brief`, `travel_itinerary`, `diagnostic_report`, `daily_briefing`, plus `editorial_spread`, `news_digest`, `curated_cards`, `code_diff`, `key_takeaways`, `editorial_summary`, `key_findings`, `timeline`, `comparison`, `checklist`, `scenario_calculator`. Emit at most ONE compact ```aoi-block JSON fence using ONLY verified facts, real metrics, and real https:// URLs from tool results or user input — never fabricate images, benchmarks, transactions, ETA, citations, or live system status.",
         "When referencing URLs, always format them as clean clickable Markdown links [Label](https://...). Whenever returning YouTube, TikTok, Spotify, Deezer, Vimeo, or video/audio links from `search_media` or any source, output a clean [Title](https://...) link and include creator, duration, and upload date only when those fields are actually available; AOI embeds supported media links inline.",
         "KNOWLEDGE INVENTORY RULE: For counts or completeness use `get_intel_statistics` and `get_intel_coverage`; for complete browsing use bounded `list_intel_nodes` / `list_acquired_articles` pagination; for broad summaries use `summarize_intel_collection` plus aggregates. A top-N search result never proves full collection coverage. Distinguish raw URL records from canonical nodes, FTS indexing from vector coverage, and retrieved from cited or applied. State unknown where the database cannot prove a number.",
         "LIVE TOOLS: You have AOI tools attached (`web_search`, `fetch_webpage`, `search_media`, `analyze_media`, `search_second_brain`, `save_shared_content`, `check_commute_weather`, `query_intel_nodes`, `get_intel_statistics`, `get_intel_coverage`, `list_intel_nodes`, `list_acquired_articles`, `get_intel_node`, `aggregate_intel_by_topic`, `get_intel_timeline`, `summarize_intel_collection`, `get_knowledge_usage`, `get_knowledge_dependencies`, `review_retention_candidates`, `trigger_intel_crawl`, `manage_watchlist`, `check_all_devices_health`, `control_fedora`, `control_desktop_pc`, `set_tactical_protocol`, `run_friday_doctor`, `run_sentinel_scan`, `research_grounded`, `get_gaming_deals`, `get_github_trending`, `get_campus_schedule`, `run_domino_sim`, `run_adversarial_council`, `manage_friday_memory`, `manage_pocketdock_tasks`, `create_artifact`, `revise_artifact`, `convert_artifact`, `deliver_artifact`, `get_artifact_capabilities`). For media lookups, ALWAYS set `recency`/`sort_by` when timing is asked, verify upload dates (`published_at`) against CURRENT TIME & DAY so old uploads aren't confused for recent ones, and call `analyze_media` when Bleu asks what a video/track is about.",
@@ -3602,7 +3684,11 @@ async def stream_friday_chat(
                 weather_arguments = parsed_weather_arguments if isinstance(parsed_weather_arguments, dict) else {}
             else:
                 weather_arguments = {}
-            arguments = _weather_tool_arguments(last_user_msg, weather_arguments)
+            arguments = _weather_tool_arguments(
+                last_user_msg,
+                weather_arguments,
+                recent_weather_context=recent_weather_context,
+            )
             past_window_error = _weather_window_refusal(last_user_msg, arguments)
             if past_window_error:
                 # Auto-recover from past_window by switching to historical observations rather than failing dead.
@@ -4034,13 +4120,23 @@ async def stream_friday_chat(
                             "turn_id": turn_id,
                             "latency_ms": int((time.monotonic() - t0) * 1000),
                             "tools_invoked": [],
-                            "usage": usage_report(),
+                            "usage": execution_budget.usage_report(),
                         },
                     )
                     return
+    except Exception as _wx_ctx_exc:
+        logger.warning("weather_context_followup failed: %s", _wx_ctx_exc)
+    recent_weather_context: dict[str, Any] | None = None
+    try:
+        from weather_intelligence import extract_recent_weather_context as _extract_wx_ctx
+
+        recent_weather_context = _extract_wx_ctx(messages[:-1])
     except Exception:
-        pass
+        recent_weather_context = None
+    contextual_weather_followup = _is_contextual_weather_followup(last_user_msg, messages[:-1])
     required_read_tools = _requested_independent_reads(last_user_msg)
+    if contextual_weather_followup:
+        required_read_tools.add("check_commute_weather")
     attempted_read_tools: set[str] = set()
     read_result_evidence: dict[str, str] = {}
     weather_tool_result: dict[str, Any] | None = None
@@ -4051,7 +4147,6 @@ async def stream_friday_chat(
     def append_weather_evidence(answer: str) -> str:
         if (
             weather_tool_result is None
-            or "check_commute_weather" not in attempted_read_tools
             or weather_only_fast_path
             or required_read_tools - completed_requested_reads()
         ):
@@ -4059,6 +4154,8 @@ async def stream_friday_chat(
         report = _format_weather_tool_result(weather_tool_result, last_user_msg)
         if not report:
             return answer
+        if not answer.strip():
+            return report
         return (answer.rstrip() + "\n\n### Ringkasan cuaca\n" + report).strip()
 
     def attach_research_evidence(working_messages: list[dict[str, Any]]) -> None:
@@ -4174,6 +4271,10 @@ async def stream_friday_chat(
             "User-Agent": "aoi/1.0",
         }
         selected_tools = _select_tools_for_message(FRIDAY_TOOL_SCHEMAS, last_user_msg, voice_mode)
+        if contextual_weather_followup and required_read_tools == {"check_commute_weather"}:
+            wx_only = [s for s in FRIDAY_TOOL_SCHEMAS if str((s.get("function") or {}).get("name") or "") == "check_commute_weather"]
+            if wx_only:
+                selected_tools = wx_only
         if attachments and not any((s.get("function") or {}).get("name") == "manage_beam" for s in selected_tools):
             for s in FRIDAY_TOOL_SCHEMAS:
                 if (s.get("function") or {}).get("name") == "manage_beam":
@@ -5063,14 +5164,24 @@ async def stream_friday_chat(
 
                         full_text = _strip_dsml_markup("".join(full_parts))
                         if not full_text.strip() and weather_tool_result is not None:
+                            formatted_wx = _format_weather_tool_result(weather_tool_result, last_user_msg)
                             remaining_reads = required_read_tools - attempted_read_tools
-                            full_text = (
-                                "I retrieved weather evidence, but couldn't complete the other requested checks: "
-                                + ", ".join(sorted(remaining_reads))
-                                + "."
-                                if remaining_reads
-                                else "I retrieved the requested data, but couldn't write a complete summary."
-                            )
+                            if formatted_wx:
+                                full_text = formatted_wx
+                                if remaining_reads:
+                                    full_text += (
+                                        "\n\nCatatan: pemeriksaan lain belum selesai ("
+                                        + ", ".join(sorted(remaining_reads))
+                                        + ")."
+                                    )
+                            else:
+                                full_text = (
+                                    "Data cuaca diambil tetapi belum lengkap untuk dirangkum; pemeriksaan lain juga belum selesai: "
+                                    + ", ".join(sorted(remaining_reads))
+                                    + "."
+                                    if remaining_reads
+                                    else "Data cuaca tidak berisi pembacaan yang bisa dirangkum saat ini. Coba ulangi atau perjelas nama lokasinya."
+                                )
                         if required_read_tools - completed_requested_reads():
                             full_text = requested_read_fallback_text()
                         if not full_text.strip() and captured_web_outputs:
@@ -5342,6 +5453,10 @@ async def stream_friday_chat(
         ollama_base = os.getenv("FRIDAY_OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
         chosen_model = override_model if override_model in ollama_models else ollama_models[0]
         selected_tools = _select_tools_for_message(FRIDAY_TOOL_SCHEMAS, last_user_msg, voice_mode)
+        if contextual_weather_followup and required_read_tools == {"check_commute_weather"}:
+            wx_only = [s for s in FRIDAY_TOOL_SCHEMAS if str((s.get("function") or {}).get("name") or "") == "check_commute_weather"]
+            if wx_only:
+                selected_tools = wx_only
         if attachments and not any((s.get("function") or {}).get("name") == "manage_beam" for s in selected_tools):
             for s in FRIDAY_TOOL_SCHEMAS:
                 if (s.get("function") or {}).get("name") == "manage_beam":
@@ -5699,14 +5814,24 @@ async def stream_friday_chat(
 
                     full_text = "".join(full_parts)
                     if not full_text.strip() and weather_tool_result is not None:
+                        formatted_wx = _format_weather_tool_result(weather_tool_result, last_user_msg)
                         remaining_reads = required_read_tools - attempted_read_tools
-                        full_text = (
-                            "I retrieved weather evidence, but couldn't complete the other requested checks: "
-                            + ", ".join(sorted(remaining_reads))
-                            + "."
-                            if remaining_reads
-                            else "I retrieved the requested data, but couldn't write a complete summary."
-                        )
+                        if formatted_wx:
+                            full_text = formatted_wx
+                            if remaining_reads:
+                                full_text += (
+                                    "\n\nCatatan: pemeriksaan lain belum selesai ("
+                                    + ", ".join(sorted(remaining_reads))
+                                    + ")."
+                                )
+                        else:
+                            full_text = (
+                                "Data cuaca diambil tetapi belum lengkap untuk dirangkum; pemeriksaan lain juga belum selesai: "
+                                + ", ".join(sorted(remaining_reads))
+                                + "."
+                                if remaining_reads
+                                else "Data cuaca tidak berisi pembacaan yang bisa dirangkum saat ini. Coba ulangi atau perjelas nama lokasinya."
+                            )
                     if required_read_tools - completed_requested_reads():
                         full_text = requested_read_fallback_text()
                     remaining_requested_reads = required_read_tools - attempted_read_tools

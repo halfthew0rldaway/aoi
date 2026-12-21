@@ -289,10 +289,16 @@ FRIDAY_TOOL_SCHEMAS: list[dict[str, Any]] = [
                 "properties": {
                     "location": {
                         "type": "string",
-                        "description": "City, neighborhood, or region (for example 'Cikarang Utara', 'Waluya', 'Pekayon', 'Jakarta', 'Tokyo', or 'home'). Home/work map to the known Pekayon/Cikarang commute points. Ask for clarification when ambiguous; never infer 'here' without device location.",
+                        "description": "Any city, district, neighborhood, landmark, or saved alias (worldwide or Indonesia, e.g. 'Bandung', 'Waluya', 'Tokyo', 'London', 'home', 'kampus'). Ask for clarification when ambiguous; never infer 'here' without device location.",
                     },
-                    "origin": {"type": "string", "description": "Commute origin, e.g. Pekayon."},
-                    "destination": {"type": "string", "description": "Commute destination, e.g. Cikarang Utara."},
+                    "locations": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Optional list of 2 to 12 arbitrary locations to compare side-by-side (e.g. ['Jakarta', 'Surabaya'] or ['Tokyo', 'Osaka', 'Kyoto']).",
+                    },
+                    "origin": {"type": "string", "description": "Commute/route origin."},
+                    "destination": {"type": "string", "description": "Commute/route destination."},
+                    "unit_system": {"type": "string", "enum": ["metric", "imperial"], "description": "Preferred unit system; defaults to metric (°C, km/h)."},
                     "departure_time": {"type": "string", "description": "Requested departure time in ISO 8601 with WIB offset."},
                     "arrival_time": {"type": "string", "description": "Requested arrival time in ISO 8601 with WIB offset; omit if unknown."},
                     "window_start": {"type": "string", "description": "Optional forecast window start in ISO 8601 with WIB offset."},

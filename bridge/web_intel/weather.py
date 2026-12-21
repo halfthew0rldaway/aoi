@@ -142,11 +142,44 @@ _WMO_CONDITIONS = {
     99: "Thunderstorm with heavy hail",
 }
 
+_INDONESIAN_ADMIN_PREFIX_RE = re.compile(
+    r"^(?:kota|kabupaten|kab\.?|kecamatan|kec\.?|kelurahan|kel\.?|desa)\s+",
+    re.IGNORECASE,
+)
+_INDONESIA_HINT_RE = re.compile(
+    r"\b(?:indonesia|jabodetabek|jakarta|dki|jawa\s+(?:barat|tengah|timur)|banten|bekasi|depok|bogor|"
+    r"tangerang|cikarang|bandung|surabaya|semarang|yogyakarta|jogja|yogya|bali|denpasar|medan|makassar|"
+    r"palembang|malang|solo|surakarta|jayapura|ambon|manado|balikpapan|samarinda|pontianak|batam|pekanbaru)\b",
+    re.IGNORECASE,
+)
+_INTL_HINT_RE = re.compile(
+    r"\b(?:japan|tokyo|osaka|kyoto|singapore|malaysia|kuala\s+lumpur|thailand|bangkok|vietnam|korea|seoul|"
+    r"china|taiwan|usa|united\s+states|new\s+york|los\s+angeles|san\s+francisco|chicago|london|uk|"
+    r"united\s+kingdom|france|paris|germany|berlin|netherlands|amsterdam|australia|sydney|melbourne|canada|india|dubai)\b",
+    re.IGNORECASE,
+)
 _PRECISE_LOCATION_MARKERS = re.compile(
     r"(?:\b(?:jalan|jl\.?|street|st\.?|road|rd\.?|avenue|ave\.?|gang|gg\.?|rt|rw|unit|apartment|apt\.?|house number)\b|"
     r"\b\d{4,6}\b|@)",
     re.IGNORECASE,
 )
+
+
+def _strip_admin_prefix(name: str) -> str:
+    stripped = _INDONESIAN_ADMIN_PREFIX_RE.sub("", " ".join(str(name or "").split())).strip()
+    return stripped or name
+
+
+def _format_utc_offset(offset_seconds: Any) -> str | None:
+    num = _as_number(offset_seconds)
+    if num is None:
+        return None
+    total = int(num)
+    sign = "+" if total >= 0 else "-"
+    abs_sec = abs(total)
+    hrs, rem = divmod(abs_sec, 3600)
+    mins = rem // 60
+    return f"UTC{sign}{hrs:02d}:{mins:02d}"
 
 
 def _as_number(value: Any) -> float | int | None:
@@ -196,12 +229,56 @@ def _provider_meta(source: str, fetched: dict[str, Any], source_url: str) -> dic
 class WeatherIntelligence:
     """Coordinates Open-Meteo model data with BMKG forecasts and CAP warnings."""
 
-    def __init__(self, web_intel: Any) -> None:
+    def __init__(self, web_intel: Any, *, extra_aliases: dict[str, str] | None = None) -> None:
         self.web_intel = web_intel
+        self.extra_aliases: dict[str, str] = {
+            " ".join(str(k).casefold().split()): str(v).strip()
+            for k, v in (extra_aliases or {}).items()
+            if str(k).strip() and str(v).strip()
+        }
 
     def get_latest_cached_update(self) -> dict[str, Any]:
         """Return cached weather timestamps without contacting a provider."""
         return self.web_intel.get_structured_cache_metadata()
+
+    async def get_multi_weather(
+        self,
+        locations: list[str],
+        *,
+        window_start: str | None = None,
+        window_end: str | None = None,
+        refresh: bool = False,
+    ) -> dict[str, Any]:
+        """Fetch weather for an arbitrary collection of 1..12 locations."""
+        cleaned = [str(loc).strip() for loc in locations if str(loc).strip()][:12]
+        if not cleaned:
+            return {"ok": False, "status": "unavailable", "locations": [], "error": "No locations supplied."}
+        if len(cleaned) == 1:
+            return await self.get_weather(
+                cleaned[0],
+                window_start=window_start,
+                window_end=window_end,
+                refresh=refresh,
+            )
+        results = await asyncio.gather(
+            *(
+                self.get_weather(loc, window_start=window_start, window_end=window_end, refresh=refresh)
+                for loc in cleaned
+            ),
+            return_exceptions=True,
+        )
+        location_results = [
+            item if isinstance(item, dict) else {"ok": False, "status": "unavailable", "location": {"requested": label}, "error": str(item)}
+            for label, item in zip(cleaned, results, strict=False)
+        ]
+        usable_count = sum(item.get("ok") is True for item in location_results)
+        return {
+            "ok": usable_count > 0,
+            "status": "ok" if usable_count == len(location_results) else "partial" if usable_count else "unavailable",
+            "coverage": {"requested": len(location_results), "usable": usable_count},
+            "locations": location_results,
+            "trust_level": "untrusted_external_web",
+        }
 
     async def get_weather(
         self,
@@ -270,6 +347,10 @@ class WeatherIntelligence:
         for provider in providers.values():
             provider["usable"] = self._provider_has_usable_weather(provider)
         ok = any(provider.get("usable") for provider in providers.values())
+        om_p = providers.get("open_meteo") if isinstance(providers.get("open_meteo"), dict) else {}
+        tz_name = str(om_p.get("timezone") or point.get("timezone") or "Asia/Jakarta")
+        tz_abbr = om_p.get("timezone_abbreviation") or point.get("timezone_abbreviation")
+        utc_off = om_p.get("utc_offset_seconds")
         result: dict[str, Any] = {
             "ok": ok,
             "status": "ok" if ok else "unavailable",
@@ -281,13 +362,28 @@ class WeatherIntelligence:
                 "longitude": point.get("longitude"),
                 "precision": "representative_area" if point.get("representative") else "geocoded",
                 "bmkg_adm4": point.get("adm4"),
+                "country_code": point.get("country_code"),
+                "country": point.get("country"),
+                "admin1": point.get("admin1"),
+                "admin2": point.get("admin2"),
+                "timezone": tz_name,
+                "timezone_abbreviation": tz_abbr,
+                "utc_offset_seconds": utc_off,
             },
             "providers": providers,
-            "window": {"start": window_start, "end": window_end, "timezone": "Asia/Jakarta"},
+            "window": {"start": window_start, "end": window_end, "timezone": tz_name},
             "trust_level": "untrusted_external_web",
         }
         if not ok:
-            result["error"] = "Weather providers returned no usable temperature, condition, wind, or precipitation values."
+            failed_reasons = [
+                f"{p.get('source') or k}: {p.get('error') or 'unavailable'}"
+                for k, p in providers.items()
+                if isinstance(p, dict) and not p.get("usable")
+            ]
+            result["error"] = (
+                "Weather providers returned no usable temperature, condition, wind, or precipitation values."
+                + (f" ({'; '.join(failed_reasons[:2])})" if failed_reasons else "")
+            )
         if "open_meteo" in providers and "bmkg" in providers:
             comparison = self._providers_disagree(providers["open_meteo"], providers["bmkg"])
             result["provider_comparison"] = comparison
@@ -358,6 +454,14 @@ class WeatherIntelligence:
             else max(known_risks, key={"low": 0, "moderate": 1, "high": 2}.get)
         )
         successful = any(stop.get("ok") and risk != "unknown" for stop, risk in zip(stops, risks, strict=False))
+        origin_tz = next(
+            (
+                str((stop.get("location") or {}).get("timezone") or "")
+                for stop in stops
+                if isinstance(stop, dict) and (stop.get("location") or {}).get("timezone")
+            ),
+            "Asia/Jakarta",
+        )
         return {
             "ok": successful,
             "status": "partial" if successful and incomplete_stops else "ok" if successful else "unavailable",
@@ -367,7 +471,7 @@ class WeatherIntelligence:
                 "arrival_time": _format_datetime(end) if arrival_time else None,
                 "evaluated_from": _format_datetime(start),
                 "evaluated_through": _format_datetime(end),
-                "timezone": "Asia/Jakarta",
+                "timezone": origin_tz,
                 "hourly_valid_times": requested_hours,
                 **(
                     {"forecast_window_note": "The one-hour period after departure is a weather look-ahead, not an estimated journey duration."}
@@ -527,7 +631,7 @@ class WeatherIntelligence:
         }
 
     async def _resolve_location(self, requested: str) -> dict[str, Any]:
-        normalized = requested.casefold()
+        normalized = " ".join(requested.casefold().split())
         if not normalized:
             return {"status": "unavailable", "error": "Location is required."}
         if normalized in {"here", "di sini", "sini", "current location", "my location", "lokasi saya"}:
@@ -537,14 +641,26 @@ class WeatherIntelligence:
                 "status": "unavailable",
                 "error": "Please provide a neighborhood or city; precise addresses are not sent to weather providers.",
             }
+        # Support user-defined saved aliases (e.g. from pos_commute_profiles) without duplicating entries
+        alias_target = self.extra_aliases.get(normalized)
+        if alias_target and alias_target.casefold() != normalized:
+            normalized = " ".join(alias_target.casefold().split())
+            requested = alias_target
         key = _ALIAS_TO_KEY.get(normalized)
+        if not key:
+            stripped_norm = _strip_admin_prefix(normalized)
+            key = _ALIAS_TO_KEY.get(stripped_norm)
         known = dict(_KNOWN_LOCATIONS[key]) if key else None
         query_name = str(known.get("geocode_name") if known else _GEOCODING_ALIASES.get(normalized, requested))
-        point: dict[str, Any] = {**(known or {}), "name": known.get("name") if known else requested}
+        stripped_query = _strip_admin_prefix(query_name)
+        point: dict[str, Any] = {**(known or {}), "name": known.get("name") if known else stripped_query}
         if point.get("latitude") is None or point.get("longitude") is None:
-            geocode_params: dict[str, Any] = {"name": query_name, "count": 10, "language": "id"}
-            if known or any(token in query_name.casefold() for token in ("indonesia", "bekasi", "jakarta", "depok", "bogor", "tangerang")):
+            has_id_hint = bool(known or _INDONESIA_HINT_RE.search(query_name))
+            has_intl_hint = bool(_INTL_HINT_RE.search(query_name))
+            geocode_params: dict[str, Any] = {"name": stripped_query, "count": 10, "language": "en"}
+            if has_id_hint and not has_intl_hint:
                 geocode_params["countryCode"] = "ID"
+                geocode_params["language"] = "id"
             params = urllib.parse.urlencode(geocode_params)
             url = f"{OPEN_METEO_GEOCODING}?{params}"
             fetched = await self.web_intel.fetch_structured(
@@ -554,18 +670,54 @@ class WeatherIntelligence:
                 stale_max_age_seconds=7 * 86400,
             )
             results = ((fetched.get("data") or {}).get("results") or []) if fetched.get("ok") else []
+            # Fallback: if an explicit comma-qualified query ("Bandung, West Java" or "Tokyo, Japan") returned empty,
+            # try the primary place segment before matching country/admin qualifiers locally.
+            qualifier_tokens: list[str] = []
+            if not results and "," in stripped_query:
+                parts = [p.strip() for p in stripped_query.split(",") if p.strip()]
+                qualifier_tokens = [p.casefold() for p in parts[1:]]
+                retry_params = {**geocode_params, "name": parts[0]}
+                retry_url = f"{OPEN_METEO_GEOCODING}?{urllib.parse.urlencode(retry_params)}"
+                fetched = await self.web_intel.fetch_structured(
+                    retry_url,
+                    response_format="json",
+                    ttl_seconds=86400,
+                    stale_max_age_seconds=7 * 86400,
+                )
+                results = ((fetched.get("data") or {}).get("results") or []) if fetched.get("ok") else []
             candidates = [
                 result for result in results
                 if not geocode_params.get("countryCode") or str(result.get("country_code") or "").upper() == "ID"
             ]
+            if qualifier_tokens and candidates:
+                filtered = [
+                    c for c in candidates
+                    if all(
+                        tok in " ".join(str(c.get(f) or "") for f in ("admin1", "admin2", "admin3", "country", "country_code")).casefold()
+                        for tok in qualifier_tokens
+                    )
+                ]
+                if filtered:
+                    candidates = filtered
             exact_names = {
                 str(point.get("name") or requested).casefold(),
+                _strip_admin_prefix(str(point.get("name") or requested)).casefold(),
                 query_name.split(",", 1)[0].strip().casefold(),
+                _strip_admin_prefix(query_name.split(",", 1)[0].strip()).casefold(),
             }
-            exact = [candidate for candidate in candidates if str(candidate.get("name") or "").casefold() in exact_names]
-            if len(exact) > 1:
+            exact = [
+                candidate
+                for candidate in candidates
+                if str(candidate.get("name") or "").casefold() in exact_names
+                or _strip_admin_prefix(str(candidate.get("name") or "")).casefold() in exact_names
+            ]
+            selected = None
+            if len(exact) == 1:
+                selected = exact[0]
+            elif len(exact) > 1:
                 admins = {
                     (
+                        str(item.get("country_code") or "").casefold(),
                         str(item.get("admin1") or "").casefold(),
                         str(item.get("admin2") or "").casefold(),
                         str(item.get("admin3") or "").casefold(),
@@ -579,36 +731,63 @@ class WeatherIntelligence:
                 }
                 distinct_points = len(coordinates) > 1 or len(coordinates) != len(exact)
                 if len(admins) > 1 or distinct_points:
-                    return {
-                        "status": "ambiguous",
-                        "candidates": [
-                            {
-                                "label": ", ".join(
-                                    str(v) for v in (item.get("name"), item.get("admin2"), item.get("admin1")) if v
-                                ),
-                                **(
-                                    {"note": "More than one exact-name geocoder point matched; specify a district or neighborhood."}
-                                    if distinct_points
-                                    else {}
-                                ),
-                            }
-                            for item in exact[:5]
-                        ],
-                    }
+                    # Prefer a clearly dominant capital/major city when Open-Meteo returns minor
+                    # namesake villages alongside it (e.g. Tokyo JP vs tiny namesake hamlets).
+                    # Comparable peers (e.g. Springfield IL vs MA, or unpopulated entries) stay ambiguous.
+                    ranked = sorted(
+                        exact,
+                        key=lambda item: (
+                            int(_as_number(item.get("population")) or 0),
+                            1 if str(item.get("feature_code") or "") in {"PPLC", "PPLA"} else 0,
+                        ),
+                        reverse=True,
+                    )
+                    top = ranked[0]
+                    runner_up = ranked[1]
+                    top_pop = int(_as_number(top.get("population")) or 0)
+                    second_pop = int(_as_number(runner_up.get("population")) or 0)
+                    top_fc = str(top.get("feature_code") or "")
+                    clearly_dominant = (
+                        top_pop >= 100_000
+                        and (
+                            (top_fc in {"PPLC", "PPLA"} and top_pop >= 5 * max(second_pop, 1))
+                            or top_pop >= 10 * max(second_pop, 1)
+                        )
+                    )
+                    if clearly_dominant:
+                        selected = top
+                    else:
+                        return {
+                            "status": "ambiguous",
+                            "candidates": [
+                                {
+                                    "label": ", ".join(
+                                        str(v) for v in (item.get("name"), item.get("admin2"), item.get("admin1"), item.get("country")) if v
+                                    ),
+                                    **(
+                                        {"note": "More than one exact-name geocoder point matched; specify a district, state, or country."}
+                                        if distinct_points
+                                        else {}
+                                    ),
+                                }
+                                for item in exact[:5]
+                            ],
+                        }
+                else:
+                    selected = exact[0]
             if not exact and candidates:
                 return {
                     "status": "ambiguous",
                     "candidates": [
                         {
                             "label": ", ".join(
-                                str(v) for v in (item.get("name"), item.get("admin2"), item.get("admin1")) if v
+                                str(v) for v in (item.get("name"), item.get("admin2"), item.get("admin1"), item.get("country")) if v
                             ),
                             "note": "Closest geocoder candidate; exact place-name match required before checking weather.",
                         }
                         for item in candidates[:5]
                     ],
                 }
-            selected = exact[0] if exact else None
             if selected:
                 point.update(
                     {
@@ -618,11 +797,17 @@ class WeatherIntelligence:
                         ),
                         "latitude": _as_number(selected.get("latitude")),
                         "longitude": _as_number(selected.get("longitude")),
+                        "country_code": selected.get("country_code"),
+                        "country": selected.get("country"),
+                        "admin1": selected.get("admin1"),
+                        "admin2": selected.get("admin2"),
+                        "timezone": selected.get("timezone"),
                         "representative": bool(known),
                     }
                 )
             elif not known:
-                return {"status": "unavailable", "error": f"No Indonesian location matched {requested!r}."}
+                scope_label = "Indonesian " if geocode_params.get("countryCode") == "ID" else ""
+                return {"status": "unavailable", "error": f"No {scope_label}location matched {requested!r}."}
         if point.get("latitude") is None or point.get("longitude") is None:
             point["latitude"] = point["longitude"] = None
         if not point.get("display"):
@@ -656,7 +841,7 @@ class WeatherIntelligence:
                 "wind_gusts_10m,cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,"
                 "pressure_msl,uv_index,visibility,dew_point_2m"
             ),
-            "timezone": "Asia/Jakarta",
+            "timezone": "Asia/Jakarta" if point.get("adm4") else "auto",
             "forecast_days": max(1, min(7, int(forecast_days))),
             "wind_speed_unit": "kmh",
         }
@@ -762,7 +947,9 @@ class WeatherIntelligence:
             "ok": True,
             **meta,
             "data_kind": "model_forecast",
-            "timezone": data.get("timezone") or "Asia/Jakarta",
+            "timezone": data.get("timezone") or point.get("timezone") or "Asia/Jakarta",
+            "timezone_abbreviation": data.get("timezone_abbreviation") or _format_utc_offset(data.get("utc_offset_seconds")),
+            "utc_offset_seconds": _as_number(data.get("utc_offset_seconds")),
             "current": normalized_current,
             "hourly": hours,
         }

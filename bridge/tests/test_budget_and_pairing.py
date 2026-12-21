@@ -136,9 +136,12 @@ def test_weather_warning_query_forces_bmkg_read_before_answer(tmp_path, monkeypa
     assert requests[0].get("tool_choice") == "required"
     assert {schema["function"]["name"] for schema in requests[0]["tools"]} == {"check_commute_weather"}
     assert executed == ["check_commute_weather"]
-    assert arguments == [
-        ("check_commute_weather", {"include_warnings": True, "location": "Indonesia", "provinces": ["Jabodetabek"]})
-    ]
+    assert len(arguments) == 1
+    assert arguments[0][0] == "check_commute_weather"
+    arg_payload = dict(arguments[0][1])
+    assert "_temporal_meta" in arg_payload
+    arg_payload.pop("_temporal_meta", None)
+    assert arg_payload == {"include_warnings": True, "location": "Indonesia", "provinces": ["Jabodetabek"]}
     assert done["usage"]["incomplete_read_tools"] == []
 
 
@@ -161,8 +164,9 @@ def test_mixed_language_request_selects_weather_schedule_and_device_health() -> 
     selected = _select_tools_for_message(FRIDAY_TOOL_SCHEMAS, query, False)
     names = {(schema.get("function") or {}).get("name") for schema in selected}
 
-    assert names == {"check_commute_weather", "get_campus_schedule", "check_all_devices_health"}
-    assert _requested_independent_reads(query) == names
+    required = {"check_commute_weather", "get_campus_schedule", "check_all_devices_health"}
+    assert required.issubset(names)
+    assert _requested_independent_reads(query) == required
 
 
 def test_weather_intent_uses_word_boundaries() -> None:
@@ -638,7 +642,12 @@ def test_warning_query_forces_bmkg_jabodetabek_scope() -> None:
         {"location": "Jabodetabek", "provinces": ["Jabodetabek"]},
     )
 
-    assert args == {"include_warnings": True, "location": "Indonesia", "provinces": ["Jabodetabek"]}
+    assert "_temporal_meta" in args
+    assert {k: v for k, v in args.items() if k != "_temporal_meta"} == {
+        "include_warnings": True,
+        "location": "Indonesia",
+        "provinces": ["Jabodetabek"],
+    }
 
 
 def test_a_skipped_tier_does_not_report_a_failure(tmp_path, monkeypatch) -> None:

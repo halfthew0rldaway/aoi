@@ -598,9 +598,9 @@ describe("FridayChatView (Main Room, Live Preview, Voice & Fallbacks)", () => {
         <FridayChatView pulse={SAMPLE_PULSE} onAuthRequired={vi.fn()} />,
       );
 
-      // Balanced desktop width check (neither cramped max-w-3xl nor infinite edge-to-edge)
+      // Wide-to-edge chat room check (removed max-w-3xl and max-w-5xl caps in 8c8ab9f)
       expect(container.querySelector(".max-w-3xl")).toBeNull();
-      expect(container.querySelector(".max-w-5xl")).not.toBeNull();
+      expect(container.querySelector(".max-w-5xl")).toBeNull();
 
       // Inline composer microphone button fills draft
       const dictateBtn = screen.getByRole("button", {

@@ -17,6 +17,12 @@ import {
 } from "lucide-react";
 
 import { fridayCharacterController } from "@/character/controller";
+import { EditorialBlockRegistry } from "@/components/chat/editorial/registry";
+import type { NewEditorialBlock } from "@/components/chat/editorial/types";
+import {
+  NEW_EDITORIAL_BLOCK_TYPES,
+  parseNewEditorialBlock,
+} from "@/components/chat/editorial/validate";
 import {
   EditorialWeatherCard,
   type EditorialWeatherBlock,
@@ -39,6 +45,7 @@ export interface PinnableCardPayload {
  * All URLs are sanitized to https?:// only.
  */
 export type AdaptiveBlock =
+  | NewEditorialBlock
   | EditorialWeatherBlock
   | {
       type: "editorial_spread";
@@ -159,18 +166,22 @@ export function parseValidatedAdaptiveBlock(rawJson: string): AdaptiveBlock | nu
     const parsed = JSON.parse(rawJson) as Record<string, unknown>;
     if (!parsed || typeof parsed !== "object") return null;
 
+    if (isNonEmptyString(parsed.type) && NEW_EDITORIAL_BLOCK_TYPES.has(parsed.type)) {
+      return parseNewEditorialBlock(parsed);
+    }
+
     switch (parsed.type) {
       case "editorial_weather": {
         if (!isNonEmptyString(parsed.headline)) return null;
         const locations = Array.isArray(parsed.locations)
           ? parsed.locations
               .filter((loc): loc is Record<string, unknown> => Boolean(loc && typeof loc === "object"))
-              .slice(0, 6)
+              .slice(0, 12)
           : [];
         const recommendations = Array.isArray(parsed.recommendations)
           ? parsed.recommendations
               .filter((rec): rec is Record<string, unknown> => Boolean(rec && typeof rec === "object"))
-              .slice(0, 6)
+              .slice(0, 8)
           : [];
         return {
           ...(parsed as unknown as EditorialWeatherBlock),
@@ -499,14 +510,34 @@ export function AdaptiveBlockView({
     return <EditorialWeatherCard block={block} onSendPrompt={onSendPrompt} />;
   }
 
+  if (
+    block.type === "news_editorial" ||
+    block.type === "tech_comparison" ||
+    block.type === "system_health_brief" ||
+    block.type === "project_brief" ||
+    block.type === "academic_lesson" ||
+    block.type === "finance_brief" ||
+    block.type === "travel_itinerary" ||
+    block.type === "diagnostic_report" ||
+    block.type === "daily_briefing"
+  ) {
+    return (
+      <EditorialBlockRegistry
+        block={block}
+        onPinCard={onPinCard}
+        onSendPrompt={onSendPrompt}
+      />
+    );
+  }
+
   if (block.type === "editorial_spread") {
     return (
       <section
         aria-label={block.headline}
-        className="my-4 overflow-hidden rounded-2xl border border-white/[0.11] bg-[#0d0d11]"
+        className="my-4 overflow-hidden rounded-2xl border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] shadow-[4px_4px_0_var(--memphis-shadow)]"
       >
         {(block.status || block.eyebrow) && (
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-white/[0.02] px-4 py-2 font-mono text-[10.5px]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--surface-2)]/65 px-4 py-2 font-mono text-[10.5px]">
             <div className="flex items-center gap-2">
               {block.status && (
                 <span className="inline-flex items-center gap-1.5 uppercase tracking-wider text-[var(--editorial-warm)]">
@@ -602,7 +633,7 @@ export function AdaptiveBlockView({
     return (
       <section
         aria-label={block.title}
-        className="my-4 grid grid-cols-1 gap-4 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-inset)] p-4 sm:p-5 lg:grid-cols-12"
+        className="my-4 grid grid-cols-1 gap-4 rounded-2xl border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-inset)] p-4 shadow-[4px_4px_0_var(--memphis-shadow)] sm:p-5 lg:grid-cols-12"
       >
         <div className="space-y-3 lg:col-span-4">
           <div className="flex items-center gap-2">
@@ -777,14 +808,14 @@ export function AdaptiveBlockView({
               </div>
             )}
           </div>
-          <div className="inline-flex items-center rounded-md border border-[var(--border-subtle)] bg-[#0e0e13] p-0.5">
+          <div className="inline-flex items-center rounded-md border border-[var(--border-default)] bg-[var(--surface-2)] p-0.5">
             <button
               type="button"
               onClick={() => setCardsLayout("grid")}
               aria-label="Grid layout"
               className={cn(
                 "inline-flex size-6 items-center justify-center rounded",
-                cardsLayout === "grid" ? "bg-white/10 text-white" : "text-[var(--text-muted)]",
+                cardsLayout === "grid" ? "bg-[var(--surface-1)] text-[var(--text-primary)]" : "text-[var(--text-muted)]",
               )}
             >
               <LayoutGrid className="size-3.5" />
@@ -795,7 +826,7 @@ export function AdaptiveBlockView({
               aria-label="List layout"
               className={cn(
                 "inline-flex size-6 items-center justify-center rounded",
-                cardsLayout === "list" ? "bg-white/10 text-white" : "text-[var(--text-muted)]",
+                cardsLayout === "list" ? "bg-[var(--surface-1)] text-[var(--text-primary)]" : "text-[var(--text-muted)]",
               )}
             >
               <List className="size-3.5" />
@@ -812,7 +843,7 @@ export function AdaptiveBlockView({
           {filtered.map((item, idx) => (
             <article
               key={idx}
-              className="group flex flex-col justify-between overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[#0e0e13] transition-colors hover:border-[var(--border-strong)]"
+              className="group flex flex-col justify-between overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-1)] transition-all hover:border-[var(--memphis-ink-border)] hover:shadow-[3px_3px_0_var(--memphis-shadow)]"
             >
               <div>
                 {item.imageUrl && (
@@ -917,8 +948,8 @@ export function AdaptiveBlockView({
 
     return (
       <section aria-label={`Code diff ${block.filename}`} className="my-4 space-y-3">
-        <div className="overflow-hidden rounded-xl border border-white/[0.11] bg-[#0a0b0f]">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[#121319] px-3.5 py-2">
+        <div className="overflow-hidden rounded-xl border-2 border-[var(--memphis-ink-border)] bg-[#141218] shadow-[3px_3px_0_var(--memphis-shadow)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#1c1822] px-3.5 py-2">
             <div className="flex items-center gap-2 font-mono text-xs">
               <GitCompare className="size-3.5 text-[var(--text-secondary)]" />
               <span className="font-medium text-[var(--text-primary)]">{block.filename}</span>
@@ -1370,7 +1401,7 @@ function ScenarioCalculatorBlock({
   return (
     <section
       aria-label={block.title}
-      className="my-4 rounded-2xl border border-[var(--border-subtle)] bg-[#0c0d12] p-4 sm:p-5"
+      className="my-4 rounded-2xl border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] p-4 shadow-[4px_4px_0_var(--memphis-shadow)] sm:p-5"
     >
       <div className="mb-3 flex flex-wrap items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-3">
         <div>

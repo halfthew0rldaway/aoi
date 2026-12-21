@@ -363,6 +363,7 @@ def _weather_provider_evidence(
     fields = (
         "source", "source_url", "source_status", "retrieved_at", "validated_at", "cache_age_seconds",
         "freshness", "data_kind", "trust_level", "attribution", "error", "location", "ok", "usable",
+        "timezone", "timezone_abbreviation", "utc_offset_seconds",
     )
     result = {field: provider[field] for field in fields if field in provider}
     if name == "open_meteo":
@@ -414,7 +415,11 @@ def _weather_location_evidence(result: dict[str, Any], *, max_hours: int = 24) -
         "status": result.get("status"),
         "location": {
             field: location[field]
-            for field in ("requested", "resolved", "name", "precision", "bmkg_adm4")
+            for field in (
+                "requested", "resolved", "name", "precision", "bmkg_adm4",
+                "country_code", "country", "admin1", "admin2",
+                "timezone", "timezone_abbreviation", "utc_offset_seconds",
+            )
             if field in location
         },
         "window": result.get("window"),
@@ -447,12 +452,12 @@ def _weather_tool_evidence(result: dict[str, Any]) -> dict[str, Any]:
         if isinstance(result.get("coverage"), dict):
             payload["coverage"] = result["coverage"]
         payload["locations"] = [
-            _weather_location_evidence(item, max_hours=2)
+            _weather_location_evidence(item, max_hours=3)
             if isinstance(item, dict) and isinstance(item.get("location"), dict)
             else {"ok": False, "status": "unavailable", "error": str(item.get("error") or "unavailable")}
-            for item in locations[:8]
+            for item in locations[:12]
         ]
-        if len(locations) > 8:
+        if len(locations) > 12:
             payload["locations_truncated_from"] = len(locations)
     if isinstance(result.get("route"), dict):
         payload["route"] = result["route"]
@@ -464,7 +469,7 @@ def _weather_tool_evidence(result: dict[str, Any]) -> dict[str, Any]:
         payload["traffic_status"] = result.get("traffic_status", "unavailable")
         stops = result.get("stops") or []
         compact_stops = []
-        for stop in stops[:6]:
+        for stop in stops[:12]:
             if not isinstance(stop, dict):
                 continue
             location = stop.get("location") or {}
@@ -476,7 +481,11 @@ def _weather_tool_evidence(result: dict[str, Any]) -> dict[str, Any]:
                     "status": stop.get("status"),
                     "location": {
                         field: location[field]
-                        for field in ("resolved", "name", "precision", "bmkg_adm4")
+                        for field in (
+                            "resolved", "name", "precision", "bmkg_adm4",
+                            "country_code", "country", "admin1", "admin2",
+                            "timezone", "timezone_abbreviation", "utc_offset_seconds",
+                        )
                         if field in location
                     },
                     "providers": {
@@ -493,7 +502,7 @@ def _weather_tool_evidence(result: dict[str, Any]) -> dict[str, Any]:
                 }
             )
         payload["stops"] = compact_stops
-        if len(stops) > 6:
+        if len(stops) > 12:
             payload["stops_truncated_from"] = len(stops)
     warning_data = result.get("warnings") if isinstance(result.get("warnings"), dict) else None
     if warning_data is None and (
@@ -1065,7 +1074,24 @@ async def _execute_friday_tool_body(
                 return json.dumps({"ok": False, "status": "unavailable", "location": raw_loc or None, "error": "Live weather is disabled in test/offline mode."})
             from web_intel.weather import WeatherIntelligence
 
-            weather = WeatherIntelligence(_web_engine())
+            extra_aliases: dict[str, str] = {}
+            try:
+                from commute_planner import CommutePlanner
+
+                for prof in CommutePlanner(store.workspace_dir).list_profiles(include_disabled=False):
+                    dest_target = str(prof.get("destination_key") or prof.get("destination_label") or "").strip()
+                    orig_target = str(prof.get("origin_key") or prof.get("origin_label") or "").strip()
+                    if dest_target:
+                        for al in prof.get("destination_aliases") or []:
+                            if str(al).strip():
+                                extra_aliases[str(al).strip().casefold()] = dest_target
+                    if orig_target and str(prof.get("id") or "") == "route-home-campus":
+                        extra_aliases.setdefault("rumah", orig_target)
+                        extra_aliases.setdefault("home", orig_target)
+            except Exception:
+                extra_aliases = {}
+
+            weather = WeatherIntelligence(_web_engine(), extra_aliases=extra_aliases)
             if metadata_only:
                 return json.dumps(_weather_tool_evidence(weather.get_latest_cached_update()), ensure_ascii=False)
             refresh = bool(args.get("refresh"))
@@ -1074,6 +1100,12 @@ async def _execute_friday_tool_body(
             temporal_meta = args.get("_temporal_meta") if isinstance(args.get("_temporal_meta"), dict) else None
             origin = str(args.get("origin") or "").strip()
             destination = str(args.get("destination") or "").strip()
+            raw_locations_list = [
+                str(x).strip()
+                for x in (args.get("locations") or [])
+                if isinstance(args.get("locations"), list) and str(x).strip()
+            ][:12]
+            unit_system = str(args.get("unit_system") or "").strip().lower()
             departure_time = str(args.get("departure_time") or "").strip() or None
             arrival_time = str(args.get("arrival_time") or "").strip() or None
             lat_arg = args.get("latitude")
@@ -1084,7 +1116,7 @@ async def _execute_friday_tool_body(
                 if not isinstance(provinces, list) or not provinces:
                     provinces = ["Jabodetabek"]
                 warnings = await weather.get_warnings(provinces, refresh=refresh)
-                if not origin and not destination and raw_loc.casefold() in {"indonesia", "nasional"}:
+                if not origin and not destination and not raw_locations_list and raw_loc.casefold() in {"indonesia", "nasional"}:
                     return json.dumps(_weather_tool_evidence(warnings), ensure_ascii=False)
             else:
                 warnings = None
@@ -1095,6 +1127,13 @@ async def _execute_friday_tool_body(
                     float(lon_arg),
                     label=raw_loc or f"{lat_arg:.4f}, {lon_arg:.4f}",
                     include_history=True,
+                    refresh=refresh,
+                )
+            elif raw_locations_list:
+                result = await weather.get_multi_weather(
+                    raw_locations_list,
+                    window_start=str(args.get("window_start") or "").strip() or None,
+                    window_end=str(args.get("window_end") or "").strip() or None,
                     refresh=refresh,
                 )
             elif historical_mode and raw_loc:
@@ -1157,6 +1196,8 @@ async def _execute_friday_tool_body(
                 )
             if warnings is not None:
                 result["warnings"] = warnings
+            if unit_system in {"metric", "imperial"}:
+                result["unit_system"] = unit_system
             result["data_kind"] = "historical_observation" if historical_mode else "forecast"
             if temporal_meta is not None:
                 result["temporal_resolution"] = temporal_meta

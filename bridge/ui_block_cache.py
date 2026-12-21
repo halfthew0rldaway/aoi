@@ -19,6 +19,15 @@ ALLOWLISTED_BLOCK_TYPES = frozenset(
     {
         "editorial_spread",
         "editorial_weather",
+        "news_editorial",
+        "tech_comparison",
+        "system_health_brief",
+        "project_brief",
+        "academic_lesson",
+        "finance_brief",
+        "travel_itinerary",
+        "diagnostic_report",
+        "daily_briefing",
         "news_digest",
         "curated_cards",
         "code_diff",
@@ -28,6 +37,7 @@ ALLOWLISTED_BLOCK_TYPES = frozenset(
         "timeline",
         "comparison",
         "checklist",
+        "scenario_calculator",
     }
 )
 
