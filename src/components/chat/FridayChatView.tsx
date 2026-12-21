@@ -1840,8 +1840,8 @@ export function FridayChatView({
 
         {/* Collapsible Persistent Token Usage Strip */}
         {usagePanelOpen && usageSummary && (
-          <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--surface-1)]/90 px-4 py-3 text-xs">
-            <div className="mx-auto flex max-w-4xl flex-col gap-2.5">
+          <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--surface-1)]/90 px-2.5 py-3 text-xs sm:px-4 lg:px-5">
+            <div className="flex w-full flex-col gap-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-medium text-[var(--text-primary)]">
                   Token Usage Ledger (WIB · {usageSummary.date_wib})
@@ -1948,7 +1948,7 @@ export function FridayChatView({
         <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         <AsciiDitherBackdrop opacity={messages.length === 0 ? 0.50 : 0.22} />
         <ScrollArea className={cn("relative z-10 min-h-0 flex-1", messages.length === 0 && "bg-studio-grid")}>
-          <div className={cn("mx-auto flex w-full flex-col gap-6 px-4 py-6 sm:px-6", messages.length === 0 ? "max-w-5xl" : "max-w-4xl")}>
+          <div className="flex w-full flex-col gap-6 px-2.5 py-5 sm:px-4 lg:px-5">
             {messages.length === 0 ? (() => {
               const greeting = getTimeAwareGreeting();
               const latestJourney = pulse?.journey?.[0];
@@ -2032,7 +2032,7 @@ export function FridayChatView({
                   initial={reducedMotion ? false : { opacity: 0, y: 10 }}
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ duration: 0.28, ease: "easeOut" }}
-                  className="relative mx-auto flex w-full max-w-5xl flex-col justify-between gap-8 py-4 sm:py-7 lg:min-h-[500px]"
+                  className="relative flex w-full flex-col justify-between gap-8 py-4 sm:py-7 lg:min-h-[500px]"
                 >
                   {/* Zone 1: Milan 1981 Studio Dateline */}
                   <div className="flex flex-wrap items-center justify-between gap-3 border-b-2 border-[var(--memphis-ink-border)] pb-2.5 font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-[var(--text-secondary)]">
@@ -2069,7 +2069,7 @@ export function FridayChatView({
                         <h1 className="font-editorial text-[38px] leading-[1.03] tracking-[-0.015em] text-[var(--text-primary)] sm:text-[52px]">
                           Friday is listening, Bleu.
                         </h1>
-                        <p className="max-w-lg text-[13.5px] leading-[1.68] text-[var(--text-secondary)]">
+                        <p className="max-w-2xl text-[13.5px] leading-[1.68] text-[var(--text-secondary)]">
                           {latestJourney?.title
                             ? `Continuing from "${latestJourney.title}". Your memory, Drive, causal graph, and live canvas are ready.`
                             : "Ask anything — Friday composes structured visual briefs, caches them for zero-token reuse, and lets you pin any card to your Pinboard."}

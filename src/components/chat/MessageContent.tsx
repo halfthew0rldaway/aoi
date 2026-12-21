@@ -329,23 +329,23 @@ export const MessageContent = React.memo(function MessageContent({
             </h3>
           ),
           p: ({ children }) => (
-            <p className="text-[14.5px] leading-[1.7] text-[var(--text-primary)]">
+            <p className="max-w-[96ch] text-[14.5px] leading-[1.7] text-[var(--text-primary)]">
               {children}
             </p>
           ),
           ul: ({ children }) => (
-            <ul className="list-disc space-y-1.5 pl-5 text-[14px] text-[var(--text-primary)] marker:text-[var(--accent-soft)]/70">
+            <ul className="max-w-[96ch] list-disc space-y-1.5 pl-5 text-[14px] text-[var(--text-primary)] marker:text-[var(--accent-soft)]/70">
               {children}
             </ul>
           ),
           ol: ({ children }) => (
-            <ol className="list-decimal space-y-1.5 pl-5 text-[14px] text-[var(--text-primary)] marker:text-[var(--accent-soft)]/80">
+            <ol className="max-w-[96ch] list-decimal space-y-1.5 pl-5 text-[14px] text-[var(--text-primary)] marker:text-[var(--accent-soft)]/80">
               {children}
             </ol>
           ),
           li: ({ children }) => <li className="leading-[1.65]">{children}</li>,
           blockquote: ({ children }) => (
-            <blockquote className="rounded-r-lg border-l-2 border-[var(--accent-soft)]/70 bg-white/[0.025] px-4 py-2.5 text-[13.5px] italic leading-relaxed text-[var(--text-secondary)]">
+            <blockquote className="max-w-[92ch] rounded-r-lg border-l-2 border-[var(--accent-soft)]/70 bg-white/[0.025] px-4 py-2.5 text-[13.5px] italic leading-relaxed text-[var(--text-secondary)]">
               {children}
             </blockquote>
           ),
@@ -486,7 +486,7 @@ export const MessageContent = React.memo(function MessageContent({
               Click thumbnail to play inline
             </span>
           </div>
-          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
             {mediaEmbeds.map((item) => (
               <MediaEmbedCard key={item.id} item={item} onPinCard={onPinCard} />
             ))}

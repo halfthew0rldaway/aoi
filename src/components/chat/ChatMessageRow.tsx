@@ -215,7 +215,7 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
             </div>
           )}
           {msg.content && (
-            <div className="handwritten-prompt w-full max-w-4xl whitespace-pre-wrap break-words py-1">
+            <div className="handwritten-prompt w-full whitespace-pre-wrap break-words py-1">
               {msg.content}
             </div>
           )}
@@ -393,7 +393,7 @@ export const ChatMessageRow = React.memo(function ChatMessageRow({
                       setEditingNote(false);
                     }
                   }}
-                  className="w-full max-w-xl rounded-md border border-[var(--accent-signal)]/40 bg-[#0c0e15] px-2.5 py-1 text-xs text-[var(--accent-soft)] placeholder:text-[var(--text-muted)] focus:outline-none"
+                  className="w-full max-w-3xl rounded-md border border-[var(--accent-signal)]/40 bg-[#0c0e15] px-2.5 py-1 text-xs text-[var(--accent-soft)] placeholder:text-[var(--text-muted)] focus:outline-none"
                 />
               ) : (
                 <button

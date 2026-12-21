@@ -464,7 +464,7 @@ export function EditorialWeatherCard({
 
       {/* A. Asymmetric Editorial Header */}
       <div className="grid grid-cols-1 border-b-2 border-[var(--memphis-ink-border)] sm:grid-cols-12">
-        <div className="flex flex-col justify-between gap-3 bg-[var(--surface-1)] p-4 sm:col-span-8 sm:p-5">
+        <div className="flex flex-col justify-between gap-3 bg-[var(--surface-1)] p-4 sm:col-span-8 sm:p-5 xl:col-span-9 xl:p-6">
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-2">
               <span
@@ -493,7 +493,7 @@ export function EditorialWeatherCard({
             </h2>
 
             {block.summary && (
-              <p className="max-w-[60ch] font-sans text-[13.5px] leading-[1.58] text-[var(--text-secondary)]">
+              <p className="max-w-[100ch] font-sans text-[13.5px] leading-[1.58] text-[var(--text-secondary)]">
                 {block.summary}
               </p>
             )}
@@ -521,7 +521,7 @@ export function EditorialWeatherCard({
 
         {/* Right expressive weather plaque with subtle Memphis dot matrix */}
         <div
-          className="relative flex items-center justify-between gap-4 overflow-hidden border-t-2 border-[var(--memphis-ink-border)] p-4 sm:col-span-4 sm:flex-col sm:items-center sm:justify-center sm:border-l-2 sm:border-t-0 sm:p-5"
+          className="relative flex items-center justify-between gap-4 overflow-hidden border-t-2 border-[var(--memphis-ink-border)] p-4 sm:col-span-4 sm:flex-col sm:items-center sm:justify-center sm:border-l-2 sm:border-t-0 sm:p-5 xl:col-span-3"
           style={{
             backgroundColor: theme.fieldBg,
             color: theme.fieldText,
@@ -659,7 +659,9 @@ export function EditorialWeatherCard({
               "grid gap-2.5",
               locations.length === 2
                 ? "grid-cols-1 sm:grid-cols-2"
-                : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3",
+                : locations.length >= 4
+                  ? "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4"
+                  : "grid-cols-1 sm:grid-cols-2 lg:grid-cols-3",
             )}
           >
             {locations.map((loc) => {
@@ -737,11 +739,27 @@ export function EditorialWeatherCard({
         </section>
       )}
 
+      {/* D + E. Hourly Outlook & Recommendations — paired side-by-side on wide desktops */}
+      {(timeline.length > 0 || (block.recommendations && block.recommendations.length > 0)) && (
+        <div
+          className={cn(
+            "grid grid-cols-1 border-b border-[var(--border-subtle)]",
+            timeline.length > 0 &&
+              block.recommendations &&
+              block.recommendations.length > 0 &&
+              "xl:grid-cols-12 xl:divide-x xl:divide-[var(--border-subtle)]",
+          )}
+        >
       {/* D. Interactive Visual Hourly Forecast Timeline */}
       {timeline.length > 0 && (
         <section
           aria-label={lang === "id" ? "Linimasa prakiraan per jam" : "Hourly forecast timeline"}
-          className="border-b border-[var(--border-subtle)] p-4"
+          className={cn(
+            "min-w-0 border-b border-[var(--border-subtle)] p-4 xl:border-b-0",
+            block.recommendations && block.recommendations.length > 0
+              ? "xl:col-span-6 xl:flex xl:flex-col xl:justify-between xl:p-5"
+              : "xl:col-span-12",
+          )}
         >
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-display text-[11.5px] font-bold uppercase tracking-[0.08em] text-[var(--text-secondary)]">
@@ -843,7 +861,10 @@ export function EditorialWeatherCard({
       {block.recommendations && block.recommendations.length > 0 && (
         <section
           aria-label={lang === "id" ? "Artinya buat lu" : "What this means for you"}
-          className="border-b border-[var(--border-subtle)] p-4"
+          className={cn(
+            "min-w-0 p-4",
+            timeline.length > 0 ? "xl:col-span-6 xl:p-5" : "xl:col-span-12",
+          )}
         >
           <h3 className="mb-2.5 font-display text-[11.5px] font-bold uppercase tracking-[0.08em] text-[var(--text-secondary)]">
             {lang === "id" ? "Artinya buat lu" : "What this means for you"}
@@ -898,6 +919,8 @@ export function EditorialWeatherCard({
             })}
           </div>
         </section>
+      )}
+        </div>
       )}
 
       {/* Contextual Follow-up Chips + Collapsible Source & Confidence Toggle */}
@@ -992,15 +1015,24 @@ export function EditorialWeatherCard({
               )}
 
               {allSourceDetails.length > 0 && (
-                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                  {allSourceDetails.map((src, idx) => (
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
+                  {allSourceDetails.map((src, idx) => {
+                    const isLast = idx === allSourceDetails.length - 1;
+                    const smSpan = isLast && allSourceDetails.length % 2 === 1;
+                    const xlMod = allSourceDetails.length % 3;
+                    const xlSpan =
+                      isLast && xlMod === 1
+                        ? "xl:col-span-3"
+                        : isLast && xlMod === 2
+                          ? "xl:col-span-2"
+                          : "xl:col-span-1";
+                    return (
                     <div
                       key={`${src.provider}-${src.location}-${idx}`}
                       className={cn(
                         "rounded-xl border border-[var(--border-default)] bg-[var(--surface-1)] p-3",
-                        allSourceDetails.length % 2 === 1 &&
-                          idx === allSourceDetails.length - 1 &&
-                          "sm:col-span-2",
+                        smSpan && "sm:col-span-2",
+                        xlSpan,
                       )}
                     >
                       <div className="flex items-start justify-between gap-2 border-b border-[var(--border-subtle)] pb-2">
@@ -1066,7 +1098,8 @@ export function EditorialWeatherCard({
                         ))}
                       </dl>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
 
