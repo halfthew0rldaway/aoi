@@ -1,4 +1,4 @@
-const CACHE_NAME = "aoi-static-v1";
+const CACHE_NAME = "aoi-static-v2";
 const APP_SHELL = ["/", "/manifest.webmanifest", "/aoi-mark.svg"];
 
 self.addEventListener("install", (event) => {

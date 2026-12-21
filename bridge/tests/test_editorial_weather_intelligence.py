@@ -301,3 +301,36 @@ def test_intent_detection_covers_all_core_prompts() -> None:
     assert detect_weather_intent("Aman gak kalau gw berangkat jam 5?") == "departure_check"
     assert detect_weather_intent("Nanti malam hujan gak?") == "tonight"
     assert detect_weather_intent("Bandingin cuaca Pekayon sama Cikarang") == "compare"
+
+
+def test_pulang_weather_uses_fast_path_and_orients_work_to_home() -> None:
+    from friday_chat import (
+        _is_weather_only_fast_path,
+        _requested_independent_reads,
+        _select_tools_for_message,
+        _weather_tool_arguments,
+    )
+    from friday_tools import FRIDAY_TOOL_SCHEMAS
+
+    query = "cek cuaca gw pulang"
+    selected = _select_tools_for_message(FRIDAY_TOOL_SCHEMAS, query, False)
+    names = {str((s.get("function") or {}).get("name") or "") for s in selected}
+    assert names == {"check_commute_weather"}
+    assert _is_weather_only_fast_path(_requested_independent_reads(query), selected) is True
+
+    # Default or reversed corridor flips to Waluya (Work) -> Pekayon (Home) on "pulang"
+    args_empty = _weather_tool_arguments(query, {})
+    assert args_empty["origin"] == "Waluya"
+    assert args_empty["destination"] == "Pekayon"
+
+    args_rev = _weather_tool_arguments(query, {"origin": "Pekayon", "destination": "Cikarang Utara"})
+    assert args_rev["origin"] == "Waluya"
+    assert args_rev["destination"] == "Pekayon"
+
+    # Explicit direction is preserved untouched
+    args_explicit = _weather_tool_arguments(
+        "cek cuaca dari pekayon ke cikarang",
+        {"origin": "Pekayon", "destination": "Cikarang Utara"},
+    )
+    assert args_explicit["origin"] == "Pekayon"
+    assert args_explicit["destination"] == "Cikarang Utara"

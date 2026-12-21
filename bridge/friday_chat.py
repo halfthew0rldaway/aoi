@@ -734,7 +734,7 @@ def _select_tools_for_message(
     if _gmail_discovery_intent(raw) or _contains_phrase(raw, ("gmail", "email", "e-mail", "mail from")):
         wanted.add("google_gmail_search")
     if _is_weather_request(raw):
-        wanted.update({"check_commute_weather", "web_search"})
+        wanted.add("check_commute_weather")
     if any(w in raw for w in ("berita", "news", "kabar", "headline", "briefing", "cari", "search", "web", "link", "url", "http", "terbaru", "latest", "harga", "price", "rilis", "release", "research", "riset", "internet", "paper", "arxiv", "deep dive", "dossier", "digest", "rangkum", "simpan link", "browse", "buka web", "cache", "documentation", "dokumentasi", "official doc", "alternative", "alternatif", "compare", "bandingkan", "versus", "vs ", "integrate", "integrasi", "compatible", "kompatibel", "feature", "fitur")):
         wanted.update({"web_search", "fetch_webpage", "browse_page", "hybrid_research", "get_web_cache_stats", "research_grounded", "query_intel_nodes", "list_intel_nodes", "get_intel_timeline", "analyze_media", "run_deep_research", "digest_url"})
     if any(
@@ -1068,6 +1068,22 @@ def _weather_tool_arguments(user_message: str, arguments: dict[str, Any]) -> dic
             result["location"] = "Indonesia"
         if not result.get("provinces"):
             result["provinces"] = ["Jabodetabek"]
+    raw_low = str(user_message or "").casefold()
+    if (
+        not result.get("metadata_only")
+        and not result.get("include_warnings")
+        and not result.get("location")
+        and _contains_phrase(raw_low, ("pulang", "balik ke rumah", "heading home", "going home", "commute home", "way home"))
+        and not _contains_phrase(raw_low, ("dari pekayon", "ke cikarang", "ke waluya", "ke kantor", "to work", "to cikarang"))
+    ):
+        orig_low = str(result.get("origin") or "").casefold().strip()
+        dest_low = str(result.get("destination") or "").casefold().strip()
+        if (not orig_low and not dest_low) or (
+            orig_low in {"pekayon", "pekayon jaya", "home", "rumah"}
+            and dest_low in {"waluya", "cikarang", "cikarang utara", "work", "kantor", "workplace"}
+        ):
+            result["origin"] = "Waluya"
+            result["destination"] = "Pekayon"
     if not result.get("metadata_only"):
         result, temporal_meta = normalize_weather_window(user_message, result)
         result["_temporal_meta"] = temporal_meta

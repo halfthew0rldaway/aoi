@@ -276,8 +276,8 @@ export const MessageContent = React.memo(function MessageContent({
       text = text.replace(/```aoi-block[\s\S]*$/i, "").trimEnd();
     } else if (text.includes('"editorial_weather"')) {
       // When a standalone `editorial_weather` card is rendered, keep any unrelated prefix
-      // (e.g. "### Ringkasan cuaca" multi-tool answer) and avoid repeating the exact lead prose.
-      const match = text.match(/([\s\S]*?)```aoi-block\s*\n([\s\S]*?)\n```/i);
+      // (e.g. multi-tool answer before "### Ringkasan cuaca") and avoid repeating the lead prose.
+      const match = text.match(/([\s\S]*?)```aoi-block[ \t]*\n([\s\S]*?)\n```/i);
       if (match && match[2].includes('"editorial_weather"')) {
         const before = match[1].trim();
         const blockFence = text.slice(match.index! + match[1].length);

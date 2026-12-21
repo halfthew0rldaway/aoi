@@ -205,4 +205,22 @@ describe("EditorialWeatherCard", () => {
     expect(screen.getByText(/Di Pekayon sedang cerah/i)).toBeInTheDocument();
     expect(screen.queryByText(/editorial_weather/)).not.toBeInTheDocument();
   });
+
+  it("renders EditorialWeatherCard instead of raw code block for live single-line JSON after Ringkasan cuaca", () => {
+    const singleLine = JSON.stringify(SAMPLE_WEATHER_BLOCK);
+    const liveMsg = [
+      "**Hujan masih mengintai perjalanan pulang.**",
+      "",
+      "### Ringkasan cuaca",
+      "**Hujan masih mengintai perjalanan pulang.**",
+      "",
+      "```aoi-block",
+      singleLine,
+      "```",
+    ].join("\n");
+    render(<MessageContent content={liveMsg} />);
+    expect(screen.getByTestId("editorial-weather-card")).toBeInTheDocument();
+    expect(screen.queryByText(/Copy code/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Ringkasan cuaca/i)).not.toBeInTheDocument();
+  });
 });
