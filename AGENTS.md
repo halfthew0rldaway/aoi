@@ -24,6 +24,7 @@ Concise map for coding agents (Antigravity, Codex) and maintainers.
   - `routes_personal_os.py` — `/api/os/*` (world state, projects, goals, proactive, workflows, staged content inbox with explicit resolve/decision actions, unified search, resumable task sessions, briefing/health, dossiers, study packs, ambient)
   - `routes_mesh.py` — `/api/mesh/*` (Compute Mesh worker leases, heartbeats, emergency stop)
   - `routes_web.py` — `/api/web/*` (unified search, fetch, browse, cache stats, multi-step research sessions)
+  - `routes_bugbounty.py` — `/api/bugbounty/*` (isolated Bug Bounty Research Engine in `/bugbounty/`; see `bugbounty/README.md`, `bugbounty/docs/ARCHITECTURE.md`, and `bugbounty/docs/OPERATIONS_AND_DEPLOYMENT.md`). Reuses `friday_chat.resolve_provider_config()`, disables cleanly via `AOI_BUGBOUNTY_ENABLED=0`, runs a managed `BugBountyWorker` in live lifespan, and keeps evidence isolated from AOI memory.
   - `routes_google.py` — `/api/google/*` (multi-account Google OAuth 2.0 + PKCE, Drive Explorer, selective FTS5 indexing, College Workspace read-only overview)
 
 ### Domain Engines (Must NEVER import `friday_api` or `api.*`)
