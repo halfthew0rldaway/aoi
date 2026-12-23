@@ -24,7 +24,9 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from bugbounty import is_module_enabled  # noqa: E402
+from bugbounty.core.llm_adapter import ControlledLLMAdapter  # noqa: E402
 from bugbounty.core.orchestrator import BugBountyEngine  # noqa: E402
+from bugbounty.core.worker import BugBountyWorker  # noqa: E402
 
 
 class ProgramCreateRequest(BaseModel):
@@ -159,9 +161,36 @@ class SessionCreateRequest(BaseModel):
     stage: str = Field(default="discovery", max_length=32)
 
 
+def _resolve_aoi_llm_config() -> dict[str, Any]:
+    """Reuse Friday/AOI's existing configured router — never hardcode DeepSeek."""
+    try:
+        from friday_chat import _resolve_router_config  # type: ignore[import-not-found]
+
+        return _resolve_router_config()
+    except Exception:
+        return {"configured": False, "source": "unavailable", "models": []}
+
+
 def build_router(ctx: AppContext) -> APIRouter:
     router = APIRouter(prefix="/api/bugbounty", tags=["bugbounty"])
     engine = BugBountyEngine(workspace_dir=ctx.workspace_dir)
+
+    def _record_tokens(*, source: str, model: str, prompt_tokens: int, completion_tokens: int) -> None:
+        if ctx.token_ledger is not None:
+            ctx.token_ledger.record_event(
+                source=source,
+                model=model,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+            )
+
+    llm_adapter = ControlledLLMAdapter(
+        store=engine.store,
+        config_resolver=_resolve_aoi_llm_config,
+        token_ledger_recorder=_record_tokens,
+    )
+    worker = BugBountyWorker(engine=engine, llm_adapter=llm_adapter)
+    ctx.bugbounty_worker = worker  # type: ignore[attr-defined]
 
     def _require_enabled() -> BugBountyEngine:
         if not is_module_enabled():
@@ -531,6 +560,27 @@ def build_router(ctx: AppContext) -> APIRouter:
             raise HTTPException(status_code=404, detail="Program not found")
         job, deduplicated = eng.enqueue_job(**body.model_dump())
         return {"ok": True, "job": job, "deduplicated": deduplicated}
+
+    @router.get("/operations")
+    def bb_operations(_: str = Depends(ctx.require_access)) -> dict[str, Any]:
+        _require_enabled()
+        return {"ok": True, **worker.get_status()}
+
+    @router.post("/worker/tick")
+    def bb_worker_tick(_: str = Depends(ctx.require_auth)) -> dict[str, Any]:
+        _require_enabled()
+        return {"ok": True, **worker.run_once()}
+
+    @router.post("/notifications/{notification_id}/ack")
+    def bb_ack_notification(
+        notification_id: str,
+        _: str = Depends(ctx.require_auth),
+    ) -> dict[str, Any]:
+        _require_enabled()
+        ok = worker.acknowledge_notification(notification_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Notification not found")
+        return {"ok": True, "acknowledged": True}
 
     @router.get("/learning")
     def bb_learning(_: str = Depends(ctx.require_access)) -> dict[str, Any]:

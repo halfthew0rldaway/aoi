@@ -195,12 +195,53 @@ CREATE TABLE IF NOT EXISTS research_jobs (
     status TEXT DEFAULT 'queued',
     attempts INTEGER DEFAULT 0,
     max_attempts INTEGER DEFAULT 3,
+    priority INTEGER DEFAULT 50,
+    timeout_seconds INTEGER DEFAULT 30,
+    lease_owner TEXT DEFAULT '',
+    lease_expires_at TEXT DEFAULT '',
+    next_run_at TEXT DEFAULT '',
     payload_json TEXT DEFAULT '{}',
     result_json TEXT DEFAULT '{}',
     last_error TEXT DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     FOREIGN KEY(program_id) REFERENCES programs(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS bb_llm_usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    task TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    model TEXT DEFAULT '',
+    provider_source TEXT DEFAULT '',
+    prompt_tokens INTEGER DEFAULT 0,
+    completion_tokens INTEGER DEFAULT 0,
+    total_tokens INTEGER DEFAULT 0,
+    latency_ms INTEGER DEFAULT 0,
+    cached INTEGER DEFAULT 0,
+    ok INTEGER DEFAULT 1,
+    error TEXT DEFAULT '',
+    response_text TEXT DEFAULT '',
+    day_bucket TEXT NOT NULL,
+    month_bucket TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS bb_notifications (
+    id TEXT PRIMARY KEY,
+    dedup_key TEXT NOT NULL UNIQUE,
+    severity TEXT DEFAULT 'info',
+    category TEXT NOT NULL,
+    title TEXT NOT NULL,
+    what_happened TEXT NOT NULL,
+    why_it_matters TEXT DEFAULT '',
+    completed_summary TEXT DEFAULT '',
+    action_required TEXT NOT NULL,
+    link_tab TEXT DEFAULT 'overview',
+    program_id TEXT DEFAULT '',
+    finding_id TEXT DEFAULT '',
+    acknowledged INTEGER DEFAULT 0,
+    created_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS audit_log (
@@ -256,6 +297,12 @@ class BugBountyStore:
         self._ensure_column(conn, "evidence", "file_size", "INTEGER DEFAULT 0")
         self._ensure_column(conn, "evidence", "storage_relpath", "TEXT DEFAULT ''")
         self._ensure_column(conn, "evidence", "deleted_at", "TEXT DEFAULT ''")
+
+        self._ensure_column(conn, "research_jobs", "priority", "INTEGER DEFAULT 50")
+        self._ensure_column(conn, "research_jobs", "timeout_seconds", "INTEGER DEFAULT 30")
+        self._ensure_column(conn, "research_jobs", "lease_owner", "TEXT DEFAULT ''")
+        self._ensure_column(conn, "research_jobs", "lease_expires_at", "TEXT DEFAULT ''")
+        self._ensure_column(conn, "research_jobs", "next_run_at", "TEXT DEFAULT ''")
 
     @staticmethod
     def _ensure_column(conn: sqlite3.Connection, table: str, column: str, col_def: str) -> None:

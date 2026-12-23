@@ -173,9 +173,13 @@ def create_app(
             bg_tasks.append(asyncio.create_task(asyncio.to_thread(routes_awareness.reconcile_ctx, ctx, trigger="startup_deploy")))
             bg_tasks.append(asyncio.create_task(_autonomous_personal_os_loop()))
             bg_tasks.append(asyncio.create_task(routes_telegram_intel.run_persistent_scheduler_loop(ctx)))
+            if getattr(ctx, "bugbounty_worker", None) is not None and env_bool("AOI_BUGBOUNTY_ENABLED", True):
+                ctx.bugbounty_worker.start()
         try:
             yield
         finally:
+            if getattr(ctx, "bugbounty_worker", None) is not None:
+                await ctx.bugbounty_worker.stop()
             for t in bg_tasks:
                 t.cancel()
             ctx.intel_engine.toggle_auto_scheduler(False)

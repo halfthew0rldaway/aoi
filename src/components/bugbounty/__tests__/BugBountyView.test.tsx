@@ -70,6 +70,19 @@ describe("BugBountyView", () => {
           ],
         });
       }
+      if (url.includes("/api/bugbounty/operations")) {
+        return mockJson({
+          ok: true,
+          worker_running: true,
+          worker_state: "idle",
+          scheduler_active: true,
+          last_success_at: "2026-12-23T08:00:00+00:00",
+          next_tick_at: "2026-12-23T08:01:00+00:00",
+          queue_counts: { completed: 4 },
+          notifications: [],
+          llm_routing: { configured: true, source: "environment", model: "aoi-model", daily_tokens_used: 0, daily_token_budget: 15000, budget_exhausted: false },
+        });
+      }
       if (url.includes("/api/bugbounty/scope/check")) {
         return mockJson({ ok: true, allowed: true, reason: "Matches local lab loopback." });
       }
@@ -79,8 +92,8 @@ describe("BugBountyView", () => {
     render(<BugBountyView />);
     expect(await screen.findByText("OWASP Juice Shop (Local Lab)")).toBeInTheDocument();
 
-    // Ensure initial load fires exactly 5 requests (no redundant loop)
-    expect(fetchMock).toHaveBeenCalledTimes(5);
+    // Ensure initial load fires exactly 6 requests (no redundant loop)
+    expect(fetchMock).toHaveBeenCalledTimes(6);
 
     fireEvent.click(screen.getByRole("button", { name: /Scope & Policy/i }));
     fireEvent.click(screen.getByRole("button", { name: /Verify Scope/i }));

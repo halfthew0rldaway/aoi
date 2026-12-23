@@ -116,6 +116,31 @@ interface LessonItem {
   status: string;
 }
 
+interface OperationsStatus {
+  worker_running: boolean;
+  worker_state: string;
+  scheduler_active: boolean;
+  last_success_at: string;
+  next_tick_at: string;
+  queue_counts: Record<string, number>;
+  notifications: Array<{
+    id: string;
+    severity: string;
+    title: string;
+    what_happened: string;
+    action_required: string;
+    link_tab: string;
+  }>;
+  llm_routing?: {
+    configured: boolean;
+    source: string;
+    model: string;
+    daily_tokens_used: number;
+    daily_token_budget: number;
+    budget_exhausted: boolean;
+  } | null;
+}
+
 const FINDING_STATUS_OPTIONS = [
   "candidate",
   "needs_review",
@@ -150,6 +175,7 @@ export default function BugBountyView({ onAuthRequired, onAskFriday }: BugBounty
   const [evidence, setEvidence] = React.useState<EvidenceItem[]>([]);
   const [reports, setReports] = React.useState<ReportItem[]>([]);
   const [lessons, setLessons] = React.useState<LessonItem[]>([]);
+  const [ops, setOps] = React.useState<OperationsStatus | null>(null);
 
   // Selection & filter states
   const [scopeProgramId, setScopeProgramId] = React.useState("");
@@ -177,18 +203,20 @@ export default function BugBountyView({ onAuthRequired, onAskFriday }: BugBounty
     setLoading(true);
     setError(null);
     try {
-      const [ov, pg, fn, rp, ls] = await Promise.all([
+      const [ov, pg, fn, rp, ls, op] = await Promise.all([
         bbFetch<OverviewResponse>("/api/bugbounty/overview"),
         bbFetch<{ programs: ProgramItem[] }>("/api/bugbounty/programs"),
         bbFetch<{ findings: FindingItem[] }>("/api/bugbounty/findings"),
         bbFetch<{ reports: ReportItem[] }>("/api/bugbounty/reports"),
         bbFetch<{ lessons: LessonItem[] }>("/api/bugbounty/learning"),
+        bbFetch<OperationsStatus>("/api/bugbounty/operations").catch(() => null),
       ]);
       setOverview(ov);
       setPrograms(pg.programs);
       setFindings(fn.findings);
       setReports(rp.reports);
       setLessons(ls.lessons);
+      if (op) setOps(op);
       if (pg.programs.length > 0) {
         setScopeProgramId((prev) => prev || pg.programs[0].id);
       }
@@ -396,6 +424,15 @@ export default function BugBountyView({ onAuthRequired, onAskFriday }: BugBounty
     }
   };
 
+  const handleAckNotification = async (id: string) => {
+    try {
+      await bbFetch(`/api/bugbounty/notifications/${id}/ack`, { method: "POST" });
+      await loadAll();
+    } catch {
+      // keep calm
+    }
+  };
+
   const tabs: Array<{ id: TabId; label: string; icon: React.ComponentType<{ className?: string }> }> = [
     { id: "overview", label: "Overview", icon: Bug },
     { id: "scope", label: "Scope & Policy", icon: ShieldCheck },
@@ -503,6 +540,39 @@ export default function BugBountyView({ onAuthRequired, onAskFriday }: BugBounty
                 </div>
               ))}
             </div>
+
+            {ops && (
+              <section className="rounded-md border border-[var(--border-default)] bg-[var(--surface-1)] px-4 py-3 lg:col-span-12">
+                <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
+                  <div className="flex flex-wrap items-center gap-4 font-[var(--font-mono)] text-[11px]">
+                    <span>Worker: <strong className={ops.worker_running ? "text-[var(--status-success-text)]" : "text-[var(--status-warning-text)]"}>{ops.worker_state}</strong></span>
+                    <span>Scheduler: <strong>{ops.scheduler_active ? "active" : "stopped"}</strong></span>
+                    <span>Queue: <strong>{ops.queue_counts.queued ?? 0} queued / {ops.queue_counts.completed ?? 0} done</strong></span>
+                    {ops.llm_routing && (
+                      <span>LLM: <strong>{ops.llm_routing.configured ? `${ops.llm_routing.source} (${ops.llm_routing.model})` : "unconfigured"}</strong> · {ops.llm_routing.daily_tokens_used}/{ops.llm_routing.daily_token_budget} tok</span>
+                    )}
+                  </div>
+                  {ops.last_success_at && (
+                    <span className="font-[var(--font-mono)] text-[10px] text-[var(--text-muted)]">Last run: {ops.last_success_at.slice(0, 19)}Z</span>
+                  )}
+                </div>
+                {ops.notifications.length > 0 && (
+                  <div className="mt-2.5 space-y-1.5 border-t border-[var(--border-subtle)] pt-2.5">
+                    {ops.notifications.map((n) => (
+                      <div key={n.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--memphis-mustard)]/40 bg-[var(--memphis-mustard-bg)] px-3 py-1.5 text-xs">
+                        <div>
+                          <strong className="text-[var(--text-primary)]">{n.title}</strong>
+                          <span className="ml-2 text-[var(--text-secondary)]">{n.action_required}</span>
+                        </div>
+                        <button type="button" onClick={() => void handleAckNotification(n.id)} className="rounded border border-[var(--border-default)] bg-[var(--surface-1)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-primary)]">
+                          Acknowledge
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            )}
 
             <section className="rounded-md border border-[var(--border-default)] bg-[var(--surface-1)] p-4 lg:col-span-7">
               <div className="flex items-center justify-between">
