@@ -125,6 +125,7 @@ const SURFACE_TITLES: Record<ActiveSurface, string> = {
   control: "Token Usage & Core Ops Control",
   awareness: "Operational Self-Awareness",
   capabilities: "Capabilities & Plugins",
+  bugbounty: "Bug Bounty Research Engine",
 };
 
 const SURFACE_SHORT_TITLES: Record<ActiveSurface, string> = {
@@ -141,6 +142,7 @@ const SURFACE_SHORT_TITLES: Record<ActiveSurface, string> = {
   control: "Token & Ops",
   awareness: "Self-Model",
   capabilities: "Capabilities",
+  bugbounty: "Bug Bounty",
 };
 
 const SURFACE_GROUPS: Record<ActiveSurface, string> = {
@@ -157,6 +159,7 @@ const SURFACE_GROUPS: Record<ActiveSurface, string> = {
   control: "Operations",
   awareness: "Operations",
   capabilities: "Operations",
+  bugbounty: "Operations",
 };
 
 const FILTER_LABELS: Record<KnowledgeFilter, string> = {

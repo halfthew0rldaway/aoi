@@ -277,6 +277,9 @@ export function App() {
       SystemAwarenessView: React.lazy(
         () => import("@/components/awareness/SystemAwarenessView"),
       ),
+      BugBountyView: React.lazy(
+        () => import("@/components/bugbounty/BugBountyView"),
+      ),
     }),
     [surfaceLoadAttempt],
   );
@@ -293,6 +296,7 @@ export function App() {
     BeamView,
     ControlCenterView,
     SystemAwarenessView,
+    BugBountyView,
   } = secondarySurfaces;
   const [knowledgeFilter, setKnowledgeFilter] =
     React.useState<KnowledgeFilter>("all");
@@ -785,6 +789,7 @@ export function App() {
     vault: "Vault",
     beam: "Beam",
     control: "Token & Ops",
+    bugbounty: "Bug Bounty",
     awareness: "Self-Model",
     capabilities: "Capabilities",
   }[activeSurface === "chat" ? "situation" : activeSurface];
@@ -894,6 +899,18 @@ export function App() {
       return <SystemAwarenessView onAuthRequired={handleAuthRequired} />;
     }
 
+    if (activeSurface === "bugbounty") {
+      return (
+        <BugBountyView
+          onAuthRequired={handleAuthRequired}
+          onAskFriday={(prompt) => {
+            setChatSeed({ id: `bb-${Date.now()}`, text: prompt });
+            handleSelectSurface("chat");
+          }}
+        />
+      );
+    }
+
     if (activeSurface === "capabilities") {
       return (
         <CapabilitiesManagerView
@@ -968,7 +985,7 @@ export function App() {
 
           <main
             className={`safe-area-inset memphis-dots flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-[var(--bg-base)] ${
-              activeSurface === "reminders" || activeSurface === "vault" || activeSurface === "beam" || activeSurface === "control" || activeSurface === "awareness" || activeSurface === "weather"
+              activeSurface === "reminders" || activeSurface === "vault" || activeSurface === "beam" || activeSurface === "control" || activeSurface === "awareness" || activeSurface === "weather" || activeSurface === "bugbounty"
                 ? "overflow-y-auto lg:overflow-hidden"
                 : "overflow-y-auto"
             }`}

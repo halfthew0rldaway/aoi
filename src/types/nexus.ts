@@ -11,7 +11,8 @@ export type ActiveSurface =
   | "vault"
   | "beam"
   | "control"
-  | "awareness";
+  | "awareness"
+  | "bugbounty";
 
 export type WeatherLayerId =
   | "wind"

@@ -1,0 +1,36 @@
+# Isolated Bug Bounty Research Engine — Configuration
+module:
+  name: bugbounty
+  enabled_env: AOI_BUGBOUNTY_ENABLED
+  default_enabled: true
+  version: "0.1.0"
+
+storage:
+  # Stored separately under <friday_workspace>/bugbounty/bugbounty.db
+  # Never merged with personal_os.db, aoi_learning.db, second_brain.db, or intel_brain.db
+  db_filename: bugbounty.db
+  evidence_dirname: evidence
+  reports_dirname: reports
+  max_evidence_bytes: 524288  # 512 KiB per minimal PoC artifact
+
+execution:
+  # Fail-closed defaults
+  default_mode: passive_only
+  require_human_approval_for_active: true
+  allow_autonomous_submission: false
+  default_max_requests_per_second: 2
+  hard_max_requests_per_second: 5
+  default_request_timeout_seconds: 10
+  stop_on_consecutive_errors: 5
+  stop_on_429_burst: 3
+
+labs:
+  allowed_loopback_hosts:
+    - "127.0.0.1"
+    - "localhost"
+  juice_shop_url: "http://127.0.0.1:3000"
+
+privacy:
+  inject_private_evidence_into_aoi_memory: false
+  redact_secrets_in_logs: true
+  redact_secrets_in_reports: true

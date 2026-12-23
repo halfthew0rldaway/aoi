@@ -4,6 +4,7 @@ import {
   BellRing,
   Blocks,
   BookOpen,
+  Bug,
   ChevronDown,
   CloudRain,
   Code2,
@@ -128,6 +129,7 @@ const SURFACE_GROUPS: readonly {
       { id: "control", label: "Token & Ops", icon: Gauge },
       { id: "awareness", label: "Self-Model", icon: Cpu },
       { id: "capabilities", label: "Capabilities", icon: Blocks },
+      { id: "bugbounty", label: "Bug Bounty", icon: Bug },
     ],
   },
 ];

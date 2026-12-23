@@ -1,0 +1,54 @@
+# Fail-Closed Policy Defaults & Platform Reference Profiles
+defaults:
+  fail_closed: true
+  allow_third_party_testing: false
+  allow_active_scanning: false
+  allow_destructive_testing: false
+  allow_dos_testing: false
+  allow_credential_attacks: false
+  allow_bulk_data_extraction: false
+  allow_autonomous_submission: false
+  require_human_approval_active: true
+  max_requests_per_second: 2
+  allowed_http_methods:
+    - GET
+    - HEAD
+    - OPTIONS
+
+forbidden_categories:
+  - dos
+  - ddos
+  - brute_force
+  - credential_stuffing
+  - phishing
+  - social_engineering
+  - physical_attack
+  - destructive_mutation
+  - bulk_exfiltration
+  - malware
+
+platforms:
+  hackerone:
+    name: HackerOne
+    policy_url: https://docs.hackerone.com/en/articles/8369826-hackerone-s-core-in-scope-requirements
+    ai_policy_notes: "Hacker-in-the-loop required; autonomous report submission and unverified AI-generated spam are prohibited."
+    default_email_suffix: "@wearehackerone.com"
+    supports_safe_harbor: true
+  bugcrowd:
+    name: Bugcrowd
+    policy_url: https://www.bugcrowd.com/resources/levelup/bugcrowd-university-getting-started/
+    ai_policy_notes: "Follow program VRT and Safe Harbor terms; avoid automated noise and unverified scanner dumps."
+    default_email_suffix: "@bugcrowdninja.com"
+    supports_safe_harbor: true
+  intigriti:
+    name: Intigriti
+    policy_url: https://kb.intigriti.com/en/articles/8686214-rules-of-engagement
+    ai_policy_notes: "Respect per-program rate caps and custom header rules; manual PoC required."
+    default_email_suffix: "@intigriti.me"
+    supports_safe_harbor: true
+  yeswehack:
+    name: YesWeHack
+    policy_url: https://docs.yeswehack.com/hunters/good-practices/
+    ai_policy_notes: "Strictly respect scope boundaries, stop at minimal PoC, and attach clear reproduction steps."
+    default_email_suffix: "@yeswehack.ninja"
+    supports_safe_harbor: true
