@@ -119,9 +119,14 @@ interface LessonItem {
 interface OperationsStatus {
   worker_running: boolean;
   worker_state: string;
+  idle_reason?: string;
+  current_stage?: string;
+  last_stage?: string;
+  assets_processed?: number;
   scheduler_active: boolean;
   last_success_at: string;
   next_tick_at: string;
+  next_scheduled_research_at?: string;
   queue_counts: Record<string, number>;
   notifications: Array<{
     id: string;
@@ -546,16 +551,20 @@ export default function BugBountyView({ onAuthRequired, onAskFriday }: BugBounty
                 <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
                   <div className="flex flex-wrap items-center gap-4 font-[var(--font-mono)] text-[11px]">
                     <span>Worker: <strong className={ops.worker_running ? "text-[var(--status-success-text)]" : "text-[var(--status-warning-text)]"}>{ops.worker_state}</strong></span>
-                    <span>Scheduler: <strong>{ops.scheduler_active ? "active" : "stopped"}</strong></span>
+                    <span>Stage: <strong>{ops.current_stage || ops.last_stage || "—"}</strong></span>
+                    <span>Assets: <strong>{ops.assets_processed ?? 0}</strong></span>
                     <span>Queue: <strong>{ops.queue_counts.queued ?? 0} queued / {ops.queue_counts.completed ?? 0} done</strong></span>
                     {ops.llm_routing && (
                       <span>LLM: <strong>{ops.llm_routing.configured ? `${ops.llm_routing.source} (${ops.llm_routing.model})` : "unconfigured"}</strong> · {ops.llm_routing.daily_tokens_used}/{ops.llm_routing.daily_token_budget} tok</span>
                     )}
                   </div>
-                  {ops.last_success_at && (
-                    <span className="font-[var(--font-mono)] text-[10px] text-[var(--text-muted)]">Last run: {ops.last_success_at.slice(0, 19)}Z</span>
+                  {ops.next_scheduled_research_at && (
+                    <span className="font-[var(--font-mono)] text-[10px] text-[var(--text-muted)]">Next cycle: {ops.next_scheduled_research_at.slice(0, 19)}Z</span>
                   )}
                 </div>
+                {ops.idle_reason && (
+                  <p className="mt-1.5 text-[11px] text-[var(--text-muted)]">{ops.idle_reason}</p>
+                )}
                 {ops.notifications.length > 0 && (
                   <div className="mt-2.5 space-y-1.5 border-t border-[var(--border-subtle)] pt-2.5">
                     {ops.notifications.map((n) => (

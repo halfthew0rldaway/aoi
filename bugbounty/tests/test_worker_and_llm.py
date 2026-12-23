@@ -22,16 +22,23 @@ def test_worker_schedules_executes_and_deduplicates_jobs(tmp_path: Path) -> None
     worker = BugBountyWorker(engine=eng)
 
     res1 = worker.run_once(max_jobs=10)
-    assert res1["scheduled"] == 4
-    assert all(p["status"] == "completed" for p in res1["processed"])
+    # Only the pipeline ENTRY stage is scheduled initially; remaining 6 stages chain automatically!
+    assert res1["scheduled"] == 1
+    stages = [p["status"] for p in res1["processed"]]
+    assert len(stages) == 7
+    assert all(s == "completed" for s in stages)
 
     # Running again in the same hour bucket must NOT schedule duplicate jobs
     eng_sched = worker.enqueue_scheduled_jobs()
     assert eng_sched == []
 
     status = worker.get_status()
-    assert status["queue_counts"].get("completed") == 4
-    # Quiet on routine success: zero actionable notifications!
+    assert status["queue_counts"].get("completed") == 7
+    assert status["last_stage"] == "report_readiness"
+    assert status["assets_processed"] >= 1
+    assert status["idle_reason"]
+    # Zero fabricated findings and quiet on routine success
+    assert eng.validation.list_findings() == []
     assert status["notifications"] == []
 
 
