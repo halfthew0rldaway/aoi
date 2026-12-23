@@ -164,9 +164,9 @@ class SessionCreateRequest(BaseModel):
 def _resolve_aoi_llm_config() -> dict[str, Any]:
     """Reuse Friday/AOI's existing configured router — never hardcode DeepSeek."""
     try:
-        from friday_chat import _resolve_router_config  # type: ignore[import-not-found]
+        from friday_chat import resolve_provider_config  # type: ignore[import-not-found]
 
-        return _resolve_router_config()
+        return resolve_provider_config()
     except Exception:
         return {"configured": False, "source": "unavailable", "models": []}
 
