@@ -32,7 +32,7 @@ function formatAgo(ts: number): string {
   return `${Math.floor(sec / 3600)}h`;
 }
 
-export function GlanceAlertsView({
+export const GlanceAlertsView = React.memo(function GlanceAlertsView({
   notifList,
   notifAppIcons,
   brokenNotifImg,
@@ -309,4 +309,4 @@ export function GlanceAlertsView({
       </div>
     </div>
   );
-}
+});

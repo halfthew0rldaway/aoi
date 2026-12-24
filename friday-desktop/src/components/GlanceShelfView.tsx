@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Check, ExternalLink, Eye, Music, Pin, Play, Search, Star, Trash2, Upload, X } from "lucide-react";
 import { desktopBridge } from "../lib/bridge";
+import { notchDataCache, NOTCH_CACHE_POLICIES, runAfterSettle, shelfPreviewCache, type CachedMediaPreview, type CachedThumbPreview } from "../lib/notchDataCache";
 import { classifyShelfTile, formatByteSize } from "../lib/shelfFormat";
 import type { ClipboardEntry, DesktopSettings } from "../types";
 
@@ -49,29 +50,37 @@ export const GlanceShelfView = React.memo(function GlanceShelfView({
   const [filter, setFilter] = React.useState<ShelfFilter>("all");
   const [query, setQuery] = React.useState("");
   const [shelfFeedback, setShelfFeedback] = React.useState<{ message: string; kind: "ok" | "err" | "info" } | null>(null);
-  const [previews, setPreviews] = React.useState<Record<string, { sizeBytes: number; dataUrl: string | null }>>({});
+  const [previews, setPreviews] = React.useState<Record<string, CachedThumbPreview>>(
+    () => shelfPreviewCache.getAllThumbsSnapshot(),
+  );
   const [activePreviewId, setActivePreviewId] = React.useState<string | null>(null);
-  const [mediaPreview, setMediaPreview] = React.useState<{
-    loading: boolean;
-    ok: boolean;
-    kind: "image" | "video" | "audio" | "text" | "other";
-    mimeType: string;
-    sizeBytes: number;
-    dataUrl: string | null;
-    textSnippet: string | null;
-    tooLarge: boolean;
-    error: string | null;
-  } | null>(null);
-  const requestedPathsRef = React.useRef<Set<string>>(new Set());
+  const [mediaPreview, setMediaPreview] = React.useState<(CachedMediaPreview & { loading: boolean }) | null>(null);
+  const mountedRef = React.useRef(true);
   const beamInputRef = React.useRef<HTMLInputElement | null>(null);
 
-  // Check file/folder availability (read-only) when Shelf opens so moved/deleted refs show honestly
   React.useEffect(() => {
-    void desktopBridge.checkShelfAvailability().then((updated) => {
-      if (Array.isArray(updated) && updated.length > 0) {
-        setClipboardItems(updated);
-      }
-    });
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Check file/folder availability (read-only) after pull-out settles so expand animation never stutters.
+  React.useEffect(() => {
+    return runAfterSettle(() => {
+      void desktopBridge.checkShelfAvailability().then((updated) => {
+        if (!Array.isArray(updated)) return;
+        notchDataCache.set("shelf:entries", updated, NOTCH_CACHE_POLICIES.shelfMeta);
+        for (const u of updated) {
+          if (u.available === false && u.filePaths?.[0]) {
+            shelfPreviewCache.evict(u.filePaths[0]);
+          }
+        }
+        if (mountedRef.current) {
+          setClipboardItems(updated);
+        }
+      });
+    }, 340);
   }, [setClipboardItems]);
 
   // Listen for brief, non-persistent drop collection / rejection feedback
@@ -91,22 +100,31 @@ export const GlanceShelfView = React.memo(function GlanceShelfView({
     };
   }, []);
 
-  // Lazy-fetch real local image thumbnails & file sizes strictly for copied files
+  // Persistent bounded-LRU thumbnail loader: NEVER drops in-flight IPC results on array ref changes!
   React.useEffect(() => {
-    let alive = true;
     for (const item of clipboardItems.slice(0, 12)) {
-      if (item.kind !== "files" || !item.filePaths?.[0]) continue;
+      if (item.kind !== "files" || item.available === false || !item.filePaths?.[0]) continue;
       const p = item.filePaths[0];
-      if (requestedPathsRef.current.has(p)) continue;
-      requestedPathsRef.current.add(p);
-      void desktopBridge.getLocalFilePreview(p).then((res) => {
-        if (!alive || !res) return;
-        setPreviews((prev) => ({ ...prev, [p]: res }));
+      const extMeta = classifyShelfTile({
+        kind: item.kind,
+        category: item.category,
+        nameOrPreview: p.split(/[/\\]/).pop() || item.preview,
+        filePath: p,
+        isFolder: item.isFolder,
       });
+      if (!extMeta.isImage) continue;
+      const cached = shelfPreviewCache.getThumb(p);
+      if (cached !== undefined) {
+        setPreviews((prev) => (prev[p] === cached ? prev : { ...prev, [p]: cached }));
+        continue;
+      }
+      void shelfPreviewCache
+        .loadThumb(p, () => desktopBridge.getLocalFilePreview(p))
+        .then((res) => {
+          if (!res || !mountedRef.current) return;
+          setPreviews((prev) => (prev[p] === res ? prev : { ...prev, [p]: res }));
+        });
     }
-    return () => {
-      alive = false;
-    };
   }, [clipboardItems]);
 
   const enriched = React.useMemo(() => {
@@ -160,6 +178,11 @@ export const GlanceShelfView = React.memo(function GlanceShelfView({
       });
       return;
     }
+    const cached = shelfPreviewCache.getMedia(fp);
+    if (cached) {
+      setMediaPreview({ loading: false, ...cached });
+      return;
+    }
     setMediaPreview({
       loading: true,
       ok: false,
@@ -171,9 +194,12 @@ export const GlanceShelfView = React.memo(function GlanceShelfView({
       tooLarge: false,
       error: null,
     });
-    void desktopBridge.getShelfMediaPreview(fp).then((res) => {
-      setMediaPreview({ loading: false, ...res });
-    });
+    void shelfPreviewCache
+      .loadMedia(fp, () => desktopBridge.getShelfMediaPreview(fp))
+      .then((res) => {
+        if (!mountedRef.current) return;
+        setMediaPreview({ loading: false, ...res });
+      });
   }, []);
 
   const closePreview = React.useCallback(() => {
@@ -469,7 +495,13 @@ export const GlanceShelfView = React.memo(function GlanceShelfView({
                       <button
                         type="button"
                         className="fd-gs-act"
-                        onClick={() => void desktopBridge.removeClipboardItem(item.id).then(setClipboardItems)}
+                        onClick={() => {
+                          if (fp) shelfPreviewCache.evict(fp);
+                          void desktopBridge.removeClipboardItem(item.id).then((next) => {
+                            notchDataCache.set("shelf:entries", next, NOTCH_CACHE_POLICIES.shelfMeta);
+                            setClipboardItems(next);
+                          });
+                        }}
                         title="Remove"
                       >
                         <Trash2 size={9} />

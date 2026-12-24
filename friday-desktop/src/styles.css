@@ -179,12 +179,19 @@ textarea {
   display: flex;
   flex-direction: column;
   contain: layout style;
-  transform: translateZ(0);
+  isolation: isolate;
+  backface-visibility: hidden;
+  transform: translate3d(0, 0, 0);
   will-change: width, height, border-radius;
   transition:
     width var(--fd-dur-morph) var(--fd-ease-spring),
     height var(--fd-dur-morph) var(--fd-ease-spring),
     border-radius var(--fd-dur-morph) var(--fd-ease-spring);
+}
+
+.fd-island-shell.phase-expanding,
+.fd-island-shell.phase-collapsing {
+  box-shadow: none !important;
 }
 
 .fd-island-shell.phase-collapsing {
@@ -3588,10 +3595,10 @@ textarea {
 .fd-notif-pill {
   width: 100%;
   height: 100%;
-  display: inline-flex;
+  display: flex;
   align-items: center;
   justify-content: center;
-  gap: 7px;
+  gap: 6px;
   padding: 0 10px;
   background: transparent;
   border: none;
@@ -3599,7 +3606,24 @@ textarea {
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
+  text-align: center;
   animation: fdSettingsFade 200ms var(--spring);
+}
+
+.fd-notif-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  background: transparent;
+  border: none;
+  color: inherit;
+  padding: 0;
+  cursor: pointer;
+  min-width: 0;
+  max-width: 100%;
+  margin: 0 auto;
+  text-align: center;
 }
 
 .fd-notif-art {

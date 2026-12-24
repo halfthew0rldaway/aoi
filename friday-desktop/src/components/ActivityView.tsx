@@ -1,6 +1,7 @@
 import * as React from "react";
 import { EyeOff, History, Pause, Play } from "lucide-react";
 import { desktopBridge } from "../lib/bridge";
+import { notchDataCache, NOTCH_CACHE_POLICIES } from "../lib/notchDataCache";
 import type { ActivityLiveStatus, DesktopSettings, PublicWorkspaceSnapshot } from "../types";
 
 export interface ActivityViewProps {
@@ -18,20 +19,28 @@ export function formatActivityDuration(ms: number): string {
   return m > 0 ? `${h}h ${m}m` : `${h}h`;
 }
 
-export function ActivityView({ settings, onUpdateSettings }: ActivityViewProps) {
-  const [live, setLive] = React.useState<ActivityLiveStatus | null>(null);
-  const [workspace, setWorkspace] = React.useState<PublicWorkspaceSnapshot | null>(null);
-  const [icons, setIcons] = React.useState<Record<string, string>>({});
-  const requestedIconsRef = React.useRef<Set<string>>(new Set());
+export const ActivityView = React.memo(function ActivityView({ settings, onUpdateSettings }: ActivityViewProps) {
+  const [live, setLive] = React.useState<ActivityLiveStatus | null>(
+    () => notchDataCache.get<ActivityLiveStatus>("activity:live"),
+  );
+  const [workspace, setWorkspace] = React.useState<PublicWorkspaceSnapshot | null>(
+    () => notchDataCache.get<PublicWorkspaceSnapshot>("activity:workspace"),
+  );
+  const [icons, setIcons] = React.useState<Record<string, string>>(
+    () => notchDataCache.get<Record<string, string>>("icons:activity") ?? {},
+  );
+  const requestedIconsRef = React.useRef<Set<string>>(
+    new Set(Object.keys(notchDataCache.get<Record<string, string>>("icons:activity") ?? {})),
+  );
 
   React.useEffect(() => {
     let alive = true;
     let unlistenWs = () => {};
     const poll = () => {
-      void desktopBridge
-        .getActivityLiveStatus()
-        .then((st) => {
-          if (!alive) return;
+      void notchDataCache
+        .fetch("activity:live", () => desktopBridge.getActivityLiveStatus(), NOTCH_CACHE_POLICIES.activityLive)
+        .then(({ value: st }) => {
+          if (!alive || !st) return;
           setLive(st);
           for (const app of st.topApps.slice(0, 3)) {
             if (!requestedIconsRef.current.has(app.appId)) {
@@ -39,8 +48,12 @@ export function ActivityView({ settings, onUpdateSettings }: ActivityViewProps) 
               void desktopBridge
                 .getActivityAppIcon(app.appId)
                 .then((url) => {
-                  if (alive && url) {
-                    setIcons((prev) => (prev[app.appId] ? prev : { ...prev, [app.appId]: url }));
+                  if (!url) return;
+                  const cur = notchDataCache.get<Record<string, string>>("icons:activity") ?? {};
+                  if (!cur[app.appId]) {
+                    const next = { ...cur, [app.appId]: url };
+                    notchDataCache.set("icons:activity", next, NOTCH_CACHE_POLICIES.appIcons);
+                    if (alive) setIcons(next);
                   }
                 })
                 .catch(() => {});
@@ -48,16 +61,18 @@ export function ActivityView({ settings, onUpdateSettings }: ActivityViewProps) 
           }
         })
         .catch(() => {});
-      void desktopBridge
-        .getWorkspaceSnapshot()
-        .then((ws) => {
-          if (alive) setWorkspace(ws);
+      void notchDataCache
+        .fetch("activity:workspace", () => desktopBridge.getWorkspaceSnapshot(), NOTCH_CACHE_POLICIES.workspace)
+        .then(({ value: ws }) => {
+          if (alive && ws) setWorkspace(ws);
         })
         .catch(() => {});
     };
     void desktopBridge
       .listen<PublicWorkspaceSnapshot>("workspace-snapshot-changed", (ws) => {
-        if (alive && ws) setWorkspace(ws);
+        if (!ws) return;
+        notchDataCache.set("activity:workspace", ws, NOTCH_CACHE_POLICIES.workspace);
+        if (alive) setWorkspace(ws);
       })
       .then((fn) => {
         unlistenWs = fn;
@@ -244,4 +259,4 @@ export function ActivityView({ settings, onUpdateSettings }: ActivityViewProps) 
       </div>
     </div>
   );
-}
+});

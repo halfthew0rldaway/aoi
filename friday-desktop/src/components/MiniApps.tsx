@@ -37,6 +37,7 @@ import {
   Zap,
 } from "lucide-react";
 import { desktopBridge } from "../lib/bridge";
+import { notchDataCache, NOTCH_CACHE_POLICIES, runAfterSettle } from "../lib/notchDataCache";
 import {
   dispatchFridayNotification,
   notificationHistory,
@@ -133,10 +134,11 @@ function formatNetSpeed(kbps: number): string {
   return `${Math.round(kbps)}K`;
 }
 
-// Module-level UI caches so collapsing/re-expanding the Island renders Controls, This PC & Weather with 0ms flicker
-let cachedQcState: QuickControlsState | null = null;
-let cachedDeviceState: LocalDeviceMetrics | null = null;
-let cachedWeatherState: ParsedWeatherBrief | null = null;
+// Module-level diagnostics hook (numeric counters only — zero private data or secrets)
+if (typeof window !== "undefined") {
+  (window as unknown as Record<string, unknown>).__FRIDAY_NOTCH_CACHE_DIAG__ = () =>
+    notchDataCache.getDiagnostics();
+}
 
 export function MiniApps({
   activeTab,
@@ -151,9 +153,13 @@ export function MiniApps({
   const today = React.useMemo(() => new Date(), []);
   const [calMonthOffset, setCalMonthOffset] = React.useState(0);
   const [selectedCalDay, setSelectedCalDay] = React.useState<number | null>(null);
-  const [qc, setQc] = React.useState<QuickControlsState | null>(() => cachedQcState);
+  const [qc, setQc] = React.useState<QuickControlsState | null>(
+    () => notchDataCache.get<QuickControlsState>("qc:state"),
+  );
   const [notifList, setNotifList] = React.useState<StoredNotification[]>(() => notificationHistory.list());
-  const [notifAppIcons, setNotifAppIcons] = React.useState<Record<string, string>>({});
+  const [notifAppIcons, setNotifAppIcons] = React.useState<Record<string, string>>(
+    () => notchDataCache.get<Record<string, string>>("icons:alerts") ?? {},
+  );
   const [brokenNotifImg, setBrokenNotifImg] = React.useState<Record<string, boolean>>({});
 
   React.useEffect(() => {
@@ -162,7 +168,7 @@ export function MiniApps({
     });
   }, []);
 
-  // Resolve real Windows app logos for notification senders (best-effort; falls back to default icon)
+  // Resolve real Windows app logos for notification senders (shared cache; falls back to default icon)
   React.useEffect(() => {
     if (activeTab !== "notifications" || notifList.length === 0) return;
     const sources = notifList
@@ -170,39 +176,49 @@ export function MiniApps({
       .filter((s) => s.length > 0 && !notifAppIcons[s.toLowerCase()]);
     if (sources.length === 0) return;
     let alive = true;
-    void resolveSourceAppIcons(sources).then((found) => {
-      if (!alive || Object.keys(found).length === 0) return;
-      setNotifAppIcons((prev) => ({ ...prev, ...found }));
-    });
+    const cancel = runAfterSettle(() => {
+      void resolveSourceAppIcons(sources).then((found) => {
+        if (Object.keys(found).length === 0) return;
+        const cur = notchDataCache.get<Record<string, string>>("icons:alerts") ?? {};
+        const next = { ...cur, ...found };
+        notchDataCache.set("icons:alerts", next, NOTCH_CACHE_POLICIES.appIcons);
+        if (alive) setNotifAppIcons(next);
+      });
+    }, 260);
     return () => {
       alive = false;
+      cancel();
     };
   }, [activeTab, notifList, notifAppIcons]);
 
   React.useEffect(() => {
     if (activeTab !== "controls" && activeTab !== "aoi") return;
     let alive = true;
-    const load = () => {
-      desktopBridge
-        .getQuickControls()
-        .then((s) => {
-          cachedQcState = s;
-          if (alive) setQc(s);
-        })
-        .catch(() => {});
+    const load = (force = false) => {
+      void notchDataCache
+        .fetch("qc:state", () => desktopBridge.getQuickControls(), { ...NOTCH_CACHE_POLICIES.quickControls, force })
+        .then(({ value }) => {
+          if (alive && value) setQc(value);
+        });
     };
-    load();
-    const warmSync = window.setTimeout(load, 1500);
+    const cancel = runAfterSettle(() => load(false), 180);
+    const warmSync = window.setTimeout(() => load(true), 1800);
     let unlistenVol = () => {};
     void desktopBridge
       .listen<{ level: number; muted: boolean }>("hud-volume", (v) => {
-        setQc((prev) => (prev ? { ...prev, volume: v.level, muted: v.muted } : prev));
+        const cur = notchDataCache.get<QuickControlsState>("qc:state");
+        if (cur) {
+          const next = { ...cur, volume: v.level, muted: v.muted };
+          notchDataCache.set("qc:state", next, NOTCH_CACHE_POLICIES.quickControls);
+          setQc(next);
+        }
       })
       .then((fn) => {
         unlistenVol = fn;
       });
     return () => {
       alive = false;
+      cancel();
       window.clearTimeout(warmSync);
       unlistenVol();
     };
@@ -213,7 +229,9 @@ export function MiniApps({
   });
 
   // ── 1. Local PC Hardware Monitor & Gaming Intelligence ──────────────────
-  const [device, setDevice] = React.useState<LocalDeviceMetrics | null>(() => cachedDeviceState);
+  const [device, setDevice] = React.useState<LocalDeviceMetrics | null>(
+    () => notchDataCache.get<LocalDeviceMetrics>("device:metrics"),
+  );
   const [deviceErr, setDeviceErr] = React.useState<string | null>(null);
   const [gamingSessionsOpen, setGamingSessionsOpen] = React.useState(false);
   const [gamingSessions, setGamingSessions] = React.useState<GamingSessionSummary[]>([]);
@@ -223,75 +241,109 @@ export function MiniApps({
       (activeTab === "weather" && (settings.widgetLeft === "battery" || settings.widgetRight === "battery"));
     if (!needsDevice) return;
     let alive = true;
-    const poll = () => {
-      desktopBridge
-        .getLocalDeviceMetrics()
-        .then((d) => {
-          cachedDeviceState = d;
-          if (alive) {
+    const poll = (force = false) => {
+      void notchDataCache
+        .fetch("device:metrics", () => desktopBridge.getLocalDeviceMetrics(), {
+          ...NOTCH_CACHE_POLICIES.deviceMetrics,
+          force,
+        })
+        .then(({ value: d, error }) => {
+          if (!alive) return;
+          if (d) {
             setDevice(d);
             setDeviceErr(null);
+          } else if (error) {
+            setDeviceErr(error);
           }
-        })
-        .catch((e) => alive && setDeviceErr(String(e)));
+        });
     };
-    poll();
-    const id = window.setInterval(poll, 2500);
+    const cancel = runAfterSettle(() => poll(false), 180);
+    const id = window.setInterval(() => poll(true), 2500);
     return () => {
       alive = false;
+      cancel();
       window.clearInterval(id);
     };
   }, [activeTab, settings.widgetLeft, settings.widgetRight]);
 
-  // ── 3. Weather + Widgets Overview ────────────────────────────────────────
-  const [weatherData, setWeatherData] = React.useState<ParsedWeatherBrief | null>(() => cachedWeatherState);
-
-  const fetchWeather = React.useCallback(() => {
-    desktopBridge
-      .aoiGet<Record<string, unknown>>(
-        `/api/weather/inspect?location=${encodeURIComponent(settings.weatherLocation)}`,
-      )
-      .then(async (res) => {
-        let nextWeather = parseWeatherInspectResponse(res, settings.weatherLocation);
-        if (nextWeather.daily.length < 5) {
-          const loc = (res?.location && typeof res.location === "object"
-            ? res.location
-            : {}) as Record<string, unknown>;
-          const lat = typeof loc.latitude === "number" ? loc.latitude : Number(loc.latitude);
-          const lon = typeof loc.longitude === "number" ? loc.longitude : Number(loc.longitude);
-          if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
-            const enriched = await desktopBridge.fetchOpenMeteoDaily(lat, lon);
-            if (enriched.ok && enriched.daily.length >= 3) {
-              nextWeather = parseWeatherInspectResponse(
-                { ...res, daily: enriched.daily },
-                settings.weatherLocation,
-              );
-            }
-          }
-        }
-        cachedWeatherState = nextWeather;
-        setWeatherData(nextWeather);
-      })
-      .catch(() => {
-        const fallback: ParsedWeatherBrief = {
-          loc: settings.weatherLocation,
-          summary: "Offline",
-          icon: "cloudy",
-          hourly: [],
-          daily: [],
-          offline: true,
-        };
-        cachedWeatherState = fallback;
-        setWeatherData(fallback);
-      });
-  }, [settings.weatherLocation]);
+  // ── 3. Weather (Persistent SWR + Location-Scoped Invalidation) ───────────
+  const weatherCacheKey = `weather:${settings.weatherLocation.trim().toLowerCase() || "default"}`;
+  const [weatherData, setWeatherData] = React.useState<ParsedWeatherBrief | null>(
+    () => notchDataCache.get<ParsedWeatherBrief>(weatherCacheKey),
+  );
 
   React.useEffect(() => {
-    if (activeTab === "weather") fetchWeather();
+    const cached = notchDataCache.get<ParsedWeatherBrief>(weatherCacheKey);
+    if (cached) setWeatherData(cached);
+    return notchDataCache.subscribe(weatherCacheKey, (entry) => {
+      if (entry?.value) setWeatherData(entry.value as ParsedWeatherBrief);
+    });
+  }, [weatherCacheKey]);
+
+  const fetchWeather = React.useCallback(
+    (force = false) => {
+      void notchDataCache
+        .fetch(
+          weatherCacheKey,
+          async () => {
+            const res = await desktopBridge.aoiGet<Record<string, unknown>>(
+              `/api/weather/inspect?location=${encodeURIComponent(settings.weatherLocation)}`,
+            );
+            let nextWeather = parseWeatherInspectResponse(res, settings.weatherLocation);
+            if (nextWeather.daily.length < 5) {
+              const loc = (res?.location && typeof res.location === "object"
+                ? res.location
+                : {}) as Record<string, unknown>;
+              const lat = typeof loc.latitude === "number" ? loc.latitude : Number(loc.latitude);
+              const lon = typeof loc.longitude === "number" ? loc.longitude : Number(loc.longitude);
+              if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+                const enriched = await desktopBridge.fetchOpenMeteoDaily(lat, lon);
+                if (enriched.ok && enriched.daily.length >= 3) {
+                  nextWeather = parseWeatherInspectResponse(
+                    { ...res, daily: enriched.daily },
+                    settings.weatherLocation,
+                  );
+                }
+              }
+            }
+            return nextWeather;
+          },
+          {
+            ...NOTCH_CACHE_POLICIES.weather,
+            scope: settings.weatherLocation.trim().toLowerCase(),
+            force,
+            validate: (w) => Boolean(w && (w.temp !== undefined || w.hourly.length > 0 || w.daily.length > 0)),
+          },
+        )
+        .then(({ value, stale, error }) => {
+          if (value) {
+            setWeatherData(stale && error ? { ...value, stale: true } : value);
+          } else if (error) {
+            setWeatherData((prev) =>
+              prev ?? {
+                loc: settings.weatherLocation,
+                summary: "Offline",
+                icon: "cloudy",
+                hourly: [],
+                daily: [],
+                offline: true,
+              },
+            );
+          }
+        });
+    },
+    [settings.weatherLocation, weatherCacheKey],
+  );
+
+  React.useEffect(() => {
+    if (activeTab !== "weather") return;
+    return runAfterSettle(() => fetchWeather(false), 280);
   }, [activeTab, fetchWeather]);
 
-  // ── 4. TodoList ↔ AOI PocketDock Live Sync ───────────────────────────────
+  // ── 4. TodoList ↔ AOI PocketDock Live Sync (Persistent SWR + Optimistic) ─
   const [todos, setTodos] = React.useState<LocalTodo[]>(() => {
+    const cached = notchDataCache.get<LocalTodo[]>("tasks:pocketdock");
+    if (cached) return cached;
     try {
       const raw = localStorage.getItem("friday.desktop.todos.v2");
       return raw ? (JSON.parse(raw) as LocalTodo[]) : [];
@@ -303,57 +355,75 @@ export function MiniApps({
   const [addingTodo, setAddingTodo] = React.useState(false);
   const [newTodo, setNewTodo] = React.useState("");
 
-  const syncPocketDockFromAoi = React.useCallback(() => {
-    setTodoSynced("syncing");
-    desktopBridge
-      .aoiGet<Record<string, unknown>>("/api/pocketdock/tasks")
-      .then((res) => {
-        const list = Array.isArray(res?.tasks) ? res.tasks : [];
-        const mapped: LocalTodo[] = list.map((item, idx) => {
-          const obj = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
-          const st = String(obj.statusName || obj.status || "").toLowerCase();
-          let timeStr: string | undefined;
-          if (typeof obj.dueAt === "number" && Number.isFinite(obj.dueAt)) {
-            timeStr = new Date(obj.dueAt).toISOString();
-          } else if (obj.due_date) {
-            timeStr = String(obj.due_date);
+  React.useEffect(() => {
+    return notchDataCache.subscribe("tasks:pocketdock", (entry) => {
+      if (Array.isArray(entry?.value)) {
+        setTodos(entry.value as LocalTodo[]);
+      }
+    });
+  }, []);
+
+  const syncPocketDockFromAoi = React.useCallback((force = false) => {
+    const existing = notchDataCache.getEntry<LocalTodo[]>("tasks:pocketdock");
+    if (!existing) setTodoSynced("syncing");
+    void notchDataCache
+      .fetch(
+        "tasks:pocketdock",
+        async () => {
+          const res = await desktopBridge.aoiGet<Record<string, unknown>>("/api/pocketdock/tasks");
+          const list = Array.isArray(res?.tasks) ? res.tasks : [];
+          return list.map((item, idx): LocalTodo => {
+            const obj = (item && typeof item === "object" ? item : {}) as Record<string, unknown>;
+            const st = String(obj.statusName || obj.status || "").toLowerCase();
+            let timeStr: string | undefined;
+            if (typeof obj.dueAt === "number" && Number.isFinite(obj.dueAt)) {
+              timeStr = new Date(obj.dueAt).toISOString();
+            } else if (obj.due_date) {
+              timeStr = String(obj.due_date);
+            }
+            return {
+              id: String(obj.id ?? `pd-${idx}`),
+              text: String(obj.title ?? obj.text ?? obj.name ?? "Task"),
+              done: st === "done" || st === "completed" || obj.done === true,
+              time: timeStr,
+              source: "pocketdock",
+            };
+          });
+        },
+        { ...NOTCH_CACHE_POLICIES.tasks, force },
+      )
+      .then(({ value, fromCache, error }) => {
+        if (value) {
+          setTodos(value);
+          setTodoSynced(error ? "local" : "synced");
+          if (!fromCache) {
+            try {
+              localStorage.setItem("friday.desktop.todos.v2", JSON.stringify(value));
+            } catch {}
           }
-          return {
-            id: String(obj.id ?? `pd-${idx}`),
-            text: String(obj.title ?? obj.text ?? obj.name ?? "Task"),
-            done: st === "done" || st === "completed" || obj.done === true,
-            time: timeStr,
-            source: "pocketdock",
-          };
-        });
-        setTodos(mapped);
-        setTodoSynced("synced");
-        try {
-          localStorage.setItem("friday.desktop.todos.v2", JSON.stringify(mapped));
-        } catch {}
-        window.dispatchEvent(new Event("friday-tasks-updated"));
-      })
-      .catch(() => setTodoSynced("local"));
+        } else {
+          setTodoSynced("local");
+        }
+      });
   }, []);
 
   React.useEffect(() => {
-    if (activeTab === "todo" || activeTab === "weather") {
-      syncPocketDockFromAoi();
-    }
+    if (activeTab !== "todo" && activeTab !== "weather") return;
+    return runAfterSettle(() => syncPocketDockFromAoi(false), 260);
   }, [activeTab, syncPocketDockFromAoi]);
 
   React.useEffect(() => {
-    const onTasksUpdated = () => syncPocketDockFromAoi();
+    const onTasksUpdated = () => syncPocketDockFromAoi(true);
     window.addEventListener("friday-tasks-updated", onTasksUpdated);
     return () => window.removeEventListener("friday-tasks-updated", onTasksUpdated);
   }, [syncPocketDockFromAoi]);
 
   const saveTodos = (next: LocalTodo[]) => {
     setTodos(next);
+    notchDataCache.set("tasks:pocketdock", next, NOTCH_CACHE_POLICIES.tasks);
     try {
       localStorage.setItem("friday.desktop.todos.v2", JSON.stringify(next));
     } catch {}
-    window.dispatchEvent(new Event("friday-tasks-updated"));
     // Push live to AOI PocketDock using canonical camelCase fields so AOI Web & Telegram stay in sync
     const nowMs = Date.now();
     const payloadTasks = next.map((t) => {
@@ -376,42 +446,59 @@ export function MiniApps({
     });
     desktopBridge
       .aoiPost("/api/pocketdock/push", { tasks: payloadTasks })
-      .then(() => setTodoSynced("synced"))
+      .then(() => {
+        setTodoSynced("synced");
+        window.dispatchEvent(new Event("friday-tasks-updated"));
+      })
       .catch(() => setTodoSynced("local"));
   };
 
   // Canonical reminder firing is handled centrally by IslandSurface via ReminderService SSE + poll
   // (removing legacy UTC-substring local timer that caused timezone-shifted duplicate alerts).
 
-  // ── 4b. AOI Calendar Events Live Sync (/api/ops/calendar/events) ─────────
-  const [calEvents, setCalEvents] = React.useState<AoiCalendarEvent[]>([]);
-  const syncCalendarFromAoi = React.useCallback(() => {
-    desktopBridge
-      .aoiGet<Record<string, unknown>>("/api/ops/calendar/events")
-      .then((res) => {
-        const rawList = Array.isArray(res?.events) ? res.events : [];
-        const parsed: AoiCalendarEvent[] = rawList.map((ev, idx) => {
-          const o = (ev && typeof ev === "object" ? ev : {}) as Record<string, unknown>;
-          const start = String(o.start_iso || o.start || o.date || o.due_date || "");
-          return {
-            id: String(o.id ?? `cal-${idx}`),
-            title: String(o.title ?? o.summary ?? "Event"),
-            dateStr: start.slice(0, 10),
-            timeStr: start.length >= 16 ? start.slice(11, 16) : "",
-          };
-        });
-        setCalEvents(parsed);
-      })
-      .catch(() => {});
+  // ── 4b. AOI Calendar Events Live Sync (Persistent SWR) ───────────────────
+  const [calEvents, setCalEvents] = React.useState<AoiCalendarEvent[]>(
+    () => notchDataCache.get<AoiCalendarEvent[]>("calendar:events") ?? [],
+  );
+  React.useEffect(() => {
+    return notchDataCache.subscribe("calendar:events", (entry) => {
+      if (Array.isArray(entry?.value)) {
+        setCalEvents(entry.value as AoiCalendarEvent[]);
+      }
+    });
+  }, []);
+  const syncCalendarFromAoi = React.useCallback((force = false) => {
+    void notchDataCache
+      .fetch(
+        "calendar:events",
+        async () => {
+          const res = await desktopBridge.aoiGet<Record<string, unknown>>("/api/ops/calendar/events");
+          const rawList = Array.isArray(res?.events) ? res.events : [];
+          return rawList.map((ev, idx): AoiCalendarEvent => {
+            const o = (ev && typeof ev === "object" ? ev : {}) as Record<string, unknown>;
+            const start = String(o.start_iso || o.start || o.date || o.due_date || "");
+            return {
+              id: String(o.id ?? `cal-${idx}`),
+              title: String(o.title ?? o.summary ?? "Event"),
+              dateStr: start.slice(0, 10),
+              timeStr: start.length >= 16 ? start.slice(11, 16) : "",
+            };
+          });
+        },
+        { ...NOTCH_CACHE_POLICIES.calendar, force },
+      )
+      .then(({ value }) => {
+        if (value) setCalEvents(value);
+      });
   }, []);
 
   React.useEffect(() => {
     if (activeTab !== "weather" && activeTab !== "todo" && activeTab !== "calendar") return;
-    syncCalendarFromAoi();
+    return runAfterSettle(() => syncCalendarFromAoi(false), 300);
   }, [activeTab, syncCalendarFromAoi]);
 
   React.useEffect(() => {
-    const onRemUpdated = () => syncCalendarFromAoi();
+    const onRemUpdated = () => syncCalendarFromAoi(true);
     window.addEventListener("friday-reminders-updated", onRemUpdated);
     return () => window.removeEventListener("friday-reminders-updated", onRemUpdated);
   }, [syncCalendarFromAoi]);
@@ -649,8 +736,10 @@ export function MiniApps({
     return () => window.clearInterval(id);
   }, []);
 
-  // ── 8. Shelf: AOI Beam SEND / DROP ONLY (never pulls items from website) ─
-  const [sentBeam, setSentBeam] = React.useState<ShelfItem[]>([]);
+  // ── 8. Shelf: AOI Beam SEND / DROP ONLY (persisted recent transfer cache) ─
+  const [sentBeam, setSentBeam] = React.useState<ShelfItem[]>(
+    () => notchDataCache.get<ShelfItem[]>("beam:recent") ?? [],
+  );
   const [beamSendState, setBeamSendState] = React.useState<"idle" | "uploading" | "sent" | "error">("idle");
 
   React.useEffect(() => {
@@ -658,16 +747,20 @@ export function MiniApps({
       const names = (ev as CustomEvent<{ names?: string[] }>).detail?.names ?? [];
       if (names.length === 0) return;
       const nowStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-      setSentBeam((prev) => [
-        ...names.map((name, idx) => ({
-          id: `sent-${Date.now()}-${idx}`,
-          name,
-          sizeKb: 0,
-          addedAt: nowStr,
-          syncedBeam: true,
-        })),
-        ...prev,
-      ].slice(0, 6));
+      setSentBeam((prev) => {
+        const next = [
+          ...names.map((name, idx) => ({
+            id: `sent-${Date.now()}-${idx}`,
+            name,
+            sizeKb: 0,
+            addedAt: nowStr,
+            syncedBeam: true,
+          })),
+          ...prev,
+        ].slice(0, 6);
+        notchDataCache.set("beam:recent", next, NOTCH_CACHE_POLICIES.beamRecent);
+        return next;
+      });
       setBeamSendState("sent");
     };
     window.addEventListener("friday-beam-sent", onBeamSent);
@@ -720,25 +813,47 @@ export function MiniApps({
     await sendFilesToBeam(files);
   };
 
-  // ── 9. Smart Clipboard (Local-only, categorized, pinned/fav, privacy-guarded) ──
-  const [clipboardItems, setClipboardItems] = React.useState<ClipboardEntry[]>([]);
+  // ── 9. Smart Clipboard (Persistent SWR metadata + event-driven updates) ──
+  const [clipboardItems, setClipboardItems] = React.useState<ClipboardEntry[]>(
+    () => notchDataCache.get<ClipboardEntry[]>("shelf:entries") ?? [],
+  );
   const [copiedId, setCopiedId] = React.useState<string | null>(null);
   const [beamingClipId, setBeamingClipId] = React.useState<string | null>(null);
   const [beamDragOver, setBeamDragOver] = React.useState(false);
 
+  const updateClipboardAndCache = React.useCallback((next: ClipboardEntry[]) => {
+    notchDataCache.set("shelf:entries", next, NOTCH_CACHE_POLICIES.shelfMeta);
+    setClipboardItems(next);
+  }, []);
+
   React.useEffect(() => {
     if (activeTab !== "shelf") return;
+    let alive = true;
     let unlisten = () => {};
-    void desktopBridge.getClipboardHistory().then(setClipboardItems).catch(() => {});
-    void desktopBridge.listen<ClipboardEntry[]>("clipboard-updated", setClipboardItems).then((fn) => {
-      unlisten = fn;
-    });
-    return () => unlisten();
-  }, [activeTab]);
+    const cancel = runAfterSettle(() => {
+      void notchDataCache
+        .fetch("shelf:entries", () => desktopBridge.getClipboardHistory(), NOTCH_CACHE_POLICIES.shelfMeta)
+        .then(({ value }) => {
+          if (alive && Array.isArray(value)) setClipboardItems(value);
+        });
+    }, 220);
+    void desktopBridge
+      .listen<ClipboardEntry[]>("clipboard-updated", (items) => {
+        if (Array.isArray(items)) updateClipboardAndCache(items);
+      })
+      .then((fn) => {
+        unlisten = fn;
+      });
+    return () => {
+      alive = false;
+      cancel();
+      unlisten();
+    };
+  }, [activeTab, updateClipboardAndCache]);
 
   const handleCopyHistory = (id: string) => {
     void desktopBridge.copyClipboardItem(id).then((updated) => {
-      setClipboardItems(updated);
+      updateClipboardAndCache(updated);
       setCopiedId(id);
       playFridaySfx("confirm_soft", settings.soundEnabled, settings.soundVolume);
       window.setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1100);
@@ -795,7 +910,7 @@ export function MiniApps({
         data={weatherData}
         fallbackLocation={settings.weatherLocation}
         reducedMotion={Boolean(settings.reducedMotion)}
-        onRefresh={fetchWeather}
+        onRefresh={() => fetchWeather(true)}
       />
     );
   }
@@ -1435,7 +1550,7 @@ export function MiniApps({
     <GlanceShelfView
       settings={settings}
       clipboardItems={clipboardItems}
-      setClipboardItems={setClipboardItems}
+      setClipboardItems={updateClipboardAndCache}
       copiedId={copiedId}
       beamingClipId={beamingClipId}
       onCopyHistory={handleCopyHistory}

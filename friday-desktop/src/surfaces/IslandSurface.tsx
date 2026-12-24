@@ -52,7 +52,9 @@ import {
   resolveEffectiveMode,
   SuggestionThrottle,
 } from "../lib/adaptiveContext";
+import { parseWeatherInspectResponse } from "../lib/weatherFormat";
 import { desktopBridge } from "../lib/bridge";
+import { notchDataCache, NOTCH_CACHE_POLICIES } from "../lib/notchDataCache";
 import { computeCelestialState, computeDailyPrayerSchedule } from "../lib/celestial";
 import { GreetingStateMachine, getLocalDateKey } from "../lib/greetingMachine";
 import { MascotAnimFsm, type MascotAnimState } from "../lib/mascotAnimFsm";
@@ -1232,7 +1234,14 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
         return { width: 326, height: notifSnoozeOpen ? 104 : 80, radiusBottom: 18 };
       }
       if (activeNotif.category === "media_track") {
-        return { width: 242, height: isFloating ? 32 : 30, radiusBottom: isFloating ? 16 : 15 };
+        const shownText =
+          mediaNotifStage === "label"
+            ? "Now Playing"
+            : activeNotif.body
+              ? `${activeNotif.title} · ${activeNotif.body}`
+              : activeNotif.title;
+        const w = Math.max(146, Math.min(268, Math.round(54 + shownText.length * 6.4)));
+        return { width: w, height: isFloating ? 32 : 30, radiusBottom: isFloating ? 16 : 15 };
       }
       if (activeNotif.reminderId) {
         return { width: 302, height: notifSnoozeOpen ? 98 : 70, radiusBottom: 16 };
@@ -1286,6 +1295,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
     hudToast,
     hudVolume,
     activeNotif,
+    mediaNotifStage,
     notifSnoozeOpen,
     compactActive,
     mascotMsg,
@@ -1313,6 +1323,55 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
     const id = window.setInterval(() => setClock(formatSplitClock()), 15000);
     return () => window.clearInterval(id);
   }, []);
+
+  // Dependency-aware Weather invalidation + lifecycle-independent SWR background refresh
+  const prevWeatherScopeRef = React.useRef<string>(settings.weatherLocation.trim().toLowerCase());
+  React.useEffect(() => {
+    const nextScope = settings.weatherLocation.trim().toLowerCase();
+    if (prevWeatherScopeRef.current && prevWeatherScopeRef.current !== nextScope) {
+      notchDataCache.invalidate(`weather:${prevWeatherScopeRef.current}`);
+      prevWeatherScopeRef.current = nextScope;
+    }
+  }, [settings.weatherLocation]);
+
+  React.useEffect(() => {
+    const refreshIfStale = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+      if (!settings.aoiBaseUrl) return;
+      const locKey = `weather:${settings.weatherLocation.trim().toLowerCase() || "default"}`;
+      if (!notchDataCache.getEntry(locKey) || notchDataCache.getEntry(locKey)?.stale) {
+        void notchDataCache
+          .fetch(
+            locKey,
+            () =>
+              desktopBridge
+                .aoiGet<Record<string, unknown>>(
+                  `/api/weather/inspect?location=${encodeURIComponent(settings.weatherLocation)}`,
+                )
+                .then((res) => parseWeatherInspectResponse(res, settings.weatherLocation)),
+            {
+              ...NOTCH_CACHE_POLICIES.weather,
+              scope: settings.weatherLocation.trim().toLowerCase(),
+              validate: (w) => Boolean(w && (w.temp !== undefined || w.hourly.length > 0 || w.daily.length > 0)),
+            },
+          )
+          .catch(() => {});
+      }
+      if (notchDataCache.getEntry("tasks:pocketdock")?.stale) {
+        window.dispatchEvent(new Event("friday-tasks-updated"));
+      }
+      if (notchDataCache.getEntry("calendar:events")?.stale) {
+        window.dispatchEvent(new Event("friday-reminders-updated"));
+      }
+    };
+    window.addEventListener("online", refreshIfStale);
+    const id = window.setInterval(refreshIfStale, 5 * 60_000);
+    return () => {
+      window.removeEventListener("online", refreshIfStale);
+      window.clearInterval(id);
+    };
+  }, [settings.aoiBaseUrl, settings.weatherLocation]);
 
   // Privacy-gated Cross-Interface Desktop Context Provider heartbeat (every 30s, zero raw clipboard/file bytes)
   React.useEffect(() => {
@@ -2146,7 +2205,9 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
       }
       setMotionPhase((prev) => (prev === "expanded" ? "expanded" : "expanding"));
       rafRef.current = window.requestAnimationFrame(() => {
-        setMotionPhase("expanded");
+        rafRef.current = window.requestAnimationFrame(() => {
+          setMotionPhase("expanded");
+        });
       });
     } else {
       if (settings.reducedMotion) {
@@ -2842,10 +2903,10 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                 );
               })()
             ) : activeNotif ? (
-              <div className={`fd-notif-pill cat-${activeNotif.category}`} style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              <div className={`fd-notif-pill cat-${activeNotif.category}`}>
                 <button
                   type="button"
-                  style={{ display: "flex", alignItems: "center", gap: 6, background: "transparent", border: "none", color: "inherit", padding: 0, cursor: "pointer", minWidth: 0, flex: 1 }}
+                  className="fd-notif-pill-btn"
                   onClick={() => {
                     if (activeNotif.targetTab) setActiveTab(activeNotif.targetTab);
                     setActiveNotif(null);

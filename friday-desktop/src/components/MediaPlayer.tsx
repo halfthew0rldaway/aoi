@@ -11,6 +11,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import { desktopBridge } from "../lib/bridge";
+import { notchDataCache, NOTCH_CACHE_POLICIES } from "../lib/notchDataCache";
 import { findActiveLrcIndex, formatSeconds, parseLrc } from "../lib/lrc";
 import type { DesktopSettings, FridayExpression, LyricsResult, NativeMediaState } from "../types";
 
@@ -115,26 +116,30 @@ function MediaAppIcon({ sourceApp, label }: { sourceApp: string; label: string }
 }
 
 // Module-level caches so collapsing/re-expanding the Island preserves track & lyrics instantly
-let cachedMediaState: NativeMediaState | null = null;
-const cachedLyricsMap = new Map<string, LyricsResult>();
+// Backed by shared notchDataCache (lyrics persist across restarts; media state in memory)
 
 export function MediaPlayer({
   settings,
   onExpressionChange,
   onLyricsExpandedChange,
 }: MediaPlayerProps) {
-  const [media, setMedia] = React.useState<NativeMediaState | null>(() => cachedMediaState);
+  const [media, setMedia] = React.useState<NativeMediaState | null>(
+    () => notchDataCache.get<NativeMediaState>("media:state"),
+  );
   const [selectedSource, setSelectedSource] = React.useState<string>(() => settings.defaultMediaSource || "");
   React.useEffect(() => {
     if (!selectedSource && settings.defaultMediaSource) {
       setSelectedSource(settings.defaultMediaSource);
     }
   }, [settings.defaultMediaSource, selectedSource]);
-  const [displayPos, setDisplayPos] = React.useState<number>(() => cachedMediaState?.positionSec || 0);
+  const [displayPos, setDisplayPos] = React.useState<number>(
+    () => notchDataCache.get<NativeMediaState>("media:state")?.positionSec || 0,
+  );
   const [showLyrics, setShowLyrics] = React.useState(false);
   const [lyrics, setLyrics] = React.useState<LyricsResult | null>(() => {
-    if (!cachedMediaState?.title) return null;
-    return cachedLyricsMap.get(`${cachedMediaState.title}::${cachedMediaState.artist}`) ?? null;
+    const m = notchDataCache.get<NativeMediaState>("media:state");
+    if (!m?.title) return null;
+    return notchDataCache.get<LyricsResult>(`lyrics:${m.title}::${m.artist}`) ?? null;
   });
   const [lyricsLoading, setLyricsLoading] = React.useState(false);
   const [lyricsError, setLyricsError] = React.useState<string | null>(null);
@@ -161,9 +166,14 @@ export function MediaPlayer({
   }, []);
 
   const lastTrackKeyRef = React.useRef<string>(
-    cachedMediaState?.title ? `${cachedMediaState.title}::${cachedMediaState.artist}` : "",
+    (() => {
+      const m = notchDataCache.get<NativeMediaState>("media:state");
+      return m?.title ? `${m.title}::${m.artist}` : "";
+    })(),
   );
-  const anchorPosRef = React.useRef<number>(cachedMediaState?.positionSec || 0);
+  const anchorPosRef = React.useRef<number>(
+    notchDataCache.get<NativeMediaState>("media:state")?.positionSec || 0,
+  );
   const anchorWallRef = React.useRef<number>(performance.now());
   const activeLineRef = React.useRef<HTMLDivElement>(null);
   const scrollResetRef = React.useRef<number | null>(null);
@@ -183,7 +193,7 @@ export function MediaPlayer({
         const trackKey = `${m.title}::${m.artist}`;
         const rawPos = m.positionSec || 0;
         const nowWall = performance.now();
-        cachedMediaState = m;
+        notchDataCache.set("media:state", m, NOTCH_CACHE_POLICIES.mediaState);
         setMedia(m);
 
         const estimatedNow = m.playing
@@ -231,7 +241,7 @@ export function MediaPlayer({
       setLyricsError(null);
       try {
         const res = await desktopBridge.getLyrics(title, artist, album, durationSec);
-        cachedLyricsMap.set(`${title}::${artist}`, res);
+        notchDataCache.set(`lyrics:${title}::${artist}`, res, NOTCH_CACHE_POLICIES.lyrics);
         setLyrics(res);
       } catch (err) {
         setLyricsError(String(err));
@@ -248,7 +258,7 @@ export function MediaPlayer({
     if (key === lastTrackKeyRef.current && lyrics) return;
     lastTrackKeyRef.current = key;
     setLocalNudgeMs(0);
-    const hit = cachedLyricsMap.get(key);
+    const hit = notchDataCache.get<LyricsResult>(`lyrics:${key}`);
     if (hit) {
       setLyrics(hit);
       return;
