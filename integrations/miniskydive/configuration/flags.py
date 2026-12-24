@@ -10,6 +10,9 @@ from dataclasses import dataclass
 from typing import Mapping
 from urllib.parse import urlparse
 
+_ALLOWED_VAD_BACKENDS = frozenset({"auto", "silero", "energy"})
+_ALLOWED_ASR_MODES = frozenset({"local", "auto", "ws", "http", "mock"})
+
 
 def _env_bool(env: Mapping[str, str], name: str, default: bool = False) -> bool:
     raw = env.get(name)
@@ -61,7 +64,12 @@ class MiniSkydiveFlags:
     port: int = 8790
     action_timeout_s: float = 15.0
     confirm_risky_actions: bool = True
+    dry_run: bool = True
+    vad_backend: str = "energy"
+    asr_mode: str = "local"
     upstream_dir: str = ""
+    python_exe: str = ""
+    runtime_dir: str = ""
 
     @property
     def base_url(self) -> str:
@@ -93,6 +101,8 @@ def load_flags(env: Mapping[str, str] | None = None) -> MiniSkydiveFlags:
         raise ValueError(f"Refusing non-loopback FRIDAY_MINISKYDIVE_HOST={raw_host!r}")
     port = _env_int(src, "FRIDAY_MINISKYDIVE_PORT", 8790, min_val=1024, max_val=65535)
     timeout_s = float(_env_int(src, "FRIDAY_MINISKYDIVE_ACTION_TIMEOUT_S", 15, min_val=1, max_val=120))
+    raw_vad = src.get("FRIDAY_MINISKYDIVE_VAD_BACKEND", "energy").strip().lower()
+    raw_asr = src.get("FRIDAY_MINISKYDIVE_ASR_MODE", "local").strip().lower()
     return MiniSkydiveFlags(
         enabled=master,
         voice_enabled=master and _env_bool(src, "FRIDAY_MINISKYDIVE_VOICE_ENABLED", False),
@@ -104,5 +114,10 @@ def load_flags(env: Mapping[str, str] | None = None) -> MiniSkydiveFlags:
         port=port,
         action_timeout_s=timeout_s,
         confirm_risky_actions=_env_bool(src, "FRIDAY_MINISKYDIVE_CONFIRM_RISKY", True),
+        dry_run=_env_bool(src, "FRIDAY_MINISKYDIVE_DRY_RUN", True),
+        vad_backend=raw_vad if raw_vad in _ALLOWED_VAD_BACKENDS else "energy",
+        asr_mode=raw_asr if raw_asr in _ALLOWED_ASR_MODES else "local",
         upstream_dir=src.get("FRIDAY_MINISKYDIVE_UPSTREAM_DIR", "").strip(),
+        python_exe=src.get("FRIDAY_MINISKYDIVE_PYTHON", "").strip(),
+        runtime_dir=src.get("FRIDAY_MINISKYDIVE_RUNTIME_DIR", "").strip(),
     )

@@ -184,6 +184,10 @@ class GuiExecutionCoordinator:
             self._emergency_stopped = False
             self._record_locked("emergency_reset", "none", "", "read_only_observation", "ready", "emergency stop cleared")
 
+    def is_emergency_stopped(self) -> bool:
+        with self._lock:
+            return self._emergency_stopped
+
     def active_owner(self) -> ExecutionBackend:
         with self._lock:
             self._evict_expired_locked(self._now_ms())

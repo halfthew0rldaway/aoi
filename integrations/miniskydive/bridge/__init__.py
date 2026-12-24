@@ -1,1 +1,4 @@
-"""Bridge namespace reserving clean AOI FastAPI / OpenClaw routing hooks when enabled."""
+"""Bridge integration entrypoint for AOI FastAPI."""
+from .router import MiniSkydiveRuntime, build_miniskydive_router
+
+__all__ = ["MiniSkydiveRuntime", "build_miniskydive_router"]

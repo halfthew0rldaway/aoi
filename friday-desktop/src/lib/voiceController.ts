@@ -32,6 +32,13 @@ import {
   extractSpeakableSentences,
   normalizeForSpeech,
 } from "./speechNormalizer";
+import {
+  DEFAULT_MINISKYDIVE_FLAGS,
+  mapVoiceSnapshotToNotchState,
+  SpeculativeTurnCoordinator,
+  type MiniSkydiveDesktopFlags,
+  type NotchInteractionState,
+} from "./miniskydiveAdapter";
 import type { DesktopSettings, FridayExpression } from "../types";
 
 export { encodePcm16Wav };
@@ -324,6 +331,27 @@ export class FridayVoiceController {
   private turnAbort: AbortController | null = null;
   private streamGuard: ActionStreamGuard | null = null;
   private unlistenChat: (() => void) | null = null;
+  private miniSkydiveFlags: MiniSkydiveDesktopFlags = { ...DEFAULT_MINISKYDIVE_FLAGS };
+  private speculativeCoord = new SpeculativeTurnCoordinator();
+
+  public setMiniSkydiveFlags(patch: Partial<MiniSkydiveDesktopFlags>): void {
+    this.miniSkydiveFlags = { ...this.miniSkydiveFlags, ...patch };
+    if (!this.miniSkydiveFlags.enabled) {
+      this.speculativeCoord.interrupt();
+    }
+  }
+
+  public getMiniSkydiveFlags(): MiniSkydiveDesktopFlags {
+    return { ...this.miniSkydiveFlags };
+  }
+
+  public getNotchInteractionState(opts?: {
+    micUnavailable?: boolean;
+    connectionUnavailable?: boolean;
+    observing?: boolean;
+  }): NotchInteractionState {
+    return mapVoiceSnapshotToNotchState(this.snapshot, opts);
+  }
 
   constructor(settings: DesktopSettings) {
     this.settings = settings;
@@ -584,6 +612,10 @@ export class FridayVoiceController {
     this.clearIdleReturnTimer();
     this.streamGuard?.cancel("interrupted");
     this.streamGuard = null;
+    this.speculativeCoord.interrupt();
+    if (this.miniSkydiveFlags.enabled && this.settings.aoiBaseUrl) {
+      void desktopBridge.aoiPost("/api/integrations/miniskydive/control/stop", {}).catch(() => {});
+    }
     this.activeReqId = null;
     this.partialInFlight = false;
     this.stopTtsPlayback();
@@ -637,6 +669,10 @@ export class FridayVoiceController {
     }
     this.streamGuard?.cancel(_source);
     this.streamGuard = null;
+    this.speculativeCoord.interrupt();
+    if (this.miniSkydiveFlags.enabled && this.settings.aoiBaseUrl) {
+      void desktopBridge.aoiPost("/api/integrations/miniskydive/emergency-stop", {}).catch(() => {});
+    }
     this.activeReqId = null;
     this.pendingConfirmationToken = null;
     this.pendingPosClarification = false;

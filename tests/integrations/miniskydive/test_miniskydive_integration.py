@@ -207,7 +207,12 @@ def test_client_health_guard_daemon_resilience_and_supervisor():
 
     # Supervisor refuses to spawn when disabled or upstream absent
     assert SidecarSupervisor(MiniSkydiveFlags()).start() == (False, "feature_flag_disabled")
-    assert SidecarSupervisor(on_flags).start() == (False, "upstream_not_installed")
+    missing_flags = MiniSkydiveFlags(
+        enabled=True,
+        computer_use_enabled=True,
+        upstream_dir=str(REPO_ROOT / "integrations" / "miniskydive" / "__nonexistent_upstream__"),
+    )
+    assert SidecarSupervisor(missing_flags).start() == (False, "upstream_not_installed")
 
     # Health probe reports real upstream commit & zero secret leakage
     h = probe_health(off_flags := MiniSkydiveFlags(), coord)

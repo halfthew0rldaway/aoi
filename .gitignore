@@ -17,3 +17,6 @@ bridge/.env
 *.egg-info/
 friday-desktop/src-tauri/target/
 friday-desktop/stt-worker/.venv/
+integrations/miniskydive/upstream/
+integrations/miniskydive/.runtime/
+.env.miniskydive

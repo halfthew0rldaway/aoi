@@ -1,15 +1,19 @@
-"""Modular local-first wake-word provider layer.
+"""Local-only wake-word abstraction layered on top of Friday's existing wake matcher.
 
-MiniSkydive upstream does NOT include a wake-word engine (it relies on continuous VAD).
-This adapter keeps wake-word strictly local, cooldown-gated, and explicitly controllable
-so continuous raw microphone audio is NEVER uploaded to any remote cloud provider.
+Upstream MiniSkydive has NO wake-word engine. This module provides:
+- `DisabledWakeWordProvider` when wakeword_enabled is False
+- `PhraseWakeWordAdapter` for local-only text-hint gating (anti-repeat cooldown + mic disable)
+- Honest readiness check for optional acoustic `openwakeword` backend (never simulates acoustic detection)
 """
 from __future__ import annotations
 
+import importlib.util
 import re
 import time
 from dataclasses import dataclass
 from typing import Protocol
+
+from ..configuration.flags import MiniSkydiveFlags
 
 
 @dataclass(frozen=True)
@@ -86,7 +90,6 @@ class PhraseWakeWordAdapter:
         if not norm:
             return WakeWordHit(False, "", "", 0.0, "empty_input", True)
 
-        # Longest phrases first so "hey friday" matches before bare "friday"
         for phrase in sorted(self.phrases, key=len, reverse=True):
             pat = re.compile(rf"(?:^|\b){re.escape(phrase)}(?:\b|$)")
             m = pat.search(norm)
@@ -95,3 +98,21 @@ class PhraseWakeWordAdapter:
                 self._last_hit_ms = now
                 return WakeWordHit(True, phrase, remainder, confidence, "matched", True)
         return WakeWordHit(False, "", "", confidence, "no_match", True)
+
+
+def acoustic_wakeword_status() -> dict[str, object]:
+    """Honest capability check for raw-audio acoustic wake-word detection."""
+    has_oww = bool(importlib.util.find_spec("openwakeword"))
+    has_sd = bool(importlib.util.find_spec("sounddevice"))
+    return {
+        "openwakeword_installed": has_oww,
+        "sounddevice_installed": has_sd,
+        "acoustic_model_ready": False,  # Requires user-trained/configured .onnx wake phrase weights
+        "fallback": "local_phrase_adapter_plus_ptt",
+    }
+
+
+def build_wakeword_provider(flags: MiniSkydiveFlags, *, mic_enabled: bool = True) -> WakeWordProvider:
+    if not flags.enabled or not flags.wakeword_enabled:
+        return DisabledWakeWordProvider()
+    return PhraseWakeWordAdapter(enabled=True, mic_enabled=mic_enabled)
