@@ -8,6 +8,7 @@ import {
   Bell,
   Bluetooth,
   Cable,
+  Camera,
   Check,
   CheckCircle2,
   ChevronLeft,
@@ -23,9 +24,12 @@ import {
   File as FileIcon,
   FolderOpen,
   Gamepad2,
+  Gauge,
   HardDrive,
   Laptop,
+  Leaf,
   Link2,
+  Lock,
   MemoryStick,
   Monitor,
   Moon,
@@ -1546,11 +1550,24 @@ export function MiniApps({
 
     const planLower = (qc?.powerPlan || "").toLowerCase();
     const isHighPerf = planLower.includes("performance") || planLower.includes("ultimate");
+    const isSaver = planLower.includes("saver") || planLower.includes("eco");
+    const btConnected = Boolean(qc?.bluetoothDevices?.length);
+    const btSubtitle = !qc
+      ? "Checking…"
+      : qc.bluetoothDevices?.length > 1
+        ? `${qc.bluetoothDevices[0]} +${qc.bluetoothDevices.length - 1}`
+        : qc.bluetoothDevices?.length === 1
+          ? qc.bluetoothDevices[0]
+          : qc.bluetoothAvailable
+            ? qc.bluetoothEnabled
+              ? "Ready"
+              : "Off"
+            : "None";
 
     return (
-      <div className="fd-qc-layout">
-        {/* Left: NotchPixel-style Vertical Sliders (Pointer-capture + Wheel smooth scrub) */}
-        <div className="fd-qc-sliders">
+      <div className="fd-qc-layout-v2">
+        {/* Left: Tactile vertical capsule faders with live numeric readouts & dynamic icons */}
+        <div className="fd-qc-sliders-v2">
           <div
             role="slider"
             tabIndex={qc?.brightnessSupported ? 0 : -1}
@@ -1558,7 +1575,7 @@ export function MiniApps({
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={qc?.brightnessSupported ? bright : 0}
-            className={`fd-vslider ${qc?.brightnessSupported ? "" : "disabled"}`}
+            className={`fd-fader ${qc?.brightnessSupported ? "" : "disabled"}`}
             title={
               qc?.brightnessSupported
                 ? `Display Brightness: ${bright}% (drag or scroll)`
@@ -1584,12 +1601,20 @@ export function MiniApps({
               if (!qc?.brightnessSupported) return;
               e.preventDefault();
               e.stopPropagation();
-              const step = e.deltaY < 0 ? 5 : -5;
-              applyBrightness(bright + step);
+              applyBrightness(bright + (e.deltaY < 0 ? 5 : -5));
             }}
           >
-            <div className="fd-vslider-fill" style={{ height: `${qc?.brightnessSupported ? bright : 0}%` }} />
-            <Sun size={12} className="fd-vslider-icon" />
+            <span className="fd-fader-val">{qc?.brightnessSupported ? `${bright}` : "—"}</span>
+            <div
+              className="fd-fader-fill warm"
+              style={{ height: `${qc?.brightnessSupported ? bright : 0}%` }}
+            />
+            <span
+              className="fd-fader-icon"
+              style={{ transform: qc?.brightnessSupported ? `rotate(${Math.round(bright * 0.9)}deg)` : undefined }}
+            >
+              <Sun size={12} />
+            </span>
           </div>
 
           <div
@@ -1599,7 +1624,7 @@ export function MiniApps({
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={vol}
-            className="fd-vslider"
+            className={`fd-fader ${qc?.muted || vol === 0 ? "muted" : ""}`}
             title={`Master Volume: ${qc?.muted ? "Muted" : `${vol}%`} (drag or scroll)`}
             onPointerDown={(e) => {
               if ((e.target as HTMLElement).closest("button")) return;
@@ -1620,14 +1645,14 @@ export function MiniApps({
             onWheel={(e) => {
               e.preventDefault();
               e.stopPropagation();
-              const step = e.deltaY < 0 ? 4 : -4;
-              applyVolume(vol + step);
+              applyVolume(vol + (e.deltaY < 0 ? 4 : -4));
             }}
           >
-            <div className="fd-vslider-fill accent" style={{ height: `${vol}%` }} />
+            <span className="fd-fader-val">{qc?.muted ? "M" : `${vol}`}</span>
+            <div className="fd-fader-fill cool" style={{ height: `${qc?.muted ? 0 : vol}%` }} />
             <button
               type="button"
-              className="fd-vslider-icon-btn"
+              className="fd-fader-icon-btn"
               onClick={(e) => {
                 e.stopPropagation();
                 void desktopBridge.toggleSystemMute().then((muted) => {
@@ -1636,81 +1661,113 @@ export function MiniApps({
                 });
               }}
               title={qc?.muted ? "Unmute" : "Mute"}
+              aria-label={qc?.muted ? "Unmute volume" : "Mute volume"}
             >
               {qc?.muted || vol === 0 ? <VolumeX size={12} /> : <Volume2 size={12} />}
             </button>
           </div>
         </div>
 
-        {/* Right: Compact Native Windows Tiles + Ask Friday */}
-        <div className="fd-qc-tiles">
-          <button
-            type="button"
-            className={`fd-qc-tile ${netActive ? "active" : ""}`}
-            onClick={() => void desktopBridge.openWindowsSettings(netUri)}
-            title={`${netTitle}: ${netSubtitle} (Click to open Windows Network Settings)`}
-          >
-            {usingWifi ? <Wifi size={12} /> : usingEthernet ? <Cable size={12} /> : <WifiOff size={12} />}
-            <div className="fd-qc-tile-txt">
-              <strong>{netTitle}</strong>
-              <span className="fd-truncate">{netSubtitle}</span>
-            </div>
-          </button>
-
-          <button
-            type="button"
-            className={`fd-qc-tile ${qc?.bluetoothEnabled ? "active" : ""}`}
-            onClick={() => void desktopBridge.openWindowsSettings("ms-settings:bluetooth")}
-            title={
-              qc?.bluetoothDevices?.length
-                ? `Connected: ${qc.bluetoothDevices.join(", ")} (Click to open Bluetooth Settings)`
-                : "Open Windows Bluetooth Settings"
-            }
-          >
-            <Bluetooth size={12} />
-            <div className="fd-qc-tile-txt">
-              <strong>Bluetooth</strong>
-              <span className="fd-truncate">
-                {!qc
-                  ? "…"
-                  : qc.bluetoothDevices?.length > 1
-                    ? `${qc.bluetoothDevices[0]} +${qc.bluetoothDevices.length - 1}`
-                    : qc.bluetoothDevices?.length === 1
-                      ? qc.bluetoothDevices[0]
-                      : qc.bluetoothAvailable
-                        ? qc.bluetoothEnabled
-                          ? "On"
-                          : "Off"
-                        : "None"}
+        {/* Right: Open-canvas Control Modules (circular icon badges, live dots, hover affordances) */}
+        <div className="fd-qc-main-v2">
+          <div className="fd-qc-grid-v2">
+            <button
+              type="button"
+              className={`fd-qc-mod net ${netActive ? "on" : ""}`}
+              onClick={() => void desktopBridge.openWindowsSettings(netUri)}
+              title={`${netTitle}: ${netSubtitle} · Click for Network Settings`}
+            >
+              <span className="fd-qc-badge">
+                {usingWifi ? <Wifi size={12} /> : usingEthernet ? <Cable size={12} /> : <WifiOff size={12} />}
+                {netActive && <i className="fd-qc-live-dot" aria-hidden="true" />}
               </span>
-            </div>
-          </button>
+              <span className="fd-qc-mod-copy">
+                <strong>{netTitle}</strong>
+                <span className="fd-truncate">{netSubtitle}</span>
+              </span>
+            </button>
 
-          <button
-            type="button"
-            className={`fd-qc-tile ${isHighPerf ? "active" : ""}`}
-            onClick={cyclePowerPlan}
-            title={`Active Power Plan: ${qc?.powerPlan || "Balanced"} — Click to switch (${qc?.powerPlans?.length || 3} plans)`}
-          >
-            <Zap size={12} className={isHighPerf ? "" : "fd-warn"} />
-            <div className="fd-qc-tile-txt">
-              <strong className="fd-truncate">{qc?.powerPlan || "Balanced"}</strong>
-              <span>{qc?.batteryPresent && qc.batteryPercent != null ? `${qc.batteryPercent}%` : "AC Power"}</span>
-            </div>
-          </button>
+            <button
+              type="button"
+              className={`fd-qc-mod bt ${qc?.bluetoothEnabled ? "on" : ""}`}
+              onClick={() => void desktopBridge.openWindowsSettings("ms-settings:bluetooth")}
+              title={
+                btConnected
+                  ? `Connected: ${qc!.bluetoothDevices.join(", ")} · Click for Bluetooth Settings`
+                  : "Open Windows Bluetooth Settings"
+              }
+            >
+              <span className="fd-qc-badge">
+                <Bluetooth size={12} />
+                {btConnected && <i className="fd-qc-live-dot" aria-hidden="true" />}
+              </span>
+              <span className="fd-qc-mod-copy">
+                <strong>Bluetooth</strong>
+                <span className="fd-truncate">{btSubtitle}</span>
+              </span>
+            </button>
 
-          <button
-            type="button"
-            className="fd-qc-tile friday"
-            onClick={onOpenChat}
-            title="Open Friday AOI Intelligence (Alt+Space)"
-          >
-            <Sparkles size={12} />
-            <div className="fd-qc-tile-txt">
-              <strong>Ask Friday</strong>
-              <span>Alt+Space</span>
-            </div>
-          </button>
+            <button
+              type="button"
+              className={`fd-qc-mod pwr ${isHighPerf ? "perf" : isSaver ? "saver" : "bal"}`}
+              onClick={cyclePowerPlan}
+              title={`Power Plan: ${qc?.powerPlan || "Balanced"} · Click to cycle plans`}
+            >
+              <span className="fd-qc-badge" key={qc?.powerPlan || "bal"}>
+                {isHighPerf ? <Gauge size={12} /> : isSaver ? <Leaf size={12} /> : <Zap size={12} />}
+              </span>
+              <span className="fd-qc-mod-copy">
+                <strong className="fd-truncate">{qc?.powerPlan || "Balanced"}</strong>
+                <span>{qc?.batteryPresent && qc.batteryPercent != null ? `${qc.batteryPercent}% · Switch` : "AC · Cycle"}</span>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className="fd-qc-mod friday"
+              onClick={onOpenChat}
+              title="Open Friday AOI Intelligence (Alt+Space)"
+            >
+              <span className="fd-qc-badge">
+                <Sparkles size={12} className="fd-qc-sparkle" />
+              </span>
+              <span className="fd-qc-mod-copy">
+                <strong>Ask Friday</strong>
+                <span>Alt+Space</span>
+              </span>
+            </button>
+          </div>
+
+          {/* Sleek inline quick-action bar */}
+          <div className="fd-qc-actions-row">
+            <button
+              type="button"
+              className="fd-qc-mini-btn"
+              onClick={() => void desktopBridge.openWindowsSettings("ms-settings:sound")}
+              title="Open Sound Settings"
+            >
+              <Volume2 size={10} />
+              <span>Sound</span>
+            </button>
+            <button
+              type="button"
+              className="fd-qc-mini-btn"
+              onClick={() => void desktopBridge.localTakeScreenshot().catch(() => {})}
+              title="Capture screenshot"
+            >
+              <Camera size={10} />
+              <span>Snap</span>
+            </button>
+            <button
+              type="button"
+              className="fd-qc-mini-btn"
+              onClick={() => void desktopBridge.localLockPc().catch(() => {})}
+              title="Lock PC"
+            >
+              <Lock size={10} />
+              <span>Lock</span>
+            </button>
+          </div>
         </div>
       </div>
     );

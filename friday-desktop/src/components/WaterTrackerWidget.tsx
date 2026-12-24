@@ -44,15 +44,24 @@ export function WaterTrackerWidget({
   const bottle = settings.waterBottleMl || 250;
   const goal = Math.max(250, settings.waterGoalMl);
   const waterMl = getTotalWaterMl(ledger);
-  const pct = Math.min(100, Math.round((waterMl / goal) * 100));
+  const rawRatio = waterMl / goal;
+  const rawPct = Math.round(rawRatio * 100);
+  const clampedPct = Math.min(100, rawPct);
   const remainingMl = Math.max(0, goal - waterMl);
+  const isGoalReached = waterMl >= goal;
+  const isOverflowing = waterMl > goal;
+  const overflowMl = Math.max(0, waterMl - goal);
+  const overflowIntensity = isOverflowing ? Math.min(1, overflowMl / Math.max(400, goal * 0.5)) : 0;
   const milestones = getHydrationMilestones(waterMl, goal);
   const reduced = Boolean(settings.reducedMotion);
 
-  // Vessel geometry inside 72×106 viewBox
-  const fillRange = 76; // bottom y=92 -> top y=16
-  const fillHeight = Math.round((pct / 100) * fillRange);
-  const surfaceY = 92 - fillHeight;
+  // Vessel geometry inside 72×106 viewBox (rim is y=10, inner bottom y=92)
+  const fillRange = 76; // 0..100% maps y=92 -> y=16; overflowing surges right to the brim y=9!
+  const fillHeight = Math.round((clampedPct / 100) * fillRange);
+  const surfaceY = isOverflowing ? 5 : isGoalReached ? 10 : 92 - fillHeight;
+  const spillOpacity = isOverflowing ? (0.55 + overflowIntensity * 0.45).toFixed(2) : "0";
+  const puddleScale = isOverflowing ? (0.58 + overflowIntensity * 0.52).toFixed(2) : "0";
+  const streamDurSec = (2.1 - overflowIntensity * 0.95).toFixed(2);
 
   const submitCustom = (e: React.FormEvent) => {
     e.preventDefault();
@@ -68,15 +77,15 @@ export function WaterTrackerWidget({
 
   return (
     <div
-      className={`fd-liq-layout ${waterPulse ? "pulse" : ""} ${reduced ? "reduced" : ""}`}
+      className={`fd-liq-layout ${waterPulse ? "pulse" : ""} ${isGoalReached ? "goal-hit" : ""} ${isOverflowing ? "overflowing" : ""} ${reduced ? "reduced" : ""}`}
       role="region"
-      aria-label={`Hydration tracker: ${(waterMl / 1000).toFixed(2)} of ${(goal / 1000).toFixed(1)} liters`}
+      aria-label={`Hydration tracker: ${(waterMl / 1000).toFixed(2)} of ${(goal / 1000).toFixed(1)} liters (${rawPct}%)`}
     >
-      {/* Left: Sculpted vessel with clipped dual-layer sine wave */}
+      {/* Left: Sculpted vessel with clipped dual-layer sine wave + real "luber" spillover when > 100% */}
       <div className="fd-liq-vessel-col">
         <div className="fd-liq-vessel-wrap" aria-hidden="true">
-          {waterCelebrating && !reduced && (
-            <div className="fd-water-burst">
+          {(waterCelebrating || isOverflowing) && !reduced && (
+            <div className={`fd-water-burst ${isOverflowing ? "ambient" : ""}`}>
               <span className="b1" />
               <span className="b2" />
               <span className="b3" />
@@ -85,25 +94,60 @@ export function WaterTrackerWidget({
               <span className="b6" />
             </div>
           )}
-          {waterPulse && !reduced && (
-            <div className="fd-liq-drops">
+          {(waterPulse || isOverflowing) && !reduced && (
+            <div className={`fd-liq-drops ${isOverflowing ? "rim-splash" : ""}`}>
               <span className="d1" />
               <span className="d2" />
+              {isOverflowing && (
+                <>
+                  <span className="d3" />
+                  <span className="d4" />
+                </>
+              )}
             </div>
           )}
-          <svg width="62" height="94" viewBox="0 0 72 106" className="fd-liq-svg">
+          <svg width="66" height="96" viewBox="0 0 72 106" className="fd-liq-svg">
             <defs>
               <clipPath id={`fdVesselClip-${clipId}`}>
                 <path d="M 10 10 L 62 10 L 57 86 A 9 9 0 0 1 48 95 L 24 95 A 9 9 0 0 1 15 86 Z" />
               </clipPath>
+              <linearGradient id={`fdSpillGrad-${clipId}`} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#9cd3f5" stopOpacity="0.95" />
+                <stop offset="55%" stopColor="#4f8ebe" stopOpacity="0.88" />
+                <stop offset="100%" stopColor="#35688f" stopOpacity="0.55" />
+              </linearGradient>
             </defs>
+
+            {/* Expanding ripple puddle beneath the glass base when overflowing ("luber") */}
+            {isOverflowing && (
+              <g
+                className="fd-liq-puddle"
+                style={{ transform: `translate(36px, 98px) scale(${puddleScale}, 1)` }}
+              >
+                <ellipse
+                  cx="0"
+                  cy="0"
+                  rx="30"
+                  ry="4.2"
+                  fill="#4f8ebe"
+                  opacity={Math.min(0.45, 0.22 + overflowIntensity * 0.24)}
+                />
+                {!reduced && (
+                  <>
+                    <ellipse className="fd-liq-ripple r1" cx="0" cy="0" rx="18" ry="3.2" fill="none" stroke="#89c4e8" strokeWidth="1" />
+                    <ellipse className="fd-liq-ripple r2" cx="0" cy="0" rx="18" ry="3.2" fill="none" stroke="#9cd3f5" strokeWidth="0.9" />
+                  </>
+                )}
+              </g>
+            )}
 
             {/* Vessel outline & restrained inner base */}
             <path
               d="M 10 10 L 62 10 L 57 86 A 9 9 0 0 1 48 95 L 24 95 A 9 9 0 0 1 15 86 Z"
               fill="#11161f"
-              stroke="rgba(255,255,255,0.14)"
+              stroke={isOverflowing ? "rgba(137,196,232,0.52)" : isGoalReached ? "rgba(137,196,232,0.34)" : "rgba(255,255,255,0.14)"}
               strokeWidth="1.4"
+              style={{ transition: reduced ? "none" : "stroke 320ms ease" }}
             />
 
             {/* Animated liquid fill clipped inside the vessel */}
@@ -116,33 +160,100 @@ export function WaterTrackerWidget({
                 }}
               >
                 {/* Back wave (slow, muted steel-blue) */}
-                {fillHeight > 0 && (
+                {(fillHeight > 0 || isOverflowing) && (
                   <g className={reduced ? "" : "fd-liq-wave-back"}>
                     <path
-                      d="M -72 2 Q -54 -3 -36 2 T 0 2 T 36 2 T 72 2 T 108 2 T 144 2 L 144 100 L -72 100 Z"
+                      d="M -72 2 Q -54 -4 -36 2 T 0 2 T 36 2 T 72 2 T 108 2 T 144 2 L 144 100 L -72 100 Z"
                       fill="#35688f"
-                      opacity="0.7"
+                      opacity="0.72"
                     />
                   </g>
                 )}
-                {/* Front wave (gentle drift, crisp hydration accent) */}
-                {fillHeight > 0 && (
-                  <g className={reduced ? "" : "fd-liq-wave-front"}>
+                {/* Front wave (faster crest when overflowing!) */}
+                {(fillHeight > 0 || isOverflowing) && (
+                  <g className={reduced ? "" : `fd-liq-wave-front ${isOverflowing ? "fast" : ""}`}>
                     <path
-                      d="M -72 3 Q -54 7 -36 3 T 0 3 T 36 3 T 72 3 T 108 3 T 144 3 L 144 100 L -72 100 Z"
-                      fill="#4f8ebe"
+                      d="M -72 3 Q -54 8 -36 3 T 0 3 T 36 3 T 72 3 T 108 3 T 144 3 L 144 100 L -72 100 Z"
+                      fill={isOverflowing ? "#5ba0d4" : "#4f8ebe"}
                     />
                     <path
-                      d="M -72 3 Q -54 7 -36 3 T 0 3 T 36 3 T 72 3 T 108 3 T 144 3"
+                      d="M -72 3 Q -54 8 -36 3 T 0 3 T 36 3 T 72 3 T 108 3 T 144 3"
                       fill="none"
-                      stroke="#89c4e8"
-                      strokeWidth="1.6"
-                      opacity="0.82"
+                      stroke={isOverflowing ? "#bae6fd" : "#89c4e8"}
+                      strokeWidth={isOverflowing ? "1.9" : "1.6"}
+                      opacity="0.88"
                     />
                   </g>
                 )}
               </g>
             </g>
+
+            {/* Unclipped overflowing ("luber") meniscus & continuous liquid rivulets pouring down outer walls! */}
+            {isOverflowing && (
+              <g className="fd-liq-spill" opacity={spillOpacity}>
+                {/* Cresting convex meniscus bridging seamlessly over the glass brim */}
+                <path
+                  d="M 8 11 Q 22 4 36 7 Q 50 4 64 11 L 63 18 L 9 18 Z"
+                  fill="#5ba0d4"
+                />
+                <path
+                  d="M 9 10.5 Q 23 4.5 36 7.2 Q 49 4.5 63 10.5"
+                  fill="none"
+                  stroke="#e0f2fe"
+                  strokeWidth="1.5"
+                  strokeLinecap="round"
+                  opacity="0.92"
+                />
+                {/* Left wall continuous solid water sheet */}
+                <path
+                  d="M 10 10 C 6.2 12 6.8 24 8.2 38 C 9.4 50 10.6 72 13 94"
+                  fill="none"
+                  stroke={`url(#fdSpillGrad-${clipId})`}
+                  strokeWidth={2.3 + overflowIntensity * 1.1}
+                  strokeLinecap="round"
+                  opacity="0.78"
+                />
+                {/* Animated specular glint sliding down the left stream */}
+                <path
+                  className={reduced ? "" : "fd-liq-stream-flow"}
+                  style={{ animationDuration: `${streamDurSec}s` }}
+                  d="M 10 10 C 6.2 12 6.8 24 8.2 38 C 9.4 50 10.6 72 13 94"
+                  fill="none"
+                  stroke="#e0f2fe"
+                  strokeWidth="1.05"
+                  strokeLinecap="round"
+                  opacity="0.82"
+                />
+                {/* Right wall continuous solid water sheet */}
+                <path
+                  d="M 62 10 C 65.8 12 65.2 28 63.8 46 C 62.6 62 60.8 78 59 94"
+                  fill="none"
+                  stroke={`url(#fdSpillGrad-${clipId})`}
+                  strokeWidth={2.3 + overflowIntensity * 1.1}
+                  strokeLinecap="round"
+                  opacity="0.78"
+                />
+                {/* Animated specular glint sliding down the right stream */}
+                <path
+                  className={reduced ? "" : "fd-liq-stream-flow delayed"}
+                  style={{ animationDuration: `${Number(streamDurSec) + 0.25}s` }}
+                  d="M 62 10 C 65.8 12 65.2 28 63.8 46 C 62.6 62 60.8 78 59 94"
+                  fill="none"
+                  stroke="#e0f2fe"
+                  strokeWidth="1.05"
+                  strokeLinecap="round"
+                  opacity="0.82"
+                />
+                {/* Falling splash teardrops off the left/right brim */}
+                {!reduced && (
+                  <>
+                    <circle className="fd-liq-drip dr1" cx="7.4" cy="24" r="2.0" fill="#9cd3f5" />
+                    <circle className="fd-liq-drip dr2" cx="64.6" cy="28" r="2.2" fill="#9cd3f5" />
+                    <circle className="fd-liq-drip dr3" cx="60.5" cy="54" r="1.7" fill="#bae6fd" />
+                  </>
+                )}
+              </g>
+            )}
 
             {/* Milestone measurement ticks (25%, 50%, 75%) */}
             {milestones.slice(0, 3).map((m) => {
@@ -161,7 +272,7 @@ export function WaterTrackerWidget({
               );
             })}
           </svg>
-          <span className="fd-liq-pct">{pct}%</span>
+          <span className={`fd-liq-pct ${rawPct >= 100 ? "over" : ""}`}>{rawPct}%</span>
         </div>
       </div>
 
@@ -225,10 +336,12 @@ export function WaterTrackerWidget({
                   {(waterMl / 1000).toFixed(2)}
                   <span className="fd-liq-goal"> / {(goal / 1000).toFixed(1)} L</span>
                 </div>
-                <div className="fd-liq-sub">
-                  {remainingMl === 0
-                    ? "Goal reached today"
-                    : `${(remainingMl / 1000).toFixed(2)} L remaining`}
+                <div className={`fd-liq-sub ${isOverflowing ? "over" : ""}`}>
+                  {isOverflowing
+                    ? `+${(overflowMl / 1000).toFixed(2)} L over target · overflowing`
+                    : remainingMl === 0
+                      ? "Goal reached today"
+                      : `${(remainingMl / 1000).toFixed(2)} L remaining`}
                 </div>
               </div>
               <button

@@ -1,6 +1,7 @@
 import * as React from "react";
 import {
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clipboard,
@@ -207,6 +208,8 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
   const [mascotPose, setMascotPose] = React.useState<MascotPose>("idle");
   const [mascotTyping, setMascotTyping] = React.useState(false);
   const [mascotMenuOpen, setMascotMenuOpen] = React.useState(false);
+  const [modeMenuOpen, setModeMenuOpen] = React.useState(false);
+  const modeMenuRef = React.useRef<HTMLDivElement | null>(null);
   const [mascotQueueCount, setMascotQueueCount] = React.useState(0);
   const mascotMsgRef = React.useRef<MascotMessageItem | null>(null);
   mascotMsgRef.current = mascotMsg;
@@ -974,11 +977,9 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
       settings.gamingShowMetricsHud !== false &&
       (matchedGameProfile ? matchedGameProfile.hudVisible : true),
   );
-  const contextStripRows = showModeStrip
-    ? (showGamingHud ? 1 : 0) + (activeSuggestionVisible || proactiveVisible ? 1 : 0) >= 1
-      ? 2
-      : 1
-    : 0;
+  const showMascotBubble = Boolean(mascotMsg && mascotVisibility !== "hidden");
+  const showSuggestionBar = Boolean(!showMascotBubble && (activeSuggestionVisible || proactiveVisible));
+  const contextStripRows = (showGamingHud ? 1 : 0) + (showSuggestionBar ? 1 : 0);
   const showFocusLiveActivity = Boolean(
     settings.liveActivityPill &&
       liveActivity &&
@@ -2375,6 +2376,29 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
     return () => ro.disconnect();
   }, [collapsedBubbleAuto, mascotMsg?.id, updateHitbox]);
   const activeTabMeta = visibleTabs.find((t) => t.id === activeTab);
+  const activeTabIndex = Math.max(0, visibleTabs.findIndex((t) => t.id === activeTab));
+
+  React.useEffect(() => {
+    if (!expanded || chatOpen) setModeMenuOpen(false);
+  }, [expanded, chatOpen]);
+
+  React.useEffect(() => {
+    if (!modeMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (modeMenuRef.current && !modeMenuRef.current.contains(e.target as Node)) {
+        setModeMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setModeMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [modeMenuOpen]);
 
   const handleWheelSwitch = (e: React.WheelEvent) => {
     if (!expanded || chatOpen || fileDragActive) return;
@@ -2991,6 +3015,73 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                 <span className="fd-module-heading">
                   {chatOpen ? "Friday" : activeTabMeta?.label || "Friday"}
                 </span>
+                {!chatOpen && showModeStrip && (
+                  <div className="fd-mode-pill-wrap" ref={modeMenuRef}>
+                    <button
+                      type="button"
+                      className={`fd-mode-pill-btn ${modeMenuOpen ? "open" : ""}`}
+                      onClick={() => {
+                        setMascotMenuOpen(false);
+                        setModeMenuOpen((o) => !o);
+                      }}
+                      aria-expanded={modeMenuOpen}
+                      aria-haspopup="menu"
+                      title={cleanAppName ? `${modeTheme.shortLabel} · ${cleanAppName}` : `Mode: ${modeTheme.shortLabel}`}
+                    >
+                      <span className="fd-mode-dot" aria-hidden="true" />
+                      <span>{modeTheme.shortLabel}</span>
+                      <ChevronDown size={10} className="fd-mode-pill-chev" aria-hidden="true" />
+                    </button>
+                    {modeMenuOpen && (
+                      <div className="fd-mode-popover" role="menu" aria-label="Notch mode selector">
+                        <div className="fd-mode-switch" role="group" aria-label="Notch mode override">
+                          {(
+                            [
+                              { id: "auto", label: "Auto" },
+                              { id: "focus", label: "Focus" },
+                              { id: "gaming", label: "Game" },
+                            ] as const
+                          ).map((opt) => {
+                            const active =
+                              opt.id === "auto"
+                                ? !overlayPolicy.modeOverride || overlayPolicy.modeOverride === "auto"
+                                : overlayPolicy.modeOverride === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                className={`fd-mode-chip ${active ? "active" : ""}`}
+                                onClick={() => {
+                                  applyModeOverride(opt.id, opt.id === "focus" ? 60 : 0);
+                                  setModeMenuOpen(false);
+                                }}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                        {(cleanAppName || liveAppSec >= 60 || formatOverrideCountdown(overlayPolicy.overrideExpiresSec, Math.floor(Date.now() / 1000))) && (
+                          <div className="fd-mode-popover-meta">
+                            {cleanAppName && <span className="fd-truncate">{cleanAppName}</span>}
+                            {liveAppSec >= 60 && (
+                              <span className="fd-mode-time">
+                                {liveAppSec >= 3600
+                                  ? `${Math.floor(liveAppSec / 3600)}h ${Math.floor((liveAppSec % 3600) / 60)}m`
+                                  : `${Math.floor(liveAppSec / 60)}m`}
+                              </span>
+                            )}
+                            {formatOverrideCountdown(overlayPolicy.overrideExpiresSec, Math.floor(Date.now() / 1000)) && (
+                              <span className="fd-mode-time">
+                                {formatOverrideCountdown(overlayPolicy.overrideExpiresSec, Math.floor(Date.now() / 1000))}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
 
               {settings.showDateTime && (
@@ -3006,7 +3097,9 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                       aria-hidden="true"
                     />
                   )}
-                  <span className="fd-notch-date">{clock.date.replace(/\s+\d{4}$/, "")}</span>
+                  <span className="fd-notch-date">
+                    {clock.date.replace(/^[A-Za-z]+,\s*/, "").replace(/\s+\d{4}$/, "")}
+                  </span>
                   <strong className="fd-notch-time">{clock.time}</strong>
                 </div>
               )}
@@ -3414,7 +3507,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
           {/* Staggered Module Stage + Clean Icon Navigation */}
           {showExpandedContent && !chatOpen && !fileDragActive && !fileDropUploading && !voiceBusy && !quickCaptureOpen && (
             <div className={`fd-island-body ${motionPhase === "expanded" ? "visible" : "entering"}`}>
-              {mascotMsg && mascotVisibility !== "hidden" && (
+              {showMascotBubble && mascotMsg && (
                 <MascotSpeechBubble
                   message={mascotMsg}
                   settings={settings}
@@ -3425,175 +3518,58 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                   onTypingChange={setMascotTyping}
                 />
               )}
-              {showModeStrip && (
-                <>
-                  <div className="fd-mode-strip">
-                    <div className="fd-mode-strip-left">
-                      <span className="fd-mode-dot" />
-                      <span className="fd-mode-badge">{modeTheme.shortLabel}</span>
-                      {cleanAppName && (
-                        <span className="fd-mode-app">{cleanAppName}</span>
-                      )}
-                      {liveAppSec >= 60 && (
-                        <span className="fd-mode-time">
-                          {liveAppSec >= 3600
-                            ? `${Math.floor(liveAppSec / 3600)}h ${Math.floor((liveAppSec % 3600) / 60)}m`
-                            : `${Math.floor(liveAppSec / 60)}m`}
-                        </span>
-                      )}
-                      {formatOverrideCountdown(overlayPolicy.overrideExpiresSec, Math.floor(Date.now() / 1000)) && (
-                        <span className="fd-mode-time">
-                          {formatOverrideCountdown(overlayPolicy.overrideExpiresSec, Math.floor(Date.now() / 1000))}
-                        </span>
-                      )}
-                    </div>
-                    <div className="fd-mode-switch" role="group" aria-label="Notch mode override">
-                      {(
-                        [
-                          { id: "auto", label: "Auto" },
-                          { id: "focus", label: "Focus" },
-                          { id: "gaming", label: "Game" },
-                        ] as const
-                      ).map((opt) => {
-                        const active =
-                          opt.id === "auto"
-                            ? !overlayPolicy.modeOverride || overlayPolicy.modeOverride === "auto"
-                            : overlayPolicy.modeOverride === opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            className={`fd-mode-chip ${active ? "active" : ""}`}
-                            onClick={() => applyModeOverride(opt.id, opt.id === "focus" ? 60 : 0)}
-                          >
-                            {opt.label}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {showGamingHud && (
-                    <div className="fd-gaming-hud-row">
-                      <div className="fd-gaming-metrics" title="Live CPU/GPU/Temp/RAM/VPS ping (FPS hook not supported)">
-                        {settings.permissions.systemTelemetry && gamingMetrics ? (
+              {showGamingHud && (
+                <div className="fd-gaming-hud-row">
+                  <div className="fd-gaming-metrics" title="Live CPU/GPU/Temp/RAM/VPS ping (FPS hook not supported)">
+                    {settings.permissions.systemTelemetry && gamingMetrics ? (
+                      <>
+                        <span>CPU {Math.round(gamingMetrics.cpuPercent)}%</span>
+                        {gamingMetrics.gpu.available && gamingMetrics.gpu.utilizationPercent != null && (
                           <>
-                            <span>CPU {Math.round(gamingMetrics.cpuPercent)}%</span>
-                            {gamingMetrics.gpu.available && gamingMetrics.gpu.utilizationPercent != null && (
-                              <>
-                                <span className="sep">·</span>
-                                <span>GPU {Math.round(gamingMetrics.gpu.utilizationPercent)}%</span>
-                              </>
-                            )}
-                            {gamingMetrics.gpu.available && gamingMetrics.gpu.temperatureC != null && (
-                              <>
-                                <span className="sep">·</span>
-                                <span>{Math.round(gamingMetrics.gpu.temperatureC)}°C</span>
-                              </>
-                            )}
                             <span className="sep">·</span>
-                            <span>RAM {Math.round(gamingMetrics.ramPercent)}%</span>
-                            {vpsPingMs != null && (
-                              <>
-                                <span className="sep">·</span>
-                                <span>{vpsPingMs}ms</span>
-                              </>
-                            )}
+                            <span>GPU {Math.round(gamingMetrics.gpu.utilizationPercent)}%</span>
                           </>
-                        ) : (
-                          <span>{settings.permissions.systemTelemetry ? "Sampling telemetry…" : "Telemetry disabled"}</span>
                         )}
-                      </div>
-                      <div className="fd-suggest-actions">
-                        <button
-                          type="button"
-                          className="fd-text-action"
-                          onClick={() => {
-                            void desktopBridge.toggleSystemMute().then((muted) => {
-                              showToast(muted ? "Audio muted" : "Audio unmuted", false);
-                            }).catch(() => {});
-                          }}
-                        >
-                          Mute
-                        </button>
-                        <button
-                          type="button"
-                          className="fd-text-action"
-                          onClick={() => selectTab("device")}
-                        >
-                          Stats
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {activeSuggestionVisible && overlayPolicy.suggestedMode && suggestionKey && (
-                    <div className="fd-suggest-bar">
-                      <div className="fd-mode-strip-left">
-                        <span className="fd-truncate">{overlayPolicy.suggestedReason}</span>
-                      </div>
-                      <div className="fd-suggest-actions">
-                        <button
-                          type="button"
-                          className="fd-text-action primary"
-                          onClick={() => {
-                            const nextMode = overlayPolicy.suggestedMode!;
-                            applyModeOverride(nextMode, nextMode === "focus" ? 60 : 0);
-                          }}
-                        >
-                          Switch
-                        </button>
-                        <button
-                          type="button"
-                          className="fd-text-action dismiss"
-                          aria-label="Dismiss suggestion"
-                          onClick={() => {
-                            suggestionThrottleRef.current.dismiss(suggestionKey);
-                            setSuggestionTick((t) => t + 1);
-                          }}
-                        >
-                          <X size={11} />
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {proactiveVisible && proactiveSug && (
-                    <div className="fd-suggest-bar">
-                      <div className="fd-mode-strip-left">
-                        <span className="fd-truncate">{proactiveSug.title}</span>
-                      </div>
-                      <div className="fd-suggest-actions">
-                        <button
-                          type="button"
-                          className="fd-text-action primary"
-                          onClick={() => {
-                            suggestionThrottleRef.current.dismiss(proactiveSug.id);
-                            setSuggestionTick((t) => t + 1);
-                            if (proactiveSug.kind === "daily_recap" || proactiveSug.kind === "confirm_workflow") {
-                              void desktopBridge.openSettingsWindow("activity");
-                            } else {
-                              selectTab("activity");
-                            }
-                          }}
-                        >
-                          {proactiveSug.actionLabel}
-                        </button>
-                        <button
-                          type="button"
-                          className="fd-text-action dismiss"
-                          aria-label="Dismiss proactive tip"
-                          onClick={() => {
-                            suggestionThrottleRef.current.dismiss(proactiveSug.id);
-                            setSuggestionTick((t) => t + 1);
-                          }}
-                        >
-                          <X size={11} />
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </>
+                        {gamingMetrics.gpu.available && gamingMetrics.gpu.temperatureC != null && (
+                          <>
+                            <span className="sep">·</span>
+                            <span>{Math.round(gamingMetrics.gpu.temperatureC)}°C</span>
+                          </>
+                        )}
+                        <span className="sep">·</span>
+                        <span>RAM {Math.round(gamingMetrics.ramPercent)}%</span>
+                        {vpsPingMs != null && (
+                          <>
+                            <span className="sep">·</span>
+                            <span>{vpsPingMs}ms</span>
+                          </>
+                        )}
+                      </>
+                    ) : (
+                      <span>{settings.permissions.systemTelemetry ? "Sampling telemetry…" : "Telemetry disabled"}</span>
+                    )}
+                  </div>
+                  <div className="fd-suggest-actions">
+                    <button
+                      type="button"
+                      className="fd-text-action"
+                      onClick={() => {
+                        void desktopBridge.toggleSystemMute().then((muted) => {
+                          showToast(muted ? "Audio muted" : "Audio unmuted", false);
+                        }).catch(() => {});
+                      }}
+                    >
+                      Mute
+                    </button>
+                    <button
+                      type="button"
+                      className="fd-text-action"
+                      onClick={() => selectTab("device")}
+                    >
+                      Stats
+                    </button>
+                  </div>
+                </div>
               )}
               <div className="fd-module-stage">
                 <button
@@ -3644,21 +3620,95 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                 </button>
               </div>
 
-              {/* Icon Navigation Row */}
+              {/* Single passive suggestion strip anchored neatly above the dock (never stacks with mascot bubble!) */}
+              {showSuggestionBar && activeSuggestionVisible && overlayPolicy.suggestedMode && suggestionKey && (
+                <div className="fd-suggest-bar fd-suggest-bottom">
+                  <div className="fd-mode-strip-left">
+                    <span className="fd-truncate">{overlayPolicy.suggestedReason}</span>
+                  </div>
+                  <div className="fd-suggest-actions">
+                    <button
+                      type="button"
+                      className="fd-text-action primary"
+                      onClick={() => {
+                        const nextMode = overlayPolicy.suggestedMode!;
+                        applyModeOverride(nextMode, nextMode === "focus" ? 60 : 0);
+                      }}
+                    >
+                      Switch
+                    </button>
+                    <button
+                      type="button"
+                      className="fd-text-action dismiss"
+                      aria-label="Dismiss suggestion"
+                      onClick={() => {
+                        suggestionThrottleRef.current.dismiss(suggestionKey);
+                        setSuggestionTick((t) => t + 1);
+                      }}
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                </div>
+              )}
+              {showSuggestionBar && !activeSuggestionVisible && proactiveVisible && proactiveSug && (
+                <div className="fd-suggest-bar fd-suggest-bottom">
+                  <div className="fd-mode-strip-left">
+                    <span className="fd-truncate">{proactiveSug.title}</span>
+                  </div>
+                  <div className="fd-suggest-actions">
+                    <button
+                      type="button"
+                      className="fd-text-action primary"
+                      onClick={() => {
+                        suggestionThrottleRef.current.dismiss(proactiveSug.id);
+                        setSuggestionTick((t) => t + 1);
+                        if (proactiveSug.kind === "daily_recap" || proactiveSug.kind === "confirm_workflow") {
+                          void desktopBridge.openSettingsWindow("activity");
+                        } else {
+                          selectTab("activity");
+                        }
+                      }}
+                    >
+                      {proactiveSug.actionLabel}
+                    </button>
+                    <button
+                      type="button"
+                      className="fd-text-action dismiss"
+                      aria-label="Dismiss proactive tip"
+                      onClick={() => {
+                        suggestionThrottleRef.current.dismiss(proactiveSug.id);
+                        setSuggestionTick((t) => t + 1);
+                      }}
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Icon Navigation Row with smooth sliding active indicator */}
               <nav className="fd-icon-nav" aria-label="Friday Island pages">
-                {visibleTabs.map(({ id, label, icon: Icon }) => (
-                  <button
-                    key={id}
-                    type="button"
-                    className={`fd-icon-nav-btn ${activeTab === id ? "active" : ""}`}
-                    onClick={() => selectTab(id)}
-                    title={label}
-                    aria-label={label}
-                    aria-current={activeTab === id ? "page" : undefined}
-                  >
-                    <Icon size={12} />
-                  </button>
-                ))}
+                <div className="fd-icon-nav-track">
+                  <span
+                    className="fd-icon-nav-pill"
+                    aria-hidden="true"
+                    style={{ transform: `translate3d(${activeTabIndex * 26}px, 0, 0)` }}
+                  />
+                  {visibleTabs.map(({ id, label, icon: Icon }) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className={`fd-icon-nav-btn ${activeTab === id ? "active" : ""}`}
+                      onClick={() => selectTab(id)}
+                      title={label}
+                      aria-label={label}
+                      aria-current={activeTab === id ? "page" : undefined}
+                    >
+                      <Icon size={12} />
+                    </button>
+                  ))}
+                </div>
               </nav>
             </div>
           )}
