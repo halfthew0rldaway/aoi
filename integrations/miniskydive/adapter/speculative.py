@@ -19,8 +19,20 @@ _OPEN_VERB_RE = re.compile(
     re.IGNORECASE,
 )
 
+_VOLUME_CMD_RULES: tuple[tuple[re.Pattern[str], str, str], ...] = (
+    (re.compile(r"\b(?:increase|raise|turn\s+up|bump\s+up)\s+(?:the\s+)?volume\b|\bvolume\s+up\b|\blouder\b", re.IGNORECASE), "volume_up", "+10"),
+    (re.compile(r"\b(?:decrease|lower|turn\s+down)\s+(?:the\s+)?volume\b|\bvolume\s+down\b|\bquieter\b|\bsofter\b", re.IGNORECASE), "volume_down", "-10"),
+    (re.compile(r"\bunmute(?:\s+(?:the\s+)?(?:audio|volume|sound))?\b", re.IGNORECASE), "set_mute", "false"),
+    (re.compile(r"\bmute(?:\s+(?:the\s+)?(?:audio|volume|sound))?\b", re.IGNORECASE), "set_mute", "true"),
+)
+
 _CORRECTION_RE = re.compile(
     r"^\s*(?:wait|no|sorry|actually|hold\s+on|tunggu|eh|maaf|bukan|nggak|gak|ga)[,.\s]+(?:not\s+|bukan\s+)?([^.,]+?)[,.\s]+(?:open|launch|switch\s+to|buka|pindah\s+ke|ganti\s+ke)\s+(.+?)\s*[.!?]*$",
+    re.IGNORECASE,
+)
+
+_CORRECTION_INSTEAD_RE = re.compile(
+    r"^\s*(?:wait|no|sorry|actually|hold\s+on|instead|tunggu|eh|maaf)[,.\s]+(?:open|launch|use|switch\s+to|buka|pindah\s+ke|ganti\s+ke)\s+(.+?)(?:\s+instead)?\s*[.!?]*$",
     re.IGNORECASE,
 )
 
@@ -62,10 +74,17 @@ class CorrectionResult:
 
 def match_speculative_command(partial_text: str) -> SpeculativeCommand | None:
     text = re.sub(r"^\s*open_(?:app|url)\b", "open", (partial_text or "").strip(), flags=re.IGNORECASE)
-    if len(text) < 6:
+    if len(text) < 4:
         return None
     if _DESTRUCTIVE_OR_NEGATED_RE.search(text):
         return None
+    for pat, verb, target in _VOLUME_CMD_RULES:
+        if pat.search(text):
+            return SpeculativeCommand(
+                verb=verb,
+                target=target,
+                canonical_key=f"{verb}:{target}",
+            )
     if not _OPEN_VERB_RE.search(text):
         return None
     for pat, app_name in _WINDOWS_APP_RULES:
@@ -86,16 +105,25 @@ def match_speculative_command(partial_text: str) -> SpeculativeCommand | None:
 
 
 def detect_correction(utterance: str) -> CorrectionResult:
-    """Detect natural interruption/redirect like 'Wait, not Chrome. Open VS Code.'."""
+    """Detect natural interruption/redirect like 'Wait, not Chrome. Open VS Code.' or 'Wait, open VS Code instead.'."""
     text = (utterance or "").strip()
     m = _CORRECTION_RE.match(text)
-    if not m:
-        return CorrectionResult(is_correction=False, cancelled_target="", replacement=None)
-    cancelled_raw = m.group(1).strip()
-    new_cmd_raw = f"open {m.group(2).strip()}"
-    replacement = match_speculative_command(new_cmd_raw)
-    return CorrectionResult(
-        is_correction=True,
-        cancelled_target=cancelled_raw,
-        replacement=replacement,
-    )
+    if m:
+        cancelled_raw = m.group(1).strip()
+        new_cmd_raw = f"open {m.group(2).strip()}"
+        replacement = match_speculative_command(new_cmd_raw)
+        return CorrectionResult(
+            is_correction=True,
+            cancelled_target=cancelled_raw,
+            replacement=replacement,
+        )
+    m2 = _CORRECTION_INSTEAD_RE.match(text)
+    if m2:
+        new_cmd_raw = f"open {m2.group(1).strip()}"
+        replacement = match_speculative_command(new_cmd_raw)
+        return CorrectionResult(
+            is_correction=True,
+            cancelled_target="previous",
+            replacement=replacement,
+        )
+    return CorrectionResult(is_correction=False, cancelled_target="", replacement=None)

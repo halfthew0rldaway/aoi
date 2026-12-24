@@ -146,6 +146,14 @@ export type RoutedAction =
   | {
       tier: 1;
       provider: "native_local";
+      capabilityId: "local.adjust_volume";
+      delta: number;
+      risk: "low";
+      requiresConfirmation: false;
+    }
+  | {
+      tier: 1;
+      provider: "native_local";
       capabilityId: "local.set_mute";
       muted: boolean;
       risk: "low";
@@ -548,6 +556,26 @@ export function classifyIntent(rawInput: string): RoutedAction {
       provider: "native_local",
       capabilityId: "local.set_volume",
       level,
+      risk: "low",
+      requiresConfirmation: false,
+    };
+  }
+  if (/^(?:(?:please|can\s+you)\s+)?(?:(?:increase|raise|turn\s+up|bump\s+up)\s+(?:the\s+)?volume|volume\s+up|louder|naik(?:in|kan)?\s+volume)[.!?]*$/i.test(low)) {
+    return {
+      tier: 1,
+      provider: "native_local",
+      capabilityId: "local.adjust_volume",
+      delta: 10,
+      risk: "low",
+      requiresConfirmation: false,
+    };
+  }
+  if (/^(?:(?:please|can\s+you)\s+)?(?:(?:decrease|lower|turn\s+down)\s+(?:the\s+)?volume|volume\s+down|quieter|softer|turun(?:in|kan)?\s+volume)[.!?]*$/i.test(low)) {
+    return {
+      tier: 1,
+      provider: "native_local",
+      capabilityId: "local.adjust_volume",
+      delta: -10,
       risk: "low",
       requiresConfirmation: false,
     };

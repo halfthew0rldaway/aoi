@@ -16,6 +16,7 @@ foreach ($v in @(
 }
 
 & (Join-Path $PSScriptRoot 'stop.ps1')
+& (Join-Path $PSScriptRoot 'stop_voice.ps1')
 
 $EnvFile = Join-Path $RepoRoot '.env.miniskydive'
 if (Test-Path $EnvFile) {

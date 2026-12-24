@@ -13,6 +13,7 @@ mod overlay_controller;
 mod quick_capture;
 mod quick_controls;
 mod settings;
+mod voice_daemon;
 mod win_native;
 mod workspace_monitor;
 
@@ -48,6 +49,7 @@ use quick_controls::{
 use serde::Serialize;
 use serde_json::Value;
 use settings::{load_settings, save_settings, DesktopSettings};
+use voice_daemon::{VoiceDaemonBridge, VoiceDaemonDevice, VoiceDaemonHealth};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -105,6 +107,7 @@ struct AppState {
     gpu_manager: GpuResourceManager,
     local_actions: LocalActionEngine,
     local_stt: LocalSttSupervisor,
+    voice_daemon: VoiceDaemonBridge,
     overlay: OverlayController,
     clipboard: ClipboardHistory,
     quick_captures: QuickCaptureStore,
@@ -1113,6 +1116,50 @@ async fn voice_stt_set_profile(state: State<'_, AppState>, profile: String) -> R
     state.local_stt.set_profile(&profile).await
 }
 
+#[tauri::command]
+async fn voice_daemon_health(state: State<'_, AppState>) -> Result<VoiceDaemonHealth, String> {
+    Ok(state.voice_daemon.health().await)
+}
+
+#[tauri::command]
+async fn voice_daemon_devices(state: State<'_, AppState>) -> Result<Vec<VoiceDaemonDevice>, String> {
+    state.voice_daemon.devices().await
+}
+
+#[tauri::command]
+async fn voice_daemon_command(
+    state: State<'_, AppState>,
+    path: String,
+    body: Option<Value>,
+) -> Result<Value, String> {
+    state
+        .voice_daemon
+        .post_json(&path, body.unwrap_or_else(|| serde_json::json!({})))
+        .await
+}
+
+#[tauri::command]
+async fn voice_daemon_tts(
+    state: State<'_, AppState>,
+    text: String,
+    voice_id: Option<String>,
+    rate: Option<f32>,
+) -> Result<String, String> {
+    state
+        .voice_daemon
+        .tts_data_url(&text, voice_id.as_deref(), rate)
+        .await
+}
+
+#[tauri::command]
+fn voice_daemon_set_stream(app: AppHandle, state: State<'_, AppState>, enabled: bool) {
+    if enabled {
+        state.voice_daemon.start_event_stream(app);
+    } else {
+        state.voice_daemon.stop_event_stream();
+    }
+}
+
 /// Phase 7 Adaptive STT Router:
 /// - "local": 100% local faster-whisper (CUDA/CPU), zero cloud calls, works offline.
 /// - "remote": Direct AOI Bridge /api/voice/stt.
@@ -1573,6 +1620,7 @@ pub fn run() {
             gpu_manager: GpuResourceManager::new(),
             local_actions: LocalActionEngine::new(),
             local_stt: LocalSttSupervisor::new(),
+            voice_daemon: VoiceDaemonBridge::new(),
             overlay: OverlayController::new(),
             clipboard: ClipboardHistory::new(initial_settings.clipboard_remember_restart),
             quick_captures: QuickCaptureStore::new(),
@@ -2581,6 +2629,11 @@ pub fn run() {
             voice_stt_health,
             voice_stt_transcribe,
             voice_stt_set_profile,
+            voice_daemon_health,
+            voice_daemon_devices,
+            voice_daemon_command,
+            voice_daemon_tts,
+            voice_daemon_set_stream,
             get_quick_controls,
             set_brightness,
             set_windows_power_plan,
@@ -2620,6 +2673,7 @@ pub fn run() {
                 tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
             ) {
                 if let Some(st) = app.try_state::<AppState>() {
+                    st.voice_daemon.stop_event_stream();
                     st.activity.flush_now();
                     st.workspace_monitor.flush_now();
                 }

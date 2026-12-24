@@ -96,7 +96,7 @@ export function mapVoiceSnapshotToNotchState(
 }
 
 export interface SpeculativeAction {
-  verb: "open_app" | "open_url";
+  verb: "open_app" | "open_url" | "volume_up" | "volume_down" | "set_mute";
   target: string;
   canonicalKey: string;
 }
@@ -115,6 +115,16 @@ const OPEN_VERB_RE =
 
 const CORRECTION_RE =
   /^\s*(?:wait|no|sorry|actually|hold\s+on|tunggu|eh|maaf|bukan|nggak|gak|ga)[,.\s]+(?:not\s+|bukan\s+)?([^.,]+?)[,.\s]+(?:open|launch|switch\s+to|buka|pindah\s+ke|ganti\s+ke)\s+(.+?)\s*[.!?]*$/i;
+
+const CORRECTION_INSTEAD_RE =
+  /^\s*(?:wait|no|sorry|actually|hold\s+on|instead|tunggu|eh|maaf)[,.\s]+(?:open|launch|use|switch\s+to|buka|pindah\s+ke|ganti\s+ke)\s+(.+?)(?:\s+instead)?\s*[.!?]*$/i;
+
+const VOLUME_RULES: ReadonlyArray<[RegExp, SpeculativeAction["verb"], string]> = [
+  [/\b(?:increase|raise|turn\s+up|bump\s+up)\s+(?:the\s+)?volume\b|\bvolume\s+up\b|\blouder\b/i, "volume_up", "+10"],
+  [/\b(?:decrease|lower|turn\s+down)\s+(?:the\s+)?volume\b|\bvolume\s+down\b|\bquieter\b|\bsofter\b/i, "volume_down", "-10"],
+  [/\bunmute(?:\s+(?:the\s+)?(?:audio|volume|sound))?\b/i, "set_mute", "false"],
+  [/\bmute(?:\s+(?:the\s+)?(?:audio|volume|sound))?\b/i, "set_mute", "true"],
+];
 
 const APP_RULES: ReadonlyArray<[RegExp, string]> = [
   [/\b(?:vs\s*code|visual\s*studio\s*code)\b/i, "Visual Studio Code"],
@@ -138,8 +148,13 @@ const SITE_RULES: ReadonlyArray<[RegExp, string]> = [
 
 export function matchSpeculativeFastPath(partialText: string): SpeculativeAction | null {
   const clean = (partialText || "").trim();
-  if (clean.length < 6) return null;
+  if (clean.length < 4) return null;
   if (DESTRUCTIVE_OR_NEGATED_RE.test(clean)) return null;
+  for (const [pat, verb, target] of VOLUME_RULES) {
+    if (pat.test(clean)) {
+      return { verb, target, canonicalKey: `${verb}:${target}` };
+    }
+  }
   if (!OPEN_VERB_RE.test(clean)) return null;
   for (const [pat, target] of APP_RULES) {
     if (pat.test(clean)) {
@@ -155,13 +170,19 @@ export function matchSpeculativeFastPath(partialText: string): SpeculativeAction
 }
 
 export function detectMidTurnCorrection(utterance: string): CorrectionIntent {
-  const m = (utterance || "").match(CORRECTION_RE);
-  if (!m) {
-    return { isCorrection: false, cancelledTarget: "", replacement: null };
+  const clean = (utterance || "").trim();
+  const m = clean.match(CORRECTION_RE);
+  if (m) {
+    const cancelledTarget = m[1].trim();
+    const replacement = matchSpeculativeFastPath(`open ${m[2].trim()}`);
+    return { isCorrection: true, cancelledTarget, replacement };
   }
-  const cancelledTarget = m[1].trim();
-  const replacement = matchSpeculativeFastPath(`open ${m[2].trim()}`);
-  return { isCorrection: true, cancelledTarget, replacement };
+  const m2 = clean.match(CORRECTION_INSTEAD_RE);
+  if (m2) {
+    const replacement = matchSpeculativeFastPath(`open ${m2[1].trim()}`);
+    return { isCorrection: true, cancelledTarget: "previous", replacement };
+  }
+  return { isCorrection: false, cancelledTarget: "", replacement: null };
 }
 
 export class LocalWakeWordGate {

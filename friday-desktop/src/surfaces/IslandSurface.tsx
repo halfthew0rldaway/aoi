@@ -689,17 +689,23 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
     if (prev === cur) return;
     if (cur === "listening" || cur === "speech_detected" || cur === "wake_detected") {
       requestMascotAnim("listening");
-    } else if (cur === "thinking" || cur === "executing") {
+    } else if (cur === "thinking" || cur === "understanding" || cur === "clarifying" || cur === "awaiting_confirmation") {
       requestMascotAnim("thinking");
+    } else if (cur === "executing") {
+      requestMascotAnim("focused", { pose: "working", expression: "thinking", durationMs: 0 });
     } else if (cur === "speaking") {
       requestMascotAnim("speaking");
+    } else if (cur === "interrupted" || cur === "cancelled") {
+      const idleSnap = mascotAnimFsmRef.current.reset(Date.now());
+      setMascotPose(idleSnap.pose);
+      setExpression("surprised");
     } else if (cur === "completed") {
       requestMascotAnim("happy", { durationMs: 1800, force: true });
     } else if (cur === "error" && voiceSnap.errorText) {
       emitMascotReaction("friday.error", { detail: voiceSnap.errorText.slice(0, 72) });
     } else if (cur === "idle") {
       const snap = mascotAnimFsmRef.current.getSnapshot();
-      if (snap.state === "listening" || snap.state === "speaking" || snap.state === "thinking") {
+      if (snap.state === "listening" || snap.state === "speaking" || snap.state === "thinking" || snap.state === "focused") {
         const idleSnap = mascotAnimFsmRef.current.reset(Date.now());
         setMascotPose(idleSnap.pose);
         setExpression(idleSnap.expression);
@@ -3249,8 +3255,10 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                         ? "Interrupt Friday & speak (Barge-in)"
                         : settings.permissions.microphone
                           ? voiceSnap.wakeActive
-                            ? `Voice ready ("${settings.wakePhrase || "Hey Friday"}" or click to talk)`
-                            : "Push-to-Talk with Friday"
+                            ? `Acoustic wake armed ("${settings.wakePhrase || "Friday"}") · click for Push-to-Talk`
+                            : voiceSnap.engineUsed === "daemon_unavailable"
+                              ? "Wake daemon offline · click for Push-to-Talk"
+                              : "Push-to-Talk with Friday"
                           : "Enable Microphone in Settings → Voice"
                   }
                   aria-label="Friday Voice Push-to-Talk"
@@ -3344,29 +3352,43 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
               <div className="fd-voice-top">
                 <div className="fd-row-gap" style={{ gap: 6, minWidth: 0 }}>
                   <span className={`fd-voice-badge ${voiceSnap.state}`}>
-                    {voiceSnap.state === "wake_detected"
-                      ? "Ready"
-                      : voiceSnap.state === "listening"
-                        ? "Listening…"
-                        : voiceSnap.state === "speech_detected"
-                          ? "Capturing…"
-                          : voiceSnap.state === "transcribing" || voiceSnap.state === "understanding"
-                            ? "Understanding…"
-                            : voiceSnap.state === "awaiting_confirmation"
-                              ? "Approve Action?"
-                              : voiceSnap.state === "clarifying"
-                                ? "Needs Clarification"
-                                : voiceSnap.state === "thinking"
-                                  ? "Planning…"
-                                  : voiceSnap.state === "executing"
-                                    ? "Executing…"
-                                    : voiceSnap.state === "completed"
-                                      ? "Completed"
-                                      : voiceSnap.state === "speaking"
-                                        ? "Speaking"
-                                        : voiceSnap.state === "cancelled" || voiceSnap.state === "interrupted"
-                                          ? "Cancelled"
-                                          : "Failed"}
+                    {(() => {
+                      const mapped = voiceCtrlRef.current?.getNotchInteractionState({
+                        connectionUnavailable: voiceSnap.engineUsed === "daemon_unavailable",
+                      });
+                      switch (mapped) {
+                        case "wake_detected":
+                          return "Wake Detected";
+                        case "listening":
+                          return "Listening…";
+                        case "partial_transcription":
+                          return "Transcribing…";
+                        case "understanding_intent":
+                          return voiceSnap.state === "clarifying" ? "Needs Clarification" : "Understanding…";
+                        case "awaiting_confirmation":
+                          return "Approve Action?";
+                        case "thinking":
+                          return "Thinking…";
+                        case "executing_action":
+                          return "Executing…";
+                        case "observing_verifying":
+                          return "Observing…";
+                        case "speaking":
+                          return "Speaking";
+                        case "interrupted":
+                          return "Interrupted";
+                        case "completed":
+                          return "Completed";
+                        case "mic_unavailable":
+                          return "Mic Unavailable";
+                        case "connection_unavailable":
+                          return "Provider Unavailable";
+                        case "failed":
+                          return "Failed";
+                        default:
+                          return "Idle";
+                      }
+                    })()}
                   </span>
                   {(voiceSnap.state === "listening" ||
                     voiceSnap.state === "speech_detected" ||
@@ -3531,7 +3553,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                   </div>
                 ) : (
                   <p className="fd-muted" style={{ fontSize: 11 }}>
-                    Give a command — e.g. “Open Chrome”, “Mute volume”, “Reminder besok jam 8”, or “Search iPhone 11 price”.
+                    Try: “Open Chrome”, “Increase the volume”, “Open Spotify”, or “Wait, open VS Code instead.”
                   </p>
                 )}
                 {voiceSnap.audioWarning && (

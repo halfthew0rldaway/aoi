@@ -90,6 +90,10 @@ export interface DesktopSettings {
   voiceEnabled?: boolean;
   wakeWordEnabled?: boolean;
   wakePhrase?: string;
+  wakeSensitivity?: number;
+  voiceMiniskydiveEnabled?: boolean;
+  voiceMiniskydiveComputerUse?: boolean;
+  voiceBargeInEnabled?: boolean;
   voiceId?: string;
   voiceLang?: string;
   voiceRate?: number;
