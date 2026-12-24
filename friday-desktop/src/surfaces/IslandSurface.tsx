@@ -3,27 +3,62 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Clipboard,
   Disc3,
   Droplets,
+  Lock,
   MessageSquare,
   Mic,
   MicOff,
   Moon,
   Pin,
   PinOff,
+  Plus,
   Settings,
   Square,
   Upload,
   Volume2,
   VolumeX,
+  X,
 } from "lucide-react";
 import { CompactChat } from "../components/CompactChat";
 import { Friday2DRig } from "../components/Friday2DRig";
+import { MascotQuickPanel, MascotSpeechBubble } from "../components/MascotCompanion";
 import { MINI_APP_TABS, MiniApps } from "../components/MiniApps";
+import { QuickCapturePanel } from "../components/QuickCapturePanel";
+import { matchGameProfile } from "../lib/gamingProfiles";
+import {
+  BreakReminderController,
+  formatMinutesLabel,
+} from "../lib/breakReminder";
+import {
+  getMascotVisibility,
+  isQuietHours,
+  MascotEngine,
+  poseToDefaultExpression,
+  resolveTimeOfDayWelcomeEvent,
+  shouldTriggerWelcome,
+  type MascotActionKind,
+  type MascotEventId,
+  type MascotMessageItem,
+} from "../lib/mascotEngine";
+import {
+  formatOverrideCountdown,
+  MODE_THEMES,
+  resolveAccentHex,
+  resolveEffectiveMode,
+  SuggestionThrottle,
+} from "../lib/adaptiveContext";
 import { desktopBridge } from "../lib/bridge";
+import { computeCelestialState } from "../lib/celestial";
+import { GreetingStateMachine, getLocalDateKey } from "../lib/greetingMachine";
+import { getTotalWaterMl, loadWaterLedger, saveWaterLedger } from "../lib/waterLedger";
 import { isIslandExpanded, transitionIslandState, type IslandState } from "../lib/islandMachine";
 import {
   COLLAPSED_DIMS,
+  FLOATING_COMPACT_DIMS,
+  FLOATING_DEFAULT_TOP_OFFSET_PX,
+  FLOATING_EXPANDED_RADIUS,
   getTargetExpandedDimensions,
   MOTION_TIMING,
 } from "../lib/motionController";
@@ -31,6 +66,7 @@ import {
   NotificationQueue,
   notificationHistory,
   shouldPreemptActiveNotification,
+  shouldShowNotificationInFocusMode,
   shouldShowNotificationInGameMode,
   type FridayNotificationEvent,
 } from "../lib/notificationBus";
@@ -51,11 +87,21 @@ import {
   type VoiceSnapshot,
 } from "../lib/voiceController";
 import { DoubleEscDetector } from "../lib/voiceDecisionGate";
-import type { DesktopSettings, FridayExpression, MiniAppId, OverlayPolicyState } from "../types";
+import type {
+  AdaptiveMode,
+  DesktopSettings,
+  FridayExpression,
+  LocalDeviceMetrics,
+  MascotPose,
+  MiniAppId,
+  OverlayPolicyState,
+  ProactiveSuggestion,
+} from "../types";
 
 export interface IslandSurfaceProps {
   settings: DesktopSettings;
   onUpdateSettings: (next: DesktopSettings) => void;
+  canonicalOverlay?: OverlayPolicyState | null;
 }
 
 type MotionPhase = "collapsed" | "expanding" | "expanded" | "collapsing";
@@ -88,7 +134,7 @@ class ModuleErrorBoundary extends React.Component<
   }
 }
 
-export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps) {
+export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: IslandSurfaceProps) {
   const [islandState, setIslandState] = React.useState<IslandState>("collapsed");
   const [motionPhase, setMotionPhase] = React.useState<MotionPhase>("collapsed");
   const [activeTab, setActiveTab] = React.useState<MiniAppId>("media");
@@ -96,7 +142,10 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
   const [expression, setExpression] = React.useState<FridayExpression>("neutral");
   const [pullStretch, setPullStretch] = React.useState(0);
   const [lyricsOpen, setLyricsOpen] = React.useState(false);
+  const [quickCaptureOpen, setQuickCaptureOpen] = React.useState(false);
   const [gaze, setGaze] = React.useState({ x: 0, y: 0 });
+  const gazeLastTsRef = React.useRef(0);
+  const gazeLastValRef = React.useRef({ x: 0, y: 0 });
   const [dockIncoming, setDockIncoming] = React.useState(false);
   const [fileDragActive, setFileDragActive] = React.useState(false);
   const [fileDropUploading, setFileDropUploading] = React.useState(false);
@@ -112,6 +161,7 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
   const [mediaNotifStage, setMediaNotifStage] = React.useState<"label" | "track">("label");
   const [clock, setClock] = React.useState(() => formatSplitClock());
 
+  const shellRef = React.useRef<HTMLDivElement | null>(null);
   const voiceCtrlRef = React.useRef<FridayVoiceController | null>(null);
   const latestSettingsRef = React.useRef(settings);
   latestSettingsRef.current = settings;
@@ -128,9 +178,314 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
     islandVisible: true,
     presence: "normal",
     explicitlySummoned: false,
+    activeMode: "idle",
+    activityCategory: "unknown",
+    activityConfidence: "low",
+    appDisplayName: "",
+    modeOverride: "auto",
+    overrideExpiresSec: 0,
+    suggestedMode: null,
+    suggestedReason: null,
   });
   const overlayPolicyRef = React.useRef(overlayPolicy);
   overlayPolicyRef.current = overlayPolicy;
+  const suggestionThrottleRef = React.useRef(new SuggestionThrottle());
+  const [suggestionTick, setSuggestionTick] = React.useState(0);
+  const [gamingMetrics, setGamingMetrics] = React.useState<LocalDeviceMetrics | null>(null);
+  const [vpsPingMs, setVpsPingMs] = React.useState<number | null>(null);
+  const [liveAppSec, setLiveAppSec] = React.useState<number>(0);
+  const [liveAppName, setLiveAppName] = React.useState<string>("");
+  const [proactiveSug, setProactiveSug] = React.useState<ProactiveSuggestion | null>(null);
+  const [pendingMode, setPendingMode] = React.useState<string | null>(null);
+  const mascotEngineRef = React.useRef(new MascotEngine());
+  const breakCtrlRef = React.useRef(new BreakReminderController());
+  const [mascotMsg, setMascotMsg] = React.useState<MascotMessageItem | null>(null);
+  const [mascotPose, setMascotPose] = React.useState<MascotPose>("idle");
+  const [mascotTyping, setMascotTyping] = React.useState(false);
+  const [mascotMenuOpen, setMascotMenuOpen] = React.useState(false);
+  const [mascotQueueCount, setMascotQueueCount] = React.useState(0);
+  const mascotMsgRef = React.useRef<MascotMessageItem | null>(null);
+  mascotMsgRef.current = mascotMsg;
+  const mascotPoseTimerRef = React.useRef<number | null>(null);
+  const poseGenRef = React.useRef(0);
+  const greetingMachineRef = React.useRef(new GreetingStateMachine(settings.lastWelcomeDate || ""));
+  const welcomeFiredRef = React.useRef(false);
+  const prevOverlayAppRef = React.useRef<{ exe: string; mode: string; name: string }>({ exe: "", mode: "idle", name: "" });
+  const prevVoiceStateRef = React.useRef<string>("idle");
+  const prevIdleRef = React.useRef<boolean>(false);
+  const prevVpsOnlineRef = React.useRef<boolean | null>(null);
+  const onUpdateSettingsRef = React.useRef(onUpdateSettings);
+  onUpdateSettingsRef.current = onUpdateSettings;
+
+  const mascotVisibility = getMascotVisibility(settings);
+
+  const emitMascotReaction = React.useCallback(
+    (
+      eventId: MascotEventId,
+      ctx: { appName?: string; durationLabel?: string; detail?: string; batteryPct?: number } = {},
+      overrides: Partial<Pick<MascotMessageItem, "text" | "instant" | "durationMs" | "snoozeMinutes" | "compactOnly" | "action">> = {},
+      opts?: { force?: boolean; allowInQuiet?: boolean },
+    ) => {
+      const s = latestSettingsRef.current;
+      const vis = getMascotVisibility(s);
+      if (vis === "hidden" && !opts?.force) return;
+      const isMilestone =
+        eventId === "activity.focus_complete" ||
+        eventId === "activity.task_complete" ||
+        eventId === "activity.water_goal";
+      const isWelcome = eventId.startsWith("welcome.");
+      const isSystem = eventId.startsWith("system.") || eventId === "friday.error" || eventId === "friday.offline";
+      if (!opts?.force) {
+        if (isMilestone && s.mascotMilestonesEnabled === false) return;
+        if (!isMilestone && !isWelcome && !isSystem && eventId !== "activity.break_gentle" && eventId !== "activity.break_strong" && s.mascotReactionsEnabled === false) {
+          return;
+        }
+        if (
+          !opts?.allowInQuiet &&
+          !isSystem &&
+          isQuietHours(new Date(), s.mascotQuietHoursEnabled, s.mascotQuietStartHour, s.mascotQuietEndHour)
+        ) {
+          return;
+        }
+      }
+      const item = mascotEngineRef.current.buildMessage(eventId, s, ctx, overrides);
+      if (!item) return;
+
+      // Always drive subtle rig pose/expression even when speech bubbles are disabled
+      const gen = ++poseGenRef.current;
+      setMascotPose(item.pose);
+      setExpression(item.expression);
+      if (mascotPoseTimerRef.current !== null) window.clearTimeout(mascotPoseTimerRef.current);
+      mascotPoseTimerRef.current = window.setTimeout(() => {
+        if (poseGenRef.current !== gen) return;
+        setMascotPose("idle");
+        setExpression("neutral");
+      }, Math.min(item.durationMs + 400, 4800));
+
+      if (s.mascotBubbleEnabled === false && !opts?.force) {
+        return;
+      }
+      const { active } = mascotEngineRef.current.enqueue(item);
+      setMascotMsg(active);
+      setMascotQueueCount(mascotEngineRef.current.getQueueLength());
+      if (item.category === "milestone") {
+        playFridaySfx("happy_sparkle", s.soundEnabled && s.soundMascot !== false, s.soundVolume);
+      } else if (item.category === "welcome") {
+        playFridaySfx("greeting_chime", s.soundEnabled && s.soundMascot !== false, s.soundVolume);
+      } else if (item.eventId === "friday.error") {
+        playFridaySfx("error_gentle", s.soundEnabled && s.soundMascot !== false, s.soundVolume);
+      }
+    },
+    [],
+  );
+
+  const dismissMascotMsg = React.useCallback(() => {
+    if (mascotPoseTimerRef.current !== null) {
+      window.clearTimeout(mascotPoseTimerRef.current);
+      mascotPoseTimerRef.current = null;
+    }
+    poseGenRef.current += 1;
+    greetingMachineRef.current.transition({
+      type: "greeting_dismissed",
+      nowMs: Date.now(),
+      localDateKey: getLocalDateKey(),
+    });
+    const next = mascotEngineRef.current.dismissActive();
+    setMascotMsg(next);
+    setMascotQueueCount(mascotEngineRef.current.getQueueLength());
+    if (!next) {
+      setMascotPose("idle");
+      setExpression("neutral");
+    } else {
+      setMascotPose(next.pose);
+      setExpression(next.expression);
+    }
+  }, []);
+
+  React.useEffect(() => {
+    return () => {
+      if (mascotPoseTimerRef.current !== null) window.clearTimeout(mascotPoseTimerRef.current);
+    };
+  }, []);
+
+  // Once-per-session login welcome (waits for canonical settings hydration; guarded by Rust AtomicBool + quiet hours + fullscreen/lock checks)
+  React.useEffect(() => {
+    if (!canonicalOverlay || welcomeFiredRef.current) return;
+    welcomeFiredRef.current = true;
+    let cancelled = false;
+    let delayTimer: number | null = null;
+    void desktopBridge
+      .claimStartupWelcome()
+      .then((claimed) => {
+        if (cancelled || !claimed) return;
+        const s = latestSettingsRef.current;
+        const pol = overlayPolicyRef.current;
+        const isFsGame = Boolean(
+          pol.gameModeActive || pol.mode === "suppressed_fullscreen" || pol.mode === "game_mode",
+        );
+        if (
+          !shouldTriggerWelcome({
+            settings: s,
+            alreadyShown: false,
+            isFullscreenOrGame: isFsGame,
+            isLocked: Boolean(s.notchLocked),
+            now: new Date(),
+          })
+        ) {
+          return;
+        }
+        const delayMs = Math.max(0, Math.min(30, s.mascotWelcomeDelaySec ?? 2)) * 1000;
+        delayTimer = window.setTimeout(() => {
+          if (cancelled) return;
+          const cur = latestSettingsRef.current;
+          const curPol = overlayPolicyRef.current;
+          if (
+            !shouldTriggerWelcome({
+              settings: cur,
+              alreadyShown: false,
+              isFullscreenOrGame: Boolean(
+                curPol.gameModeActive || curPol.mode === "suppressed_fullscreen" || curPol.mode === "game_mode",
+              ),
+              isLocked: Boolean(cur.notchLocked),
+              now: new Date(),
+            })
+          ) {
+            return;
+          }
+          const todayKey = getLocalDateKey(new Date());
+          const gate = greetingMachineRef.current.transition({
+            type: "app_boot",
+            nowMs: Date.now(),
+            localDateKey: todayKey,
+            lastWelcomeDate: cur.lastWelcomeDate || "",
+          });
+          if (!gate.shouldGreet) {
+            return;
+          }
+          const evId = resolveTimeOfDayWelcomeEvent(new Date(), !cur.mascotFirstLaunchSeen);
+          greetingMachineRef.current.transition({
+            type: "greeting_shown",
+            nowMs: Date.now(),
+            localDateKey: todayKey,
+          });
+          emitMascotReaction(evId);
+          if (!cur.mascotFirstLaunchSeen || cur.lastWelcomeDate !== todayKey) {
+            onUpdateSettingsRef.current({
+              ...cur,
+              mascotFirstLaunchSeen: true,
+              lastWelcomeDate: todayKey,
+            });
+          }
+        }, delayMs);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      if (delayTimer !== null) window.clearTimeout(delayTimer);
+    };
+  }, [canonicalOverlay, emitMascotReaction]);
+
+  // Listen for Settings live previews & real MiniApp milestone events
+  React.useEffect(() => {
+    const onMascotEv = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ eventId?: MascotEventId; appName?: string; detail?: string }>).detail;
+      if (detail?.eventId) {
+        emitMascotReaction(detail.eventId, { appName: detail.appName, detail: detail.detail });
+      }
+    };
+    let unlistenPreview = () => {};
+    void desktopBridge
+      .listen<{ pose: MascotPose; text?: string | null }>("mascot-preview", (payload) => {
+        const pose = payload?.pose || "welcome";
+        emitMascotReaction(
+          pose === "celebration"
+            ? "activity.focus_complete"
+            : pose === "reminder"
+              ? "activity.break_gentle"
+              : pose === "goodbye"
+                ? "mascot.goodbye"
+                : pose === "thinking"
+                  ? "friday.processing"
+                  : pose === "sleepy"
+                    ? "welcome.night"
+                    : "welcome.returning",
+          { appName: "Visual Studio Code", durationLabel: "2h" },
+          { text: payload?.text || undefined, durationMs: 6000 },
+          { force: true, allowInQuiet: true },
+        );
+        setMascotPose(pose);
+        setExpression(poseToDefaultExpression(pose));
+      })
+      .then((fn) => {
+        unlistenPreview = fn;
+      });
+    window.addEventListener("friday-mascot-event", onMascotEv);
+    return () => {
+      window.removeEventListener("friday-mascot-event", onMascotEv);
+      unlistenPreview();
+    };
+  }, [emitMascotReaction]);
+
+  // React to real voice assistant state transitions (thinking, talking, happy, error)
+  React.useEffect(() => {
+    const prev = prevVoiceStateRef.current;
+    const cur = voiceSnap.state;
+    prevVoiceStateRef.current = cur;
+    if (prev === cur) return;
+    if (cur === "thinking" || cur === "executing") {
+      setMascotPose("thinking");
+    } else if (cur === "speaking") {
+      setMascotPose("talking");
+    } else if (cur === "completed") {
+      const gen = ++poseGenRef.current;
+      setMascotPose("happy");
+      if (mascotPoseTimerRef.current !== null) window.clearTimeout(mascotPoseTimerRef.current);
+      mascotPoseTimerRef.current = window.setTimeout(() => {
+        if (poseGenRef.current !== gen) return;
+        setMascotPose("idle");
+      }, 1800);
+    } else if (cur === "error" && voiceSnap.errorText) {
+      emitMascotReaction("friday.error", { detail: voiceSnap.errorText.slice(0, 72) });
+    } else if (cur === "idle") {
+      setMascotPose("idle");
+    }
+  }, [voiceSnap.state, voiceSnap.errorText, emitMascotReaction]);
+
+  // React to real foreground app/mode transitions via deterministic GreetingStateMachine
+  // (never spam greetings when returning to Chrome, browsers, or clicking Friday itself!)
+  React.useEffect(() => {
+    const prev = prevOverlayAppRef.current;
+    const curExe = (overlayPolicy.foregroundExe || "").toLowerCase();
+    const curMode = overlayPolicy.activeMode || (overlayPolicy.gameModeActive ? "gaming" : "idle");
+    const curName = (overlayPolicy.appDisplayName || "").trim();
+    prevOverlayAppRef.current = { exe: curExe, mode: curMode, name: curName };
+    if (!curExe || (prev.exe === curExe && prev.mode === curMode)) return;
+    const isSelf = /^(friday|friday desktop)$/i.test(curName);
+    const gate = greetingMachineRef.current.transition({
+      type: "focus_change",
+      appId: curExe,
+      category: overlayPolicy.activityCategory,
+      isFridaySelf: isSelf,
+      nowMs: Date.now(),
+      localDateKey: getLocalDateKey(),
+    });
+    if (prev.mode === "gaming" && curMode !== "gaming" && prev.name && !isSelf) {
+      emitMascotReaction("app.closed", { appName: prev.name });
+    } else if (curMode === "gaming" && prev.mode !== "gaming" && curName && !isSelf) {
+      emitMascotReaction("app.game_launch", { appName: curName });
+    } else if (gate.shouldGreet && curName && !isSelf) {
+      emitMascotReaction("app.focus_launch", { appName: curName });
+    }
+  }, [overlayPolicy.foregroundExe, overlayPolicy.activeMode, overlayPolicy.gameModeActive, overlayPolicy.appDisplayName, overlayPolicy.activityCategory, emitMascotReaction]);
+
+  React.useEffect(() => {
+    if (canonicalOverlay) {
+      setOverlayPolicy(canonicalOverlay);
+      if (!canonicalOverlay.allowHoverExpand && !canonicalOverlay.explicitlySummoned) {
+        setIslandState("collapsed");
+      }
+    }
+  }, [canonicalOverlay]);
 
   React.useEffect(() => {
     voiceCtrlRef.current?.updateSettings(settings);
@@ -229,6 +584,16 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
       if (overlayPolicyRef.current.gameModeActive && !shouldShowNotificationInGameMode(ev, curSettings)) {
         return;
       }
+      const inFocus =
+        !overlayPolicyRef.current.gameModeActive &&
+        curSettings.adaptiveModeEnabled !== false &&
+        (overlayPolicyRef.current.modeOverride === "focus" ||
+          (overlayPolicyRef.current.modeOverride !== "idle" &&
+            overlayPolicyRef.current.modeOverride !== "media" &&
+            overlayPolicyRef.current.activeMode === "focus"));
+      if (inFocus && !shouldShowNotificationInFocusMode(ev, curSettings)) {
+        return;
+      }
       const adjusted: FridayNotificationEvent = overlayPolicyRef.current.gameModeActive
         ? { ...ev, durationMs: curSettings.gameModeNotifyDurationMs ?? 3200 }
         : ev;
@@ -274,13 +639,27 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
   const shrinkWindowRef = React.useRef<number | null>(null);
   const rafRef = React.useRef<number | null>(null);
   const dragStartRef = React.useRef<{ x: number; y: number; pointerId: number } | null>(null);
-  const lastWinSizeRef = React.useRef<{ w: number; h: number }>({
+  const lastWinSizeRef = React.useRef<{ w: number; h: number; top: number }>({
     w: COLLAPSED_DIMS.width,
     h: COLLAPSED_DIMS.height,
+    top: 0,
   });
+
+  const isFloating = settings.notchStyle === "floating";
+  const floatingTopOffset = isFloating
+    ? Math.max(4, Math.min(32, Math.round(settings.floatingTopOffsetPx ?? FLOATING_DEFAULT_TOP_OFFSET_PX)))
+    : 0;
 
   const expanded = isIslandExpanded(islandState);
   const chatOpen = islandState === "chat_open";
+
+  React.useEffect(() => {
+    greetingMachineRef.current.transition({
+      type: chatOpen ? "conversation_start" : "conversation_end",
+      nowMs: Date.now(),
+      localDateKey: getLocalDateKey(),
+    });
+  }, [chatOpen]);
   const pinned = islandState === "pinned";
 
   const scaleFactor = React.useMemo(() => {
@@ -326,52 +705,309 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
     return () => window.clearTimeout(t);
   }, [activeNotif?.id, activeNotif?.category]);
 
+  const effectiveMode = React.useMemo(
+    () => resolveEffectiveMode(overlayPolicy, settings, mediaPlaying),
+    [overlayPolicy, settings, mediaPlaying],
+  );
+  const modeTheme = MODE_THEMES[effectiveMode];
+  const modeAccent = resolveAccentHex(effectiveMode, settings.notchAccentPreset);
+  const earColor = "var(--bg-notch)";
+  const rawAppName = (liveAppName || overlayPolicy.appDisplayName || "").trim();
+  const cleanAppName = /^(friday|friday desktop)$/i.test(rawAppName) ? "" : rawAppName;
+  const suggestionKey = overlayPolicy.suggestedMode
+    ? `${overlayPolicy.suggestedMode}:${overlayPolicy.foregroundExe || "any"}`
+    : null;
+  const activeSuggestionVisible = React.useMemo(
+    () =>
+      Boolean(
+        settings.smartSuggestionsEnabled !== false &&
+          overlayPolicy.suggestedMode &&
+          overlayPolicy.suggestedReason &&
+          suggestionKey &&
+          suggestionThrottleRef.current.shouldShow(suggestionKey),
+      ),
+    [settings.smartSuggestionsEnabled, overlayPolicy.suggestedMode, overlayPolicy.suggestedReason, suggestionKey, suggestionTick],
+  );
+  const proactiveVisible = React.useMemo(
+    () =>
+      Boolean(
+        settings.smartSuggestionsEnabled !== false &&
+          !activeSuggestionVisible &&
+          effectiveMode !== "gaming" &&
+          proactiveSug &&
+          suggestionThrottleRef.current.shouldShow(proactiveSug.id),
+      ),
+    [settings.smartSuggestionsEnabled, activeSuggestionVisible, effectiveMode, proactiveSug, suggestionTick],
+  );
+  const showModeStrip = Boolean(settings.adaptiveModeEnabled !== false || effectiveMode === "gaming");
+  const matchedGameProfile = React.useMemo(
+    () => matchGameProfile(overlayPolicy.foregroundExe, settings.gameProfiles),
+    [overlayPolicy.foregroundExe, settings.gameProfiles],
+  );
+  const showGamingHud = Boolean(
+    effectiveMode === "gaming" &&
+      settings.gamingShowMetricsHud !== false &&
+      (matchedGameProfile ? matchedGameProfile.hudVisible : true),
+  );
+  const contextStripRows = showModeStrip
+    ? (showGamingHud ? 1 : 0) + (activeSuggestionVisible || proactiveVisible ? 1 : 0) >= 1
+      ? 2
+      : 1
+    : 0;
+  const showFocusLiveActivity = Boolean(
+    settings.liveActivityPill &&
+      liveActivity &&
+      !(settings.focusShowTimerIndicator === false && /^(Focus|Paused)\b/.test(liveActivity)),
+  );
+  const showCollapsedActivity = Boolean(
+    settings.activityShowInCollapsed &&
+      !expanded &&
+      !voiceBusy &&
+      !hudVolume &&
+      !activeNotif &&
+      !hudToast &&
+      !showFocusLiveActivity &&
+      !settings.activityPaused &&
+      !settings.activityPrivateMode &&
+      cleanAppName,
+  );
+
+  // Poll lightweight live session label/timer + evaluate intelligent break reminders & return-from-idle
+  React.useEffect(() => {
+    if (!canonicalOverlay) {
+      return;
+    }
+    if (!settings.activityShowInCollapsed && !expanded && settings.mascotBreakRemindersEnabled === false) {
+      return;
+    }
+    let alive = true;
+    const poll = () => {
+      void desktopBridge
+        .getActivityLiveStatus()
+        .then((st) => {
+          if (!alive) return;
+          setLiveAppName(st.currentDisplayName || "");
+          setLiveAppSec(st.currentSessionSec || 0);
+
+          // Return from idle break reaction (real idle->active transition)
+          if (prevIdleRef.current && !st.isIdle) {
+            emitMascotReaction("activity.return_from_idle");
+          }
+          prevIdleRef.current = Boolean(st.isIdle);
+
+          // Activity-aware break reminder evaluation (zero extra polling timer!)
+          const pol = overlayPolicyRef.current;
+          const isFsGame = Boolean(
+            pol.gameModeActive || pol.mode === "suppressed_fullscreen" || pol.mode === "game_mode",
+          );
+          const decision = breakCtrlRef.current.evaluate({
+            status: st,
+            settings: latestSettingsRef.current,
+            isFullscreenOrGame: isFsGame,
+          });
+          if (decision) {
+            emitMascotReaction(
+              decision.tier === "strong" ? "activity.break_strong" : "activity.break_gentle",
+              {
+                appName: decision.appName,
+                durationLabel: formatMinutesLabel(decision.continuousMin),
+              },
+              {
+                snoozeMinutes: latestSettingsRef.current.mascotBreakSnoozeMin ?? 15,
+                compactOnly: decision.compactOnly,
+                durationMs: Math.max(9000, (latestSettingsRef.current.mascotBubbleDurationSec ?? 6) * 1000),
+              },
+            );
+          }
+        })
+        .catch(() => {});
+    };
+    poll();
+    const id = window.setInterval(poll, 4000);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, [canonicalOverlay, settings.activityShowInCollapsed, settings.mascotBreakRemindersEnabled, expanded, emitMascotReaction]);
+
+  // Low-frequency proactive contextual assistance (every 2 min when expanded or idle, never during gaming)
+  React.useEffect(() => {
+    if (settings.smartSuggestionsEnabled === false || effectiveMode === "gaming") {
+      setProactiveSug(null);
+      return;
+    }
+    let alive = true;
+    const poll = () => {
+      void desktopBridge
+        .getActivityProactiveSuggestion()
+        .then((s) => {
+          if (alive) setProactiveSug(s);
+        })
+        .catch(() => {});
+    };
+    poll();
+    const id = window.setInterval(poll, 120_000);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, [settings.smartSuggestionsEnabled, effectiveMode]);
+
+  // Sample real system metrics (from Rust's cached snapshot) only while Gaming HUD is active & permitted
+  React.useEffect(() => {
+    if (!showGamingHud || !settings.permissions.systemTelemetry) {
+      setGamingMetrics(null);
+      return;
+    }
+    let alive = true;
+    const poll = () => {
+      void desktopBridge
+        .getLocalDeviceMetrics()
+        .then((m) => {
+          if (!alive) return;
+          setGamingMetrics(m);
+          if (m.gpu?.available && m.gpu.temperatureC != null && m.gpu.temperatureC >= 86) {
+            emitMascotReaction("system.resource_warn", { detail: `GPU at ${Math.round(m.gpu.temperatureC)}°C` });
+          } else if (m.ramPercent >= 94) {
+            emitMascotReaction("system.resource_warn", { detail: `RAM usage at ${Math.round(m.ramPercent)}%` });
+          }
+        })
+        .catch(() => {});
+    };
+    poll();
+    const id = window.setInterval(poll, 2500);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, [showGamingHud, settings.permissions.systemTelemetry]);
+
+  React.useEffect(() => {
+    if (!showGamingHud || !expanded) {
+      return;
+    }
+    let alive = true;
+    const ping = () => {
+      void desktopBridge
+        .aoiPingVps()
+        .then((p) => {
+          if (!alive) return;
+          setVpsPingMs(p.online ? p.latencyMs : null);
+          if (prevVpsOnlineRef.current === true && !p.online) {
+            emitMascotReaction("friday.offline");
+          } else if (prevVpsOnlineRef.current === false && p.online) {
+            emitMascotReaction("friday.reconnected");
+          }
+          prevVpsOnlineRef.current = Boolean(p.online);
+        })
+        .catch(() => {});
+    };
+    ping();
+    const id = window.setInterval(ping, 10_000);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, [showGamingHud, expanded]);
+
+  // Single authoritative mode mutation (no racing double-write with onUpdateSettings!)
+  const applyModeOverride = React.useCallback(
+    (nextMode: "auto" | AdaptiveMode, durationMin = 0) => {
+      if (pendingMode) return;
+      setPendingMode(nextMode);
+      void desktopBridge
+        .setAdaptiveModeOverride(nextMode, durationMin)
+        .then((st) => {
+          setOverlayPolicy(st);
+        })
+        .catch(() => {
+          showToast("Mode change failed", false);
+        })
+        .finally(() => {
+          setPendingMode(null);
+        });
+    },
+    [pendingMode, showToast],
+  );
+
   const collapsedDims = React.useMemo(() => {
     if (voiceBusy && !expanded) {
-      return { width: 214, height: 26, radiusBottom: 13 };
+      return { width: 214, height: isFloating ? 30 : 26, radiusBottom: isFloating ? 15 : 13 };
     }
     if (hudVolume) {
-      return { width: 196, height: 26, radiusBottom: 13 };
+      return { width: 196, height: isFloating ? 30 : 26, radiusBottom: isFloating ? 15 : 13 };
     }
     if (activeNotif) {
       if (activeNotif.reminderId && isUrgentSeverity(activeNotif.severity)) {
         return { width: 326, height: notifSnoozeOpen ? 104 : 80, radiusBottom: 18 };
       }
       return activeNotif.category === "media_track"
-        ? { width: 242, height: 30, radiusBottom: 15 }
+        ? { width: 242, height: isFloating ? 32 : 30, radiusBottom: isFloating ? 16 : 15 }
         : activeNotif.reminderId
           ? { width: 302, height: notifSnoozeOpen ? 98 : 70, radiusBottom: 16 }
-          : { width: 222, height: 28, radiusBottom: 14 };
+          : { width: 222, height: isFloating ? 30 : 28, radiusBottom: isFloating ? 15 : 14 };
     }
     if (hudToast) {
-      return { width: 204, height: 26, radiusBottom: 13 };
+      return { width: 204, height: isFloating ? 30 : 26, radiusBottom: isFloating ? 15 : 13 };
     }
-    if (settings.liveActivityPill && liveActivity) {
-      return { width: 152, height: 22, radiusBottom: 11 };
+    if (showFocusLiveActivity) {
+      return { width: isFloating ? 168 : 152, height: isFloating ? 28 : 22, radiusBottom: isFloating ? 14 : 11 };
+    }
+    if (mascotMsg && !expanded && mascotVisibility !== "hidden" && mascotMsg.compactOnly) {
+      return { width: 320, height: isFloating ? 32 : 30, radiusBottom: isFloating ? 16 : 14 };
+    }
+    if (showGamingHud && !expanded) {
+      return { width: 224, height: isFloating ? 28 : 24, radiusBottom: isFloating ? 14 : 12 };
+    }
+    if (showCollapsedActivity) {
+      return { width: 196, height: isFloating ? 28 : 22, radiusBottom: isFloating ? 14 : 11 };
+    }
+    if (mascotMsg && !expanded && mascotVisibility !== "hidden") {
+      return { width: 334, height: 74, radiusBottom: 14 };
+    }
+    if (settings.notchLocked) {
+      return { width: 98, height: isFloating ? 28 : 20, radiusBottom: isFloating ? 14 : 10 };
+    }
+    if (isFloating) {
+      return FLOATING_COMPACT_DIMS;
     }
     if (compactActive || !settings.minimalNotch) {
       return { width: 184, height: 26, radiusBottom: 13 };
     }
     return COLLAPSED_DIMS;
   }, [
+    isFloating,
     voiceBusy,
     expanded,
     settings.minimalNotch,
-    settings.liveActivityPill,
-    liveActivity,
+    settings.notchLocked,
+    showFocusLiveActivity,
+    showGamingHud,
+    showCollapsedActivity,
     hudToast,
     hudVolume,
     activeNotif,
     notifSnoozeOpen,
     compactActive,
+    mascotMsg,
+    mascotVisibility,
   ]);
 
   const targetDims = React.useMemo(
-    () =>
-      expanded
-        ? getTargetExpandedDimensions(activeTab, { chatOpen, lyricsOpen })
-        : collapsedDims,
-    [expanded, activeTab, chatOpen, lyricsOpen, collapsedDims],
+    () => {
+      if (expanded && quickCaptureOpen && !chatOpen) {
+        return { width: 416, height: 238, radiusBottom: 18 };
+      }
+      return expanded
+        ? getTargetExpandedDimensions(activeTab, {
+            chatOpen,
+            lyricsOpen,
+            contextStripRows,
+            mascotBubbleOpen: Boolean(mascotMsg && !chatOpen && !voiceBusy && mascotVisibility !== "hidden"),
+          })
+        : collapsedDims;
+    },
+    [expanded, quickCaptureOpen, activeTab, chatOpen, lyricsOpen, contextStripRows, collapsedDims, mascotMsg, voiceBusy, mascotVisibility],
   );
 
   React.useEffect(() => {
@@ -411,25 +1047,97 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
             modules.device = {
               deviceName: d.deviceName,
               cpuPercent: Math.round(d.cpuPercent),
+              cpuFreqMhz: d.cpuFreqMhz ?? null,
               ramUsedGb: Number(d.ramUsedGb.toFixed(1)),
               ramTotalGb: Number(d.ramTotalGb.toFixed(0)),
               gpuName: d.gpu.available ? d.gpu.name : null,
               gpuPercent: d.gpu.utilizationPercent != null ? Math.round(d.gpu.utilizationPercent) : null,
+              gpuClockMhz: d.gpu.clockMhz ?? null,
+              gpuTempC: d.gpu.temperatureC != null ? Math.round(d.gpu.temperatureC) : null,
               batteryPresent: d.battery.present,
               batteryPercent: d.battery.percent ?? null,
               acOnline: !d.battery.present || d.battery.charging,
             };
+            const curPol = overlayPolicyRef.current;
+            if (curPol.gameModeActive) {
+              const gp = matchGameProfile(curPol.foregroundExe, latestSettingsRef.current.gameProfiles);
+              modules.game = {
+                active: true,
+                name: gp?.displayName || curPol.appDisplayName || curPol.foregroundExe || "Game",
+                fps: null,
+                fpsProvider: "unavailable",
+                gpuTempC: d.gpu.temperatureC != null ? Math.round(d.gpu.temperatureC) : null,
+                gpuClockMhz: d.gpu.clockMhz ?? null,
+                vramUsedMb: d.gpu.memoryUsedMb ?? null,
+                cpuFreqMhz: d.cpuFreqMhz ?? null,
+              };
+            }
           }
         }
 
-        // Canonical local water summary (metadata only)
+        // Sanitized live activity & focus metadata + secondary monitor apps (zero raw titles/paths/clipboard!)
+        const polNow = overlayPolicyRef.current;
+        let sessionSec = 0;
+        let visibleOtherMonitors: Array<{ displayName: string; monitorLabel: string }> = [];
         try {
-          const rawW = localStorage.getItem("friday.desktop.waterlogs.v2");
-          const logs = rawW ? (JSON.parse(rawW) as Array<{ ml: number }>) : [];
-          const intakeMl = logs.reduce((s, x) => s + (Number(x.ml) || 0), 0);
-          const today = new Date().toISOString().slice(0, 10);
-          modules.water = { date: today, intakeMl, goalMl: settings.waterGoalMl };
+          const [actLive, wsSnap] = await Promise.all([
+            desktopBridge.getActivityLiveStatus(),
+            desktopBridge.getWorkspaceSnapshot(),
+          ]);
+          sessionSec = actLive.currentSessionSec || 0;
+          const seenOther = new Set<string>();
+          for (const w of wsSnap.visibleOtherMonitors ?? []) {
+            const dn = (w.displayName || "").replace(/\.exe$/i, "").trim();
+            if (!dn || /^(friday|friday desktop)$/i.test(dn)) continue;
+            const ml = (w.monitorLabel || "Other display").trim();
+            const key = `${ml}::${dn.toLowerCase()}`;
+            if (seenOther.has(key)) continue;
+            seenOther.add(key);
+            visibleOtherMonitors.push({ displayName: dn, monitorLabel: ml });
+            if (visibleOtherMonitors.length >= 4) break;
+          }
+        } catch {}
+        modules.activity = {
+          currentApp: polNow.appDisplayName || "",
+          activeMode: polNow.activeMode || "idle",
+          category: polNow.activityCategory || "unknown",
+          sessionSec,
+          visibleOtherMonitors,
+        };
+        try {
+          modules.pendingCapturesCount = await desktopBridge.getPendingCaptureCount();
+        } catch {}
+        capabilities.push("quick_capture");
+
+        // Canonical local water summary + Prayer celestial metadata (metadata only, local YYYY-MM-DD LWW-safe)
+        let localWaterUpdatedAt = 0;
+        let localTodayKey = getLocalDateKey();
+        try {
+          const ledger = loadWaterLedger(localTodayKey);
+          const intakeMl = getTotalWaterMl(ledger);
+          localWaterUpdatedAt = Number(ledger.updatedAt || 0);
+          modules.water = {
+            date: localTodayKey,
+            intakeMl,
+            goalMl: latestSettingsRef.current.waterGoalMl,
+            updatedAt: localWaterUpdatedAt,
+          };
           capabilities.push("water.tracking");
+        } catch {}
+
+        try {
+          const cel = computeCelestialState(new Date(), latestSettingsRef.current.prayerShiftMin || 0);
+          modules.prayer = {
+            city: latestSettingsRef.current.prayerCity || "Bekasi",
+            phase: cel.phase,
+            phaseLabel: cel.phaseLabel,
+            nextPrayer: cel.next.name,
+            nextTime: cel.next.time,
+            countdown: cel.next.countdown,
+            shiftMin: latestSettingsRef.current.prayerShiftMin || 0,
+            isNight: cel.isNight,
+          };
+          capabilities.push("prayer.schedule");
         } catch {}
 
         // Shelf & Clipboard METADATA ONLY (never raw clipboard text or file bytes!)
@@ -450,13 +1158,64 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
           latestKind: "private",
         };
 
-        await desktopBridge.aoiPost("/api/desktop/context", {
+        const syncResp = await desktopBridge.aoiPost<{
+          ok?: boolean;
+          desktop?: {
+            water?: {
+              date?: string;
+              intakeMl?: number;
+              goalMl?: number;
+              entries?: Array<{ id: string; ml: number; time: string }>;
+              updatedAt?: number;
+            };
+            preferences?: {
+              waterGoalMl?: number;
+              waterBottleMl?: number;
+              waterReminders?: boolean;
+              prayerCity?: string;
+              prayerShiftMin?: number;
+              weatherLocation?: string;
+              updatedAt?: number;
+            };
+          };
+        }>("/api/desktop/context", {
           deviceId: (modules.device as { deviceName?: string } | undefined)?.deviceName || "windows-desktop",
           interfaceType: settings.mascotDetached ? "friday_desktop" : "friday_notch",
           capabilities,
           permissions: settings.permissions,
           modules,
         });
+
+        // Reconcile newer server water changes (e.g. logged from AOI Web or another device)
+        const sw = syncResp?.desktop?.water;
+        if (sw && sw.date === localTodayKey && Number(sw.updatedAt || 0) > localWaterUpdatedAt && Array.isArray(sw.entries)) {
+          saveWaterLedger({
+            date: localTodayKey,
+            entries: sw.entries,
+            updatedAt: Number(sw.updatedAt),
+          });
+          window.dispatchEvent(new Event("friday-water-synced"));
+        }
+
+        // Reconcile newer server shared preferences (only when strictly newer than last applied)
+        const sp = syncResp?.desktop?.preferences;
+        const lastPrefTs = Number(localStorage.getItem("friday.desktop.prefsUpdatedAt") || "0");
+        if (sp && Number(sp.updatedAt || 0) > lastPrefTs) {
+          const cur = latestSettingsRef.current;
+          const next = {
+            ...cur,
+            ...(typeof sp.waterGoalMl === "number" ? { waterGoalMl: sp.waterGoalMl } : {}),
+            ...(typeof sp.waterBottleMl === "number" ? { waterBottleMl: sp.waterBottleMl } : {}),
+            ...(typeof sp.waterReminders === "boolean" ? { waterReminders: sp.waterReminders } : {}),
+            ...(typeof sp.prayerCity === "string" && sp.prayerCity ? { prayerCity: sp.prayerCity } : {}),
+            ...(typeof sp.prayerShiftMin === "number" ? { prayerShiftMin: sp.prayerShiftMin } : {}),
+            ...(typeof sp.weatherLocation === "string" && sp.weatherLocation ? { weatherLocation: sp.weatherLocation } : {}),
+          };
+          try {
+            localStorage.setItem("friday.desktop.prefsUpdatedAt", String(sp.updatedAt));
+          } catch {}
+          onUpdateSettingsRef.current(next);
+        }
       } catch {
         // Offline-safe: never disturb UI when VPS is unreachable
       }
@@ -485,6 +1244,7 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
     let unlistenNotify = () => {};
     let unlistenVol = () => {};
     let unlistenHotkey = () => {};
+    let unlistenCapture = () => {};
     let unlistenVoicePtt = () => {};
     let unlistenOverlay = () => {};
     void desktopBridge.getOverlayState().then(setOverlayPolicy).catch(() => {});
@@ -543,6 +1303,7 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
       });
     void desktopBridge
       .listen<boolean>("island-quick-launch", () => {
+        setQuickCaptureOpen(false);
         setActiveTab("launcher");
         setIslandState("expanded");
         setExpression("curious");
@@ -550,6 +1311,16 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
       })
       .then((fn) => {
         unlistenHotkey = fn;
+      });
+    void desktopBridge
+      .listen<boolean>("island-quick-capture", () => {
+        setQuickCaptureOpen(true);
+        setIslandState("expanded");
+        setExpression("listening");
+        playFridaySfx("confirm_soft", settings.soundEnabled, settings.soundVolume);
+      })
+      .then((fn) => {
+        unlistenCapture = fn;
       });
     void desktopBridge
       .listen<{ title: string; category: string }>("active-window-context", (ctx) => {
@@ -628,9 +1399,11 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
     }, 1000);
     const onOnline = () => {
       if (settings.hudWifi) showToast("Wi-Fi Connected", false);
+      emitMascotReaction("friday.reconnected");
     };
     const onOffline = () => {
       if (settings.hudWifi) showToast("Network Offline", false);
+      emitMascotReaction("friday.offline");
     };
     window.addEventListener("friday-notify", onNotify);
     window.addEventListener("friday-typed-notify", onTypedNotify);
@@ -645,6 +1418,7 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
       unlistenNotify();
       unlistenVol();
       unlistenHotkey();
+      unlistenCapture();
       unlistenVoicePtt();
       unlistenOverlay();
       unlistenCtx();
@@ -1007,13 +1781,21 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
   }, []);
 
   const updateHitbox = React.useCallback((w: number, h: number, isPinned: boolean) => {
-    // 24px horizontal room for the two 12px concave top-edge notch ears, scaled by notchScale
-    const hitW = Math.round((w + 24) * scaleFactor);
-    const hitH = Math.round((h + (settings.notchStyle === "floating" ? 10 : 0)) * scaleFactor);
-    if (lastWinSizeRef.current.w === hitW && lastWinSizeRef.current.h === hitH) return;
-    lastWinSizeRef.current = { w: hitW, h: hitH };
-    void desktopBridge.setIslandGeometry(hitW, hitH, isPinned);
-  }, [scaleFactor, settings.notchStyle]);
+    // 24px horizontal room for the two 12px concave ears in Classic mode only;
+    // Floating mode has no ears and passes its top offset so the gap above stays click-through.
+    const hitW = Math.round((w + (isFloating ? 0 : 24)) * scaleFactor);
+    const hitH = Math.round(h * scaleFactor);
+    const topOff = floatingTopOffset;
+    if (
+      lastWinSizeRef.current.w === hitW &&
+      lastWinSizeRef.current.h === hitH &&
+      lastWinSizeRef.current.top === topOff
+    ) {
+      return;
+    }
+    lastWinSizeRef.current = { w: hitW, h: hitH, top: topOff };
+    void desktopBridge.setIslandGeometry(hitW, hitH, isPinned, topOff);
+  }, [scaleFactor, isFloating, floatingTopOffset]);
 
   // Pure GPU-composited CSS spring morph inside the FIXED transparent canvas (ZERO Win32 HWND resize!)
   React.useEffect(() => {
@@ -1157,8 +1939,15 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
       shrinkWindowRef.current = null;
     }
     if (settings.openTrigger === "click" && !expanded) return;
-    // Do not auto-expand while an actionable reminder toast is active so the user can click Ack/+15m cleanly
-    if (!expanded && (activeNotifRef.current?.reminderId || activeNotifRef.current?.taskId)) return;
+    // Do not auto-expand while an actionable reminder toast or speech bubble is active so clicks stay steady
+    if (
+      !expanded &&
+      (activeNotifRef.current?.reminderId ||
+        activeNotifRef.current?.taskId ||
+        (mascotMsgRef.current && getMascotVisibility(latestSettingsRef.current) !== "hidden"))
+    ) {
+      return;
+    }
     setIslandState((s) => transitionIslandState(s, { type: "POINTER_ENTER" }));
     const delay = Math.min(settings.hoverExpandDelayMs || MOTION_TIMING.hoverEnterDelayMs, 55);
     hoverTimerRef.current = window.setTimeout(() => {
@@ -1213,27 +2002,139 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
     }
   };
 
-  const handleMascotPointerUp = () => {
-    if (!dragStartRef.current) return;
+  const handleMascotPointerUp = (e: React.PointerEvent) => {
+    const start = dragStartRef.current;
+    if (!start) return;
+    const dist = Math.hypot(e.clientX - start.x, e.clientY - start.y);
     dragStartRef.current = null;
     setPullStretch(0);
     setExpression("neutral");
     setIslandState((s) => transitionIslandState(s, { type: "CANCEL_DETACH" }));
+    if (dist < 6 && e.button === 0) {
+      setMascotMenuOpen((o) => !o);
+    }
   };
+
+  const handleMascotAction = React.useCallback(
+    (kind: MascotActionKind, msg: MascotMessageItem) => {
+      dismissMascotMsg();
+      if (kind === "open_chat") {
+        setIslandState((s) => transitionIslandState(s, { type: "OPEN_CHAT" }));
+      } else if (kind === "open_activity") {
+        setIslandState("expanded");
+        selectTab("activity");
+      } else if (kind === "open_focus") {
+        setIslandState("expanded");
+        selectTab("focus");
+      } else if (kind === "open_todo") {
+        setIslandState("expanded");
+        selectTab("todo");
+      } else if (kind === "open_device") {
+        setIslandState("expanded");
+        selectTab("device");
+      } else if (kind === "open_settings_mascot") {
+        void desktopBridge.openSettingsWindow("mascot");
+      } else if (kind === "take_break") {
+        breakCtrlRef.current.resetBreak();
+        setIslandState("expanded");
+        selectTab("focus");
+      }
+      if (msg.eventId === "activity.break_gentle" || msg.eventId === "activity.break_strong") {
+        breakCtrlRef.current.dismiss(overlayPolicyRef.current.foregroundExe || "app", msg.eventId === "activity.break_strong" ? "strong" : "gentle");
+      }
+    },
+    [dismissMascotMsg, selectTab],
+  );
+
+  const handleMascotSnooze = React.useCallback(
+    (minutes: number) => {
+      breakCtrlRef.current.snooze(minutes);
+      dismissMascotMsg();
+      showToast(`Break reminders snoozed ${minutes}m`, false);
+    },
+    [dismissMascotMsg, showToast],
+  );
+
+  const handleQuickPanelAction = React.useCallback(
+    (action: "chat" | "focus" | "activity" | "snooze_break" | "wave" | "settings" | "hide") => {
+      setMascotMenuOpen(false);
+      if (action === "chat") {
+        setIslandState((s) => transitionIslandState(s, { type: "OPEN_CHAT" }));
+      } else if (action === "focus") {
+        selectTab("focus");
+      } else if (action === "activity") {
+        selectTab("activity");
+      } else if (action === "snooze_break") {
+        breakCtrlRef.current.snooze(settings.mascotBreakSnoozeMin ?? 15);
+        showToast(`Break reminders snoozed ${settings.mascotBreakSnoozeMin ?? 15}m`, false);
+      } else if (action === "wave") {
+        greetingMachineRef.current.transition({
+          type: "explicit_wave",
+          nowMs: Date.now(),
+          localDateKey: getLocalDateKey(),
+        });
+        emitMascotReaction("mascot.peek", {}, { text: "Hey! Ready whenever you are." }, { force: true, allowInQuiet: true });
+        setMascotPose("greeting");
+      } else if (action === "settings") {
+        void desktopBridge.openSettingsWindow("mascot");
+      } else if (action === "hide") {
+        emitMascotReaction("mascot.goodbye", {}, undefined, { force: true, allowInQuiet: true });
+        window.setTimeout(() => {
+          onUpdateSettingsRef.current({
+            ...latestSettingsRef.current,
+            mascotVisibility: "hidden",
+            showMascotInNotch: false,
+          });
+        }, 750);
+      }
+    },
+    [selectTab, settings.mascotBreakSnoozeMin, showToast, emitMascotReaction],
+  );
 
   const visualDims =
     motionPhase === "expanded" || motionPhase === "expanding"
       ? targetDims
       : collapsedDims;
   const showExpandedContent = expanded && motionPhase !== "collapsing";
-  const isFloating = settings.notchStyle === "floating";
+  const collapsedBubbleAuto = Boolean(
+    !showExpandedContent &&
+      !voiceBusy &&
+      !hudVolume &&
+      !activeNotif &&
+      !hudToast &&
+      !showFocusLiveActivity &&
+      !showGamingHud &&
+      !showCollapsedActivity &&
+      mascotMsg &&
+      mascotVisibility !== "hidden" &&
+      !mascotMsg.compactOnly,
+  );
   const earSize = showExpandedContent
     ? 12
-    : hudVolume || activeNotif || hudToast || compactActive || !settings.minimalNotch
-      ? 8
-      : settings.liveActivityPill && liveActivity
-        ? 6
-        : 4;
+    : collapsedBubbleAuto
+      ? 10
+      : hudVolume || activeNotif || hudToast || showGamingHud || compactActive || !settings.minimalNotch
+        ? 8
+        : showFocusLiveActivity
+          ? 6
+          : 4;
+
+  // Sync Win32 transparent hitbox to the exact content-driven speech bubble dimensions
+  React.useEffect(() => {
+    if (!collapsedBubbleAuto) return;
+    const el = shellRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const sync = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        updateHitbox(Math.ceil(rect.width), Math.ceil(rect.height), false);
+      }
+    };
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [collapsedBubbleAuto, mascotMsg?.id, updateHitbox]);
   const activeTabMeta = visibleTabs.find((t) => t.id === activeTab);
 
   const handleWheelSwitch = (e: React.WheelEvent) => {
@@ -1294,15 +2195,29 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
         }
       }}
       onPointerMove={(e) => {
+        if (!expanded || mascotVisibility === "hidden" || settings.mascotPaused) return;
+        const now = performance.now();
+        if (now - gazeLastTsRef.current < 80) return;
         const rect = e.currentTarget.getBoundingClientRect();
         const nx = ((e.clientX - rect.left) / Math.max(1, rect.width)) * 2 - 1;
         const ny = ((e.clientY - rect.top) / Math.max(1, rect.height)) * 2 - 1;
+        if (
+          Math.abs(nx - gazeLastValRef.current.x) < 0.08 &&
+          Math.abs(ny - gazeLastValRef.current.y) < 0.08
+        ) {
+          return;
+        }
+        gazeLastTsRef.current = now;
+        gazeLastValRef.current = { x: nx, y: ny };
         setGaze({ x: nx, y: ny });
       }}
     >
       <div
         className={`fd-notch-assembly ${isFloating ? "floating" : ""}`}
-        style={scaleFactor !== 1 ? { transform: `scale(${scaleFactor})`, transformOrigin: "top center" } : undefined}
+        style={{
+          ...(isFloating ? { ["--fd-floating-offset" as string]: `${floatingTopOffset}px` } : {}),
+          ...(scaleFactor !== 1 ? { transform: `scale(${scaleFactor})`, transformOrigin: "top center" } : {}),
+        }}
       >
         {/* Left concave top-bezel liquid ear (sized to match pill straight edge -> zero corner spike!) */}
         {!isFloating && (
@@ -1313,26 +2228,59 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
             viewBox="0 0 12 12"
             aria-hidden="true"
           >
-            <path d="M 0 0 L 12 0 L 12 12 A 12 12 0 0 0 0 0 Z" fill="#000000" />
+            <path d="M 0 0 L 12 0 L 12 12 A 12 12 0 0 0 0 0 Z" fill={earColor} />
           </svg>
         )}
 
         {/* Jet-black morphing Island surface */}
         <div
-          className={`fd-island-shell ${expanded ? "expanded" : "collapsed"} phase-${motionPhase} ${
+          ref={shellRef}
+          data-adaptive-mode={effectiveMode}
+          className={`fd-island-shell ${expanded ? "expanded" : "collapsed"} ${collapsedBubbleAuto ? "mascot-auto" : ""} phase-${motionPhase} ${
             dockIncoming ? "dock-ready" : ""
           } ${isFloating ? "floating" : ""} ${settings.animationSpeed === "fast" ? "speed-fast" : ""} ${
-            settings.reducedMotion ? "reduced" : ""
+            settings.reducedMotion
+              ? "reduced"
+              : settings.notchAnimationIntensity === "minimal"
+                ? "anim-minimal"
+                : settings.notchAnimationIntensity === "expressive"
+                  ? "anim-expressive"
+                  : ""
           }`}
           onWheel={handleWheelSwitch}
-          style={{
-            width: `${dockIncoming && !expanded ? 156 : visualDims.width}px`,
-            height: `${dockIncoming && !expanded ? 22 : visualDims.height}px`,
-            borderTopLeftRadius: isFloating ? `${expanded ? 20 : 999}px` : "0px",
-            borderTopRightRadius: isFloating ? `${expanded ? 20 : 999}px` : "0px",
-            borderBottomLeftRadius: `${dockIncoming && !expanded ? 14 : visualDims.radiusBottom}px`,
-            borderBottomRightRadius: `${dockIncoming && !expanded ? 14 : visualDims.radiusBottom}px`,
-          }}
+          style={(() => {
+            const bottomRadius = dockIncoming && !expanded
+              ? isFloating ? 15 : 14
+              : collapsedBubbleAuto
+                ? 14
+                : expanded && isFloating
+                  ? FLOATING_EXPANDED_RADIUS
+                  : visualDims.radiusBottom;
+            // In Floating Mode all four corners MUST match (never mix 999px top with
+            // 15px bottom — CSS proportionally clamps both and flattens the bottom!).
+            const topRadius = isFloating
+              ? expanded
+                ? FLOATING_EXPANDED_RADIUS
+                : collapsedBubbleAuto
+                  ? 14
+                  : dockIncoming
+                    ? 15
+                    : Math.min(visualDims.radiusBottom, Math.round(visualDims.height / 2))
+              : 0;
+            return {
+              ["--fd-mode-accent" as string]: modeAccent,
+              width: collapsedBubbleAuto
+                ? undefined
+                : `${dockIncoming && !expanded ? (isFloating ? 158 : 156) : visualDims.width}px`,
+              height: collapsedBubbleAuto
+                ? undefined
+                : `${dockIncoming && !expanded ? (isFloating ? 30 : 22) : visualDims.height}px`,
+              borderTopLeftRadius: `${topRadius}px`,
+              borderTopRightRadius: `${topRadius}px`,
+              borderBottomLeftRadius: `${bottomRadius}px`,
+              borderBottomRightRadius: `${bottomRadius}px`,
+            };
+          })()}
         >
           {/* Idle state: Volume HUD -> Toast -> Smart Live Activity -> Clock Pill -> Quiet Minimal Lip */}
           {!showExpandedContent && (
@@ -1624,10 +2572,80 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
                 <span className="fd-status-dot online" />
                 <span className="fd-truncate">{hudToast}</span>
               </div>
-            ) : settings.liveActivityPill && liveActivity ? (
+            ) : showFocusLiveActivity ? (
               <div className="fd-idle-pill-meta fd-live-activity">
-                <span className="fd-status-dot online" />
+                <span className="fd-mode-dot" />
                 <span className="fd-truncate">{liveActivity}</span>
+              </div>
+            ) : mascotMsg && mascotVisibility !== "hidden" && mascotMsg.compactOnly ? (
+              <MascotSpeechBubble
+                message={mascotMsg}
+                settings={settings}
+                queueCount={mascotQueueCount}
+                attachedPose={false}
+                onAction={handleMascotAction}
+                onSnooze={handleMascotSnooze}
+                onDismiss={dismissMascotMsg}
+                onTypingChange={setMascotTyping}
+              />
+            ) : showGamingHud ? (
+              <div className="fd-idle-game-pill">
+                <span className="fd-mode-dot" />
+                <span className="fd-truncate" style={{ maxWidth: 102 }}>
+                  {matchedGameProfile?.displayName || overlayPolicy.appDisplayName || "Game"}
+                </span>
+                {gamingMetrics ? (
+                  <span className="meta">
+                    {(matchedGameProfile ? matchedGameProfile.showCpu : true) ? `C${Math.round(gamingMetrics.cpuPercent)}%` : ""}
+                    {(matchedGameProfile ? matchedGameProfile.showGpu : true) && gamingMetrics.gpu.available && gamingMetrics.gpu.utilizationPercent != null
+                      ? ` G${Math.round(gamingMetrics.gpu.utilizationPercent)}%`
+                      : ""}
+                  </span>
+                ) : null}
+              </div>
+            ) : showCollapsedActivity ? (
+              <div className="fd-idle-pill-meta fd-live-activity">
+                <span className="fd-mode-dot" />
+                <span className="fd-truncate" style={{ maxWidth: 120 }}>{cleanAppName}</span>
+                {liveAppSec >= 60 && (
+                  <span style={{ fontFamily: "var(--font-mono)", opacity: 0.78 }}>
+                    {Math.floor(liveAppSec / 60)}m
+                  </span>
+                )}
+              </div>
+            ) : mascotMsg && mascotVisibility !== "hidden" ? (
+              <MascotSpeechBubble
+                message={mascotMsg}
+                settings={settings}
+                queueCount={mascotQueueCount}
+                attachedPose={!mascotMsg.compactOnly}
+                onAction={handleMascotAction}
+                onSnooze={handleMascotSnooze}
+                onDismiss={dismissMascotMsg}
+                onTypingChange={setMascotTyping}
+              />
+            ) : settings.notchLocked ? (
+              <div className="fd-lock-pill" title="Interaction locked — unlock from Tray or Settings → Modes & Game">
+                <Lock size={10} />
+                <span>Locked</span>
+              </div>
+            ) : isFloating ? (
+              <div className="fd-floating-pill">
+                <div className="fd-floating-pill-left">
+                  {mediaPlaying ? (
+                    <div className="fd-eq-bars fd-eq-mini" aria-hidden="true">
+                      <span />
+                      <span />
+                      <span />
+                    </div>
+                  ) : (
+                    <span className="fd-mode-dot" aria-hidden="true" />
+                  )}
+                  <span className="fd-floating-pill-label">
+                    {effectiveMode === "idle" ? "Friday" : modeTheme.shortLabel}
+                  </span>
+                </div>
+                <strong className="fd-notch-time">{clock.time}</strong>
               </div>
             ) : compactActive || !settings.minimalNotch ? (
               <div className="fd-idle-pill-meta fd-compact-activity">
@@ -1656,25 +2674,51 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
                 <strong className="fd-notch-time">{clock.time}</strong>
               </div>
             ) : (
-              <div className={`fd-idle-grip ${dockIncoming ? "dock-ready" : ""}`} aria-hidden="true" />
+              <div className={`fd-idle-grip ${dockIncoming ? "dock-ready" : ""} ${effectiveMode === "focus" ? "fd-idle-focus-sliver" : ""}`} aria-hidden="true" />
             )
           )}
 
           {/* Expanded Top Bar: appears only on hover/expand */}
           {showExpandedContent && (
             <div className="fd-island-topbar">
-              <div className="fd-topbar-left">
-                {settings.showMascotInNotch && (
+              <div className="fd-topbar-left" style={{ position: "relative" }}>
+                {mascotVisibility !== "hidden" &&
+                  (mascotVisibility === "always" || mascotMsg !== null || mascotPose !== "idle" || mascotMenuOpen) && (
                   <div
                     className={`fd-notch-mascot-slot ${settings.mascotDetached ? "detached" : "grabbable"}`}
+                    role="button"
+                    tabIndex={0}
+                    aria-label="Friday companion menu"
                     onPointerDown={handleMascotPointerDown}
                     onPointerMove={handleMascotPointerMove}
                     onPointerUp={handleMascotPointerUp}
                     onPointerCancel={handleMascotPointerUp}
+                    onPointerEnter={() => {
+                      if (settings.mascotHoverReactions && !settings.mascotPaused && mascotPose === "idle") {
+                        setMascotPose("wave");
+                        setExpression("happy");
+                      }
+                    }}
+                    onPointerLeave={() => {
+                      if (settings.mascotHoverReactions && mascotPose === "wave") {
+                        setMascotPose("idle");
+                        setExpression("neutral");
+                      }
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setMascotMenuOpen((o) => !o);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        setMascotMenuOpen((o) => !o);
+                      }
+                    }}
                     title={
                       settings.mascotDetached
                         ? "Friday is floating on your desktop"
-                        : "Press & drag Friday out of the notch"
+                        : "Click for quick menu · Drag out to detach"
                     }
                   >
                     {settings.mascotDetached ? (
@@ -1683,15 +2727,27 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
                       <Friday2DRig
                         size={24}
                         compact
+                        pose={mascotTyping ? "talking" : mascotPose}
                         expression={expression}
                         gazeX={gaze.x}
                         gazeY={gaze.y}
                         pullStretch={pullStretch}
-                        paused={settings.mascotPaused}
+                        paused={settings.mascotPaused || settings.mascotIdleAnimations === false}
+                        hidden={false}
                         reducedMotion={settings.reducedMotion}
+                        intensity={settings.notchAnimationIntensity || "balanced"}
                       />
                     )}
                   </div>
+                )}
+                {mascotMenuOpen && (
+                  <MascotQuickPanel
+                    moodLabel={mascotPose === "idle" ? expression : mascotPose}
+                    modeLabel={modeTheme.shortLabel}
+                    continuousLabel={liveAppSec >= 60 ? formatMinutesLabel(liveAppSec / 60) : ""}
+                    onAction={handleQuickPanelAction}
+                    onClose={() => setMascotMenuOpen(false)}
+                  />
                 )}
                 <span className="fd-module-heading">
                   {chatOpen ? "Friday" : activeTabMeta?.label || "Friday"}
@@ -1700,20 +2756,18 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
 
               {settings.showDateTime && (
                 <div className="fd-notch-center-meta">
-                  {settings.ringMode !== "off" && (
+                  {settings.ringMode !== "off" && settings.ringMode !== "auto" && (
                     <span
                       className="fd-ring-indicator"
                       style={
                         settings.ringMode === "water"
-                          ? { borderColor: "#1e3a5f", borderTopColor: "#38bdf8", borderRightColor: "#38bdf8" }
-                          : settings.ringMode === "todo"
-                            ? { borderColor: "#3b2f16", borderTopColor: "#f59e0b", borderRightColor: "#f59e0b" }
-                            : undefined
+                          ? { borderColor: "#1e3a5f", borderTopColor: "#6b93c8", borderRightColor: "#6b93c8" }
+                          : { borderColor: "#3b2f16", borderTopColor: "#d49b4f", borderRightColor: "#d49b4f" }
                       }
                       aria-hidden="true"
                     />
                   )}
-                  <span className="fd-notch-date">{clock.date}</span>
+                  <span className="fd-notch-date">{clock.date.replace(/\s+\d{4}$/, "")}</span>
                   <strong className="fd-notch-time">{clock.time}</strong>
                 </div>
               )}
@@ -1746,12 +2800,36 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
                 >
                   {settings.permissions.microphone ? <Mic size={13} /> : <MicOff size={13} />}
                 </button>
-                <div className="fd-eq-bars" aria-hidden="true">
-                  <span />
-                  <span />
-                  <span />
-                  <span />
-                </div>
+                {(mediaPlaying || voiceSnap.state === "speaking") && (
+                  <div className="fd-eq-bars" aria-hidden="true">
+                    <span />
+                    <span />
+                    <span />
+                    <span />
+                  </div>
+                )}
+                <button
+                  type="button"
+                  className={`fd-icon-btn ${quickCaptureOpen ? "active" : ""}`}
+                  onClick={() => setQuickCaptureOpen((o) => !o)}
+                  title="Quick Capture (Alt+Shift+C)"
+                  aria-label="Open Quick Capture"
+                >
+                  <Plus size={13} />
+                </button>
+                <button
+                  type="button"
+                  className={`fd-icon-btn ${activeTab === "shelf" && !quickCaptureOpen ? "active" : ""}`}
+                  onClick={() => {
+                    setQuickCaptureOpen(false);
+                    selectTab("shelf");
+                    setIslandState("expanded");
+                  }}
+                  title="Smart Clipboard & Beam"
+                  aria-label="Open Clipboard"
+                >
+                  <Clipboard size={12} />
+                </button>
                 <button
                   type="button"
                   className="fd-icon-btn"
@@ -1759,7 +2837,20 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
                   title="Open Friday Settings"
                   aria-label="Open Friday Settings"
                 >
-                  <Settings size={14} />
+                  <Settings size={13} />
+                </button>
+                <button
+                  type="button"
+                  className={`fd-icon-btn ${settings.notchLocked ? "active" : ""}`}
+                  onClick={() => {
+                    void desktopBridge.setNotchLocked(!settings.notchLocked).catch(() => {
+                      showToast("Lock toggle failed", false);
+                    });
+                  }}
+                  title="Lock Interaction (Click-Through — unlock from Tray or Settings)"
+                  aria-label="Lock Notch Interaction"
+                >
+                  <Lock size={13} />
                 </button>
                 <button
                   type="button"
@@ -1771,7 +2862,7 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
                   title={pinned ? "Unpin Island" : "Pin Island open"}
                   aria-label={pinned ? "Unpin Island" : "Pin Island open"}
                 >
-                  {pinned ? <PinOff size={14} /> : <Pin size={14} />}
+                  {pinned ? <PinOff size={13} /> : <Pin size={13} />}
                 </button>
               </div>
             </div>
@@ -2063,9 +3154,213 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
             </div>
           )}
 
-          {/* Staggered Module Stage + Minimal Bottom Dot-Pill Pager */}
-          {showExpandedContent && !chatOpen && !fileDragActive && !fileDropUploading && !voiceBusy && (
+          {/* Quick Capture Overlay Panel (Alt+Shift+C or topbar + button) */}
+          {showExpandedContent && !chatOpen && !fileDragActive && !fileDropUploading && !voiceBusy && quickCaptureOpen && (
+            <div className="fd-island-body visible">
+              <QuickCapturePanel
+                onClose={() => setQuickCaptureOpen(false)}
+                onSyncStateChange={(st) => {
+                  if (st === "working") {
+                    setMascotPose("working");
+                    setExpression("thinking");
+                  } else if (st === "done") {
+                    setMascotPose("happy");
+                    setExpression("happy");
+                    window.setTimeout(() => setMascotPose("idle"), 1600);
+                  } else if (st === "error") {
+                    setMascotPose("error");
+                    setExpression("annoyed");
+                    window.setTimeout(() => setMascotPose("idle"), 1800);
+                  }
+                }}
+              />
+            </div>
+          )}
+
+          {/* Staggered Module Stage + Clean Icon Navigation */}
+          {showExpandedContent && !chatOpen && !fileDragActive && !fileDropUploading && !voiceBusy && !quickCaptureOpen && (
             <div className={`fd-island-body ${motionPhase === "expanded" ? "visible" : "entering"}`}>
+              {mascotMsg && mascotVisibility !== "hidden" && (
+                <MascotSpeechBubble
+                  message={mascotMsg}
+                  settings={settings}
+                  queueCount={mascotQueueCount}
+                  onAction={handleMascotAction}
+                  onSnooze={handleMascotSnooze}
+                  onDismiss={dismissMascotMsg}
+                  onTypingChange={setMascotTyping}
+                />
+              )}
+              {showModeStrip && (
+                <>
+                  <div className="fd-mode-strip">
+                    <div className="fd-mode-strip-left">
+                      <span className="fd-mode-dot" />
+                      <span className="fd-mode-badge">{modeTheme.shortLabel}</span>
+                      {cleanAppName && (
+                        <span className="fd-mode-app">{cleanAppName}</span>
+                      )}
+                      {liveAppSec >= 60 && (
+                        <span className="fd-mode-time">
+                          {liveAppSec >= 3600
+                            ? `${Math.floor(liveAppSec / 3600)}h ${Math.floor((liveAppSec % 3600) / 60)}m`
+                            : `${Math.floor(liveAppSec / 60)}m`}
+                        </span>
+                      )}
+                      {formatOverrideCountdown(overlayPolicy.overrideExpiresSec, Math.floor(Date.now() / 1000)) && (
+                        <span className="fd-mode-time">
+                          {formatOverrideCountdown(overlayPolicy.overrideExpiresSec, Math.floor(Date.now() / 1000))}
+                        </span>
+                      )}
+                    </div>
+                    <div className="fd-mode-switch" role="group" aria-label="Notch mode override">
+                      {(
+                        [
+                          { id: "auto", label: "Auto" },
+                          { id: "focus", label: "Focus" },
+                          { id: "gaming", label: "Game" },
+                        ] as const
+                      ).map((opt) => {
+                        const active =
+                          opt.id === "auto"
+                            ? !overlayPolicy.modeOverride || overlayPolicy.modeOverride === "auto"
+                            : overlayPolicy.modeOverride === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            className={`fd-mode-chip ${active ? "active" : ""}`}
+                            onClick={() => applyModeOverride(opt.id, opt.id === "focus" ? 60 : 0)}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {showGamingHud && (
+                    <div className="fd-gaming-hud-row">
+                      <div className="fd-gaming-metrics" title="Live CPU/GPU/Temp/RAM/VPS ping (FPS hook not supported)">
+                        {settings.permissions.systemTelemetry && gamingMetrics ? (
+                          <>
+                            <span>CPU {Math.round(gamingMetrics.cpuPercent)}%</span>
+                            {gamingMetrics.gpu.available && gamingMetrics.gpu.utilizationPercent != null && (
+                              <>
+                                <span className="sep">·</span>
+                                <span>GPU {Math.round(gamingMetrics.gpu.utilizationPercent)}%</span>
+                              </>
+                            )}
+                            {gamingMetrics.gpu.available && gamingMetrics.gpu.temperatureC != null && (
+                              <>
+                                <span className="sep">·</span>
+                                <span>{Math.round(gamingMetrics.gpu.temperatureC)}°C</span>
+                              </>
+                            )}
+                            <span className="sep">·</span>
+                            <span>RAM {Math.round(gamingMetrics.ramPercent)}%</span>
+                            {vpsPingMs != null && (
+                              <>
+                                <span className="sep">·</span>
+                                <span>{vpsPingMs}ms</span>
+                              </>
+                            )}
+                          </>
+                        ) : (
+                          <span>{settings.permissions.systemTelemetry ? "Sampling telemetry…" : "Telemetry disabled"}</span>
+                        )}
+                      </div>
+                      <div className="fd-suggest-actions">
+                        <button
+                          type="button"
+                          className="fd-text-action"
+                          onClick={() => {
+                            void desktopBridge.toggleSystemMute().then((muted) => {
+                              showToast(muted ? "Audio muted" : "Audio unmuted", false);
+                            }).catch(() => {});
+                          }}
+                        >
+                          Mute
+                        </button>
+                        <button
+                          type="button"
+                          className="fd-text-action"
+                          onClick={() => selectTab("device")}
+                        >
+                          Stats
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {activeSuggestionVisible && overlayPolicy.suggestedMode && suggestionKey && (
+                    <div className="fd-suggest-bar">
+                      <div className="fd-mode-strip-left">
+                        <span className="fd-truncate">{overlayPolicy.suggestedReason}</span>
+                      </div>
+                      <div className="fd-suggest-actions">
+                        <button
+                          type="button"
+                          className="fd-text-action primary"
+                          onClick={() => {
+                            const nextMode = overlayPolicy.suggestedMode!;
+                            applyModeOverride(nextMode, nextMode === "focus" ? 60 : 0);
+                          }}
+                        >
+                          Switch
+                        </button>
+                        <button
+                          type="button"
+                          className="fd-text-action dismiss"
+                          aria-label="Dismiss suggestion"
+                          onClick={() => {
+                            suggestionThrottleRef.current.dismiss(suggestionKey);
+                            setSuggestionTick((t) => t + 1);
+                          }}
+                        >
+                          <X size={11} />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {proactiveVisible && proactiveSug && (
+                    <div className="fd-suggest-bar">
+                      <div className="fd-mode-strip-left">
+                        <span className="fd-truncate">{proactiveSug.title}</span>
+                      </div>
+                      <div className="fd-suggest-actions">
+                        <button
+                          type="button"
+                          className="fd-text-action primary"
+                          onClick={() => {
+                            suggestionThrottleRef.current.dismiss(proactiveSug.id);
+                            setSuggestionTick((t) => t + 1);
+                            if (proactiveSug.kind === "daily_recap" || proactiveSug.kind === "confirm_workflow") {
+                              void desktopBridge.openSettingsWindow("activity");
+                            } else {
+                              selectTab("activity");
+                            }
+                          }}
+                        >
+                          {proactiveSug.actionLabel}
+                        </button>
+                        <button
+                          type="button"
+                          className="fd-text-action dismiss"
+                          aria-label="Dismiss proactive tip"
+                          onClick={() => {
+                            suggestionThrottleRef.current.dismiss(proactiveSug.id);
+                            setSuggestionTick((t) => t + 1);
+                          }}
+                        >
+                          <X size={11} />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </>
+              )}
               <div className="fd-module-stage">
                 <button
                   type="button"
@@ -2115,17 +3410,20 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
                 </button>
               </div>
 
-              {/* Minimal Nusa-style Dot-Pill Page Indicator */}
-              <nav className="fd-dot-pager" aria-label="Friday Island pages">
-                {visibleTabs.map(({ id, label }) => (
+              {/* Icon Navigation Row */}
+              <nav className="fd-icon-nav" aria-label="Friday Island pages">
+                {visibleTabs.map(({ id, label, icon: Icon }) => (
                   <button
                     key={id}
                     type="button"
-                    className={`fd-dot-pill ${activeTab === id ? "active" : ""}`}
+                    className={`fd-icon-nav-btn ${activeTab === id ? "active" : ""}`}
                     onClick={() => selectTab(id)}
                     title={label}
                     aria-label={label}
-                  />
+                    aria-current={activeTab === id ? "page" : undefined}
+                  >
+                    <Icon size={12} />
+                  </button>
                 ))}
               </nav>
             </div>
@@ -2153,7 +3451,7 @@ export function IslandSurface({ settings, onUpdateSettings }: IslandSurfaceProps
             viewBox="0 0 12 12"
             aria-hidden="true"
           >
-            <path d="M 0 0 L 12 0 A 12 12 0 0 0 0 12 Z" fill="#000000" />
+            <path d="M 0 0 L 12 0 A 12 12 0 0 0 0 12 Z" fill={earColor} />
           </svg>
         )}
       </div>

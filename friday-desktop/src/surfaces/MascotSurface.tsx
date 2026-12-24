@@ -3,8 +3,9 @@ import { Home } from "lucide-react";
 import { CompactChat } from "../components/CompactChat";
 import { Friday2DRig } from "../components/Friday2DRig";
 import { desktopBridge } from "../lib/bridge";
+import { poseToDefaultExpression } from "../lib/mascotEngine";
 import { playFridaySfx } from "../lib/sfx";
-import type { DesktopSettings, FridayExpression } from "../types";
+import type { DesktopSettings, FridayExpression, MascotPose } from "../types";
 
 export interface MascotSurfaceProps {
   settings: DesktopSettings;
@@ -16,6 +17,7 @@ export function MascotSurface({ settings }: MascotSurfaceProps) {
   const [chatSize, setChatSize] = React.useState<{ w: number; h: number }>({ w: 390, h: 460 });
   const resizeRef = React.useRef<{ startX: number; startY: number; startW: number; startH: number; raf: boolean } | null>(null);
   const [expression, setExpression] = React.useState<FridayExpression>("happy");
+  const [pose, setPose] = React.useState<MascotPose>("greeting");
   const [hovered, setHovered] = React.useState(false);
   const [gaze, setGaze] = React.useState({ x: 0, y: 0 });
   const [dragging, setDragging] = React.useState(false);
@@ -41,8 +43,30 @@ export function MascotSurface({ settings }: MascotSurfaceProps) {
 
   // Settle greeting expression into neutral shortly after detaching
   React.useEffect(() => {
-    const t = window.setTimeout(() => setExpression("neutral"), 2000);
+    const t = window.setTimeout(() => {
+      setExpression("neutral");
+      setPose("idle");
+    }, 2200);
     return () => window.clearTimeout(t);
+  }, []);
+
+  // Listen for live pose previews from Settings → Mascot & Personality
+  React.useEffect(() => {
+    let unlisten = () => {};
+    void desktopBridge
+      .listen<{ pose?: MascotPose }>("mascot-preview", (payload) => {
+        const nextPose = payload?.pose || "greeting";
+        setPose(nextPose);
+        setExpression(poseToDefaultExpression(nextPose));
+        window.setTimeout(() => {
+          setPose("idle");
+          setExpression("neutral");
+        }, 3200);
+      })
+      .then((fn) => {
+        unlisten = fn;
+      });
+    return () => unlisten();
   }, []);
 
   // Opt-in active app context awareness (coding / media / design / chat)
@@ -270,12 +294,15 @@ export function MascotSurface({ settings }: MascotSurfaceProps) {
       >
         <Friday2DRig
           size={110}
+          pose={pose}
           expression={expression}
           gazeX={gaze.x}
           gazeY={gaze.y}
           pullStretch={dragging ? (nearNotch ? 0.65 : 0.25) : 0}
-          paused={settings.mascotPaused}
+          paused={settings.mascotPaused || settings.mascotIdleAnimations === false}
+          hidden={settings.mascotVisibility === "hidden"}
           reducedMotion={settings.reducedMotion}
+          intensity={settings.notchAnimationIntensity || "balanced"}
         />
 
         {nearNotch && !docking && (

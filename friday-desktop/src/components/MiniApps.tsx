@@ -1,11 +1,11 @@
 import * as React from "react";
 import {
+  Activity,
   AppWindow,
   ArrowDown,
   ArrowUp,
   BatteryCharging,
   Bell,
-  BellOff,
   Bluetooth,
   Cable,
   Check,
@@ -14,6 +14,7 @@ import {
   ChevronRight,
   Clipboard,
   CloudSun,
+  Code2,
   Compass,
   Copy,
   Cpu,
@@ -21,21 +22,23 @@ import {
   Droplets,
   File as FileIcon,
   FolderOpen,
+  Gamepad2,
   HardDrive,
   Laptop,
+  Link2,
   MemoryStick,
   Monitor,
   Moon,
   Pause,
+  Pin,
   Play,
   Plug,
   Plus,
+  Search,
   SlidersHorizontal,
   Sparkles,
+  Star,
   Sun,
-  SunDim,
-  Sunrise,
-  Sunset,
   Timer,
   Trash2,
   Upload,
@@ -53,16 +56,35 @@ import {
   type StoredNotification,
 } from "../lib/notificationBus";
 import { playFridaySfx, soundManager } from "../lib/sfx";
+import { formatMhz, formatSessionDuration, getTempSeverity } from "../lib/gamingProfiles";
+import { computeNextPrayerCountdown, shiftPrayerSchedule } from "../lib/celestial";
+import { getLocalDateKey } from "../lib/greetingMachine";
+import {
+  addWaterEntry,
+  getTotalWaterMl,
+  loadWaterLedger,
+  removeWaterEntry,
+  resetWaterLedger,
+  saveWaterLedger,
+  undoLastWaterEntry,
+  type WaterLedgerState,
+  type WaterLogEntry,
+} from "../lib/waterLedger";
 import type {
+  ClipboardCategory,
   ClipboardEntry,
   DesktopSettings,
   FridayExpression,
+  GamingSessionSummary,
   LocalDeviceMetrics,
   MiniAppId,
   QuickControlsState,
 } from "../types";
+import { ActivityView } from "./ActivityView";
 import { MediaPlayer } from "./MediaPlayer";
+import { PrayerArcWidget } from "./PrayerArcWidget";
 import { QuickLauncher } from "./QuickLauncher";
+import { WaterTrackerWidget } from "./WaterTrackerWidget";
 
 export interface MiniAppsProps {
   activeTab: MiniAppId;
@@ -91,12 +113,6 @@ interface AoiCalendarEvent {
   timeStr: string;
 }
 
-interface WaterLog {
-  id: string;
-  ml: number;
-  time: string;
-}
-
 interface ShelfItem {
   id: string;
   name: string;
@@ -105,18 +121,11 @@ interface ShelfItem {
   syncedBeam?: boolean;
 }
 
-const PRAYER_SCHEDULE_WIB = [
-  { name: "Subuh", time: "04:15" },
-  { name: "Dzuhur", time: "11:51" },
-  { name: "Ashar", time: "15:16" },
-  { name: "Maghrib", time: "18:04" },
-  { name: "Isya", time: "19:19" },
-];
-
 export const MINI_APP_TABS: Array<{ id: MiniAppId; label: string; icon: React.ComponentType<{ size?: number }> }> = [
   { id: "media", label: "Media", icon: Play },
   { id: "controls", label: "Controls", icon: SlidersHorizontal },
   { id: "launcher", label: "Apps", icon: AppWindow },
+  { id: "activity", label: "Activity", icon: Activity },
   { id: "weather", label: "Widgets", icon: CloudSun },
   { id: "todo", label: "TodoList", icon: Check },
   { id: "notifications", label: "Alerts", icon: Bell },
@@ -126,42 +135,6 @@ export const MINI_APP_TABS: Array<{ id: MiniAppId; label: string; icon: React.Co
   { id: "prayer", label: "Prayer", icon: Compass },
   { id: "shelf", label: "Shelf", icon: FolderOpen },
 ];
-
-function shiftPrayerSchedule(shiftMin: number): Array<{ name: string; time: string; totalMin: number }> {
-  return PRAYER_SCHEDULE_WIB.map((p) => {
-    const [hh, mm] = p.time.split(":").map(Number);
-    const shifted = ((hh * 60 + mm + shiftMin) % 1440 + 1440) % 1440;
-    const sh = String(Math.floor(shifted / 60)).padStart(2, "0");
-    const sm = String(shifted % 60).padStart(2, "0");
-    return { name: p.name, time: `${sh}:${sm}`, totalMin: shifted };
-  });
-}
-
-function computeNextPrayerCountdown(
-  now: Date,
-  shiftMin = 0,
-): { name: string; time: string; countdown: string } {
-  const schedule = shiftPrayerSchedule(shiftMin);
-  const curSec = now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds();
-  for (const p of schedule) {
-    const targetSec = p.totalMin * 60;
-    if (targetSec > curSec) {
-      const diff = targetSec - curSec;
-      return {
-        name: p.name,
-        time: p.time,
-        countdown: `${Math.floor(diff / 3600)}h ${Math.floor((diff % 3600) / 60)}m`,
-      };
-    }
-  }
-  const first = schedule[0];
-  const diff = 24 * 3600 - curSec + first.totalMin * 60;
-  return {
-    name: first.name,
-    time: first.time,
-    countdown: `${Math.floor(diff / 3600)}h ${Math.floor((diff % 3600) / 60)}m`,
-  };
-}
 
 function getWeekDays(
   now: Date,
@@ -279,9 +252,11 @@ export function MiniApps({
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
   });
 
-  // ── 1. Local PC Hardware Monitor ─────────────────────────────────────────
+  // ── 1. Local PC Hardware Monitor & Gaming Intelligence ──────────────────
   const [device, setDevice] = React.useState<LocalDeviceMetrics | null>(() => cachedDeviceState);
   const [deviceErr, setDeviceErr] = React.useState<string | null>(null);
+  const [gamingSessionsOpen, setGamingSessionsOpen] = React.useState(false);
+  const [gamingSessions, setGamingSessions] = React.useState<GamingSessionSummary[]>([]);
   React.useEffect(() => {
     const needsDevice =
       activeTab === "device" ||
@@ -507,6 +482,9 @@ export function MiniApps({
           onExpressionChange("excited");
           playFridaySfx("success_bloom", settings.soundEnabled, settings.soundVolume);
           window.dispatchEvent(
+            new CustomEvent("friday-mascot-event", { detail: { eventId: "activity.focus_complete" } }),
+          );
+          window.dispatchEvent(
             new CustomEvent("friday-notify", {
               detail: { title: "Pomodoro complete", body: `${focusPresetMin}m session finished` },
             }),
@@ -519,34 +497,86 @@ export function MiniApps({
     return () => window.clearInterval(id);
   }, [focusRunning, focusPresetMin, onExpressionChange, settings.soundEnabled, settings.soundVolume]);
 
-  // ── 6. Water (smooth intake + once-per-day celebratory burst) ───────────
-  const [waterLogs, setWaterLogs] = React.useState<WaterLog[]>(() => {
-    try {
-      const raw = localStorage.getItem("friday.desktop.waterlogs.v2");
-      return raw ? (JSON.parse(raw) as WaterLog[]) : [];
-    } catch {
-      return [];
-    }
-  });
+  // ── 6. Water (local-date-reset ledger + smooth liquid visualization) ─────
+  const [waterLedger, setWaterLedger] = React.useState<WaterLedgerState>(() => loadWaterLedger());
   const [waterCelebrating, setWaterCelebrating] = React.useState(false);
   const [waterPulse, setWaterPulse] = React.useState(false);
-  const waterMl = waterLogs.reduce((sum, x) => sum + x.ml, 0);
+  const waterPulseTimerRef = React.useRef<number | null>(null);
+  const waterCelebrateTimerRef = React.useRef<number | null>(null);
+  const waterMl = getTotalWaterMl(waterLedger);
 
-  // Sync canonical daily water intake with AOI VPS when Water tab opens
+  React.useEffect(() => {
+    return () => {
+      if (waterPulseTimerRef.current !== null) window.clearTimeout(waterPulseTimerRef.current);
+      if (waterCelebrateTimerRef.current !== null) window.clearTimeout(waterCelebrateTimerRef.current);
+    };
+  }, []);
+
+  const persistAndSyncWater = React.useCallback(
+    (next: WaterLedgerState) => {
+      const stamped: WaterLedgerState = { ...next, updatedAt: next.updatedAt || Date.now() };
+      setWaterLedger(stamped);
+      saveWaterLedger(stamped);
+      void desktopBridge
+        .aoiPost<{
+          ok?: boolean;
+          staleRejected?: boolean;
+          water?: { date?: string; entries?: WaterLogEntry[]; updatedAt?: number };
+        }>("/api/desktop/water", {
+          date: stamped.date,
+          intakeMl: getTotalWaterMl(stamped),
+          goalMl: settings.waterGoalMl,
+          entries: stamped.entries,
+          updatedAt: stamped.updatedAt,
+          source: "desktop",
+        })
+        .then((res) => {
+          if (res?.staleRejected && res.water && res.water.date === getLocalDateKey()) {
+            const remote: WaterLedgerState = {
+              date: res.water.date,
+              entries: Array.isArray(res.water.entries) ? res.water.entries : [],
+              updatedAt: Number(res.water.updatedAt || 0),
+            };
+            setWaterLedger(remote);
+            saveWaterLedger(remote);
+          }
+        })
+        .catch(() => {});
+    },
+    [settings.waterGoalMl],
+  );
+
+  // Sync canonical daily water intake via LWW when Water tab opens or heartbeat reconciles
+  React.useEffect(() => {
+    const onSynced = () => setWaterLedger(loadWaterLedger(getLocalDateKey()));
+    window.addEventListener("friday-water-synced", onSynced);
+    return () => window.removeEventListener("friday-water-synced", onSynced);
+  }, []);
+
   React.useEffect(() => {
     if (activeTab !== "water") return;
+    const todayKey = getLocalDateKey();
+    const localCur = loadWaterLedger(todayKey);
+    setWaterLedger(localCur);
     let alive = true;
     desktopBridge
-      .aoiGet<{ ok?: boolean; water?: { intakeMl?: number; entries?: WaterLog[] } }>("/api/desktop/water")
+      .aoiGet<{
+        ok?: boolean;
+        water?: { date?: string; intakeMl?: number; entries?: WaterLogEntry[]; updatedAt?: number };
+      }>("/api/desktop/water")
       .then((res) => {
         if (!alive || !res?.water) return;
-        const remoteEntries = Array.isArray(res.water.entries) ? res.water.entries : [];
-        const remoteTotal = Number(res.water.intakeMl || 0);
-        if (remoteTotal > waterMl && remoteEntries.length > 0) {
-          setWaterLogs(remoteEntries);
-          try {
-            localStorage.setItem("friday.desktop.waterlogs.v2", JSON.stringify(remoteEntries));
-          } catch {}
+        if (res.water.date && res.water.date !== todayKey) return;
+        const remoteUpdatedAt = Number(res.water.updatedAt || 0);
+        const localUpdatedAt = Number(localCur.updatedAt || 0);
+        if (remoteUpdatedAt > localUpdatedAt && Array.isArray(res.water.entries)) {
+          const merged: WaterLedgerState = {
+            date: todayKey,
+            entries: res.water.entries,
+            updatedAt: remoteUpdatedAt,
+          };
+          setWaterLedger(merged);
+          saveWaterLedger(merged);
         }
       })
       .catch(() => {});
@@ -556,29 +586,20 @@ export function MiniApps({
   }, [activeTab]);
 
   const addWater = (ml: number) => {
-    const next = [
-      { id: String(Date.now()), ml, time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) },
-      ...waterLogs,
-    ].slice(0, 12);
-    const nextTotal = next.reduce((s, x) => s + x.ml, 0);
-    setWaterLogs(next);
-    try {
-      localStorage.setItem("friday.desktop.waterlogs.v2", JSON.stringify(next));
-    } catch {}
-    void desktopBridge
-      .aoiPost("/api/desktop/water", {
-        intakeMl: nextTotal,
-        goalMl: settings.waterGoalMl,
-        entries: next,
-      })
-      .catch(() => {});
+    const prevTotal = waterMl;
+    const now = new Date();
+    const next = addWaterEntry(waterLedger, ml, now);
+    const newTotal = getTotalWaterMl(next);
+    if (newTotal === prevTotal && next.entries.length === waterLedger.entries.length) return;
+    persistAndSyncWater(next);
+
     setWaterPulse(true);
-    window.setTimeout(() => setWaterPulse(false), 380);
+    if (waterPulseTimerRef.current !== null) window.clearTimeout(waterPulseTimerRef.current);
+    waterPulseTimerRef.current = window.setTimeout(() => setWaterPulse(false), 520);
     onExpressionChange("happy");
     soundManager.playEvent("water.intake", settings);
 
-    const newTotal = next.reduce((sum, x) => sum + x.ml, 0);
-    const todayKey = new Date().toDateString();
+    const todayKey = getLocalDateKey(now);
     const alreadyCelebrated = (() => {
       try {
         return localStorage.getItem("friday.desktop.waterGoalCelebratedDate") === todayKey;
@@ -588,13 +609,16 @@ export function MiniApps({
     })();
 
     // Trigger celebration ONLY ONCE per daily target completion
-    if (waterMl < settings.waterGoalMl && newTotal >= settings.waterGoalMl && !alreadyCelebrated) {
+    if (prevTotal < settings.waterGoalMl && newTotal >= settings.waterGoalMl && !alreadyCelebrated) {
       try {
         localStorage.setItem("friday.desktop.waterGoalCelebratedDate", todayKey);
       } catch {}
       setWaterCelebrating(true);
       onExpressionChange("excited");
       soundManager.playEvent("water.goal", settings);
+      window.dispatchEvent(
+        new CustomEvent("friday-mascot-event", { detail: { eventId: "activity.water_goal" } }),
+      );
       dispatchFridayNotification({
         source: "water",
         category: "water_goal",
@@ -604,8 +628,25 @@ export function MiniApps({
         dedupKey: `water-goal-${todayKey}`,
         targetTab: "water",
       });
-      window.setTimeout(() => setWaterCelebrating(false), 1800);
+      if (waterCelebrateTimerRef.current !== null) window.clearTimeout(waterCelebrateTimerRef.current);
+      waterCelebrateTimerRef.current = window.setTimeout(() => setWaterCelebrating(false), 1800);
     }
+  };
+
+  const removeWater = (id: string) => {
+    const next = removeWaterEntry(waterLedger, id);
+    persistAndSyncWater(next);
+  };
+
+  const undoWater = () => {
+    const { next, removed } = undoLastWaterEntry(waterLedger);
+    if (!removed) return;
+    persistAndSyncWater(next);
+  };
+
+  const resetWater = () => {
+    const next = resetWaterLedger(getLocalDateKey());
+    persistAndSyncWater(next);
   };
 
   // Live hourly daytime hydration reminder (honors settings.waterReminders)
@@ -766,8 +807,10 @@ export function MiniApps({
     await sendFilesToBeam(files);
   };
 
-  // ── 9. Native Windows Clipboard History (ANY file type + text) ──────────
+  // ── 9. Smart Clipboard (Local-only, categorized, pinned/fav, privacy-guarded) ──
   const [clipboardItems, setClipboardItems] = React.useState<ClipboardEntry[]>([]);
+  const [clipQuery, setClipQuery] = React.useState("");
+  const [clipFilter, setClipFilter] = React.useState<"all" | "pinned" | ClipboardCategory>("all");
   const [copiedId, setCopiedId] = React.useState<string | null>(null);
   const [beamingClipId, setBeamingClipId] = React.useState<string | null>(null);
   const [beamDragOver, setBeamDragOver] = React.useState(false);
@@ -1167,7 +1210,12 @@ export function MiniApps({
                     className={`fd-todo-check ${t.done ? "checked" : ""}`}
                     onClick={() => {
                       const nextDone = !t.done;
-                      if (nextDone) soundManager.playEvent("todo.complete", settings);
+                      if (nextDone) {
+                        soundManager.playEvent("todo.complete", settings);
+                        window.dispatchEvent(
+                          new CustomEvent("friday-mascot-event", { detail: { eventId: "activity.task_complete" } }),
+                        );
+                      }
                       saveTodos(todos.map((x) => (x.id === t.id ? { ...x, done: nextDone } : x)));
                     }}
                     aria-label={t.done ? "Mark incomplete" : "Mark complete"}
@@ -1291,6 +1339,10 @@ export function MiniApps({
     );
   }
 
+  if (activeTab === "activity") {
+    return <ActivityView settings={settings} onUpdateSettings={onUpdateSettings} />;
+  }
+
   // ── RENDER: This PC (Icon-First Local Windows Hardware Dashboard) ────────
   if (activeTab === "device") {
     if (deviceErr) {
@@ -1311,78 +1363,140 @@ export function MiniApps({
       device.gpu.available && device.gpu.utilizationPercent != null
         ? Math.min(100, device.gpu.utilizationPercent)
         : 0;
+    const cpuTempSev = getTempSeverity(device.cpuTempC);
+    const gpuTempSev = getTempSeverity(device.gpu.temperatureC);
     return (
       <div className="fd-hw-layout">
-        <div className="fd-hw-grid">
-          {/* CPU */}
-          <div className="fd-solid-card fd-hw-card" title={device.cpuBrand}>
-            <div className="fd-hw-top">
-              <span className="fd-hw-icon">
-                <Cpu size={13} />
-              </span>
-              <strong className="fd-hw-val">{device.cpuPercent.toFixed(0)}%</strong>
+        {gamingSessionsOpen ? (
+          <div className="fd-gs-popover">
+            <div className="fd-row-between" style={{ marginBottom: 4 }}>
+              <span className="fd-metric-label">RECENT GAMING SESSIONS</span>
+              <button
+                type="button"
+                className="fd-text-action dismiss"
+                onClick={() => setGamingSessionsOpen(false)}
+              >
+                Back to Stats
+              </button>
             </div>
-            <div className="fd-row-between">
-              <span className="fd-hw-label">CPU</span>
-              <span className="fd-hw-sub">
-                {device.cpuTempC != null ? `${device.cpuTempC.toFixed(0)}°C` : "Active"}
-              </span>
+            {gamingSessions.length === 0 ? (
+              <p className="fd-hint">No gaming sessions recorded yet.</p>
+            ) : (
+              gamingSessions.slice(0, 3).map((gs) => (
+                <div key={gs.id} className="fd-gs-row">
+                  <span className="fd-truncate" style={{ fontWeight: 600 }}>{gs.displayName}</span>
+                  <span className="fd-muted">{formatSessionDuration(gs.durationSec)}</span>
+                  <span>C{Math.round(gs.avgCpuPct)}%</span>
+                  <span>{gs.avgGpuPct != null ? `G${Math.round(gs.avgGpuPct)}%` : "G—"}</span>
+                  <span>{gs.maxGpuTempC != null ? `${Math.round(gs.maxGpuTempC)}°C` : "—"}</span>
+                </div>
+              ))
+            )}
+          </div>
+        ) : (
+          <div className="fd-hw-grid">
+            {/* CPU */}
+            <div
+              className="fd-solid-card fd-hw-card"
+              title={`${device.cpuBrand}${device.cpuFreqMhz ? ` · ${formatMhz(device.cpuFreqMhz)}` : ""}`}
+            >
+              <div className="fd-hw-top">
+                <span className="fd-hw-icon">
+                  <Cpu size={13} />
+                </span>
+                <strong className="fd-hw-val">{device.cpuPercent.toFixed(0)}%</strong>
+              </div>
+              <div className="fd-row-between">
+                <span className="fd-hw-label">
+                  CPU{device.cpuFreqMhz ? ` ${formatMhz(device.cpuFreqMhz).replace(" GHz", "G")}` : ""}
+                </span>
+                <span className={`fd-hw-sub temp-${cpuTempSev}`}>
+                  {device.cpuTempC != null ? `${device.cpuTempC.toFixed(0)}°C` : "—"}
+                </span>
+              </div>
+              <div className="fd-bar">
+                <div className="fd-bar-fill" style={{ width: `${Math.min(100, device.cpuPercent)}%` }} />
+              </div>
             </div>
-            <div className="fd-bar">
-              <div className="fd-bar-fill" style={{ width: `${Math.min(100, device.cpuPercent)}%` }} />
+
+            {/* Memory */}
+            <div
+              className="fd-solid-card fd-hw-card"
+              title={`${device.ramUsedGb.toFixed(1)} GB used of ${device.ramTotalGb.toFixed(1)} GB`}
+            >
+              <div className="fd-hw-top">
+                <span className="fd-hw-icon">
+                  <MemoryStick size={13} />
+                </span>
+                <strong className="fd-hw-val">{device.ramPercent.toFixed(0)}%</strong>
+              </div>
+              <div className="fd-row-between">
+                <span className="fd-hw-label">RAM</span>
+                <span className="fd-hw-sub">
+                  {device.ramUsedGb.toFixed(1)}/{device.ramTotalGb.toFixed(0)}G
+                </span>
+              </div>
+              <div className="fd-bar">
+                <div className="fd-bar-fill" style={{ width: `${Math.min(100, device.ramPercent)}%` }} />
+              </div>
+            </div>
+
+            {/* GPU */}
+            <div
+              className="fd-solid-card fd-hw-card"
+              title={`${device.gpu.name || "GPU"}${device.gpu.clockMhz ? ` · ${formatMhz(device.gpu.clockMhz)}` : ""}${device.gpu.memoryUsedMb != null ? ` · VRAM ${device.gpu.memoryUsedMb}/${device.gpu.memoryTotalMb ?? "?"} MB` : ""}${device.gpu.powerDrawW != null ? ` · ${device.gpu.powerDrawW.toFixed(0)}W` : ""}`}
+            >
+              <div className="fd-hw-top">
+                <span className="fd-hw-icon">
+                  <Monitor size={13} />
+                </span>
+                <strong className="fd-hw-val">
+                  {device.gpu.available && device.gpu.utilizationPercent != null
+                    ? `${device.gpu.utilizationPercent.toFixed(0)}%`
+                    : "—"}
+                </strong>
+              </div>
+              <div className="fd-row-between">
+                <span className="fd-hw-label">
+                  GPU{device.gpu.memoryUsedMb != null ? ` ${(device.gpu.memoryUsedMb / 1024).toFixed(1)}G` : ""}
+                </span>
+                <span className={`fd-hw-sub temp-${gpuTempSev}`}>
+                  {device.gpu.temperatureC != null ? `${device.gpu.temperatureC.toFixed(0)}°C` : "—"}
+                </span>
+              </div>
+              <div className="fd-bar">
+                <div className="fd-bar-fill" style={{ width: `${gpuPct}%` }} />
+              </div>
             </div>
           </div>
+        )}
 
-          {/* Memory */}
-          <div
-            className="fd-solid-card fd-hw-card"
-            title={`${device.ramUsedGb.toFixed(1)} GB used of ${device.ramTotalGb.toFixed(1)} GB`}
-          >
-            <div className="fd-hw-top">
-              <span className="fd-hw-icon">
-                <MemoryStick size={13} />
-              </span>
-              <strong className="fd-hw-val">{device.ramPercent.toFixed(0)}%</strong>
-            </div>
-            <div className="fd-row-between">
-              <span className="fd-hw-label">RAM</span>
-              <span className="fd-hw-sub">
-                {device.ramUsedGb.toFixed(1)}/{device.ramTotalGb.toFixed(0)}G
-              </span>
-            </div>
-            <div className="fd-bar">
-              <div className="fd-bar-fill" style={{ width: `${Math.min(100, device.ramPercent)}%` }} />
-            </div>
-          </div>
-
-          {/* GPU */}
-          <div className="fd-solid-card fd-hw-card" title={device.gpu.name || "GPU"}>
-            <div className="fd-hw-top">
-              <span className="fd-hw-icon">
-                <Monitor size={13} />
-              </span>
-              <strong className="fd-hw-val">
-                {device.gpu.available && device.gpu.utilizationPercent != null
-                  ? `${device.gpu.utilizationPercent.toFixed(0)}%`
-                  : "—"}
-              </strong>
-            </div>
-            <div className="fd-row-between">
-              <span className="fd-hw-label">GPU</span>
-              <span className="fd-hw-sub">
-                {device.gpu.temperatureC != null ? `${device.gpu.temperatureC.toFixed(0)}°C` : "Idle"}
-              </span>
-            </div>
-            <div className="fd-bar">
-              <div className="fd-bar-fill" style={{ width: `${gpuPct}%` }} />
-            </div>
-          </div>
-        </div>
-
-        {/* Compact ALL Disks + Live Upload/Download Speed + Power Strip */}
+        {/* Compact Disks + Honest FPS status + Live Network + Gaming Sessions toggle */}
         <div className="fd-hw-footer">
           <div className="fd-hw-disks">
-            {device.disks.map((d) => (
+            <span
+              className="fd-hw-pill"
+              title="No PresentMon or frame-capture hook configured — FPS is not estimated"
+            >
+              <span>FPS</span>
+              <strong>{device.fps != null ? `${Math.round(device.fps)}` : "N/A"}</strong>
+            </span>
+            <button
+              type="button"
+              className="fd-hw-pill fd-hw-pill-btn"
+              onClick={() => {
+                const next = !gamingSessionsOpen;
+                setGamingSessionsOpen(next);
+                if (next) {
+                  void desktopBridge.listGamingSessions().then(setGamingSessions).catch(() => {});
+                }
+              }}
+              title="View recorded gaming session telemetry"
+            >
+              <Gamepad2 size={9} />
+              <span>Sessions</span>
+            </button>
+            {device.disks.slice(0, 2).map((d) => (
               <span key={d.mount} className="fd-hw-pill" title={`${d.mount} ${d.usedGb.toFixed(0)}/${d.totalGb.toFixed(0)} GB`}>
                 <HardDrive size={9} className="fd-muted" />
                 <span>{d.mount.replace(/\\$/, "")}</span>
@@ -1853,7 +1967,12 @@ export function MiniApps({
             className="fd-primary-btn"
             onClick={() => {
               const nextRun = !focusRunning;
-              if (nextRun) soundManager.playEvent("focus.start", settings);
+              if (nextRun) {
+                soundManager.playEvent("focus.start", settings);
+                window.dispatchEvent(
+                  new CustomEvent("friday-mascot-event", { detail: { eventId: "activity.focus_start" } }),
+                );
+              }
               setFocusRunning(nextRun);
               onExpressionChange(focusRunning ? "neutral" : "listening");
             }}
@@ -1875,259 +1994,167 @@ export function MiniApps({
     );
   }
 
-  // ── RENDER: Water (Dimensional SVG Water Tumbler + Tactile Quick-Add) ────
+  // ── RENDER: Water (Living Liquid-Fill Vessel + Persisted Daily Ledger) ───
   if (activeTab === "water") {
-    const bottle = settings.waterBottleMl || 250;
-    const goal = Math.max(250, settings.waterGoalMl);
-    const pct = Math.min(100, Math.round((waterMl / goal) * 100));
-    const remainingMl = Math.max(0, goal - waterMl);
-    const fillHeight = Math.round((pct / 100) * 44);
-    const fillY = 50 - fillHeight;
-
     return (
-      <div className="fd-water-layout">
-        {/* Left: Dimensional SVG Water Glass + Once-Per-Day Goal Burst */}
-        <div className={`fd-solid-card fd-water-glass-card ${waterPulse ? "pulse" : ""}`}>
-          <div className="fd-water-glass-wrap" aria-hidden="true">
-            {waterCelebrating && !settings.reducedMotion && (
-              <div className="fd-water-burst">
-                <span className="b1" />
-                <span className="b2" />
-                <span className="b3" />
-                <span className="b4" />
-                <span className="b5" />
-                <span className="b6" />
-              </div>
-            )}
-            <svg width="42" height="58" viewBox="0 0 42 58">
-              <defs>
-                <clipPath id="fdGlassClip">
-                  <path d="M 6 6 L 36 6 L 33 50 A 4 4 0 0 1 29 54 L 13 54 A 4 4 0 0 1 9 50 Z" />
-                </clipPath>
-              </defs>
-              {/* Glass silhouette */}
-              <path
-                d="M 6 6 L 36 6 L 33 50 A 4 4 0 0 1 29 54 L 13 54 A 4 4 0 0 1 9 50 Z"
-                fill="#131926"
-                stroke="#2b364d"
-                strokeWidth="1.6"
-              />
-              {/* Animated rising solid blue water fill */}
-              <g clipPath="url(#fdGlassClip)">
-                <rect
-                  x="4"
-                  y={fillY}
-                  width="34"
-                  height={fillHeight + 6}
-                  fill="#2563eb"
-                  style={{ transition: "y 360ms cubic-bezier(0.22, 1, 0.36, 1), height 360ms cubic-bezier(0.22, 1, 0.36, 1)" }}
-                />
-                {fillHeight > 2 && (
-                  <rect
-                    x="4"
-                    y={fillY}
-                    width="34"
-                    height="2.5"
-                    fill="#60a5fa"
-                    style={{ transition: "y 360ms cubic-bezier(0.22, 1, 0.36, 1)" }}
-                  />
-                )}
-              </g>
-              {/* Crisp measurement ticks */}
-              <line x1="11" y1="20" x2="15" y2="20" stroke="#3b4863" strokeWidth="1" />
-              <line x1="11" y1="32" x2="16" y2="32" stroke="#3b4863" strokeWidth="1" />
-              <line x1="11" y1="44" x2="15" y2="44" stroke="#3b4863" strokeWidth="1" />
-            </svg>
-            <span className="fd-water-glass-pct">{pct}%</span>
-          </div>
+      <WaterTrackerWidget
+        ledger={waterLedger}
+        settings={settings}
+        waterPulse={waterPulse}
+        waterCelebrating={waterCelebrating}
+        onAdd={addWater}
+        onRemove={removeWater}
+        onUndo={undoWater}
+        onReset={resetWater}
+        onUpdateSettings={onUpdateSettings}
+      />
+    );
+  }
 
-          <div className="fd-water-info">
-            <div className="fd-water-val">
-              {(waterMl / 1000).toFixed(2)}
-              <span className="fd-muted" style={{ fontSize: 11, fontWeight: 500 }}>
-                {" "}
-                / {(goal / 1000).toFixed(1)} L
-              </span>
-            </div>
-            <div className="fd-muted" style={{ fontSize: 10 }}>
-              {remainingMl === 0 ? "Daily goal complete" : `${(remainingMl / 1000).toFixed(2)} L remaining`}
-            </div>
-            <button
-              type="button"
-              className={`fd-chip ${settings.waterReminders ? "active" : ""}`}
-              style={{ alignSelf: "flex-start", marginTop: 4 }}
-              onClick={() => onUpdateSettings({ ...settings, waterReminders: !settings.waterReminders })}
-              title={settings.waterReminders ? "Hourly daytime reminders ON" : "Reminders paused"}
-            >
-              {settings.waterReminders ? <Bell size={9} /> : <BellOff size={9} />}
-              {settings.waterReminders ? "Hourly" : "Paused"}
-            </button>
-          </div>
-        </div>
+  // ── RENDER: Prayer (Solar & Lunar Horizon Arc) ───────────────────────────
+  if (activeTab === "prayer") {
+    return <PrayerArcWidget now={nowTick} settings={settings} />;
+  }
 
-        {/* Right: Quick-add controls */}
-        <div className="fd-water-actions">
-          <button type="button" className="fd-water-add-btn primary" onClick={() => addWater(bottle)}>
-            <Droplets size={11} /> +{bottle} ml
-          </button>
-          <div className="fd-row-gap" style={{ gap: 4 }}>
-            <button type="button" className="fd-water-add-btn" onClick={() => addWater(150)}>
-              +150
-            </button>
-            <button type="button" className="fd-water-add-btn" onClick={() => addWater(bottle * 2)}>
-              +{bottle * 2}
-            </button>
-            {waterMl > 0 && (
+  // ── RENDER: Shelf (Side-by-Side Smart Clipboard + AOI Beam Send) ──
+  const normalizedClipQ = clipQuery.trim().toLowerCase();
+  const filteredClipItems = clipboardItems.filter((c) => {
+    const cat = c.category || (c.kind === "files" ? "files" : "text");
+    if (clipFilter === "pinned" && !c.pinned) return false;
+    if (clipFilter !== "all" && clipFilter !== "pinned" && cat !== clipFilter) return false;
+    if (!normalizedClipQ) return true;
+    return c.preview.toLowerCase().includes(normalizedClipQ) || c.text.toLowerCase().includes(normalizedClipQ);
+  });
+  return (
+    <div className="fd-shelf-split">
+      {/* Left: Smart Local Clipboard (categorized, searchable, pinned, privacy-guarded) */}
+      <div className="fd-solid-card fd-shelf-col">
+        <div className="fd-row-between" style={{ gap: 4 }}>
+          <span className="fd-metric-label" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+            <Clipboard size={11} /> CLIPBOARD
+            {settings.clipboardPrivateMode && <span className="fd-clip-private-tag">Private</span>}
+          </span>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
+            {clipboardItems.length > 0 && (
               <button
                 type="button"
                 className="fd-icon-btn"
-                style={{ width: 24, height: 24 }}
-                title="Reset today's water"
-                onClick={() => {
-                  setWaterLogs([]);
-                  try {
-                    localStorage.removeItem("friday.desktop.waterlogs.v2");
-                  } catch {}
-                }}
+                onClick={() => void desktopBridge.clearClipboardHistory(true).then(setClipboardItems)}
+                title="Clear unpinned clipboard history"
+                aria-label="Clear unpinned clipboard history"
               >
                 <Trash2 size={11} />
               </button>
             )}
           </div>
         </div>
-      </div>
-    );
-  }
-
-  // ── RENDER: Prayer (Natural Day/Night Progression Timeline + Time-of-Day Icons) ──
-  if (activeTab === "prayer") {
-    const shiftedSchedule = shiftPrayerSchedule(settings.prayerShiftMin || 0);
-    const next = computeNextPrayerCountdown(nowTick, settings.prayerShiftMin || 0);
-    const curMin = nowTick.getHours() * 60 + nowTick.getMinutes();
-    const firstMin = shiftedSchedule[0]?.totalMin ?? 255;
-    const lastMin = shiftedSchedule[shiftedSchedule.length - 1]?.totalMin ?? 1159;
-    const dayPct = Math.max(0, Math.min(100, ((curMin - firstMin) / Math.max(1, lastMin - firstMin)) * 100));
-
-    const prayerIcon = (name: string) => {
-      if (name === "Subuh") return <Sunrise size={11} />;
-      if (name === "Dzuhur") return <Sun size={11} />;
-      if (name === "Ashar") return <SunDim size={11} />;
-      if (name === "Maghrib") return <Sunset size={11} />;
-      return <Moon size={11} />;
-    };
-
-    return (
-      <div className="fd-prayer-wrap">
-        <div className="fd-row-between">
-          <div className="fd-row-gap" style={{ gap: 7 }}>
-            <span className="fd-prayer-hero-icon">{prayerIcon(next.name)}</span>
-            <div>
-              <div style={{ fontSize: 14, fontWeight: 700, lineHeight: 1.15 }}>
-                {next.name} <span className="fd-muted" style={{ fontSize: 11, fontFamily: "var(--font-mono)" }}>{next.time}</span>
-              </div>
-              <div className="fd-accent" style={{ fontSize: 10 }}>
-                In {next.countdown} · {settings.prayerCity}
-                {settings.prayerShiftMin ? ` (${settings.prayerShiftMin > 0 ? "+" : ""}${settings.prayerShiftMin}m)` : ""}
-              </div>
-            </div>
-          </div>
-          <span className="fd-chip">WIB</span>
-        </div>
-
-        {/* Natural Day Progression Bar */}
-        <div className="fd-prayer-track" aria-hidden="true">
-          <div className="fd-prayer-track-fill" style={{ width: `${dayPct}%` }} />
-          <span className="fd-prayer-sun-dot" style={{ left: `${dayPct}%` }} />
-        </div>
-
-        <div className="fd-prayer-grid">
-          {shiftedSchedule.map((p) => {
-            const isNext = p.name === next.name;
-            const isPast = curMin >= p.totalMin && !isNext;
-            return (
-              <div
-                key={p.name}
-                className={`fd-prayer-cell ${isNext ? "next" : isPast ? "past" : ""}`}
-              >
-                <span className="fd-prayer-cell-icon">{prayerIcon(p.name)}</span>
-                <span className="fd-prayer-name">{p.name}</span>
-                <strong>{p.time}</strong>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-    );
-  }
-
-  // ── RENDER: Shelf (Side-by-Side Universal Clipboard + AOI Beam Pull/Send) ──
-  return (
-    <div className="fd-shelf-split">
-      {/* Left: Native Windows Clipboard History (ANY file type + text) */}
-      <div className="fd-solid-card fd-shelf-col">
-        <div className="fd-row-between">
-          <span className="fd-metric-label" style={{ display: "inline-flex", alignItems: "center", gap: 5 }}>
-            <Clipboard size={12} /> CLIPBOARD
-          </span>
-          {clipboardItems.length > 0 && (
-            <button
-              type="button"
-              className="fd-icon-btn"
-              onClick={() => void desktopBridge.clearClipboardHistory().then(setClipboardItems)}
-              title="Clear clipboard history"
-            >
-              <Trash2 size={12} />
-            </button>
-          )}
-        </div>
         {!settings.clipboardHistoryEnabled ? (
           <p className="fd-hint">Clipboard history is turned off in Settings.</p>
-        ) : clipboardItems.length === 0 ? (
-          <p className="fd-hint">Copy any file or text (Ctrl+C) to see it here for 1-click paste.</p>
         ) : (
-          <div className="fd-list fd-shelf-list">
-            {clipboardItems.slice(0, 6).map((c) => (
-              <div key={c.id} className="fd-list-item fd-clip-item">
-                <button
-                  type="button"
-                  className="fd-clip-btn"
-                  onClick={() => handleCopyHistory(c.id)}
-                  title={c.kind === "files" ? c.filePaths.join("\n") : c.text}
-                >
-                  {c.kind === "files" ? (
-                    <FileIcon size={12} className={copiedId === c.id ? "fd-accent" : "fd-ok"} />
-                  ) : (
-                    <Copy size={12} className={copiedId === c.id ? "fd-accent" : "fd-muted"} />
-                  )}
-                  <span className="fd-truncate">
-                    {copiedId === c.id
-                      ? c.kind === "files"
-                        ? "File Copied!"
-                        : "Copied!"
-                      : c.preview}
-                  </span>
-                </button>
-                {c.kind === "files" && c.filePaths.length > 0 && (
-                  <button
-                    type="button"
-                    className="fd-icon-btn"
-                    onClick={() => void handleBeamClipboardFile(c)}
-                    title="Send this file to AOI Beam"
-                  >
-                    <Upload size={12} className={beamingClipId === c.id ? "fd-accent" : ""} />
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="fd-icon-btn"
-                  onClick={() => void desktopBridge.removeClipboardItem(c.id).then(setClipboardItems)}
-                  title="Remove"
-                >
-                  <Trash2 size={12} />
-                </button>
+          <>
+            <div className="fd-clip-tools">
+              <div className="fd-clip-search-wrap">
+                <Search size={10} className="fd-muted" />
+                <input
+                  className="fd-clip-search"
+                  value={clipQuery}
+                  onChange={(e) => setClipQuery(e.target.value)}
+                  placeholder="Search local…"
+                  aria-label="Search clipboard history"
+                />
               </div>
-            ))}
-          </div>
+              <div className="fd-clip-filters">
+                {(["all", "pinned", "code", "url", "files"] as const).map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    className={`fd-clip-filter-btn ${clipFilter === f ? "active" : ""}`}
+                    onClick={() => setClipFilter(f)}
+                  >
+                    {f === "all" ? "All" : f === "pinned" ? "Pin" : f === "url" ? "URL" : f[0].toUpperCase() + f.slice(1)}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {filteredClipItems.length === 0 ? (
+              <p className="fd-hint">
+                {settings.clipboardPrivateMode
+                  ? "Private mode paused new captures."
+                  : clipboardItems.length === 0
+                    ? "Copy text, code, URLs, or files (Ctrl+C). Kept local only."
+                    : "No matching items."}
+              </p>
+            ) : (
+              <div className="fd-list fd-shelf-list">
+                {filteredClipItems.slice(0, 6).map((c) => {
+                  const cat = c.category || (c.kind === "files" ? "files" : "text");
+                  return (
+                    <div key={c.id} className={`fd-list-item fd-clip-item ${c.pinned ? "pinned" : ""}`}>
+                      <button
+                        type="button"
+                        className="fd-clip-btn"
+                        onClick={() => handleCopyHistory(c.id)}
+                        title={c.kind === "files" ? c.filePaths.join("\n") : c.text}
+                      >
+                        {cat === "files" ? (
+                          <FileIcon size={11} className={copiedId === c.id ? "fd-accent" : "fd-ok"} />
+                        ) : cat === "code" ? (
+                          <Code2 size={11} className={copiedId === c.id ? "fd-accent" : "fd-muted"} />
+                        ) : cat === "url" ? (
+                          <Link2 size={11} className={copiedId === c.id ? "fd-accent" : "fd-muted"} />
+                        ) : (
+                          <Copy size={11} className={copiedId === c.id ? "fd-accent" : "fd-muted"} />
+                        )}
+                        <span className="fd-truncate">
+                          {copiedId === c.id
+                            ? c.kind === "files"
+                              ? "File Copied!"
+                              : "Copied!"
+                            : c.preview}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className={`fd-icon-btn ${c.pinned ? "active" : ""}`}
+                        onClick={() => void desktopBridge.toggleClipboardPin(c.id).then(setClipboardItems)}
+                        title={c.pinned ? "Unpin" : "Pin item"}
+                        aria-label={c.pinned ? "Unpin item" : "Pin item"}
+                      >
+                        <Pin size={10} />
+                      </button>
+                      <button
+                        type="button"
+                        className={`fd-icon-btn ${c.favorite ? "active" : ""}`}
+                        onClick={() => void desktopBridge.toggleClipboardFavorite(c.id).then(setClipboardItems)}
+                        title={c.favorite ? "Remove favorite" : "Favorite"}
+                        aria-label={c.favorite ? "Remove favorite" : "Favorite"}
+                      >
+                        <Star size={10} fill={c.favorite ? "currentColor" : "none"} />
+                      </button>
+                      {c.kind === "files" && c.filePaths.length > 0 && (
+                        <button
+                          type="button"
+                          className="fd-icon-btn"
+                          onClick={() => void handleBeamClipboardFile(c)}
+                          title="Send this file to AOI Beam"
+                        >
+                          <Upload size={11} className={beamingClipId === c.id ? "fd-accent" : ""} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="fd-icon-btn"
+                        onClick={() => void desktopBridge.removeClipboardItem(c.id).then(setClipboardItems)}
+                        title="Remove"
+                      >
+                        <Trash2 size={10} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </>
         )}
       </div>
 

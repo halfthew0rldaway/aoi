@@ -28,10 +28,34 @@ impl Default for DesktopPermissions {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GameProfile {
+    pub id: String,
+    pub exe_pattern: String,
+    pub display_name: String,
+    #[serde(default = "default_true")]
+    pub hud_visible: bool,
+    #[serde(default = "default_true")]
+    pub compact_preferred: bool,
+    #[serde(default = "default_true")]
+    pub show_cpu: bool,
+    #[serde(default = "default_true")]
+    pub show_gpu: bool,
+    #[serde(default = "default_true")]
+    pub show_ram: bool,
+    #[serde(default = "default_true")]
+    pub show_vram: bool,
+    #[serde(default = "default_inherit")]
+    pub notify_mode: String, // "inherit" | "quiet" | "normal"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DesktopSettings {
     pub aoi_base_url: String,
     pub aoi_bearer_token: String,
     pub monitor_index: usize,
+    #[serde(default)]
+    pub monitor_stable_id: String,
     pub hover_expand_delay_ms: u64,
     pub hover_collapse_delay_ms: u64,
     pub hide_in_fullscreen: bool,
@@ -88,6 +112,8 @@ pub struct DesktopSettings {
     pub show_date_time: bool,
     #[serde(default = "default_classic")]
     pub notch_style: String,
+    #[serde(default = "default_floating_top_offset")]
+    pub floating_top_offset_px: u32,
     #[serde(default = "default_hover")]
     pub open_trigger: String,
     #[serde(default = "default_normal")]
@@ -142,6 +168,18 @@ pub struct DesktopSettings {
     pub clipboard_max_items: usize,
     #[serde(default = "default_true")]
     pub clipboard_remember_restart: bool,
+    #[serde(default)]
+    pub clipboard_private_mode: bool,
+    #[serde(default = "default_true")]
+    pub clipboard_skip_sensitive: bool,
+    #[serde(default)]
+    pub clipboard_excluded_apps: String,
+    #[serde(default = "default_clipboard_retention_days")]
+    pub clipboard_retention_days: u32,
+    #[serde(default)]
+    pub default_media_source: String,
+    #[serde(default = "default_true")]
+    pub quick_capture_hotkey_enabled: bool,
     #[serde(default = "default_true")]
     pub hud_volume: bool,
     #[serde(default = "default_true")]
@@ -229,6 +267,107 @@ pub struct DesktopSettings {
     pub gpu_gaming_aware: bool,
     #[serde(default = "default_gpu_idle_unload")]
     pub gpu_idle_unload_sec: u32,
+    // Adaptive context & mode intelligence
+    #[serde(default = "default_true")]
+    pub adaptive_mode_enabled: bool,
+    #[serde(default = "default_true")]
+    pub focus_mode_auto_detect: bool,
+    #[serde(default = "default_true")]
+    pub focus_mode_suppress_low_notifications: bool,
+    #[serde(default)]
+    pub activity_custom_rules: String,
+    #[serde(default = "default_auto")]
+    pub adaptive_mode_override: String,
+    #[serde(default)]
+    pub adaptive_override_expires_sec: u64,
+    #[serde(default = "default_true")]
+    pub smart_suggestions_enabled: bool,
+    #[serde(default = "default_adaptive")]
+    pub notch_accent_preset: String,
+    #[serde(default = "default_true")]
+    pub gaming_show_metrics_hud: bool,
+    #[serde(default = "default_true")]
+    pub focus_show_timer_indicator: bool,
+    #[serde(default = "default_balanced")]
+    pub notch_animation_intensity: String,
+    // Personal Activity Intelligence (local-only by default; zero keystrokes/screenshots/titles)
+    #[serde(default = "default_true")]
+    pub activity_tracking_enabled: bool,
+    #[serde(default)]
+    pub activity_paused: bool,
+    #[serde(default)]
+    pub activity_private_mode: bool,
+    #[serde(default)]
+    pub activity_excluded_apps: String,
+    #[serde(default = "default_idle_timeout")]
+    pub activity_idle_timeout_sec: u64,
+    #[serde(default = "default_retention_days")]
+    pub activity_retention_days: u32,
+    #[serde(default)]
+    pub activity_sync_enabled: bool,
+    #[serde(default)]
+    pub activity_show_in_collapsed: bool,
+    #[serde(default)]
+    pub activity_page_migrated: bool,
+    // Interactive mascot, welcome, speech bubbles, break reminders & personality
+    #[serde(default = "default_always")]
+    pub mascot_visibility: String, // "always" | "contextual" | "hidden"
+    #[serde(default = "default_friendly")]
+    pub mascot_personality: String, // "calm" | "friendly" | "playful"
+    #[serde(default = "default_true")]
+    pub mascot_reactions_enabled: bool,
+    #[serde(default = "default_true")]
+    pub mascot_idle_animations: bool,
+    #[serde(default = "default_true")]
+    pub mascot_milestones_enabled: bool,
+    #[serde(default = "default_true")]
+    pub mascot_welcome_enabled: bool,
+    #[serde(default = "default_welcome_delay_sec")]
+    pub mascot_welcome_delay_sec: u32,
+    #[serde(default)]
+    pub mascot_welcome_custom_greeting: String,
+    #[serde(default = "default_true")]
+    pub mascot_welcome_random: bool,
+    #[serde(default)]
+    pub mascot_first_launch_seen: bool,
+    #[serde(default)]
+    pub last_welcome_date: String,
+    #[serde(default = "default_true")]
+    pub mascot_bubble_enabled: bool,
+    #[serde(default = "default_animated")]
+    pub mascot_typing_mode: String, // "animated" | "instant"
+    #[serde(default = "default_normal")]
+    pub mascot_typing_speed: String, // "slow" | "normal" | "fast"
+    #[serde(default = "default_bubble_duration_sec")]
+    pub mascot_bubble_duration_sec: u32,
+    #[serde(default)]
+    pub mascot_quiet_hours_enabled: bool,
+    #[serde(default = "default_quiet_start")]
+    pub mascot_quiet_start_hour: u8,
+    #[serde(default = "default_quiet_end")]
+    pub mascot_quiet_end_hour: u8,
+    #[serde(default = "default_true")]
+    pub mascot_break_reminders_enabled: bool,
+    #[serde(default = "default_break_global_min")]
+    pub mascot_break_global_min: u32,
+    #[serde(default = "default_break_gaming_min")]
+    pub mascot_break_gaming_min: u32,
+    #[serde(default = "default_break_focus_min")]
+    pub mascot_break_focus_min: u32,
+    #[serde(default)]
+    pub mascot_break_app_rules: String,
+    #[serde(default = "default_break_snooze_min")]
+    pub mascot_break_snooze_min: u32,
+    #[serde(default = "default_defer")]
+    pub mascot_break_gaming_mode: String, // "defer" | "compact" | "allow"
+    #[serde(default = "default_break_cooldown_min")]
+    pub mascot_break_cooldown_min: u32,
+    #[serde(default)]
+    pub mascot_hover_reactions: bool,
+    #[serde(default = "default_gaming_sample_sec")]
+    pub gaming_sample_interval_sec: u32,
+    #[serde(default)]
+    pub game_profiles: Vec<GameProfile>,
     pub permissions: DesktopPermissions,
 }
 
@@ -244,6 +383,18 @@ fn default_notch_scale() -> String {
 fn default_classic() -> String {
     "classic".to_string()
 }
+fn default_floating_top_offset() -> u32 {
+    10
+}
+fn default_inherit() -> String {
+    "inherit".to_string()
+}
+fn default_clipboard_retention_days() -> u32 {
+    30
+}
+fn default_gaming_sample_sec() -> u32 {
+    15
+}
 fn default_hover() -> String {
     "hover".to_string()
 }
@@ -252,6 +403,54 @@ fn default_normal() -> String {
 }
 fn default_auto() -> String {
     "auto".to_string()
+}
+fn default_adaptive() -> String {
+    "adaptive".to_string()
+}
+fn default_always() -> String {
+    "always".to_string()
+}
+fn default_friendly() -> String {
+    "friendly".to_string()
+}
+fn default_animated() -> String {
+    "animated".to_string()
+}
+fn default_defer() -> String {
+    "defer".to_string()
+}
+fn default_welcome_delay_sec() -> u32 {
+    2
+}
+fn default_bubble_duration_sec() -> u32 {
+    6
+}
+fn default_quiet_start() -> u8 {
+    23
+}
+fn default_quiet_end() -> u8 {
+    7
+}
+fn default_break_global_min() -> u32 {
+    90
+}
+fn default_break_gaming_min() -> u32 {
+    120
+}
+fn default_break_focus_min() -> u32 {
+    120
+}
+fn default_break_snooze_min() -> u32 {
+    15
+}
+fn default_break_cooldown_min() -> u32 {
+    30
+}
+fn default_idle_timeout() -> u64 {
+    180
+}
+fn default_retention_days() -> u32 {
+    90
 }
 fn default_widget_left() -> String {
     "week".to_string()
@@ -327,6 +526,7 @@ fn default_enabled_pages() -> Vec<String> {
         "media".to_string(),
         "controls".to_string(),
         "launcher".to_string(),
+        "activity".to_string(),
         "weather".to_string(),
         "todo".to_string(),
         "notifications".to_string(),
@@ -344,6 +544,7 @@ impl Default for DesktopSettings {
             aoi_base_url: "https://aoi-batam.taila787fd.ts.net".to_string(),
             aoi_bearer_token: String::new(),
             monitor_index: 0,
+            monitor_stable_id: String::new(),
             hover_expand_delay_ms: 95,
             hover_collapse_delay_ms: 340,
             hide_in_fullscreen: true,
@@ -379,6 +580,7 @@ impl Default for DesktopSettings {
             show_mascot_in_notch: true,
             show_date_time: true,
             notch_style: default_classic(),
+            floating_top_offset_px: default_floating_top_offset(),
             open_trigger: default_hover(),
             animation_speed: default_normal(),
             ring_mode: default_auto(),
@@ -406,6 +608,12 @@ impl Default for DesktopSettings {
             clipboard_history_enabled: true,
             clipboard_max_items: default_clipboard_max(),
             clipboard_remember_restart: true,
+            clipboard_private_mode: false,
+            clipboard_skip_sensitive: true,
+            clipboard_excluded_apps: String::new(),
+            clipboard_retention_days: default_clipboard_retention_days(),
+            default_media_source: String::new(),
+            quick_capture_hotkey_enabled: true,
             hud_volume: true,
             hud_brightness: true,
             hud_caps_lock: true,
@@ -447,7 +655,56 @@ impl Default for DesktopSettings {
             gpu_resource_policy: default_auto(),
             gpu_gaming_aware: true,
             gpu_idle_unload_sec: default_gpu_idle_unload(),
+            adaptive_mode_enabled: true,
+            focus_mode_auto_detect: true,
+            focus_mode_suppress_low_notifications: true,
+            activity_custom_rules: String::new(),
+            adaptive_mode_override: default_auto(),
+            adaptive_override_expires_sec: 0,
+            smart_suggestions_enabled: true,
+            notch_accent_preset: default_adaptive(),
+            gaming_show_metrics_hud: true,
+            focus_show_timer_indicator: true,
+            notch_animation_intensity: default_balanced(),
+            activity_tracking_enabled: true,
+            activity_paused: false,
+            activity_private_mode: false,
+            activity_excluded_apps: String::new(),
+            activity_idle_timeout_sec: default_idle_timeout(),
+            activity_retention_days: default_retention_days(),
+            activity_sync_enabled: false,
+            activity_show_in_collapsed: false,
+            activity_page_migrated: true,
             notch_locked: false,
+            mascot_visibility: default_always(),
+            mascot_personality: default_friendly(),
+            mascot_reactions_enabled: true,
+            mascot_idle_animations: true,
+            mascot_milestones_enabled: true,
+            mascot_welcome_enabled: true,
+            mascot_welcome_delay_sec: default_welcome_delay_sec(),
+            mascot_welcome_custom_greeting: String::new(),
+            mascot_welcome_random: true,
+            mascot_first_launch_seen: false,
+            last_welcome_date: String::new(),
+            mascot_bubble_enabled: true,
+            mascot_typing_mode: default_animated(),
+            mascot_typing_speed: default_normal(),
+            mascot_bubble_duration_sec: default_bubble_duration_sec(),
+            mascot_quiet_hours_enabled: false,
+            mascot_quiet_start_hour: default_quiet_start(),
+            mascot_quiet_end_hour: default_quiet_end(),
+            mascot_break_reminders_enabled: true,
+            mascot_break_global_min: default_break_global_min(),
+            mascot_break_gaming_min: default_break_gaming_min(),
+            mascot_break_focus_min: default_break_focus_min(),
+            mascot_break_app_rules: String::new(),
+            mascot_break_snooze_min: default_break_snooze_min(),
+            mascot_break_gaming_mode: default_defer(),
+            mascot_break_cooldown_min: default_break_cooldown_min(),
+            mascot_hover_reactions: false,
+            gaming_sample_interval_sec: default_gaming_sample_sec(),
+            game_profiles: Vec::new(),
             permissions: DesktopPermissions::default(),
         }
     }
@@ -510,6 +767,19 @@ pub fn load_settings() -> DesktopSettings {
             cfg.enabled_pages.insert(insert_at, "launcher".to_string());
         }
         cfg.launcher_page_migrated = true;
+        migrated = true;
+    }
+    if !cfg.activity_page_migrated {
+        if !cfg.enabled_pages.iter().any(|p| p == "activity") {
+            let insert_at = cfg
+                .enabled_pages
+                .iter()
+                .position(|p| p == "device")
+                .map(|i| i + 1)
+                .unwrap_or(cfg.enabled_pages.len());
+            cfg.enabled_pages.insert(insert_at, "activity".to_string());
+        }
+        cfg.activity_page_migrated = true;
         migrated = true;
     }
     if migrated {

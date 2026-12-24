@@ -988,7 +988,7 @@ fn graceful_close_hwnd(_hwnd_raw: isize) -> Result<(), String> {
 /// Extract a 32x32 32-bit BGRA BMP icon from a Windows file/shortcut via native `SHGetFileInfoW` + `GetDIBits`,
 /// caching it separately on disk in `%APPDATA%\friday-desktop\app_icons\<key>.bmp` (zero extra crates!).
 #[cfg(windows)]
-fn extract_and_cache_icon_bmp(target_path: &str, icon_key: &str) -> Option<String> {
+pub(crate) fn extract_and_cache_icon_bmp(target_path: &str, icon_key: &str) -> Option<String> {
     use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
@@ -1112,7 +1112,7 @@ fn extract_and_cache_icon_bmp(target_path: &str, icon_key: &str) -> Option<Strin
 }
 
 #[cfg(not(windows))]
-fn extract_and_cache_icon_bmp(_target_path: &str, _icon_key: &str) -> Option<String> {
+pub(crate) fn extract_and_cache_icon_bmp(_target_path: &str, _icon_key: &str) -> Option<String> {
     None
 }
 

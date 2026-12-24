@@ -125,7 +125,12 @@ export function MediaPlayer({
   onLyricsExpandedChange,
 }: MediaPlayerProps) {
   const [media, setMedia] = React.useState<NativeMediaState | null>(() => cachedMediaState);
-  const [selectedSource, setSelectedSource] = React.useState<string>("");
+  const [selectedSource, setSelectedSource] = React.useState<string>(() => settings.defaultMediaSource || "");
+  React.useEffect(() => {
+    if (!selectedSource && settings.defaultMediaSource) {
+      setSelectedSource(settings.defaultMediaSource);
+    }
+  }, [settings.defaultMediaSource, selectedSource]);
   const [displayPos, setDisplayPos] = React.useState<number>(() => cachedMediaState?.positionSec || 0);
   const [showLyrics, setShowLyrics] = React.useState(false);
   const [lyrics, setLyrics] = React.useState<LyricsResult | null>(() => {
@@ -330,7 +335,7 @@ export function MediaPlayer({
           <div className="fd-nusa-meta">
             <div className="fd-row-between" style={{ gap: 6 }}>
               <div className="fd-nusa-title">{hasTrack ? media?.title || "Untitled" : "Not Playing"}</div>
-              {media && media.sessions.length > 1 && (
+              {media && media.sessions.length > 1 ? (
                 <div className="fd-session-inline">
                   {media.sessions.slice(0, 5).map((s) => (
                     <button
@@ -346,7 +351,12 @@ export function MediaPlayer({
                     </button>
                   ))}
                 </div>
-              )}
+              ) : hasTrack && media?.sourceApp ? (
+                <span className="fd-media-source-chip" title={`Active source: ${media.sourceApp}`}>
+                  <MediaAppIcon sourceApp={media.sourceApp} label={media.sourceApp} />
+                  <span>{media.sourceApp}</span>
+                </span>
+              ) : null}
             </div>
             <div className="fd-nusa-sub">
               {hasTrack

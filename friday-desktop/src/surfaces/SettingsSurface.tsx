@@ -1,42 +1,55 @@
 import * as React from "react";
 import {
-  AppWindow,
+  Activity,
   ArrowDown,
   ArrowUp,
   Bell,
+  Bot,
   Check,
-  CheckSquare,
-  Contrast,
   Cpu,
-  Droplets,
-  FolderOpen,
-  Gamepad2,
   Info,
-  LayoutGrid,
-  List,
-  Mic,
-  Monitor,
-  Moon,
-  Music,
+  Palette,
   Plus,
   RefreshCw,
+  Search,
   Settings,
+  Shield,
   SlidersHorizontal,
-  Sparkles,
-  Timer,
   Trash2,
-  Volume2,
+  X,
 } from "lucide-react";
+import { ActivitySettingsPane, type ActivitySubTab } from "../components/ActivitySettingsPane";
+import { MascotSettingsPane, type MascotSubTab } from "../components/MascotSettingsPane";
+import { SettingsHeader, SubTabs } from "../components/settings/SettingsUI";
+import {
+  getCategoryLabel,
+  getSubTabLabel,
+  resolveSettingsTarget,
+  searchSettings,
+  SETTINGS_CATEGORIES,
+  type PrimaryCategoryId,
+  type SettingSearchEntry,
+} from "../lib/settingsNav";
 import { listAudioInputDevices, type MicDeviceInfo } from "../lib/audioPipeline";
 import { voiceClockStore, type SixClockAggregateStats } from "../lib/voiceClock";
+import {
+  formatCategoryLabel,
+  formatConfidenceLabel,
+  formatOverrideCountdown,
+  loadFocusHistory,
+  MODE_THEMES,
+} from "../lib/adaptiveContext";
 import { desktopBridge } from "../lib/bridge";
 import { soundManager, type SoundEventId } from "../lib/sfx";
 import type {
+  AdaptiveMode,
+  AnimationIntensity,
   AppRegistryEntry,
   DesktopSettings,
   GpuResourceStatus,
   MiniAppId,
   MonitorInfo,
+  NotchAccentPreset,
   OverlayPolicyState,
   RegistryStatus,
   SttHealthStatus,
@@ -46,6 +59,7 @@ import type {
 export interface SettingsSurfaceProps {
   settings: DesktopSettings;
   onUpdateSettings: (next: DesktopSettings) => void;
+  canonicalOverlay?: OverlayPolicyState | null;
 }
 
 type SettingsSectionId =
@@ -53,9 +67,11 @@ type SettingsSectionId =
   | "display"
   | "pages"
   | "appearance"
+  | "mascot"
   | "sound"
   | "voice"
   | "gamemode"
+  | "activity"
   | "resources"
   | "music"
   | "notifications"
@@ -70,41 +86,23 @@ type SettingsSectionId =
   | "hud"
   | "about";
 
-interface SidebarItem {
-  id: SettingsSectionId;
-  label: string;
-  color: string;
-  icon: React.ComponentType<{ size?: number }>;
-  dividerBefore?: boolean;
-}
-
-const SIDEBAR_ITEMS: SidebarItem[] = [
-  { id: "general", label: "General", color: "#6b7280", icon: Settings },
-  { id: "display", label: "Display", color: "#4f46e5", icon: Monitor },
-  { id: "pages", label: "Pages", color: "#0284c7", icon: List },
-  { id: "appearance", label: "Appearance", color: "#3f3f46", icon: Contrast },
-  { id: "sound", label: "Sound & SFX", color: "#2563eb", icon: Volume2 },
-  { id: "voice", label: "Voice", color: "#0ea5e9", icon: Mic },
-  { id: "gamemode", label: "Game Mode", color: "#2563eb", icon: Gamepad2 },
-  { id: "resources", label: "GPU & Resources", color: "#0284c7", icon: Cpu },
-  { id: "music", label: "Music and lyrics", color: "#e11d48", icon: Music },
-  { id: "notifications", label: "Notifications", color: "#ea580c", icon: Bell },
-  { id: "widgets", label: "Widgets", color: "#2563eb", icon: LayoutGrid },
-  { id: "aoi", label: "Ask Friday", color: "#7c3aed", icon: Sparkles },
-  { id: "todo", label: "To-do", color: "#16a34a", icon: CheckSquare },
-  { id: "pomodoro", label: "Pomodoro", color: "#6366f1", icon: Timer },
-  { id: "water", label: "Water", color: "#0ea5e9", icon: Droplets },
-  { id: "prayer", label: "Prayer", color: "#14b8a6", icon: Moon },
-  { id: "shelf", label: "Shelf", color: "#d97706", icon: FolderOpen },
-  { id: "apps", label: "Apps", color: "#2563eb", icon: AppWindow },
-  { id: "hud", label: "HUD & popups", color: "#0284c7", icon: SlidersHorizontal },
-  { id: "about", label: "About", color: "#52525b", icon: Info, dividerBefore: true },
-];
+const CATEGORY_ICONS: Record<PrimaryCategoryId, React.ComponentType<{ size?: number }>> = {
+  general: Settings,
+  appearance: Palette,
+  modes: SlidersHorizontal,
+  activity: Activity,
+  mascot: Bot,
+  notifications: Bell,
+  system: Cpu,
+  privacy: Shield,
+  about: Info,
+};
 
 const ALL_NOTCH_PAGES: Array<{ id: MiniAppId; label: string; desc: string }> = [
   { id: "media", label: "Music", desc: "Now playing & LRCLIB synced lyrics" },
   { id: "controls", label: "Quick Controls", desc: "Native Volume, Brightness, Wi-Fi, Bluetooth & Power" },
   { id: "launcher", label: "Quick Launcher", desc: "Instant Windows app search, icons & launch-or-focus" },
+  { id: "activity", label: "Activity", desc: "Resolved active app, live timer & daily usage summary" },
   { id: "weather", label: "Widgets", desc: "This week, AOI Calendar & Weather" },
   { id: "todo", label: "To-do", desc: "Tasks synced with AOI PocketDock" },
   { id: "notifications", label: "Notifications", desc: "Unified Friday, Todo, Water, Prayer & Media alerts" },
@@ -223,8 +221,76 @@ function Stepper({
   );
 }
 
-export function SettingsSurface({ settings, onUpdateSettings }: SettingsSurfaceProps) {
-  const [section, setSection] = React.useState<SettingsSectionId>("general");
+export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }: SettingsSurfaceProps) {
+  const [category, setCategory] = React.useState<PrimaryCategoryId>("general");
+  const [subTabByCat, setSubTabByCat] = React.useState<Record<PrimaryCategoryId, string>>({
+    general: "startup",
+    appearance: "notch",
+    modes: "modes",
+    activity: "overview",
+    mascot: "style",
+    notifications: "alerts",
+    system: "voice",
+    privacy: "privacy",
+    about: "about",
+  });
+  const [searchQuery, setSearchQuery] = React.useState("");
+  const [highlightId, setHighlightId] = React.useState<string | null>(null);
+
+  const activeSubTab = subTabByCat[category];
+  const section: SettingsSectionId =
+    category === "general"
+      ? (activeSubTab === "display" ? "display" : activeSubTab === "pages" ? "pages" : "general")
+      : category === "appearance"
+        ? (activeSubTab === "widgets" ? "widgets" : activeSubTab === "hud" ? "hud" : "appearance")
+        : category === "modes"
+          ? "gamemode"
+          : category === "activity"
+            ? "activity"
+            : category === "mascot"
+              ? "mascot"
+              : category === "notifications"
+                ? (activeSubTab === "todo"
+                    ? "todo"
+                    : activeSubTab === "pomodoro"
+                      ? "pomodoro"
+                      : activeSubTab === "water"
+                        ? "water"
+                        : activeSubTab === "prayer"
+                          ? "prayer"
+                          : "notifications")
+                : category === "system"
+                  ? (activeSubTab === "aoi"
+                      ? "aoi"
+                      : activeSubTab === "resources"
+                        ? "resources"
+                        : activeSubTab === "apps"
+                          ? "apps"
+                          : activeSubTab === "shelf"
+                            ? "shelf"
+                            : "voice")
+                  : category === "privacy"
+                    ? "activity"
+                    : "about";
+
+  const navigateTo = React.useCallback((nextCat: PrimaryCategoryId, nextSub?: string, highlight?: string) => {
+    setCategory(nextCat);
+    if (nextSub) {
+      setSubTabByCat((prev) => ({ ...prev, [nextCat]: nextSub }));
+    }
+    if (highlight) {
+      setHighlightId(highlight);
+      window.setTimeout(() => setHighlightId((cur) => (cur === highlight ? null : cur)), 1600);
+    }
+  }, []);
+
+  const searchMatches = React.useMemo(() => searchSettings(searchQuery), [searchQuery]);
+  const handleSelectSearch = (entry: SettingSearchEntry) => {
+    navigateTo(entry.category, entry.subTab, entry.id);
+    setSearchQuery("");
+  };
+
+  const activeCategoryMeta = SETTINGS_CATEGORIES.find((c) => c.id === category) ?? SETTINGS_CATEGORIES[0];
   const [monitors, setMonitors] = React.useState<MonitorInfo[]>([]);
   const [vpsPing, setVpsPing] = React.useState<VpsHealthPing | null>(null);
   const [appCount, setAppCount] = React.useState<number | null>(null);
@@ -244,6 +310,12 @@ export function SettingsSurface({ settings, onUpdateSettings }: SettingsSurfaceP
   const [overlayState, setOverlayState] = React.useState<OverlayPolicyState | null>(null);
   const [gpuStatus, setGpuStatus] = React.useState<GpuResourceStatus | null>(null);
 
+  React.useEffect(() => {
+    if (canonicalOverlay) {
+      setOverlayState(canonicalOverlay);
+    }
+  }, [canonicalOverlay]);
+
   const loadVoiceMeta = React.useCallback(() => {
     void listAudioInputDevices().then(setMicDevices).catch(() => {});
     void desktopBridge.voiceSttHealth().then(setSttHealth).catch(() => {});
@@ -254,6 +326,21 @@ export function SettingsSurface({ settings, onUpdateSettings }: SettingsSurfaceP
     void desktopBridge.getGpuResourceStatus().then(setGpuStatus).catch(() => {});
     void desktopBridge.voiceSttHealth().then(setSttHealth).catch(() => {});
   }, []);
+
+  React.useEffect(() => {
+    let unlisten = () => {};
+    void desktopBridge
+      .listen<string>("settings-navigate", (target) => {
+        const resolved = resolveSettingsTarget(target);
+        if (resolved) {
+          navigateTo(resolved.category, resolved.subTab);
+        }
+      })
+      .then((fn) => {
+        unlisten = fn;
+      });
+    return () => unlisten();
+  }, [navigateTo]);
 
   React.useEffect(() => {
     if (section === "voice") {
@@ -295,12 +382,16 @@ export function SettingsSurface({ settings, onUpdateSettings }: SettingsSurfaceP
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (searchQuery) {
+          setSearchQuery("");
+          return;
+        }
         void desktopBridge.closeSettingsWindow();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, []);
+  }, [searchQuery]);
 
   const enabledPages: MiniAppId[] =
     settings.enabledPages && settings.enabledPages.length > 0
@@ -329,7 +420,62 @@ export function SettingsSurface({ settings, onUpdateSettings }: SettingsSurfaceP
 
   return (
     <div className="fd-sw-shell">
-      {/* Left Sidebar (Nusa-inspired solid dark with colored icon badges) */}
+      {/* Compact responsive header (shown < 720px) */}
+      <header className="fd-sw-mobile-bar">
+        <select
+          className="fd-sw-input"
+          aria-label="Settings category"
+          value={category}
+          onChange={(e) => navigateTo(e.target.value as PrimaryCategoryId)}
+        >
+          {SETTINGS_CATEGORIES.map((cat) => (
+            <option key={cat.id} value={cat.id}>{cat.label}</option>
+          ))}
+        </select>
+        <div className="fd-sw-search-wrap" style={{ flex: 1 }}>
+          <Search size={12} className="fd-sw-search-icon" />
+          <input
+            className="fd-sw-input fd-sw-search-input"
+            placeholder="Search settings…"
+            aria-label="Search settings"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+          />
+          {searchQuery && (
+            <button type="button" className="fd-sw-search-clear" aria-label="Clear search" onClick={() => setSearchQuery("")}>
+              <X size={11} />
+            </button>
+          )}
+          {searchQuery.trim() && (
+            <div className="fd-sw-search-results" role="listbox" aria-label="Search results" style={{ left: 0, right: 0 }}>
+              {searchMatches.length === 0 ? (
+                <div className="fd-sw-search-empty">No matching settings</div>
+              ) : (
+                searchMatches.map((entry) => {
+                  const sub = getSubTabLabel(entry.category, entry.subTab);
+                  return (
+                    <button
+                      key={`mob-${entry.id}`}
+                      type="button"
+                      role="option"
+                      className="fd-sw-search-hit"
+                      onClick={() => handleSelectSearch(entry)}
+                    >
+                      <span className="fd-sw-search-hit-label">{entry.label}</span>
+                      <span className="fd-sw-search-hit-meta">
+                        {getCategoryLabel(entry.category)}
+                        {sub ? ` · ${sub}` : ""}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </div>
+      </header>
+
+      {/* Left Sidebar (calm monochrome icons aligned with redesigned Notch) */}
       <aside className="fd-sw-sidebar">
         <div
           className="fd-sw-dragbar"
@@ -346,19 +492,65 @@ export function SettingsSurface({ settings, onUpdateSettings }: SettingsSurfaceP
           <span className="fd-sw-brand">Friday Settings</span>
         </div>
 
+        <div className="fd-sw-sidebar-search">
+          <div className="fd-sw-search-wrap">
+            <Search size={12} className="fd-sw-search-icon" />
+            <input
+              className="fd-sw-input fd-sw-search-input"
+              placeholder="Search settings…"
+              aria-label="Search settings"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+            {searchQuery && (
+              <button type="button" className="fd-sw-search-clear" aria-label="Clear search" onClick={() => setSearchQuery("")}>
+                <X size={11} />
+              </button>
+            )}
+          </div>
+          {searchQuery.trim() && (
+            <div className="fd-sw-search-results" role="listbox" aria-label="Search results">
+              {searchMatches.length === 0 ? (
+                <div className="fd-sw-search-empty">No matching settings</div>
+              ) : (
+                searchMatches.map((entry) => {
+                  const sub = getSubTabLabel(entry.category, entry.subTab);
+                  return (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      role="option"
+                      className="fd-sw-search-hit"
+                      onClick={() => handleSelectSearch(entry)}
+                    >
+                      <span className="fd-sw-search-hit-label">{entry.label}</span>
+                      <span className="fd-sw-search-hit-meta">
+                        {getCategoryLabel(entry.category)}
+                        {sub ? ` · ${sub}` : ""}
+                      </span>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          )}
+        </div>
+
         <nav className="fd-sw-nav" aria-label="Settings categories">
-          {SIDEBAR_ITEMS.map((item) => {
-            const Icon = item.icon;
+          {SETTINGS_CATEGORIES.map((item) => {
+            const Icon = CATEGORY_ICONS[item.id];
+            const active = category === item.id;
             return (
               <React.Fragment key={item.id}>
                 {item.dividerBefore && <div className="fd-sw-divider" />}
                 <button
                   type="button"
-                  className={`fd-sw-nav-item ${section === item.id ? "active" : ""}`}
-                  onClick={() => setSection(item.id)}
+                  aria-current={active ? "page" : undefined}
+                  className={`fd-sw-nav-item ${active ? "active" : ""}`}
+                  onClick={() => navigateTo(item.id)}
                 >
-                  <span className="fd-sw-badge" style={{ background: item.color }}>
-                    <Icon size={13} />
+                  <span className="fd-sw-nav-icon">
+                    <Icon size={14} />
                   </span>
                   <span className="fd-sw-nav-label">{item.label}</span>
                 </button>
@@ -374,10 +566,45 @@ export function SettingsSurface({ settings, onUpdateSettings }: SettingsSurfaceP
           className="fd-sw-content-drag"
           onPointerDown={() => void desktopBridge.startWindowDragging()}
         >
+          <span className="fd-sw-breadcrumb">
+            {activeCategoryMeta.label}
+            {activeCategoryMeta.subTabs.length > 0 && (
+              <> · {activeCategoryMeta.subTabs.find((s) => s.id === activeSubTab)?.label}</>
+            )}
+          </span>
           {savedFlash && <span className="fd-sw-saved-pill">Saved</span>}
         </div>
 
-        <div key={section} className="fd-sw-pane-animate">
+        {activeCategoryMeta.subTabs.length > 0 &&
+          category !== "activity" &&
+          category !== "mascot" && (
+            <div style={{ maxWidth: 640, marginBottom: 12 }}>
+              <SettingsHeader
+                title={activeCategoryMeta.label}
+                description={activeCategoryMeta.description}
+              />
+              <SubTabs
+                ariaLabel={`${activeCategoryMeta.label} sections`}
+                active={activeSubTab}
+                onChange={(next) => navigateTo(category, next)}
+                tabs={activeCategoryMeta.subTabs}
+              />
+            </div>
+          )}
+
+        <div
+          key={`${category}:${activeSubTab}`}
+          className={`fd-sw-pane-animate ${highlightId ? "fd-sw-highlight" : ""} ${
+            activeCategoryMeta.subTabs.length > 0 && category !== "activity" && category !== "mascot"
+              ? `fd-sw-pane-subtabbed ${
+                  (category === "appearance" && activeSubTab === "hud") ||
+                  (category === "system" && activeSubTab === "aoi")
+                    ? "fd-sw-combined"
+                    : ""
+                }`
+              : ""
+          }`}
+        >
 
         {section === "general" && (
           <div className="fd-sw-pane">
@@ -451,6 +678,18 @@ export function SettingsSurface({ settings, onUpdateSettings }: SettingsSurfaceP
                   checked={settings.globalHotkeyEnabled}
                   onChange={(v) => patch({ globalHotkeyEnabled: v })}
                   ariaLabel="Global quick launcher hotkey"
+                />
+              </div>
+
+              <div className="fd-sw-row">
+                <div>
+                  <div className="fd-sw-row-title">Quick Capture hotkey (Alt + Shift + C)</div>
+                  <div className="fd-sw-row-sub">Open universal note/task/reminder capture from anywhere</div>
+                </div>
+                <Toggle
+                  checked={settings.quickCaptureHotkeyEnabled !== false}
+                  onChange={(v) => patch({ quickCaptureHotkeyEnabled: v })}
+                  ariaLabel="Quick Capture hotkey"
                 />
               </div>
 
@@ -729,6 +968,32 @@ export function SettingsSurface({ settings, onUpdateSettings }: SettingsSurfaceP
                   </button>
                 ))}
               </div>
+              {settings.notchStyle === "floating" && (
+                <div className="fd-sw-row" style={{ marginTop: 10 }}>
+                  <div>
+                    <div className="fd-sw-row-title">Floating top offset</div>
+                    <div className="fd-sw-row-sub">Gap below the top screen edge (4–32 px)</div>
+                  </div>
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+                    <input
+                      type="number"
+                      min={4}
+                      max={32}
+                      step={1}
+                      aria-label="Floating top offset in pixels"
+                      className="fd-sw-input"
+                      style={{ width: 64, textAlign: "right", fontVariantNumeric: "tabular-nums" }}
+                      value={settings.floatingTopOffsetPx ?? 10}
+                      onChange={(e) => {
+                        const raw = Number(e.target.value);
+                        if (!Number.isFinite(raw)) return;
+                        patch({ floatingTopOffsetPx: Math.max(4, Math.min(32, Math.round(raw))) });
+                      }}
+                    />
+                    <span className="fd-sw-row-sub">px</span>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="fd-sw-section-label">Interaction &amp; Motion</div>
@@ -774,11 +1039,45 @@ export function SettingsSurface({ settings, onUpdateSettings }: SettingsSurfaceP
                   ariaLabel="Reduced motion"
                 />
               </div>
+
+              <div className="fd-sw-row">
+                <div>
+                  <div className="fd-sw-row-title">Accent theme</div>
+                  <div className="fd-sw-row-sub">Adaptive follows active mode (Blue, Orange, Emerald, Violet)</div>
+                </div>
+                <Segmented
+                  value={settings.notchAccentPreset || "adaptive"}
+                  onChange={(v) => patch({ notchAccentPreset: v as NotchAccentPreset })}
+                  options={[
+                    { value: "adaptive", label: "Auto" },
+                    { value: "blue", label: "Blue" },
+                    { value: "emerald", label: "Green" },
+                    { value: "amber", label: "Amber" },
+                    { value: "mono", label: "Mono" },
+                  ]}
+                />
+              </div>
+
+              <div className="fd-sw-row">
+                <div>
+                  <div className="fd-sw-row-title">Animation intensity</div>
+                  <div className="fd-sw-row-sub">Balance transition subtlety across mode changes</div>
+                </div>
+                <Segmented
+                  value={settings.notchAnimationIntensity || "balanced"}
+                  onChange={(v) => patch({ notchAnimationIntensity: v as AnimationIntensity })}
+                  options={[
+                    { value: "minimal", label: "Minimal" },
+                    { value: "balanced", label: "Balanced" },
+                    { value: "expressive", label: "Expressive" },
+                  ]}
+                />
+              </div>
             </div>
           </div>
         )}
 
-        {section === "sound" && (
+        {category === "system" && activeSubTab === "aoi" && (
           <div className="fd-sw-pane">
             <h1 className="fd-sw-title">Sound &amp; Effects</h1>
 
@@ -1128,18 +1427,22 @@ export function SettingsSurface({ settings, onUpdateSettings }: SettingsSurfaceP
 
         {section === "gamemode" && (
           <div className="fd-sw-pane">
-            <h1 className="fd-sw-title">Game Mode &amp; Overlay</h1>
-            <div className="fd-sw-section-label">Live Overlay Status</div>
+            <h1 className="fd-sw-title">Adaptive Modes &amp; Game Mode</h1>
+            <div className="fd-sw-section-label">Live Context &amp; Manual Override</div>
             <div className="fd-sw-card">
               <div className="fd-sw-row">
                 <div>
-                  <div className="fd-sw-row-title">Current mode</div>
+                  <div className="fd-sw-row-title">
+                    {MODE_THEMES[(overlayState?.activeMode || (overlayState?.gameModeActive ? "gaming" : "idle")) as AdaptiveMode].label}
+                    {overlayState?.appDisplayName ? ` · ${overlayState.appDisplayName}` : ""}
+                  </div>
                   <div className="fd-sw-row-sub">
                     {overlayState?.gameModeActive
-                      ? `Game Mode active · ${overlayState.gameModeReason || "Active"}`
-                      : `Desktop Companion · ${overlayState?.foregroundKind || "desktop"}${
-                          overlayState?.foregroundExe ? ` (${overlayState.foregroundExe})` : ""
-                        }`}
+                      ? `${overlayState.gameModeReason || "Game Mode active"}`
+                      : `${formatCategoryLabel(overlayState?.activityCategory)} · ${formatConfidenceLabel(overlayState?.activityConfidence)} conf · Exe name only (no titles/screenshots)`}
+                    {formatOverrideCountdown(overlayState?.overrideExpiresSec, Math.floor(Date.now() / 1000))
+                      ? ` · Override ${formatOverrideCountdown(overlayState?.overrideExpiresSec, Math.floor(Date.now() / 1000))} left`
+                      : ""}
                   </div>
                 </div>
                 <button
@@ -1153,13 +1456,225 @@ export function SettingsSurface({ settings, onUpdateSettings }: SettingsSurfaceP
               </div>
               <div className="fd-sw-row">
                 <div>
+                  <div className="fd-sw-row-title">Mode override</div>
+                  <div className="fd-sw-row-sub">Temporarily force a mode for 60m or stay on Auto detection</div>
+                </div>
+                <Segmented
+                  value={settings.adaptiveModeOverride || (settings.gameModeManual ? "gaming" : "auto")}
+                  onChange={(v) => {
+                    const nextMode = v as "auto" | AdaptiveMode;
+                    const durMin = nextMode === "auto" || nextMode === "gaming" ? 0 : 60;
+                    void desktopBridge.setAdaptiveModeOverride(nextMode, durMin).then(setOverlayState).catch(() => {});
+                  }}
+                  options={[
+                    { value: "auto", label: "Auto" },
+                    { value: "idle", label: "Idle" },
+                    { value: "focus", label: "Focus" },
+                    { value: "gaming", label: "Game" },
+                    { value: "media", label: "Media" },
+                  ]}
+                />
+              </div>
+              <div className="fd-sw-row">
+                <div>
+                  <div className="fd-sw-row-title">Lock Interaction (Click-Through)</div>
+                  <div className="fd-sw-row-sub">
+                    Keeps Notch visible and click-through without hover popups. Distinct from Window Pin (keeps open) and Windows Lock Screen (auto-hides).
+                  </div>
+                </div>
+                <Toggle
+                  checked={Boolean(settings.notchLocked)}
+                  onChange={(v) => {
+                    void desktopBridge.setNotchLocked(v).then((snap) => setOverlayState(snap.overlay)).catch(() => {});
+                  }}
+                  ariaLabel="Lock Notch Interaction"
+                />
+              </div>
+              <div className="fd-sw-row">
+                <div>
+                  <div className="fd-sw-row-title">Automatic adaptive modes</div>
+                  <div className="fd-sw-row-sub">Classify active app locally using executable name only</div>
+                </div>
+                <Toggle
+                  checked={settings.adaptiveModeEnabled !== false}
+                  onChange={(v) => patch({ adaptiveModeEnabled: v })}
+                  ariaLabel="Automatic adaptive modes"
+                />
+              </div>
+              <div className="fd-sw-row">
+                <div>
+                  <div className="fd-sw-row-title">Auto-detect Focus apps</div>
+                  <div className="fd-sw-row-sub">Switch to Focus for IDEs, terminals, writing, research, and creative tools</div>
+                </div>
+                <Toggle
+                  checked={settings.focusModeAutoDetect !== false}
+                  onChange={(v) => patch({ focusModeAutoDetect: v })}
+                  ariaLabel="Auto-detect Focus apps"
+                />
+              </div>
+              <div className="fd-sw-row">
+                <div>
+                  <div className="fd-sw-row-title">Silence low-priority alerts in Focus</div>
+                  <div className="fd-sw-row-sub">Inside Friday Notch only — never alters Windows DND / Focus Assist</div>
+                </div>
+                <Toggle
+                  checked={settings.focusModeSuppressLowNotifications !== false}
+                  onChange={(v) => patch({ focusModeSuppressLowNotifications: v })}
+                  ariaLabel="Silence low-priority alerts in Focus"
+                />
+              </div>
+              <div className="fd-sw-row">
+                <div>
+                  <div className="fd-sw-row-title">Smart contextual suggestions</div>
+                  <div className="fd-sw-row-sub">Dismissible tips (max once per 10 min per app after dismissing)</div>
+                </div>
+                <Toggle
+                  checked={settings.smartSuggestionsEnabled !== false}
+                  onChange={(v) => patch({ smartSuggestionsEnabled: v })}
+                  ariaLabel="Smart contextual suggestions"
+                />
+              </div>
+              <div className="fd-sw-row">
+                <div>
+                  <div className="fd-sw-row-title">Gaming metrics strip</div>
+                  <div className="fd-sw-row-sub">Shows real CPU, GPU, temp, RAM, and ping (FPS hook not supported)</div>
+                </div>
+                <Toggle
+                  checked={settings.gamingShowMetricsHud !== false}
+                  onChange={(v) => patch({ gamingShowMetricsHud: v })}
+                  ariaLabel="Gaming metrics strip"
+                />
+              </div>
+              <div className="fd-sw-row">
+                <div>
+                  <div className="fd-sw-row-title">Gaming telemetry interval</div>
+                  <div className="fd-sw-row-sub">Low-overhead sampling cadence while playing (seconds)</div>
+                </div>
+                <Stepper
+                  value={settings.gamingSampleIntervalSec ?? 15}
+                  label={`${settings.gamingSampleIntervalSec ?? 15}s`}
+                  min={5}
+                  max={60}
+                  step={5}
+                  onChange={(v) => patch({ gamingSampleIntervalSec: v })}
+                />
+              </div>
+              <div className="fd-sw-row fd-sw-row-col">
+                <div className="fd-row-between" style={{ width: "100%" }}>
+                  <div>
+                    <div className="fd-sw-row-title">Per-game profiles</div>
+                    <div className="fd-sw-row-sub">Custom display names and HUD toggles per executable</div>
+                  </div>
+                  <button
+                    type="button"
+                    className="fd-sw-btn"
+                    onClick={() => {
+                      const next = [
+                        ...(settings.gameProfiles ?? []),
+                        {
+                          id: `gp-${Date.now()}`,
+                          exePattern: "",
+                          displayName: "",
+                          hudVisible: true,
+                          compactPreferred: true,
+                          showCpu: true,
+                          showGpu: true,
+                          showRam: true,
+                          showVram: true,
+                          notifyMode: "inherit" as const,
+                        },
+                      ];
+                      patch({ gameProfiles: next });
+                    }}
+                  >
+                    <Plus size={12} /> Add profile
+                  </button>
+                </div>
+                {(settings.gameProfiles ?? []).map((gp) => (
+                  <div key={gp.id} style={{ display: "flex", gap: 6, width: "100%", alignItems: "center", marginTop: 6 }}>
+                    <input
+                      className="fd-sw-input"
+                      style={{ flex: 1 }}
+                      placeholder="exe pattern (e.g. valorant)"
+                      value={gp.exePattern}
+                      onChange={(e) =>
+                        patch({
+                          gameProfiles: (settings.gameProfiles ?? []).map((p) =>
+                            p.id === gp.id ? { ...p, exePattern: e.target.value } : p,
+                          ),
+                        })
+                      }
+                    />
+                    <input
+                      className="fd-sw-input"
+                      style={{ flex: 1 }}
+                      placeholder="Display name"
+                      value={gp.displayName}
+                      onChange={(e) =>
+                        patch({
+                          gameProfiles: (settings.gameProfiles ?? []).map((p) =>
+                            p.id === gp.id ? { ...p, displayName: e.target.value } : p,
+                          ),
+                        })
+                      }
+                    />
+                    <Toggle
+                      checked={gp.hudVisible}
+                      onChange={(v) =>
+                        patch({
+                          gameProfiles: (settings.gameProfiles ?? []).map((p) =>
+                            p.id === gp.id ? { ...p, hudVisible: v } : p,
+                          ),
+                        })
+                      }
+                      ariaLabel={`HUD visible for ${gp.displayName || gp.exePattern || "game"}`}
+                    />
+                    <button
+                      type="button"
+                      className="fd-sw-btn danger"
+                      onClick={() =>
+                        patch({
+                          gameProfiles: (settings.gameProfiles ?? []).filter((p) => p.id !== gp.id),
+                        })
+                      }
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <div className="fd-sw-row">
+                <div>
+                  <div className="fd-sw-row-title">Focus timer indicator</div>
+                  <div className="fd-sw-row-sub">Display active Focus session timer in the collapsed Notch</div>
+                </div>
+                <Toggle
+                  checked={settings.focusShowTimerIndicator !== false}
+                  onChange={(v) => patch({ focusShowTimerIndicator: v })}
+                  ariaLabel="Focus timer indicator"
+                />
+              </div>
+              <div className="fd-sw-row">
+                <div>
+                  <div className="fd-sw-row-title">Custom app rules (exe=mode)</div>
+                  <div className="fd-sw-row-sub">e.g. godot.exe=creative, notion.exe=writing, deadcells.exe=gaming</div>
+                </div>
+                <input
+                  className="fd-input"
+                  style={{ width: 230 }}
+                  placeholder="godot.exe=creative, deadcells=gaming"
+                  value={settings.activityCustomRules ?? ""}
+                  onChange={(e) => patch({ activityCustomRules: e.target.value })}
+                />
+              </div>
+              <div className="fd-sw-row">
+                <div>
                   <div className="fd-sw-row-title">Manual Game Mode</div>
                   <div className="fd-sw-row-sub">Lock click-through &amp; disable hover expansion immediately (Shortcut: Ctrl+Alt+G)</div>
                 </div>
                 <Toggle
                   checked={Boolean(settings.gameModeManual)}
                   onChange={(v) => {
-                    patch({ gameModeManual: v });
                     void desktopBridge.setGameModeManual(v).then(setOverlayState).catch(() => {});
                   }}
                   ariaLabel="Manual Game Mode"
@@ -1178,8 +1693,8 @@ export function SettingsSurface({ settings, onUpdateSettings }: SettingsSurfaceP
               </div>
               <div className="fd-sw-row">
                 <div>
-                  <div className="fd-sw-row-title">Detect borderless fullscreen</div>
-                  <div className="fd-sw-row-sub">Activate Game Mode for borderless fullscreen apps not in your exclusions list</div>
+                  <div className="fd-sw-row-title">Suggest on borderless fullscreen</div>
+                  <div className="fd-sw-row-sub">Offer Game Mode for unlisted borderless fullscreen apps instead of assuming they are games</div>
                 </div>
                 <Toggle
                   checked={settings.gameModeBorderlessTrigger !== false}
@@ -1202,6 +1717,31 @@ export function SettingsSurface({ settings, onUpdateSettings }: SettingsSurfaceP
                 />
               </div>
             </div>
+
+            {(() => {
+              const history = loadFocusHistory();
+              if (history.length === 0) return null;
+              return (
+                <>
+                  <div className="fd-sw-section-label">Recent Focus Sessions</div>
+                  <div className="fd-sw-card">
+                    {history.slice(0, 5).map((item) => (
+                      <div key={item.id} className="fd-sw-row">
+                        <div>
+                          <div className="fd-sw-row-title">{item.title}</div>
+                          <div className="fd-sw-row-sub">
+                            {formatCategoryLabel(item.category)} · {item.durationMin}m
+                          </div>
+                        </div>
+                        <span className="fd-sw-row-sub">
+                          {new Date(item.completedAtMs).toLocaleDateString("en-GB", { day: "numeric", month: "short" })}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              );
+            })()}
 
             <div className="fd-sw-section-label">Notifications &amp; Voice While Gaming</div>
             <div className="fd-sw-card">
@@ -1293,6 +1833,27 @@ export function SettingsSurface({ settings, onUpdateSettings }: SettingsSurfaceP
               </div>
             </div>
           </div>
+        )}
+
+        {category === "mascot" && (
+          <MascotSettingsPane
+            activeSubTab={activeSubTab as MascotSubTab}
+            onSubTabChange={(next) => navigateTo("mascot", next)}
+            settings={settings}
+            patch={patch}
+            ToggleControl={Toggle}
+          />
+        )}
+
+        {(category === "activity" || category === "privacy") && (
+          <ActivitySettingsPane
+            mode={category === "privacy" ? "privacy" : "activity"}
+            activeSubTab={activeSubTab as ActivitySubTab}
+            onSubTabChange={(next) => navigateTo("activity", next)}
+            settings={settings}
+            patch={patch}
+            ToggleControl={Toggle}
+          />
         )}
 
         {section === "resources" && (
@@ -1417,11 +1978,24 @@ export function SettingsSurface({ settings, onUpdateSettings }: SettingsSurfaceP
           </div>
         )}
 
-        {section === "music" && (
+        {category === "appearance" && activeSubTab === "hud" && (
           <div className="fd-sw-pane">
             <h1 className="fd-sw-title">Music and lyrics</h1>
             <div className="fd-sw-section-label">Lyrics</div>
             <div className="fd-sw-card">
+              <div className="fd-sw-row">
+                <div>
+                  <div className="fd-sw-row-title">Default media source</div>
+                  <div className="fd-sw-row-sub">Prefer a player when multiple sessions exist (e.g. Spotify, Chrome)</div>
+                </div>
+                <input
+                  className="fd-sw-input"
+                  style={{ width: 150 }}
+                  placeholder="Auto"
+                  value={settings.defaultMediaSource ?? ""}
+                  onChange={(e) => patch({ defaultMediaSource: e.target.value })}
+                />
+              </div>
               <div className="fd-sw-row">
                 <div>
                   <div className="fd-sw-row-title">Show lyrics</div>
@@ -1949,7 +2523,7 @@ export function SettingsSurface({ settings, onUpdateSettings }: SettingsSurfaceP
               <div className="fd-sw-row">
                 <div>
                   <div className="fd-sw-row-title">Remember after restart</div>
-                  <div className="fd-sw-row-sub">Store clipboard history locally in AppData</div>
+                  <div className="fd-sw-row-sub">Store clipboard history locally in AppData (never synced to AOI)</div>
                 </div>
                 <Toggle
                   checked={settings.clipboardRememberRestart}
@@ -1959,16 +2533,74 @@ export function SettingsSurface({ settings, onUpdateSettings }: SettingsSurfaceP
               </div>
               <div className="fd-sw-row">
                 <div>
-                  <div className="fd-sw-row-title">Clear history now</div>
-                  <div className="fd-sw-row-sub">Remove all saved clipboard entries immediately</div>
+                  <div className="fd-sw-row-title">Private clipboard mode</div>
+                  <div className="fd-sw-row-sub">Pause capturing new entries while keeping existing pinned items</div>
                 </div>
-                <button
-                  type="button"
-                  className="fd-sw-btn danger"
-                  onClick={() => void desktopBridge.clearClipboardHistory()}
-                >
-                  Clear Clipboard
-                </button>
+                <Toggle
+                  checked={Boolean(settings.clipboardPrivateMode)}
+                  onChange={(v) => patch({ clipboardPrivateMode: v })}
+                  ariaLabel="Private clipboard mode"
+                />
+              </div>
+              <div className="fd-sw-row">
+                <div>
+                  <div className="fd-sw-row-title">Skip sensitive secrets</div>
+                  <div className="fd-sw-row-sub">Conservative local filter for API keys, bearer tokens, and private keys</div>
+                </div>
+                <Toggle
+                  checked={settings.clipboardSkipSensitive !== false}
+                  onChange={(v) => patch({ clipboardSkipSensitive: v })}
+                  ariaLabel="Skip sensitive clipboard secrets"
+                />
+              </div>
+              <div className="fd-sw-row">
+                <div>
+                  <div className="fd-sw-row-title">Retention days</div>
+                  <div className="fd-sw-row-sub">Automatically prune unpinned entries older than this window</div>
+                </div>
+                <Stepper
+                  value={settings.clipboardRetentionDays ?? 30}
+                  label={`${settings.clipboardRetentionDays ?? 30}d`}
+                  min={1}
+                  max={90}
+                  step={7}
+                  onChange={(v) => patch({ clipboardRetentionDays: v })}
+                />
+              </div>
+              <div className="fd-sw-row">
+                <div>
+                  <div className="fd-sw-row-title">Excluded apps</div>
+                  <div className="fd-sw-row-sub">Password managers are always excluded; add extra exe names here</div>
+                </div>
+                <input
+                  className="fd-sw-input"
+                  style={{ width: 180 }}
+                  placeholder="slack.exe, myvault.exe"
+                  value={settings.clipboardExcludedApps ?? ""}
+                  onChange={(e) => patch({ clipboardExcludedApps: e.target.value })}
+                />
+              </div>
+              <div className="fd-sw-row">
+                <div>
+                  <div className="fd-sw-row-title">Clear unpinned history</div>
+                  <div className="fd-sw-row-sub">Remove non-pinned entries immediately (or use Wipe All)</div>
+                </div>
+                <div style={{ display: "inline-flex", gap: 6 }}>
+                  <button
+                    type="button"
+                    className="fd-sw-btn"
+                    onClick={() => void desktopBridge.clearClipboardHistory(true)}
+                  >
+                    Clear Unpinned
+                  </button>
+                  <button
+                    type="button"
+                    className="fd-sw-btn danger"
+                    onClick={() => void desktopBridge.clearClipboardHistory(false)}
+                  >
+                    Wipe All
+                  </button>
+                </div>
               </div>
             </div>
           </div>

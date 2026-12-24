@@ -7,41 +7,15 @@
 //! - Exclusive fullscreen & Windows lock screen suppression (never fights Windows or secure desktop)
 //! - Click-through lock & hover-expansion suppression during gameplay
 
+use crate::activity_classifier::{
+    classify_activity, csv_contains_exe, is_known_game_exe, resolve_manual_override,
+    ActivityCategory, ActivityStabilizer,
+};
 use crate::settings::DesktopSettings;
 use crate::win_native::{ForegroundEnvironment, ForegroundKind};
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
-
-const BUILTIN_GAME_EXES: &[&str] = &[
-    "dota2.exe",
-    "cs2.exe",
-    "csgo.exe",
-    "valorant-win64-shipping.exe",
-    "league of legends.exe",
-    "genshinimpact.exe",
-    "starrail.exe",
-    "zenlesszonezero.exe",
-    "client-win64-shipping.exe",
-    "eldenring.exe",
-    "cyberpunk2077.exe",
-    "gta5.exe",
-    "r5apex.exe",
-    "overwatch.exe",
-    "minecraft.windows.exe",
-    "fortniteclient-win64-shipping.exe",
-    "rocketleague.exe",
-    "tslgame.exe",
-    "destiny2.exe",
-    "helldivers2.exe",
-    "bg3.exe",
-    "bg3_dx11.exe",
-    "osu!.exe",
-    "terraria.exe",
-    "factorio.exe",
-    "palworld-win64-shipping.exe",
-    "marvel-win64-shipping.exe",
-    "deadlock.exe",
-];
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 const PRODUCTIVITY_EXCLUSIONS: &[&str] = &[
     "chrome.exe",
@@ -81,6 +55,35 @@ pub struct OverlayPolicyState {
     pub island_visible: bool,
     pub presence: String, // "normal" | "compact" | "quiet" | "hidden"
     pub explicitly_summoned: bool,
+    #[serde(default = "default_idle_mode")]
+    pub active_mode: String, // "idle" | "gaming" | "focus" | "media"
+    #[serde(default = "default_unknown_cat")]
+    pub activity_category: String,
+    #[serde(default = "default_low_conf")]
+    pub activity_confidence: String,
+    #[serde(default)]
+    pub app_display_name: String,
+    #[serde(default = "default_auto_override")]
+    pub mode_override: String,
+    #[serde(default)]
+    pub override_expires_sec: u64,
+    #[serde(default)]
+    pub suggested_mode: Option<String>,
+    #[serde(default)]
+    pub suggested_reason: Option<String>,
+}
+
+fn default_idle_mode() -> String {
+    "idle".to_string()
+}
+fn default_unknown_cat() -> String {
+    "unknown".to_string()
+}
+fn default_low_conf() -> String {
+    "low".to_string()
+}
+fn default_auto_override() -> String {
+    "auto".to_string()
 }
 
 impl Default for OverlayPolicyState {
@@ -97,22 +100,23 @@ impl Default for OverlayPolicyState {
             island_visible: true,
             presence: "normal".to_string(),
             explicitly_summoned: false,
+            active_mode: default_idle_mode(),
+            activity_category: default_unknown_cat(),
+            activity_confidence: default_low_conf(),
+            app_display_name: String::new(),
+            mode_override: default_auto_override(),
+            override_expires_sec: 0,
+            suggested_mode: None,
+            suggested_reason: None,
         }
     }
 }
 
-fn csv_contains_exe(csv: &str, exe_lower: &str) -> bool {
-    if exe_lower.is_empty() || csv.trim().is_empty() {
-        return false;
-    }
-    let stem = exe_lower.trim_end_matches(".exe");
-    csv.split(|c| c == ',' || c == ';' || c == '\n')
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty())
-        .any(|entry| {
-            let e_stem = entry.trim_end_matches(".exe");
-            entry == exe_lower || e_stem == stem
-        })
+fn current_epoch_sec() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 fn is_excluded_productivity_app(exe_lower: &str, user_exclusions: &str) -> bool {
@@ -123,11 +127,8 @@ fn is_excluded_productivity_app(exe_lower: &str, user_exclusions: &str) -> bool 
         || csv_contains_exe(user_exclusions, exe_lower)
 }
 
-fn is_known_game_app(exe_lower: &str, user_games: &str) -> bool {
-    if exe_lower.is_empty() {
-        return false;
-    }
-    BUILTIN_GAME_EXES.iter().any(|e| *e == exe_lower) || csv_contains_exe(user_games, exe_lower)
+fn is_known_game_app(exe_lower: &str, user_games: &str, custom_rules: &str) -> bool {
+    is_known_game_exe(exe_lower, user_games, custom_rules)
 }
 
 fn kind_to_str(kind: &ForegroundKind) -> &'static str {
@@ -149,8 +150,55 @@ pub fn evaluate_overlay_policy(
     pinned_open: bool,
     transient_activity_active: bool,
 ) -> OverlayPolicyState {
+    evaluate_overlay_policy_at(
+        env,
+        settings,
+        explicitly_summoned,
+        pinned_open,
+        transient_activity_active,
+        current_epoch_sec(),
+    )
+}
+
+pub fn evaluate_overlay_policy_at(
+    env: &ForegroundEnvironment,
+    settings: &DesktopSettings,
+    explicitly_summoned: bool,
+    pinned_open: bool,
+    transient_activity_active: bool,
+    now_sec: u64,
+) -> OverlayPolicyState {
     let exe = env.exe_name.to_lowercase();
     let fg_kind_str = kind_to_str(&env.kind).to_string();
+    let cls = classify_activity(
+        &exe,
+        &env.kind,
+        &settings.game_mode_apps,
+        &settings.activity_custom_rules,
+    );
+    let activity_category = cls.category.as_str().to_string();
+    let activity_confidence = cls.confidence.as_str().to_string();
+    let app_display_name = if env.is_friday_self {
+        "Friday".to_string()
+    } else {
+        cls.display_name.clone()
+    };
+
+    let active_override = if settings.game_mode_manual {
+        Some("gaming")
+    } else {
+        resolve_manual_override(
+            &settings.adaptive_mode_override,
+            settings.adaptive_override_expires_sec,
+            now_sec,
+        )
+    };
+    let mode_override = active_override.unwrap_or("auto").to_string();
+    let override_expires_sec = if active_override.is_some() && !settings.game_mode_manual {
+        settings.adaptive_override_expires_sec
+    } else {
+        0
+    };
 
     // 1. Windows Lock Screen / Secure Desktop -> ALWAYS hidden, never interfere!
     if env.kind == ForegroundKind::LockScreen {
@@ -166,6 +214,14 @@ pub fn evaluate_overlay_policy(
             island_visible: false,
             presence: "hidden".to_string(),
             explicitly_summoned: false,
+            active_mode: "idle".to_string(),
+            activity_category,
+            activity_confidence,
+            app_display_name,
+            mode_override,
+            override_expires_sec,
+            suggested_mode: None,
+            suggested_reason: None,
         };
     }
 
@@ -174,7 +230,7 @@ pub fn evaluate_overlay_policy(
     //    reports QUNS_RUNNING_D3D_FULL_SCREEN even for Borderless Windowed Dota 2 / DX11 / Vulkan games).
     let allow_compact_over_d3d = settings.game_mode_enabled
         && settings.game_mode_presence == "compact"
-        && is_known_game_app(&exe, &settings.game_mode_apps);
+        && is_known_game_app(&exe, &settings.game_mode_apps, &settings.activity_custom_rules);
     if env.kind == ForegroundKind::ExclusiveFullscreen
         && settings.hide_in_fullscreen
         && !pinned_open
@@ -195,30 +251,50 @@ pub fn evaluate_overlay_policy(
             island_visible: false,
             presence: "hidden".to_string(),
             explicitly_summoned: false,
+            active_mode: "gaming".to_string(),
+            activity_category,
+            activity_confidence,
+            app_display_name,
+            mode_override,
+            override_expires_sec,
+            suggested_mode: None,
+            suggested_reason: None,
         };
     }
 
     // 3. Determine Game Mode (Manual override OR Automatic detection)
     let mut game_active = false;
     let mut reason: Option<String> = None;
+    let mut suggested_mode: Option<String> = None;
+    let mut suggested_reason: Option<String> = None;
 
-    if settings.game_mode_manual {
+    if active_override == Some("gaming") {
         game_active = true;
         reason = Some("Manual Game Mode".to_string());
-    } else if settings.game_mode_enabled && settings.game_mode_auto_detect && !env.is_friday_self {
+    } else if active_override.is_none()
+        && settings.game_mode_enabled
+        && settings.game_mode_auto_detect
+        && !env.is_friday_self
+    {
         let excluded = is_excluded_productivity_app(&exe, &settings.game_mode_exclusions);
         if !excluded {
-            if is_known_game_app(&exe, &settings.game_mode_apps) {
-                game_active = true;
-                reason = Some(format!("Detected game ({exe})"));
-            } else if env.kind == ForegroundKind::BorderlessFullscreen
-                && settings.game_mode_borderless_trigger
-            {
+            if is_known_game_app(&exe, &settings.game_mode_apps, &settings.activity_custom_rules) {
                 game_active = true;
                 reason = Some(format!(
-                    "Borderless Fullscreen{}",
-                    if exe.is_empty() { String::new() } else { format!(" ({exe})") }
+                    "Detected game ({})",
+                    if app_display_name.is_empty() { &exe } else { &app_display_name }
                 ));
+            } else if env.kind == ForegroundKind::BorderlessFullscreen
+                && settings.game_mode_borderless_trigger
+                && cls.category == ActivityCategory::Unknown
+            {
+                // Do not assume every borderless fullscreen app is a game — suggest Game Mode instead.
+                suggested_mode = Some("gaming".to_string());
+                suggested_reason = Some(if app_display_name.is_empty() {
+                    "Fullscreen app detected — switch to Game Mode?".to_string()
+                } else {
+                    format!("{app_display_name} is fullscreen — switch to Game Mode?")
+                });
             }
         }
     }
@@ -229,15 +305,12 @@ pub fn evaluate_overlay_policy(
         } else {
             "quiet"
         };
-        // In quiet presence, hide window at rest unless a notification/voice toast or explicit Alt+Space summon is active
-        let visible = explicitly_summoned
-            || transient_activity_active
-            || presence == "compact";
+        let visible = explicitly_summoned || transient_activity_active || presence == "compact";
 
         return OverlayPolicyState {
             mode: "game_mode".to_string(),
             game_mode_active: true,
-            game_mode_manual: settings.game_mode_manual,
+            game_mode_manual: settings.game_mode_manual || active_override == Some("gaming"),
             game_mode_reason: reason,
             foreground_kind: fg_kind_str,
             foreground_exe: exe,
@@ -246,8 +319,40 @@ pub fn evaluate_overlay_policy(
             island_visible: visible,
             presence: presence.to_string(),
             explicitly_summoned,
+            active_mode: "gaming".to_string(),
+            activity_category: if cls.category == ActivityCategory::Unknown {
+                "gaming".to_string()
+            } else {
+                activity_category
+            },
+            activity_confidence,
+            app_display_name,
+            mode_override,
+            override_expires_sec,
+            suggested_mode: None,
+            suggested_reason: None,
         };
     }
+
+    // Determine adaptive mode ("focus" | "media" | "idle") for non-gaming desktop states.
+    let active_mode = if let Some(ov) = active_override {
+        ov.to_string()
+    } else if !settings.adaptive_mode_enabled || env.is_friday_self {
+        "idle".to_string()
+    } else {
+        match cls.category.default_mode() {
+            "focus" if settings.focus_mode_auto_detect => "focus".to_string(),
+            "focus" => {
+                if suggested_mode.is_none() && !app_display_name.is_empty() {
+                    suggested_mode = Some("focus".to_string());
+                    suggested_reason = Some(format!("Working in {app_display_name} — turn on Focus Mode?"));
+                }
+                "idle".to_string()
+            }
+            "media" => "media".to_string(),
+            _ => "idle".to_string(),
+        }
+    };
 
     // 4. User-locked Notch mode -> stays visible as compact pill, never pops up or intercepts clicks
     if settings.notch_locked {
@@ -263,6 +368,14 @@ pub fn evaluate_overlay_policy(
             island_visible: true,
             presence: "compact".to_string(),
             explicitly_summoned: false,
+            active_mode,
+            activity_category,
+            activity_confidence,
+            app_display_name,
+            mode_override,
+            override_expires_sec,
+            suggested_mode: None,
+            suggested_reason: None,
         };
     }
 
@@ -279,6 +392,14 @@ pub fn evaluate_overlay_policy(
         island_visible: true,
         presence: "normal".to_string(),
         explicitly_summoned,
+        active_mode,
+        activity_category,
+        activity_confidence,
+        app_display_name,
+        mode_override,
+        override_expires_sec,
+        suggested_mode,
+        suggested_reason,
     }
 }
 
@@ -287,6 +408,9 @@ pub struct OverlayController {
     pub explicitly_summoned: Mutex<bool>,
     pub transient_activity: Mutex<bool>,
     pub user_hidden: Mutex<bool>,
+    stabilizer: Mutex<ActivityStabilizer>,
+    last_override: Mutex<String>,
+    origin: Instant,
 }
 
 impl OverlayController {
@@ -296,6 +420,9 @@ impl OverlayController {
             explicitly_summoned: Mutex::new(false),
             transient_activity: Mutex::new(false),
             user_hidden: Mutex::new(false),
+            stabilizer: Mutex::new(ActivityStabilizer::new(1500, 2)),
+            last_override: Mutex::new("auto".to_string()),
+            origin: Instant::now(),
         }
     }
 
@@ -325,9 +452,54 @@ impl OverlayController {
         settings: &DesktopSettings,
         pinned_open: bool,
     ) -> (OverlayPolicyState, bool) {
+        self.evaluate_and_update_with_name(env, settings, pinned_open, None)
+    }
+
+    pub fn evaluate_and_update_with_name(
+        &self,
+        env: &ForegroundEnvironment,
+        settings: &DesktopSettings,
+        pinned_open: bool,
+        resolved_display_name: Option<&str>,
+    ) -> (OverlayPolicyState, bool) {
         let summoned = *self.explicitly_summoned.lock().unwrap();
         let transient = *self.transient_activity.lock().unwrap();
-        let next = evaluate_overlay_policy(env, settings, summoned, pinned_open, transient);
+        let mut next = evaluate_overlay_policy(env, settings, summoned, pinned_open, transient);
+        if let Some(name) = resolved_display_name {
+            let clean = name.trim();
+            if !clean.is_empty() && !env.is_friday_self {
+                next.app_display_name = clean.to_string();
+            }
+        }
+
+        let now_ms = self.origin.elapsed().as_millis() as u64;
+        let mut prev_override = self.last_override.lock().unwrap();
+        let override_changed = *prev_override != next.mode_override;
+        *prev_override = next.mode_override.clone();
+        drop(prev_override);
+
+        let immediate = env.kind == ForegroundKind::LockScreen
+            || next.mode == "suppressed_fullscreen"
+            || override_changed
+            || next.game_mode_manual;
+        let stable_mode = self
+            .stabilizer
+            .lock()
+            .unwrap()
+            .update(&next.active_mode, now_ms, immediate);
+        if stable_mode != next.active_mode && !immediate {
+            // Preserve prior active_mode during brief Alt+Tab hysteresis window to avoid flashing themes
+            let prev_state = self.state.lock().unwrap();
+            next.active_mode = stable_mode;
+            next.mode = prev_state.mode.clone();
+            next.game_mode_active = prev_state.game_mode_active;
+            next.game_mode_reason = prev_state.game_mode_reason.clone();
+            next.allow_hover_expand = prev_state.allow_hover_expand;
+            next.click_through_locked = prev_state.click_through_locked;
+            next.island_visible = prev_state.island_visible;
+            next.presence = prev_state.presence.clone();
+        }
+
         let mut guard = self.state.lock().unwrap();
         let changed = *guard != next;
         *guard = next.clone();
@@ -436,5 +608,50 @@ mod tests {
         assert!(summoned.island_visible);
         assert!(summoned.allow_hover_expand);
         assert!(!summoned.click_through_locked);
+    }
+
+    #[test]
+    fn focus_auto_detect_and_non_game_fullscreen_suggestion() {
+        let cfg = DesktopSettings::default();
+        let ide = evaluate_overlay_policy_at(&mk_env(ForegroundKind::MaximizedApp, "code.exe"), &cfg, false, false, false, 1000);
+        assert_eq!(ide.active_mode, "focus");
+        assert_eq!(ide.activity_category, "development");
+        assert_eq!(ide.app_display_name, "VS Code");
+        assert!(!ide.game_mode_active);
+
+        let spotify = evaluate_overlay_policy_at(&mk_env(ForegroundKind::NormalApp, "spotify.exe"), &cfg, false, false, false, 1000);
+        assert_eq!(spotify.active_mode, "media");
+
+        let unknown_fs = evaluate_overlay_policy_at(&mk_env(ForegroundKind::BorderlessFullscreen, "slides_viewer.exe"), &cfg, false, false, false, 1000);
+        assert!(!unknown_fs.game_mode_active);
+        assert_eq!(unknown_fs.active_mode, "idle");
+        assert_eq!(unknown_fs.activity_category, "unknown");
+        assert_eq!(unknown_fs.suggested_mode.as_deref(), Some("gaming"));
+    }
+
+    #[test]
+    fn adaptive_mode_override_expires_back_to_auto() {
+        let mut cfg = DesktopSettings::default();
+        cfg.adaptive_mode_override = "focus".to_string();
+        cfg.adaptive_override_expires_sec = 2000;
+
+        let active = evaluate_overlay_policy_at(&mk_env(ForegroundKind::NormalApp, "spotify.exe"), &cfg, false, false, false, 1500);
+        assert_eq!(active.active_mode, "focus");
+        assert_eq!(active.mode_override, "focus");
+        assert_eq!(active.override_expires_sec, 2000);
+
+        let expired = evaluate_overlay_policy_at(&mk_env(ForegroundKind::NormalApp, "spotify.exe"), &cfg, false, false, false, 2000);
+        assert_eq!(expired.active_mode, "media");
+        assert_eq!(expired.mode_override, "auto");
+        assert_eq!(expired.override_expires_sec, 0);
+    }
+
+    #[test]
+    fn focus_auto_detect_off_suggests_focus_instead_of_switching() {
+        let mut cfg = DesktopSettings::default();
+        cfg.focus_mode_auto_detect = false;
+        let ide = evaluate_overlay_policy_at(&mk_env(ForegroundKind::MaximizedApp, "code.exe"), &cfg, false, false, false, 1000);
+        assert_eq!(ide.active_mode, "idle");
+        assert_eq!(ide.suggested_mode.as_deref(), Some("focus"));
     }
 }

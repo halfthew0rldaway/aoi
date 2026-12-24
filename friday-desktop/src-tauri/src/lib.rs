@@ -1,4 +1,8 @@
+mod activity_classifier;
+mod activity_tracker;
 mod aoi_client;
+mod app_identity;
+mod canonical_state;
 mod clipboard;
 mod device_monitor;
 mod gpu_resource_manager;
@@ -6,17 +10,28 @@ mod local_actions;
 mod local_stt;
 mod lyrics;
 mod overlay_controller;
+mod quick_capture;
 mod quick_controls;
 mod settings;
 mod win_native;
+mod workspace_monitor;
 
+use activity_tracker::{
+    ActivityLiveStatus, ActivitySession, ActivityTracker, DailyActivitySummary, DailyJournalEntry,
+    JournalAnnotation, ProactiveSuggestion, RangeActivitySummary, WorkflowRecord,
+};
 use aoi_client::{
     delete_aoi_json, download_aoi_file, fetch_aoi_json, fetch_aoi_tts, post_aoi_json, post_aoi_stt,
     run_desktop_command_stream, run_reminder_sync_stream, stream_aoi_chat, upload_aoi_bytes,
     AoiChatAttachment, AoiChatMessage,
 };
-use clipboard::{ClipboardEntry, ClipboardHistory};
-use device_monitor::{DeviceMonitor, LocalDeviceMetrics};
+use app_identity::AppIdentityMapping;
+use canonical_state::{
+    current_epoch_sec, derive_tray_projection, normalize_canonical_invariants,
+    CanonicalDesktopSnapshot,
+};
+use clipboard::{ClipboardEntry, ClipboardHistory, ClipboardPolicy};
+use device_monitor::{DeviceMonitor, GamingSessionSummary, GamingSessionTracker, LocalDeviceMetrics};
 use gpu_resource_manager::{GpuResourceManager, GpuResourceStatus};
 use local_actions::{
     ActionExecutionResult, AppEntry, ExecutionAuditEntry, LocalActionEngine, RegistryStatus,
@@ -25,6 +40,7 @@ use local_actions::{
 use local_stt::{LocalSttSupervisor, SttHealthStatus, SttTranscribeResult};
 use lyrics::{fetch_lyrics, LyricsResult};
 use overlay_controller::{OverlayController, OverlayPolicyState};
+use quick_capture::{QuickCaptureItem, QuickCaptureStore};
 use quick_controls::{
     open_windows_settings_uri, query_quick_controls_state, set_display_brightness, set_power_plan,
     QuickControlsState,
@@ -32,38 +48,174 @@ use quick_controls::{
 use serde::Serialize;
 use serde_json::Value;
 use settings::{load_settings, save_settings, DesktopSettings};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 use tauri::{
-    menu::{CheckMenuItem, Menu, MenuItem},
-    tray::TrayIconBuilder,
-    AppHandle, Emitter, Manager, State,
+    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
+    tray::{TrayIcon, TrayIconBuilder},
+    AppHandle, Emitter, Manager, State, Wry,
 };
 use win_native::{
     acquire_single_instance_lock, apply_settings_window_chrome, apply_start_with_windows, apply_true_transparency,
     capture_screen_to_file, control_native_media, ensure_topmost_no_activate, get_cursor_position,
     get_foreground_window_title, get_master_volume, get_monitor_top_metrics, get_power_hud_state,
-    inspect_foreground_environment, is_caps_lock_on, is_fullscreen_app_active, list_monitors,
+    inspect_foreground_activity, inspect_foreground_environment, is_caps_lock_on, is_fullscreen_app_active, list_monitors,
     lock_workstation,
     position_island_top_center, position_mascot_clamped, query_native_media_state,
+    compute_island_hitbox_rect,
     seek_native_media, set_master_mute, set_master_volume, set_window_no_activate,
     spawn_global_hotkey_listener, toggle_master_mute, write_clipboard_files, CursorPoint,
     GlobalHotkeyAction, MonitorInfo, NativeMediaState,
+};
+use workspace_monitor::{
+    spawn_workspace_event_listener, PublicWorkspaceSnapshot, WorkspaceLifecycleEvent,
+    WorkspaceMonitor, WorkspaceTrigger,
 };
 
 const ISLAND_CANVAS_W: f64 = 740.0;
 const ISLAND_CANVAS_H: f64 = 360.0;
 
+#[derive(Clone)]
+struct TrayMenuHandles {
+    tray: TrayIcon<Wry>,
+    show_island: CheckMenuItem<Wry>,
+    lock_notch: CheckMenuItem<Wry>,
+    mode_auto: CheckMenuItem<Wry>,
+    mode_focus: CheckMenuItem<Wry>,
+    mode_game: CheckMenuItem<Wry>,
+    mode_media: CheckMenuItem<Wry>,
+    activity_pause: CheckMenuItem<Wry>,
+    activity_private: CheckMenuItem<Wry>,
+    voice_mic: CheckMenuItem<Wry>,
+    wake_word: CheckMenuItem<Wry>,
+}
+
 struct AppState {
     settings: Mutex<DesktopSettings>,
     pinned_open: Mutex<bool>,
     active_island_hitbox: Mutex<(f64, f64)>,
+    active_island_top_offset: Mutex<f64>,
+    revision: AtomicU64,
+    welcome_claimed: std::sync::atomic::AtomicBool,
+    state_lock: Mutex<()>,
+    tray_handles: Mutex<Option<TrayMenuHandles>>,
     device_monitor: DeviceMonitor,
+    gaming_sessions: GamingSessionTracker,
     gpu_manager: GpuResourceManager,
     local_actions: LocalActionEngine,
     local_stt: LocalSttSupervisor,
     overlay: OverlayController,
     clipboard: ClipboardHistory,
+    quick_captures: QuickCaptureStore,
+    activity: ActivityTracker,
+    workspace_monitor: WorkspaceMonitor,
+}
+
+fn build_canonical_snapshot(state: &AppState) -> CanonicalDesktopSnapshot {
+    CanonicalDesktopSnapshot {
+        revision: state.revision.load(Ordering::SeqCst),
+        settings: state.settings.lock().unwrap().clone(),
+        overlay: state.overlay.get_state(),
+        user_hidden: state.overlay.is_user_hidden(),
+        pinned_open: *state.pinned_open.lock().unwrap(),
+    }
+}
+
+fn sync_tray_menu_from_snapshot(state: &AppState, snapshot: &CanonicalDesktopSnapshot) {
+    let proj = derive_tray_projection(snapshot);
+    if let Some(h) = state.tray_handles.lock().unwrap().clone() {
+        let _ = h.show_island.set_checked(proj.show_island);
+        let _ = h.lock_notch.set_checked(proj.lock_notch);
+        let _ = h.mode_auto.set_checked(proj.mode_auto);
+        let _ = h.mode_focus.set_checked(proj.mode_focus);
+        let _ = h.mode_game.set_checked(proj.mode_game);
+        let _ = h.mode_media.set_checked(proj.mode_media);
+        let _ = h.activity_pause.set_checked(proj.activity_pause);
+        let _ = h.activity_private.set_checked(proj.activity_private);
+        let _ = h.voice_mic.set_checked(proj.voice_mic);
+        let _ = h.wake_word.set_checked(proj.wake_word);
+        let _ = h.tray.set_tooltip(Some(proj.tooltip.as_str()));
+    }
+}
+
+fn commit_canonical_state<F>(app: &AppHandle, mutate: F) -> Result<CanonicalDesktopSnapshot, String>
+where
+    F: FnOnce(&mut DesktopSettings, &mut bool, &mut bool),
+{
+    let Some(state) = app.try_state::<AppState>() else {
+        return Err("AppState unavailable".to_string());
+    };
+    let _guard = state.state_lock.lock().unwrap();
+
+    let prev_cfg = state.settings.lock().unwrap().clone();
+    let prev_monitor = prev_cfg.monitor_index;
+    let prev_startup = prev_cfg.start_with_windows;
+    let mut cfg = prev_cfg;
+    let mut user_hidden = state.overlay.is_user_hidden();
+    let mut pinned = *state.pinned_open.lock().unwrap();
+
+    mutate(&mut cfg, &mut user_hidden, &mut pinned);
+    normalize_canonical_invariants(&mut cfg, &mut pinned, current_epoch_sec());
+
+    // Persist BEFORE updating live memory or emitting events so UI never lies on write error!
+    save_settings(&cfg)?;
+
+    if cfg.notch_locked {
+        state.overlay.set_explicitly_summoned(false);
+    }
+    state.overlay.set_user_hidden(user_hidden);
+    *state.pinned_open.lock().unwrap() = pinned;
+    *state.settings.lock().unwrap() = cfg.clone();
+
+    if prev_startup != cfg.start_with_windows {
+        apply_start_with_windows(cfg.start_with_windows);
+    }
+
+    let env = inspect_foreground_environment();
+    let (policy, _) = state.overlay.evaluate_and_update(&env, &cfg, pinned);
+
+    if let Some(island) = app.get_webview_window("island") {
+        if prev_monitor != cfg.monitor_index {
+            let _ = position_island_top_center(
+                &island,
+                cfg.monitor_index,
+                ISLAND_CANVAS_W,
+                ISLAND_CANVAS_H,
+            );
+        }
+        let target_vis = policy.island_visible && !user_hidden;
+        if target_vis {
+            let _ = island.show();
+            ensure_topmost_no_activate(&island);
+        } else {
+            let _ = island.hide();
+        }
+        if policy.click_through_locked {
+            let _ = island.set_ignore_cursor_events(true);
+        }
+    }
+
+    let rev = state.revision.fetch_add(1, Ordering::SeqCst) + 1;
+    let snapshot = CanonicalDesktopSnapshot {
+        revision: rev,
+        settings: cfg.clone(),
+        overlay: policy.clone(),
+        user_hidden,
+        pinned_open: pinned,
+    };
+
+    sync_tray_menu_from_snapshot(&state, &snapshot);
+
+    let _ = app.emit("canonical-state-changed", &snapshot);
+    let _ = app.emit("settings-updated", &cfg);
+    let _ = app.emit("overlay-state-changed", &policy);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+fn get_canonical_state(state: State<'_, AppState>) -> CanonicalDesktopSnapshot {
+    build_canonical_snapshot(&state)
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -80,33 +232,29 @@ fn get_settings(state: State<'_, AppState>) -> DesktopSettings {
 }
 
 #[tauri::command]
+fn claim_startup_welcome(state: State<'_, AppState>) -> bool {
+    !state
+        .welcome_claimed
+        .swap(true, std::sync::atomic::Ordering::SeqCst)
+}
+
+#[tauri::command]
+fn trigger_mascot_preview(app: AppHandle, pose: String, text: Option<String>) {
+    let _ = app.emit(
+        "mascot-preview",
+        serde_json::json!({ "pose": pose, "text": text }),
+    );
+}
+
+#[tauri::command]
 fn update_settings(
     app: AppHandle,
-    state: State<'_, AppState>,
     patch: DesktopSettings,
 ) -> Result<DesktopSettings, String> {
-    let (prev_monitor, prev_startup) = {
-        let cur = state.settings.lock().unwrap();
-        (cur.monitor_index, cur.start_with_windows)
-    };
-    save_settings(&patch)?;
-    *state.settings.lock().unwrap() = patch.clone();
-    if prev_startup != patch.start_with_windows {
-        apply_start_with_windows(patch.start_with_windows);
-    }
-    // Only reposition the fixed transparent canvas if the user switched monitors!
-    if prev_monitor != patch.monitor_index {
-        if let Some(island) = app.get_webview_window("island") {
-            let _ = position_island_top_center(
-                &island,
-                patch.monitor_index,
-                ISLAND_CANVAS_W,
-                ISLAND_CANVAS_H,
-            );
-        }
-    }
-    let _ = app.emit("settings-updated", &patch);
-    Ok(patch)
+    let snap = commit_canonical_state(&app, |cfg, _hidden, _pinned| {
+        *cfg = patch;
+    })?;
+    Ok(snap.settings)
 }
 
 #[tauri::command]
@@ -115,11 +263,13 @@ fn set_island_geometry(
     width: f64,
     height: f64,
     pinned: bool,
+    top_offset: Option<f64>,
 ) -> Result<(), String> {
     *state.pinned_open.lock().unwrap() = pinned;
     // Update ONLY the logical interactive hitbox — NEVER resize the Win32 HWND!
     // This completely eliminates Win32 frame flashes, blinking, and WebView2 swapchain stutter.
-    *state.active_island_hitbox.lock().unwrap() = (width.max(120.0), height.max(18.0));
+    *state.active_island_hitbox.lock().unwrap() = (width.max(86.0), height.max(10.0));
+    *state.active_island_top_offset.lock().unwrap() = top_offset.unwrap_or(0.0).clamp(0.0, 48.0);
     Ok(())
 }
 
@@ -200,12 +350,15 @@ fn set_dock_proximity(app: AppHandle, near: bool) {
 }
 
 #[tauri::command]
-fn open_settings_window(app: AppHandle) -> Result<(), String> {
+fn open_settings_window(app: AppHandle, section: Option<String>) -> Result<(), String> {
     if let Some(w) = app.get_webview_window("settings") {
         let _ = w.unminimize();
         let _ = w.center();
         w.show().map_err(|e| e.to_string())?;
         let _ = w.set_focus();
+    }
+    if let Some(sec) = section.filter(|s| !s.trim().is_empty()) {
+        let _ = app.emit("settings-navigate", sec);
     }
     Ok(())
 }
@@ -248,11 +401,116 @@ fn remove_clipboard_item(
 }
 
 #[tauri::command]
-fn clear_clipboard_history(app: AppHandle, state: State<'_, AppState>) -> Vec<ClipboardEntry> {
+fn clear_clipboard_history(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    keep_pinned: Option<bool>,
+) -> Vec<ClipboardEntry> {
     let remember = state.settings.lock().unwrap().clipboard_remember_restart;
-    let updated = state.clipboard.clear(remember);
+    let updated = state.clipboard.clear(remember, keep_pinned.unwrap_or(false));
     let _ = app.emit("clipboard-updated", &updated);
     updated
+}
+
+#[tauri::command]
+fn toggle_clipboard_pin(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<ClipboardEntry>, String> {
+    let remember = state.settings.lock().unwrap().clipboard_remember_restart;
+    let updated = state.clipboard.toggle_pin(&id, remember)?;
+    let _ = app.emit("clipboard-updated", &updated);
+    Ok(updated)
+}
+
+#[tauri::command]
+fn toggle_clipboard_favorite(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<ClipboardEntry>, String> {
+    let remember = state.settings.lock().unwrap().clipboard_remember_restart;
+    let updated = state.clipboard.toggle_favorite(&id, remember)?;
+    let _ = app.emit("clipboard-updated", &updated);
+    Ok(updated)
+}
+
+#[tauri::command]
+fn list_quick_captures(state: State<'_, AppState>) -> Vec<QuickCaptureItem> {
+    state.quick_captures.list()
+}
+
+#[tauri::command]
+fn get_pending_capture_count(state: State<'_, AppState>) -> usize {
+    state.quick_captures.pending_count()
+}
+
+#[tauri::command]
+fn upsert_quick_capture(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    capture_type: String,
+    text: String,
+    project: String,
+    scheduled_at: Option<String>,
+) -> Result<QuickCaptureItem, String> {
+    let item = state
+        .quick_captures
+        .upsert(id, capture_type, text, project, scheduled_at)?;
+    let _ = app.emit("quick-captures-updated", state.quick_captures.list());
+    Ok(item)
+}
+
+#[tauri::command]
+fn update_quick_capture(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    capture_type: String,
+    text: String,
+    project: String,
+    scheduled_at: Option<String>,
+) -> Result<QuickCaptureItem, String> {
+    let item = state
+        .quick_captures
+        .update_item(&id, capture_type, text, project, scheduled_at)?;
+    let _ = app.emit("quick-captures-updated", state.quick_captures.list());
+    Ok(item)
+}
+
+#[tauri::command]
+fn mark_quick_capture_sync(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+    ok: bool,
+    remote_id: Option<String>,
+    error: Option<String>,
+) -> Result<Vec<QuickCaptureItem>, String> {
+    let list = state
+        .quick_captures
+        .mark_sync(&id, ok, remote_id, error)?;
+    let _ = app.emit("quick-captures-updated", &list);
+    Ok(list)
+}
+
+#[tauri::command]
+fn remove_quick_capture(app: AppHandle, state: State<'_, AppState>, id: String) -> Vec<QuickCaptureItem> {
+    let list = state.quick_captures.remove(&id);
+    let _ = app.emit("quick-captures-updated", &list);
+    list
+}
+
+#[tauri::command]
+fn list_gaming_sessions(state: State<'_, AppState>) -> Vec<GamingSessionSummary> {
+    state.gaming_sessions.list()
+}
+
+#[tauri::command]
+fn clear_gaming_sessions(state: State<'_, AppState>) -> Vec<GamingSessionSummary> {
+    state.gaming_sessions.clear()
 }
 
 #[tauri::command]
@@ -416,19 +674,233 @@ fn get_overlay_state(state: State<'_, AppState>) -> OverlayPolicyState {
 #[tauri::command]
 fn set_game_mode_manual(
     app: AppHandle,
-    state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<OverlayPolicyState, String> {
-    let mut cfg = state.settings.lock().unwrap().clone();
-    cfg.game_mode_manual = enabled;
-    save_settings(&cfg)?;
-    *state.settings.lock().unwrap() = cfg.clone();
-    let env = inspect_foreground_environment();
-    let pinned = *state.pinned_open.lock().unwrap();
-    let (policy, _) = state.overlay.evaluate_and_update(&env, &cfg, pinned);
-    let _ = app.emit("settings-updated", &cfg);
-    let _ = app.emit("overlay-state-changed", &policy);
-    Ok(policy)
+    let snap = commit_canonical_state(&app, |cfg, _hidden, _pinned| {
+        cfg.game_mode_manual = enabled;
+        if enabled {
+            cfg.adaptive_mode_override = "gaming".to_string();
+            cfg.adaptive_override_expires_sec = 0;
+        } else if cfg.adaptive_mode_override == "gaming" {
+            cfg.adaptive_mode_override = "auto".to_string();
+            cfg.adaptive_override_expires_sec = 0;
+        }
+    })?;
+    Ok(snap.overlay)
+}
+
+#[tauri::command]
+fn set_notch_locked(app: AppHandle, locked: bool) -> Result<CanonicalDesktopSnapshot, String> {
+    commit_canonical_state(&app, |cfg, _hidden, pinned| {
+        cfg.notch_locked = locked;
+        if locked {
+            *pinned = false;
+        }
+    })
+}
+
+#[tauri::command]
+fn set_island_user_hidden(app: AppHandle, hidden: bool) -> Result<CanonicalDesktopSnapshot, String> {
+    commit_canonical_state(&app, |_cfg, user_hidden, _pinned| {
+        *user_hidden = hidden;
+    })
+}
+
+#[tauri::command]
+fn set_adaptive_mode_override(
+    app: AppHandle,
+    mode: String,
+    duration_min: u32,
+) -> Result<OverlayPolicyState, String> {
+    let normalized = match mode.trim().to_lowercase().as_str() {
+        "gaming" => "gaming",
+        "focus" => "focus",
+        "media" => "media",
+        "idle" => "idle",
+        _ => "auto",
+    };
+    let snap = commit_canonical_state(&app, |cfg, _hidden, _pinned| {
+        cfg.adaptive_mode_override = normalized.to_string();
+        cfg.game_mode_manual = normalized == "gaming";
+        cfg.adaptive_override_expires_sec = if normalized == "auto" || duration_min == 0 {
+            0
+        } else {
+            current_epoch_sec().saturating_add((duration_min as u64) * 60)
+        };
+    })?;
+    Ok(snap.overlay)
+}
+
+#[tauri::command]
+fn get_activity_live_status(state: State<'_, AppState>) -> ActivityLiveStatus {
+    let cfg = state.settings.lock().unwrap().clone();
+    state.activity.get_live_status(&cfg)
+}
+
+#[tauri::command]
+fn get_workspace_snapshot(state: State<'_, AppState>) -> PublicWorkspaceSnapshot {
+    let snap = state.workspace_monitor.cached_snapshot();
+    if snap.captured_at_ms > 0 {
+        return snap;
+    }
+    let mappings = state.activity.list_mappings();
+    let custom_rules = state.settings.lock().unwrap().activity_custom_rules.clone();
+    state
+        .workspace_monitor
+        .snapshot_now(&mappings, &custom_rules, WorkspaceTrigger::PollRecovery)
+        .0
+}
+
+#[tauri::command]
+fn get_workspace_events(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+) -> Vec<WorkspaceLifecycleEvent> {
+    state
+        .workspace_monitor
+        .recent_events(limit.unwrap_or(40).clamp(1, 200))
+}
+
+#[tauri::command]
+fn get_activity_daily_summary(
+    state: State<'_, AppState>,
+    date: Option<String>,
+) -> DailyActivitySummary {
+    state.activity.get_daily_summary(date)
+}
+
+#[tauri::command]
+fn get_activity_timeline(
+    state: State<'_, AppState>,
+    date: Option<String>,
+) -> Vec<ActivitySession> {
+    state.activity.get_timeline(date)
+}
+
+#[tauri::command]
+fn list_activity_mappings(state: State<'_, AppState>) -> Vec<AppIdentityMapping> {
+    state.activity.list_mappings()
+}
+
+#[tauri::command]
+fn upsert_activity_mapping(
+    state: State<'_, AppState>,
+    mapping: AppIdentityMapping,
+) -> Result<Vec<AppIdentityMapping>, String> {
+    state.activity.upsert_mapping(mapping)
+}
+
+#[tauri::command]
+fn clear_activity_history(state: State<'_, AppState>) -> Result<(), String> {
+    state.activity.clear_history()
+}
+
+#[tauri::command]
+fn export_activity_json(state: State<'_, AppState>) -> Result<String, String> {
+    state.activity.export_json()
+}
+
+async fn run_activity_sync(state: &AppState) -> Value {
+    let (base, token, enabled) = {
+        let cfg = state.settings.lock().unwrap();
+        (
+            cfg.aoi_base_url.clone(),
+            cfg.aoi_bearer_token.clone(),
+            cfg.activity_sync_enabled,
+        )
+    };
+    if !enabled || base.trim().is_empty() {
+        return serde_json::json!({
+            "ok": false,
+            "insertedEvents": 0,
+            "upsertedSessions": 0,
+            "error": if !enabled { "Sync disabled (local-only mode)" } else { "AOI URL not configured" }
+        });
+    }
+    let device_id = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "windows-desktop".to_string());
+    let batch = state.activity.build_sync_batch(&device_id);
+    if batch.events.is_empty() && batch.sessions.is_empty() {
+        return serde_json::json!({
+            "ok": true,
+            "insertedEvents": 0,
+            "upsertedSessions": 0,
+            "error": Value::Null
+        });
+    }
+    let payload = match serde_json::to_value(&batch) {
+        Ok(v) => v,
+        Err(e) => {
+            state.activity.mark_sync_result(false, 0, Some(e.to_string()));
+            return serde_json::json!({ "ok": false, "insertedEvents": 0, "upsertedSessions": 0, "error": e.to_string() });
+        }
+    };
+    match post_aoi_json(&base, &token, "/api/desktop/activity/ingest", payload).await {
+        Ok(resp) => {
+            let cursor = resp.get("cursorMs").and_then(|v| v.as_i64()).unwrap_or(0);
+            state.activity.mark_sync_result(true, cursor, None);
+            resp
+        }
+        Err(err) => {
+            state.activity.mark_sync_result(false, 0, Some(err.clone()));
+            serde_json::json!({ "ok": false, "insertedEvents": 0, "upsertedSessions": 0, "error": err })
+        }
+    }
+}
+
+#[tauri::command]
+async fn sync_activity_now(state: State<'_, AppState>) -> Result<Value, String> {
+    Ok(run_activity_sync(&state).await)
+}
+
+#[tauri::command]
+fn get_activity_range_summary(
+    state: State<'_, AppState>,
+    date: Option<String>,
+    range_kind: String,
+) -> RangeActivitySummary {
+    state.activity.get_range_summary(date, &range_kind)
+}
+
+#[tauri::command]
+fn get_activity_app_icon(state: State<'_, AppState>, app_id: String) -> Option<String> {
+    let path = state.activity.get_app_exe_path(&app_id)?;
+    local_actions::extract_and_cache_icon_bmp(&path, &format!("act_{app_id}"))
+}
+
+#[tauri::command]
+fn list_activity_workflows(state: State<'_, AppState>) -> Vec<WorkflowRecord> {
+    state.activity.list_workflows()
+}
+
+#[tauri::command]
+fn update_activity_workflow(
+    state: State<'_, AppState>,
+    workflow_id: String,
+    status: String,
+    name: Option<String>,
+    project_name: Option<String>,
+) -> Result<Vec<WorkflowRecord>, String> {
+    state.activity.update_workflow(&workflow_id, &status, name, project_name)
+}
+
+#[tauri::command]
+fn get_activity_journal(state: State<'_, AppState>, date: Option<String>) -> DailyJournalEntry {
+    state.activity.get_journal_entry(date)
+}
+
+#[tauri::command]
+fn save_activity_journal_note(
+    state: State<'_, AppState>,
+    date: String,
+    note: String,
+    project_tags: Vec<String>,
+) -> Result<JournalAnnotation, String> {
+    state.activity.save_journal_note(&date, &note, project_tags)
+}
+
+#[tauri::command]
+fn get_activity_proactive_suggestion(state: State<'_, AppState>) -> Option<ProactiveSuggestion> {
+    state.activity.get_proactive_suggestion(None)
 }
 
 #[tauri::command]
@@ -942,19 +1414,42 @@ pub fn run() {
     if !acquire_single_instance_lock() {
         return;
     }
-    let initial_settings = load_settings();
+    let mut initial_settings = load_settings();
+    let mut init_pinned = false;
+    if normalize_canonical_invariants(&mut initial_settings, &mut init_pinned, current_epoch_sec()) {
+        let _ = save_settings(&initial_settings);
+    }
+    let initial_activity = ActivityTracker::new();
+    initial_activity.prune_retention(initial_settings.activity_retention_days);
 
     tauri::Builder::default()
         .manage(AppState {
             settings: Mutex::new(initial_settings.clone()),
             pinned_open: Mutex::new(false),
-            active_island_hitbox: Mutex::new((152.0, 20.0)),
+            active_island_hitbox: Mutex::new(if initial_settings.notch_style == "floating" {
+                (158.0, 30.0)
+            } else {
+                (110.0, 10.0)
+            }),
+            active_island_top_offset: Mutex::new(if initial_settings.notch_style == "floating" {
+                initial_settings.floating_top_offset_px.clamp(4, 32) as f64
+            } else {
+                0.0
+            }),
+            revision: AtomicU64::new(1),
+            welcome_claimed: std::sync::atomic::AtomicBool::new(false),
+            state_lock: Mutex::new(()),
+            tray_handles: Mutex::new(None),
             device_monitor: DeviceMonitor::new(),
+            gaming_sessions: GamingSessionTracker::new(),
             gpu_manager: GpuResourceManager::new(),
             local_actions: LocalActionEngine::new(),
             local_stt: LocalSttSupervisor::new(),
             overlay: OverlayController::new(),
             clipboard: ClipboardHistory::new(initial_settings.clipboard_remember_restart),
+            quick_captures: QuickCaptureStore::new(),
+            activity: initial_activity,
+            workspace_monitor: WorkspaceMonitor::new(),
         })
         .setup(move |app| {
             // 1. Apply true Win32 DWM transparency & position FIXED 700x340 top-center Island canvas ONCE!
@@ -1037,17 +1532,28 @@ pub fn run() {
                 });
             }
 
-            // 3. System Tray menu with live CheckMenuItems for Island visibility & Voice permissions
+            // 3. System Tray menu derived 100% from Canonical Application State
+            let init_ov = if initial_settings.game_mode_manual { "gaming" } else { initial_settings.adaptive_mode_override.as_str() };
             let open_settings_item = MenuItem::with_id(app, "open_settings", "Settings...", true, None::<&str>)?;
-            let toggle_island = CheckMenuItem::with_id(app, "toggle_island", "Show Island", true, true, None::<&str>)?;
+            let open_activity_item = MenuItem::with_id(app, "open_activity", "Activity & Journal...", true, None::<&str>)?;
+            let sep1 = PredefinedMenuItem::separator(app)?;
+            let toggle_island = CheckMenuItem::with_id(app, "toggle_island", "Show Notch", true, true, None::<&str>)?;
             let toggle_lock_notch = CheckMenuItem::with_id(
                 app,
                 "toggle_lock_notch",
-                "Lock Notch (No Pop-up)",
+                "Lock Interaction (Click-Through)",
                 true,
                 initial_settings.notch_locked,
                 None::<&str>,
             )?;
+            let sep2 = PredefinedMenuItem::separator(app)?;
+            let mode_auto = CheckMenuItem::with_id(app, "mode_auto", "Mode: Auto", true, init_ov == "auto", None::<&str>)?;
+            let mode_focus = CheckMenuItem::with_id(app, "mode_focus", "Mode: Focus", true, init_ov == "focus", None::<&str>)?;
+            let mode_game = CheckMenuItem::with_id(app, "mode_game", "Mode: Game (Ctrl+Alt+G)", true, init_ov == "gaming", None::<&str>)?;
+            let mode_media = CheckMenuItem::with_id(app, "mode_media", "Mode: Media", true, init_ov == "media", None::<&str>)?;
+            let sep3 = PredefinedMenuItem::separator(app)?;
+            let activity_pause = CheckMenuItem::with_id(app, "activity_pause", "Pause Activity Tracking", true, initial_settings.activity_paused, None::<&str>)?;
+            let activity_private = CheckMenuItem::with_id(app, "activity_private", "Private Session", true, initial_settings.activity_private_mode, None::<&str>)?;
             let toggle_voice_mic = CheckMenuItem::with_id(
                 app,
                 "toggle_voice_mic",
@@ -1064,148 +1570,157 @@ pub fn run() {
                 initial_settings.wake_word_enabled,
                 None::<&str>,
             )?;
-            let toggle_game_mode = CheckMenuItem::with_id(
-                app,
-                "toggle_game_mode",
-                "Game Mode (Ctrl+Alt+G)",
-                true,
-                initial_settings.game_mode_manual,
-                None::<&str>,
-            )?;
+            let sep4 = PredefinedMenuItem::separator(app)?;
             let return_mascot = MenuItem::with_id(app, "return_mascot", "Return Friday to Notch", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "Exit Friday Desktop", true, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
                 &[
                     &open_settings_item,
+                    &open_activity_item,
+                    &sep1,
                     &toggle_island,
                     &toggle_lock_notch,
-                    &toggle_game_mode,
+                    &sep2,
+                    &mode_auto,
+                    &mode_focus,
+                    &mode_game,
+                    &mode_media,
+                    &sep3,
+                    &activity_pause,
+                    &activity_private,
                     &toggle_voice_mic,
                     &toggle_wake_word,
+                    &sep4,
                     &return_mascot,
                     &quit_item,
                 ],
             )?;
 
-            let chk_island = toggle_island.clone();
-            let chk_lock = toggle_lock_notch.clone();
-            let chk_game = toggle_game_mode.clone();
-            let chk_mic = toggle_voice_mic.clone();
-            let chk_wake = toggle_wake_word.clone();
-
             let mut tray_builder = TrayIconBuilder::new()
                 .menu(&menu)
-                .tooltip("Friday Desktop — AOI Companion")
+                .tooltip("Friday Desktop — Companion")
                 .on_menu_event(move |app, event| match event.id.as_ref() {
                     "open_settings" => {
-                        if let Some(w) = app.get_webview_window("settings") {
-                            let _ = w.unminimize();
-                            let _ = w.center();
-                            let _ = w.show();
-                            let _ = w.set_focus();
-                        }
+                        let _ = open_settings_window(app.clone(), None);
+                    }
+                    "open_activity" => {
+                        let _ = open_settings_window(app.clone(), Some("activity".to_string()));
                     }
                     "toggle_island" => {
-                        if let Some(w) = app.get_webview_window("island") {
-                            let next_vis = !w.is_visible().unwrap_or(true);
-                            if let Some(st) = app.try_state::<AppState>() {
-                                st.overlay.set_user_hidden(!next_vis);
-                            }
-                            if next_vis {
-                                let _ = w.show();
-                                ensure_topmost_no_activate(&w);
-                            } else {
-                                let _ = w.hide();
-                            }
-                            let _ = chk_island.set_checked(next_vis);
-                        }
+                        let _ = commit_canonical_state(app, |_cfg, user_hidden, _pinned| {
+                            *user_hidden = !*user_hidden;
+                        });
                     }
                     "toggle_lock_notch" => {
-                        if let Some(state) = app.try_state::<AppState>() {
-                            let mut cfg = state.settings.lock().unwrap().clone();
+                        let _ = commit_canonical_state(app, |cfg, _hidden, pinned| {
                             cfg.notch_locked = !cfg.notch_locked;
-                            let _ = chk_lock.set_checked(cfg.notch_locked);
                             if cfg.notch_locked {
-                                *state.pinned_open.lock().unwrap() = false;
-                                state.overlay.set_explicitly_summoned(false);
+                                *pinned = false;
                             }
-                            let _ = save_settings(&cfg);
-                            *state.settings.lock().unwrap() = cfg.clone();
-                            let env = inspect_foreground_environment();
-                            let pinned = *state.pinned_open.lock().unwrap();
-                            let (policy, _) = state.overlay.evaluate_and_update(&env, &cfg, pinned);
-                            let _ = app.emit("settings-updated", &cfg);
-                            let _ = app.emit("overlay-state-changed", &policy);
-                        }
+                        });
                     }
-                    "toggle_game_mode" => {
-                        if let Some(state) = app.try_state::<AppState>() {
-                            let mut cfg = state.settings.lock().unwrap().clone();
-                            cfg.game_mode_manual = !cfg.game_mode_manual;
-                            let _ = chk_game.set_checked(cfg.game_mode_manual);
-                            let _ = save_settings(&cfg);
-                            *state.settings.lock().unwrap() = cfg.clone();
-                            let env = inspect_foreground_environment();
-                            let pinned = *state.pinned_open.lock().unwrap();
-                            let (policy, _) = state.overlay.evaluate_and_update(&env, &cfg, pinned);
-                            let _ = app.emit("settings-updated", &cfg);
-                            let _ = app.emit("overlay-state-changed", &policy);
-                        }
+                    "mode_auto" => {
+                        let _ = commit_canonical_state(app, |cfg, _hidden, _pinned| {
+                            cfg.adaptive_mode_override = "auto".to_string();
+                            cfg.game_mode_manual = false;
+                            cfg.adaptive_override_expires_sec = 0;
+                        });
+                    }
+                    "mode_focus" => {
+                        let _ = commit_canonical_state(app, |cfg, _hidden, _pinned| {
+                            cfg.adaptive_mode_override = "focus".to_string();
+                            cfg.game_mode_manual = false;
+                            cfg.adaptive_override_expires_sec = 0;
+                        });
+                    }
+                    "mode_game" | "toggle_game_mode" => {
+                        let _ = commit_canonical_state(app, |cfg, _hidden, _pinned| {
+                            let next = !cfg.game_mode_manual;
+                            cfg.game_mode_manual = next;
+                            cfg.adaptive_mode_override = if next { "gaming" } else { "auto" }.to_string();
+                            cfg.adaptive_override_expires_sec = 0;
+                        });
+                    }
+                    "mode_media" => {
+                        let _ = commit_canonical_state(app, |cfg, _hidden, _pinned| {
+                            cfg.adaptive_mode_override = "media".to_string();
+                            cfg.game_mode_manual = false;
+                            cfg.adaptive_override_expires_sec = 0;
+                        });
+                    }
+                    "activity_pause" => {
+                        let _ = commit_canonical_state(app, |cfg, _hidden, _pinned| {
+                            cfg.activity_paused = !cfg.activity_paused;
+                        });
+                    }
+                    "activity_private" => {
+                        let _ = commit_canonical_state(app, |cfg, _hidden, _pinned| {
+                            cfg.activity_private_mode = !cfg.activity_private_mode;
+                        });
                     }
                     "toggle_voice_mic" => {
-                        if let Some(state) = app.try_state::<AppState>() {
-                            let mut cfg = state.settings.lock().unwrap().clone();
+                        let _ = commit_canonical_state(app, |cfg, _hidden, _pinned| {
                             cfg.permissions.microphone = !cfg.permissions.microphone;
                             if !cfg.permissions.microphone {
                                 cfg.wake_word_enabled = false;
-                                let _ = chk_wake.set_checked(false);
                             }
-                            let _ = chk_mic.set_checked(cfg.permissions.microphone);
-                            let _ = save_settings(&cfg);
-                            *state.settings.lock().unwrap() = cfg.clone();
-                            let _ = app.emit("settings-updated", &cfg);
-                        }
+                        });
                     }
                     "toggle_wake_word" => {
-                        if let Some(state) = app.try_state::<AppState>() {
-                            let mut cfg = state.settings.lock().unwrap().clone();
+                        let _ = commit_canonical_state(app, |cfg, _hidden, _pinned| {
                             cfg.wake_word_enabled = !cfg.wake_word_enabled;
                             if cfg.wake_word_enabled {
                                 cfg.permissions.microphone = true;
-                                let _ = chk_mic.set_checked(true);
                             }
-                            let _ = chk_wake.set_checked(cfg.wake_word_enabled);
-                            let _ = save_settings(&cfg);
-                            *state.settings.lock().unwrap() = cfg.clone();
-                            let _ = app.emit("settings-updated", &cfg);
-                        }
+                        });
                     }
                     "return_mascot" => {
                         if let Some(m) = app.get_webview_window("mascot") {
                             let _ = m.hide();
                         }
-                        if let Some(state) = app.try_state::<AppState>() {
-                            let mut cfg = state.settings.lock().unwrap().clone();
+                        if let Ok(snap) = commit_canonical_state(app, |cfg, _hidden, _pinned| {
                             cfg.mascot_detached = false;
-                            let _ = save_settings(&cfg);
-                            *state.settings.lock().unwrap() = cfg.clone();
-                            let _ = app.emit("mascot-state-changed", &cfg);
+                        }) {
+                            let _ = app.emit("mascot-state-changed", &snap.settings);
                         }
                     }
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        if let Some(st) = app.try_state::<AppState>() {
+                            st.activity.flush_now();
+                        }
+                        app.exit(0);
+                    }
                     _ => {}
                 });
             if let Some(icon) = app.default_window_icon().cloned() {
                 tray_builder = tray_builder.icon(icon);
             }
-            let _ = tray_builder.build(app)?;
+            if let Ok(tray) = tray_builder.build(app) {
+                if let Some(st) = app.try_state::<AppState>() {
+                    *st.tray_handles.lock().unwrap() = Some(TrayMenuHandles {
+                        tray,
+                        show_island: toggle_island,
+                        lock_notch: toggle_lock_notch,
+                        mode_auto,
+                        mode_focus,
+                        mode_game,
+                        mode_media,
+                        activity_pause,
+                        activity_private,
+                        voice_mic: toggle_voice_mic,
+                        wake_word: toggle_wake_word,
+                    });
+                    let snap = build_canonical_snapshot(&st);
+                    sync_tray_menu_from_snapshot(&st, &snap);
+                }
+            }
 
             // 4. Centralized Window Layering, Game Mode & Multi-Monitor Recovery Loop (750ms)
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let mut last_visible = true;
-                let mut last_mon_sig: (usize, i32, i32, i32) = (usize::MAX, 0, 0, 0);
+                let mut last_mon_sig: (usize, i32, i32, i32, i32) = (usize::MAX, 0, 0, 0, 0);
                 let mut tick: u64 = 0;
                 let mut interval = tokio::time::interval(std::time::Duration::from_millis(750));
                 loop {
@@ -1220,11 +1735,55 @@ pub fn run() {
                         None => continue,
                     };
 
-                    let env = inspect_foreground_environment();
+                    // Persist & broadcast expired manual overrides cleanly across Notch, Tray, and Settings
+                    let now_sec = current_epoch_sec();
+                    if cfg.adaptive_mode_override != "auto"
+                        && cfg.adaptive_override_expires_sec > 0
+                        && now_sec >= cfg.adaptive_override_expires_sec
+                    {
+                        let _ = commit_canonical_state(&handle, |c, _hidden, _pinned| {
+                            c.adaptive_mode_override = "auto".to_string();
+                            c.adaptive_override_expires_sec = 0;
+                            c.game_mode_manual = false;
+                        });
+                        continue;
+                    }
+
+                    let act_snap = inspect_foreground_activity();
+                    let env = &act_snap.env;
                     let (policy, changed) = match handle.try_state::<AppState>() {
-                        Some(st) => st.overlay.evaluate_and_update(&env, &cfg, pinned),
+                        Some(st) => {
+                            let resolved_name = if env.is_friday_self {
+                                None
+                            } else {
+                                st.activity.resolve_display_name(
+                                    &env.exe_name,
+                                    &act_snap.exe_path,
+                                    &env.window_title,
+                                    &cfg.activity_custom_rules,
+                                )
+                            };
+                            let res = st.overlay.evaluate_and_update_with_name(
+                                env,
+                                &cfg,
+                                pinned,
+                                resolved_name.as_deref(),
+                            );
+                            st.activity.tick(&act_snap, &cfg, &res.0.active_mode);
+                            res
+                        }
                         None => continue,
                     };
+
+                    // Optional opt-in background sync every ~60s (local-only when activity_sync_enabled is false!)
+                    if cfg.activity_sync_enabled && tick % 80 == 0 {
+                        let sync_h = handle.clone();
+                        tauri::async_runtime::spawn(async move {
+                            if let Some(st) = sync_h.try_state::<AppState>() {
+                                let _ = run_activity_sync(&st).await;
+                            }
+                        });
+                    }
 
                     if let Some(w) = handle.get_webview_window("island") {
                         let target_vis = policy.island_visible && !user_hidden;
@@ -1249,6 +1808,13 @@ pub fn run() {
                         if tick % 4 == 2 {
                             if let Some(st) = handle.try_state::<AppState>() {
                                 let metrics = st.device_monitor.sample(policy.game_mode_active);
+                                st.gaming_sessions.tick(
+                                    policy.game_mode_active,
+                                    &policy.foreground_exe,
+                                    &policy.app_display_name,
+                                    &metrics,
+                                    cfg.gaming_sample_interval_sec,
+                                );
                                 let gpu_st = st.gpu_manager.update(&metrics, &policy, &cfg, false);
                                 if gpu_st.should_unload_gpu_vram {
                                     let stt_h = handle.clone();
@@ -1264,8 +1830,8 @@ pub fn run() {
 
                         // Multi-monitor & DPI recovery every ~6s (prevents stranded Notch after display switch/disconnect)
                         if tick % 8 == 1 {
-                            let (mx, my, mw, _) = get_monitor_top_metrics(&w, cfg.monitor_index);
-                            let sig = (cfg.monitor_index, mx, my, mw);
+                            let (mx, my, mw, scale) = get_monitor_top_metrics(&w, cfg.monitor_index);
+                            let sig = (cfg.monitor_index, mx, my, mw, (scale * 100.0).round() as i32);
                             if sig != last_mon_sig {
                                 last_mon_sig = sig;
                                 let _ = position_island_top_center(
@@ -1282,10 +1848,104 @@ pub fn run() {
                     }
 
                     if changed {
+                        if let Some(st) = handle.try_state::<AppState>() {
+                            let rev = st.revision.fetch_add(1, Ordering::SeqCst) + 1;
+                            let snap = CanonicalDesktopSnapshot {
+                                revision: rev,
+                                settings: cfg.clone(),
+                                overlay: policy.clone(),
+                                user_hidden,
+                                pinned_open: pinned,
+                            };
+                            sync_tray_menu_from_snapshot(&st, &snap);
+                            let _ = handle.emit("canonical-state-changed", &snap);
+                        }
                         let _ = handle.emit("overlay-state-changed", &policy);
                     }
                 }
             });
+
+            // 4b. Event-driven multi-monitor & window-lifecycle watcher (WinEventHook + WM_DISPLAYCHANGE)
+            let ws_handle = app.handle().clone();
+            std::thread::Builder::new()
+                .name("friday-workspace-events".to_string())
+                .spawn(move || {
+                    let rx = spawn_workspace_event_listener();
+                    // Take an initial baseline snapshot right away
+                    if let Some(st) = ws_handle.try_state::<AppState>() {
+                        let mappings = st.activity.list_mappings();
+                        let rules = st.settings.lock().unwrap().activity_custom_rules.clone();
+                        let (snap, _) = st.workspace_monitor.snapshot_now(
+                            &mappings,
+                            &rules,
+                            WorkspaceTrigger::PollRecovery,
+                        );
+                        let _ = ws_handle.emit("workspace-snapshot-changed", &snap);
+                    }
+                    loop {
+                        let trig = match rx.recv_timeout(std::time::Duration::from_secs(15)) {
+                            Ok(t) => t,
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                                WorkspaceTrigger::PollRecovery
+                            }
+                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                        };
+                        let mut highest = trig;
+                        let mut saw_display_change = matches!(highest, WorkspaceTrigger::DisplayChange);
+                        let debounce_ms = match highest {
+                            WorkspaceTrigger::DisplayChange => 0,
+                            WorkspaceTrigger::LocationChange => 300,
+                            WorkspaceTrigger::PollRecovery => 0,
+                            _ => 80,
+                        };
+                        if debounce_ms > 0 {
+                            let deadline =
+                                Instant::now() + std::time::Duration::from_millis(debounce_ms);
+                            while let Some(rem) = deadline.checked_duration_since(Instant::now()) {
+                                match rx.recv_timeout(rem) {
+                                    Ok(next) => {
+                                        if matches!(next, WorkspaceTrigger::DisplayChange) {
+                                            saw_display_change = true;
+                                            highest = next;
+                                            break;
+                                        }
+                                        if !matches!(next, WorkspaceTrigger::LocationChange) {
+                                            highest = next;
+                                        }
+                                    }
+                                    Err(_) => break,
+                                }
+                            }
+                        }
+                        if saw_display_change {
+                            if let (Some(st), Some(w)) = (
+                                ws_handle.try_state::<AppState>(),
+                                ws_handle.get_webview_window("island"),
+                            ) {
+                                let mon_idx = st.settings.lock().unwrap().monitor_index;
+                                let _ = position_island_top_center(
+                                    &w,
+                                    mon_idx,
+                                    ISLAND_CANVAS_W,
+                                    ISLAND_CANVAS_H,
+                                );
+                                if st.overlay.get_state().island_visible
+                                    && !st.overlay.is_user_hidden()
+                                {
+                                    ensure_topmost_no_activate(&w);
+                                }
+                            }
+                        }
+                        if let Some(st) = ws_handle.try_state::<AppState>() {
+                            let mappings = st.activity.list_mappings();
+                            let rules = st.settings.lock().unwrap().activity_custom_rules.clone();
+                            let (snap, _) =
+                                st.workspace_monitor.snapshot_now(&mappings, &rules, highest);
+                            let _ = ws_handle.emit("workspace-snapshot-changed", &snap);
+                        }
+                    }
+                })
+                .ok();
 
             // 5. Lightweight native Windows clipboard history watcher (1.2s interval)
             let cb_handle = app.handle().clone();
@@ -1293,23 +1953,31 @@ pub fn run() {
                 let mut interval = tokio::time::interval(std::time::Duration::from_millis(1200));
                 loop {
                     interval.tick().await;
-                    let (enabled, max_items, remember) = match cb_handle.try_state::<AppState>() {
+                    let (enabled, policy, fg_exe) = match cb_handle.try_state::<AppState>() {
                         Some(st) => {
                             let cfg = st.settings.lock().unwrap();
-                            (
-                                cfg.clipboard_history_enabled,
-                                cfg.clipboard_max_items,
-                                cfg.clipboard_remember_restart,
-                            )
+                            let fg = st.overlay.get_state().foreground_exe;
+                            let enabled = cfg.clipboard_history_enabled;
+                            let policy = ClipboardPolicy {
+                                private_mode: cfg.clipboard_private_mode,
+                                max_items: cfg.clipboard_max_items,
+                                remember_restart: cfg.clipboard_remember_restart,
+                                retention_days: cfg.clipboard_retention_days,
+                                skip_sensitive: cfg.clipboard_skip_sensitive,
+                                excluded_apps: cfg.clipboard_excluded_apps.clone(),
+                                foreground_exe: fg.clone(),
+                            };
+                            (enabled, policy, fg)
                         }
                         None => continue,
                     };
+                    let _ = fg_exe;
                     if !enabled {
                         continue;
                     }
                     if let Some(st) = cb_handle.try_state::<AppState>() {
                         let updated = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            st.clipboard.poll_once(max_items, remember)
+                            st.clipboard.poll_once(&policy)
                         }))
                         .ok()
                         .flatten();
@@ -1334,10 +2002,11 @@ pub fn run() {
                     let Some(island) = hit_handle.get_webview_window("island") else {
                         continue;
                     };
-                    let (mon_idx, (hit_w, hit_h), click_through_locked) = match hit_handle.try_state::<AppState>() {
+                    let (mon_idx, (hit_w, hit_h), top_off, click_through_locked) = match hit_handle.try_state::<AppState>() {
                         Some(st) => (
                             st.settings.lock().unwrap().monitor_index,
                             *st.active_island_hitbox.lock().unwrap(),
+                            *st.active_island_top_offset.lock().unwrap(),
                             st.overlay.get_state().click_through_locked,
                         ),
                         None => continue,
@@ -1357,12 +2026,9 @@ pub fn run() {
                         cached_mon_idx = mon_idx;
                     }
                     let (mon_x, mon_y, mon_w, scale) = cached_mon;
-                    let phys_w = (hit_w * scale) as i32;
-                    let phys_h = (hit_h * scale) as i32;
-                    let left = mon_x + (mon_w - phys_w) / 2;
-                    let right = left + phys_w;
-                    let top = mon_y;
-                    let bottom = mon_y + phys_h;
+                    let (left, top, right, bottom) = compute_island_hitbox_rect(
+                        mon_x, mon_y, mon_w, scale, hit_w, hit_h, top_off,
+                    );
 
                     let pt = get_cursor_position();
                     let inside = pt.x >= left && pt.x <= right && pt.y >= top && pt.y <= bottom;
@@ -1620,7 +2286,7 @@ pub fn run() {
 
             // 8. Global Hotkeys: Alt+Space (Summon), Alt+V (Voice Push-to-Talk), Ctrl+Alt+G (Game Mode)
             let hk_handle = app.handle().clone();
-            let hk_chk_game = toggle_game_mode.clone();
+            let _hk_unused = ();
             spawn_global_hotkey_listener(move |action| {
                 let enabled = hk_handle
                     .try_state::<AppState>()
@@ -1655,18 +2321,32 @@ pub fn run() {
                         let _ = hk_handle.emit("island-voice-ptt", true);
                     }
                     GlobalHotkeyAction::ToggleGameMode => {
-                        if let Some(st) = hk_handle.try_state::<AppState>() {
-                            let mut cfg = st.settings.lock().unwrap().clone();
-                            cfg.game_mode_manual = !cfg.game_mode_manual;
-                            let _ = hk_chk_game.set_checked(cfg.game_mode_manual);
-                            let _ = save_settings(&cfg);
-                            *st.settings.lock().unwrap() = cfg.clone();
-                            let env = inspect_foreground_environment();
-                            let pinned = *st.pinned_open.lock().unwrap();
-                            let (policy, _) = st.overlay.evaluate_and_update(&env, &cfg, pinned);
-                            let _ = hk_handle.emit("settings-updated", &cfg);
-                            let _ = hk_handle.emit("overlay-state-changed", &policy);
+                        let _ = commit_canonical_state(&hk_handle, |cfg, _hidden, _pinned| {
+                            let next = !cfg.game_mode_manual;
+                            cfg.game_mode_manual = next;
+                            cfg.adaptive_mode_override = if next { "gaming" } else { "auto" }.to_string();
+                            cfg.adaptive_override_expires_sec = 0;
+                        });
+                    }
+                    GlobalHotkeyAction::QuickCapture => {
+                        let capture_enabled = hk_handle
+                            .try_state::<AppState>()
+                            .map(|st| st.settings.lock().unwrap().quick_capture_hotkey_enabled)
+                            .unwrap_or(true);
+                        if !capture_enabled {
+                            return;
                         }
+                        if let Some(st) = hk_handle.try_state::<AppState>() {
+                            st.overlay.set_explicitly_summoned(true);
+                        }
+                        if let Some(island) = hk_handle.get_webview_window("island") {
+                            set_window_no_activate(&island, false);
+                            let _ = island.show();
+                            ensure_topmost_no_activate(&island);
+                            let _ = island.set_ignore_cursor_events(false);
+                            let _ = island.set_focus();
+                        }
+                        let _ = hk_handle.emit("island-quick-capture", true);
                     }
                 }
             });
@@ -1692,8 +2372,13 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            get_canonical_state,
             get_settings,
             update_settings,
+            claim_startup_welcome,
+            trigger_mascot_preview,
+            set_notch_locked,
+            set_island_user_hidden,
             set_island_geometry,
             detach_mascot,
             return_mascot_to_notch,
@@ -1707,6 +2392,16 @@ pub fn run() {
             copy_clipboard_item,
             remove_clipboard_item,
             clear_clipboard_history,
+            toggle_clipboard_pin,
+            toggle_clipboard_favorite,
+            list_quick_captures,
+            get_pending_capture_count,
+            upsert_quick_capture,
+            update_quick_capture,
+            mark_quick_capture_sync,
+            remove_quick_capture,
+            list_gaming_sessions,
+            clear_gaming_sessions,
             get_cursor_point,
             get_monitors,
             get_native_media,
@@ -1722,6 +2417,24 @@ pub fn run() {
             aoi_voice_stt,
             get_overlay_state,
             set_game_mode_manual,
+            set_adaptive_mode_override,
+            get_activity_live_status,
+            get_workspace_snapshot,
+            get_workspace_events,
+            get_activity_daily_summary,
+            get_activity_timeline,
+            list_activity_mappings,
+            upsert_activity_mapping,
+            clear_activity_history,
+            export_activity_json,
+            sync_activity_now,
+            get_activity_range_summary,
+            get_activity_app_icon,
+            list_activity_workflows,
+            update_activity_workflow,
+            get_activity_journal,
+            save_activity_journal_note,
+            get_activity_proactive_suggestion,
             set_island_focusable,
             set_overlay_transient_activity,
             clear_explicit_summon,
@@ -1760,6 +2473,16 @@ pub fn run() {
             aoi_upload_local_file,
             aoi_chat_stream,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Friday Desktop");
+        .build(tauri::generate_context!())
+        .expect("error while building Friday Desktop")
+        .run(|app, event| {
+            if matches!(
+                event,
+                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+            ) {
+                if let Some(st) = app.try_state::<AppState>() {
+                    st.activity.flush_now();
+                }
+            }
+        });
 }

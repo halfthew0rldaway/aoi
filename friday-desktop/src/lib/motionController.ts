@@ -17,25 +17,45 @@ export const COLLAPSED_DIMS: IslandDimensions = {
 };
 
 /**
+ * Balanced Apple Dynamic Island proportions for Floating Mode when idle:
+ * spacious enough for identity/mode dot + clock/media bars, centered cleanly below top edge.
+ */
+export const FLOATING_COMPACT_DIMS: IslandDimensions = {
+  width: 158,
+  height: 30,
+  radiusBottom: 15,
+};
+
+export const FLOATING_DEFAULT_TOP_OFFSET_PX = 10;
+export const FLOATING_EXPANDED_RADIUS = 18;
+
+/**
  * Balanced, compact Dynamic Island proportions (396 × 150 for standard modules ->
  * zero dead space, every module fits cleanly with zero clipping or HWND resize!).
  */
 export function getTargetExpandedDimensions(
   activeTab: MiniAppId,
-  options: { chatOpen: boolean; lyricsOpen: boolean },
+  options: { chatOpen: boolean; lyricsOpen: boolean; contextStripRows?: number; mascotBubbleOpen?: boolean },
 ): IslandDimensions {
   if (options.chatOpen) {
     return { width: 396, height: 274, radiusBottom: 18 };
   }
-  // Editorial side-by-side Lyrics stage at the exact same compact 150px height
+  const extraH =
+    (options.contextStripRows === 2 ? 48 : options.contextStripRows === 1 ? 24 : 0) +
+    (options.mascotBubbleOpen ? 44 : 0);
+  // Editorial side-by-side Lyrics stage
   if (activeTab === "media" && options.lyricsOpen) {
-    return { width: 608, height: 150, radiusBottom: 18 };
+    return { width: 608, height: 168 + extraH, radiusBottom: 18 };
   }
-  // Side-by-side Clipboard History & AOI Beam dropzone at the exact same compact 150px height
+  // Side-by-side Smart Clipboard & AOI Beam dropzone
   if (activeTab === "shelf") {
-    return { width: 468, height: 150, radiusBottom: 18 };
+    return { width: 528, height: 228 + extraH, radiusBottom: 18 };
   }
-  return { width: 396, height: 150, radiusBottom: 18 };
+  // Curved celestial arc (Prayer) & living liquid vessel (Water)
+  if (activeTab === "prayer" || activeTab === "water") {
+    return { width: 432, height: 188 + extraH, radiusBottom: 18 };
+  }
+  return { width: 416, height: 168 + extraH, radiusBottom: 18 };
 }
 
 export const MOTION_TIMING = {

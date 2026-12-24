@@ -24,6 +24,27 @@ export function shouldShowNotificationInGameMode(
   return settings.gameModeNotifyCritical !== false;
 }
 
+/**
+ * In-Notch Focus Mode notification suppression.
+ * Strictly internal to Friday Notch — never mutates Windows Focus Assist / DND settings.
+ */
+export function shouldShowNotificationInFocusMode(
+  ev: Pick<FridayNotificationEvent, "category" | "priority" | "source" | "severity" | "isOverdue">,
+  settings: DesktopSettings,
+): boolean {
+  if (settings.focusModeSuppressLowNotifications === false) return true;
+  if (ev.priority === "high" || ev.isOverdue) return true;
+  if (ev.severity && CANONICAL_SEVERITY_RANK[ev.severity] >= 3) return true;
+  if (ev.category === "prayer_time" || ev.category === "prayer_upcoming" || ev.category === "todo_deadline") {
+    return true;
+  }
+  // Quietly suppress low-priority media, system HUD chatter, and casual reminders during deep focus
+  if (ev.category === "media_track" || ev.category === "water_reminder" || ev.category === "system_hud") {
+    return false;
+  }
+  return ev.priority !== "low";
+}
+
 export type NotificationSource = "water" | "prayer" | "todo" | "media" | "aoi" | "system";
 
 export type NotificationCategory =

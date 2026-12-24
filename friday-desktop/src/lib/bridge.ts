@@ -1,27 +1,43 @@
 import type {
+  ActivityLiveStatus,
+  ActivitySession,
+  AdaptiveMode,
   AoiChatAttachment,
   AoiChatMessage,
   AoiStreamChunk,
+  AppIdentityMapping,
   AppRegistryEntry,
+  CanonicalDesktopSnapshot,
   ClipboardEntry,
+  DailyActivitySummary,
+  DailyJournalEntry,
   DesktopSettings,
+  GameProfile,
+  GamingSessionSummary,
   GpuResourceStatus,
+  JournalAnnotation,
   LocalDeviceMetrics,
   LyricsResult,
   MonitorInfo,
   NativeMediaState,
   OverlayPolicyState,
+  ProactiveSuggestion,
+  PublicWorkspaceSnapshot,
+  QuickCaptureItem,
   QuickControlsState,
+  RangeActivitySummary,
   RegistryStatus,
   SttHealthStatus,
   SttTranscribeResult,
   VpsHealthPing,
+  WorkflowRecord,
 } from "../types";
 
 export const DEFAULT_SETTINGS: DesktopSettings = {
   aoiBaseUrl: "https://aoi-batam.taila787fd.ts.net",
   aoiBearerToken: "",
   monitorIndex: 0,
+  monitorStableId: "",
   hoverExpandDelayMs: 95,
   hoverCollapseDelayMs: 340,
   hideInFullscreen: true,
@@ -57,10 +73,11 @@ export const DEFAULT_SETTINGS: DesktopSettings = {
   showMascotInNotch: true,
   showDateTime: true,
   notchStyle: "classic",
+  floatingTopOffsetPx: 10,
   openTrigger: "hover",
   animationSpeed: "normal",
   ringMode: "auto",
-  enabledPages: ["media", "controls", "weather", "todo", "notifications", "device", "focus", "water", "prayer", "shelf"],
+  enabledPages: ["media", "controls", "launcher", "activity", "weather", "todo", "notifications", "device", "focus", "water", "prayer", "shelf"],
   showNotifications: true,
   showMessagePreview: false,
   widgetLeft: "week",
@@ -83,12 +100,66 @@ export const DEFAULT_SETTINGS: DesktopSettings = {
   clipboardHistoryEnabled: true,
   clipboardMaxItems: 25,
   clipboardRememberRestart: true,
+  clipboardPrivateMode: false,
+  clipboardSkipSensitive: true,
+  clipboardExcludedApps: "",
+  clipboardRetentionDays: 30,
+  defaultMediaSource: "",
+  quickCaptureHotkeyEnabled: true,
   hudVolume: true,
   hudBrightness: true,
   hudCapsLock: true,
   hudBattery: true,
   hudWifi: false,
   hudBluetooth: false,
+  adaptiveModeEnabled: true,
+  focusModeAutoDetect: true,
+  focusModeSuppressLowNotifications: true,
+  activityCustomRules: "",
+  adaptiveModeOverride: "auto",
+  adaptiveOverrideExpiresSec: 0,
+  smartSuggestionsEnabled: true,
+  notchAccentPreset: "adaptive",
+  gamingShowMetricsHud: true,
+  focusShowTimerIndicator: true,
+  notchAnimationIntensity: "balanced",
+  activityTrackingEnabled: true,
+  activityPaused: false,
+  activityPrivateMode: false,
+  activityExcludedApps: "",
+  activityIdleTimeoutSec: 180,
+  activityRetentionDays: 90,
+  activitySyncEnabled: false,
+  activityShowInCollapsed: false,
+  mascotVisibility: "always",
+  mascotPersonality: "friendly",
+  mascotReactionsEnabled: true,
+  mascotIdleAnimations: true,
+  mascotMilestonesEnabled: true,
+  mascotWelcomeEnabled: true,
+  mascotWelcomeDelaySec: 2,
+  mascotWelcomeCustomGreeting: "",
+  mascotWelcomeRandom: true,
+  mascotFirstLaunchSeen: false,
+  lastWelcomeDate: "",
+  mascotBubbleEnabled: true,
+  mascotTypingMode: "animated",
+  mascotTypingSpeed: "normal",
+  mascotBubbleDurationSec: 6,
+  mascotQuietHoursEnabled: false,
+  mascotQuietStartHour: 23,
+  mascotQuietEndHour: 7,
+  mascotBreakRemindersEnabled: true,
+  mascotBreakGlobalMin: 90,
+  mascotBreakGamingMin: 120,
+  mascotBreakFocusMin: 120,
+  mascotBreakAppRules: "",
+  mascotBreakSnoozeMin: 15,
+  mascotBreakGamingMode: "defer",
+  mascotBreakCooldownMin: 30,
+  mascotHoverReactions: false,
+  gamingSampleIntervalSec: 15,
+  gameProfiles: [] as GameProfile[],
   permissions: {
     mediaSessions: true,
     activeWindowMetadata: false,
@@ -113,15 +184,77 @@ async function invokeSafe<T>(cmd: string, args?: Record<string, unknown>, fallba
 }
 
 export const desktopBridge = {
+  getCanonicalState: () =>
+    invokeSafe<CanonicalDesktopSnapshot>("get_canonical_state", undefined, {
+      revision: 0,
+      settings: DEFAULT_SETTINGS,
+      overlay: {
+        mode: "desktop",
+        gameModeActive: false,
+        gameModeManual: false,
+        gameModeReason: null,
+        foregroundKind: "desktop",
+        foregroundExe: "",
+        allowHoverExpand: true,
+        clickThroughLocked: false,
+        islandVisible: true,
+        presence: "normal",
+        explicitlySummoned: false,
+        activeMode: "idle",
+        activityCategory: "unknown",
+        activityConfidence: "low",
+        appDisplayName: "",
+        modeOverride: "auto",
+        overrideExpiresSec: 0,
+        suggestedMode: null,
+        suggestedReason: null,
+      },
+      userHidden: false,
+      pinnedOpen: false,
+    }),
+  setNotchLocked: (locked: boolean) =>
+    invokeSafe<CanonicalDesktopSnapshot>("set_notch_locked", { locked }, {
+      revision: 1,
+      settings: { ...DEFAULT_SETTINGS, notchLocked: locked },
+      overlay: {
+        mode: "desktop",
+        gameModeActive: false,
+        gameModeManual: false,
+        gameModeReason: locked ? "Interaction Locked" : null,
+        foregroundKind: "desktop",
+        foregroundExe: "",
+        allowHoverExpand: !locked,
+        clickThroughLocked: locked,
+        islandVisible: true,
+        presence: locked ? "compact" : "normal",
+        explicitlySummoned: false,
+        activeMode: "idle",
+        activityCategory: "unknown",
+        activityConfidence: "low",
+        appDisplayName: "",
+        modeOverride: "auto",
+        overrideExpiresSec: 0,
+        suggestedMode: null,
+        suggestedReason: null,
+      },
+      userHidden: false,
+      pinnedOpen: false,
+    }),
+  setIslandUserHidden: (hidden: boolean) =>
+    invokeSafe<CanonicalDesktopSnapshot>("set_island_user_hidden", { hidden }),
   getSettings: () => invokeSafe<DesktopSettings>("get_settings", undefined, DEFAULT_SETTINGS),
   updateSettings: (patch: DesktopSettings) =>
     invokeSafe<DesktopSettings>("update_settings", { patch }, patch),
-  setIslandGeometry: (width: number, height: number, pinned: boolean) =>
-    invokeSafe<void>("set_island_geometry", { width, height, pinned }, undefined),
+  setIslandGeometry: (width: number, height: number, pinned: boolean, topOffset?: number) =>
+    invokeSafe<void>("set_island_geometry", { width, height, pinned, topOffset: topOffset ?? 0 }, undefined),
   detachMascot: (x?: number, y?: number) =>
     invokeSafe<[number, number]>("detach_mascot", { x: x ?? null, y: y ?? null }, [x ?? 180, y ?? 180]),
   returnMascotToNotch: () =>
     invokeSafe<void>("return_mascot_to_notch", undefined, undefined),
+  claimStartupWelcome: () =>
+    invokeSafe<boolean>("claim_startup_welcome", undefined, true),
+  triggerMascotPreview: (pose: string, text?: string) =>
+    invokeSafe<void>("trigger_mascot_preview", { pose, text: text ?? null }, undefined),
   resizeMascotWindow: (width: number, height: number) =>
     invokeSafe<void>("resize_mascot_window", { width, height }, undefined),
   saveMascotPosition: (x: number, y: number) =>
@@ -130,8 +263,8 @@ export const desktopBridge = {
     invokeSafe<void>("move_mascot_window", { x, y }, undefined),
   setDockProximity: (near: boolean) =>
     invokeSafe<void>("set_dock_proximity", { near }, undefined),
-  openSettingsWindow: () =>
-    invokeSafe<void>("open_settings_window", undefined, undefined),
+  openSettingsWindow: (section?: string) =>
+    invokeSafe<void>("open_settings_window", { section: section ?? null }, undefined),
   closeSettingsWindow: () =>
     invokeSafe<void>("close_settings_window", undefined, undefined),
   getClipboardHistory: () =>
@@ -140,8 +273,69 @@ export const desktopBridge = {
     invokeSafe<ClipboardEntry[]>("copy_clipboard_item", { id }, []),
   removeClipboardItem: (id: string) =>
     invokeSafe<ClipboardEntry[]>("remove_clipboard_item", { id }, []),
-  clearClipboardHistory: () =>
-    invokeSafe<ClipboardEntry[]>("clear_clipboard_history", undefined, []),
+  clearClipboardHistory: (keepPinned?: boolean) =>
+    invokeSafe<ClipboardEntry[]>("clear_clipboard_history", { keepPinned: keepPinned ?? false }, []),
+  toggleClipboardPin: (id: string) =>
+    invokeSafe<ClipboardEntry[]>("toggle_clipboard_pin", { id }, []),
+  toggleClipboardFavorite: (id: string) =>
+    invokeSafe<ClipboardEntry[]>("toggle_clipboard_favorite", { id }, []),
+  listQuickCaptures: () =>
+    invokeSafe<QuickCaptureItem[]>("list_quick_captures", undefined, []),
+  getPendingCaptureCount: () =>
+    invokeSafe<number>("get_pending_capture_count", undefined, 0),
+  upsertQuickCapture: (item: {
+    id: string;
+    captureType: string;
+    text: string;
+    project: string;
+    scheduledAt?: string | null;
+  }) =>
+    invokeSafe<QuickCaptureItem>("upsert_quick_capture", {
+      id: item.id,
+      captureType: item.captureType,
+      text: item.text,
+      project: item.project,
+      scheduledAt: item.scheduledAt ?? null,
+    }),
+  updateQuickCapture: (item: {
+    id: string;
+    captureType: string;
+    text: string;
+    project: string;
+    scheduledAt?: string | null;
+  }) =>
+    invokeSafe<QuickCaptureItem>("update_quick_capture", {
+      id: item.id,
+      captureType: item.captureType,
+      text: item.text,
+      project: item.project,
+      scheduledAt: item.scheduledAt ?? null,
+    }),
+  markQuickCaptureSync: (id: string, ok: boolean, remoteId?: string | null, error?: string | null) =>
+    invokeSafe<QuickCaptureItem[]>("mark_quick_capture_sync", {
+      id,
+      ok,
+      remoteId: remoteId ?? null,
+      error: error ?? null,
+    }, []),
+  removeQuickCapture: (id: string) =>
+    invokeSafe<QuickCaptureItem[]>("remove_quick_capture", { id }, []),
+  listGamingSessions: () =>
+    invokeSafe<GamingSessionSummary[]>("list_gaming_sessions", undefined, []),
+  clearGamingSessions: () =>
+    invokeSafe<GamingSessionSummary[]>("clear_gaming_sessions", undefined, []),
+  getWorkspaceSnapshot: () =>
+    invokeSafe<PublicWorkspaceSnapshot>("get_workspace_snapshot", undefined, {
+      monitors: [],
+      focusedWindow: null,
+      visibleOtherMonitors: [],
+      minimizedApps: [],
+      windowCountsByApp: {},
+      runningAppCount: 0,
+      captureLatencyMs: 0,
+      capturedAtMs: 0,
+      trigger: "fallback",
+    }),
   getMonitors: () => invokeSafe<MonitorInfo[]>("get_monitors", undefined, []),
   getNativeMedia: (preferredSource?: string) =>
     invokeSafe<NativeMediaState>(
@@ -191,9 +385,43 @@ export const desktopBridge = {
       islandVisible: true,
       presence: "normal",
       explicitlySummoned: false,
+      activeMode: "idle",
+      activityCategory: "unknown",
+      activityConfidence: "low",
+      appDisplayName: "",
+      modeOverride: "auto",
+      overrideExpiresSec: 0,
+      suggestedMode: null,
+      suggestedReason: null,
     }),
   setGameModeManual: (enabled: boolean) =>
     invokeSafe<OverlayPolicyState>("set_game_mode_manual", { enabled }),
+  setAdaptiveModeOverride: (mode: "auto" | AdaptiveMode, durationMin = 0) =>
+    invokeSafe<OverlayPolicyState>(
+      "set_adaptive_mode_override",
+      { mode, durationMin },
+      {
+        mode: mode === "gaming" ? "game_mode" : "desktop",
+        gameModeActive: mode === "gaming",
+        gameModeManual: mode === "gaming",
+        gameModeReason: mode === "gaming" ? "Manual Game Mode" : null,
+        foregroundKind: "desktop",
+        foregroundExe: "",
+        allowHoverExpand: mode !== "gaming",
+        clickThroughLocked: mode === "gaming",
+        islandVisible: true,
+        presence: mode === "gaming" ? "compact" : "normal",
+        explicitlySummoned: false,
+        activeMode: mode === "auto" ? "idle" : mode,
+        activityCategory: mode === "gaming" ? "gaming" : "general",
+        activityConfidence: "high",
+        appDisplayName: "",
+        modeOverride: mode,
+        overrideExpiresSec: mode === "auto" || durationMin === 0 ? 0 : Math.floor(Date.now() / 1000) + durationMin * 60,
+        suggestedMode: null,
+        suggestedReason: null,
+      },
+    ),
   setIslandFocusable: (focusable: boolean) =>
     invokeSafe<void>("set_island_focusable", { focusable }, undefined),
   setOverlayTransientActivity: (active: boolean) =>
@@ -223,6 +451,137 @@ export const desktopBridge = {
     }),
   unloadSttGpuVram: (reason?: string) =>
     invokeSafe<boolean>("unload_stt_gpu_vram", { reason: reason ?? "user_requested" }, false),
+  getActivityLiveStatus: () =>
+    invokeSafe<ActivityLiveStatus>("get_activity_live_status", undefined, {
+      trackingEnabled: true,
+      paused: false,
+      privateMode: false,
+      isIdle: false,
+      currentAppId: null,
+      currentDisplayName: "",
+      currentCategory: "unknown",
+      currentRole: "application",
+      currentMode: "idle",
+      currentSessionSec: 0,
+      todayActiveMs: 0,
+      topApps: [],
+      syncState: {
+        lastSyncedTsMs: 0,
+        lastSyncAttemptMs: 0,
+        lastSyncOk: false,
+        lastSyncError: null,
+        pendingEvents: 0,
+        pendingSessions: 0,
+      },
+    }),
+  getActivityDailySummary: (date?: string) =>
+    invokeSafe<DailyActivitySummary>("get_activity_daily_summary", { date: date ?? null }, {
+      date: date ?? new Date().toISOString().slice(0, 10),
+      tzOffsetMin: 420,
+      totalActiveMs: 0,
+      totalIdleMs: 0,
+      gamingMs: 0,
+      productivityMs: 0,
+      mediaMs: 0,
+      communicationMs: 0,
+      otherMs: 0,
+      sessionCount: 0,
+      firstActivityMs: null,
+      lastActivityMs: null,
+      longestSessionApp: null,
+      longestSessionMs: 0,
+      apps: [],
+      categoryMs: {},
+      insights: [],
+      provenanceSessionIds: [],
+    }),
+  getActivityTimeline: (date?: string) =>
+    invokeSafe<ActivitySession[]>("get_activity_timeline", { date: date ?? null }, []),
+  listActivityMappings: () =>
+    invokeSafe<AppIdentityMapping[]>("list_activity_mappings", undefined, []),
+  upsertActivityMapping: (mapping: AppIdentityMapping) =>
+    invokeSafe<AppIdentityMapping[]>("upsert_activity_mapping", { mapping }, [mapping]),
+  clearActivityHistory: () =>
+    invokeSafe<void>("clear_activity_history", undefined, undefined),
+  exportActivityJson: () =>
+    invokeSafe<string>("export_activity_json", undefined, "{}"),
+  syncActivityNow: () =>
+    invokeSafe<{ ok: boolean; insertedEvents: number; upsertedSessions: number; error?: string | null }>(
+      "sync_activity_now",
+      undefined,
+      { ok: false, insertedEvents: 0, upsertedSessions: 0, error: "Preview mode" },
+    ),
+  getActivityRangeSummary: (date?: string, rangeKind: "day" | "week" | "month" = "week") =>
+    invokeSafe<RangeActivitySummary>("get_activity_range_summary", { date: date ?? null, rangeKind }, {
+      anchorDate: date ?? new Date().toISOString().slice(0, 10),
+      rangeKind,
+      tzOffsetMin: 420,
+      totalActiveMs: 0,
+      totalIdleMs: 0,
+      gamingMs: 0,
+      productivityMs: 0,
+      mediaMs: 0,
+      communicationMs: 0,
+      otherMs: 0,
+      sessionCount: 0,
+      switchCount: 0,
+      longestSessionApp: null,
+      longestSessionMs: 0,
+      apps: [],
+      categoryMs: {},
+      dailyTrend: [],
+      facts: [],
+      inferences: [],
+      provenanceSessionIds: [],
+    }),
+  getActivityAppIcon: (appId: string) =>
+    invokeSafe<string | null>("get_activity_app_icon", { appId }, null),
+  listActivityWorkflows: () =>
+    invokeSafe<WorkflowRecord[]>("list_activity_workflows", undefined, []),
+  updateActivityWorkflow: (
+    workflowId: string,
+    status: "suggested" | "confirmed" | "rejected",
+    name?: string,
+    projectName?: string,
+  ) =>
+    invokeSafe<WorkflowRecord[]>(
+      "update_activity_workflow",
+      { workflowId, status, name: name ?? null, projectName: projectName ?? null },
+      [],
+    ),
+  getActivityJournal: (date?: string) =>
+    invokeSafe<DailyJournalEntry>("get_activity_journal", { date: date ?? null }, {
+      date: date ?? new Date().toISOString().slice(0, 10),
+      summary: {
+        date: date ?? new Date().toISOString().slice(0, 10),
+        tzOffsetMin: 420,
+        totalActiveMs: 0,
+        totalIdleMs: 0,
+        gamingMs: 0,
+        productivityMs: 0,
+        mediaMs: 0,
+        communicationMs: 0,
+        otherMs: 0,
+        sessionCount: 0,
+        apps: [],
+        categoryMs: {},
+        insights: [],
+        longestSessionMs: 0,
+        provenanceSessionIds: [],
+      },
+      notableTransitions: [],
+      confirmedProjects: [],
+      annotation: { date: date ?? new Date().toISOString().slice(0, 10), note: "", projectTags: [], updatedAtMs: 0 },
+      factualRecap: [],
+    }),
+  saveActivityJournalNote: (date: string, note: string, projectTags: string[]) =>
+    invokeSafe<JournalAnnotation>(
+      "save_activity_journal_note",
+      { date, note, projectTags },
+      { date, note, projectTags, updatedAtMs: Date.now() },
+    ),
+  getActivityProactiveSuggestion: () =>
+    invokeSafe<ProactiveSuggestion | null>("get_activity_proactive_suggestion", undefined, null),
   voiceSttHealth: () =>
     invokeSafe<SttHealthStatus>("voice_stt_health", undefined, {
       available: false,

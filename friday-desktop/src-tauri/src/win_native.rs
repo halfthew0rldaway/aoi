@@ -286,6 +286,97 @@ pub struct ForegroundEnvironment {
     pub is_friday_self: bool,
 }
 
+/// Extended snapshot for Personal Activity Intelligence (adds exe_path, minimized state & OS idle seconds).
+/// Never captures keystrokes, clipboard, screenshots, or browser contents.
+#[derive(Debug, Clone)]
+pub struct ForegroundActivitySnapshot {
+    pub env: ForegroundEnvironment,
+    pub exe_path: String,
+    pub pid: u32,
+    pub minimized: bool,
+    pub idle_sec: u64,
+}
+
+/// Returns seconds since the last keyboard/mouse OS input event without reading any input content.
+pub fn get_os_idle_seconds() -> u64 {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+        extern "system" {
+            fn GetTickCount() -> u32;
+        }
+        let mut lii = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        if GetLastInputInfo(&mut lii).as_bool() {
+            let elapsed_ms = GetTickCount().wrapping_sub(lii.dwTime);
+            return (elapsed_ms / 1000) as u64;
+        }
+    }
+    0
+}
+
+/// Single lightweight foreground inspection used by both OverlayController and ActivityTracker.
+pub fn inspect_foreground_activity() -> ForegroundActivitySnapshot {
+    let env = inspect_foreground_environment();
+    #[cfg(windows)]
+    unsafe {
+        use windows::core::PWSTR;
+        use windows::Win32::Foundation::CloseHandle;
+        use windows::Win32::System::Threading::{
+            OpenProcess, QueryFullProcessImageNameW, PROCESS_NAME_FORMAT,
+            PROCESS_QUERY_LIMITED_INFORMATION,
+        };
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
+        };
+
+        let hwnd = GetForegroundWindow();
+        let mut pid: u32 = 0;
+        let mut exe_path = String::new();
+        let mut minimized = false;
+        if !hwnd.0.is_null() {
+            minimized = IsIconic(hwnd).as_bool();
+            let _ = GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid != 0 {
+                if let Ok(proc_h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+                    let mut buf = [0u16; 512];
+                    let mut len = buf.len() as u32;
+                    if QueryFullProcessImageNameW(
+                        proc_h,
+                        PROCESS_NAME_FORMAT(0),
+                        PWSTR(buf.as_mut_ptr()),
+                        &mut len,
+                    )
+                    .is_ok()
+                    {
+                        exe_path = String::from_utf16_lossy(&buf[..len as usize]);
+                    }
+                    let _ = CloseHandle(proc_h);
+                }
+            }
+        }
+        return ForegroundActivitySnapshot {
+            env,
+            exe_path,
+            pid,
+            minimized,
+            idle_sec: get_os_idle_seconds(),
+        };
+    }
+    #[cfg(not(windows))]
+    {
+        ForegroundActivitySnapshot {
+            env,
+            exe_path: String::new(),
+            pid: 0,
+            minimized: false,
+            idle_sec: 0,
+        }
+    }
+}
+
 /// Acquire a process-lifetime Win32 named mutex so Friday Desktop can never run twice.
 /// Returns `true` if this is the sole active instance, `false` if another instance is already running.
 pub fn acquire_single_instance_lock() -> bool {
@@ -521,7 +612,48 @@ pub fn list_monitors(window: &WebviewWindow) -> Vec<MonitorInfo> {
     }
 }
 
-/// Position the Island window centered at the top of the selected monitor, DPI-aware.
+/// Compute exact physical-pixel top-center window bounds for any monitor (handles
+/// 100%/125%/150%/200%/4K, mixed-DPI secondary monitors, and negative origins).
+pub fn compute_island_window_bounds(
+    mon_pos_x: i32,
+    mon_pos_y: i32,
+    mon_w: u32,
+    scale_factor: f64,
+    logical_width: f64,
+    logical_height: f64,
+) -> (i32, i32, u32, u32) {
+    let scale = scale_factor.max(0.5);
+    let phys_w = (logical_width * scale).round().max(1.0) as u32;
+    let phys_h = (logical_height * scale).round().max(1.0) as u32;
+    let phys_x = mon_pos_x + ((mon_w as i32) - (phys_w as i32)) / 2;
+    let phys_y = mon_pos_y;
+    (phys_x, phys_y, phys_w, phys_h)
+}
+
+/// Compute exact physical-pixel interactive hitbox accounting for floating top offset
+/// so transparent pixels above the floating pill stay click-through.
+pub fn compute_island_hitbox_rect(
+    mon_pos_x: i32,
+    mon_pos_y: i32,
+    mon_w: i32,
+    scale_factor: f64,
+    hit_w: f64,
+    hit_h: f64,
+    top_offset_px: f64,
+) -> (i32, i32, i32, i32) {
+    let scale = scale_factor.max(0.5);
+    let phys_w = (hit_w * scale).round() as i32;
+    let phys_h = (hit_h * scale).round() as i32;
+    let phys_top = (top_offset_px.max(0.0) * scale).round() as i32;
+    let left = mon_pos_x + (mon_w - phys_w) / 2;
+    let right = left + phys_w;
+    let top = mon_pos_y + phys_top;
+    let bottom = top + phys_h;
+    (left, top, right, bottom)
+}
+
+/// Position the Island window centered at the top of the selected monitor using exact
+/// physical coordinates (zero mixed-DPI drift on multi-monitor / negative-origin layouts).
 pub fn position_island_top_center(
     window: &WebviewWindow,
     monitor_index: usize,
@@ -531,20 +663,24 @@ pub fn position_island_top_center(
     let monitors = window.available_monitors().unwrap_or_default();
     let target_monitor = monitors.get(monitor_index).or_else(|| monitors.first());
 
-    window
-        .set_size(LogicalSize::new(logical_width, logical_height))
-        .map_err(|e| e.to_string())?;
-
     if let Some(mon) = target_monitor {
-        let scale = mon.scale_factor().max(1.0);
-        let mon_x = mon.position().x as f64 / scale;
-        let mon_y = mon.position().y as f64 / scale;
-        let mon_w = mon.size().width as f64 / scale;
-        let x = mon_x + (mon_w - logical_width) / 2.0;
-        // Flush with the top edge of the monitor (y = mon_y) like a native MacBook notch
-        let y = mon_y;
+        let (phys_x, phys_y, phys_w, phys_h) = compute_island_window_bounds(
+            mon.position().x,
+            mon.position().y,
+            mon.size().width,
+            mon.scale_factor(),
+            logical_width,
+            logical_height,
+        );
         window
-            .set_position(LogicalPosition::new(x, y))
+            .set_size(tauri::PhysicalSize::new(phys_w, phys_h))
+            .map_err(|e| e.to_string())?;
+        window
+            .set_position(tauri::PhysicalPosition::new(phys_x, phys_y))
+            .map_err(|e| e.to_string())?;
+    } else {
+        window
+            .set_size(LogicalSize::new(logical_width, logical_height))
             .map_err(|e| e.to_string())?;
     }
     Ok(())
@@ -1493,9 +1629,10 @@ pub enum GlobalHotkeyAction {
     QuickLaunch,    // Alt+Space
     VoicePushTalk,  // Alt+V (works even during Game Mode!)
     ToggleGameMode, // Ctrl+Alt+G
+    QuickCapture,   // Alt+Shift+C
 }
 
-/// Spawn a dedicated native Win32 thread listening for global hotkeys (`Alt+Space`, `Alt+V`, `Ctrl+Alt+G`).
+/// Spawn a dedicated native Win32 thread listening for global hotkeys (`Alt+Space`, `Alt+V`, `Ctrl+Alt+G`, `Alt+Shift+C`).
 pub fn spawn_global_hotkey_listener<F>(on_trigger: F)
 where
     F: Fn(GlobalHotkeyAction) + Send + 'static,
@@ -1504,16 +1641,18 @@ where
     std::thread::spawn(move || unsafe {
         use windows::Win32::Foundation::HWND;
         use windows::Win32::UI::Input::KeyboardAndMouse::{
-            RegisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+            RegisterHotKey, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
         };
         use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, WM_HOTKEY};
 
         const HK_QUICK_LAUNCH: i32 = 0xF41D;
         const HK_VOICE_PTT: i32 = 0xF41E;
         const HK_GAME_MODE: i32 = 0xF41F;
+        const HK_QUICK_CAPTURE: i32 = 0xF420;
         const VK_SPACE: u32 = 0x20;
         const VK_V: u32 = 0x56;
         const VK_G: u32 = 0x47;
+        const VK_C: u32 = 0x43;
 
         let _ = RegisterHotKey(
             HWND(std::ptr::null_mut()),
@@ -1533,6 +1672,12 @@ where
             MOD_CONTROL | MOD_ALT | MOD_NOREPEAT,
             VK_G,
         );
+        let _ = RegisterHotKey(
+            HWND(std::ptr::null_mut()),
+            HK_QUICK_CAPTURE,
+            MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
+            VK_C,
+        );
 
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, HWND(std::ptr::null_mut()), 0, 0).as_bool() {
@@ -1541,6 +1686,7 @@ where
                     HK_QUICK_LAUNCH => on_trigger(GlobalHotkeyAction::QuickLaunch),
                     HK_VOICE_PTT => on_trigger(GlobalHotkeyAction::VoicePushTalk),
                     HK_GAME_MODE => on_trigger(GlobalHotkeyAction::ToggleGameMode),
+                    HK_QUICK_CAPTURE => on_trigger(GlobalHotkeyAction::QuickCapture),
                     _ => {}
                 }
             }
@@ -1549,5 +1695,69 @@ where
     #[cfg(not(windows))]
     {
         let _ = on_trigger;
+    }
+}
+
+#[cfg(test)]
+mod geometry_tests {
+    use super::{compute_island_hitbox_rect, compute_island_window_bounds};
+
+    #[test]
+    fn centers_canvas_across_resolutions_and_dpi_scales() {
+        // 1920x1080 @ 100%
+        let (x, y, w, h) = compute_island_window_bounds(0, 0, 1920, 1.0, 740.0, 360.0);
+        assert_eq!((x, y, w, h), (590, 0, 740, 360));
+
+        // 1920x1080 @ 125% (740*1.25 = 925, 360*1.25 = 450)
+        let (x, y, w, h) = compute_island_window_bounds(0, 0, 1920, 1.25, 740.0, 360.0);
+        assert_eq!((x, y, w, h), (497, 0, 925, 450));
+
+        // 2560x1440 @ 100%
+        let (x, y, w, h) = compute_island_window_bounds(0, 0, 2560, 1.0, 740.0, 360.0);
+        assert_eq!((x, y, w, h), (910, 0, 740, 360));
+
+        // 2560x1440 @ 150% (740*1.5 = 1110, 360*1.5 = 540)
+        let (x, y, w, h) = compute_island_window_bounds(0, 0, 2560, 1.5, 740.0, 360.0);
+        assert_eq!((x, y, w, h), (725, 0, 1110, 540));
+
+        // 3840x2160 @ 150%
+        let (x, y, w, h) = compute_island_window_bounds(0, 0, 3840, 1.5, 740.0, 360.0);
+        assert_eq!((x, y, w, h), (1365, 0, 1110, 540));
+    }
+
+    #[test]
+    fn handles_negative_origins_and_mixed_dpi_secondary_monitors() {
+        // Left-of-primary monitor at (-1920, 0) @ 100%
+        let (x, y, w, h) = compute_island_window_bounds(-1920, 0, 1920, 1.0, 740.0, 360.0);
+        assert_eq!((x, y, w, h), (-1330, 0, 740, 360));
+        assert_eq!(x + (w as i32) / 2, -960);
+
+        // Above-primary monitor at (0, -1080) @ 125%
+        let (x, y, w, h) = compute_island_window_bounds(0, -1080, 1920, 1.25, 740.0, 360.0);
+        assert_eq!((x, y, w, h), (497, -1080, 925, 450));
+
+        // Mixed-DPI secondary monitor to the right at (1920, 0), 2560px wide @ 150%
+        let (x, y, w, h) = compute_island_window_bounds(1920, 0, 2560, 1.5, 740.0, 360.0);
+        assert_eq!((x, y, w, h), (2645, 0, 1110, 540));
+        assert_eq!(x + (w as i32) / 2, 1920 + 1280);
+    }
+
+    #[test]
+    fn floating_hitbox_keeps_top_gap_click_through_and_centers_pill() {
+        // Floating compact 158x30 with 10px top offset on 1920x1080 @ 100%
+        let (l, t, r, b) = compute_island_hitbox_rect(0, 0, 1920, 1.0, 158.0, 30.0, 10.0);
+        assert_eq!((l, t, r, b), (881, 10, 1039, 40));
+
+        // Same pill on 2560x1440 @ 150% (phys 237x45, top gap 15px)
+        let (l, t, r, b) = compute_island_hitbox_rect(1920, 0, 2560, 1.5, 158.0, 30.0, 10.0);
+        assert_eq!((l, t, r, b), (3081, 15, 3318, 60));
+
+        // Narrow locked floating pill 98x28 stays centered without width blowup
+        let (l, t, r, b) = compute_island_hitbox_rect(0, 0, 1920, 1.0, 98.0, 28.0, 10.0);
+        assert_eq!((l, t, r, b), (911, 10, 1009, 38));
+
+        // Classic mode (top_offset = 0) stays flush with top edge
+        let (l, t, r, b) = compute_island_hitbox_rect(0, 0, 1920, 1.25, 110.0, 10.0, 0.0);
+        assert_eq!((l, t, r, b), (891, 0, 1029, 13));
     }
 }

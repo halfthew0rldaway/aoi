@@ -11,6 +11,7 @@ export interface DesktopSettings {
   aoiBaseUrl: string;
   aoiBearerToken: string;
   monitorIndex: number;
+  monitorStableId?: string;
   hoverExpandDelayMs: number;
   hoverCollapseDelayMs: number;
   hideInFullscreen: boolean;
@@ -46,6 +47,7 @@ export interface DesktopSettings {
   showMascotInNotch: boolean;
   showDateTime: boolean;
   notchStyle: "classic" | "floating";
+  floatingTopOffsetPx?: number;
   openTrigger: "hover" | "click";
   animationSpeed: "normal" | "fast";
   ringMode: "auto" | "water" | "todo" | "off";
@@ -72,6 +74,12 @@ export interface DesktopSettings {
   clipboardHistoryEnabled: boolean;
   clipboardMaxItems: number;
   clipboardRememberRestart: boolean;
+  clipboardPrivateMode?: boolean;
+  clipboardSkipSensitive?: boolean;
+  clipboardExcludedApps?: string;
+  clipboardRetentionDays?: number;
+  defaultMediaSource?: string;
+  quickCaptureHotkeyEnabled?: boolean;
   hudVolume: boolean;
   hudBrightness: boolean;
   hudCapsLock: boolean;
@@ -114,10 +122,97 @@ export interface DesktopSettings {
   gpuResourcePolicy?: "auto" | "performance" | "balanced" | "conservative";
   gpuGamingAware?: boolean;
   gpuIdleUnloadSec?: number;
+  adaptiveModeEnabled?: boolean;
+  focusModeAutoDetect?: boolean;
+  focusModeSuppressLowNotifications?: boolean;
+  activityCustomRules?: string;
+  adaptiveModeOverride?: "auto" | AdaptiveMode;
+  adaptiveOverrideExpiresSec?: number;
+  smartSuggestionsEnabled?: boolean;
+  notchAccentPreset?: NotchAccentPreset;
+  gamingShowMetricsHud?: boolean;
+  focusShowTimerIndicator?: boolean;
+  notchAnimationIntensity?: AnimationIntensity;
+  activityTrackingEnabled?: boolean;
+  activityPaused?: boolean;
+  activityPrivateMode?: boolean;
+  activityExcludedApps?: string;
+  activityIdleTimeoutSec?: number;
+  activityRetentionDays?: number;
+  activitySyncEnabled?: boolean;
+  activityShowInCollapsed?: boolean;
   notchShakeEnabled?: boolean;
   desktopNotchEnabled?: boolean;
+  mascotVisibility?: MascotVisibility;
+  mascotPersonality?: MascotPersonality;
+  mascotReactionsEnabled?: boolean;
+  mascotIdleAnimations?: boolean;
+  mascotMilestonesEnabled?: boolean;
+  mascotWelcomeEnabled?: boolean;
+  mascotWelcomeDelaySec?: number;
+  mascotWelcomeCustomGreeting?: string;
+  mascotWelcomeRandom?: boolean;
+  mascotFirstLaunchSeen?: boolean;
+  lastWelcomeDate?: string;
+  mascotBubbleEnabled?: boolean;
+  mascotTypingMode?: "animated" | "instant";
+  mascotTypingSpeed?: "slow" | "normal" | "fast";
+  mascotBubbleDurationSec?: number;
+  mascotQuietHoursEnabled?: boolean;
+  mascotQuietStartHour?: number;
+  mascotQuietEndHour?: number;
+  mascotBreakRemindersEnabled?: boolean;
+  mascotBreakGlobalMin?: number;
+  mascotBreakGamingMin?: number;
+  mascotBreakFocusMin?: number;
+  mascotBreakAppRules?: string;
+  mascotBreakSnoozeMin?: number;
+  mascotBreakGamingMode?: "defer" | "compact" | "allow";
+  mascotBreakCooldownMin?: number;
+  mascotHoverReactions?: boolean;
+  gamingSampleIntervalSec?: number;
+  gameProfiles?: GameProfile[];
   permissions: DesktopPermissions;
 }
+
+export type MascotVisibility = "always" | "contextual" | "hidden";
+
+export type MascotPersonality = "calm" | "friendly" | "playful";
+
+export type MascotPose =
+  | "idle"
+  | "welcome"
+  | "greeting"
+  | "wave"
+  | "thinking"
+  | "working"
+  | "talking"
+  | "happy"
+  | "celebration"
+  | "sleepy"
+  | "reminder"
+  | "peek"
+  | "error"
+  | "goodbye";
+
+export type AdaptiveMode = "idle" | "gaming" | "focus" | "media";
+
+export type ActivityCategory =
+  | "gaming"
+  | "development"
+  | "writing"
+  | "research"
+  | "creative"
+  | "communication"
+  | "media"
+  | "general"
+  | "unknown";
+
+export type ActivityConfidence = "high" | "medium" | "low";
+
+export type NotchAccentPreset = "adaptive" | "blue" | "emerald" | "amber" | "mono";
+
+export type AnimationIntensity = "minimal" | "balanced" | "expressive";
 
 export interface GpuResourceStatus {
   profile: "normal_desktop" | "gaming" | "gpu_pressure" | "power_saving";
@@ -153,6 +248,22 @@ export interface OverlayPolicyState {
   islandVisible: boolean;
   presence: "normal" | "compact" | "quiet" | "hidden";
   explicitlySummoned: boolean;
+  activeMode?: AdaptiveMode;
+  activityCategory?: ActivityCategory;
+  activityConfidence?: ActivityConfidence;
+  appDisplayName?: string;
+  modeOverride?: "auto" | AdaptiveMode;
+  overrideExpiresSec?: number;
+  suggestedMode?: AdaptiveMode | null;
+  suggestedReason?: string | null;
+}
+
+export interface CanonicalDesktopSnapshot {
+  revision: number;
+  settings: DesktopSettings;
+  overlay: OverlayPolicyState;
+  userHidden: boolean;
+  pinnedOpen: boolean;
 }
 
 export interface SttAudioDiagnostics {
@@ -191,13 +302,113 @@ export interface SttTranscribeResult {
   audioDiagnostics?: SttAudioDiagnostics | null;
 }
 
+export type ClipboardCategory = "text" | "url" | "code" | "files" | "image";
+
 export interface ClipboardEntry {
   id: string;
   kind: "text" | "files";
+  category?: ClipboardCategory;
   text: string;
   filePaths: string[];
   preview: string;
   copiedAtSec: number;
+  pinned?: boolean;
+  favorite?: boolean;
+  sourceApp?: string;
+  byteLen?: number;
+}
+
+export type QuickCaptureType = "note" | "task" | "reminder" | "idea" | "link" | "snippet";
+
+export interface QuickCaptureItem {
+  id: string;
+  captureType: QuickCaptureType;
+  text: string;
+  project: string;
+  scheduledAt?: string | null;
+  syncStatus: "pending" | "synced" | "failed";
+  remoteId?: string | null;
+  lastError?: string | null;
+  createdAtSec: number;
+  updatedAtSec: number;
+  attempts: number;
+}
+
+export interface GameProfile {
+  id: string;
+  exePattern: string;
+  displayName: string;
+  hudVisible: boolean;
+  compactPreferred: boolean;
+  showCpu: boolean;
+  showGpu: boolean;
+  showRam: boolean;
+  showVram: boolean;
+  notifyMode: "inherit" | "quiet" | "normal";
+}
+
+export interface GamingSessionSummary {
+  id: string;
+  exe: string;
+  displayName: string;
+  startSec: number;
+  endSec: number;
+  durationSec: number;
+  sampleCount: number;
+  avgCpuPct: number;
+  maxCpuPct: number;
+  avgGpuPct?: number | null;
+  maxGpuPct?: number | null;
+  maxGpuTempC?: number | null;
+  maxVramMb?: number | null;
+  maxRamPct: number;
+}
+
+export interface MonitorDescriptor {
+  monitorId: string;
+  label: string;
+  deviceName: string;
+  primary: boolean;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  workX: number;
+  workY: number;
+  workW: number;
+  workH: number;
+  scaleFactor: number;
+  refreshHz: number;
+  rotationDeg: number;
+}
+
+export interface TrackedWindow {
+  hwnd: number;
+  pid: number;
+  appId: string;
+  displayName: string;
+  category: string;
+  role: string;
+  windowClass: string;
+  monitorId: string;
+  monitorLabel: string;
+  bounds: [number, number, number, number];
+  visibility: "foreground" | "visible_other_monitor" | "visible_background" | "minimized" | "fullscreen" | "system_overlay";
+  isForeground: boolean;
+  lastActivatedMs: number;
+  sessionId: string;
+}
+
+export interface PublicWorkspaceSnapshot {
+  monitors: MonitorDescriptor[];
+  focusedWindow?: TrackedWindow | null;
+  visibleOtherMonitors: TrackedWindow[];
+  minimizedApps: string[];
+  windowCountsByApp: Record<string, number>;
+  runningAppCount: number;
+  captureLatencyMs: number;
+  capturedAtMs: number;
+  trigger: string;
 }
 
 export interface MonitorInfo {
@@ -260,6 +471,11 @@ export interface GpuMetric {
   memoryUsedMb?: number | null;
   memoryTotalMb?: number | null;
   temperatureC?: number | null;
+  clockMhz?: number | null;
+  powerDrawW?: number | null;
+  powerLimitW?: number | null;
+  fanSpeedPct?: number | null;
+  thermalSlowdown?: boolean;
 }
 
 export interface BatteryMetric {
@@ -274,10 +490,14 @@ export interface LocalDeviceMetrics {
   osName: string;
   cpuBrand: string;
   cpuPercent: number;
+  cpuFreqMhz?: number | null;
   cpuTempC?: number | null;
   ramUsedGb: number;
   ramTotalGb: number;
   ramPercent: number;
+  fps?: number | null;
+  frametimeMs?: number | null;
+  fpsProvider?: string;
   gpu: GpuMetric;
   disks: DiskMetric[];
   battery: BatteryMetric;
@@ -337,6 +557,7 @@ export type MiniAppId =
   | "device"
   | "controls"
   | "launcher"
+  | "activity"
   | "notifications"
   | "aoi"
   | "media"
@@ -347,6 +568,167 @@ export type MiniAppId =
   | "water"
   | "prayer"
   | "shelf";
+
+export interface AppIdentityMapping {
+  matchKey: string;
+  displayName: string;
+  category: string;
+  excluded: boolean;
+  updatedAtMs: number;
+}
+
+export interface ActivitySession {
+  sessionId: string;
+  appId: string;
+  displayName: string;
+  exeName: string;
+  category: string;
+  role: string;
+  confidence: string;
+  identitySource: string;
+  startTsMs: number;
+  endTsMs: number;
+  activeDurationMs: number;
+  idleDurationMs: number;
+  fullscreen: boolean;
+  mode: string;
+  eventRefs: string[];
+  reconciled: boolean;
+}
+
+export interface AppUsageRow {
+  appId: string;
+  displayName: string;
+  exeName: string;
+  category: string;
+  activeMs: number;
+  sessionCount: number;
+  launchCount: number;
+  longestSessionMs: number;
+  lastActiveMs: number;
+}
+
+export interface DailyActivitySummary {
+  date: string;
+  tzOffsetMin: number;
+  totalActiveMs: number;
+  totalIdleMs: number;
+  gamingMs: number;
+  productivityMs: number;
+  mediaMs: number;
+  communicationMs: number;
+  otherMs: number;
+  sessionCount: number;
+  firstActivityMs?: number | null;
+  lastActivityMs?: number | null;
+  longestSessionApp?: string | null;
+  longestSessionMs: number;
+  apps: AppUsageRow[];
+  categoryMs: Record<string, number>;
+  insights: string[];
+  provenanceSessionIds: string[];
+}
+
+export interface ActivitySyncState {
+  lastSyncedTsMs: number;
+  lastSyncAttemptMs: number;
+  lastSyncOk: boolean;
+  lastSyncError?: string | null;
+  pendingEvents: number;
+  pendingSessions: number;
+}
+
+export interface ActivityLiveStatus {
+  trackingEnabled: boolean;
+  paused: boolean;
+  privateMode: boolean;
+  isIdle: boolean;
+  currentAppId?: string | null;
+  currentDisplayName: string;
+  currentCategory: string;
+  currentRole: string;
+  currentMode: string;
+  currentSessionSec: number;
+  todayActiveMs: number;
+  topApps: AppUsageRow[];
+  syncState: ActivitySyncState;
+}
+
+export interface DailyTrendPoint {
+  date: string;
+  activeMs: number;
+  gamingMs: number;
+  productivityMs: number;
+}
+
+export interface RangeActivitySummary {
+  anchorDate: string;
+  rangeKind: "day" | "week" | "month";
+  tzOffsetMin: number;
+  totalActiveMs: number;
+  totalIdleMs: number;
+  gamingMs: number;
+  productivityMs: number;
+  mediaMs: number;
+  communicationMs: number;
+  otherMs: number;
+  sessionCount: number;
+  switchCount: number;
+  longestSessionApp?: string | null;
+  longestSessionMs: number;
+  apps: AppUsageRow[];
+  categoryMs: Record<string, number>;
+  dailyTrend: DailyTrendPoint[];
+  facts: string[];
+  inferences: string[];
+  provenanceSessionIds: string[];
+}
+
+export interface WorkflowRecord {
+  workflowId: string;
+  name: string;
+  projectName: string;
+  appIds: string[];
+  appNames: string[];
+  categoryHint: string;
+  status: "suggested" | "confirmed" | "rejected";
+  occurrences: number;
+  lastSeenMs: number;
+  source: "inferred" | "user";
+  updatedAtMs: number;
+}
+
+export interface JournalAnnotation {
+  date: string;
+  note: string;
+  projectTags: string[];
+  updatedAtMs: number;
+}
+
+export interface NotableTransition {
+  atMs: number;
+  fromApp: string;
+  toApp: string;
+  toCategory: string;
+}
+
+export interface DailyJournalEntry {
+  date: string;
+  summary: DailyActivitySummary;
+  notableTransitions: NotableTransition[];
+  confirmedProjects: string[];
+  annotation: JournalAnnotation;
+  factualRecap: string[];
+}
+
+export interface ProactiveSuggestion {
+  id: string;
+  kind: "resume_focus" | "confirm_workflow" | "daily_recap";
+  title: string;
+  reason: string;
+  actionLabel: string;
+  targetId: string;
+}
 
 export interface AoiChatMessage {
   role: "user" | "assistant";
