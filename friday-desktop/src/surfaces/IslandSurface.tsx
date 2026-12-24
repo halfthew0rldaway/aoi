@@ -28,6 +28,8 @@ import { MascotQuickPanel, MascotSpeechBubble } from "../components/MascotCompan
 import { MINI_APP_TABS, MiniApps } from "../components/MiniApps";
 import { QuickCapturePanel } from "../components/QuickCapturePanel";
 import { matchGameProfile } from "../lib/gamingProfiles";
+import { computeNotchEdgeGlow } from "../lib/notchGlow";
+import { resolveSourceAppIcons } from "../lib/sourceAppIcon";
 import {
   BreakReminderController,
   formatMinutesLabel,
@@ -156,7 +158,68 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
   const [fileDropUploading, setFileDropUploading] = React.useState(false);
   const [hudToast, setHudToast] = React.useState<string | null>(null);
   const [activeNotif, setActiveNotif] = React.useState<FridayNotificationEvent | null>(null);
+  const [activeNotifAppLogo, setActiveNotifAppLogo] = React.useState<string | null>(null);
+  const [brokenActiveNotifImg, setBrokenActiveNotifImg] = React.useState<Record<string, boolean>>({});
   const [notifSnoozeOpen, setNotifSnoozeOpen] = React.useState(false);
+  const [unreadAlertCount, setUnreadAlertCount] = React.useState(
+    () => notificationHistory.list().filter((n) => !n.read).length,
+  );
+  const [pendingTodoBadge, setPendingTodoBadge] = React.useState(() => {
+    try {
+      const raw = localStorage.getItem("friday.desktop.todos.v2");
+      const parsed = raw ? (JSON.parse(raw) as Array<{ done?: boolean }>) : [];
+      return Array.isArray(parsed) ? parsed.filter((t) => !t?.done).length : 0;
+    } catch {
+      return 0;
+    }
+  });
+  const [shelfBadgeCount, setShelfBadgeCount] = React.useState(0);
+
+  React.useEffect(() => {
+    return notificationHistory.subscribe(() => {
+      setUnreadAlertCount(notificationHistory.list().filter((n) => !n.read).length);
+    });
+  }, []);
+
+  React.useEffect(() => {
+    const refreshTodos = () => {
+      try {
+        const raw = localStorage.getItem("friday.desktop.todos.v2");
+        const parsed = raw ? (JSON.parse(raw) as Array<{ done?: boolean }>) : [];
+        setPendingTodoBadge(Array.isArray(parsed) ? parsed.filter((t) => !t?.done).length : 0);
+      } catch {
+        setPendingTodoBadge(0);
+      }
+    };
+    window.addEventListener("friday-tasks-updated", refreshTodos);
+    let unlistenClip = () => {};
+    void desktopBridge.getClipboardHistory().then((l) => setShelfBadgeCount(l.length)).catch(() => {});
+    void desktopBridge.listen<unknown[]>("clipboard-updated", (l) => {
+      if (Array.isArray(l)) setShelfBadgeCount(l.length);
+    }).then((fn) => {
+      unlistenClip = fn;
+    });
+    return () => {
+      window.removeEventListener("friday-tasks-updated", refreshTodos);
+      unlistenClip();
+    };
+  }, []);
+
+  React.useEffect(() => {
+    const src = activeNotif?.sourceApp?.trim();
+    if (!src) {
+      setActiveNotifAppLogo(null);
+      return;
+    }
+    let alive = true;
+    const key = src.toLowerCase();
+    void resolveSourceAppIcons([src]).then((found) => {
+      if (alive) setActiveNotifAppLogo(found[key] ?? null);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [activeNotif?.id, activeNotif?.sourceApp]);
   const [notifActionBusy, setNotifActionBusy] = React.useState(false);
   const [queuedNotifCount, setQueuedNotifCount] = React.useState(0);
   const [hudVolume, setHudVolume] = React.useState<{ level: number; muted: boolean } | null>(null);
@@ -1168,11 +1231,20 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
       if (activeNotif.reminderId && isUrgentSeverity(activeNotif.severity)) {
         return { width: 326, height: notifSnoozeOpen ? 104 : 80, radiusBottom: 18 };
       }
-      return activeNotif.category === "media_track"
-        ? { width: 242, height: isFloating ? 32 : 30, radiusBottom: isFloating ? 16 : 15 }
-        : activeNotif.reminderId
-          ? { width: 302, height: notifSnoozeOpen ? 98 : 70, radiusBottom: 16 }
-          : { width: 222, height: isFloating ? 30 : 28, radiusBottom: isFloating ? 15 : 14 };
+      if (activeNotif.category === "media_track") {
+        return { width: 242, height: isFloating ? 32 : 30, radiusBottom: isFloating ? 16 : 15 };
+      }
+      if (activeNotif.reminderId) {
+        return { width: 302, height: notifSnoozeOpen ? 98 : 70, radiusBottom: 16 };
+      }
+      const needsWide =
+        activeNotif.priority === "high" ||
+        activeNotif.isOverdue ||
+        activeNotif.category === "prayer_time" ||
+        activeNotif.category === "prayer_upcoming" ||
+        activeNotif.category === "todo_deadline" ||
+        activeNotif.category === "water_reminder";
+      return { width: needsWide ? 312 : 222, height: isFloating ? 30 : 28, radiusBottom: isFloating ? 15 : 14 };
     }
     if (hudToast) {
       return { width: 204, height: isFloating ? 30 : 26, radiusBottom: isFloating ? 15 : 13 };
@@ -1696,6 +1768,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
               category: "media_track",
               title: m.title,
               body: m.artist || m.sourceApp,
+              sourceApp: m.sourceApp,
               artworkDataUrl: m.artworkDataUrl,
               priority: "normal",
               dedupKey: `media-track::${key}`,
@@ -1958,47 +2031,64 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
     };
   }, [settings.showNotifications, settings.todoRemindStart, settings.aoiBaseUrl, enqueueNotification]);
 
-  // Listen for native Windows Explorer file drag-and-drop -> auto-switch into Drop Space & beam!
+  // Native Windows drag-and-drop -> collects into existing Shelf (NEVER auto-uploads to Beam!).
+  // Hovering/dragging across Notch never collects anything; only an intentional drop creates entries.
   React.useEffect(() => {
+    if (settings.shelfNativeDndEnabled === false) {
+      setFileDragActive(false);
+      return;
+    }
     let unlisten = () => {};
     void desktopBridge
       .listenNativeDragDrop((ev) => {
         if (ev.type === "enter" || ev.type === "over") {
           setFileDragActive(true);
+          setActiveTab("shelf");
           setIslandState((s) => transitionIslandState(s, { type: "HOVER_TIMER_FIRED" }));
-          setExpression("excited");
         } else if (ev.type === "leave") {
           setFileDragActive(false);
-          setExpression("neutral");
         } else if (ev.type === "drop") {
           setFileDragActive(false);
           const paths = ev.paths ?? [];
           if (paths.length === 0) return;
           setActiveTab("shelf");
           setFileDropUploading(true);
-          void (async () => {
-            const sentNames: string[] = [];
-            for (const p of paths) {
-              try {
-                await desktopBridge.aoiUploadLocalFile(p);
-                const name = p.split(/[\\/]/).pop() || p;
-                sentNames.push(name);
-              } catch {
-                // continue remaining dropped files
+          void desktopBridge
+            .shelfCollectPaths(paths)
+            .then((res) => {
+              const parts: string[] = [];
+              if (res.addedCount > 0) parts.push(`Collected ${res.addedCount}`);
+              if (res.duplicateCount > 0) parts.push(`${res.duplicateCount} already on shelf`);
+              if (res.rejectedCount > 0) parts.push(`${res.rejectedCount} skipped`);
+              window.dispatchEvent(
+                new CustomEvent("friday-shelf-feedback", {
+                  detail: {
+                    message: parts.join(" · ") || "Nothing collected",
+                    kind: res.addedCount > 0 ? "ok" : res.rejectedCount > 0 ? "err" : "info",
+                  },
+                }),
+              );
+              if (res.addedCount > 0) {
+                playFridaySfx("confirm_soft", settings.soundEnabled, settings.soundVolume);
               }
-            }
-            setFileDropUploading(false);
-            setExpression("happy");
-            playFridaySfx("confirm_soft", settings.soundEnabled, settings.soundVolume);
-            window.dispatchEvent(new CustomEvent("friday-beam-sent", { detail: { names: sentNames } }));
-          })();
+            })
+            .catch(() => {
+              window.dispatchEvent(
+                new CustomEvent("friday-shelf-feedback", {
+                  detail: { message: "Could not collect dropped items", kind: "err" },
+                }),
+              );
+            })
+            .finally(() => {
+              setFileDropUploading(false);
+            });
         }
       })
       .then((fn) => {
         unlisten = fn;
       });
     return () => unlisten();
-  }, [settings.soundEnabled, settings.soundVolume]);
+  }, [settings.shelfNativeDndEnabled, settings.soundEnabled, settings.soundVolume]);
 
   // Listen for native 60Hz Win32 cursor hit-test events so click-through -> hover is instant & zero-blink!
   React.useEffect(() => {
@@ -2376,7 +2466,18 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
     return () => ro.disconnect();
   }, [collapsedBubbleAuto, mascotMsg?.id, updateHitbox]);
   const activeTabMeta = visibleTabs.find((t) => t.id === activeTab);
-  const activeTabIndex = Math.max(0, visibleTabs.findIndex((t) => t.id === activeTab));
+  const edgeGlow = React.useMemo(
+    () =>
+      computeNotchEdgeGlow({
+        expanded,
+        locked: Boolean(settings.notchLocked),
+        voiceBusy,
+        activeNotif,
+        queuedNotifCount,
+        hudToast,
+      }),
+    [expanded, settings.notchLocked, voiceBusy, activeNotif, queuedNotifCount, hudToast],
+  );
 
   React.useEffect(() => {
     if (!expanded || chatOpen) setModeMenuOpen(false);
@@ -2476,7 +2577,8 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
       }}
     >
       <div
-        className={`fd-notch-assembly ${isFloating ? "floating" : ""}`}
+        data-edge-glow={edgeGlow.tone}
+        className={`fd-notch-assembly ${isFloating ? "floating" : ""} ${edgeGlow.tone !== "none" && !settings.reducedMotion ? `glow-${edgeGlow.tone}` : ""}`}
         style={{
           ...(isFloating ? { ["--fd-floating-offset" as string]: `${floatingTopOffset}px` } : {}),
           ...(scaleFactor !== 1 ? { transform: `scale(${scaleFactor})`, transformOrigin: "top center" } : {}),
@@ -2750,19 +2852,35 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                     setIslandState((s) => transitionIslandState(s, { type: "HOVER_TIMER_FIRED" }));
                   }}
                 >
-                  {activeNotif.category === "media_track" ? (
-                    activeNotif.artworkDataUrl ? (
-                      <img src={activeNotif.artworkDataUrl} alt="" className="fd-notif-art" />
-                    ) : (
-                      <Disc3 size={13} className="fd-accent" />
-                    )
-                  ) : activeNotif.source === "water" ? (
-                    <Droplets size={12} className="fd-accent" />
-                  ) : activeNotif.source === "prayer" ? (
-                    <Moon size={12} className="fd-ok" />
-                  ) : (
-                    <CheckCircle2 size={12} className="fd-ok" />
-                  )}
+                  {(() => {
+                    const artOk = activeNotif.artworkDataUrl && !brokenActiveNotifImg[activeNotif.artworkDataUrl];
+                    const logoOk = activeNotifAppLogo && !brokenActiveNotifImg[activeNotifAppLogo];
+                    const primarySrc = artOk ? activeNotif.artworkDataUrl! : logoOk ? activeNotifAppLogo! : null;
+                    if (primarySrc) {
+                      return (
+                        <img
+                          src={primarySrc}
+                          alt=""
+                          className="fd-notif-art"
+                          onError={() => {
+                            setBrokenActiveNotifImg((prev) =>
+                              prev[primarySrc] ? prev : { ...prev, [primarySrc]: true },
+                            );
+                          }}
+                        />
+                      );
+                    }
+                    if (activeNotif.category === "media_track") {
+                      return <Disc3 size={13} className="fd-accent" />;
+                    }
+                    if (activeNotif.source === "water") {
+                      return <Droplets size={12} className="fd-accent" />;
+                    }
+                    if (activeNotif.source === "prayer") {
+                      return <Moon size={12} className="fd-ok" />;
+                    }
+                    return <CheckCircle2 size={12} className="fd-ok" />;
+                  })()}
                   <span key={activeNotif.category === "media_track" ? mediaNotifStage : activeNotif.id} className="fd-truncate fd-notif-text fade-in">
                     {activeNotif.category === "media_track"
                       ? mediaNotifStage === "label"
@@ -2777,6 +2895,9 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                         : activeNotif.title}
                   </span>
                 </button>
+                {edgeGlow.badge && !activeNotif.taskId && !overlayPolicy.clickThroughLocked && (
+                  <span className="fd-edge-glow-badge">{edgeGlow.badge}</span>
+                )}
                 {activeNotif.taskId && !overlayPolicy.clickThroughLocked && (
                   <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
                     <button
@@ -3204,16 +3325,14 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
             </div>
           )}
 
-          {/* Active File Drop Space Overlay (triggers automatically when dragging any file over the notch) */}
+          {/* Active Shelf Drop Overlay (collects into Shelf only; Beam remains explicit manual) */}
           {showExpandedContent && (fileDragActive || fileDropUploading) && (
             <div className="fd-drop-space-overlay">
               <div className="fd-drop-space-inner">
                 <Upload size={22} className="fd-accent" />
-                <strong>{fileDropUploading ? "Beaming to AOI…" : "Drop to Send to AOI Beam"}</strong>
+                <strong>{fileDropUploading ? "Collecting…" : "Drop to collect"}</strong>
                 <span className="fd-muted">
-                  {fileDropUploading
-                    ? "Syncing files straight to your AOI workspace"
-                    : "Release any file(s) here to upload immediately"}
+                  Saves references to Shelf · Beam stays manual
                 </span>
               </div>
             </div>
@@ -3691,27 +3810,35 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                 </div>
               )}
 
-              {/* Icon Navigation Row with smooth sliding active indicator */}
+              {/* Glance-inspired pill navigation dock with live badge counts */}
               <nav className="fd-icon-nav" aria-label="Friday Island pages">
-                <div className="fd-icon-nav-track">
-                  <span
-                    className="fd-icon-nav-pill"
-                    aria-hidden="true"
-                    style={{ transform: `translate3d(${activeTabIndex * 26}px, 0, 0)` }}
-                  />
-                  {visibleTabs.map(({ id, label, icon: Icon }) => (
-                    <button
-                      key={id}
-                      type="button"
-                      className={`fd-icon-nav-btn ${activeTab === id ? "active" : ""}`}
-                      onClick={() => selectTab(id)}
-                      title={label}
-                      aria-label={label}
-                      aria-current={activeTab === id ? "page" : undefined}
-                    >
-                      <Icon size={12} />
-                    </button>
-                  ))}
+                <div className="fd-icon-nav-track fd-pill-nav-track">
+                  {visibleTabs.map(({ id, label, icon: Icon }) => {
+                    const isActive = activeTab === id;
+                    const badge =
+                      id === "notifications"
+                        ? unreadAlertCount
+                        : id === "todo"
+                          ? pendingTodoBadge
+                          : id === "shelf"
+                            ? shelfBadgeCount
+                            : 0;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        className={`fd-icon-nav-btn fd-pill-nav-btn ${isActive ? "active" : ""}`}
+                        onClick={() => selectTab(id)}
+                        title={label}
+                        aria-label={label}
+                        aria-current={isActive ? "page" : undefined}
+                      >
+                        <Icon size={12} />
+                        {isActive && <span className="fd-pill-nav-label">{label}</span>}
+                        {badge > 0 && <span className="fd-pill-nav-badge">{badge > 9 ? "9+" : badge}</span>}
+                      </button>
+                    );
+                  })}
                 </div>
               </nav>
             </div>

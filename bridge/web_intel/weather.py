@@ -938,7 +938,7 @@ class WeatherIntelligence:
         refresh: bool,
         *,
         include_history: bool = False,
-        forecast_days: int = 3,
+        forecast_days: int = 7,
     ) -> dict[str, Any]:
         if point.get("latitude") is None or point.get("longitude") is None:
             return self._provider_unavailable("Open-Meteo", OPEN_METEO_FORECAST, "location coordinates unavailable")
@@ -955,6 +955,10 @@ class WeatherIntelligence:
                 "precipitation,rain,showers,weather_code,wind_speed_10m,wind_direction_10m,"
                 "wind_gusts_10m,cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,"
                 "pressure_msl,uv_index,visibility,dew_point_2m"
+            ),
+            "daily": (
+                "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,"
+                "precipitation_sum,sunrise,sunset,wind_speed_10m_max"
             ),
             "timezone": "Asia/Jakarta" if point.get("adm4") else "auto",
             "forecast_days": max(1, min(7, int(forecast_days))),
@@ -1059,6 +1063,25 @@ class WeatherIntelligence:
             )
             if len(hours) >= max_hours:
                 break
+        daily_raw = data.get("daily") or {}
+        daily_times = daily_raw.get("time") or []
+        daily_rows: list[dict[str, Any]] = []
+        for idx, day_str in enumerate(daily_times[:7]):
+            d_code = _at(daily_raw, "weather_code", idx)
+            daily_rows.append(
+                {
+                    "date": str(day_str),
+                    "weather_code": _as_number(d_code),
+                    "condition": _weather_condition(d_code),
+                    "temp_max_c": _at_number(daily_raw, "temperature_2m_max", idx),
+                    "temp_min_c": _at_number(daily_raw, "temperature_2m_min", idx),
+                    "precipitation_probability_max_pct": _at_number(daily_raw, "precipitation_probability_max", idx),
+                    "precipitation_sum_mm": _at_number(daily_raw, "precipitation_sum", idx),
+                    "wind_speed_max_kmh": _at_number(daily_raw, "wind_speed_10m_max", idx),
+                    "sunrise": _at(daily_raw, "sunrise", idx),
+                    "sunset": _at(daily_raw, "sunset", idx),
+                }
+            )
         return {
             "ok": True,
             **meta,
@@ -1068,6 +1091,7 @@ class WeatherIntelligence:
             "utc_offset_seconds": _as_number(data.get("utc_offset_seconds")),
             "current": normalized_current,
             "hourly": hours,
+            "daily": daily_rows,
         }
 
     async def _get_bmkg(
@@ -1477,7 +1501,7 @@ class WeatherIntelligence:
         }
         in_indonesia = -11.5 <= lat <= 6.5 and 94.5 <= lon <= 141.5
         open_meteo_task = self._get_open_meteo(
-            point, None, None, refresh, include_history=include_history, forecast_days=3
+            point, None, None, refresh, include_history=include_history, forecast_days=7
         )
         warnings_task = self.get_warnings(["Indonesia"] if in_indonesia else [], refresh=refresh) if in_indonesia else None
         if warnings_task is not None:

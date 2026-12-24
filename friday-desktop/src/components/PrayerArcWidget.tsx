@@ -289,38 +289,15 @@ export function PrayerArcWidget({ now, settings }: PrayerArcWidgetProps) {
                 onMouseLeave={() => setHoveredName(null)}
               >
                 <circle cx={node.x} cy={node.y} r="9" fill="transparent" />
-                {isNext && !reduced && (
-                  <>
-                    <circle
-                      className="fd-cel-radar r1"
-                      cx={node.x}
-                      cy={node.y}
-                      r="6"
-                      fill="none"
-                      stroke={state.accentHex}
-                      strokeWidth="1"
-                    />
-                    <circle
-                      className="fd-cel-radar r2"
-                      cx={node.x}
-                      cy={node.y}
-                      r="6"
-                      fill="none"
-                      stroke={state.accentHex}
-                      strokeWidth="0.8"
-                    />
-                  </>
-                )}
                 {(isNext || isSelected) && (
                   <circle
-                    className={isNext ? "fd-cel-pulse" : undefined}
                     cx={node.x}
                     cy={node.y}
-                    r={isSelected ? 6.4 : 5.6}
+                    r={isSelected ? 6.2 : 5.4}
                     fill="none"
                     stroke={state.accentHex}
                     strokeWidth={isSelected ? "1.1" : "0.9"}
-                    opacity={isSelected ? 0.85 : 0.56}
+                    opacity={isSelected ? 0.85 : 0.48}
                   />
                 )}
                 <circle
@@ -334,7 +311,7 @@ export function PrayerArcWidget({ now, settings }: PrayerArcWidgetProps) {
             );
           })}
 
-          {/* Moon disc with ambient silver glow + real synodic phase terminator */}
+          {/* Moon disc with real synodic phase terminator */}
           <g
             style={{
               transform: `translate(${state.moonPoint.x.toFixed(1)}px, ${state.moonPoint.y.toFixed(1)}px)`,
@@ -342,26 +319,17 @@ export function PrayerArcWidget({ now, settings }: PrayerArcWidgetProps) {
             }}
             opacity={state.moonBelowHorizon ? 0.78 : 1}
           >
-            {!reduced && <circle className="fd-cel-moon-halo" r="8.2" fill="#dfd698" opacity="0.16" />}
             <circle r="5.5" fill="#1c2029" stroke="rgba(255,255,255,0.18)" strokeWidth="0.8" />
             {moonLitPath && <path d={moonLitPath} fill="#dfd698" />}
           </g>
 
-          {/* Sun disc with warm breathing corona */}
+          {/* Sun disc */}
           <g
             style={{
               transform: `translate(${state.body.x.toFixed(1)}px, ${state.body.y.toFixed(1)}px)`,
               transition: reduced ? "none" : "transform 520ms cubic-bezier(0.22, 1.15, 0.36, 1)",
             }}
           >
-            {!reduced && (
-              <circle
-                className="fd-cel-sun-halo"
-                r={state.sunBelowHorizon ? 8.2 : 10}
-                fill={state.sunBelowHorizon ? "#bc8962" : state.sunFillHex}
-                opacity={state.sunBelowHorizon ? 0.16 : 0.22}
-              />
-            )}
             <circle
               r={state.sunBelowHorizon ? 5.6 : 5.2}
               fill={state.sunBelowHorizon ? "#bc8962" : state.sunFillHex}

@@ -66,6 +66,7 @@ export interface FridayNotificationEvent {
   category: NotificationCategory;
   title: string;
   body?: string;
+  sourceApp?: string;
   artworkDataUrl?: string | null;
   priority: NotificationPriority;
   severity?: CanonicalSeverity;

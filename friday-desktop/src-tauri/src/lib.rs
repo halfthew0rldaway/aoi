@@ -73,8 +73,8 @@ use workspace_monitor::{
     WorkspaceMonitor, WorkspaceTrigger,
 };
 
-const ISLAND_CANVAS_W: f64 = 740.0;
-const ISLAND_CANVAS_H: f64 = 360.0;
+const ISLAND_CANVAS_W: f64 = 820.0;
+const ISLAND_CANVAS_H: f64 = 380.0;
 
 #[derive(Clone)]
 struct TrayMenuHandles {
@@ -422,6 +422,134 @@ fn toggle_clipboard_pin(
     let updated = state.clipboard.toggle_pin(&id, remember)?;
     let _ = app.emit("clipboard-updated", &updated);
     Ok(updated)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalFilePreview {
+    size_bytes: u64,
+    data_url: Option<String>,
+}
+
+/// Strictly scoped metadata/thumbnail helper: only reads files currently present
+/// in the user's local clipboard history (never an arbitrary path reader).
+#[tauri::command]
+fn get_local_file_preview(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<Option<LocalFilePreview>, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let allowed = state
+        .clipboard
+        .list()
+        .iter()
+        .any(|e| e.file_paths.iter().any(|p| p == trimmed));
+    if !allowed {
+        return Ok(None);
+    }
+    let p = std::path::Path::new(trimmed);
+    let meta = match std::fs::metadata(p) {
+        Ok(m) if m.is_file() => m,
+        _ => return Ok(None),
+    };
+    let size_bytes = meta.len();
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        "bmp" => Some("image/bmp"),
+        _ => None,
+    };
+    let data_url = if let Some(m) = mime {
+        if size_bytes <= 2 * 1024 * 1024 {
+            use base64::Engine as _;
+            std::fs::read(p)
+                .ok()
+                .map(|bytes| format!("data:{m};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    Ok(Some(LocalFilePreview { size_bytes, data_url }))
+}
+
+#[tauri::command]
+fn shelf_collect_paths(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+) -> clipboard::ShelfCollectResult {
+    let (enabled, remember, max_items) = {
+        let cfg = state.settings.lock().unwrap();
+        (cfg.shelf_native_dnd_enabled, cfg.clipboard_remember_restart, cfg.clipboard_max_items)
+    };
+    if !enabled {
+        return clipboard::ShelfCollectResult {
+            entries: state.clipboard.list(),
+            added_count: 0,
+            duplicate_count: 0,
+            rejected_count: paths.len(),
+            rejected_reasons: vec!["shelf_native_dnd_disabled".to_string()],
+        };
+    }
+    let src_app = state.overlay.get_state().app_display_name;
+    let res = state.clipboard.collect_paths(&paths, remember, max_items, &src_app);
+    if res.added_count > 0 {
+        let _ = app.emit("clipboard-updated", &res.entries);
+    }
+    res
+}
+
+#[tauri::command]
+fn shelf_collect_text(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    text: String,
+) -> clipboard::ShelfCollectResult {
+    let policy = {
+        let cfg = state.settings.lock().unwrap();
+        let overlay = state.overlay.get_state();
+        clipboard::ClipboardPolicy {
+            private_mode: cfg.clipboard_private_mode,
+            max_items: cfg.clipboard_max_items,
+            remember_restart: cfg.clipboard_remember_restart,
+            retention_days: cfg.clipboard_retention_days,
+            skip_sensitive: cfg.clipboard_skip_sensitive,
+            excluded_apps: cfg.clipboard_excluded_apps.clone(),
+            foreground_exe: overlay.foreground_exe,
+        }
+    };
+    let enabled = state.settings.lock().unwrap().shelf_native_dnd_enabled;
+    if !enabled {
+        return clipboard::ShelfCollectResult {
+            entries: state.clipboard.list(),
+            added_count: 0,
+            duplicate_count: 0,
+            rejected_count: 1,
+            rejected_reasons: vec!["shelf_native_dnd_disabled".to_string()],
+        };
+    }
+    let res = state.clipboard.collect_text(&text, &policy);
+    if res.added_count > 0 {
+        let _ = app.emit("clipboard-updated", &res.entries);
+    }
+    res
+}
+
+#[tauri::command]
+fn check_shelf_availability(state: State<'_, AppState>) -> Vec<ClipboardEntry> {
+    state.clipboard.refresh_availability()
 }
 
 #[tauri::command]
@@ -2401,6 +2529,9 @@ pub fn run() {
             clear_clipboard_history,
             toggle_clipboard_pin,
             toggle_clipboard_favorite,
+            shelf_collect_paths,
+            shelf_collect_text,
+            check_shelf_availability,
             list_quick_captures,
             get_pending_capture_count,
             upsert_quick_capture,
@@ -2469,6 +2600,7 @@ pub fn run() {
             local_remove_custom_dir,
             local_add_alias,
             local_get_app_icon,
+            get_local_file_preview,
             local_list_windows,
             local_close_app,
             aoi_ping_vps,

@@ -71,6 +71,7 @@ export interface DesktopSettings {
   prayerPauseMedia: boolean;
   prayerShiftMin: number;
   shelfStartEmpty: boolean;
+  shelfNativeDndEnabled?: boolean;
   clipboardHistoryEnabled: boolean;
   clipboardMaxItems: number;
   clipboardRememberRestart: boolean;
@@ -316,6 +317,18 @@ export interface ClipboardEntry {
   favorite?: boolean;
   sourceApp?: string;
   byteLen?: number;
+  origin?: "clipboard" | "drop";
+  mimeType?: string;
+  isFolder?: boolean;
+  available?: boolean;
+}
+
+export interface ShelfCollectResult {
+  entries: ClipboardEntry[];
+  addedCount: number;
+  duplicateCount: number;
+  rejectedCount: number;
+  rejectedReasons: string[];
 }
 
 export type QuickCaptureType = "note" | "task" | "reminder" | "idea" | "link" | "snippet";

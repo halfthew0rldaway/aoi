@@ -45,20 +45,32 @@ export function getTargetExpandedDimensions(
     (options.mascotBubbleOpen ? 44 : 0);
   // Editorial side-by-side Lyrics stage
   if (activeTab === "media" && options.lyricsOpen) {
-    return { width: 608, height: 168 + extraH, radiusBottom: 18 };
+    return { width: 624, height: 172 + extraH, radiusBottom: 18 };
   }
-  // Side-by-side Smart Clipboard & AOI Beam dropzone
+  // Glance-inspired spacious 3-column Weather briefing (12h sparkline + 7-day range)
+  if (activeTab === "weather") {
+    return { width: 708, height: 268 + extraH, radiusBottom: 20 };
+  }
+  // Glance-inspired visual Shelf grid + AOI Beam dropzone (fits full 3x2 tiles cleanly)
   if (activeTab === "shelf") {
-    return { width: 528, height: 228 + extraH, radiusBottom: 18 };
+    return { width: 688, height: 282 + extraH, radiusBottom: 20 };
+  }
+  // Glance-inspired Alerts summary + timeline + logo list
+  if (activeTab === "notifications") {
+    return { width: 668, height: 256 + extraH, radiusBottom: 20 };
+  }
+  // Glance-inspired 2-column Tasks & Calendar workspaces
+  if (activeTab === "todo" || activeTab === "calendar") {
+    return { width: 668, height: 258 + extraH, radiusBottom: 20 };
   }
   // Curved sine-wave celestial arc (Prayer) & living liquid vessel (Water)
   if (activeTab === "prayer") {
-    return { width: 444, height: 210 + extraH, radiusBottom: 18 };
+    return { width: 484, height: 214 + extraH, radiusBottom: 18 };
   }
   if (activeTab === "water") {
-    return { width: 432, height: 188 + extraH, radiusBottom: 18 };
+    return { width: 460, height: 196 + extraH, radiusBottom: 18 };
   }
-  return { width: 416, height: 168 + extraH, radiusBottom: 18 };
+  return { width: 440, height: 172 + extraH, radiusBottom: 18 };
 }
 
 export const MOTION_TIMING = {

@@ -5,7 +5,6 @@ import {
   Music2,
   Pause,
   Play,
-  RefreshCw,
   SkipBack,
   SkipForward,
   Volume2,
@@ -478,36 +477,6 @@ export function MediaPlayer({
       {showLyrics && (
         <div className="fd-lyrics-stage slide-from-right">
           <div className="fd-lyrics-float-tools">
-            {parsedLrc.length > 0 && (
-              <div className="fd-lyrics-nudge" title="Fine-tune lyrics timing (-250ms / +250ms)">
-                <button
-                  type="button"
-                  className="fd-lyrics-sync-pill"
-                  onClick={() => setLocalNudgeMs((v) => v - 250)}
-                  aria-label="Delay lyrics 250ms"
-                >
-                  −
-                </button>
-                {localNudgeMs !== 0 && (
-                  <button
-                    type="button"
-                    className="fd-lyrics-sync-pill"
-                    onClick={() => setLocalNudgeMs(0)}
-                    title="Reset timing nudge"
-                  >
-                    {localNudgeMs > 0 ? `+${(localNudgeMs / 1000).toFixed(2)}s` : `${(localNudgeMs / 1000).toFixed(2)}s`}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="fd-lyrics-sync-pill"
-                  onClick={() => setLocalNudgeMs((v) => v + 250)}
-                  aria-label="Advance lyrics 250ms"
-                >
-                  +
-                </button>
-              </div>
-            )}
             {manualScrollPaused && parsedLrc.length > 0 && (
               <button
                 type="button"
@@ -517,17 +486,6 @@ export function MediaPlayer({
                 Re-sync
               </button>
             )}
-            <button
-              type="button"
-              className="fd-icon-btn fd-lyrics-reload"
-              onClick={() =>
-                media?.title && void loadLyricsForTrack(media.title, media.artist, media.album, media.durationSec)
-              }
-              title="Reload lyrics"
-              aria-label="Reload lyrics"
-            >
-              <RefreshCw size={12} />
-            </button>
           </div>
 
           <div
