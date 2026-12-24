@@ -2031,47 +2031,64 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
     };
   }, [settings.showNotifications, settings.todoRemindStart, settings.aoiBaseUrl, enqueueNotification]);
 
-  // Listen for native Windows Explorer file drag-and-drop -> auto-switch into Drop Space & beam!
+  // Native Windows drag-and-drop -> collects into existing Shelf (NEVER auto-uploads to Beam!).
+  // Hovering/dragging across Notch never collects anything; only an intentional drop creates entries.
   React.useEffect(() => {
+    if (settings.shelfNativeDndEnabled === false) {
+      setFileDragActive(false);
+      return;
+    }
     let unlisten = () => {};
     void desktopBridge
       .listenNativeDragDrop((ev) => {
         if (ev.type === "enter" || ev.type === "over") {
           setFileDragActive(true);
+          setActiveTab("shelf");
           setIslandState((s) => transitionIslandState(s, { type: "HOVER_TIMER_FIRED" }));
-          setExpression("excited");
         } else if (ev.type === "leave") {
           setFileDragActive(false);
-          setExpression("neutral");
         } else if (ev.type === "drop") {
           setFileDragActive(false);
           const paths = ev.paths ?? [];
           if (paths.length === 0) return;
           setActiveTab("shelf");
           setFileDropUploading(true);
-          void (async () => {
-            const sentNames: string[] = [];
-            for (const p of paths) {
-              try {
-                await desktopBridge.aoiUploadLocalFile(p);
-                const name = p.split(/[\\/]/).pop() || p;
-                sentNames.push(name);
-              } catch {
-                // continue remaining dropped files
+          void desktopBridge
+            .shelfCollectPaths(paths)
+            .then((res) => {
+              const parts: string[] = [];
+              if (res.addedCount > 0) parts.push(`Collected ${res.addedCount}`);
+              if (res.duplicateCount > 0) parts.push(`${res.duplicateCount} already on shelf`);
+              if (res.rejectedCount > 0) parts.push(`${res.rejectedCount} skipped`);
+              window.dispatchEvent(
+                new CustomEvent("friday-shelf-feedback", {
+                  detail: {
+                    message: parts.join(" · ") || "Nothing collected",
+                    kind: res.addedCount > 0 ? "ok" : res.rejectedCount > 0 ? "err" : "info",
+                  },
+                }),
+              );
+              if (res.addedCount > 0) {
+                playFridaySfx("confirm_soft", settings.soundEnabled, settings.soundVolume);
               }
-            }
-            setFileDropUploading(false);
-            setExpression("happy");
-            playFridaySfx("confirm_soft", settings.soundEnabled, settings.soundVolume);
-            window.dispatchEvent(new CustomEvent("friday-beam-sent", { detail: { names: sentNames } }));
-          })();
+            })
+            .catch(() => {
+              window.dispatchEvent(
+                new CustomEvent("friday-shelf-feedback", {
+                  detail: { message: "Could not collect dropped items", kind: "err" },
+                }),
+              );
+            })
+            .finally(() => {
+              setFileDropUploading(false);
+            });
         }
       })
       .then((fn) => {
         unlisten = fn;
       });
     return () => unlisten();
-  }, [settings.soundEnabled, settings.soundVolume]);
+  }, [settings.shelfNativeDndEnabled, settings.soundEnabled, settings.soundVolume]);
 
   // Listen for native 60Hz Win32 cursor hit-test events so click-through -> hover is instant & zero-blink!
   React.useEffect(() => {
@@ -3308,16 +3325,14 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
             </div>
           )}
 
-          {/* Active File Drop Space Overlay (triggers automatically when dragging any file over the notch) */}
+          {/* Active Shelf Drop Overlay (collects into Shelf only; Beam remains explicit manual) */}
           {showExpandedContent && (fileDragActive || fileDropUploading) && (
             <div className="fd-drop-space-overlay">
               <div className="fd-drop-space-inner">
                 <Upload size={22} className="fd-accent" />
-                <strong>{fileDropUploading ? "Beaming to AOI…" : "Drop to Send to AOI Beam"}</strong>
+                <strong>{fileDropUploading ? "Collecting…" : "Drop to collect"}</strong>
                 <span className="fd-muted">
-                  {fileDropUploading
-                    ? "Syncing files straight to your AOI workspace"
-                    : "Release any file(s) here to upload immediately"}
+                  Saves references to Shelf · Beam stays manual
                 </span>
               </div>
             </div>

@@ -47,9 +47,9 @@ export function getTargetExpandedDimensions(
   if (activeTab === "media" && options.lyricsOpen) {
     return { width: 624, height: 172 + extraH, radiusBottom: 18 };
   }
-  // Glance-inspired spacious 3-column Weather briefing
+  // Glance-inspired spacious 3-column Weather briefing (12h sparkline + 7-day range)
   if (activeTab === "weather") {
-    return { width: 684, height: 248 + extraH, radiusBottom: 20 };
+    return { width: 708, height: 268 + extraH, radiusBottom: 20 };
   }
   // Glance-inspired visual Shelf grid + AOI Beam dropzone (fits full 3x2 tiles cleanly)
   if (activeTab === "shelf") {

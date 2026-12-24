@@ -163,6 +163,8 @@ pub struct DesktopSettings {
     #[serde(default)]
     pub shelf_start_empty: bool,
     #[serde(default = "default_true")]
+    pub shelf_native_dnd_enabled: bool,
+    #[serde(default = "default_true")]
     pub clipboard_history_enabled: bool,
     #[serde(default = "default_clipboard_max")]
     pub clipboard_max_items: usize,
@@ -605,6 +607,7 @@ impl Default for DesktopSettings {
             prayer_pause_media: false,
             prayer_shift_min: 0,
             shelf_start_empty: false,
+            shelf_native_dnd_enabled: true,
             clipboard_history_enabled: true,
             clipboard_max_items: default_clipboard_max(),
             clipboard_remember_restart: true,

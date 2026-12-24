@@ -2494,6 +2494,19 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
                   ariaLabel="Start with an empty shelf"
                 />
               </div>
+              <div className="fd-sw-row">
+                <div className="fd-sw-row-info">
+                  <div className="fd-sw-row-label">Native drag-and-drop to Shelf</div>
+                  <div className="fd-sw-row-desc">
+                    Collect dragged files, folders, URLs, and text into Shelf without auto-sending to Beam
+                  </div>
+                </div>
+                <Toggle
+                  checked={settings.shelfNativeDndEnabled !== false}
+                  onChange={(v) => patch({ shelfNativeDndEnabled: v })}
+                  ariaLabel="Enable native drag-and-drop collection into Shelf"
+                />
+              </div>
             </div>
 
             <div className="fd-sw-section-label">Clipboard history</div>

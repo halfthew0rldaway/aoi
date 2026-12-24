@@ -32,8 +32,12 @@ export function classifyShelfTile(opts: {
   category?: string;
   nameOrPreview: string;
   filePath?: string;
+  isFolder?: boolean;
 }): ShelfTileMeta {
   if (opts.kind === "files") {
+    if (opts.isFolder) {
+      return { badge: "DIR", subLabel: "Folder", bg: "#fde68a", fg: "#2d1f04", isImage: false, group: "docs" };
+    }
     const ext = getFileExtension(opts.filePath || opts.nameOrPreview);
     if (IMAGE_EXTS.has(ext)) {
       return {

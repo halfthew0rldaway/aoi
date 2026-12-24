@@ -97,6 +97,7 @@ export const DEFAULT_SETTINGS: DesktopSettings = {
   prayerPauseMedia: false,
   prayerShiftMin: 0,
   shelfStartEmpty: false,
+  shelfNativeDndEnabled: true,
   clipboardHistoryEnabled: true,
   clipboardMaxItems: 25,
   clipboardRememberRestart: true,
@@ -281,6 +282,36 @@ export const desktopBridge = {
     invokeSafe<ClipboardEntry[]>("toggle_clipboard_favorite", { id }, []),
   getLocalFilePreview: (path: string) =>
     invokeSafe<{ sizeBytes: number; dataUrl: string | null } | null>("get_local_file_preview", { path }, null),
+  shelfCollectPaths: (paths: string[]) =>
+    invokeSafe<{
+      entries: ClipboardEntry[];
+      addedCount: number;
+      duplicateCount: number;
+      rejectedCount: number;
+      rejectedReasons: string[];
+    }>("shelf_collect_paths", { paths }, {
+      entries: [],
+      addedCount: 0,
+      duplicateCount: 0,
+      rejectedCount: paths.length,
+      rejectedReasons: ["bridge_unavailable"],
+    }),
+  shelfCollectText: (text: string) =>
+    invokeSafe<{
+      entries: ClipboardEntry[];
+      addedCount: number;
+      duplicateCount: number;
+      rejectedCount: number;
+      rejectedReasons: string[];
+    }>("shelf_collect_text", { text }, {
+      entries: [],
+      addedCount: 0,
+      duplicateCount: 0,
+      rejectedCount: 1,
+      rejectedReasons: ["bridge_unavailable"],
+    }),
+  checkShelfAvailability: () =>
+    invokeSafe<ClipboardEntry[]>("check_shelf_availability", undefined, []),
   listQuickCaptures: () =>
     invokeSafe<QuickCaptureItem[]>("list_quick_captures", undefined, []),
   getPendingCaptureCount: () =>

@@ -48,9 +48,36 @@ export function GlanceShelfView({
 }: GlanceShelfViewProps) {
   const [filter, setFilter] = React.useState<ShelfFilter>("all");
   const [query, setQuery] = React.useState("");
+  const [shelfFeedback, setShelfFeedback] = React.useState<{ message: string; kind: "ok" | "err" | "info" } | null>(null);
   const [previews, setPreviews] = React.useState<Record<string, { sizeBytes: number; dataUrl: string | null }>>({});
   const requestedPathsRef = React.useRef<Set<string>>(new Set());
   const beamInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  // Check file/folder availability (read-only) when Shelf opens so moved/deleted refs show honestly
+  React.useEffect(() => {
+    void desktopBridge.checkShelfAvailability().then((updated) => {
+      if (Array.isArray(updated) && updated.length > 0) {
+        setClipboardItems(updated);
+      }
+    });
+  }, [setClipboardItems]);
+
+  // Listen for brief, non-persistent drop collection / rejection feedback
+  React.useEffect(() => {
+    let timer: number | undefined;
+    const onFeedback = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ message?: string; kind?: "ok" | "err" | "info" }>).detail;
+      if (!detail?.message) return;
+      setShelfFeedback({ message: detail.message, kind: detail.kind ?? "info" });
+      if (timer !== undefined) window.clearTimeout(timer);
+      timer = window.setTimeout(() => setShelfFeedback(null), 2600);
+    };
+    window.addEventListener("friday-shelf-feedback", onFeedback);
+    return () => {
+      window.removeEventListener("friday-shelf-feedback", onFeedback);
+      if (timer !== undefined) window.clearTimeout(timer);
+    };
+  }, []);
 
   // Lazy-fetch real local image thumbnails & file sizes strictly for copied files
   React.useEffect(() => {
@@ -79,6 +106,7 @@ export function GlanceShelfView({
         category: c.category,
         nameOrPreview,
         filePath: fp,
+        isFolder: c.isFolder,
       });
       return { item: c, fp, name: nameOrPreview, meta };
     });
@@ -125,8 +153,37 @@ export function GlanceShelfView({
       }}
       onDragLeave={() => setBeamDragOver(false)}
       onDrop={(e) => {
+        e.preventDefault();
         setBeamDragOver(false);
-        onDropFiles(e);
+        if (settings.shelfNativeDndEnabled === false) return;
+        // Handle browser/app URL or text drops into Shelf ONLY (never auto-uploads to Beam!).
+        const uri = e.dataTransfer.getData("text/uri-list")?.split(/\r?\n/).find((l) => l && !l.startsWith("#"));
+        const plain = e.dataTransfer.getData("text/plain")?.trim();
+        const droppedText = uri || plain;
+        if (droppedText && (!e.dataTransfer.files || e.dataTransfer.files.length === 0)) {
+          void desktopBridge.shelfCollectText(droppedText).then((res) => {
+            if (res.addedCount > 0) setClipboardItems(res.entries);
+            window.dispatchEvent(
+              new CustomEvent("friday-shelf-feedback", {
+                detail: {
+                  message:
+                    res.addedCount > 0
+                      ? "Collected to Shelf"
+                      : res.duplicateCount > 0
+                        ? "Already on shelf"
+                        : `Skipped: ${res.rejectedReasons[0] || "unsupported"}`,
+                  kind: res.addedCount > 0 ? "ok" : res.rejectedCount > 0 ? "err" : "info",
+                },
+              }),
+            );
+          });
+          return;
+        }
+        // Note: OS file drops are ingested by Tauri's native window drop handler (shelf_collect_paths),
+        // keeping Shelf collection strictly separate from explicit Send to Beam.
+        if (e.dataTransfer.files && e.dataTransfer.files.length > 0 && !("__TAURI_INTERNALS__" in window)) {
+          onDropFiles(e);
+        }
       }}
     >
       <input
@@ -177,7 +234,7 @@ export function GlanceShelfView({
           )}
           <span className="fd-truncate">
             {beamDragOver
-              ? "Release to Beam"
+              ? "Drop to collect"
               : beamSendState === "uploading"
                 ? "Sending…"
                 : beamSendState === "sent"
@@ -239,6 +296,12 @@ export function GlanceShelfView({
           </div>
         </div>
 
+        {shelfFeedback && (
+          <div className={`fd-gs-feedback ${shelfFeedback.kind}`} role="status">
+            {shelfFeedback.message}
+          </div>
+        )}
+
         {!settings.clipboardHistoryEnabled ? (
           <div className="fd-nc-empty fd-ga-empty">Clipboard history is turned off in Settings.</div>
         ) : filtered.length === 0 ? (
@@ -258,9 +321,15 @@ export function GlanceShelfView({
               return (
                 <div
                   key={item.id}
-                  className={`fd-gs-tile ${item.pinned ? "pinned" : ""}`}
+                  className={`fd-gs-tile ${item.pinned ? "pinned" : ""} ${item.available === false ? "missing" : ""}`}
                   onClick={() => onCopyHistory(item.id)}
-                  title={item.kind === "files" ? item.filePaths.join("\n") : item.text}
+                  title={
+                    item.available === false
+                      ? `Original missing: ${item.filePaths.join("\n")}`
+                      : item.kind === "files"
+                        ? item.filePaths.join("\n")
+                        : item.text
+                  }
                 >
                   <div
                     className="fd-gs-tile-art"
@@ -313,8 +382,8 @@ export function GlanceShelfView({
                       {copiedId === item.id ? "Copied!" : name}
                     </div>
                     <div className="fd-gs-tile-sub fd-truncate">
-                      {meta.subLabel}
-                      {sizeStr ? ` · ${sizeStr}` : ""}
+                      {item.available === false ? "Missing" : meta.subLabel}
+                      {item.available !== false && sizeStr ? ` · ${sizeStr}` : ""}
                     </div>
                   </div>
                 </div>

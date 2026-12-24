@@ -485,6 +485,74 @@ fn get_local_file_preview(
 }
 
 #[tauri::command]
+fn shelf_collect_paths(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+) -> clipboard::ShelfCollectResult {
+    let (enabled, remember, max_items) = {
+        let cfg = state.settings.lock().unwrap();
+        (cfg.shelf_native_dnd_enabled, cfg.clipboard_remember_restart, cfg.clipboard_max_items)
+    };
+    if !enabled {
+        return clipboard::ShelfCollectResult {
+            entries: state.clipboard.list(),
+            added_count: 0,
+            duplicate_count: 0,
+            rejected_count: paths.len(),
+            rejected_reasons: vec!["shelf_native_dnd_disabled".to_string()],
+        };
+    }
+    let src_app = state.overlay.get_state().app_display_name;
+    let res = state.clipboard.collect_paths(&paths, remember, max_items, &src_app);
+    if res.added_count > 0 {
+        let _ = app.emit("clipboard-updated", &res.entries);
+    }
+    res
+}
+
+#[tauri::command]
+fn shelf_collect_text(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    text: String,
+) -> clipboard::ShelfCollectResult {
+    let policy = {
+        let cfg = state.settings.lock().unwrap();
+        let overlay = state.overlay.get_state();
+        clipboard::ClipboardPolicy {
+            private_mode: cfg.clipboard_private_mode,
+            max_items: cfg.clipboard_max_items,
+            remember_restart: cfg.clipboard_remember_restart,
+            retention_days: cfg.clipboard_retention_days,
+            skip_sensitive: cfg.clipboard_skip_sensitive,
+            excluded_apps: cfg.clipboard_excluded_apps.clone(),
+            foreground_exe: overlay.foreground_exe,
+        }
+    };
+    let enabled = state.settings.lock().unwrap().shelf_native_dnd_enabled;
+    if !enabled {
+        return clipboard::ShelfCollectResult {
+            entries: state.clipboard.list(),
+            added_count: 0,
+            duplicate_count: 0,
+            rejected_count: 1,
+            rejected_reasons: vec!["shelf_native_dnd_disabled".to_string()],
+        };
+    }
+    let res = state.clipboard.collect_text(&text, &policy);
+    if res.added_count > 0 {
+        let _ = app.emit("clipboard-updated", &res.entries);
+    }
+    res
+}
+
+#[tauri::command]
+fn check_shelf_availability(state: State<'_, AppState>) -> Vec<ClipboardEntry> {
+    state.clipboard.refresh_availability()
+}
+
+#[tauri::command]
 fn toggle_clipboard_favorite(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -2461,6 +2529,9 @@ pub fn run() {
             clear_clipboard_history,
             toggle_clipboard_pin,
             toggle_clipboard_favorite,
+            shelf_collect_paths,
+            shelf_collect_text,
+            check_shelf_availability,
             list_quick_captures,
             get_pending_capture_count,
             upsert_quick_capture,

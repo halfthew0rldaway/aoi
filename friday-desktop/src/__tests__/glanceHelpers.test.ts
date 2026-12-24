@@ -5,7 +5,7 @@ import { computeNotchEdgeGlow } from "../lib/notchGlow";
 import type { FridayNotificationEvent } from "../lib/notificationBus";
 
 describe("parseWeatherInspectResponse", () => {
-  it("extracts current metrics, next 6 hours, and multi-day lows/highs from providers.open_meteo", () => {
+  it("extracts current metrics, up to 12 upcoming hours, and multi-day lows/highs from providers.open_meteo", () => {
     const now = new Date("2026-12-24T15:10:00+07:00").getTime();
     const res = {
       ok: true,
@@ -38,17 +38,66 @@ describe("parseWeatherInspectResponse", () => {
     expect(parsed.feelsLike).toBe(33.1);
     expect(parsed.humidityPct).toBe(74);
     expect(parsed.windKmh).toBe(14.2);
-    expect(parsed.hourly).toHaveLength(6);
-    expect(parsed.hourly[0].timeLabel).toBe("15h");
+    expect(parsed.hourly).toHaveLength(8);
+    expect(parsed.hourly[0].timeLabel).toBe("Now");
+    expect(parsed.hourly[0].isNow).toBe(true);
     expect(parsed.hourly[1].rainProb).toBe(20);
     expect(parsed.daily).toHaveLength(2);
     expect(parsed.daily[0]).toMatchObject({ label: "Today", low: 25, high: 29, rainProb: 40 });
     expect(parsed.daily[1]).toMatchObject({ low: 26, high: 32 });
+    expect(parsed.insight).toBeTruthy();
+  });
+
+  it("parses real 7-day daily payload, compass wind, UV, and visibility", () => {
+    const now = new Date("2026-12-25T10:00:00+07:00").getTime();
+    const days = Array.from({ length: 7 }, (_, i) => ({
+      date: `2026-12-${String(25 + i).padStart(2, "0")}`,
+      condition: i % 2 === 0 ? "Partly cloudy" : "Light rain",
+      temp_min_c: 23 + (i % 2),
+      temp_max_c: 29 + (i % 3),
+      precipitation_probability_max_pct: i % 2 === 0 ? 15 : 70,
+      wind_speed_max_kmh: 18,
+      sunrise: `2026-12-${String(25 + i).padStart(2, "0")}T05:38`,
+      sunset: `2026-12-${String(25 + i).padStart(2, "0")}T18:05`,
+    }));
+    const parsed = parseWeatherInspectResponse(
+      {
+        location: { name: "Bekasi" },
+        providers: {
+          open_meteo: {
+            current: {
+              temperature_c: 29,
+              apparent_temperature_c: 33,
+              humidity_pct: 78,
+              wind_speed_kmh: 14,
+              wind_direction_deg: 315,
+              uv_index: 6,
+              visibility_m: 10000,
+              condition: "Partly cloudy",
+            },
+            hourly: [],
+            daily: days,
+          },
+        },
+      },
+      "Pekayon",
+      now,
+    );
+    expect(parsed.daily).toHaveLength(7);
+    expect(parsed.windCompass).toBe("NW");
+    expect(parsed.uvIndex).toBe(6);
+    expect(parsed.visibilityKm).toBe(10);
+    expect(parsed.daily[0].sunrise).toBe("05:38");
   });
 });
 
 describe("shelfFormat", () => {
-  it("classifies file types and formats byte sizes cleanly", () => {
+  it("classifies file types, folders, and formats byte sizes cleanly", () => {
+    expect(classifyShelfTile({ kind: "files", nameOrPreview: "Projects", isFolder: true })).toMatchObject({
+      badge: "DIR",
+      subLabel: "Folder",
+      group: "docs",
+    });
     expect(classifyShelfTile({ kind: "files", nameOrPreview: "brief.pdf" })).toMatchObject({
       badge: "PDF",
       group: "docs",

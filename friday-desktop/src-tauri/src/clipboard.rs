@@ -8,6 +8,14 @@ use crate::win_native::{
     read_clipboard_files, read_clipboard_text, write_clipboard_files, write_clipboard_text,
 };
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_origin() -> String {
+    "clipboard".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipboardEntry {
@@ -31,6 +39,25 @@ pub struct ClipboardEntry {
     pub source_app: String,
     #[serde(default)]
     pub byte_len: usize,
+    /// Backward-compatible metadata: "clipboard" | "drop"
+    #[serde(default = "default_origin")]
+    pub origin: String,
+    #[serde(default)]
+    pub mime_type: String,
+    #[serde(default)]
+    pub is_folder: bool,
+    #[serde(default = "default_true")]
+    pub available: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShelfCollectResult {
+    pub entries: Vec<ClipboardEntry>,
+    pub added_count: usize,
+    pub duplicate_count: usize,
+    pub rejected_count: usize,
+    pub rejected_reasons: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -258,6 +285,10 @@ impl ClipboardHistory {
                     favorite: false,
                     source_app: policy.foreground_exe.clone(),
                     byte_len,
+                    origin: "clipboard".to_string(),
+                    mime_type: String::new(),
+                    is_folder: false,
+                    available: true,
                 },
             )
         } else if let Some(text) = read_clipboard_text() {
@@ -270,6 +301,11 @@ impl ClipboardHistory {
             }
             let sig = format!("text::{}", text);
             let category = classify_text_category(&text).to_string();
+            let mime_type = if category == "url" {
+                "text/uri-list".to_string()
+            } else {
+                "text/plain".to_string()
+            };
             let byte_len = text.len();
             (
                 sig,
@@ -285,6 +321,10 @@ impl ClipboardHistory {
                     favorite: false,
                     source_app: policy.foreground_exe.clone(),
                     byte_len,
+                    origin: "clipboard".to_string(),
+                    mime_type,
+                    is_folder: false,
+                    available: true,
                 },
             )
         } else {
@@ -422,6 +462,229 @@ impl ClipboardHistory {
     }
 }
 
+fn infer_mime_and_category(path: &Path, is_dir: bool) -> (&'static str, &'static str) {
+    if is_dir {
+        return ("inode/directory", "files");
+    }
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    match ext.as_str() {
+        "png" => ("image/png", "files"),
+        "jpg" | "jpeg" => ("image/jpeg", "files"),
+        "webp" => ("image/webp", "files"),
+        "gif" => ("image/gif", "files"),
+        "bmp" => ("image/bmp", "files"),
+        "svg" => ("image/svg+xml", "files"),
+        "pdf" => ("application/pdf", "files"),
+        "doc" | "docx" => ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", "files"),
+        "xls" | "xlsx" => ("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "files"),
+        "md" => ("text/markdown", "files"),
+        "txt" => ("text/plain", "files"),
+        "json" => ("application/json", "files"),
+        "py" | "js" | "ts" | "tsx" | "jsx" | "rs" | "go" | "css" | "html" | "sql" | "yaml" | "yml" | "toml" => {
+            ("text/plain", "files")
+        }
+        "zip" | "rar" | "7z" | "tar" | "gz" => ("application/zip", "files"),
+        _ => ("application/octet-stream", "files"),
+    }
+}
+
+fn normalize_path_key(raw: &str) -> String {
+    let trimmed = raw.trim().replace('/', "\\");
+    if cfg!(windows) {
+        trimmed.to_ascii_lowercase()
+    } else {
+        trimmed
+    }
+}
+
+impl ClipboardHistory {
+    /// Collect one or more dropped desktop files/folders into the existing Shelf store.
+    /// NEVER moves, copies, modifies, or deletes original files; validates each item independently.
+    pub fn collect_paths(
+        &self,
+        paths: &[String],
+        remember_restart: bool,
+        max_items: usize,
+        source_app: &str,
+    ) -> ShelfCollectResult {
+        let mut added_count = 0usize;
+        let mut duplicate_count = 0usize;
+        let mut rejected_count = 0usize;
+        let mut rejected_reasons: Vec<String> = Vec::new();
+        let now = now_sec();
+
+        let mut list = self.entries.lock().unwrap();
+        for raw in paths {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                rejected_count += 1;
+                rejected_reasons.push("empty_path".to_string());
+                continue;
+            }
+            let p = Path::new(trimmed);
+            let meta = match fs::metadata(p) {
+                Ok(m) => m,
+                Err(_) => {
+                    rejected_count += 1;
+                    let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "item".to_string());
+                    rejected_reasons.push(format!("{name}: unavailable"));
+                    continue;
+                }
+            };
+            let is_dir = meta.is_dir();
+            if !is_dir && !meta.is_file() {
+                rejected_count += 1;
+                rejected_reasons.push("unsupported_item".to_string());
+                continue;
+            }
+
+            let norm_key = normalize_path_key(trimmed);
+            let is_dup = list.iter().any(|e| {
+                e.kind == "files"
+                    && e.file_paths.len() == 1
+                    && normalize_path_key(&e.file_paths[0]) == norm_key
+            });
+            if is_dup {
+                duplicate_count += 1;
+                continue;
+            }
+
+            let (mime, cat) = infer_mime_and_category(p, is_dir);
+            let file_size = if is_dir { 0 } else { meta.len() as usize };
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| trimmed.to_string());
+            let entry = ClipboardEntry {
+                id: format!("sh-{}-{}-{}", now, list.len(), added_count),
+                kind: "files".to_string(),
+                category: cat.to_string(),
+                text: trimmed.to_string(),
+                file_paths: vec![trimmed.to_string()],
+                preview: name,
+                copied_at_sec: now,
+                pinned: false,
+                favorite: false,
+                source_app: source_app.to_string(),
+                byte_len: file_size,
+                origin: "drop".to_string(),
+                mime_type: mime.to_string(),
+                is_folder: is_dir,
+                available: true,
+            };
+            list.insert(0, entry);
+            added_count += 1;
+        }
+
+        let cap = max_items.clamp(5, 100);
+        while list.len() > cap {
+            if let Some(pos) = list.iter().rposition(|e| !e.pinned) {
+                list.remove(pos);
+            } else {
+                break;
+            }
+        }
+        let snapshot = list.clone();
+        drop(list);
+        if added_count > 0 {
+            self.persist_if_enabled(remember_restart, &snapshot);
+        }
+        ShelfCollectResult {
+            entries: snapshot,
+            added_count,
+            duplicate_count,
+            rejected_count,
+            rejected_reasons,
+        }
+    }
+
+    /// Collect dropped URL or text snippet into the existing Shelf store.
+    pub fn collect_text(&self, text: &str, policy: &ClipboardPolicy) -> ShelfCollectResult {
+        let trimmed = text.trim();
+        let reject = |reason: &str, list: &Vec<ClipboardEntry>| ShelfCollectResult {
+            entries: list.clone(),
+            added_count: 0,
+            duplicate_count: 0,
+            rejected_count: 1,
+            rejected_reasons: vec![reason.to_string()],
+        };
+        let mut list = self.entries.lock().unwrap();
+        if trimmed.is_empty() {
+            return reject("empty_text", &list);
+        }
+        if trimmed.len() > 64_000 {
+            return reject("text_too_large", &list);
+        }
+        if policy.skip_sensitive && is_sensitive_text(trimmed) {
+            return reject("sensitive_content_blocked", &list);
+        }
+        if list.iter().any(|e| e.kind == "text" && e.text.trim() == trimmed) {
+            return ShelfCollectResult {
+                entries: list.clone(),
+                added_count: 0,
+                duplicate_count: 1,
+                rejected_count: 0,
+                rejected_reasons: Vec::new(),
+            };
+        }
+        let category = classify_text_category(trimmed).to_string();
+        let now = now_sec();
+        let entry = ClipboardEntry {
+            id: format!("sh-{}-{}", now, list.len()),
+            kind: "text".to_string(),
+            category: category.clone(),
+            text: trimmed.to_string(),
+            file_paths: Vec::new(),
+            preview: make_text_preview(trimmed),
+            copied_at_sec: now,
+            pinned: false,
+            favorite: false,
+            source_app: policy.foreground_exe.clone(),
+            byte_len: trimmed.len(),
+            origin: "drop".to_string(),
+            mime_type: if category == "url" { "text/uri-list".to_string() } else { "text/plain".to_string() },
+            is_folder: false,
+            available: true,
+        };
+        list.insert(0, entry);
+        let cap = policy.max_items.clamp(5, 100);
+        while list.len() > cap {
+            if let Some(pos) = list.iter().rposition(|e| !e.pinned) {
+                list.remove(pos);
+            } else {
+                break;
+            }
+        }
+        let snapshot = list.clone();
+        drop(list);
+        self.persist_if_enabled(policy.remember_restart, &snapshot);
+        ShelfCollectResult {
+            entries: snapshot,
+            added_count: 1,
+            duplicate_count: 0,
+            rejected_count: 0,
+            rejected_reasons: Vec::new(),
+        }
+    }
+
+    /// Read-only availability check so moved/deleted file references display honestly as missing.
+    pub fn refresh_availability(&self) -> Vec<ClipboardEntry> {
+        let mut list = self.entries.lock().unwrap();
+        for e in list.iter_mut() {
+            if e.kind == "files" && !e.file_paths.is_empty() {
+                e.available = e.file_paths.iter().all(|p| Path::new(p).exists());
+            } else {
+                e.available = true;
+            }
+        }
+        list.clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{classify_text_category, is_excluded_app, is_sensitive_text};
@@ -448,5 +711,63 @@ mod tests {
         assert!(is_sensitive_text("-----BEGIN RSA PRIVATE KEY-----\nabc"));
         assert!(is_sensitive_text("password=SuperSecretValue123"));
         assert!(!is_sensitive_text("Just a normal sentence about keys and tokens."));
+    }
+
+    #[test]
+    fn collects_files_folders_dedups_and_preserves_originals() {
+        let base = std::env::temp_dir().join(format!("friday_shelf_test_{}", super::now_sec()));
+        let dir_a = base.join("a");
+        let dir_b = base.join("b");
+        let _ = std::fs::create_dir_all(&dir_a);
+        let _ = std::fs::create_dir_all(&dir_b);
+        let file_a = dir_a.join("notes.pdf");
+        let file_b = dir_b.join("notes.pdf");
+        std::fs::write(&file_a, b"%PDF-1.4 hello").unwrap();
+        std::fs::write(&file_b, b"%PDF-1.4 world").unwrap();
+
+        let store = super::ClipboardHistory::new(false);
+        let paths = vec![
+            file_a.to_string_lossy().to_string(),
+            file_b.to_string_lossy().to_string(),
+            dir_a.to_string_lossy().to_string(),
+            base.join("missing.xyz").to_string_lossy().to_string(),
+        ];
+        let res = store.collect_paths(&paths, false, 25, "explorer.exe");
+        // Identical filenames from different paths + folder all collected; missing rejected independently
+        assert_eq!(res.added_count, 3);
+        assert_eq!(res.rejected_count, 1);
+        assert_eq!(res.duplicate_count, 0);
+        // Originals untouched!
+        assert!(file_a.is_file() && file_b.is_file() && dir_a.is_dir());
+
+        // Re-dropping same exact path is deduplicated cleanly
+        let dup = store.collect_paths(&[file_a.to_string_lossy().to_string()], false, 25, "explorer.exe");
+        assert_eq!(dup.added_count, 0);
+        assert_eq!(dup.duplicate_count, 1);
+
+        // Moving/deleting original reports available=false honestly
+        std::fs::remove_file(&file_b).unwrap();
+        let avail = store.refresh_availability();
+        let item_b = avail.iter().find(|e| e.file_paths.first().map(|p| p.contains("\\b\\") || p.contains("/b/")).unwrap_or(false)).unwrap();
+        assert!(!item_b.available);
+
+        // URL & text collection + sensitive block
+        let policy = super::ClipboardPolicy {
+            private_mode: false,
+            max_items: 25,
+            remember_restart: false,
+            retention_days: 30,
+            skip_sensitive: true,
+            excluded_apps: String::new(),
+            foreground_exe: "chrome.exe".to_string(),
+        };
+        let url_res = store.collect_text("https://example.com/docs", &policy);
+        assert_eq!(url_res.added_count, 1);
+        assert_eq!(url_res.entries[0].category, "url");
+        let sec_res = store.collect_text("sk-1234567890abcdefghijklmnop", &policy);
+        assert_eq!(sec_res.added_count, 0);
+        assert_eq!(sec_res.rejected_count, 1);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

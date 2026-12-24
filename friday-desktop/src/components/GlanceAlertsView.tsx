@@ -182,11 +182,11 @@ export function GlanceAlertsView({
                     if (n.targetTab && onNavigateTab) onNavigateTab(n.targetTab);
                   }}
                 >
-                  <span className="fd-nc-icon fd-ga-icon">
+                  <span className="fd-nc-icon fd-ga-icon fd-ga-icon-wrap">
                     {primarySrc ? (
                       <img
                         src={primarySrc}
-                        alt={n.sourceApp || n.source}
+                        alt=""
                         className="fd-nc-icon-img"
                         onError={() => onMarkBrokenImg(primarySrc)}
                       />
@@ -199,18 +199,24 @@ export function GlanceAlertsView({
                     ) : (
                       <CheckCircle2 size={13} className="fd-ok" />
                     )}
+                    {artOk && logoOk && (
+                      <img
+                        src={appLogo!}
+                        alt=""
+                        className="fd-ga-app-badge"
+                        onError={() => onMarkBrokenImg(appLogo!)}
+                      />
+                    )}
                   </span>
                   <div className="fd-nc-body">
-                    <div className="fd-nc-top">
-                      <span className="fd-ga-title-line fd-truncate">
-                        <strong>{n.title}</strong>
-                        <span className="fd-ga-meta">
-                          {n.sourceApp ? ` ${n.sourceApp} · ` : " "}
-                          {formatAgo(n.timestampMs)}
-                        </span>
-                      </span>
+                    <div className="fd-nc-top fd-ga-top-row">
+                      <strong className="fd-ga-title fd-truncate">{n.title}</strong>
+                      <div className="fd-ga-right-meta">
+                        {!n.read && <span className="fd-ga-unread-dot" aria-label="Unread" />}
+                        <span className="fd-ga-time">{formatAgo(n.timestampMs)}</span>
+                      </div>
                     </div>
-                    {n.body && <div className="fd-muted fd-truncate" style={{ fontSize: 10.5 }}>{n.body}</div>}
+                    {n.body && <div className="fd-ga-body-text fd-truncate">{n.body}</div>}
                     {(n.reminderId || n.taskId) && (
                       <div className="fd-row" style={{ gap: 4, marginTop: 4 }}>
                         <button
