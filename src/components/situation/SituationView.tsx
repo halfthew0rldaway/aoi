@@ -2,6 +2,7 @@ import * as React from "react";
 import { Activity, ArrowUpRight, Calendar, Compass, Layers, Radar, RefreshCw, Sliders } from "lucide-react";
 
 import { ActivityCityCard } from "@/components/situation/ActivityCityCard";
+import { DesktopCompanionCard } from "@/components/situation/DesktopCompanionCard";
 import { LivingOSPanel } from "@/components/situation/LivingOSPanel";
 import { CampusCommutePanel } from "@/components/situation/CampusCommutePanel";
 import { NodeInspectorDrawer } from "@/components/situation/NodeInspectorDrawer";
@@ -616,6 +617,14 @@ export function SituationView({
                     )}
                   </div>
                 </section>
+              </EditorialSection>
+
+              <EditorialSection
+                index="06"
+                title="Friday Desktop Sync"
+                subtitle="Live activity, prayer phase, canonical hydration & shared preferences"
+              >
+                <DesktopCompanionCard onAuthRequired={onAuthRequired} />
               </EditorialSection>
             </aside>
           </div>

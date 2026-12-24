@@ -1210,6 +1210,109 @@ export const nexusApi = {
     return requestJson(`/api/auth/devices/${encodeURIComponent(tokenId)}`, { method: "DELETE" }, true);
   },
 
+  // ── Friday Desktop / Island Live Sync ───────────────────────────────────
+  fetchDesktopSyncBundle(): Promise<{
+    ok: boolean;
+    serverTimeMs: number;
+    desktop: {
+      connected: boolean;
+      commandChannelConnected: boolean;
+      syncStatus: "live" | "stale" | "offline";
+      lastSyncAtMs: number | null;
+      staleSec: number | null;
+      deviceId: string | null;
+      modules: {
+        activity?: {
+          currentApp?: string;
+          activeMode?: string;
+          category?: string;
+          sessionSec?: number;
+          visibleOtherMonitors?: Array<{ displayName: string; monitorLabel: string }>;
+        };
+        prayer?: {
+          city?: string;
+          phase?: string;
+          phaseLabel?: string;
+          nextPrayer?: string;
+          nextTime?: string;
+          countdown?: string;
+          shiftMin?: number;
+          isNight?: boolean;
+        };
+      };
+    };
+    water: {
+      date: string;
+      intakeMl: number;
+      goalMl: number;
+      entries: Array<{ id: string; ml: number; time: string }>;
+      updatedAt: number;
+      version: number;
+      lastSource?: string;
+    };
+    preferences: {
+      waterGoalMl: number;
+      waterBottleMl: number;
+      waterReminders: boolean;
+      prayerCity: string;
+      prayerShiftMin: number;
+      weatherLocation: string;
+      updatedAt: number;
+      version: number;
+      lastSource?: string;
+    };
+  }> {
+    return requestJson("/api/desktop/sync/bundle", {}, true);
+  },
+
+  updateDesktopWater(payload: {
+    addMl?: number;
+    intakeMl?: number;
+    goalMl?: number;
+    date?: string;
+    updatedAt?: number;
+    source?: string;
+  }): Promise<{
+    ok: boolean;
+    staleRejected?: boolean;
+    water: { date: string; intakeMl: number; goalMl: number; updatedAt: number; version: number };
+  }> {
+    return requestJson(
+      "/api/desktop/water",
+      { method: "POST", body: JSON.stringify({ ...payload, source: payload.source ?? "web" }) },
+      true,
+    );
+  },
+
+  updateDesktopPreferences(patch: {
+    waterGoalMl?: number;
+    waterBottleMl?: number;
+    waterReminders?: boolean;
+    prayerCity?: string;
+    prayerShiftMin?: number;
+    weatherLocation?: string;
+    updatedAt?: number;
+  }): Promise<{
+    ok: boolean;
+    staleRejected?: boolean;
+    preferences: {
+      waterGoalMl: number;
+      waterBottleMl: number;
+      waterReminders: boolean;
+      prayerCity: string;
+      prayerShiftMin: number;
+      weatherLocation: string;
+      updatedAt: number;
+      version: number;
+    };
+  }> {
+    return requestJson(
+      "/api/desktop/preferences",
+      { method: "POST", body: JSON.stringify({ ...patch, source: "web" }) },
+      true,
+    );
+  },
+
   fetchIntegrationsStatus(): Promise<{
     ok: boolean;
     integrations: Record<
