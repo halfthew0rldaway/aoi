@@ -502,6 +502,32 @@ describe("PocketDockPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: /Next tasks page/i }));
     expect(screen.getByText(/Showing 7–8 of 8 tasks/i)).toBeInTheDocument();
   });
+
+  it("renders PocketDock contract v2 newline-joined serializedTags cleanly", () => {
+    render(
+      <PocketDockPanel
+        tasks={[
+          {
+            id: "t-v2-tags",
+            title: "Distributed Systems Lab",
+            notes: null,
+            statusName: "TODO",
+            priorityWeight: 3,
+            dueAt: null,
+            serializedTags: "campus\ndistributed_systems",
+            sourcePocketItemId: "pkt-1",
+            createdAt: 1700000000000,
+            updatedAt: 1700000100000,
+            completedAt: null,
+          },
+        ]}
+        onAuthRequired={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Campus")).toBeInTheDocument();
+    expect(screen.getByText("Distributed Systems")).toBeInTheDocument();
+  });
 });
 
 describe("SituationView", () => {

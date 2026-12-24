@@ -18,7 +18,7 @@ import time
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit
 
 import httpx
@@ -228,8 +228,71 @@ class OpsEngine:
         self._commute_mem_cache: dict[str, Any] | None = None
         self._commute_mem_ts: float = 0.0
         self._weather_intelligence: Any | None = None
+        self._chat_event_lock = threading.Lock()
+        self._chat_event_seq: int = 0
+        self._chat_event_log: list[dict[str, Any]] = []
+        self._chat_listeners: list[Callable[[dict[str, Any]], None]] = []
         if auto_init:
             self.ensure_schema()
+
+    def subscribe_chat_events(self, callback: Callable[[dict[str, Any]], None]) -> Callable[[], None]:
+        with self._chat_event_lock:
+            self._chat_listeners.append(callback)
+
+        def _unsub() -> None:
+            with self._chat_event_lock:
+                try:
+                    self._chat_listeners.remove(callback)
+                except ValueError:
+                    pass
+
+        return _unsub
+
+    def get_latest_chat_event_seq(self) -> int:
+        with self._chat_event_lock:
+            return self._chat_event_seq
+
+    def list_chat_events_since(self, since_seq: int = 0, limit: int = 100) -> list[dict[str, Any]]:
+        with self._chat_event_lock:
+            matched = [ev for ev in self._chat_event_log if int(ev.get("seq") or 0) > since_seq]
+            return matched[: max(1, min(200, int(limit)))]
+
+    def _emit_chat_event(
+        self,
+        event_type: str,
+        *,
+        thread_id: str,
+        title: str = "",
+        updated_at: int | None = None,
+        message_count: int | None = None,
+        source_interface: str = "",
+        device_id: str | None = None,
+        turn_id: str | None = None,
+    ) -> dict[str, Any]:
+        with self._chat_event_lock:
+            self._chat_event_seq += 1
+            ev = {
+                "seq": self._chat_event_seq,
+                "event_type": event_type,
+                "thread_id": thread_id,
+                "title": title,
+                "updated_at": int(updated_at or int(time.time() * 1000)),
+                "message_count": message_count,
+                "source_interface": source_interface,
+                "device_id": device_id,
+                "turn_id": turn_id,
+                "recorded_at_ms": int(time.time() * 1000),
+            }
+            self._chat_event_log.append(ev)
+            if len(self._chat_event_log) > 250:
+                self._chat_event_log = self._chat_event_log[-250:]
+            listeners = list(self._chat_listeners)
+        for cb in listeners:
+            try:
+                cb(ev)
+            except Exception:
+                pass
+        return ev
 
     def attach_weather_intelligence(self, weather_intelligence: Any) -> None:
         """Use the app's shared weather adapter and Web Intelligence cache."""
@@ -547,13 +610,25 @@ class OpsEngine:
                     conn.commit()
             finally:
                 conn.close()
-        return {
+        result = {
             "id": tid,
             "title": title,
             "updatedAt": updated_at,
             "messages": sanitized_msgs,
             "syncedAt": synced_at,
         }
+        last_msg = sanitized_msgs[-1] if sanitized_msgs else {}
+        self._emit_chat_event(
+            "thread_updated",
+            thread_id=tid,
+            title=title,
+            updated_at=updated_at,
+            message_count=len(sanitized_msgs),
+            source_interface=str(last_msg.get("sourceInterface") or last_msg.get("source_surface") or ""),
+            device_id=last_msg.get("deviceId"),
+            turn_id=last_msg.get("turnId"),
+        )
+        return result
 
     def sync_chat_threads(self, client_threads: list[dict[str, Any]]) -> list[dict[str, Any]]:
         self.ensure_schema()

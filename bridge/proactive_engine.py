@@ -421,12 +421,50 @@ class ProactiveEngine:
                     "updated_at": "TEXT NOT NULL DEFAULT ''",
                     "exceptions_json": "TEXT NOT NULL DEFAULT '[]'",
                     "source": "TEXT NOT NULL DEFAULT 'aoi'",
+                    "block_category": "TEXT NOT NULL DEFAULT 'general'",
+                    "project_id": "TEXT",
+                    "color_token": "TEXT NOT NULL DEFAULT ''",
+                    "completed": "INTEGER NOT NULL DEFAULT 0",
+                    "location": "TEXT NOT NULL DEFAULT ''",
+                    "linked_task_ids_json": "TEXT NOT NULL DEFAULT '[]'",
+                    "metadata_json": "TEXT NOT NULL DEFAULT '{}'",
+                    "provider": "TEXT NOT NULL DEFAULT 'aoi'",
+                    "external_id": "TEXT",
+                    "external_calendar_id": "TEXT",
+                    "provider_etag": "TEXT NOT NULL DEFAULT ''",
+                    "client_id": "TEXT",
+                    "deleted_at": "TEXT",
                 }
                 for column, definition in event_migrations.items():
                     if column not in event_columns:
                         conn.execute(f"ALTER TABLE custom_calendar_events ADD COLUMN {column} {definition}")
+                conn.execute(
+                    """
+                    CREATE TABLE IF NOT EXISTS calendar_event_history (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        event_id TEXT NOT NULL,
+                        action TEXT NOT NULL,
+                        revision INTEGER NOT NULL DEFAULT 1,
+                        snapshot_json TEXT NOT NULL DEFAULT '{}',
+                        recorded_at TEXT NOT NULL
+                    );
+                    """
+                )
                 conn.execute("UPDATE custom_calendar_events SET updated_at = created_at WHERE updated_at = ''")
                 conn.execute("CREATE INDEX IF NOT EXISTS idx_calendar_events_start ON custom_calendar_events(start_iso)")
+                conn.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_calendar_events_client_id "
+                    "ON custom_calendar_events(client_id) WHERE client_id IS NOT NULL AND deleted_at IS NULL"
+                )
+                conn.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS idx_calendar_events_external_owner "
+                    "ON custom_calendar_events(provider, external_calendar_id, external_id) "
+                    "WHERE external_id IS NOT NULL AND deleted_at IS NULL"
+                )
+                conn.execute(
+                    "CREATE INDEX IF NOT EXISTS idx_calendar_history_event "
+                    "ON calendar_event_history(event_id, id DESC)"
+                )
                 # Seed helpful default rules only if table is completely empty
                 cnt = int(conn.execute("SELECT COUNT(*) FROM alert_rules").fetchone()[0])
                 if cnt == 0:
@@ -793,11 +831,22 @@ class ProactiveEngine:
         start_iso: str,
         end_iso: str = "",
         notes: str = "",
+        location: str = "",
         all_day: bool = False,
         timezone_name: str = "Asia/Jakarta",
         recurrence_rule: str = "",
         reminder_minutes: int = 0,
         task_id: str | None = None,
+        linked_task_ids: list[str] | None = None,
+        block_category: str = "general",
+        project_id: str | None = None,
+        color_token: str = "",
+        completed: bool = False,
+        metadata: dict[str, Any] | None = None,
+        provider: str = "aoi",
+        external_id: str | None = None,
+        external_calendar_id: str | None = None,
+        client_id: str | None = None,
     ) -> dict[str, Any]:
         clean_title = str(title or "").strip()[:160]
         if len(clean_title) < 2:
@@ -847,16 +896,39 @@ class ProactiveEngine:
             raise ValueError("Reminder must be an integer number of minutes") from exc
         if reminder < 0 or reminder > 10080:
             raise ValueError("Reminder must be between 0 and 10080 minutes")
+        cat = str(block_category or "general").strip().lower()[:32]
+        if cat not in {"study", "coding", "work", "personal", "rest", "project", "appointment", "health", "general"}:
+            cat = "general"
+        clean_linked: list[str] = []
+        for tid in (linked_task_ids or []):
+            t = str(tid or "").strip()[:160]
+            if t and t not in clean_linked:
+                clean_linked.append(t)
+        clean_provider = str(provider or "aoi").strip().lower()[:32]
+        if clean_provider not in {"aoi", "google", "caldav", "ics", "campus"}:
+            clean_provider = "aoi"
+        clean_meta = metadata if isinstance(metadata, dict) else {}
         return {
             "title": clean_title,
             "start_iso": start_value,
             "end_iso": end_value,
             "notes": str(notes or "").strip()[:500],
+            "location": str(location or "").strip()[:200],
             "all_day": bool(all_day),
             "timezone": zone_name,
             "recurrence_rule": rule,
             "reminder_minutes": reminder,
             "task_id": str(task_id).strip()[:160] if task_id else None,
+            "linked_task_ids": clean_linked[:32],
+            "block_category": cat,
+            "project_id": str(project_id).strip()[:120] if project_id else None,
+            "color_token": str(color_token or "").strip()[:32],
+            "completed": bool(completed),
+            "metadata": clean_meta,
+            "provider": clean_provider,
+            "external_id": str(external_id).strip()[:200] if external_id else None,
+            "external_calendar_id": str(external_calendar_id).strip()[:200] if external_calendar_id else None,
+            "client_id": str(client_id).strip()[:120] if client_id else None,
         }
 
     @staticmethod
@@ -866,9 +938,27 @@ class ProactiveEngine:
             exceptions = json.loads(str(event.get("exceptions_json") or "[]"))
         except json.JSONDecodeError:
             exceptions = []
+        try:
+            linked_tasks = json.loads(str(event.get("linked_task_ids_json") or "[]"))
+        except json.JSONDecodeError:
+            linked_tasks = []
+        try:
+            meta = json.loads(str(event.get("metadata_json") or "{}"))
+        except json.JSONDecodeError:
+            meta = {}
         event["exceptions"] = exceptions if isinstance(exceptions, list) else []
+        event["linked_task_ids"] = [str(x) for x in linked_tasks if x] if isinstance(linked_tasks, list) else []
+        event["metadata"] = meta if isinstance(meta, dict) else {}
         event["all_day"] = bool(event.get("all_day"))
+        event["completed"] = bool(event.get("completed", 0))
+        event["block_category"] = str(event.get("block_category") or "general")
+        event["color_token"] = str(event.get("color_token") or "")
+        event["location"] = str(event.get("location") or "")
+        event["provider"] = str(event.get("provider") or "aoi")
+        event["deleted"] = bool(event.get("deleted_at"))
         event.pop("exceptions_json", None)
+        event.pop("linked_task_ids_json", None)
+        event.pop("metadata_json", None)
         return event
 
     @staticmethod
@@ -890,6 +980,24 @@ class ProactiveEngine:
         finally:
             conn.close()
 
+    def _record_calendar_history(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        event_id: str,
+        action: str,
+        revision: int,
+        snapshot: dict[str, Any],
+        recorded_at: str,
+    ) -> None:
+        conn.execute(
+            """
+            INSERT INTO calendar_event_history (event_id, action, revision, snapshot_json, recorded_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            (event_id, action, int(revision), json.dumps(snapshot, ensure_ascii=False), recorded_at),
+        )
+
     def add_calendar_event(
         self,
         *,
@@ -897,11 +1005,22 @@ class ProactiveEngine:
         start_iso: str,
         end_iso: str = "",
         notes: str = "",
+        location: str = "",
         all_day: bool = False,
         timezone_name: str = "Asia/Jakarta",
         recurrence_rule: str = "",
         reminder_minutes: int = 0,
         task_id: str | None = None,
+        linked_task_ids: list[str] | None = None,
+        block_category: str = "general",
+        project_id: str | None = None,
+        color_token: str = "",
+        completed: bool = False,
+        metadata: dict[str, Any] | None = None,
+        provider: str = "aoi",
+        external_id: str | None = None,
+        external_calendar_id: str | None = None,
+        client_id: str | None = None,
     ) -> dict[str, Any]:
         self.ensure_schema()
         normalized = self._normalize_calendar_event(
@@ -909,23 +1028,53 @@ class ProactiveEngine:
             start_iso=start_iso,
             end_iso=end_iso,
             notes=notes,
+            location=location,
             all_day=all_day,
             timezone_name=timezone_name,
             recurrence_rule=recurrence_rule,
             reminder_minutes=reminder_minutes,
             task_id=task_id,
+            linked_task_ids=linked_task_ids,
+            block_category=block_category,
+            project_id=project_id,
+            color_token=color_token,
+            completed=completed,
+            metadata=metadata,
+            provider=provider,
+            external_id=external_id,
+            external_calendar_id=external_calendar_id,
+            client_id=client_id,
         )
-        eid = f"evt-{uuid.uuid4().hex[:12]}"
         now_s = _now_wib_str()
         with self._lock:
             conn = self._connect()
             try:
+                # Idempotent offline client_id deduplication
+                if normalized["client_id"]:
+                    existing = conn.execute(
+                        "SELECT * FROM custom_calendar_events WHERE client_id = ? AND deleted_at IS NULL",
+                        (normalized["client_id"],),
+                    ).fetchone()
+                    if existing is not None:
+                        return self._calendar_event_from_row(existing)
+                # External provider ownership deduplication
+                if normalized["external_id"]:
+                    existing_ext = conn.execute(
+                        "SELECT * FROM custom_calendar_events WHERE provider = ? AND IFNULL(external_calendar_id,'') = ? AND external_id = ? AND deleted_at IS NULL",
+                        (normalized["provider"], normalized["external_calendar_id"] or "", normalized["external_id"]),
+                    ).fetchone()
+                    if existing_ext is not None:
+                        return self._calendar_event_from_row(existing_ext)
+
+                eid = f"evt-{uuid.uuid4().hex[:12]}"
                 conn.execute(
                     """
                     INSERT INTO custom_calendar_events
                         (id, title, start_iso, end_iso, notes, created_at, all_day, timezone,
-                         recurrence_rule, reminder_minutes, task_id, revision, updated_at, exceptions_json, source)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, '[]', 'aoi')
+                         recurrence_rule, reminder_minutes, task_id, revision, updated_at, exceptions_json, source,
+                         block_category, project_id, color_token, completed, location,
+                         linked_task_ids_json, metadata_json, provider, external_id, external_calendar_id, client_id, deleted_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, '[]', 'aoi', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)
                     """,
                     (
                         eid,
@@ -940,7 +1089,26 @@ class ProactiveEngine:
                         normalized["reminder_minutes"],
                         normalized["task_id"],
                         now_s,
+                        normalized["block_category"],
+                        normalized["project_id"],
+                        normalized["color_token"],
+                        int(normalized["completed"]),
+                        normalized["location"],
+                        json.dumps(normalized["linked_task_ids"], ensure_ascii=False),
+                        json.dumps(normalized["metadata"], ensure_ascii=False),
+                        normalized["provider"],
+                        normalized["external_id"],
+                        normalized["external_calendar_id"],
+                        normalized["client_id"],
                     ),
+                )
+                self._record_calendar_history(
+                    conn,
+                    event_id=eid,
+                    action="created",
+                    revision=1,
+                    snapshot={"title": normalized["title"], "start_iso": normalized["start_iso"], "end_iso": normalized["end_iso"], "location": normalized["location"]},
+                    recorded_at=now_s,
                 )
                 conn.commit()
             finally:
@@ -957,15 +1125,19 @@ class ProactiveEngine:
     ) -> dict[str, Any]:
         self.ensure_schema()
         allowed_fields = {
-            "title", "start_iso", "end_iso", "notes", "all_day", "timezone",
-            "recurrence_rule", "reminder_minutes", "task_id",
+            "title", "start_iso", "end_iso", "notes", "location", "all_day", "timezone",
+            "recurrence_rule", "reminder_minutes", "task_id", "linked_task_ids",
+            "block_category", "project_id", "color_token", "completed", "metadata",
         }
         if set(patch) - allowed_fields:
             raise ValueError("Calendar update contains unsupported fields")
         with self._lock:
             conn = self._connect()
             try:
-                row = conn.execute("SELECT * FROM custom_calendar_events WHERE id = ?", (event_id,)).fetchone()
+                row = conn.execute(
+                    "SELECT * FROM custom_calendar_events WHERE id = ? AND deleted_at IS NULL",
+                    (event_id,),
+                ).fetchone()
                 if row is None:
                     raise KeyError("Calendar event not found")
                 current = self._calendar_event_from_row(row)
@@ -977,7 +1149,7 @@ class ProactiveEngine:
                 if occurrence_start:
                     if not current.get("recurrence_rule"):
                         raise ValueError("Single-occurrence edits require a recurring event")
-                    if set(patch) - {"title", "start_iso", "end_iso", "notes", "all_day", "timezone", "reminder_minutes"}:
+                    if set(patch) - {"title", "start_iso", "end_iso", "notes", "location", "all_day", "timezone", "reminder_minutes"}:
                         raise ValueError("A single occurrence cannot change the series recurrence or task link")
                     occurrence_key = self._occurrence_key(
                         occurrence_start,
@@ -989,6 +1161,7 @@ class ProactiveEngine:
                         start_iso=str(patch.get("start_iso", current["start_iso"])),
                         end_iso=str(patch.get("end_iso", current["end_iso"])),
                         notes=str(patch.get("notes", current.get("notes") or "")),
+                        location=str(patch.get("location", current.get("location") or "")),
                         all_day=bool(patch.get("all_day", current.get("all_day"))),
                         timezone_name=str(patch.get("timezone", current.get("timezone") or "Asia/Jakarta")),
                         recurrence_rule="",
@@ -1006,17 +1179,36 @@ class ProactiveEngine:
                         "UPDATE custom_calendar_events SET exceptions_json = ?, revision = ?, updated_at = ? WHERE id = ?",
                         (json.dumps(exceptions, ensure_ascii=False), revision + 1, now_s, event_id),
                     )
+                    self._record_calendar_history(
+                        conn,
+                        event_id=event_id,
+                        action="updated_occurrence",
+                        revision=revision + 1,
+                        snapshot={"occurrence_start": occurrence_key, "overrides": overrides},
+                        recorded_at=now_s,
+                    )
                 else:
                     merged = {
                         "title": current["title"],
                         "start_iso": current["start_iso"],
                         "end_iso": current["end_iso"],
                         "notes": current.get("notes") or "",
+                        "location": current.get("location") or "",
                         "all_day": bool(current.get("all_day")),
                         "timezone_name": current.get("timezone") or "Asia/Jakarta",
                         "recurrence_rule": current.get("recurrence_rule") or "",
                         "reminder_minutes": int(current.get("reminder_minutes") or 0),
                         "task_id": current.get("task_id"),
+                        "linked_task_ids": list(current.get("linked_task_ids") or []),
+                        "block_category": str(current.get("block_category") or "general"),
+                        "project_id": current.get("project_id"),
+                        "color_token": str(current.get("color_token") or ""),
+                        "completed": bool(current.get("completed", False)),
+                        "metadata": dict(current.get("metadata") or {}),
+                        "provider": str(current.get("provider") or "aoi"),
+                        "external_id": current.get("external_id"),
+                        "external_calendar_id": current.get("external_calendar_id"),
+                        "client_id": current.get("client_id"),
                     }
                     for key, value in patch.items():
                         merged["timezone_name" if key == "timezone" else key] = value
@@ -1024,21 +1216,147 @@ class ProactiveEngine:
                     conn.execute(
                         """
                         UPDATE custom_calendar_events
-                        SET title = ?, start_iso = ?, end_iso = ?, notes = ?, all_day = ?, timezone = ?,
-                            recurrence_rule = ?, reminder_minutes = ?, task_id = ?, revision = ?, updated_at = ?
+                        SET title = ?, start_iso = ?, end_iso = ?, notes = ?, location = ?, all_day = ?, timezone = ?,
+                            recurrence_rule = ?, reminder_minutes = ?, task_id = ?, linked_task_ids_json = ?,
+                            block_category = ?, project_id = ?, color_token = ?, completed = ?, metadata_json = ?,
+                            revision = ?, updated_at = ?
                         WHERE id = ?
                         """,
                         (
                             normalized["title"], normalized["start_iso"], normalized["end_iso"],
-                            normalized["notes"], int(normalized["all_day"]), normalized["timezone"],
+                            normalized["notes"], normalized["location"], int(normalized["all_day"]), normalized["timezone"],
                             normalized["recurrence_rule"], normalized["reminder_minutes"],
-                            normalized["task_id"], revision + 1, now_s, event_id,
+                            normalized["task_id"], json.dumps(normalized["linked_task_ids"], ensure_ascii=False),
+                            normalized["block_category"], normalized["project_id"],
+                            normalized["color_token"], int(normalized["completed"]),
+                            json.dumps(normalized["metadata"], ensure_ascii=False),
+                            revision + 1, now_s, event_id,
                         ),
+                    )
+                    self._record_calendar_history(
+                        conn,
+                        event_id=event_id,
+                        action="updated",
+                        revision=revision + 1,
+                        snapshot={"changed_fields": sorted(patch.keys()), "title": normalized["title"], "start_iso": normalized["start_iso"]},
+                        recorded_at=now_s,
                     )
                 conn.commit()
             finally:
                 conn.close()
         return self._get_calendar_event(event_id) or {}
+
+    def suggest_smart_slots(
+        self,
+        *,
+        target_date: str | None = None,
+        duration_min: int = 45,
+        google_events: list[dict[str, Any]] | None = None,
+        timezone_name: str = "Asia/Jakarta",
+    ) -> dict[str, Any]:
+        """Deterministically compute conflicts, overload status, and inspectable free focus slots."""
+        self.ensure_schema()
+        zone = ZoneInfo(timezone_name or "Asia/Jakarta")
+        day_str = str(target_date or datetime.now(zone).strftime("%Y-%m-%d")).strip()[:10]
+        day_obj = date.fromisoformat(day_str)
+        day_start = datetime(day_obj.year, day_obj.month, day_obj.day, 8, 0, tzinfo=zone)
+        day_end = datetime(day_obj.year, day_obj.month, day_obj.day, 22, 0, tzinfo=zone)
+        dur = max(15, min(240, int(duration_min or 45)))
+
+        busy: list[dict[str, Any]] = []
+        raw_events = list(self.list_calendar_events()) + list(google_events or [])
+        for ev in raw_events:
+            if bool(ev.get("all_day")):
+                continue
+            s_raw = str(ev.get("start_iso") or ev.get("start") or "").strip()
+            if not s_raw.startswith(day_str):
+                continue
+            try:
+                sdt = datetime.fromisoformat(s_raw.replace("Z", "+00:00"))
+                if sdt.tzinfo is None:
+                    sdt = sdt.replace(tzinfo=zone)
+                else:
+                    sdt = sdt.astimezone(zone)
+                e_raw = str(ev.get("end_iso") or ev.get("end") or "").strip()
+                if e_raw:
+                    edt = datetime.fromisoformat(e_raw.replace("Z", "+00:00"))
+                    edt = edt.replace(tzinfo=zone) if edt.tzinfo is None else edt.astimezone(zone)
+                else:
+                    edt = sdt + timedelta(minutes=30)
+                if edt <= sdt:
+                    edt = sdt + timedelta(minutes=30)
+                busy.append({
+                    "id": str(ev.get("id") or ""),
+                    "title": str(ev.get("title") or "Event"),
+                    "start": sdt,
+                    "end": edt,
+                    "block_category": str(ev.get("block_category") or "general"),
+                    "completed": bool(ev.get("completed", False)),
+                })
+            except ValueError:
+                continue
+
+        busy.sort(key=lambda item: (item["start"], item["end"]))
+        conflicts: list[dict[str, Any]] = []
+        for idx in range(len(busy)):
+            for jdx in range(idx + 1, len(busy)):
+                if busy[jdx]["start"] < busy[idx]["end"]:
+                    conflicts.append({
+                        "event_a_id": busy[idx]["id"],
+                        "event_a_title": busy[idx]["title"],
+                        "event_b_id": busy[jdx]["id"],
+                        "event_b_title": busy[jdx]["title"],
+                        "overlap_minutes": int(
+                            (min(busy[idx]["end"], busy[jdx]["end"]) - busy[jdx]["start"]).total_seconds() // 60
+                        ),
+                    })
+                else:
+                    break
+
+        merged_intervals: list[tuple[datetime, datetime]] = []
+        for item in busy:
+            s, e = max(item["start"], day_start), min(item["end"], day_end)
+            if e <= s:
+                continue
+            if merged_intervals and s <= merged_intervals[-1][1]:
+                merged_intervals[-1] = (merged_intervals[-1][0], max(merged_intervals[-1][1], e))
+            else:
+                merged_intervals.append((s, e))
+
+        free_slots: list[dict[str, Any]] = []
+        cursor = day_start
+        for s, e in merged_intervals:
+            if int((s - cursor).total_seconds() // 60) >= dur:
+                free_slots.append({
+                    "start_iso": cursor.isoformat(timespec="seconds"),
+                    "end_iso": (cursor + timedelta(minutes=dur)).isoformat(timespec="seconds"),
+                    "available_minutes": int((s - cursor).total_seconds() // 60),
+                    "label": f"{cursor.strftime('%H:%M')}–{(cursor + timedelta(minutes=dur)).strftime('%H:%M')}",
+                })
+            cursor = max(cursor, e)
+        if int((day_end - cursor).total_seconds() // 60) >= dur:
+            free_slots.append({
+                "start_iso": cursor.isoformat(timespec="seconds"),
+                "end_iso": (cursor + timedelta(minutes=dur)).isoformat(timespec="seconds"),
+                "available_minutes": int((day_end - cursor).total_seconds() // 60),
+                "label": f"{cursor.strftime('%H:%M')}–{(cursor + timedelta(minutes=dur)).strftime('%H:%M')}",
+            })
+
+        planned_minutes = sum(int((b["end"] - b["start"]).total_seconds() // 60) for b in busy)
+        completed_minutes = sum(
+            int((b["end"] - b["start"]).total_seconds() // 60) for b in busy if b["completed"]
+        )
+        return {
+            "ok": True,
+            "date": day_str,
+            "duration_min": dur,
+            "planned_minutes": planned_minutes,
+            "completed_minutes": completed_minutes,
+            "overloaded": planned_minutes >= 480 or len(conflicts) > 0,
+            "conflicts": conflicts,
+            "suggested_slots": free_slots[:6],
+            "note": "Suggestions require explicit user confirmation before modifying the calendar.",
+        }
 
     def delete_calendar_event(
         self,
@@ -1081,28 +1399,123 @@ class ProactiveEngine:
         with self._lock:
             conn = self._connect()
             try:
-                row = conn.execute("SELECT revision FROM custom_calendar_events WHERE id = ?", (event_id,)).fetchone()
+                row = conn.execute(
+                    "SELECT revision, title FROM custom_calendar_events WHERE id = ? AND deleted_at IS NULL",
+                    (event_id,),
+                ).fetchone()
                 if row is None:
                     raise KeyError("Calendar event not found")
                 if int(row["revision"] or 1) != int(expected_revision):
                     raise CalendarRevisionConflict("Calendar event changed since it was loaded; refresh and retry")
-                conn.execute("DELETE FROM custom_calendar_events WHERE id = ? AND revision = ?", (event_id, expected_revision))
+                now_s = _now_wib_str()
+                conn.execute(
+                    "UPDATE custom_calendar_events SET deleted_at = ?, updated_at = ?, revision = ? WHERE id = ? AND revision = ?",
+                    (now_s, now_s, int(expected_revision) + 1, event_id, expected_revision),
+                )
+                self._record_calendar_history(
+                    conn,
+                    event_id=event_id,
+                    action="deleted",
+                    revision=int(expected_revision) + 1,
+                    snapshot={"title": str(row["title"] or "")},
+                    recorded_at=now_s,
+                )
                 conn.commit()
             finally:
                 conn.close()
-        return {"id": event_id, "deleted": True}
+        return {"id": event_id, "deleted": True, "tombstone": True}
 
-    def list_calendar_events(self) -> list[dict[str, Any]]:
+    def list_calendar_events(
+        self,
+        *,
+        query: str = "",
+        include_deleted: bool = False,
+    ) -> list[dict[str, Any]]:
+        self.ensure_schema()
+        q = str(query or "").strip().lower()
+        with self._lock:
+            conn = self._connect()
+            try:
+                where_parts: list[str] = []
+                params: list[Any] = []
+                if not include_deleted:
+                    where_parts.append("deleted_at IS NULL")
+                if q:
+                    like = f"%{q}%"
+                    where_parts.append(
+                        "(LOWER(title) LIKE ? OR LOWER(notes) LIKE ? OR LOWER(location) LIKE ? OR LOWER(block_category) LIKE ?)"
+                    )
+                    params.extend([like, like, like, like])
+                where_sql = f"WHERE {' AND '.join(where_parts)}" if where_parts else ""
+                rows = conn.execute(
+                    f"SELECT * FROM custom_calendar_events {where_sql} ORDER BY start_iso ASC LIMIT 500",
+                    tuple(params),
+                ).fetchall()
+                return [self._calendar_event_from_row(row) for row in rows]
+            finally:
+                conn.close()
+
+    def list_calendar_event_history(self, event_id: str, limit: int = 30) -> list[dict[str, Any]]:
         self.ensure_schema()
         with self._lock:
             conn = self._connect()
             try:
-                return [
-                    self._calendar_event_from_row(row)
-                    for row in conn.execute("SELECT * FROM custom_calendar_events ORDER BY start_iso ASC LIMIT 500").fetchall()
-                ]
+                rows = conn.execute(
+                    "SELECT id, event_id, action, revision, snapshot_json, recorded_at "
+                    "FROM calendar_event_history WHERE event_id = ? ORDER BY id DESC LIMIT ?",
+                    (str(event_id), max(1, min(100, int(limit)))),
+                ).fetchall()
             finally:
                 conn.close()
+        out: list[dict[str, Any]] = []
+        for r in rows:
+            try:
+                snap = json.loads(str(r["snapshot_json"] or "{}"))
+            except json.JSONDecodeError:
+                snap = {}
+            out.append({
+                "id": int(r["id"]),
+                "event_id": str(r["event_id"]),
+                "action": str(r["action"]),
+                "revision": int(r["revision"]),
+                "snapshot": snap,
+                "recorded_at": str(r["recorded_at"]),
+            })
+        return out
+
+    def deduplicate_external_events(
+        self,
+        external_events: list[dict[str, Any]],
+        native_events: list[dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Prevent imported external calendar events from duplicating native AOI events."""
+        if not external_events:
+            return []
+        native = native_events if native_events is not None else self.list_calendar_events()
+        owned_ext_ids: set[str] = set()
+        native_sigs: set[tuple[str, str]] = set()
+        for ev in native:
+            ext_id = str(ev.get("external_id") or "").strip()
+            if ext_id:
+                owned_ext_ids.add(ext_id)
+            sig = (str(ev.get("title") or "").strip().lower(), str(ev.get("start_iso") or "")[:16])
+            native_sigs.add(sig)
+
+        deduped: list[dict[str, Any]] = []
+        seen_ext_ids: set[str] = set()
+        for ext in external_events:
+            if not isinstance(ext, dict):
+                continue
+            eid = str(ext.get("external_id") or ext.get("id") or "").strip()
+            if eid and (eid in owned_ext_ids or eid in seen_ext_ids):
+                continue
+            sig = (str(ext.get("title") or "").strip().lower(), str(ext.get("start_iso") or "")[:16])
+            if sig in native_sigs:
+                continue
+            if eid:
+                seen_ext_ids.add(eid)
+            deduped.append({**ext, "provider": str(ext.get("provider") or ext.get("source") or "google")})
+        return deduped
 
     def queue_calendar_reminders(
         self,

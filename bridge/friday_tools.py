@@ -413,11 +413,14 @@ def _weather_location_evidence(result: dict[str, Any], *, max_hours: int = 24) -
     payload: dict[str, Any] = {
         "ok": result.get("ok"),
         "status": result.get("status"),
+        "result_state": result.get("result_state"),
         "location": {
             field: location[field]
             for field in (
                 "requested", "resolved", "name", "precision", "bmkg_adm4",
                 "country_code", "country", "admin1", "admin2",
+                "hierarchy", "broader_fallback", "resolution_source",
+                "resolution_confidence", "resolution_explanation", "verified_at",
                 "timezone", "timezone_abbreviation", "utc_offset_seconds",
             )
             if field in location
@@ -432,7 +435,7 @@ def _weather_location_evidence(result: dict[str, Any], *, max_hours: int = 24) -
             for name, provider in providers.items()
             if isinstance(provider, dict)
         }
-    for field in ("provider_comparison", "provider_disagreement", "error", "candidates"):
+    for field in ("provider_comparison", "provider_disagreement", "fallback_used", "diagnostics", "error", "candidates"):
         if field in result:
             payload[field] = result[field]
     return payload
@@ -443,8 +446,11 @@ def _weather_tool_evidence(result: dict[str, Any]) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "ok": result.get("ok"),
         "status": result.get("status"),
+        "result_state": result.get("result_state"),
         "trust_level": result.get("trust_level", "untrusted_external_web"),
     }
+    if isinstance(result.get("diagnostics"), dict):
+        payload["diagnostics"] = result["diagnostics"]
     if isinstance(result.get("providers"), dict) and isinstance(result.get("location"), dict):
         payload.update(_weather_location_evidence(result))
     if isinstance(result.get("locations"), list):
@@ -1077,8 +1083,11 @@ async def _execute_friday_tool_body(
             extra_aliases: dict[str, str] = {}
             try:
                 from commute_planner import CommutePlanner
+                from ops_engine import OpsEngine
 
-                for prof in CommutePlanner(store.workspace_dir).list_profiles(include_disabled=False):
+                _ops = OpsEngine(store.workspace_dir, auto_init=False)
+                _cp = CommutePlanner(connect_fn=_ops._connect, lock=_ops._lock, auto_init=True)
+                for prof in _cp.list_profiles(include_disabled=False):
                     dest_target = str(prof.get("destination_key") or prof.get("destination_label") or "").strip()
                     orig_target = str(prof.get("origin_key") or prof.get("origin_label") or "").strip()
                     if dest_target:

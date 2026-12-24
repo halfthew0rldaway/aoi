@@ -371,8 +371,14 @@ export function FridayChatView({
   const [pushedMsgId, setPushedMsgId] = React.useState<string | null>(null);
   const [cloudSyncState, setCloudSyncState] = React.useState<"synced" | "local">("local");
   const cloudHydratedRef = React.useRef(false);
+  const lastSyncedThreadSigRef = React.useRef<Map<string, string>>(new Map());
   const isJsdomEnv =
     typeof navigator !== "undefined" && /jsdom/i.test(navigator.userAgent);
+
+  const threadSignature = React.useCallback((t: ChatThread): string => {
+    const last = t.messages[t.messages.length - 1];
+    return `${t.id}|${t.title}|${t.updatedAt}|${t.messages.length}|${last?.id ?? ""}|${last?.status ?? ""}|${last?.content?.length ?? 0}|${last?.personalNote ?? ""}`;
+  }, []);
 
   const abortRef = React.useRef<AbortController | null>(null);
   const bottomRef = React.useRef<HTMLDivElement>(null);
@@ -418,15 +424,25 @@ export function FridayChatView({
         const res = await nexusApi.syncChatThreads(local);
         if (cancelled) return;
         if (res.threads && res.threads.length > 0) {
+          for (const rt of res.threads) {
+            lastSyncedThreadSigRef.current.set(rt.id, threadSignature(rt));
+          }
           setThreads((prev) => {
             const byId = new Map<string, ChatThread>();
-            for (const t of res.threads) byId.set(t.id, t);
-            for (const t of prev) {
-              const ex = byId.get(t.id);
-              if (!ex || (t.messages.length > ex.messages.length && t.updatedAt >= ex.updatedAt)) {
-                byId.set(t.id, t);
+            for (const t of prev) byId.set(t.id, t);
+            let changed = false;
+            for (const remote of res.threads) {
+              const ex = byId.get(remote.id);
+              if (
+                !ex ||
+                (remote.messages.length > ex.messages.length) ||
+                (remote.updatedAt > ex.updatedAt && threadSignature(remote) !== threadSignature(ex))
+              ) {
+                byId.set(remote.id, remote);
+                changed = true;
               }
             }
+            if (!changed) return prev;
             const merged = Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt);
             return merged.length > 0 ? merged : prev;
           });
@@ -443,12 +459,13 @@ export function FridayChatView({
     return () => {
       cancelled = true;
     };
-  }, [isJsdomEnv]);
+  }, [isJsdomEnv, threadSignature]);
 
   // Cross-interface live merge: when returning to AOI Web from Friday Desktop / Notch, pull latest canonical turns
   React.useEffect(() => {
     if (isJsdomEnv) return;
     let lastPull = 0;
+    let pullTimer: number | null = null;
     const pullLatest = async () => {
       if (document.visibilityState === "hidden") return;
       const now = Date.now();
@@ -457,20 +474,40 @@ export function FridayChatView({
       try {
         const res = await nexusApi.fetchChatThreads();
         if (!res.threads || res.threads.length === 0) return;
+        for (const rt of res.threads) {
+          lastSyncedThreadSigRef.current.set(rt.id, threadSignature(rt));
+        }
         setThreads((prev) => {
           const byId = new Map<string, ChatThread>();
           for (const t of prev) byId.set(t.id, t);
+          let changed = false;
           for (const remote of res.threads) {
             const local = byId.get(remote.id);
-            if (!local || remote.updatedAt > local.updatedAt || remote.messages.length > local.messages.length) {
+            const remoteSig = threadSignature(remote);
+            const localSig = local ? threadSignature(local) : "";
+            if (
+              !local ||
+              (remoteSig !== localSig &&
+                (remote.updatedAt > local.updatedAt || remote.messages.length > local.messages.length))
+            ) {
               byId.set(remote.id, remote);
+              changed = true;
             }
           }
+          if (!changed) return prev;
           return Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt);
         });
       } catch {
         // Stay silent when offline
       }
+    };
+    const schedulePull = () => {
+      if (pullTimer !== null) return;
+      pullTimer = window.setTimeout(() => {
+        pullTimer = null;
+        lastPull = 0;
+        void pullLatest();
+      }, 300);
     };
     const onVis = () => {
       if (document.visibilityState === "visible") void pullLatest();
@@ -478,11 +515,46 @@ export function FridayChatView({
     const onFocus = () => void pullLatest();
     document.addEventListener("visibilitychange", onVis);
     window.addEventListener("focus", onFocus);
+
+    // Real-time cross-surface thread SSE stream (Android / Desktop -> Web live updates)
+    const sseController = new AbortController();
+    let sseStopped = false;
+    let lastSeq: number | undefined = undefined;
+    const runThreadSse = async () => {
+      let backoffMs = 2000;
+      while (!sseStopped && !sseController.signal.aborted) {
+        try {
+          await nexusApi.streamChatThreadEvents({
+            sinceSeq: lastSeq,
+            signal: sseController.signal,
+            onEvent: (eventName, data) => {
+              const seqVal = Number(data?.seq ?? data?.latest_seq ?? 0);
+              if (Number.isFinite(seqVal) && seqVal > (lastSeq ?? 0)) {
+                lastSeq = seqVal;
+              }
+              if (eventName === "thread_updated" || eventName === "thread_deleted") {
+                schedulePull();
+              }
+              backoffMs = 2000;
+            },
+          });
+        } catch {
+          if (sseStopped || sseController.signal.aborted) break;
+        }
+        await new Promise((resolve) => window.setTimeout(resolve, backoffMs));
+        backoffMs = Math.min(30000, backoffMs * 2);
+      }
+    };
+    void runThreadSse();
+
     return () => {
+      sseStopped = true;
+      sseController.abort();
+      if (pullTimer !== null) window.clearTimeout(pullTimer);
       document.removeEventListener("visibilitychange", onVis);
       window.removeEventListener("focus", onFocus);
     };
-  }, [isJsdomEnv]);
+  }, [isJsdomEnv, threadSignature]);
 
   const [usageSummary, setUsageSummary] =
     React.useState<ChatUsageSummaryResponse | null>(null);
@@ -505,21 +577,27 @@ export function FridayChatView({
     void refreshUsageSummary(activeThreadId);
   }, [activeThreadId, refreshUsageSummary]);
 
-  // Persist threads safely after streaming completes (localStorage + debounced VPS SQLite sync)
+  // Persist threads safely after streaming completes (localStorage + debounced VPS SQLite sync, skipping unchanged/server-echo threads)
   React.useEffect(() => {
     if (isStreaming) return;
     saveChatThreads(threads);
     if (isJsdomEnv || !cloudHydratedRef.current) return;
     const target = threads.find((t) => t.id === activeThreadId) ?? threads[0];
     if (!target || target.messages.length === 0) return;
+    const sig = threadSignature(target);
+    if (lastSyncedThreadSigRef.current.get(target.id) === sig) return;
     const timer = window.setTimeout(() => {
+      lastSyncedThreadSigRef.current.set(target.id, sig);
       void nexusApi
         .upsertChatThread(target)
         .then(() => setCloudSyncState("synced"))
-        .catch(() => setCloudSyncState("local"));
+        .catch(() => {
+          lastSyncedThreadSigRef.current.delete(target.id);
+          setCloudSyncState("local");
+        });
     }, 600);
     return () => window.clearTimeout(timer);
-  }, [threads, activeThreadId, isStreaming, isJsdomEnv]);
+  }, [threads, activeThreadId, isStreaming, isJsdomEnv, threadSignature]);
 
   // Sync live chat & voice lifecycle into the authoritative Friday mascot controller
   const activeMascotSpeechIdRef = React.useRef<string | null>(null);

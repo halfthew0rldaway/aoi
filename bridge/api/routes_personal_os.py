@@ -117,8 +117,26 @@ def build_router(ctx: AppContext) -> APIRouter:
             summary=str(body.get("summary", "")),
             status=str(body.get("status", "active")),
             next_actions=body.get("next_actions"),
+            category=body.get("category"),
+            target_date=body.get("target_date"),
+            milestones=body.get("milestones"),
+            notes=body.get("notes"),
+            linked_doc_refs=body.get("linked_doc_refs"),
+            progress_pct=body.get("progress_pct"),
         )
         return {"ok": True, "project": proj}
+
+    @router.delete("/api/os/projects/{project_id}", dependencies=[Depends(require_auth)])
+    async def delete_os_project(project_id: str) -> dict[str, Any]:
+        if not personal_os.delete_project(project_id):
+            raise HTTPException(status_code=404, detail=f"Project '{project_id}' not found")
+        return {"ok": True, "deleted": True, "id": project_id}
+
+    @router.delete("/api/os/goals/{goal_id}", dependencies=[Depends(require_auth)])
+    async def delete_os_goal(goal_id: str) -> dict[str, Any]:
+        if not personal_os.delete_goal(goal_id):
+            raise HTTPException(status_code=404, detail=f"Goal '{goal_id}' not found")
+        return {"ok": True, "deleted": True, "id": goal_id}
 
     @router.post("/api/os/projects/{project_id}/decisions", dependencies=[Depends(require_auth)])
     async def post_os_project_decision(project_id: str, body: dict[str, Any]) -> dict[str, Any]:

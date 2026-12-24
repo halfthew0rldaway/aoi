@@ -79,6 +79,7 @@ from reminder_service import ReminderService
 from runtime_resources import ResourceAdmissionDenied, ResourceCoordinator
 from snapshot_store import SnapshotStore
 from system_awareness import SystemAwarenessEngine
+from device_auth import DeviceTokenStore
 from token_ledger import TokenUsageLedger
 from vault_engine import CredentialsVaultEngine
 from vector_engine import VectorRecallEngine
@@ -186,6 +187,7 @@ class AppContext:
     system_awareness: SystemAwarenessEngine | None = None
     hybrid_intelligence: HybridIntelligenceOrchestrator | None = None
     reminder_service: ReminderService | None = None
+    device_tokens: DeviceTokenStore | None = None
     resource_coordinator: ResourceCoordinator = field(default_factory=ResourceCoordinator)
     artifact_service: ArtifactService | None = None
     _app_state: Any = field(default=None, repr=False)
@@ -253,6 +255,12 @@ class AppContext:
             self.reminder_service = ReminderService(
                 connect_fn=self.personal_os._connect,
                 lock=self.personal_os._lock,
+                auto_init=False,
+            )
+        if self.device_tokens is None:
+            self.device_tokens = DeviceTokenStore(
+                connect_fn=self.ops_engine._connect,
+                lock=self.ops_engine._lock,
                 auto_init=False,
             )
         if self.wire_vector_into_web:
@@ -343,12 +351,17 @@ class AppContext:
         Returns ``operator``, ``owner`` (valid session), ``discovery``, or ``none``.
         """
         peer = getattr(getattr(request, "client", None), "host", None)
-        if self.api_token and authorization:
-            exact = f"Bearer {self.api_token}"
-            if hmac.compare_digest(authorization.encode("utf-8"), exact.encode("utf-8")):
-                return "operator"
-            # A presented-but-wrong credential is an explicit claim; reject outright.
-            return "none"
+        if authorization:
+            if self.api_token:
+                exact = f"Bearer {self.api_token}"
+                if hmac.compare_digest(authorization.encode("utf-8"), exact.encode("utf-8")):
+                    return "operator"
+            if self.device_tokens is not None and authorization.startswith("Bearer aoi_dev_"):
+                if self.device_tokens.verify_bearer(authorization) is not None:
+                    return "owner"
+            if self.api_token or authorization.startswith("Bearer aoi_dev_"):
+                # A presented-but-wrong credential is an explicit claim; reject outright.
+                return "none"
         if not self.api_token and not sessions_enabled() and _peer_is_loopback(peer):
             return "discovery"
 

@@ -1105,6 +1105,8 @@ def _weather_tool_arguments(
     raw_low = str(user_message or "").casefold().strip()
     if re.search(r"\b(?:fahrenheit|°\s*f|\bin\s+f\b|imperial|\bmph\b)\b", raw_low):
         result["unit_system"] = "imperial"
+    if re.search(r"\b(?:update\s+cuaca(?:nya)?|cek\s+ulang|refresh|sekarang\s+masih|masih\s+sama\s+kayak)\b", raw_low):
+        result["refresh"] = True
 
     # Destination replacement ("ganti tujuan ke Bandung" / "change destination to Osaka")
     dest_match = re.search(
@@ -1122,7 +1124,7 @@ def _weather_tool_arguments(
                 if "→" in prev_route:
                     result["origin"] = prev_route.split("→", 1)[0].strip()
 
-    # Single-location focus follow-up ("Cek Waluya aja", "Cek Bandung aja", "yang kedua")
+    # Single-location focus & follow-up location inheritance ("Cek Waluya aja", "Nanti malam hujan gak?", "Kalau berangkat jam 6?", "Besok pagi di lokasi yang sama?")
     if (
         not result.get("metadata_only")
         and not result.get("include_warnings")
@@ -1142,20 +1144,39 @@ def _weather_tool_arguments(
                 result["location"] = focus_loc
         if not result.get("location") and isinstance(recent_weather_context, dict):
             prev_locs = [loc for loc in (recent_weather_context.get("locations") or []) if isinstance(loc, dict)]
+            wx_ctx = recent_weather_context.get("weather_context") if isinstance(recent_weather_context.get("weather_context"), dict) else {}
             if prev_locs:
                 try:
-                    from weather_intelligence import _match_locations_in_context
+                    from weather_intelligence import _FOLLOWUP_PATTERNS, _match_locations_in_context
 
                     matched = _match_locations_in_context(user_message, prev_locs)
                     if len(matched) == 1:
-                        result["location"] = str(matched[0].get("name") or matched[0].get("display_name") or "")
+                        result["location"] = str(matched[0].get("display_name") or matched[0].get("name") or "")
                     elif len(matched) >= 2:
-                        result["locations"] = [str(m.get("name") or m.get("display_name") or "") for m in matched[:12] if m.get("name") or m.get("display_name")]
-                    elif re.search(r"\b(?:lokasi\s+(?:itu|yang\s+tadi)|tempat\s+itu|yang\s+tadi|same\s+place|that\s+(?:place|location|city))\b", raw_low):
-                        lead_id = str(recent_weather_context.get("lead_location_id") or "")
-                        lead = next((l for l in prev_locs if str(l.get("id") or "") == lead_id), prev_locs[0])
-                        if lead.get("name"):
-                            result["location"] = str(lead["name"])
+                        result["locations"] = [str(m.get("display_name") or m.get("name") or "") for m in matched[:12] if m.get("name") or m.get("display_name")]
+                    elif (
+                        not _contains_phrase(raw_low, ("pulang", "balik ke rumah", "heading home", "going home", "commute home", "way home"))
+                        and (
+                            re.search(r"\b(?:lokasi\s+(?:itu|yang\s+(?:tadi|sama))|tempat\s+(?:itu|yang\s+sama)|di\s+lokasi\s+yang\s+sama|yang\s+tadi|same\s+place|that\s+(?:place|location|city))\b", raw_low)
+                            or bool(_FOLLOWUP_PATTERNS.search(raw_low))
+                        )
+                    ):
+                        prev_origin = str(wx_ctx.get("origin") or "").strip()
+                        prev_dest = str(wx_ctx.get("destination") or "").strip()
+                        if not prev_origin and "→" in str(recent_weather_context.get("route_label") or ""):
+                            prev_origin, prev_dest = [p.strip() for p in str(recent_weather_context["route_label"]).split("→", 1)]
+                        if prev_origin and prev_dest and re.search(r"\b(?:berangkat|perjalanan|rute|route|trip|commute|motor|mobil)\b", raw_low):
+                            result["origin"] = prev_origin
+                            result["destination"] = prev_dest
+                        else:
+                            active_loc = str(wx_ctx.get("active_location") or "").strip()
+                            if active_loc:
+                                result["location"] = active_loc
+                            else:
+                                lead_id = str(recent_weather_context.get("lead_location_id") or "")
+                                lead = next((l for l in prev_locs if str(l.get("id") or "") == lead_id), prev_locs[0])
+                                if lead.get("display_name") or lead.get("name"):
+                                    result["location"] = str(lead.get("display_name") or lead.get("name"))
                 except Exception:
                     pass
 
@@ -3945,6 +3966,20 @@ async def stream_friday_chat(
             f"Bleu is messaging you from Friday Desktop (floating Windows desktop mascot{f', device={device_id}' if device_id else ''}). "
             "You are the same unified Friday brain sharing all AOI memory, conversations, knowledge graph, tasks, and tools with AOI Web. "
             "Keep answers crisp and conversational unless Bleu asks for deep detail."
+        )
+    elif _surface in {"pocketdock_android", "pocketdock"}:
+        system_prompt += (
+            "\n\n[CLIENT SURFACE: POCKETDOCK ANDROID — MOBILE PRODUCTIVITY COMPANION]\n"
+            f"Bleu is messaging you from PocketDock on Android{f' (device={device_id})' if device_id else ''}. "
+            "You are the same unified Friday brain sharing all AOI memory, conversations, reminders, planner, tasks, focus sessions, and tools with AOI Web and Desktop. "
+            "Keep replies structured, scannable, and mobile-friendly unless Bleu asks for deep detail."
+        )
+    elif _surface == "pocketdock_desktop":
+        system_prompt += (
+            "\n\n[CLIENT SURFACE: POCKETDOCK LINUX DESKTOP]\n"
+            f"Bleu is messaging you from PocketDock Desktop on Linux{f' (device={device_id})' if device_id else ''}. "
+            "You are the same unified Friday brain sharing all AOI memory, conversations, reminders, tasks, and tools with AOI Web and Android. "
+            "Keep answers crisp for the compact side drawer unless Bleu asks for deep detail."
         )
     elif _surface == "telegram":
         system_prompt += (

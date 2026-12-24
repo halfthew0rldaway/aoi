@@ -223,4 +223,65 @@ describe("EditorialWeatherCard", () => {
     expect(screen.queryByText(/Copy code/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Ringkasan cuaca/i)).not.toBeInTheDocument();
   });
+
+  it("renders unavailable/provider_error weather truthfully without false Stabil status", () => {
+    const unavailableBlock: EditorialWeatherBlock = {
+      type: "editorial_weather",
+      version: 1,
+      intent: "current",
+      result_state: "provider_error",
+      language: "id",
+      eyebrow: "DATA CUACA TIDAK TERSEDIA",
+      headline: "Data cuaca untuk Cikarang Utara belum tersedia.",
+      summary: "Penyedia cuaca sedang mengalami gangguan jaringan.",
+      tone: "risk",
+      lead_location_id: "waluya",
+      diagnostics: {
+        failure_stage: "network_request",
+        error_code: "timeout",
+        safe_explanation: "Lokasi Waluya, Cikarang Utara, Kabupaten Bekasi berhasil dikenali, tetapi penyedia cuaca tidak merespons.",
+      },
+      locations: [
+        {
+          id: "waluya",
+          name: "Waluya",
+          display_name: "Waluya, Cikarang Utara, Kabupaten Bekasi",
+          condition: "Data belum tersedia",
+          temp_c: null,
+          timeline: [],
+          trend: { kind: "unavailable", label: "", detail: "" },
+          ok: false,
+          error: "Provider timeout",
+        },
+      ],
+      recommendations: [],
+      follow_ups: ["Coba cek ulang cuaca"],
+    };
+
+    render(<MessageContent content={"```aoi-block\n" + JSON.stringify(unavailableBlock) + "\n```"} />);
+    expect(screen.getByTestId("weather-unavailable-banner")).toBeInTheDocument();
+    expect(screen.queryByText(/^Stabil$/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/network request/i)).toBeInTheDocument();
+    expect(screen.getByText("Waluya, Cikarang Utara, Kabupaten Bekasi")).toBeInTheDocument();
+  });
+
+  it("shows explicit stale and broader-area approximation badges when applicable", () => {
+    const staleBroaderBlock: EditorialWeatherBlock = {
+      ...SAMPLE_WEATHER_BLOCK,
+      result_state: "stale",
+      coverage_note: "Menggunakan cakupan Kecamatan Cikarang Utara sebagai perkiraan area lebih luas.",
+      locations: [
+        {
+          ...SAMPLE_WEATHER_BLOCK.locations[0],
+          precision: "broader_area_fallback",
+          broader_fallback: true,
+        },
+      ],
+    };
+
+    render(<MessageContent content={"```aoi-block\n" + JSON.stringify(staleBroaderBlock) + "\n```"} />);
+    expect(screen.getByTestId("weather-stale-badge")).toBeInTheDocument();
+    expect(screen.getByTestId("weather-broader-area-badge")).toBeInTheDocument();
+    expect(screen.getByTestId("weather-coverage-banner")).toBeInTheDocument();
+  });
 });

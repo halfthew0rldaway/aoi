@@ -62,6 +62,21 @@ export function PersonalOSPanel({ onAuthRequired, onAskFriday, onRefreshAll }: P
   const [studyTopic, setStudyTopic] = React.useState("");
   const [studyPack, setStudyPack] = React.useState<Awaited<ReturnType<typeof nexusApi.createStudyPack>> | null>(null);
   const [googleUpdates, setGoogleUpdates] = React.useState<Awaited<ReturnType<typeof nexusApi.fetchGoogleUpdates>>>();
+  const [routines, setRoutines] = React.useState<Awaited<ReturnType<typeof nexusApi.fetchRoutines>>["routines"]>([]);
+  const [routineTitle, setRoutineTitle] = React.useState("");
+  const [pairedDevices, setPairedDevices] = React.useState<Awaited<ReturnType<typeof nexusApi.listAuthDevices>>["devices"]>([]);
+  const [newDeviceName, setNewDeviceName] = React.useState("PocketDock Android");
+  const [newDevicePlatform, setNewDevicePlatform] = React.useState<"android" | "linux_desktop">("android");
+  const [pairingSession, setPairingSession] = React.useState<Awaited<ReturnType<typeof nexusApi.startDevicePairing>>["pairing"] | null>(null);
+  const [pairingBusy, setPairingBusy] = React.useState(false);
+  const [pairingCopied, setPairingCopied] = React.useState(false);
+  const [showManualToken, setShowManualToken] = React.useState(false);
+  const [mintedTokenPreview, setMintedTokenPreview] = React.useState<string | null>(null);
+  const [renamingDeviceId, setRenamingDeviceId] = React.useState<string | null>(null);
+  const [renameDeviceDraft, setRenameDeviceDraft] = React.useState("");
+  const [integrationStatuses, setIntegrationStatuses] = React.useState<
+    Record<string, { name: string; state: string; label: string; optional: boolean; detail: string }>
+  >({});
   React.useEffect(() => {
     if (tab !== "today" || IS_JSDOM) return;
     const controller = new AbortController();
@@ -94,13 +109,16 @@ export function PersonalOSPanel({ onAuthRequired, onAskFriday, onRefreshAll }: P
     if (IS_JSDOM) return;
     setLoading(true);
     try {
-      const [ws, gl, pr, no, au, day, sessions, research, events, health, saved, webSessions, artifacts] = await Promise.all([
+      const [ws, gl, pr, no, au, day, sessions, research, events, health, saved, webSessions, artifacts, rtRes, devRes, integRes] = await Promise.all([
         nexusApi.fetchWorldState(refreshWorld), nexusApi.fetchGoals(), nexusApi.fetchProjects(),
         nexusApi.fetchProactive(), nexusApi.fetchOsAutomations(), nexusApi.fetchOsBriefing(),
         nexusApi.fetchOsTaskSessions(), nexusApi.fetchOsDossiers(), nexusApi.fetchOsTimeline(),
         nexusApi.fetchOsHealth(), nexusApi.fetchContentInbox(),
         nexusApi.fetchWebResearchSessions().catch(() => ({ ok: false, sessions: [] as WebResearchSessionSummary[] })),
         nexusApi.fetchArtifactLibrary({ limit: 50 }).catch(() => ({ ok: false, artifacts: [] as ArtifactRecord[], total: 0, limit: 50, offset: 0 })),
+        nexusApi.fetchRoutines().catch(() => ({ ok: false, date: "", routines: [], summary: { total: 0, completed_today: 0, rest_today: 0, remaining_today: 0 } })),
+        nexusApi.listAuthDevices(false).catch(() => ({ ok: false, devices: [] })),
+        nexusApi.fetchIntegrationsStatus().catch(() => ({ ok: false, integrations: {} })),
       ]);
       setWorld(ws);
       setGoals(gl.goals ?? []);
@@ -116,6 +134,9 @@ export function PersonalOSPanel({ onAuthRequired, onAskFriday, onRefreshAll }: P
       setResearchSessions(webSessions.sessions ?? []);
       setLibraryArtifacts(artifacts.artifacts ?? []);
       setArtifactLibraryAvailable(artifacts.ok);
+      setRoutines(rtRes.routines ?? []);
+      setPairedDevices(devRes.devices ?? []);
+      setIntegrationStatuses(integRes.integrations ?? {});
       setAmbientOn((ws.ambient_sessions ?? []).length > 0);
     } catch (err) {
       if (err instanceof ApiAuthError) onAuthRequired();
@@ -647,6 +668,274 @@ export function PersonalOSPanel({ onAuthRequired, onAskFriday, onRefreshAll }: P
                     ))}
                   </dl>
                 )}
+              </EditorialSection>
+
+              <EditorialSection index="05" title="Routines & Companion Devices">
+                <div className="space-y-3">
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const clean = routineTitle.trim();
+                      if (!clean) return;
+                      setRoutineTitle("");
+                      void nexusApi.createRoutine({ title: clean, schedule_type: "daily" }).then(() => loadAll(false)).catch(() => {});
+                    }}
+                    className="flex gap-2"
+                  >
+                    <input
+                      value={routineTitle}
+                      onChange={(e) => setRoutineTitle(e.target.value)}
+                      placeholder="Add daily routine…"
+                      aria-label="New routine title"
+                      className="h-8 min-w-0 flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 text-xs text-[var(--text-primary)]"
+                    />
+                    <button
+                      type="submit"
+                      className="inline-flex h-8 items-center rounded-md border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+                    >
+                      Add
+                    </button>
+                  </form>
+                  {routines.length > 0 && (
+                    <div className="divide-y divide-[var(--border-subtle)] border-t border-[var(--border-subtle)]">
+                      {routines.slice(0, 5).map((r) => (
+                        <div key={r.id} className="flex items-center justify-between gap-2 py-2 text-xs">
+                          <div className="min-w-0">
+                            <div className="truncate font-medium text-[var(--text-primary)]">{r.title}</div>
+                            <div className="font-mono text-[10px] text-[var(--text-muted)]">
+                              {r.streak_days}d streak · {r.today_status}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => void nexusApi.checkinRoutine(r.id, r.today_status === "completed" ? "undo" : "completed").then(() => loadAll(false))}
+                              className="rounded border border-[var(--border-default)] px-2 py-0.5 text-[11px] text-[var(--status-success-text)] hover:bg-[var(--surface-hover)]"
+                            >
+                              {r.today_status === "completed" ? "Undo" : "Done"}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void nexusApi.checkinRoutine(r.id, r.today_status === "skipped_rest" ? "undo" : "skipped_rest").then(() => loadAll(false))}
+                              className="rounded border border-[var(--border-subtle)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--surface-hover)]"
+                            >
+                              Rest
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="border-t border-[var(--border-subtle)] pt-3">
+                    <div className="mb-1.5 flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-medium text-[var(--text-primary)]">
+                        Paired PocketDock Devices ({pairedDevices.length})
+                      </span>
+                      <button
+                        type="button"
+                        disabled={pairingBusy}
+                        onClick={() => {
+                          setPairingBusy(true);
+                          setPairingCopied(false);
+                          void nexusApi
+                            .startDevicePairing({
+                              device_name: newDeviceName.trim() || undefined,
+                              platform: newDevicePlatform,
+                            })
+                            .then((res) => {
+                              setPairingSession(res.pairing);
+                            })
+                            .catch(() => {})
+                            .finally(() => setPairingBusy(false));
+                        }}
+                        className="inline-flex h-7 items-center rounded-md border border-[var(--accent-signal)]/40 bg-[var(--accent-signal)]/15 px-2.5 text-[11px] font-medium text-[var(--accent-soft)] hover:bg-[var(--accent-signal)]/25 disabled:opacity-50"
+                      >
+                        {pairingBusy ? "Generating…" : pairingSession ? "New Pairing Code" : "Pair a new device"}
+                      </button>
+                    </div>
+
+                    <div className="mb-2 flex gap-1.5">
+                      <input
+                        value={newDeviceName}
+                        onChange={(e) => setNewDeviceName(e.target.value)}
+                        placeholder="Device label…"
+                        aria-label="Companion device label"
+                        className="h-7 min-w-0 flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-[11px] text-[var(--text-primary)]"
+                      />
+                      <select
+                        value={newDevicePlatform}
+                        onChange={(e) => setNewDevicePlatform(e.target.value as "android" | "linux_desktop")}
+                        aria-label="Companion platform"
+                        className="h-7 rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] px-1.5 text-[11px] text-[var(--text-secondary)]"
+                      >
+                        <option value="android">Android</option>
+                        <option value="linux_desktop">Desktop</option>
+                      </select>
+                    </div>
+
+                    {pairingSession && (
+                      <div className="mb-2.5 rounded-md border border-[var(--border-default)] bg-[var(--surface-1)] p-2.5">
+                        <div className="flex items-start gap-3">
+                          {pairingSession.qr_svg && (
+                            <img
+                              src={`data:image/svg+xml;utf8,${encodeURIComponent(pairingSession.qr_svg)}`}
+                              alt="PocketDock device pairing QR code"
+                              className="size-24 shrink-0 rounded border border-[var(--border-subtle)] bg-[#FFFDF7] p-1"
+                            />
+                          )}
+                          <div className="min-w-0 flex-1 space-y-1.5">
+                            <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)]">
+                              Single-use code · expires in {Math.round(pairingSession.ttl_seconds / 60)}m
+                            </div>
+                            <div className="font-mono text-sm font-semibold tracking-wider text-[var(--text-primary)]">
+                              {pairingSession.pairing_code}
+                            </div>
+                            <div className="flex flex-wrap gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void navigator.clipboard?.writeText(pairingSession.pairing_uri);
+                                  setPairingCopied(true);
+                                }}
+                                className="rounded border border-[var(--border-default)] px-2 py-0.5 text-[10.5px] text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+                              >
+                                {pairingCopied ? "Link Copied" : "Copy Pairing Link"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setPairingSession(null)}
+                                className="rounded px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                              >
+                                Dismiss
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    {pairedDevices.length > 0 && (
+                      <div className="mt-1 divide-y divide-[var(--border-subtle)]">
+                        {pairedDevices.slice(0, 6).map((dev) => (
+                          <div key={dev.id} className="py-1.5 text-[11px]">
+                            {renamingDeviceId === dev.id ? (
+                              <form
+                                onSubmit={(e) => {
+                                  e.preventDefault();
+                                  const next = renameDeviceDraft.trim();
+                                  if (next.length < 2) return;
+                                  void nexusApi.renameAuthDevice(dev.id, next).then(() => {
+                                    setRenamingDeviceId(null);
+                                    void loadAll(false);
+                                  });
+                                }}
+                                className="flex items-center gap-1.5"
+                              >
+                                <input
+                                  value={renameDeviceDraft}
+                                  onChange={(e) => setRenameDeviceDraft(e.target.value)}
+                                  className="h-6 min-w-0 flex-1 rounded border border-[var(--border-default)] bg-[var(--surface-1)] px-1.5 text-[11px]"
+                                />
+                                <button type="submit" className="text-[10.5px] text-[var(--accent-soft)]">Save</button>
+                                <button type="button" onClick={() => setRenamingDeviceId(null)} className="text-[10.5px] text-[var(--text-muted)]">Cancel</button>
+                              </form>
+                            ) : (
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="truncate font-medium text-[var(--text-primary)]">
+                                    {dev.device_name} <span className="font-normal text-[var(--text-muted)]">({dev.platform})</span>
+                                  </div>
+                                  <div className="font-mono text-[10px] text-[var(--text-muted)]">
+                                    {dev.connection_status ?? "active"}
+                                    {dev.last_sync_at_ms
+                                      ? ` · synced ${new Date(dev.last_sync_at_ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+                                      : dev.last_used_at_ms
+                                        ? ` · seen ${new Date(dev.last_used_at_ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`
+                                        : " · awaiting first sync"}
+                                  </div>
+                                </div>
+                                <div className="flex shrink-0 items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setRenamingDeviceId(dev.id);
+                                      setRenameDeviceDraft(dev.device_name);
+                                    }}
+                                    className="text-[var(--text-secondary)] hover:underline"
+                                  >
+                                    Rename
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => void nexusApi.revokeAuthDevice(dev.id).then(() => loadAll(false))}
+                                    className="text-[var(--status-danger-text)] hover:underline"
+                                  >
+                                    Revoke
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    <div className="mt-2">
+                      <button
+                        type="button"
+                        onClick={() => setShowManualToken((v) => !v)}
+                        className="text-[10.5px] text-[var(--text-muted)] hover:text-[var(--text-secondary)]"
+                      >
+                        {showManualToken ? "Hide manual token fallback" : "Need manual token fallback?"}
+                      </button>
+                      {showManualToken && (
+                        <div className="mt-1.5 space-y-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const name = newDeviceName.trim() || "PocketDock Companion";
+                              void nexusApi.mintAuthDevice({ device_name: name, platform: newDevicePlatform }).then((res) => {
+                                setMintedTokenPreview(res.device.token);
+                                void loadAll(false);
+                              }).catch(() => {});
+                            }}
+                            className="inline-flex h-7 items-center rounded border border-[var(--border-default)] px-2 text-[10.5px] text-[var(--text-primary)] hover:bg-[var(--surface-hover)]"
+                          >
+                            Mint Single-Device Token
+                          </button>
+                          {mintedTokenPreview && (
+                            <div className="rounded-md border border-[var(--status-warning)]/40 bg-[var(--status-warning-bg)] p-2 font-mono text-[10.5px] text-[var(--text-primary)] break-all">
+                              Copy once to PocketDock Settings: {mintedTokenPreview}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {Object.keys(integrationStatuses).length > 0 && (
+                      <div className="mt-3 border-t border-[var(--border-subtle)] pt-2.5">
+                        <div className="mb-1 text-[10.5px] font-medium text-[var(--text-secondary)]">Integration Status</div>
+                        <div className="space-y-1">
+                          {Object.entries(integrationStatuses).map(([key, st]) => (
+                            <div key={key} className="flex items-center justify-between gap-2 text-[10.5px]">
+                              <span className="text-[var(--text-secondary)]">{st.name}</span>
+                              <span
+                                className={
+                                  st.state === "native_available" || st.state === "connected_verified"
+                                    ? "font-mono text-[var(--status-success-text)]"
+                                    : "font-mono text-[var(--text-muted)]"
+                                }
+                              >
+                                {st.label}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
               </EditorialSection>
 
               <EditorialSection index="05" title="Recent activity">

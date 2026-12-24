@@ -3,133 +3,124 @@
 from __future__ import annotations
 
 import asyncio
+import math
 import re
+import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from web_intel.location_resolver import (
+    ALIAS_TO_KEY as _ALIAS_TO_KEY,
+    AMBIGUOUS_CANDIDATES as _AMBIGUOUS_CANDIDATES,
+    GEOCODING_ALIASES as _GEOCODING_ALIASES,
+    KNOWN_LOCATIONS as _KNOWN_LOCATIONS,
+    NOMINATIM_SEARCH,
+    OPEN_METEO_GEOCODING,
+    parse_location_expression,
+    resolve_location_structured,
+    strip_admin_prefix as _strip_admin_prefix,
+)
+
 WIB = timezone(timedelta(hours=7))
 OPEN_METEO_FORECAST = "https://api.open-meteo.com/v1/forecast"
-OPEN_METEO_GEOCODING = "https://geocoding-api.open-meteo.com/v1/search"
+MET_NO_FORECAST = "https://api.met.no/weatherapi/locationforecast/2.0/compact"
 BMKG_FORECAST = "https://api.bmkg.go.id/publik/prakiraan-cuaca"
 BMKG_NOWCAST_RSS = "https://www.bmkg.go.id/alerts/nowcast/id"
 RAINVIEWER_MAPS = "https://api.rainviewer.com/public/weather-maps.json"
 
-# These are named representative points, not exact coordinates for a user's home.
-# BMKG ADM4 codes are only used where the administrative area is verified.
-_KNOWN_LOCATIONS: dict[str, dict[str, Any]] = {
-    "pekayon": {
-        "name": "Pekayon Jaya",
-        "display": "Pekayon Jaya, Bekasi Selatan, Kota Bekasi",
-        "aliases": ("pekayon jaya", "pekayon", "bekasi selatan", "home", "rumah"),
-        "latitude": -6.265,
-        "longitude": 106.979,
-        "adm4": "32.75.04.1001",
-        "representative": True,
-    },
-    "waluya": {
-        "name": "Waluya",
-        "display": "Waluya, Cikarang Utara, Kabupaten Bekasi",
-        "aliases": ("waluya", "cikarang utara", "cikarang", "work", "workplace", "kantor", "tempat kerja"),
-        "latitude": -6.2611,
-        "longitude": 107.1903,
-        "adm4": "32.16.09.2004",
-        "representative": True,
-    },
-    "simpangan": {
-        "name": "Simpangan",
-        "display": "Simpangan, Cikarang Utara, Kabupaten Bekasi",
-        "aliases": ("simpangan", "lemahabang cikarang", "lemahabang cikarang utara"),
-        "latitude": -6.274837654,
-        "longitude": 107.177424173,
-        "adm4": "32.16.09.2007",
-        "representative": True,
-    },
-    "jakarta": {
-        "name": "Gambir",
-        "display": "Gambir, Jakarta Pusat (representative for Jakarta)",
-        "aliases": ("jakarta", "dki jakarta", "gambir"),
-        "adm4": "31.71.01.1001",
-        "geocode_name": "Gambir, Indonesia",
-        "representative": True,
-    },
-    "depok": {
-        "name": "Pancoran Mas",
-        "display": "Pancoran Mas, Depok (representative for Depok)",
-        "aliases": ("depok", "pancoran mas"),
-        "adm4": "32.76.01.1008",
-        "geocode_name": "Pancoran Mas, Indonesia",
-        "representative": True,
-    },
-    "bogor": {
-        "name": "Paledang",
-        "display": "Paledang, Kota Bogor (representative for Bogor)",
-        "aliases": ("bogor", "kota bogor", "paledang"),
-        "adm4": "32.71.03.1002",
-        "geocode_name": "Paledang, Indonesia",
-        "representative": True,
-    },
-    "tangerang": {
-        "name": "Sukarasa",
-        "display": "Sukarasa, Kota Tangerang (representative for Tangerang)",
-        "aliases": ("tangerang", "kota tangerang", "sukarasa"),
-        "adm4": "36.71.01.1001",
-        "geocode_name": "Sukarasa, Indonesia",
-        "representative": True,
-    },
-    "bekasi_kota": {
-        "name": "Bekasijaya",
-        "display": "Bekasijaya, Kota Bekasi (representative for Bekasi Kota)",
-        "aliases": ("bekasi kota", "kota bekasi", "bekasijaya"),
-        "adm4": "32.75.01.1001",
-        "geocode_name": "Bekasijaya, Indonesia",
-        "representative": True,
-    },
-    "cibitung": {
-        "name": "Wanasari",
-        "display": "Wanasari, Cibitung, Kabupaten Bekasi",
-        "aliases": ("cibitung", "wanasari"),
-        "adm4": "32.16.07.1001",
-        "geocode_name": "Wanasari, Indonesia",
-        "representative": True,
-    },
-    "undira": {
-        "name": "Tanjung Duren",
-        "display": "Tanjung Duren, Jakarta Barat (representative for UNDIRA)",
-        "aliases": ("undira", "universitas dian nusantara", "kampus undira"),
-        "latitude": -6.174,
-        "longitude": 106.789,
-        "representative": True,
-    },
+_MET_NO_SYMBOL_CONDITIONS = {
+    "clearsky": "Clear sky",
+    "fair": "Mainly clear",
+    "partlycloudy": "Partly cloudy",
+    "cloudy": "Overcast",
+    "fog": "Fog",
+    "lightrain": "Slight rain",
+    "rain": "Moderate rain",
+    "heavyrain": "Heavy rain",
+    "lightrainshowers": "Slight rain showers",
+    "rainshowers": "Moderate rain showers",
+    "heavyrainshowers": "Violent rain showers",
+    "lightrainandthunder": "Thunderstorm",
+    "rainandthunder": "Thunderstorm",
+    "heavyrainandthunder": "Heavy thunderstorm",
+    "lightrainshowersandthunder": "Thunderstorm",
+    "rainshowersandthunder": "Thunderstorm",
+    "heavyrainshowersandthunder": "Heavy thunderstorm",
 }
-_ALIAS_TO_KEY = {
-    alias: key
-    for key, location in _KNOWN_LOCATIONS.items()
-    for alias in location["aliases"]
-}
-_GEOCODING_ALIASES = {
-    "jogja": "Yogyakarta, Indonesia",
-    "yogya": "Yogyakarta, Indonesia",
-    "diy": "Yogyakarta, Indonesia",
-    "jkt": "Jakarta, Indonesia",
-    "bdg": "Bandung, Indonesia",
-    "sby": "Surabaya, Indonesia",
-    "smg": "Semarang, Indonesia",
-    "solo": "Surakarta, Indonesia",
-}
-_AMBIGUOUS_CANDIDATES = {
-    "lemahabang": [
-        {
-            "label": "Lemahabang railway station area, Simpangan, Cikarang Utara, Bekasi",
-            "note": "Nearby BMKG representative point: Simpangan (ADM4 32.16.09.2007).",
-        },
-        {
-            "label": "Lemahabang village, Karawang",
-            "note": "BMKG administrative forecast area ADM4 32.15.19.2007.",
-        },
-    ]
-}
+
+
+class _ProviderCircuitBreaker:
+    """Lightweight per-provider circuit breaker & health tracker."""
+
+    def __init__(self, *, failure_threshold: int = 3, open_seconds: float = 60.0) -> None:
+        self.failure_threshold = failure_threshold
+        self.open_seconds = open_seconds
+        self._state: dict[str, dict[str, Any]] = {}
+
+    def is_open(self, provider: str) -> bool:
+        entry = self._state.get(provider)
+        if not entry:
+            return False
+        open_until = float(entry.get("open_until") or 0.0)
+        if open_until > time.monotonic():
+            return True
+        if open_until > 0.0:
+            # Half-open: allow one probe
+            entry["open_until"] = 0.0
+        return False
+
+    def record_success(self, provider: str) -> None:
+        self._state[provider] = {"failures": 0, "open_until": 0.0, "last_error": None}
+
+    def record_failure(self, provider: str, error: str) -> None:
+        entry = self._state.setdefault(provider, {"failures": 0, "open_until": 0.0, "last_error": None})
+        entry["failures"] = int(entry.get("failures") or 0) + 1
+        entry["last_error"] = str(error)[:160]
+        if entry["failures"] >= self.failure_threshold:
+            entry["open_until"] = time.monotonic() + self.open_seconds
+
+    def snapshot(self) -> dict[str, dict[str, Any]]:
+        now = time.monotonic()
+        return {
+            name: {
+                "healthy": float(st.get("open_until") or 0.0) <= now and int(st.get("failures") or 0) == 0,
+                "circuit_open": float(st.get("open_until") or 0.0) > now,
+                "consecutive_failures": int(st.get("failures") or 0),
+                "last_error": st.get("last_error"),
+            }
+            for name, st in self._state.items()
+        }
+
+
+def _classify_provider_error(error_text: Any) -> tuple[str, bool]:
+    """Return (error_code, retryable) for structured diagnostics."""
+    msg = str(error_text or "").casefold()
+    if "429" in msg or "rate limit" in msg or "too many requests" in msg:
+        return "rate_limited", False
+    if "timeout" in msg or "timed out" in msg:
+        return "timeout", True
+    if "500" in msg or "502" in msg or "503" in msg or "504" in msg or "server error" in msg:
+        return "provider_http_5xx", True
+    if "401" in msg or "403" in msg:
+        return "authentication_error", False
+    if "json" in msg or "xml" in msg or "parse" in msg or "invalid" in msg:
+        return "invalid_response", False
+    if "ssrf" in msg or "blocked" in msg:
+        return "ssrf_blocked", False
+    if "circuit" in msg:
+        return "circuit_open", True
+    return "network_or_provider_error", True
+
+
+def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    r = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(min(1.0, math.sqrt(a)))
 _WMO_CONDITIONS = {
     0: "Clear sky", 1: "Mainly clear", 2: "Partly cloudy", 3: "Overcast",
     45: "Fog", 48: "Depositing rime fog", 51: "Light drizzle", 53: "Moderate drizzle",
@@ -227,7 +218,7 @@ def _provider_meta(source: str, fetched: dict[str, Any], source_url: str) -> dic
 
 
 class WeatherIntelligence:
-    """Coordinates Open-Meteo model data with BMKG forecasts and CAP warnings."""
+    """Coordinates Open-Meteo, BMKG, and MET Norway fallback forecasts with circuit breakers."""
 
     def __init__(self, web_intel: Any, *, extra_aliases: dict[str, str] | None = None) -> None:
         self.web_intel = web_intel
@@ -236,6 +227,11 @@ class WeatherIntelligence:
             for k, v in (extra_aliases or {}).items()
             if str(k).strip() and str(v).strip()
         }
+        self._breaker = _ProviderCircuitBreaker()
+
+    def get_provider_health(self) -> dict[str, dict[str, Any]]:
+        """Return live per-provider health and circuit-breaker status."""
+        return self._breaker.snapshot()
 
     def get_latest_cached_update(self) -> dict[str, Any]:
         """Return cached weather timestamps without contacting a provider."""
@@ -294,16 +290,38 @@ class WeatherIntelligence:
             return {
                 "ok": False,
                 "status": "invalid_window",
+                "result_state": "invalid_response",
                 "location": {"requested": requested},
                 "error": "Forecast window timestamps must be valid ISO 8601 values.",
+                "diagnostics": {
+                    "failure_stage": "temporal_interpretation",
+                    "error_code": "invalid_window",
+                    "provider": None,
+                    "canonical_location": None,
+                    "original_location": requested,
+                    "retryable": False,
+                    "fallback_attempts": [],
+                    "safe_explanation": "Rentang waktu prakiraan tidak valid.",
+                },
             }
         if normalized in _AMBIGUOUS_CANDIDATES:
             return {
                 "ok": False,
                 "status": "ambiguous",
+                "result_state": "ambiguous_location",
                 "location": {"requested": requested},
                 "candidates": _AMBIGUOUS_CANDIDATES[normalized],
-                "message": "Specify which Lemahabang you mean before I check weather.",
+                "message": f"Specify which {requested} you mean before I check weather.",
+                "diagnostics": {
+                    "failure_stage": "location_resolution",
+                    "error_code": "ambiguous_location",
+                    "provider": None,
+                    "canonical_location": None,
+                    "original_location": requested,
+                    "retryable": False,
+                    "fallback_attempts": [],
+                    "safe_explanation": f"Lokasi '{requested}' memiliki lebih dari satu wilayah administrasi.",
+                },
             }
 
         point = await self._resolve_location(requested)
@@ -311,19 +329,42 @@ class WeatherIntelligence:
             return {
                 "ok": False,
                 "status": "ambiguous",
+                "result_state": "ambiguous_location",
                 "location": {"requested": requested},
                 "candidates": point["candidates"],
+                "diagnostics": {
+                    "failure_stage": "location_resolution",
+                    "error_code": point.get("error_code") or "ambiguous_location",
+                    "provider": "geocoder",
+                    "canonical_location": None,
+                    "original_location": requested,
+                    "retryable": False,
+                    "fallback_attempts": [],
+                    "safe_explanation": f"Lokasi '{requested}' masih ambigu dan perlu diperjelas.",
+                },
             }
         if point.get("status") != "resolved":
             return {
                 "ok": False,
                 "status": "unavailable",
+                "result_state": "unavailable",
                 "location": {"requested": requested},
                 "providers": {},
                 "error": point.get("error") or "Location could not be resolved.",
+                "diagnostics": {
+                    "failure_stage": point.get("failure_stage") or "location_resolution",
+                    "error_code": point.get("error_code") or "location_not_found",
+                    "provider": "location_resolver",
+                    "canonical_location": None,
+                    "original_location": requested,
+                    "retryable": False,
+                    "fallback_attempts": ["local_admin_registry", "open_meteo_geocoding", "nominatim_osm"],
+                    "safe_explanation": point.get("error") or f"Lokasi '{requested}' belum berhasil dikenali.",
+                },
             }
 
         providers: dict[str, Any] = {}
+        fallback_attempts: list[str] = []
         open_task = self._get_open_meteo(point, window_start, window_end, refresh)
         bmkg_task = self._get_bmkg(point, window_start, window_end, refresh) if point.get("adm4") else None
         task_results = await asyncio.gather(
@@ -346,32 +387,66 @@ class WeatherIntelligence:
 
         for provider in providers.values():
             provider["usable"] = self._provider_has_usable_weather(provider)
-        ok = any(provider.get("usable") for provider in providers.values())
+
+        # Automatic secondary global forecast fallback (MET Norway) when Open-Meteo is unavailable/unusable
+        if not (providers.get("open_meteo") or {}).get("usable") and point.get("latitude") is not None and point.get("longitude") is not None:
+            fallback_attempts.append("met_no")
+            try:
+                met_result = await self._get_met_no(point, window_start, window_end, refresh)
+            except Exception as met_exc:
+                met_result = self._provider_unavailable("MET Norway", MET_NO_FORECAST, str(met_exc))
+            met_result["usable"] = self._provider_has_usable_weather(met_result)
+            if met_result.get("usable") or not any(p.get("usable") for p in providers.values()):
+                providers["met_no"] = met_result
+
+        usable_providers = [p for p in providers.values() if isinstance(p, dict) and p.get("usable")]
+        ok = bool(usable_providers)
+        all_stale = ok and all(str(p.get("freshness") or "").casefold() == "stale" for p in usable_providers)
+        partial_providers = ok and len(usable_providers) < len(providers)
+        if ok:
+            result_state = "stale" if all_stale else ("partial" if partial_providers or point.get("broader_fallback") else "available")
+        else:
+            err_codes = [_classify_provider_error(p.get("error"))[0] for p in providers.values() if isinstance(p, dict)]
+            result_state = "invalid_response" if err_codes and all(c == "invalid_response" for c in err_codes) else "provider_error"
+
         om_p = providers.get("open_meteo") if isinstance(providers.get("open_meteo"), dict) else {}
         tz_name = str(om_p.get("timezone") or point.get("timezone") or "Asia/Jakarta")
         tz_abbr = om_p.get("timezone_abbreviation") or point.get("timezone_abbreviation")
         utc_off = om_p.get("utc_offset_seconds")
+        loc_precision = str(
+            point.get("precision")
+            or ("representative_area" if point.get("representative") else "geocoded")
+        )
         result: dict[str, Any] = {
             "ok": ok,
             "status": "ok" if ok else "unavailable",
+            "result_state": result_state,
             "location": {
                 "requested": requested,
                 "resolved": point["display"],
                 "name": point["name"],
                 "latitude": point.get("latitude"),
                 "longitude": point.get("longitude"),
-                "precision": "representative_area" if point.get("representative") else "geocoded",
+                "precision": loc_precision,
                 "bmkg_adm4": point.get("adm4"),
                 "country_code": point.get("country_code"),
                 "country": point.get("country"),
                 "admin1": point.get("admin1"),
                 "admin2": point.get("admin2"),
+                "hierarchy": point.get("hierarchy"),
+                "broader_fallback": bool(point.get("broader_fallback")),
+                "resolution_source": point.get("resolution_source"),
+                "resolution_confidence": point.get("confidence"),
+                "resolution_explanation": point.get("resolution_explanation"),
+                "verified_at": point.get("verified_at"),
                 "timezone": tz_name,
                 "timezone_abbreviation": tz_abbr,
                 "utc_offset_seconds": utc_off,
             },
             "providers": providers,
             "window": {"start": window_start, "end": window_end, "timezone": tz_name},
+            "fallback_used": bool(fallback_attempts and any(providers.get(k, {}).get("usable") for k in fallback_attempts)),
+            "provider_health": self._breaker.snapshot(),
             "trust_level": "untrusted_external_web",
         }
         if not ok:
@@ -380,10 +455,39 @@ class WeatherIntelligence:
                 for k, p in providers.items()
                 if isinstance(p, dict) and not p.get("usable")
             ]
+            first_err = next((p.get("error") for p in providers.values() if isinstance(p, dict) and p.get("error")), "unavailable")
+            err_code, retryable = _classify_provider_error(first_err)
             result["error"] = (
                 "Weather providers returned no usable temperature, condition, wind, or precipitation values."
                 + (f" ({'; '.join(failed_reasons[:2])})" if failed_reasons else "")
             )
+            result["diagnostics"] = {
+                "failure_stage": "provider_response" if err_code == "invalid_response" else "network_request",
+                "error_code": err_code,
+                "provider": ", ".join(providers.keys()),
+                "canonical_location": point["display"],
+                "original_location": requested,
+                "retryable": retryable,
+                "fallback_attempts": fallback_attempts,
+                "safe_explanation": (
+                    f"Lokasi {point['display']} berhasil dikenali, tetapi penyedia cuaca belum mengembalikan data yang valid."
+                ),
+            }
+        elif fallback_attempts or point.get("broader_fallback") or all_stale:
+            result["diagnostics"] = {
+                "failure_stage": None,
+                "error_code": "stale_cache" if all_stale else ("broader_area_fallback" if point.get("broader_fallback") else "fallback_provider_used"),
+                "provider": ", ".join(k for k, p in providers.items() if isinstance(p, dict) and p.get("usable")),
+                "canonical_location": point["display"],
+                "original_location": requested,
+                "retryable": False,
+                "fallback_attempts": fallback_attempts,
+                "safe_explanation": (
+                    point.get("resolution_explanation")
+                    if point.get("broader_fallback")
+                    else "Menggunakan penyedia cadangan atau data tersimpan karena penyedia utama sedang terganggu."
+                ),
+            }
         if "open_meteo" in providers and "bmkg" in providers:
             comparison = self._providers_disagree(providers["open_meteo"], providers["bmkg"])
             result["provider_comparison"] = comparison
@@ -441,12 +545,53 @@ class WeatherIntelligence:
                 continue
             stops.append({"requested_location": label, **result})
 
+        # For arbitrary long corridors (>15 km) with only 2 points, sample a geographically valid corridor midpoint
+        # and label it explicitly as a corridor approximation (never claiming road-route geometry).
+        corridor_midpoint_added = False
+        if len(stops) == 2 and all(s.get("ok") for s in stops):
+            loc0 = stops[0].get("location") or {}
+            loc1 = stops[1].get("location") or {}
+            lat0, lon0 = _as_number(loc0.get("latitude")), _as_number(loc0.get("longitude"))
+            lat1, lon1 = _as_number(loc1.get("latitude")), _as_number(loc1.get("longitude"))
+            if lat0 is not None and lon0 is not None and lat1 is not None and lon1 is not None:
+                dist_km = _haversine_km(float(lat0), float(lon0), float(lat1), float(lon1))
+                if dist_km >= 15.0:
+                    mid_lat = round((float(lat0) + float(lat1)) / 2.0, 4)
+                    mid_lon = round((float(lon0) + float(lon1)) / 2.0, 4)
+                    mid_label = f"Mid-corridor ({mid_lat:.2f}, {mid_lon:.2f})"
+                    try:
+                        mid_res = await self.get_weather(
+                            f"{mid_lat}, {mid_lon}",
+                            window_start=_format_datetime(start),
+                            window_end=_format_datetime(end),
+                            refresh=refresh,
+                        )
+                        if isinstance(mid_res, dict) and mid_res.get("ok"):
+                            mid_res["location"]["name"] = mid_label
+                            mid_res["location"]["resolved"] = f"Corridor midpoint approximation ({mid_lat:.3f}°, {mid_lon:.3f}°)"
+                            mid_res["location"]["precision"] = "corridor_approximation"
+                            stops.insert(1, {"requested_location": mid_label, **mid_res})
+                            route_points = [route_points[0], mid_label, route_points[1]]
+                            corridor_midpoint_added = True
+                    except Exception:
+                        pass
+
         requested_hours = self._window_hour_labels(stops, start, end)
         risks = [self._rain_risk(stop) for stop in stops]
         known_risks = [risk for risk in risks if risk != "unknown"]
         incomplete_stops = any(
             not stop.get("ok") or risk == "unknown"
             for stop, risk in zip(stops, risks, strict=False)
+        )
+        risk_rank = {"unknown": -1, "low": 0, "moderate": 1, "high": 2}
+        highest_idx = max(range(len(stops)), key=lambda i: risk_rank.get(risks[i], -1)) if stops else None
+        highest_segment = (
+            {
+                "location": str((stops[highest_idx].get("location") or {}).get("resolved") or stops[highest_idx].get("requested_location") or ""),
+                "risk": risks[highest_idx],
+            }
+            if highest_idx is not None and risks[highest_idx] != "unknown"
+            else None
         )
         aggregate_risk = (
             "unknown"
@@ -465,7 +610,18 @@ class WeatherIntelligence:
         return {
             "ok": successful,
             "status": "partial" if successful and incomplete_stops else "ok" if successful else "unavailable",
-            "route": {"origin": requested_origin, "destination": requested_destination, "points": route_points},
+            "result_state": "partial" if successful and incomplete_stops else ("available" if successful else "unavailable"),
+            "route": {
+                "origin": requested_origin,
+                "destination": requested_destination,
+                "points": route_points,
+                "route_geometry": "corridor_approximation",
+                "corridor_note": (
+                    "Sampled representative corridor points (straight-line corridor approximation, not live road-routing geometry)."
+                    if corridor_midpoint_added or len(route_points) >= 2
+                    else ""
+                ),
+            },
             "window": {
                 "departure_time": _format_datetime(start) if departure_time else None,
                 "arrival_time": _format_datetime(end) if arrival_time else None,
@@ -482,6 +638,7 @@ class WeatherIntelligence:
             "stops": stops,
             "weather_risk": {
                 "level": aggregate_risk,
+                "highest_risk_segment": highest_segment,
                 "basis": "inference from provider rain probability and precipitation measurements",
                 "complete_route_coverage": not incomplete_stops,
                 "traffic_status": "unavailable",
@@ -631,189 +788,147 @@ class WeatherIntelligence:
         }
 
     async def _resolve_location(self, requested: str) -> dict[str, Any]:
-        normalized = " ".join(requested.casefold().split())
-        if not normalized:
-            return {"status": "unavailable", "error": "Location is required."}
-        if normalized in {"here", "di sini", "sini", "current location", "my location", "lokasi saya"}:
-            return {"status": "unavailable", "error": "A device location is not available; specify a place instead."}
-        if len(requested) > 80 or _PRECISE_LOCATION_MARKERS.search(requested):
+        return await resolve_location_structured(
+            requested,
+            self.web_intel,
+            extra_aliases=self.extra_aliases,
+            allow_broader_fallback=True,
+        )
+
+    async def _fetch_with_resilience(
+        self,
+        provider_key: str,
+        url: str,
+        *,
+        response_format: str,
+        ttl_seconds: int,
+        stale_max_age_seconds: int,
+        force_refresh: bool = False,
+    ) -> dict[str, Any]:
+        if self._breaker.is_open(provider_key):
             return {
-                "status": "unavailable",
-                "error": "Please provide a neighborhood or city; precise addresses are not sent to weather providers.",
+                "ok": False,
+                "url": url,
+                "source_status": "unavailable",
+                "freshness": "unavailable",
+                "error": f"{provider_key} circuit breaker open after repeated failures",
             }
-        # Support user-defined saved aliases (e.g. from pos_commute_profiles) without duplicating entries
-        alias_target = self.extra_aliases.get(normalized)
-        if alias_target and alias_target.casefold() != normalized:
-            normalized = " ".join(alias_target.casefold().split())
-            requested = alias_target
-        key = _ALIAS_TO_KEY.get(normalized)
-        if not key:
-            stripped_norm = _strip_admin_prefix(normalized)
-            key = _ALIAS_TO_KEY.get(stripped_norm)
-        known = dict(_KNOWN_LOCATIONS[key]) if key else None
-        query_name = str(known.get("geocode_name") if known else _GEOCODING_ALIASES.get(normalized, requested))
-        stripped_query = _strip_admin_prefix(query_name)
-        point: dict[str, Any] = {**(known or {}), "name": known.get("name") if known else stripped_query}
-        if point.get("latitude") is None or point.get("longitude") is None:
-            has_id_hint = bool(known or _INDONESIA_HINT_RE.search(query_name))
-            has_intl_hint = bool(_INTL_HINT_RE.search(query_name))
-            geocode_params: dict[str, Any] = {"name": stripped_query, "count": 10, "language": "en"}
-            if has_id_hint and not has_intl_hint:
-                geocode_params["countryCode"] = "ID"
-                geocode_params["language"] = "id"
-            params = urllib.parse.urlencode(geocode_params)
-            url = f"{OPEN_METEO_GEOCODING}?{params}"
-            fetched = await self.web_intel.fetch_structured(
-                url,
-                response_format="json",
-                ttl_seconds=86400,
-                stale_max_age_seconds=7 * 86400,
-            )
-            results = ((fetched.get("data") or {}).get("results") or []) if fetched.get("ok") else []
-            # Fallback: if an explicit comma-qualified query ("Bandung, West Java" or "Tokyo, Japan") returned empty,
-            # try the primary place segment before matching country/admin qualifiers locally.
-            qualifier_tokens: list[str] = []
-            if not results and "," in stripped_query:
-                parts = [p.strip() for p in stripped_query.split(",") if p.strip()]
-                qualifier_tokens = [p.casefold() for p in parts[1:]]
-                retry_params = {**geocode_params, "name": parts[0]}
-                retry_url = f"{OPEN_METEO_GEOCODING}?{urllib.parse.urlencode(retry_params)}"
+        fetched = await self.web_intel.fetch_structured(
+            url,
+            response_format=response_format,
+            ttl_seconds=ttl_seconds,
+            stale_max_age_seconds=stale_max_age_seconds,
+            force_refresh=force_refresh,
+        )
+        if not fetched.get("ok"):
+            err_code, retryable = _classify_provider_error(fetched.get("error"))
+            if retryable and err_code in {"timeout", "provider_http_5xx"}:
+                await asyncio.sleep(0.15)
                 fetched = await self.web_intel.fetch_structured(
-                    retry_url,
-                    response_format="json",
-                    ttl_seconds=86400,
-                    stale_max_age_seconds=7 * 86400,
+                    url,
+                    response_format=response_format,
+                    ttl_seconds=ttl_seconds,
+                    stale_max_age_seconds=stale_max_age_seconds,
+                    force_refresh=force_refresh,
                 )
-                results = ((fetched.get("data") or {}).get("results") or []) if fetched.get("ok") else []
-            candidates = [
-                result for result in results
-                if not geocode_params.get("countryCode") or str(result.get("country_code") or "").upper() == "ID"
-            ]
-            if qualifier_tokens and candidates:
-                filtered = [
-                    c for c in candidates
-                    if all(
-                        tok in " ".join(str(c.get(f) or "") for f in ("admin1", "admin2", "admin3", "country", "country_code")).casefold()
-                        for tok in qualifier_tokens
-                    )
-                ]
-                if filtered:
-                    candidates = filtered
-            exact_names = {
-                str(point.get("name") or requested).casefold(),
-                _strip_admin_prefix(str(point.get("name") or requested)).casefold(),
-                query_name.split(",", 1)[0].strip().casefold(),
-                _strip_admin_prefix(query_name.split(",", 1)[0].strip()).casefold(),
+        if fetched.get("ok"):
+            self._breaker.record_success(provider_key)
+        else:
+            self._breaker.record_failure(provider_key, str(fetched.get("error") or "unavailable"))
+        return fetched
+
+    async def _get_met_no(
+        self,
+        point: dict[str, Any],
+        window_start: str | None,
+        window_end: str | None,
+        refresh: bool,
+    ) -> dict[str, Any]:
+        """Secondary global hourly forecast fallback via MET Norway Locationforecast 2.0."""
+        lat = _as_number(point.get("latitude"))
+        lon = _as_number(point.get("longitude"))
+        if lat is None or lon is None:
+            return self._provider_unavailable("MET Norway", MET_NO_FORECAST, "location coordinates unavailable")
+        params = urllib.parse.urlencode({"lat": f"{float(lat):.4f}", "lon": f"{float(lon):.4f}"})
+        url = f"{MET_NO_FORECAST}?{params}"
+        fetched = await self._fetch_with_resilience(
+            "met_no",
+            url,
+            response_format="json",
+            ttl_seconds=1800,
+            stale_max_age_seconds=6 * 3600,
+            force_refresh=refresh,
+        )
+        meta = _provider_meta("MET Norway", fetched, url)
+        data = fetched.get("data")
+        if not fetched.get("ok") or not isinstance(data, dict):
+            return {"ok": False, **meta, "error": fetched.get("error") or "MET Norway forecast unavailable", "current": None, "hourly": None}
+        props = data.get("properties") if isinstance(data.get("properties"), dict) else {}
+        timeseries = props.get("timeseries") if isinstance(props.get("timeseries"), list) else []
+        if not timeseries:
+            return {"ok": False, **meta, "error": "MET Norway returned empty timeseries", "current": None, "hourly": None}
+
+        now_wib = datetime.now(WIB)
+        start_dt = _parse_datetime(window_start) or (now_wib - timedelta(hours=1))
+        end_dt = _parse_datetime(window_end) or (now_wib + timedelta(hours=24))
+
+        def _met_symbol_to_condition(sym: Any) -> str | None:
+            if not sym:
+                return None
+            base = str(sym).split("_", 1)[0].casefold()
+            return _MET_NO_SYMBOL_CONDITIONS.get(base, base.replace("_", " ").capitalize())
+
+        hours: list[dict[str, Any]] = []
+        current_entry: dict[str, Any] | None = None
+        for row in timeseries:
+            if not isinstance(row, dict):
+                continue
+            parsed = _parse_datetime(row.get("time"), naive_timezone=timezone.utc)
+            if not parsed:
+                continue
+            rdata = row.get("data") if isinstance(row.get("data"), dict) else {}
+            instant = ((rdata.get("instant") or {}).get("details") or {})
+            next_1h = rdata.get("next_1_hours") or {}
+            next_6h = rdata.get("next_6_hours") or {}
+            sym = ((next_1h.get("summary") or {}).get("symbol_code")) or ((next_6h.get("summary") or {}).get("symbol_code"))
+            precip_1h = _as_number((next_1h.get("details") or {}).get("precipitation_amount"))
+            wind_ms = _as_number(instant.get("wind_speed"))
+            wind_kmh = round(float(wind_ms) * 3.6, 1) if wind_ms is not None else None
+            cond = _met_symbol_to_condition(sym)
+            item = {
+                "valid_at": parsed.strftime("%Y-%m-%dT%H:%M"),
+                "data_kind": "forecast",
+                "temperature_c": _as_number(instant.get("air_temperature")),
+                "humidity_pct": _as_number(instant.get("relative_humidity")),
+                "wind_speed_kmh": wind_kmh,
+                "wind_direction_deg": _as_number(instant.get("wind_from_direction")),
+                "cloud_cover_pct": _as_number(instant.get("cloud_area_fraction")),
+                "pressure_msl_hpa": _as_number(instant.get("air_pressure_at_sea_level")),
+                "precipitation_mm": precip_1h,
+                "precipitation_probability_pct": None,
+                "precipitation_validity": "next_1_hour" if precip_1h is not None else "provider_interval_unspecified",
+                "condition": cond,
             }
-            exact = [
-                candidate
-                for candidate in candidates
-                if str(candidate.get("name") or "").casefold() in exact_names
-                or _strip_admin_prefix(str(candidate.get("name") or "")).casefold() in exact_names
-            ]
-            selected = None
-            if len(exact) == 1:
-                selected = exact[0]
-            elif len(exact) > 1:
-                admins = {
-                    (
-                        str(item.get("country_code") or "").casefold(),
-                        str(item.get("admin1") or "").casefold(),
-                        str(item.get("admin2") or "").casefold(),
-                        str(item.get("admin3") or "").casefold(),
-                    )
-                    for item in exact
+            if current_entry is None and parsed >= (now_wib - timedelta(hours=1)):
+                current_entry = {
+                    **item,
+                    "data_kind": "model_current",
+                    "observation_note": "MET Norway Locationforecast model-derived conditions; fallback provider.",
                 }
-                coordinates = {
-                    (_as_number(item.get("latitude")), _as_number(item.get("longitude")))
-                    for item in exact
-                    if item.get("latitude") is not None and item.get("longitude") is not None
-                }
-                distinct_points = len(coordinates) > 1 or len(coordinates) != len(exact)
-                if len(admins) > 1 or distinct_points:
-                    # Prefer a clearly dominant capital/major city when Open-Meteo returns minor
-                    # namesake villages alongside it (e.g. Tokyo JP vs tiny namesake hamlets).
-                    # Comparable peers (e.g. Springfield IL vs MA, or unpopulated entries) stay ambiguous.
-                    ranked = sorted(
-                        exact,
-                        key=lambda item: (
-                            int(_as_number(item.get("population")) or 0),
-                            1 if str(item.get("feature_code") or "") in {"PPLC", "PPLA"} else 0,
-                        ),
-                        reverse=True,
-                    )
-                    top = ranked[0]
-                    runner_up = ranked[1]
-                    top_pop = int(_as_number(top.get("population")) or 0)
-                    second_pop = int(_as_number(runner_up.get("population")) or 0)
-                    top_fc = str(top.get("feature_code") or "")
-                    clearly_dominant = (
-                        top_pop >= 100_000
-                        and (
-                            (top_fc in {"PPLC", "PPLA"} and top_pop >= 5 * max(second_pop, 1))
-                            or top_pop >= 10 * max(second_pop, 1)
-                        )
-                    )
-                    if clearly_dominant:
-                        selected = top
-                    else:
-                        return {
-                            "status": "ambiguous",
-                            "candidates": [
-                                {
-                                    "label": ", ".join(
-                                        str(v) for v in (item.get("name"), item.get("admin2"), item.get("admin1"), item.get("country")) if v
-                                    ),
-                                    **(
-                                        {"note": "More than one exact-name geocoder point matched; specify a district, state, or country."}
-                                        if distinct_points
-                                        else {}
-                                    ),
-                                }
-                                for item in exact[:5]
-                            ],
-                        }
-                else:
-                    selected = exact[0]
-            if not exact and candidates:
-                return {
-                    "status": "ambiguous",
-                    "candidates": [
-                        {
-                            "label": ", ".join(
-                                str(v) for v in (item.get("name"), item.get("admin2"), item.get("admin1"), item.get("country")) if v
-                            ),
-                            "note": "Closest geocoder candidate; exact place-name match required before checking weather.",
-                        }
-                        for item in candidates[:5]
-                    ],
-                }
-            if selected:
-                point.update(
-                    {
-                        "name": str(selected.get("name") or point["name"]),
-                        "display": point.get("display") if known else ", ".join(
-                            str(value) for value in (selected.get("name"), selected.get("admin2"), selected.get("admin1"), selected.get("country")) if value
-                        ),
-                        "latitude": _as_number(selected.get("latitude")),
-                        "longitude": _as_number(selected.get("longitude")),
-                        "country_code": selected.get("country_code"),
-                        "country": selected.get("country"),
-                        "admin1": selected.get("admin1"),
-                        "admin2": selected.get("admin2"),
-                        "timezone": selected.get("timezone"),
-                        "representative": bool(known),
-                    }
-                )
-            elif not known:
-                scope_label = "Indonesian " if geocode_params.get("countryCode") == "ID" else ""
-                return {"status": "unavailable", "error": f"No {scope_label}location matched {requested!r}."}
-        if point.get("latitude") is None or point.get("longitude") is None:
-            point["latitude"] = point["longitude"] = None
-        if not point.get("display"):
-            point["display"] = point["name"]
-        point["status"] = "resolved"
-        return point
+            if start_dt <= parsed <= end_dt:
+                hours.append(item)
+                if len(hours) >= 24:
+                    break
+
+        return {
+            "ok": bool(current_entry or hours),
+            **meta,
+            "data_kind": "model_forecast",
+            "attribution": "Weather forecast from MET Norway (CC-BY 4.0)",
+            "timezone": point.get("timezone") or "Asia/Jakarta",
+            "current": current_entry,
+            "hourly": hours,
+        }
 
     async def _get_open_meteo(
         self,
@@ -849,7 +964,8 @@ class WeatherIntelligence:
             query_params["past_days"] = 1
         params = urllib.parse.urlencode(query_params)
         url = f"{OPEN_METEO_FORECAST}?{params}"
-        fetched = await self.web_intel.fetch_structured(
+        fetched = await self._fetch_with_resilience(
+            "open_meteo",
             url,
             response_format="json",
             ttl_seconds=900,
@@ -963,7 +1079,8 @@ class WeatherIntelligence:
     ) -> dict[str, Any]:
         adm4 = str(point["adm4"])
         url = self._bmkg_url(adm4)
-        fetched = await self.web_intel.fetch_structured(
+        fetched = await self._fetch_with_resilience(
+            "bmkg",
             url,
             response_format="json",
             ttl_seconds=3 * 3600,
@@ -1114,8 +1231,10 @@ class WeatherIntelligence:
         destination_norm = " ".join(destination.casefold().split())
         if "lemahabang" in origin_norm or "lemahabang" in destination_norm:
             return [origin, destination]
-        origin_key = _ALIAS_TO_KEY.get(origin_norm)
-        destination_key = _ALIAS_TO_KEY.get(destination_norm)
+        o_parsed = parse_location_expression(origin)
+        d_parsed = parse_location_expression(destination)
+        origin_key = _ALIAS_TO_KEY.get(origin_norm) or _ALIAS_TO_KEY.get(o_parsed["stripped_segments"][0] if o_parsed["stripped_segments"] else "")
+        destination_key = _ALIAS_TO_KEY.get(destination_norm) or _ALIAS_TO_KEY.get(d_parsed["stripped_segments"][0] if d_parsed["stripped_segments"] else "")
         if origin_key == "pekayon" and destination_key == "waluya":
             endpoint = "Waluya" if destination_norm in {"cikarang", "cikarang utara"} else destination
             return [origin, "Simpangan", endpoint]
@@ -1143,7 +1262,8 @@ class WeatherIntelligence:
     def _rain_risk(stop: dict[str, Any]) -> str:
         probabilities: list[float] = []
         amounts: list[float] = []
-        provider = (stop.get("providers") or {}).get("open_meteo") or {}
+        provs = stop.get("providers") or {}
+        provider = provs.get("open_meteo") if isinstance(provs.get("open_meteo"), dict) and provs["open_meteo"].get("usable") else (provs.get("met_no") or provs.get("open_meteo") or {})
         for hour in provider.get("hourly") or []:
             probability = _as_number(hour.get("precipitation_probability_pct"))
             amount = _as_number(hour.get("precipitation_mm"))
@@ -1152,6 +1272,16 @@ class WeatherIntelligence:
             if amount is not None:
                 amounts.append(float(amount))
         if not probabilities and not amounts:
+            bmkg = provs.get("bmkg") or {}
+            bmkg_rows = bmkg.get("forecast") or []
+            if bmkg_rows:
+                conds = [str(r.get("condition") or "").casefold() for r in bmkg_rows if isinstance(r, dict)]
+                if any(w in c for c in conds for w in ("lebat", "petir", "badai")):
+                    return "high"
+                if any(w in c for c in conds for w in ("hujan", "gerimis")):
+                    return "moderate"
+                if any(conds):
+                    return "low"
             return "unknown"
         maximum_probability = max(probabilities) if probabilities else None
         maximum_amount = max(amounts) if amounts else None
@@ -1703,8 +1833,8 @@ class WeatherIntelligence:
                 })
 
         bmkg_warn = weather_results[-1]
-        if isinstance(bmkg_warn, dict) and bmkg_warn.get("ok"):
-            for w_alert in (bmkg_warn.get("alerts") or [])[:5]:
+        if isinstance(bmkg_warn, dict) and (bmkg_warn.get("ok") or bmkg_warn.get("warnings")):
+            for w_alert in (bmkg_warn.get("warnings") or bmkg_warn.get("alerts") or [])[:5]:
                 alerts.append({
                     "alert_key": f"bmkg:{w_alert.get('identifier') or w_alert.get('headline')}",
                     "severity": str(w_alert.get("severity") or "warning").lower(),

@@ -487,29 +487,138 @@ def build_router(ctx: AppContext) -> APIRouter:
             },
         )
 
+    def _event_start_ms(event: dict[str, Any]) -> int | None:
+        raw_s = str(event.get("start_iso") or "").strip()
+        if not raw_s:
+            return None
+        try:
+            from datetime import timezone as _tz
+            from zoneinfo import ZoneInfo as _ZI
+            if bool(event.get("all_day")) and len(raw_s) <= 10:
+                raw_s = f"{raw_s[:10]}T09:00:00"
+            parsed = datetime.fromisoformat(raw_s.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=_ZI(str(event.get("timezone") or "Asia/Jakarta")))
+            return int(parsed.astimezone(_tz.utc).timestamp() * 1000)
+        except Exception:
+            return None
+
+    def _ensure_canonical_event_reminder(event: dict[str, Any], *, source_interface: str = "calendar") -> dict[str, Any] | None:
+        """Create or sync a single canonical ReminderService record linked to this calendar event."""
+        rem_svc = getattr(ctx, "reminder_service", None)
+        if rem_svc is None or not isinstance(event, dict) or not event.get("id"):
+            return None
+        event_id = str(event["id"])
+        rem_min = int(event.get("reminder_minutes") or 0)
+        if rem_min <= 0:
+            rem_svc.cancel_reminders_for_event(event_id, source_interface=source_interface)
+            return None
+        start_ms = _event_start_ms(event)
+        if start_ms is None:
+            return None
+        title = f"Reminder · {event.get('title') or 'Calendar event'}"
+        updated = rem_svc.sync_event_reminders(
+            event_id=event_id,
+            title=title,
+            start_ms=start_ms,
+            source_interface=source_interface,
+        )
+        if updated > 0:
+            return None
+        # Check whether an active linked reminder already exists (even if unchanged)
+        try:
+            existing = rem_svc.list_reminders(view="all", page_size=200).get("items", [])
+            for item in existing:
+                if str(item.get("event_id") or "") == event_id and item.get("lifecycle_state") not in {"completed", "cancelled", "dismissed"}:
+                    return item
+        except Exception:
+            pass
+        scheduled_at_ms = max(int(time.time() * 1000) + 5_000, start_ms - rem_min * 60_000)
+        try:
+            created = rem_svc.create_reminder(
+                title=title,
+                description=str(event.get("location") or event.get("notes") or "")[:300],
+                scheduled_at_ms=scheduled_at_ms,
+                timezone_name=str(event.get("timezone") or "Asia/Jakarta"),
+                category=str(event.get("block_category") or "general"),
+                event_id=event_id,
+                project_id=event.get("project_id"),
+                task_id=event.get("task_id"),
+                offset_minutes=rem_min,
+                source_interface=source_interface,
+                idempotency_key=f"cal-evt-{event_id}-{rem_min}",
+            )
+            if isinstance(created, dict) and isinstance(created.get("reminder"), dict):
+                return created["reminder"]
+            return created if isinstance(created, dict) else None
+        except Exception:
+            return None
+
     @router.get("/api/ops/calendar/events", dependencies=[Depends(require_auth)])
-    async def get_ops_calendar_events() -> dict[str, Any]:
+    async def get_ops_calendar_events(
+        q: str = Query(default="", max_length=160),
+        include_deleted: bool = Query(default=False),
+    ) -> dict[str, Any]:
         tasks = await pocketdock_repository.list_tasks()
         intel_snapshot = intel_engine.get_status_snapshot()
         intel_progress = intel_snapshot.get("progress") if isinstance(intel_snapshot.get("progress"), dict) else {}
         system_schedules = ops_engine.get_calendar_schedules(
             intel_auto_enabled=bool(intel_progress.get("auto_scheduler"))
         )
+        native_events = proactive_engine.list_calendar_events(query=q, include_deleted=include_deleted)
         google_events: list[dict[str, Any]] = []
-        google_status: dict[str, Any] = {"available": False}
+        google_connected = False
+        google_label = "Google Calendar · Not connected"
+        google_status: dict[str, Any] = {
+            "available": False,
+            "optional": True,
+            "state": "not_connected",
+            "label": google_label,
+        }
         if ctx.google_workspace is not None:
-            google_snapshot = ctx.google_workspace.list_selected_calendar_events()
-            google_events = google_snapshot.get("events", [])
-            google_status = google_snapshot.get("status", google_status)
+            try:
+                google_snapshot = ctx.google_workspace.list_selected_calendar_events()
+                raw_google = google_snapshot.get("events", [])
+                google_events = proactive_engine.deduplicate_external_events(raw_google, native_events)
+                if q.strip():
+                    ql = q.strip().lower()
+                    google_events = [
+                        e for e in google_events
+                        if ql in str(e.get("title") or "").lower() or ql in str(e.get("notes") or "").lower()
+                    ]
+                gs = google_snapshot.get("status") if isinstance(google_snapshot.get("status"), dict) else {}
+                google_connected = bool(gs.get("available")) or len(raw_google) > 0
+                google_status = {
+                    **gs,
+                    "available": google_connected,
+                    "optional": True,
+                    "state": "connected_verified" if google_connected else "not_connected",
+                    "label": "Google Calendar · Connected" if google_connected else "Google Calendar · Not connected",
+                }
+            except Exception:
+                google_events = []
         return {
             "ok": True,
-            "events": proactive_engine.list_calendar_events(),
+            "calendar_status": {
+                "state": "native_available",
+                "label": "PocketDock Calendar · Active",
+                "authority": "aoi",
+            },
+            "events": native_events,
             "tasks": tasks["tasks"],
             "task_source": tasks["source"],
             "system_schedules": system_schedules,
             "campus_events": proactive_engine.list_campus_calendar_events(),
             "google_events": google_events,
             "google_status": google_status,
+        }
+
+    @router.get("/api/ops/calendar/events/{event_id}/history", dependencies=[Depends(require_auth)])
+    async def get_ops_calendar_event_history(event_id: str) -> dict[str, Any]:
+        return {
+            "ok": True,
+            "event_id": event_id,
+            "history": proactive_engine.list_calendar_event_history(event_id),
         }
 
     @router.post("/api/ops/calendar/events", dependencies=[Depends(require_auth)])
@@ -520,21 +629,50 @@ def build_router(ctx: AppContext) -> APIRouter:
                 start_iso=body.start_iso,
                 end_iso=body.end_iso,
                 notes=body.notes,
+                location=body.location,
                 all_day=body.all_day,
                 timezone_name=body.timezone,
                 recurrence_rule=body.recurrence_rule,
                 reminder_minutes=body.reminder_minutes,
                 task_id=body.task_id,
+                linked_task_ids=body.linked_task_ids,
+                block_category=body.block_category,
+                project_id=body.project_id,
+                color_token=body.color_token,
+                completed=body.completed,
+                metadata=body.metadata,
+                client_id=body.client_id,
             )
-            return {"ok": True, "event": evt}
+            linked_reminder = _ensure_canonical_event_reminder(evt, source_interface="calendar")
+            return {"ok": True, "event": evt, "linked_reminder": linked_reminder}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.get("/api/ops/calendar/smart-slots", dependencies=[Depends(require_auth)])
+    async def get_ops_calendar_smart_slots(
+        date: str | None = Query(default=None, max_length=16),
+        duration_min: int = Query(default=45, ge=15, le=240),
+    ) -> dict[str, Any]:
+        google_events: list[dict[str, Any]] = []
+        if ctx.google_workspace is not None:
+            try:
+                google_events = proactive_engine.deduplicate_external_events(
+                    ctx.google_workspace.list_selected_calendar_events().get("events", [])
+                )
+            except Exception:
+                google_events = []
+        try:
+            return proactive_engine.suggest_smart_slots(
+                target_date=date,
+                duration_min=duration_min,
+                google_events=google_events,
+            )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     @router.patch("/api/ops/calendar/events/{event_id}", dependencies=[Depends(require_auth)])
     async def patch_ops_calendar_event(event_id: str, body: CalendarEventUpdateRequest) -> dict[str, Any]:
         patch = body.model_dump(exclude_none=True, exclude={"expected_revision", "occurrence_start"})
-        if "timezone" in patch:
-            patch["timezone"] = patch["timezone"]
         try:
             event = proactive_engine.update_calendar_event(
                 event_id,
@@ -542,27 +680,10 @@ def build_router(ctx: AppContext) -> APIRouter:
                 expected_revision=body.expected_revision,
                 occurrence_start=body.occurrence_start,
             )
-            rem_svc = getattr(ctx, "reminder_service", None)
-            if rem_svc is not None and isinstance(event, dict):
-                start_ms: int | None = None
-                if event.get("start_iso"):
-                    try:
-                        from datetime import datetime as _dt, timezone as _tz
-                        from zoneinfo import ZoneInfo as _ZI
-                        raw_s = str(event["start_iso"]).replace("Z", "+00:00")
-                        parsed = _dt.fromisoformat(raw_s)
-                        if parsed.tzinfo is None:
-                            parsed = parsed.replace(tzinfo=_ZI(str(event.get("timezone") or "Asia/Jakarta")))
-                        start_ms = int(parsed.astimezone(_tz.utc).timestamp() * 1000)
-                    except Exception:
-                        start_ms = None
-                rem_svc.sync_event_reminders(
-                    event_id=str(event_id),
-                    title=f"Reminder · {event.get('title') or 'Calendar event'}",
-                    start_ms=start_ms,
-                    source_interface="calendar",
-                )
-            return {"ok": True, "event": event}
+            linked_reminder = None
+            if isinstance(event, dict) and not body.occurrence_start:
+                linked_reminder = _ensure_canonical_event_reminder(event, source_interface="calendar")
+            return {"ok": True, "event": event, "linked_reminder": linked_reminder}
         except CalendarRevisionConflict as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except KeyError as exc:

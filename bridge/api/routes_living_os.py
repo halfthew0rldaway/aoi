@@ -24,6 +24,46 @@ from api.context import AppContext
 from event_fabric import AOIEventFabric
 from focus_engine import FocusSessionEngine
 from personal_os_intelligence import PersonalOSIntelligence
+from routines_engine import RoutinesEngine
+
+
+class RoutineCreateRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=140)
+    schedule_type: str = Field(default="daily", max_length=24)
+    days_of_week: list[str] = Field(default_factory=list)
+    target_per_week: int = Field(default=5, ge=1, le=7)
+    category: str = Field(default="personal", max_length=32)
+    preferred_time: str = Field(default="", max_length=16)
+    duration_min: int = Field(default=20, ge=5, le=240)
+    linked_project_id: str = Field(default="", max_length=120)
+    notes: str = Field(default="", max_length=500)
+
+
+class RoutinePatchRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=140)
+    schedule_type: str | None = Field(default=None, max_length=24)
+    days_of_week: list[str] | None = None
+    target_per_week: int | None = Field(default=None, ge=1, le=7)
+    category: str | None = Field(default=None, max_length=32)
+    preferred_time: str | None = Field(default=None, max_length=16)
+    duration_min: int | None = Field(default=None, ge=5, le=240)
+    linked_project_id: str | None = Field(default=None, max_length=120)
+    notes: str | None = Field(default=None, max_length=500)
+    active: bool | None = None
+
+
+class RoutineCheckinRequest(BaseModel):
+    status: str = Field(default="completed", max_length=24)
+    date: str | None = Field(default=None, max_length=16)
+    note: str = Field(default="", max_length=300)
+    source_interface: str = Field(default="web", max_length=32)
+
+
+class RoutineScheduleBlockRequest(BaseModel):
+    start_iso: str = Field(..., min_length=8, max_length=40)
+    end_iso: str = Field(default="", max_length=40)
+    timezone: str = Field(default="Asia/Jakarta", max_length=80)
+    notes: str = Field(default="", max_length=500)
 
 
 class EventPublishRequest(BaseModel):
@@ -112,6 +152,18 @@ def get_living_services(ctx: AppContext) -> tuple[AOIEventFabric, FocusSessionEn
         getattr(ctx, "_focus_engine"),
         getattr(ctx, "_pos_intelligence"),
     )
+
+
+def get_routines_engine(ctx: AppContext) -> RoutinesEngine:
+    ef, _, _ = get_living_services(ctx)
+    if not hasattr(ctx, "_routines_engine") or getattr(ctx, "_routines_engine") is None:
+        pos = ctx.personal_os
+        setattr(
+            ctx,
+            "_routines_engine",
+            RoutinesEngine(connect_fn=pos._connect, lock=pos._lock, event_fabric=ef, auto_init=True),
+        )
+    return getattr(ctx, "_routines_engine")
 
 
 def build_router(ctx: AppContext) -> APIRouter:
@@ -461,13 +513,104 @@ def build_router(ctx: AppContext) -> APIRouter:
 
     # ── Phase 10: Adaptive Today Dashboard Snapshot ───────────────────────────
 
+    @router.get("/api/living/routines", dependencies=[Depends(ctx.require_auth)])
+    async def list_routines(
+        include_inactive: bool = Query(default=False),
+        date: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        re_eng = get_routines_engine(ctx)
+        try:
+            return re_eng.list_routines(include_inactive=include_inactive, on_date=date)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.post("/api/living/routines", dependencies=[Depends(ctx.require_auth)])
+    async def create_routine(body: RoutineCreateRequest) -> dict[str, Any]:
+        re_eng = get_routines_engine(ctx)
+        try:
+            return {"ok": True, "routine": re_eng.create_routine(**body.model_dump())}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.patch("/api/living/routines/{routine_id}", dependencies=[Depends(ctx.require_auth)])
+    async def patch_routine(routine_id: str, body: RoutinePatchRequest) -> dict[str, Any]:
+        re_eng = get_routines_engine(ctx)
+        try:
+            return {"ok": True, "routine": re_eng.update_routine(routine_id, body.model_dump(exclude_none=True))}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.delete("/api/living/routines/{routine_id}", dependencies=[Depends(ctx.require_auth)])
+    async def delete_routine(routine_id: str) -> dict[str, Any]:
+        re_eng = get_routines_engine(ctx)
+        if not re_eng.delete_routine(routine_id):
+            raise HTTPException(status_code=404, detail=f"Routine '{routine_id}' not found")
+        return {"ok": True, "deleted": True, "id": routine_id}
+
+    @router.post("/api/living/routines/{routine_id}/checkin", dependencies=[Depends(ctx.require_auth)])
+    async def checkin_routine(routine_id: str, body: RoutineCheckinRequest) -> dict[str, Any]:
+        re_eng = get_routines_engine(ctx)
+        try:
+            routine = re_eng.checkin(
+                routine_id,
+                status=body.status,
+                log_date=body.date,
+                note=body.note,
+                source_interface=body.source_interface,
+            )
+            return {"ok": True, "routine": routine}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.post("/api/living/routines/{routine_id}/schedule-block", dependencies=[Depends(ctx.require_auth)])
+    async def schedule_routine_block(routine_id: str, body: RoutineScheduleBlockRequest) -> dict[str, Any]:
+        """Explicit opt-in: schedule a routine as a calendar time block."""
+        re_eng = get_routines_engine(ctx)
+        routine = re_eng.get_routine(routine_id)
+        if routine is None:
+            raise HTTPException(status_code=404, detail=f"Routine '{routine_id}' not found")
+        end_iso = body.end_iso
+        if not end_iso:
+            try:
+                from datetime import datetime as _dt, timedelta as _td
+                start_dt = _dt.fromisoformat(body.start_iso.replace("Z", "+00:00"))
+                end_iso = (start_dt + _td(minutes=int(routine.get("duration_min") or 20))).isoformat(timespec="seconds")
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail="Invalid start_iso") from exc
+        try:
+            evt = ctx.proactive_engine.add_calendar_event(
+                title=routine["title"],
+                start_iso=body.start_iso,
+                end_iso=end_iso,
+                notes=body.notes or f"Scheduled routine ({routine['category']})",
+                timezone_name=body.timezone,
+                block_category=routine["category"],
+                project_id=routine.get("linked_project_id") or None,
+            )
+            return {"ok": True, "event": evt, "routine_id": routine_id}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     @router.get("/api/living/today", dependencies=[Depends(ctx.require_auth)])
     async def get_today_snapshot() -> dict[str, Any]:
         _, fe, pi = get_living_services(ctx)
+        re_eng = get_routines_engine(ctx)
         active_focus = fe.get_active()
         momentum = pi.compute_momentum(reminder_service=getattr(ctx, "reminder_service", None))
         forecast = pi.compute_workload_forecast(reminder_service=getattr(ctx, "reminder_service", None), days_ahead=5)
         pulse = await get_live_pulse_health()
+        routines_snapshot = re_eng.list_routines()
+        today_str = routines_snapshot["date"]
+        calendar_today: list[dict[str, Any]] = []
+        try:
+            all_evts = ctx.proactive_engine.list_calendar_events()
+            calendar_today = [e for e in all_evts if str(e.get("start_iso") or "").startswith(today_str)]
+        except Exception:
+            pass
 
         overdue_items: list[dict[str, Any]] = []
         upcoming_items: list[dict[str, Any]] = []
@@ -511,6 +654,9 @@ def build_router(ctx: AppContext) -> APIRouter:
             "forecast_5d": forecast["days"],
             "service_health": pulse["state"],
             "suggested_next_action": suggested,
+            "routines_summary": routines_snapshot["summary"],
+            "routines": routines_snapshot["routines"],
+            "calendar_events_today": calendar_today,
         }
 
     return router

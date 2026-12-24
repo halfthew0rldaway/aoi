@@ -382,6 +382,20 @@ class PersonalOSEngine:
                     CREATE INDEX IF NOT EXISTS idx_dependencies_subject ON entity_dependencies(subject_id, status);
                     """
                 )
+                proj_cols = {
+                    str(row["name"])
+                    for row in conn.execute("PRAGMA table_info(projects)").fetchall()
+                }
+                for col, defn in {
+                    "category": "TEXT NOT NULL DEFAULT 'personal'",
+                    "target_date": "TEXT NOT NULL DEFAULT ''",
+                    "milestones_json": "TEXT NOT NULL DEFAULT '[]'",
+                    "notes": "TEXT NOT NULL DEFAULT ''",
+                    "linked_doc_refs_json": "TEXT NOT NULL DEFAULT '[]'",
+                    "progress_pct": "INTEGER NOT NULL DEFAULT 0",
+                }.items():
+                    if col not in proj_cols:
+                        conn.execute(f"ALTER TABLE projects ADD COLUMN {col} {defn}")
                 conn.commit()
                 self._schema_ready = True
             finally:
@@ -658,6 +672,12 @@ class PersonalOSEngine:
         summary: str = "",
         status: str = "active",
         next_actions: list[str] | None = None,
+        category: str | None = None,
+        target_date: str | None = None,
+        milestones: list[dict[str, Any]] | None = None,
+        notes: str | None = None,
+        linked_doc_refs: list[dict[str, Any]] | None = None,
+        progress_pct: int | None = None,
     ) -> dict[str, Any]:
         self.ensure_schema()
         pid = (project_id or re.sub(r"[^a-z0-9_-]+", "-", name.strip().lower()).strip("-") or f"proj-{uuid.uuid4().hex[:8]}")
@@ -671,11 +691,30 @@ class PersonalOSEngine:
                 actions = next_actions if next_actions is not None else (
                     _json_loads(existing["next_actions_json"], []) if existing else []
                 )
+                cat = str(category if category is not None else (existing["category"] if existing else "personal")).strip().lower()
+                if cat not in {"personal", "academic", "work"}:
+                    cat = "personal"
+                tdate = str(target_date if target_date is not None else (existing["target_date"] if existing else "")).strip()[:32]
+                ms_list = milestones if milestones is not None else (
+                    _json_loads(existing["milestones_json"], []) if existing else []
+                )
+                p_notes = str(notes if notes is not None else (existing["notes"] if existing else "")).strip()[:2000]
+                docs_list = linked_doc_refs if linked_doc_refs is not None else (
+                    _json_loads(existing["linked_doc_refs_json"], []) if existing else []
+                )
+                if progress_pct is not None:
+                    prog = max(0, min(100, int(progress_pct)))
+                elif ms_list:
+                    done_ms = sum(1 for m in ms_list if isinstance(m, dict) and m.get("done"))
+                    prog = int(round((done_ms / len(ms_list)) * 100))
+                else:
+                    prog = int(existing["progress_pct"]) if existing else 0
                 conn.execute(
                     """
                     INSERT INTO projects
-                        (id, name, repo_path, branch, summary, status, decisions_json, next_actions_json, last_handoff_json, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        (id, name, repo_path, branch, summary, status, decisions_json, next_actions_json, last_handoff_json,
+                         category, target_date, milestones_json, notes, linked_doc_refs_json, progress_pct, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(id) DO UPDATE SET
                         name = excluded.name,
                         repo_path = CASE WHEN excluded.repo_path != '' THEN excluded.repo_path ELSE projects.repo_path END,
@@ -683,15 +722,47 @@ class PersonalOSEngine:
                         summary = CASE WHEN excluded.summary != '' THEN excluded.summary ELSE projects.summary END,
                         status = excluded.status,
                         next_actions_json = excluded.next_actions_json,
+                        category = excluded.category,
+                        target_date = excluded.target_date,
+                        milestones_json = excluded.milestones_json,
+                        notes = excluded.notes,
+                        linked_doc_refs_json = excluded.linked_doc_refs_json,
+                        progress_pct = excluded.progress_pct,
                         updated_at = excluded.updated_at
                     """,
-                    (pid, name.strip(), repo_path, branch, summary, status, _json_dumps(decisions), _json_dumps(actions), _json_dumps(handoff), now),
+                    (
+                        pid, name.strip(), repo_path, branch, summary, status,
+                        _json_dumps(decisions), _json_dumps(actions), _json_dumps(handoff),
+                        cat, tdate, _json_dumps(ms_list), p_notes, _json_dumps(docs_list), prog, now,
+                    ),
                 )
                 conn.commit()
             finally:
                 conn.close()
         self.record_timeline_event("project_updated", "dev", f"Project updated: {name}", summary[:160], source="project_intel")
         return self.get_project(pid) or {"id": pid, "name": name}
+
+    def delete_project(self, project_id: str) -> bool:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+                conn.commit()
+                return cur.rowcount > 0
+            finally:
+                conn.close()
+
+    def delete_goal(self, goal_id: str) -> bool:
+        self.ensure_schema()
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute("DELETE FROM goals WHERE id = ?", (goal_id,))
+                conn.commit()
+                return cur.rowcount > 0
+            finally:
+                conn.close()
 
     def record_project_decision(self, project_id: str, decision: str, rationale: str = "") -> dict[str, Any]:
         self.ensure_schema()
@@ -761,6 +832,12 @@ class PersonalOSEngine:
             "branch": row["branch"],
             "summary": row["summary"],
             "status": row["status"],
+            "category": row["category"] if "category" in row.keys() else "personal",
+            "target_date": row["target_date"] if "target_date" in row.keys() else "",
+            "milestones": _json_loads(row["milestones_json"], []) if "milestones_json" in row.keys() else [],
+            "notes": row["notes"] if "notes" in row.keys() else "",
+            "linked_doc_refs": _json_loads(row["linked_doc_refs_json"], []) if "linked_doc_refs_json" in row.keys() else [],
+            "progress_pct": int(row["progress_pct"]) if "progress_pct" in row.keys() else 0,
             "decisions": _json_loads(row["decisions_json"], []),
             "next_actions": _json_loads(row["next_actions_json"], []),
             "last_handoff": _json_loads(row["last_handoff_json"], {}),
@@ -783,6 +860,12 @@ class PersonalOSEngine:
                 "branch": r["branch"],
                 "summary": r["summary"],
                 "status": r["status"],
+                "category": r["category"] if "category" in r.keys() else "personal",
+                "target_date": r["target_date"] if "target_date" in r.keys() else "",
+                "milestones": _json_loads(r["milestones_json"], []) if "milestones_json" in r.keys() else [],
+                "notes": r["notes"] if "notes" in r.keys() else "",
+                "linked_doc_refs": _json_loads(r["linked_doc_refs_json"], []) if "linked_doc_refs_json" in r.keys() else [],
+                "progress_pct": int(r["progress_pct"]) if "progress_pct" in r.keys() else 0,
                 "decisions": _json_loads(r["decisions_json"], []),
                 "next_actions": _json_loads(r["next_actions_json"], []),
                 "last_handoff": _json_loads(r["last_handoff_json"], {}),

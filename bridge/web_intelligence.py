@@ -1872,6 +1872,7 @@ class WebIntelligenceEngine:
         now_ts = time.time()
         url_prefixes = (
             "https://api.open-meteo.com/v1/forecast%",
+            "https://api.met.no/weatherapi/locationforecast%",
             "https://api.bmkg.go.id/publik/prakiraan-cuaca%",
             "https://www.bmkg.go.id/alerts/nowcast%",
         )
@@ -1894,6 +1895,8 @@ class WebIntelligenceEngine:
             url = str(row["url"])
             if url.startswith("https://api.open-meteo.com/"):
                 source = "Open-Meteo"
+            elif url.startswith("https://api.met.no/"):
+                source = "MET Norway"
             elif "/alerts/nowcast" in url:
                 source = "BMKG CAP Nowcast"
             else:

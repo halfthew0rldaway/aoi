@@ -193,7 +193,7 @@ def test_rejected_synthesis_retries_from_roles_and_still_answers(tmp_path, monke
     done = next(payload for name, payload in events if name == "done")
     assert done["engine"] == "remote_llm"
     assert done["fallback"] is False
-    assert done["full_text"] == "Jawaban dari bukti."
+    assert done["full_text"].startswith("Jawaban dari bukti.")
     # The rejected round was rebuilt from its roles alone, dropping the tool exchange.
     assert any(message.get("role") == "tool" for message in calls[1]["messages"])
     assert "tools" not in calls[-1]

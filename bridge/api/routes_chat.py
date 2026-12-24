@@ -421,6 +421,109 @@ def build_router(ctx: AppContext) -> APIRouter:
     async def get_chat_threads(limit: int | None = Query(default=None, ge=1)) -> dict[str, Any]:
         return {"ok": True, "threads": ops_engine.list_chat_threads(limit=limit)}
 
+    @router.get("/api/chat/threads/stream", dependencies=[Depends(require_auth)])
+    async def stream_chat_thread_events(
+        request: Request,
+        since_seq: int | None = Query(default=None, ge=0),
+        last_event_id: str | None = Header(default=None, alias="Last-Event-ID"),
+        heartbeat_sec: float = Query(default=25.0, ge=1.0, le=120.0),
+        max_events: int | None = Query(default=None, ge=1, le=200),
+    ) -> StreamingResponse:
+        """Real-time cross-surface chat thread synchronization stream (SSE)."""
+        header_seq = (
+            int(str(last_event_id).strip())
+            if (last_event_id and str(last_event_id).strip().isdigit())
+            else None
+        )
+        if header_seq is not None and (since_seq is None or since_seq == 0):
+            cursor = header_seq
+        elif since_seq is not None:
+            cursor = int(since_seq)
+        else:
+            cursor = ops_engine.get_latest_chat_event_seq()
+
+        loop = asyncio.get_running_loop()
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=128)
+
+        def _on_ev(ev: dict[str, Any]) -> None:
+            def _push() -> None:
+                if queue.full():
+                    try:
+                        queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        pass
+                try:
+                    queue.put_nowait(ev)
+                except asyncio.QueueFull:
+                    pass
+
+            try:
+                loop.call_soon_threadsafe(_push)
+            except RuntimeError:
+                pass
+
+        def _fmt(event_name: str, data: dict[str, Any], seq: int | None = None) -> str:
+            lines: list[str] = []
+            if seq is not None and seq > 0:
+                lines.append(f"id: {seq}")
+            lines.append(f"event: {event_name}")
+            lines.append(f"data: {json.dumps(data, ensure_ascii=False, default=str)}")
+            return "\n".join(lines) + "\n\n"
+
+        async def _gen() -> AsyncIterator[str]:
+            sent = 0
+            last_seq = cursor
+            unsub = ops_engine.subscribe_chat_events(_on_ev)
+            try:
+                missed = ops_engine.list_chat_events_since(since_seq=cursor, limit=100)
+                yield _fmt(
+                    "sync_ready",
+                    {
+                        "ok": True,
+                        "since_seq": cursor,
+                        "replayed_count": len(missed),
+                        "latest_seq": ops_engine.get_latest_chat_event_seq(),
+                    },
+                )
+                for ev in missed:
+                    seq = int(ev.get("seq") or 0)
+                    if seq <= last_seq:
+                        continue
+                    last_seq = seq
+                    yield _fmt(str(ev.get("event_type") or "thread_updated"), ev, seq=seq)
+                    sent += 1
+                    if max_events is not None and sent >= max_events:
+                        return
+                while True:
+                    if await request.is_disconnected():
+                        break
+                    try:
+                        ev = await asyncio.wait_for(queue.get(), timeout=heartbeat_sec)
+                    except asyncio.TimeoutError:
+                        yield _fmt("heartbeat", {"latest_seq": ops_engine.get_latest_chat_event_seq()})
+                        continue
+                    seq = int(ev.get("seq") or 0)
+                    if seq and seq <= last_seq:
+                        continue
+                    if seq:
+                        last_seq = seq
+                    yield _fmt(str(ev.get("event_type") or "thread_updated"), ev, seq=seq or None)
+                    sent += 1
+                    if max_events is not None and sent >= max_events:
+                        return
+            finally:
+                unsub()
+
+        return StreamingResponse(
+            _gen(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache, no-transform",
+                "Connection": "keep-alive",
+                "X-Accel-Buffering": "no",
+            },
+        )
+
     @router.get("/api/chat/threads/{thread_id}")
     async def get_chat_thread_by_id(thread_id: str) -> dict[str, Any]:
         thread = ops_engine.get_chat_thread(thread_id)

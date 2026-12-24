@@ -23,12 +23,22 @@ export interface PocketDockPanelProps {
 type TaskFilter = "all" | "todo" | "done";
 
 function parseTags(serializedTags: string): string[] {
-  try {
-    const parsed = JSON.parse(serializedTags) as unknown;
-    return Array.isArray(parsed) ? parsed.map((tag) => humanizeSlug(String(tag))) : [];
-  } catch {
-    return [];
+  const raw = String(serializedTags || "").trim();
+  if (!raw) return [];
+  if (raw.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        return parsed.map((tag) => humanizeSlug(String(tag))).filter(Boolean);
+      }
+    } catch {
+      // Fall through to contract v2 newline-delimited format
+    }
   }
+  return raw
+    .split(/\r?\n/)
+    .map((tag) => humanizeSlug(tag.trim()))
+    .filter(Boolean);
 }
 
 export function PocketDockPanel({

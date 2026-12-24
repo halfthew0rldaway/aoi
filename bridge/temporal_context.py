@@ -493,6 +493,46 @@ def resolve_time_window(
         e_dt = datetime(yday.year, yday.month, yday.day, 23, 59, tzinfo=tz)
         return _pack(s_dt, e_dt, "past", "yesterday", "historical_observation")
 
+    if re.search(r"\b(besok\s+pagi|tomorrow\s+morning)\b", low):
+        tmr = current.date() + timedelta(days=1)
+        return _pack(
+            datetime(tmr.year, tmr.month, tmr.day, 5, 0, tzinfo=tz),
+            datetime(tmr.year, tmr.month, tmr.day, 11, 0, tzinfo=tz),
+            "future",
+            "tomorrow_morning",
+            "forecast",
+        )
+
+    if re.search(r"\b(besok\s+siang|tomorrow\s+(?:noon|midday))\b", low):
+        tmr = current.date() + timedelta(days=1)
+        return _pack(
+            datetime(tmr.year, tmr.month, tmr.day, 11, 0, tzinfo=tz),
+            datetime(tmr.year, tmr.month, tmr.day, 15, 0, tzinfo=tz),
+            "future",
+            "tomorrow_midday",
+            "forecast",
+        )
+
+    if re.search(r"\b(besok\s+sore|tomorrow\s+afternoon)\b", low):
+        tmr = current.date() + timedelta(days=1)
+        return _pack(
+            datetime(tmr.year, tmr.month, tmr.day, 15, 0, tzinfo=tz),
+            datetime(tmr.year, tmr.month, tmr.day, 18, 30, tzinfo=tz),
+            "future",
+            "tomorrow_afternoon",
+            "forecast",
+        )
+
+    if re.search(r"\b(besok\s+(?:malam|malem)|tomorrow\s+(?:night|evening))\b", low):
+        tmr = current.date() + timedelta(days=1)
+        return _pack(
+            datetime(tmr.year, tmr.month, tmr.day, 18, 0, tzinfo=tz),
+            datetime(tmr.year, tmr.month, tmr.day, 23, 59, tzinfo=tz),
+            "future",
+            "tomorrow_night",
+            "forecast",
+        )
+
     if re.search(r"\b(besok|tomorrow)\b", low):
         tmr = current.date() + timedelta(days=1)
         s_dt = datetime(tmr.year, tmr.month, tmr.day, 0, 0, tzinfo=tz)
@@ -505,12 +545,73 @@ def resolve_time_window(
         e_dt = datetime(d2.year, d2.month, d2.day, 23, 59, tzinfo=tz)
         return _pack(s_dt, e_dt, "future", "day_after_tomorrow", "forecast")
 
-    if re.search(r"\b(malam ini|tonight)\b", low):
+    if re.search(r"\b(akhir\s+pekan|weekend|this\s+weekend)\b", low):
+        days_until_sat = (5 - current.weekday()) % 7
+        sat = current.date() + timedelta(days=days_until_sat)
+        sun = sat + timedelta(days=1)
+        s_dt = max(current, datetime(sat.year, sat.month, sat.day, 0, 0, tzinfo=tz))
+        e_dt = datetime(sun.year, sun.month, sun.day, 23, 59, tzinfo=tz)
+        return _pack(s_dt, e_dt, "future", "weekend", "forecast")
+
+    if re.search(r"\b(setelah\s+magh?rib|abis\s+magh?rib|habis\s+magh?rib|ba'?da\s+magh?rib)\b", low):
+        s_dt = max(current, datetime(current.year, current.month, current.day, 18, 0, tzinfo=tz))
+        e_dt = datetime(current.year, current.month, current.day, 21, 0, tzinfo=tz)
+        if e_dt <= current:
+            tmr = current.date() + timedelta(days=1)
+            s_dt = datetime(tmr.year, tmr.month, tmr.day, 18, 0, tzinfo=tz)
+            e_dt = datetime(tmr.year, tmr.month, tmr.day, 21, 0, tzinfo=tz)
+        return _pack(s_dt, e_dt, "future", "after_maghrib", "forecast")
+
+    if re.search(r"\b(dini\s+hari|early\s+morning|subuh)\b", low):
+        target_d = current.date() if current.hour < 5 else (current.date() + timedelta(days=1))
+        s_dt = max(current, datetime(target_d.year, target_d.month, target_d.day, 0, 0, tzinfo=tz))
+        e_dt = datetime(target_d.year, target_d.month, target_d.day, 5, 0, tzinfo=tz)
+        return _pack(s_dt, e_dt, "future", "dini_hari", "forecast")
+
+    if re.search(r"\b(nanti\s+siang|siang\s+ini|this\s+(?:noon|midday))\b", low):
+        s_dt = max(current, datetime(current.year, current.month, current.day, 11, 0, tzinfo=tz))
+        e_dt = datetime(current.year, current.month, current.day, 15, 0, tzinfo=tz)
+        if e_dt > current:
+            return _pack(s_dt, e_dt, "future", "midday", "forecast")
+
+    if re.search(r"\b(sore\s+ini|nanti\s+sore|this\s+afternoon)\b", low):
+        s_dt = max(current, datetime(current.year, current.month, current.day, 15, 0, tzinfo=tz))
+        e_dt = datetime(current.year, current.month, current.day, 18, 30, tzinfo=tz)
+        if e_dt > current:
+            return _pack(s_dt, e_dt, "future", "afternoon", "forecast")
+
+    if re.search(r"\b(malam\s+ini|nanti\s+malam|nanti\s+malem|tonight|this\s+evening)\b", low):
         s_dt = max(current, datetime(current.year, current.month, current.day, 18, 0, tzinfo=tz))
         e_dt = datetime(current.year, current.month, current.day, 23, 59, tzinfo=tz)
         if e_dt <= current:
             e_dt = current + timedelta(hours=6)
         return _pack(s_dt, e_dt, "future", "tonight", "forecast")
+
+    # Explicit clock hour expression: e.g. "jam 6", "jam 18.00", "pukul 19:30", "at 6 pm"
+    hm = re.search(r"\b(?:jam|pukul|at|sekitar)\s*(\d{1,2})(?:[:.](\d{2}))?\s*(pagi|siang|sore|malam|malem|am|pm)?\b", low)
+    if hm:
+        hr = int(hm.group(1))
+        mn = int(hm.group(2) or 0)
+        mer = (hm.group(3) or "").lower()
+        if 0 <= hr <= 23 and 0 <= mn <= 59:
+            if mer in {"sore", "malam", "malem", "pm"} and 1 <= hr < 12:
+                hr += 12
+            elif mer == "siang" and 1 <= hr <= 4:
+                hr += 12
+            elif mer == "am" and hr == 12:
+                hr = 0
+            elif not mer and 1 <= hr <= 11:
+                # Smart AM/PM disambiguation against current local hour:
+                # If morning slot already passed today and evening slot (hr+12) is upcoming, choose evening.
+                candidate_am = datetime(current.year, current.month, current.day, hr, mn, tzinfo=tz)
+                candidate_pm = datetime(current.year, current.month, current.day, hr + 12, mn, tzinfo=tz)
+                if candidate_am < current and candidate_pm >= current:
+                    hr += 12
+            s_dt = datetime(current.year, current.month, current.day, hr, mn, tzinfo=tz)
+            e_dt = s_dt + timedelta(hours=2)
+            rel = "future" if e_dt >= current else "past"
+            if rel == "future":
+                return _pack(s_dt, e_dt, "future", hm.group(0), "forecast")
 
     return None
 

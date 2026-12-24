@@ -77,6 +77,9 @@ export interface EditorialWeatherLocationCard {
   name: string;
   display_name: string;
   precision?: string;
+  broader_fallback?: boolean;
+  resolution_source?: string | null;
+  resolution_explanation?: string | null;
   role?: "origin" | "corridor" | "destination" | "point";
   timezone?: string;
   timezone_label?: string;
@@ -89,6 +92,7 @@ export interface EditorialWeatherLocationCard {
   feels_like_c?: number | null;
   humidity_pct?: number | null;
   wind_kmh?: number | null;
+  visibility_m?: number | null;
   precip_mm?: number | null;
   rain_prob_pct?: number | null;
   peak_hour?: string | null;
@@ -112,6 +116,26 @@ export interface EditorialWeatherLocationCard {
   error?: string | null;
   candidates?: Array<{ label: string; note?: string }>;
 }
+
+export interface EditorialWeatherDiagnostics {
+  failure_stage?: string | null;
+  error_code?: string | null;
+  provider?: string | null;
+  canonical_location?: string | null;
+  original_location?: string | null;
+  retryable?: boolean;
+  fallback_attempts?: string[];
+  safe_explanation?: string | null;
+}
+
+export type WeatherResultState =
+  | "available"
+  | "partial"
+  | "stale"
+  | "unavailable"
+  | "ambiguous_location"
+  | "provider_error"
+  | "invalid_response";
 
 export interface EditorialWeatherRecommendation {
   id: string;
@@ -141,6 +165,7 @@ export interface EditorialWeatherBlock {
   type: "editorial_weather";
   version?: number;
   intent?: string;
+  result_state?: WeatherResultState;
   language?: "id" | "en";
   unit_system?: "metric" | "imperial";
   temp_unit?: "°C" | "°F";
@@ -152,6 +177,8 @@ export interface EditorialWeatherBlock {
   route_label?: string | null;
   window_label?: string | null;
   traffic_note?: string | null;
+  coverage_note?: string | null;
+  diagnostics?: EditorialWeatherDiagnostics | null;
   tone?: WeatherTone;
   lead_location_id?: string | null;
   reconciliation?: EditorialWeatherReconciliation | null;
@@ -441,7 +468,23 @@ export function EditorialWeatherCard({
 
   const activeLoc =
     locations.find((l) => l.id === selectedLocId) ?? locations[0] ?? null;
-  const heroTone: WeatherTone = activeLoc?.tone ?? block.tone ?? "neutral";
+  const resultState: WeatherResultState =
+    block.result_state ??
+    (activeLoc && activeLoc.ok === false
+      ? "unavailable"
+      : "available");
+  const isUnavailable =
+    resultState === "unavailable" ||
+    resultState === "provider_error" ||
+    resultState === "invalid_response" ||
+    resultState === "ambiguous_location" ||
+    (activeLoc != null &&
+      activeLoc.ok === false &&
+      activeLoc.temp_c == null &&
+      (activeLoc.timeline?.length ?? 0) === 0);
+  const isStale = resultState === "stale";
+  const isBroaderArea = Boolean(activeLoc?.broader_fallback || activeLoc?.precision === "broader_area_fallback");
+  const heroTone: WeatherTone = isUnavailable ? "risk" : (activeLoc?.tone ?? block.tone ?? "neutral");
   const theme = TONE_THEME[heroTone] ?? TONE_THEME.neutral;
   const reconciliation = activeLoc?.reconciliation ?? block.reconciliation ?? null;
 
@@ -512,6 +555,24 @@ export function EditorialWeatherCard({
                   <span>{block.window_label}</span>
                 </span>
               )}
+              {isStale && (
+                <span
+                  data-testid="weather-stale-badge"
+                  className="inline-flex items-center gap-1 rounded-md border border-[#F04432]/70 bg-[#F04432]/15 px-2 py-0.5 font-display text-[10px] font-bold uppercase tracking-[0.06em] text-[#F04432]"
+                >
+                  <AlertTriangle className="size-3" strokeWidth={2.2} />
+                  <span>{lang === "id" ? "Data Cache Lama (Stale)" : "Stale Cached Data"}</span>
+                </span>
+              )}
+              {isBroaderArea && (
+                <span
+                  data-testid="weather-broader-area-badge"
+                  className="inline-flex items-center gap-1 rounded-md border border-[#FFD400] bg-[#FFD400]/20 px-2 py-0.5 font-display text-[10px] font-bold text-[var(--text-primary)]"
+                >
+                  <Info className="size-3" strokeWidth={2.2} />
+                  <span>{lang === "id" ? "Perkiraan Area Lebih Luas" : "Broader Area Approximation"}</span>
+                </span>
+              )}
             </div>
 
             <h2 className="font-editorial text-[29px] leading-[1.06] tracking-[-0.015em] text-[var(--text-primary)] sm:text-[34px]">
@@ -526,13 +587,21 @@ export function EditorialWeatherCard({
           </div>
 
           {activeLoc && (
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1 text-[12px] text-[var(--text-secondary)]">
-              <span className="inline-flex items-center gap-1 font-display font-semibold text-[var(--text-primary)]">
-                <MapPin className="size-3.5 text-[#F04432]" strokeWidth={2.2} />
-                <span>{activeLoc.name}</span>
+            <div className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1.5 pt-1 text-[12px] text-[var(--text-secondary)]">
+              <span
+                className="inline-flex min-w-0 max-w-full items-center gap-1 font-display font-semibold text-[var(--text-primary)]"
+                title={activeLoc.display_name || activeLoc.name}
+              >
+                <MapPin className="size-3.5 shrink-0 text-[#F04432]" strokeWidth={2.2} />
+                <span className="truncate">{activeLoc.name}</span>
               </span>
-              <span className="font-sans">{activeLoc.condition}</span>
-              {activeLoc.rain_risk?.short_label && activeLoc.rain_risk.level !== "unknown" && (
+              {activeLoc.display_name && activeLoc.display_name !== activeLoc.name && (
+                <span className="truncate font-sans text-[11.5px] text-[var(--text-muted)]" title={activeLoc.display_name}>
+                  {activeLoc.display_name}
+                </span>
+              )}
+              {!isUnavailable && <span className="font-sans">{activeLoc.condition}</span>}
+              {!isUnavailable && activeLoc.rain_risk?.short_label && activeLoc.rain_risk.level !== "unknown" && (
                 <span
                   className="inline-flex items-center gap-1 rounded-full border border-[var(--memphis-ink-border)] px-2 py-0.5 font-display text-[10.5px] font-semibold"
                   style={{ backgroundColor: theme.chipBg, color: theme.chipText }}
@@ -566,27 +635,76 @@ export function EditorialWeatherCard({
             className="pointer-events-none absolute -right-4 -top-4 size-12 rounded-full border-2 border-[#FFD400]/55"
           />
           <div className="relative z-10 rounded-xl border-2 border-[#171717] bg-[#FFFDF7] p-2.5 shadow-[3px_3px_0_#171717]">
-            <MemphisWeatherGlyph kind={activeLoc?.icon_kind ?? "partly_cloudy"} size={56} onLightPlaque />
+            {isUnavailable ? (
+              <AlertTriangle className="size-12 text-[#F04432]" strokeWidth={2.2} aria-hidden="true" />
+            ) : (
+              <MemphisWeatherGlyph kind={activeLoc?.icon_kind ?? "partly_cloudy"} size={56} onLightPlaque />
+            )}
           </div>
           <div className="relative z-10 text-right sm:text-center">
             <div className="font-mono-tabular text-[40px] font-bold leading-none tracking-[-0.04em] sm:text-[44px]">
-              {activeLoc?.temp_c != null ? formatTemp(activeLoc.temp_c, "°", unitSystem) : "—"}
+              {!isUnavailable && activeLoc?.temp_c != null ? formatTemp(activeLoc.temp_c, "°", unitSystem) : "—"}
             </div>
             <div className="mt-1 font-display text-[12px] font-semibold opacity-95">
-              {activeLoc?.feels_like_c != null
-                ? lang === "id"
-                  ? `Terasa ${formatTemp(activeLoc.feels_like_c, tempUnit, unitSystem)}`
-                  : `Feels ${formatTemp(activeLoc.feels_like_c, tempUnit, unitSystem)}`
-                : activeLoc?.error
-                  ? activeLoc.error
-                  : activeLoc?.condition ?? ""}
+              {isUnavailable
+                ? (lang === "id" ? "Data tidak tersedia" : "Data unavailable")
+                : activeLoc?.feels_like_c != null
+                  ? lang === "id"
+                    ? `Terasa ${formatTemp(activeLoc.feels_like_c, tempUnit, unitSystem)}`
+                    : `Feels ${formatTemp(activeLoc.feels_like_c, tempUnit, unitSystem)}`
+                  : activeLoc?.error
+                    ? activeLoc.error
+                    : activeLoc?.condition ?? ""}
             </div>
           </div>
         </div>
       </div>
 
-      {/* B. Balanced Weather Overview Metrics (omits completely unavailable cells) */}
-      {activeLoc && (() => {
+      {/* Explicit Unavailable / Error / Coverage Banner */}
+      {(isUnavailable || block.coverage_note) && (
+        <div
+          data-testid={isUnavailable ? "weather-unavailable-banner" : "weather-coverage-banner"}
+          className={cn(
+            "flex items-start gap-2.5 border-b border-[var(--border-subtle)] px-4 py-3 text-[12px]",
+            isUnavailable
+              ? "bg-[#F04432]/10 text-[var(--text-primary)]"
+              : "bg-[#FFD400]/12 text-[var(--text-secondary)]",
+          )}
+        >
+          {isUnavailable ? (
+            <AlertTriangle className="mt-0.5 size-4 shrink-0 text-[#F04432]" strokeWidth={2.2} />
+          ) : (
+            <Info className="mt-0.5 size-4 shrink-0 text-[#B38600]" strokeWidth={2.2} />
+          )}
+          <div className="min-w-0 space-y-0.5">
+            <div className="font-display font-semibold text-[var(--text-primary)]">
+              {isUnavailable
+                ? (lang === "id" ? "Prakiraan live belum tersedia" : "Live forecast unavailable")
+                : (lang === "id" ? "Catatan cakupan lokasi" : "Location coverage note")}
+            </div>
+            <p className="font-sans leading-relaxed text-[var(--text-secondary)]">
+              {isUnavailable
+                ? (block.diagnostics?.safe_explanation || activeLoc?.error || block.summary)
+                : block.coverage_note}
+            </p>
+            {isUnavailable && block.diagnostics?.failure_stage && (
+              <div className="font-mono text-[10.5px] text-[var(--text-muted)]">
+                {lang === "id" ? "Tahap: " : "Stage: "}
+                {block.diagnostics.failure_stage.replace(/_/g, " ")}
+                {block.diagnostics.error_code ? ` · ${block.diagnostics.error_code}` : ""}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* B. Balanced Weather Overview Metrics (strictly omitted when data is unavailable!) */}
+      {activeLoc && !isUnavailable && (() => {
+        const hasValidTrend = Boolean(
+          activeLoc.trend?.label &&
+            activeLoc.trend?.kind !== "unavailable" &&
+            (activeLoc.timeline?.length ?? 0) >= 2,
+        );
         const metricCards = [
           activeLoc.rain_prob_pct != null || activeLoc.precip_mm != null
             ? {
@@ -623,7 +741,7 @@ export function EditorialWeatherCard({
                     : lang === "id" ? "Tenang–ringan" : "Calm to light",
               }
             : null,
-          activeLoc.trend?.label || activeLoc.peak_hour
+          hasValidTrend || activeLoc.peak_hour
             ? {
                 key: "trend",
                 icon: <Thermometer className="size-3" strokeWidth={2} />,
@@ -631,7 +749,7 @@ export function EditorialWeatherCard({
                 value: (
                   <span className="inline-flex items-center gap-1 font-display text-[15px] font-bold text-[var(--text-primary)]">
                     <TrendIcon kind={activeLoc.trend?.kind} />
-                    <span>{activeLoc.trend?.label || (lang === "id" ? "Stabil" : "Steady")}</span>
+                    <span>{activeLoc.trend?.label || (lang === "id" ? "Berubah" : "Shifting")}</span>
                   </span>
                 ),
                 sub: activeLoc.peak_hour

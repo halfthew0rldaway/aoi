@@ -44,10 +44,11 @@ _FOLLOWUP_PATTERNS = re.compile(
     r"(?:^\s*(?:kalau|kalo|gimana\s+kalau|bagaimana\s+kalau|what\s+if|how\s+about)\b|"
     r"\bbandingin\b|\bbandingkan\b|\bcompare\b|"
     r"\b(?:cek|lihat|check|fokus|tampilkan|show)\s+[a-z0-9\s.'-]{2,40}\s+(?:aja|saja|only)\b|"
-    r"\b(?:yang\s+(?:pertama|kedua|ketiga|keempat|terakhir|tadi)|lokasi\s+(?:itu|yang\s+tadi)|tempat\s+itu|ganti\s+tujuan|change\s+destination)\b|"
-    r"\b(?:reda|berhenti|awet|lama|clear\s+up|stop\s+raining)\b|"
-    r"\b(?:naik\s+motor|pake\s+motor|pakai\s+motor|ride|motorbike|car|mobil|jalan\s+kaki|walk)\b|"
-    r"^\s*(?:jam|pukul|at)\s*\d{1,2}(?:[:.]\d{2})?\s*\??\s*$)",
+    r"\b(?:yang\s+(?:pertama|kedua|ketiga|keempat|terakhir|tadi)|lokasi\s+(?:itu|yang\s+(?:tadi|sama))|tempat\s+(?:itu|yang\s+sama)|di\s+lokasi\s+yang\s+sama|ganti\s+tujuan|change\s+destination)\b|"
+    r"\b(?:reda|berhenti|awet|lama|sampai\s+jam\s+berapa|clear\s+up|stop\s+raining)\b|"
+    r"\b(?:naik\s+motor|pake\s+motor|pakai\s+motor|jas\s+hujan|raincoat|ride|motorbike|car|mobil|jalan\s+kaki|walk)\b|"
+    r"\b(?:nanti\s+(?:malam|malem|sore|siang)|malam\s+ini|sore\s+ini|besok\s+(?:pagi|siang|sore|malam)?|update\s+cuaca(?:nya)?|sekarang\s+masih|masih\s+sama\s+kayak)\b|"
+    r"^\s*(?:jam|pukul|at)\s*\d{1,2}(?:[:.]\d{2})?(?:\s*(?:pagi|siang|sore|malam|malem|am|pm))?\s*(?:hujan\s+gak|aman\s+gak|gimana)?\s*\??\s*$)",
     re.IGNORECASE,
 )
 
@@ -493,10 +494,159 @@ def is_weather_context_fresh(
     return (current - newest) <= timedelta(minutes=max(1, max_age_minutes))
 
 
+def extract_weather_session_state(messages: list[dict[str, Any]] | None) -> dict[str, Any] | None:
+    """Extract canonical multi-turn weather session state from recent conversation turns."""
+    block = extract_recent_weather_context(messages)
+    if isinstance(block, dict):
+        embedded = block.get("weather_context")
+        if isinstance(embedded, dict) and (embedded.get("active_location") or embedded.get("origin")):
+            return {
+                **embedded,
+                "block": block,
+                "has_usable_snapshot": bool(
+                    block.get("result_state") not in {"unavailable", "provider_error", "invalid_response", "ambiguous_location"}
+                    and any(
+                        isinstance(l, dict) and l.get("ok") is not False and (l.get("temp_c") is not None or l.get("timeline"))
+                        for l in (block.get("locations") or [])
+                    )
+                ),
+            }
+        locs = [l for l in (block.get("locations") or []) if isinstance(l, dict)]
+        lead_id = str(block.get("lead_location_id") or "")
+        lead = next((l for l in locs if str(l.get("id") or "") == lead_id), locs[0] if locs else None)
+        route_label = str(block.get("route_label") or "")
+        origin, destination = None, None
+        if "→" in route_label:
+            origin, destination = [p.strip() for p in route_label.split("→", 1)]
+        if lead or origin:
+            return {
+                "active_location": (lead.get("display_name") or lead.get("name")) if lead else None,
+                "resolved_location_id": lead.get("id") if lead else None,
+                "resolved_display": lead.get("display_name") if lead else None,
+                "active_date": datetime.now(WIB).date().isoformat(),
+                "timezone": (lead.get("timezone") if lead else None) or "Asia/Jakarta",
+                "requested_window": block.get("window_label"),
+                "origin": origin,
+                "destination": destination,
+                "travel_mode": None,
+                "last_intent": block.get("intent"),
+                "block": block,
+                "has_usable_snapshot": bool(
+                    lead and lead.get("ok") is not False and (lead.get("temp_c") is not None or lead.get("timeline"))
+                ),
+            }
+    return None
+
+
+def analyze_rain_timeline(
+    timeline: list[dict[str, Any]],
+    *,
+    current_precip_mm: float | None = None,
+    current_condition: Any = None,
+    lang: str = "id",
+    tz_label: str = "WIB",
+) -> dict[str, Any]:
+    """Deterministic rain onset, cessation, intensity, and dry-window analysis."""
+    currently_raining = bool(
+        (current_precip_mm is not None and current_precip_mm >= 0.2)
+        or _is_rain_signal_text(current_condition)
+    )
+    if not timeline:
+        return {
+            "has_hourly_data": False,
+            "currently_raining": currently_raining,
+            "onset_hour": None,
+            "easing_hour": None,
+            "dry_window_start": None,
+            "dry_window_hours": 0,
+            "intensity_trend": "unknown",
+            "precision_note": (
+                "Data prakiraan per jam belum tersedia untuk menilai kapan hujan mulai atau mereda."
+                if lang == "id"
+                else "Hourly forecast intervals are unavailable to assess rain onset or easing."
+            ),
+        }
+
+    wet_flags = [
+        bool((t.get("rain_prob_pct") is not None and float(t["rain_prob_pct"]) >= 45)
+             or (t.get("precip_mm") is not None and float(t["precip_mm"]) >= 0.3)
+             or _is_rain_signal_text(t.get("condition")))
+        for t in timeline
+    ]
+    onset_idx = next((i for i, w in enumerate(wet_flags) if w), None)
+    easing_idx = None
+    if onset_idx is not None:
+        easing_idx = next(
+            (
+                i
+                for i in range(onset_idx + 1, len(timeline))
+                if not wet_flags[i]
+                and (timeline[i].get("rain_prob_pct") is None or float(timeline[i]["rain_prob_pct"]) < 40)
+                and (timeline[i].get("precip_mm") is None or float(timeline[i]["precip_mm"]) < 0.2)
+            ),
+            None,
+        )
+    elif currently_raining:
+        easing_idx = next(
+            (
+                i
+                for i in range(len(timeline))
+                if not wet_flags[i]
+                and (timeline[i].get("rain_prob_pct") is None or float(timeline[i]["rain_prob_pct"]) < 40)
+            ),
+            None,
+        )
+
+    # Longest consecutive dry interval
+    best_dry_start: str | None = None
+    best_dry_len = 0
+    cur_len = 0
+    cur_start: str | None = None
+    for idx, is_wet in enumerate(wet_flags):
+        if not is_wet:
+            if cur_len == 0:
+                cur_start = str(timeline[idx].get("hour") or "")
+            cur_len += 1
+            if cur_len > best_dry_len:
+                best_dry_len = cur_len
+                best_dry_start = cur_start
+        else:
+            cur_len = 0
+            cur_start = None
+
+    mms = [float(t["precip_mm"]) for t in timeline if t.get("precip_mm") is not None]
+    intensity_trend = "unknown"
+    if len(mms) >= 2:
+        first_m = sum(mms[: len(mms) // 2]) / max(1, len(mms) // 2)
+        second_m = sum(mms[len(mms) // 2 :]) / max(1, len(mms) - len(mms) // 2)
+        if second_m <= first_m - 0.5:
+            intensity_trend = "declining"
+        elif second_m >= first_m + 0.5:
+            intensity_trend = "intensifying"
+        else:
+            intensity_trend = "steady"
+
+    return {
+        "has_hourly_data": True,
+        "currently_raining": currently_raining,
+        "onset_hour": str(timeline[onset_idx].get("hour")) if onset_idx is not None else None,
+        "easing_hour": str(timeline[easing_idx].get("hour")) if easing_idx is not None else None,
+        "easing_prob_pct": timeline[easing_idx].get("rain_prob_pct") if easing_idx is not None else None,
+        "dry_window_start": best_dry_start,
+        "dry_window_hours": best_dry_len,
+        "intensity_trend": intensity_trend,
+        "precision_note": (
+            f"Analisis berbasis interval prakiraan per jam ({tz_label}), bukan waktu berhenti hujan per menit."
+            if lang == "id"
+            else f"Based on hourly forecast intervals ({tz_label}), not minute-level precipitation timing."
+        ),
+    }
+
+
 def detect_weather_followup(user_message: str, messages: list[dict[str, Any]] | None) -> bool:
     """True when the user is asking a short follow-up about a recent weather report."""
     raw = str(user_message or "").strip()
-    if not raw or len(raw) > 120:
+    if not raw or len(raw) > 140:
         return False
     ctx = extract_recent_weather_context(messages)
     if ctx is None:
@@ -586,9 +736,9 @@ def interpret_rain_risk(
 
 
 def detect_forecast_trend(timeline: list[dict[str, Any]], lang: str = "id") -> dict[str, Any]:
-    """Identify meaningful shifts across the hourly timeline without noise."""
+    """Identify meaningful shifts across the hourly timeline without fabricating 'Stabil' on empty data."""
     if len(timeline) < 2:
-        return {"kind": "steady", "label": "Stabil" if lang == "id" else "Steady", "detail": ""}
+        return {"kind": "unavailable", "label": "", "detail": ""}
 
     probs = [float(p["rain_prob_pct"]) for p in timeline if p.get("rain_prob_pct") is not None]
     temps = [float(p["temp_c"]) for p in timeline if p.get("temp_c") is not None]
@@ -786,16 +936,20 @@ def _build_source_detail_rows(
 ) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     wind_unit = "mph" if unit_system == "imperial" else "km/h"
-    for key in ("open_meteo", "bmkg"):
+    for key in ("open_meteo", "met_no", "bmkg"):
         p = providers.get(key)
         if not isinstance(p, dict):
             continue
-        is_om = key == "open_meteo"
-        name = "Open-Meteo" if is_om else "BMKG"
+        is_om = key in {"open_meteo", "met_no"}
+        name = "Open-Meteo" if key == "open_meteo" else ("MET Norway" if key == "met_no" else "BMKG")
         origin_label = (
             ("Model cuaca (bukan observasi stasiun)" if lang == "id" else "Model-derived (not station observation)")
-            if is_om
-            else ("Prakiraan resmi BMKG" if lang == "id" else "Official BMKG forecast")
+            if key == "open_meteo"
+            else (
+                ("Prakiraan cadangan MET Norway" if lang == "id" else "MET Norway fallback forecast")
+                if key == "met_no"
+                else ("Prakiraan resmi BMKG" if lang == "id" else "Official BMKG forecast")
+            )
         )
         ok = p.get("ok") is not False and bool(p.get("current") or p.get("hourly") or p.get("forecast"))
         retrieved_raw = p.get("retrieved_at")
@@ -904,9 +1058,11 @@ def _extract_location_card(
     display_name = _safe_text(loc.get("resolved") or req_label, 120)
     providers = item.get("providers") if isinstance(item.get("providers"), dict) else {}
     om = providers.get("open_meteo") if isinstance(providers.get("open_meteo"), dict) else None
+    met_no = providers.get("met_no") if isinstance(providers.get("met_no"), dict) else None
     bmkg = providers.get("bmkg") if isinstance(providers.get("bmkg"), dict) else None
-    om_cur = (om.get("current") if isinstance(om, dict) and isinstance(om.get("current"), dict) else {}) or {}
-    om_hourly = (om.get("hourly") if isinstance(om, dict) and isinstance(om.get("hourly"), list) else []) or []
+    primary_model = om if (isinstance(om, dict) and (om.get("usable") or om.get("current") or om.get("hourly"))) else (met_no if isinstance(met_no, dict) else om)
+    om_cur = (primary_model.get("current") if isinstance(primary_model, dict) and isinstance(primary_model.get("current"), dict) else {}) or {}
+    om_hourly = (primary_model.get("hourly") if isinstance(primary_model, dict) and isinstance(primary_model.get("hourly"), list) else []) or []
     bmkg_rows = (bmkg.get("forecast") if isinstance(bmkg, dict) and isinstance(bmkg.get("forecast"), list) else []) or []
 
     tz_name = (om.get("timezone") if isinstance(om, dict) else None) or loc.get("timezone") or (item.get("window") or {}).get("timezone") or "Asia/Jakarta"
@@ -1018,14 +1174,25 @@ def _extract_location_card(
     trend = detect_forecast_trend(timeline, lang=lang)
     icon_kind, tone = _condition_icon_and_tone(raw_cond, weather_code, max_prob, max_mm)
     reconciliation = reconcile_providers(
-        om,
+        primary_model,
         bmkg,
         item.get("provider_comparison") if isinstance(item.get("provider_comparison"), dict) else None,
         item.get("provider_disagreement"),
         lang=lang,
     )
+    if primary_model is met_no and isinstance(met_no, dict) and met_no.get("usable"):
+        reconciliation = {
+            "status": "fallback_provider",
+            "confidence_level": "moderate",
+            "label": "Cadangan MET Norway" if lang == "id" else "MET Norway fallback",
+            "summary": (
+                "Open-Meteo sedang tidak tersedia; prakiraan diambil dari sumber cadangan MET Norway."
+                if lang == "id"
+                else "Open-Meteo was unavailable; forecast retrieved from MET Norway fallback."
+            ),
+        }
     # Non-Indonesian location with only Open-Meteo should explain cleanly without claiming BMKG failed
-    if bmkg is None and om is not None and (om.get("ok") is not False) and str(loc.get("country_code") or "").upper() not in {"", "ID"}:
+    elif bmkg is None and om is not None and (om.get("ok") is not False) and str(loc.get("country_code") or "").upper() not in {"", "ID"}:
         reconciliation = {
             "status": "single_provider",
             "confidence_level": "moderate",
@@ -1037,29 +1204,45 @@ def _extract_location_card(
             ),
         }
     bmkg_first_cond = _localize_condition(bmkg_rows[0].get("condition"), lang) if bmkg_rows and bmkg_rows[0].get("condition") else ""
+    rain_analysis = analyze_rain_timeline(
+        timeline,
+        current_precip_mm=_as_num(om_cur.get("precipitation_mm")),
+        current_condition=om_cur.get("condition"),
+        lang=lang,
+        tz_label=tz_label,
+    )
+    card_ok = bool(item.get("ok", bool(providers))) and (
+        primary_temp is not None or bool(timeline) or bool(bmkg_rows)
+    )
+    visibility_m = _as_num(om_cur.get("visibility_m"))
 
     return {
         "id": re.sub(r"[^a-z0-9]+", "-", short_name.casefold()).strip("-") or "loc",
         "name": short_name,
         "display_name": display_name,
         "precision": loc.get("precision") or "geocoded",
+        "broader_fallback": bool(loc.get("broader_fallback")),
+        "resolution_source": loc.get("resolution_source"),
+        "resolution_explanation": _safe_text(loc.get("resolution_explanation") or "", 180) or None,
         "role": role,
         "timezone": tz_name,
         "timezone_label": tz_label,
         "country_code": loc.get("country_code"),
-        "condition": _localize_condition(raw_cond, lang) if raw_cond else (bmkg_first_cond or ("Kondisi belum tersedia" if lang == "id" else "Unavailable")),
+        "condition": _localize_condition(raw_cond, lang) if raw_cond else (bmkg_first_cond or ("Data belum tersedia" if lang == "id" else "Unavailable")),
         "bmkg_condition": bmkg_first_cond or None,
-        "icon_kind": icon_kind,
-        "tone": tone,
+        "icon_kind": icon_kind if card_ok else "cloudy",
+        "tone": tone if card_ok else "risk",
         "temp_c": round(primary_temp, 1) if primary_temp is not None else None,
         "feels_like_c": round(feels_like, 1) if feels_like is not None else None,
         "humidity_pct": round(humidity) if humidity is not None else None,
         "wind_kmh": round(wind, 1) if wind is not None else None,
+        "visibility_m": round(visibility_m) if visibility_m is not None else None,
         "precip_mm": round(max_mm, 2) if max_mm is not None else None,
         "rain_prob_pct": round(max_prob) if max_prob is not None else None,
         "peak_hour": peak_entry.get("hour") if peak_entry else None,
         "rain_risk": rain_risk,
-        "trend": trend,
+        "rain_analysis": rain_analysis,
+        "trend": trend if card_ok else {"kind": "unavailable", "label": "", "detail": ""},
         "timeline": timeline,
         "reconciliation": reconciliation,
         "source_details": _build_source_detail_rows(
@@ -1072,8 +1255,8 @@ def _extract_location_card(
             unit_system=unit_system,
         ),
         "is_highest_risk": False,
-        "ok": bool(item.get("ok", bool(providers))),
-        "error": _safe_text(item.get("error") or "", 140) if not providers and item.get("error") else None,
+        "ok": card_ok,
+        "error": _safe_text(item.get("error") or "", 180) if (not card_ok and item.get("error")) else None,
         "candidates": [
             {"label": _safe_text(c.get("label"), 100), "note": _safe_text(c.get("note"), 120)}
             for c in (item.get("candidates") or [])[:5]
@@ -1708,7 +1891,77 @@ def build_editorial_weather_report(result: dict[str, Any], user_message: str = "
 
     # Select lead card (highest rain risk on routes/comparisons)
     usable_cards = [c for c in cards if c.get("ok") or c.get("temp_c") is not None or c.get("timeline")]
-    lead_card = max(usable_cards or cards, key=_risk_score)
+    if not usable_cards:
+        # Honest unavailability — NEVER render a normal forecast or "Stabil" when all providers / location failed!
+        first_card = cards[0]
+        diag = result.get("diagnostics") if isinstance(result.get("diagnostics"), dict) else {}
+        err_text = _safe_text(
+            diag.get("safe_explanation") or result.get("error") or first_card.get("error")
+            or ("Data cuaca tidak tersedia dari penyedia saat ini." if lang == "id" else "Weather data is currently unavailable from providers."),
+            200,
+        )
+        r_state = str(result.get("result_state") or ("provider_error" if result.get("providers") else "unavailable"))
+        headline = (
+            f"Data cuaca untuk {first_card['name']} belum tersedia."
+            if lang == "id"
+            else f"Weather data for {first_card['name']} is currently unavailable."
+        )
+        prose = f"**{headline}**\n\n{err_text}"
+        if diag.get("failure_stage"):
+            stage_label = str(diag["failure_stage"]).replace("_", " ")
+            prose += (
+                f"\n\nTahap kendala: {stage_label}."
+                if lang == "id"
+                else f"\n\nFailure stage: {stage_label}."
+            )
+        block = {
+            "type": "editorial_weather",
+            "version": 1,
+            "intent": intent,
+            "result_state": r_state,
+            "language": lang,
+            "unit_system": unit_system,
+            "temp_unit": temp_unit,
+            "wind_unit": wind_unit,
+            "timezone_label": win_tz_label or "WIB",
+            "eyebrow": "DATA CUACA TIDAK TERSEDIA" if lang == "id" else "WEATHER UNAVAILABLE",
+            "headline": headline,
+            "summary": err_text,
+            "route_label": route_label,
+            "tone": "risk",
+            "lead_location_id": first_card.get("id"),
+            "diagnostics": diag or None,
+            "reconciliation": first_card.get("reconciliation"),
+            "locations": [
+                {
+                    **first_card,
+                    "ok": False,
+                    "trend": {"kind": "unavailable", "label": "", "detail": ""},
+                    "error": err_text,
+                }
+            ],
+            "recommendations": [],
+            "warnings": warnings_info,
+            "follow_ups": (
+                ["Coba cek ulang cuaca", "Cek cuaca Cikarang Utara", "Cek cuaca Pekayon"]
+                if lang == "id"
+                else ["Retry weather check", "Check Cikarang Utara weather", "Check Pekayon weather"]
+            ),
+            "weather_context": {
+                "active_location": first_card.get("display_name") or first_card.get("name"),
+                "resolved_location_id": first_card.get("id"),
+                "resolved_display": first_card.get("display_name"),
+                "active_date": datetime.now(WIB).date().isoformat(),
+                "timezone": first_card.get("timezone") or "Asia/Jakarta",
+                "origin": (route or {}).get("origin"),
+                "destination": (route or {}).get("destination"),
+                "last_intent": intent,
+                "result_state": r_state,
+            },
+        }
+        return {"prose": prose, "block": block, "follow_ups": block["follow_ups"]}
+
+    lead_card = max(usable_cards, key=_risk_score)
     if (is_route or len(cards) >= 2) and _risk_score(lead_card)[0] >= 2:
         lead_card["is_highest_risk"] = True
 
@@ -1761,10 +2014,26 @@ def build_editorial_weather_report(result: dict[str, Any], user_message: str = "
     )
     lead_tz_label = str(lead_card.get("timezone_label") or win_tz_label or "WIB")
 
+    result_state = str(
+        result.get("result_state")
+        or (
+            "partial"
+            if len(usable_cards) < len(cards) or lead_card.get("broader_fallback")
+            else "available"
+        )
+    )
+    if lead_card.get("broader_fallback") and lead_card.get("resolution_explanation"):
+        prose = prose + "\n\n" + (
+            f"Catatan cakupan area: {lead_card['resolution_explanation']}"
+            if lang == "id"
+            else f"Area coverage note: {lead_card['resolution_explanation']}"
+        )
+
     block: dict[str, Any] = {
         "type": "editorial_weather",
         "version": 1,
         "intent": intent,
+        "result_state": result_state,
         "language": lang,
         "unit_system": unit_system,
         "temp_unit": temp_unit,
@@ -1786,13 +2055,39 @@ def build_editorial_weather_report(result: dict[str, Any], user_message: str = "
             if is_route
             else None
         ),
+        "coverage_note": (
+            lead_card.get("resolution_explanation")
+            if lead_card.get("broader_fallback")
+            else ((route or {}).get("corridor_note") if is_route else None)
+        ),
+        "diagnostics": result.get("diagnostics") if isinstance(result.get("diagnostics"), dict) else None,
         "reconciliation": lead_card.get("reconciliation"),
+        "weather_context": {
+            "active_location": lead_card.get("display_name") or lead_card.get("name"),
+            "resolved_location_id": lead_card.get("id"),
+            "resolved_display": lead_card.get("display_name"),
+            "active_date": (dep_window[0] or datetime.now(win_tz_obj)).date().isoformat(),
+            "timezone": lead_card.get("timezone") or "Asia/Jakarta",
+            "requested_window": (
+                f"{_human_time(dep_window[0], lang=lang, tz_label=win_tz_label)} – {_human_time(dep_window[1], lang=lang, tz_label=win_tz_label)}"
+                if dep_window[0] and dep_window[1]
+                else None
+            ),
+            "origin": (route or {}).get("origin"),
+            "destination": (route or {}).get("destination"),
+            "travel_mode": None,
+            "last_intent": intent,
+            "result_state": result_state,
+        },
         "locations": [
             {
                 "id": c["id"],
                 "name": c["name"],
                 "display_name": c["display_name"],
                 "precision": c["precision"],
+                "broader_fallback": c.get("broader_fallback", False),
+                "resolution_source": c.get("resolution_source"),
+                "resolution_explanation": c.get("resolution_explanation"),
                 "role": c["role"],
                 "timezone": c.get("timezone"),
                 "timezone_label": c.get("timezone_label"),
@@ -1805,10 +2100,12 @@ def build_editorial_weather_report(result: dict[str, Any], user_message: str = "
                 "feels_like_c": c["feels_like_c"],
                 "humidity_pct": c["humidity_pct"],
                 "wind_kmh": c["wind_kmh"],
+                "visibility_m": c.get("visibility_m"),
                 "precip_mm": c["precip_mm"],
                 "rain_prob_pct": c["rain_prob_pct"],
                 "peak_hour": c["peak_hour"],
                 "rain_risk": c["rain_risk"],
+                "rain_analysis": c.get("rain_analysis"),
                 "trend": c["trend"],
                 "timeline": c["timeline"],
                 "is_highest_risk": c["is_highest_risk"],
@@ -2041,8 +2338,17 @@ def answer_weather_followup_from_context(
     lang = detect_weather_language(user_message)
     raw = str(user_message or "").casefold().strip()
 
-    # Do not answer destination replacement ("ganti tujuan ke Bandung") from stale context; let caller fetch live!
-    if re.search(r"\b(?:ganti\s+tujuan|change\s+destination|arah\s+ke|destination\s+to)\b", raw):
+    # Do not answer explicit refresh, destination change, or tomorrow/next-day queries from cached snapshot; let caller fetch live!
+    if re.search(
+        r"\b(?:ganti\s+tujuan|change\s+destination|arah\s+ke|destination\s+to|update\s+cuaca(?:nya)?|sekarang\s+masih|besok|lusa|tomorrow)\b",
+        raw,
+    ):
+        return None
+
+    # Never answer follow-ups from a failed/unavailable snapshot
+    if context_block.get("result_state") in {"unavailable", "provider_error", "invalid_response", "ambiguous_location"}:
+        return None
+    if not any(loc.get("ok") is not False and (loc.get("temp_c") is not None or loc.get("timeline")) for loc in locations):
         return None
 
     matched_locs = _match_locations_in_context(user_message, locations)
@@ -2116,40 +2422,102 @@ def answer_weather_followup_from_context(
             return line + "."
         return None
 
-    # 4. "Ada kemungkinan hujan reda?"
-    if re.search(r"\b(?:reda|berhenti|awet|clear\s+up|stop\s+raining)\b", raw) and timeline:
-        later_dry = next((t for t in timeline if (t.get("rain_prob_pct") is not None and float(t["rain_prob_pct"]) < 40)), None)
-        if later_dry:
-            return (
-                f"Berdasarkan prakiraan terakhir di **{target['name']}**, peluang hujan mulai turun di bawah 40% sekitar pukul **{later_dry['hour']} {tz_label}** ({later_dry['rain_prob_pct']}%)."
-                if lang == "id"
-                else f"Based on the latest forecast for **{target['name']}**, rain chance drops below 40% around **{later_dry['hour']} {tz_label}** ({later_dry['rain_prob_pct']}%)."
-            )
-        return (
-            f"Dalam rentang jam yang sudah dicek untuk **{target['name']}**, belum terlihat penurunan tajam di bawah 40% — hujan masih berpotensi bertahan."
-            if lang == "id"
-            else f"Across the checked window for **{target['name']}**, rain chances stay at or above 40% — no clear break is visible yet."
-        )
+    # 3b. "Nanti malam hujan gak?" / "Sore ini gimana?" from fresh hourly timeline
+    if re.search(r"\b(?:nanti\s+malam|malam\s+ini|nanti\s+malem|tonight)\b", raw) and timeline:
+        eve = [
+            t for t in timeline
+            if (dt := _parse_wib(t.get("valid_at"), naive_tz=tz_obj, target_tz=tz_obj)) is not None and 18 <= dt.hour <= 23
+        ]
+        if eve:
+            probs = [float(t["rain_prob_pct"]) for t in eve if t.get("rain_prob_pct") is not None]
+            mms = [float(t["precip_mm"]) for t in eve if t.get("precip_mm") is not None]
+            max_p = max(probs) if probs else None
+            max_m = max(mms) if mms else None
+            peak_slot = max(eve, key=lambda t: float(t.get("rain_prob_pct") or 0.0))
+            risk = interpret_rain_risk(probability_pct=max_p, precip_mm=max_m, condition=peak_slot.get("condition"), lang=lang)
+            if lang == "id":
+                detail = f"**Nanti malam di {target['name']}:** {risk['label'].lower()}"
+                if max_p is not None:
+                    detail += f" (puncak sekitar pukul **{peak_slot['hour']} {tz_label}** di **{round(max_p)}%**"
+                    if max_m is not None and risk.get("intensity_note"):
+                        detail += f", {risk['intensity_note']}"
+                    detail += ")"
+                return detail + f". Rentang dicek: {eve[0]['hour']}–{eve[-1]['hour']} {tz_label}."
+            detail = f"**Tonight near {target['name']}:** {risk['label'].lower()}"
+            if max_p is not None:
+                detail += f" (peak around **{peak_slot['hour']} {tz_label}** at **{round(max_p)}%**)"
+            return detail + f". Checked interval: {eve[0]['hour']}–{eve[-1]['hour']} {tz_label}."
+        return None
 
-    # 5. "Kalau gw naik motor gimana?"
-    if re.search(r"\b(?:motor|motorbike|ride)\b", raw):
+    # 4. "Ada kemungkinan hujan reda?" / "Kira-kira sampai jam berapa?"
+    if re.search(r"\b(?:reda|berhenti|awet|sampai\s+jam\s+berapa|clear\s+up|stop\s+raining)\b", raw) and timeline:
+        analysis = target.get("rain_analysis") if isinstance(target.get("rain_analysis"), dict) else analyze_rain_timeline(
+            timeline,
+            current_precip_mm=_as_num(target.get("precip_mm")),
+            current_condition=target.get("condition"),
+            lang=lang,
+            tz_label=tz_label,
+        )
+        easing_hr = analysis.get("easing_hour")
+        easing_p = analysis.get("easing_prob_pct")
+        if easing_hr:
+            if lang == "id":
+                p_txt = f" ({round(float(easing_p))}%)" if easing_p is not None else ""
+                return (
+                    f"Berdasarkan prakiraan per jam untuk **{target['name']}**, peluang hujan mulai turun di bawah 40% "
+                    f"sekitar pukul **{easing_hr} {tz_label}**{p_txt}. {analysis.get('precision_note', '')}"
+                ).strip()
+            p_txt = f" ({round(float(easing_p))}%)" if easing_p is not None else ""
+            return (
+                f"Based on hourly forecast intervals for **{target['name']}**, rain probability drops below 40% "
+                f"around **{easing_hr} {tz_label}**{p_txt}. {analysis.get('precision_note', '')}"
+            ).strip()
+        return (
+            f"Dalam rentang prakiraan per jam yang sudah dicek untuk **{target['name']}**, belum terlihat interval dengan peluang hujan di bawah 40% — potensi hujan masih bertahan. {analysis.get('precision_note', '')}"
+            if lang == "id"
+            else f"Across the checked hourly intervals for **{target['name']}**, rain chances remain at or above 40% — no clear dry window is visible yet. {analysis.get('precision_note', '')}"
+        ).strip()
+
+    # 5. "Kalau gw naik motor gimana?" / "Perlu bawa jas hujan?"
+    if re.search(r"\b(?:motor|motorbike|ride|jas\s+hujan|raincoat)\b", raw):
         level = ((target.get("rain_risk") or {}).get("level")) or "unknown"
+        prob = target.get("rain_prob_pct")
+        mm_txt = _fmt_mm(target.get("precip_mm"), lang)
+        wind = _as_num(target.get("wind_kmh"))
+        vis = _as_num(target.get("visibility_m"))
+        tone = target.get("tone") or "neutral"
+        metrics_bits: list[str] = []
+        if prob is not None:
+            metrics_bits.append(f"peluang hujan {prob}%" if lang == "id" else f"{prob}% rain chance")
+        if mm_txt:
+            metrics_bits.append(f"curah ~{mm_txt}" if lang == "id" else f"~{mm_txt}")
+        if wind is not None:
+            metrics_bits.append(f"angin {round(wind)} km/j" if lang == "id" else f"wind {round(wind)} km/h")
+        if vis is not None and vis < 5000:
+            metrics_bits.append(f"jarak pandang ~{vis/1000:.1f} km" if lang == "id" else f"visibility ~{vis/1000:.1f} km")
+        evidence_str = f" ({', '.join(metrics_bits)})" if metrics_bits else ""
+        if tone == "storm":
+            return (
+                f"Untuk naik motor di **{target['name']}**{evidence_str}: terdeteksi potensi hujan petir — tunda keberangkatan bila memungkinkan, hindari jalan tergenang dan berteduh di bawah pohon. Lalu lintas belum dicek langsung."
+                if lang == "id"
+                else f"For riding near **{target['name']}**{evidence_str}: thunderstorm signals are present — delay departure if flexible and stay clear of exposed trees. Live traffic was not checked."
+            )
         if level in {"likely", "persisting"}:
             return (
-                f"Untuk naik motor di sekitar **{target['name']}**, sebaiknya siapkan jas hujan (bukan payung), bungkus tas/elektronik dengan plastik kedap air, dan kurangi kecepatan karena jalan berpotensi licin. Kondisi lalu lintas belum dicek langsung."
+                f"Untuk naik motor di sekitar **{target['name']}**{evidence_str}: siapkan jas hujan (setelan, bukan ponco longgar), lindungi tas/elektronik kedap air, dan jaga jarak pengereman di jalan basah. Kondisi lalu lintas belum dicek langsung."
                 if lang == "id"
-                else f"For riding near **{target['name']}**, bring a proper raincoat, waterproof your bag/electronics, and leave extra braking margin for wet roads. Live traffic was not checked."
+                else f"For riding near **{target['name']}**{evidence_str}: pack a proper raincoat, waterproof your bag/electronics, and leave extra braking margin on wet roads. Live traffic was not checked."
             )
         if level == "possible":
             return (
-                f"Masih cukup memungkinkan naik motor di sekitar **{target['name']}**, tapi simpan jas hujan di jok/tas karena hujan ringan masih mungkin turun."
+                f"Masih cukup memungkinkan naik motor di sekitar **{target['name']}**{evidence_str}, tapi simpan jas hujan di jok/tas karena hujan ringan masih mungkin turun. Lalu lintas belum dicek langsung."
                 if lang == "id"
-                else f"Riding near **{target['name']}** looks reasonable, though keeping a raincoat packed is wise since passing rain is possible."
+                else f"Riding near **{target['name']}**{evidence_str} looks reasonable, though packing a raincoat is wise since passing rain is possible. Live traffic was not checked."
             )
         return (
-            f"Dari sisi cuaca, naik motor di sekitar **{target['name']}** terlihat cukup aman pada rentang ini. Tetap cek ulang jika berangkat jauh lebih malam."
+            f"Dari data cuaca terbaru untuk **{target['name']}**{evidence_str}, peluang hujan rendah pada rentang ini (tetap bukan jaminan kering 100%). Lalu lintas belum dicek langsung."
             if lang == "id"
-            else f"Weather-wise, riding near **{target['name']}** looks fairly comfortable in this window."
+            else f"Based on the latest forecast for **{target['name']}**{evidence_str}, rain probability is low in this window (though not a 100% dry guarantee). Live traffic was not checked."
         )
 
     return None

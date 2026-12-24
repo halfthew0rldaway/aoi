@@ -1124,6 +1124,133 @@ export const nexusApi = {
     );
   },
 
+  async streamChatThreadEvents(options: {
+    sinceSeq?: number;
+    signal?: AbortSignal;
+    onEvent: (eventName: string, data: Record<string, unknown>) => void;
+  }): Promise<void> {
+    const hasSeq = typeof options.sinceSeq === "number" && Number.isFinite(options.sinceSeq) && options.sinceSeq > 0;
+    const seq = hasSeq ? Math.floor(options.sinceSeq!) : 0;
+    const headers = buildHeaders("GET", false, true);
+    headers.set("Accept", "text/event-stream");
+    if (hasSeq) {
+      headers.set("Last-Event-ID", String(seq));
+    }
+    const url = hasSeq
+      ? `/api/chat/threads/stream?since_seq=${seq}`
+      : "/api/chat/threads/stream";
+    const response = await fetch(url, {
+      method: "GET",
+      headers,
+      credentials: "same-origin",
+      signal: options.signal,
+    });
+    await ensureOk(response);
+    await parseSseStream<Record<string, unknown>>(response, options.onEvent);
+  },
+
+  // ── Companion Devices (Seamless Pairing + Per-Device Revocable Tokens) ──
+  startDevicePairing(payload?: { device_name?: string; platform?: string; server_url?: string; ttl_seconds?: number }): Promise<{
+    ok: boolean;
+    pairing: {
+      id: string;
+      pairing_code: string;
+      code_preview: string;
+      pairing_uri: string;
+      qr_svg: string;
+      server_url: string;
+      suggested_name: string;
+      platform: string;
+      ttl_seconds: number;
+      created_at_ms: number;
+      expires_at_ms: number;
+    };
+  }> {
+    return requestJson("/api/auth/pairing/start", { method: "POST", body: JSON.stringify(payload ?? {}) }, true);
+  },
+
+  listAuthDevices(includeRevoked = false): Promise<{
+    ok: boolean;
+    devices: Array<{
+      id: string;
+      device_name: string;
+      device_id: string;
+      platform: string;
+      token_preview: string;
+      created_at_ms: number;
+      last_used_at_ms: number | null;
+      last_sync_at_ms?: number | null;
+      active: boolean;
+      credential_status?: string;
+      connection_status?: string;
+    }>;
+  }> {
+    return requestJson(`/api/auth/devices?include_revoked=${includeRevoked ? "true" : "false"}`, {}, true);
+  },
+
+  mintAuthDevice(payload: { device_name: string; platform: string }): Promise<{
+    ok: boolean;
+    device: { id: string; device_name: string; device_id: string; platform: string; token: string; token_preview: string };
+  }> {
+    return requestJson("/api/auth/devices", { method: "POST", body: JSON.stringify(payload) }, true);
+  },
+
+  renameAuthDevice(tokenId: string, device_name: string): Promise<{
+    ok: boolean;
+    device: { id: string; device_name: string; platform: string; connection_status?: string };
+  }> {
+    return requestJson(
+      `/api/auth/devices/${encodeURIComponent(tokenId)}`,
+      { method: "PATCH", body: JSON.stringify({ device_name }) },
+      true,
+    );
+  },
+
+  revokeAuthDevice(tokenId: string): Promise<{ ok: boolean; revoked: boolean; id: string }> {
+    return requestJson(`/api/auth/devices/${encodeURIComponent(tokenId)}`, { method: "DELETE" }, true);
+  },
+
+  fetchIntegrationsStatus(): Promise<{
+    ok: boolean;
+    integrations: Record<
+      string,
+      { name: string; state: string; label: string; optional: boolean; detail: string }
+    >;
+  }> {
+    return requestJson("/api/integrations/status", {}, true);
+  },
+
+  // ── Canonical Routines & Habits ─────────────────────────────────────────
+  fetchRoutines(): Promise<{
+    ok: boolean;
+    date: string;
+    routines: Array<{
+      id: string;
+      title: string;
+      schedule_type: string;
+      category: string;
+      preferred_time: string;
+      duration_min: number;
+      today_status: string;
+      streak_days: number;
+    }>;
+    summary: { total: number; completed_today: number; rest_today: number; remaining_today: number };
+  }> {
+    return requestJson("/api/living/routines", {}, true);
+  },
+
+  createRoutine(payload: { title: string; schedule_type?: string; category?: string; duration_min?: number }): Promise<{ ok: boolean; routine: Record<string, unknown> }> {
+    return requestJson("/api/living/routines", { method: "POST", body: JSON.stringify(payload) }, true);
+  },
+
+  checkinRoutine(routineId: string, status: "completed" | "skipped_rest" | "undo"): Promise<{ ok: boolean; routine: Record<string, unknown> }> {
+    return requestJson(
+      `/api/living/routines/${encodeURIComponent(routineId)}/checkin`,
+      { method: "POST", body: JSON.stringify({ status, source_interface: "aoi_web" }) },
+      true,
+    );
+  },
+
   // ── Cross-Device Quick Drop ─────────────────────────────────────────────
   fetchDrops(): Promise<{ ok: boolean; drops: QuickDropItem[] }> {
     return requestJson<{ ok: boolean; drops: QuickDropItem[] }>("/api/ops/drops");

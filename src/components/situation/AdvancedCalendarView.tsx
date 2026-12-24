@@ -960,9 +960,23 @@ export function AdvancedCalendarView({
             </div>
           )}
 
+          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3.5 py-2.5">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-medium text-[var(--text-primary)]">PocketDock Calendar</span>
+              <Badge variant="success">Active</Badge>
+            </div>
+            <p className="mt-1 text-[10px] text-[var(--text-muted)]">First-party AOI calendar active — no external calendar required.</p>
+          </div>
+
           <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)]">
             <button type="button" className="flex min-h-10 w-full items-center justify-between px-3.5 text-left" aria-expanded={googlePanelOpen} onClick={() => setGooglePanelOpen((open) => !open)}>
-              <span className="flex items-center gap-2 text-xs font-medium text-[var(--text-primary)]"><ArrowDownUp className="size-3.5 text-[var(--text-muted)]" />Google Calendar <Badge variant="neutral">read-only</Badge></span>
+              <span className="flex items-center gap-2 text-xs font-medium text-[var(--text-primary)]">
+                <ArrowDownUp className="size-3.5 text-[var(--text-muted)]" />
+                Google Calendar <Badge variant="neutral">read-only</Badge>
+                <span className="text-[10px] font-normal text-[var(--text-muted)]">
+                  {currentAccount?.connected && currentAccount.calendar_access ? "Optional · Connected" : "Optional · Not connected"}
+                </span>
+              </span>
               {googlePanelOpen ? <ChevronUp className="size-3.5 text-[var(--text-muted)]" /> : <ChevronDown className="size-3.5 text-[var(--text-muted)]" />}
             </button>
             {googlePanelOpen && <div className="space-y-3 border-t border-[var(--border-subtle)] px-3.5 py-3">

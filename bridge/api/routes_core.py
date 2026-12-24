@@ -1010,4 +1010,215 @@ def build_router(ctx: AppContext) -> APIRouter:
             return JSONResponse(status_code=status_code, content=result)
         return JSONResponse(status_code=200, content=result)
 
+    # ── Per-Device Companion Pairing & Authentication (PocketDock) ──────────
+
+    _pairing_claim_attempts: dict[str, list[float]] = {}
+
+    @router.post("/api/auth/pairing/start", dependencies=[Depends(require_auth)])
+    async def start_device_pairing(request: Request) -> dict[str, Any]:
+        assert ctx.device_tokens is not None
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if not isinstance(body, dict):
+            body = {}
+        explicit_url = str(body.get("server_url") or "").strip().rstrip("/")
+        if not explicit_url:
+            forwarded_proto = (request.headers.get("x-forwarded-proto") or request.url.scheme or "https").split(",")[0].strip()
+            forwarded_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+            explicit_url = f"{forwarded_proto}://{forwarded_host}" if forwarded_host else str(request.base_url).rstrip("/")
+        try:
+            session = ctx.device_tokens.create_pairing_session(
+                server_url=explicit_url,
+                device_name=str(body.get("device_name") or ""),
+                platform=str(body.get("platform") or "android"),
+                ttl_seconds=int(body.get("ttl_seconds") or 300),
+            )
+            return {"ok": True, "pairing": session}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.post("/api/auth/pairing/claim")
+    async def claim_device_pairing(request: Request) -> dict[str, Any]:
+        from device_auth import PairingError
+
+        assert ctx.device_tokens is not None
+        client_ip = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "unknown")).split(",")[0].strip()
+        now_s = time.time()
+        window = [ts for ts in _pairing_claim_attempts.get(client_ip, []) if now_s - ts < 300.0]
+        if len(window) >= 12:
+            raise HTTPException(status_code=429, detail="Too many pairing attempts. Wait a few minutes and try again.")
+        window.append(now_s)
+        _pairing_claim_attempts[client_ip] = window
+
+        try:
+            body = await request.json()
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON payload") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="Invalid JSON object")
+        try:
+            claimed = ctx.device_tokens.claim_pairing_session(
+                pairing_code=str(body.get("pairing_code") or ""),
+                device_name=str(body.get("device_name") or ""),
+                device_id=str(body.get("device_id") or ""),
+                platform=str(body.get("platform") or ""),
+            )
+            return {
+                "ok": True,
+                **claimed,
+                "config": {
+                    "server_url": claimed["server_url"],
+                    "calendar_mode": "pocketdock_native",
+                    "reminders_authority": "aoi",
+                },
+            }
+        except PairingError as exc:
+            raise HTTPException(status_code=exc.http_status, detail=str(exc)) from exc
+
+    @router.get("/api/auth/devices", dependencies=[Depends(require_auth)])
+    async def list_auth_devices(include_revoked: bool = Query(default=False)) -> dict[str, Any]:
+        assert ctx.device_tokens is not None
+        return {"ok": True, "devices": ctx.device_tokens.list_devices(include_revoked=include_revoked)}
+
+    @router.post("/api/auth/devices", dependencies=[Depends(require_auth)])
+    async def mint_auth_device(request: Request) -> dict[str, Any]:
+        assert ctx.device_tokens is not None
+        body = await request.json()
+        try:
+            minted = ctx.device_tokens.mint_token(
+                device_name=str(body.get("device_name") or ""),
+                device_id=str(body.get("device_id") or ""),
+                platform=str(body.get("platform") or "android"),
+            )
+            return {"ok": True, "device": minted}
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.patch("/api/auth/devices/{token_id}", dependencies=[Depends(require_auth)])
+    async def rename_auth_device(token_id: str, request: Request) -> dict[str, Any]:
+        assert ctx.device_tokens is not None
+        body = await request.json()
+        try:
+            updated = ctx.device_tokens.rename_device(token_id, str(body.get("device_name") or ""))
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Device not found or already revoked")
+        return {"ok": True, "device": updated}
+
+    @router.post("/api/auth/devices/sync-ping", dependencies=[Depends(require_auth)])
+    async def sync_ping_current_device(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+        assert ctx.device_tokens is not None
+        info = ctx.device_tokens.record_sync_by_bearer(authorization)
+        return {"ok": True, "recorded": info is not None, "last_sync_at_ms": info.get("last_sync_at_ms") if info else None}
+
+    @router.delete("/api/auth/devices/{token_id}", dependencies=[Depends(require_auth)])
+    async def revoke_auth_device(token_id: str) -> dict[str, Any]:
+        assert ctx.device_tokens is not None
+        revoked = ctx.device_tokens.revoke_by_id(token_id)
+        if not revoked:
+            raise HTTPException(status_code=404, detail="Device token not found or already revoked")
+        return {"ok": True, "revoked": True, "id": token_id}
+
+    @router.post("/api/auth/devices/logout", dependencies=[Depends(require_auth)])
+    async def logout_current_device(authorization: str | None = Header(default=None)) -> dict[str, Any]:
+        assert ctx.device_tokens is not None
+        revoked = ctx.device_tokens.revoke_by_bearer(authorization)
+        return {"ok": True, "revoked": revoked}
+
+    # ── Unified Integration Status Model ─────────────────────────────────────
+
+    @router.get("/api/integrations/status", dependencies=[Depends(require_auth)])
+    async def get_integrations_status() -> dict[str, Any]:
+        # Google Calendar (strictly optional)
+        google_state = "not_connected"
+        google_detail = "Optional · Not connected"
+        if ctx.google_workspace is not None:
+            try:
+                gsnap = ctx.google_workspace.list_selected_calendar_events()
+                gmeta = gsnap.get("status") if isinstance(gsnap.get("status"), dict) else {}
+                if bool(gmeta.get("available")):
+                    google_state = "connected_verified"
+                    google_detail = "Optional · Connected"
+                elif gmeta.get("reauth_required"):
+                    google_state = "auth_required"
+                    google_detail = "Optional · Re-authentication required"
+            except Exception:
+                google_state = "not_connected"
+
+        # Telegram (strictly optional delivery channel)
+        tg_state = "not_connected"
+        tg_detail = "Optional · Not connected"
+        try:
+            tg = ctx.ops_engine.get_telegram_status()
+            if isinstance(tg, dict) and bool(tg.get("configured")):
+                tg_state = "connected_verified" if tg.get("reachable", True) else "connected_degraded"
+                tg_detail = "Optional · Connected" if tg_state == "connected_verified" else "Optional · Connected (degraded)"
+        except Exception:
+            tg_state = "not_connected"
+
+        # Desktop companion device check
+        desktop_state = "not_connected"
+        desktop_detail = "Not currently connected"
+        if ctx.device_tokens is not None:
+            devs = ctx.device_tokens.list_devices(include_revoked=False)
+            desktop_devs = [d for d in devs if "desktop" in str(d.get("platform") or "")]
+            active_desk = [d for d in desktop_devs if d.get("connection_status") == "connected"]
+            if active_desk:
+                desktop_state = "connected_verified"
+                desktop_detail = f"Connected ({active_desk[0]['device_name']})"
+            elif desktop_devs:
+                desktop_state = "not_connected"
+                desktop_detail = "Paired · Not currently connected"
+
+        return {
+            "ok": True,
+            "integrations": {
+                "pocketdock_calendar": {
+                    "name": "PocketDock Calendar",
+                    "state": "native_available",
+                    "label": "Active",
+                    "optional": False,
+                    "detail": "First-party AOI calendar active",
+                },
+                "aoi_connection": {
+                    "name": "AOI Connection",
+                    "state": "connected_verified",
+                    "label": "Connected",
+                    "optional": False,
+                    "detail": "Canonical sync & Friday AI ready",
+                },
+                "reminders": {
+                    "name": "AOI ReminderService",
+                    "state": "native_available",
+                    "label": "Active",
+                    "optional": False,
+                    "detail": "Canonical reminders active across connected clients",
+                },
+                "google_calendar": {
+                    "name": "Google Calendar",
+                    "state": google_state,
+                    "label": google_detail,
+                    "optional": True,
+                    "detail": google_detail,
+                },
+                "telegram": {
+                    "name": "Telegram",
+                    "state": tg_state,
+                    "label": tg_detail,
+                    "optional": True,
+                    "detail": tg_detail,
+                },
+                "desktop": {
+                    "name": "Desktop",
+                    "state": desktop_state,
+                    "label": desktop_detail,
+                    "optional": True,
+                    "detail": desktop_detail,
+                },
+            },
+        }
+
     return router

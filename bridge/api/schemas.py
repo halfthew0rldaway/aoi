@@ -322,6 +322,9 @@ class ChatStreamRequest(BaseModel):
         "friday_notch",
         "desktop_mascot",
         "friday_desktop",
+        "pocketdock",
+        "pocketdock_android",
+        "pocketdock_desktop",
         "telegram",
     ] = "web"
     device_id: str | None = Field(default=None, max_length=96)
@@ -492,11 +495,19 @@ class CalendarEventCreateRequest(BaseModel):
     start_iso: str = Field(min_length=8, max_length=40)
     end_iso: str = Field(default="", max_length=40)
     notes: str = Field(default="", max_length=500)
+    location: str = Field(default="", max_length=200)
     all_day: bool = False
     timezone: str = Field(default="Asia/Jakarta", max_length=80)
     recurrence_rule: str = Field(default="", max_length=256)
     reminder_minutes: int = Field(default=0, ge=0, le=10080)
     task_id: str | None = Field(default=None, max_length=160)
+    linked_task_ids: list[str] = Field(default_factory=list, max_length=32)
+    block_category: str = Field(default="general", max_length=32)
+    project_id: str | None = Field(default=None, max_length=120)
+    color_token: str = Field(default="", max_length=32)
+    completed: bool = False
+    client_id: str | None = Field(default=None, max_length=120)
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class CalendarEventUpdateRequest(BaseModel):
@@ -508,11 +519,18 @@ class CalendarEventUpdateRequest(BaseModel):
     start_iso: str | None = Field(default=None, min_length=8, max_length=40)
     end_iso: str | None = Field(default=None, max_length=40)
     notes: str | None = Field(default=None, max_length=500)
+    location: str | None = Field(default=None, max_length=200)
     all_day: bool | None = None
     timezone: str | None = Field(default=None, max_length=80)
     recurrence_rule: str | None = Field(default=None, max_length=256)
     reminder_minutes: int | None = Field(default=None, ge=0, le=10080)
     task_id: str | None = Field(default=None, max_length=160)
+    linked_task_ids: list[str] | None = Field(default=None, max_length=32)
+    block_category: str | None = Field(default=None, max_length=32)
+    project_id: str | None = Field(default=None, max_length=120)
+    color_token: str | None = Field(default=None, max_length=32)
+    completed: bool | None = None
+    metadata: dict[str, Any] | None = None
 
 
 class CalendarEventDeleteRequest(BaseModel):
