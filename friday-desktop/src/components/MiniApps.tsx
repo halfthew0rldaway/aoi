@@ -59,6 +59,7 @@ import {
   notificationHistory,
   type StoredNotification,
 } from "../lib/notificationBus";
+import { resolveSourceAppIcons } from "../lib/sourceAppIcon";
 import { playFridaySfx, soundManager } from "../lib/sfx";
 import { formatMhz, formatSessionDuration, getTempSeverity } from "../lib/gamingProfiles";
 import { computeNextPrayerCountdown } from "../lib/celestial";
@@ -216,12 +217,31 @@ export function MiniApps({
   const [selectedCalDay, setSelectedCalDay] = React.useState<number | null>(null);
   const [qc, setQc] = React.useState<QuickControlsState | null>(() => cachedQcState);
   const [notifList, setNotifList] = React.useState<StoredNotification[]>(() => notificationHistory.list());
+  const [notifAppIcons, setNotifAppIcons] = React.useState<Record<string, string>>({});
+  const [brokenNotifImg, setBrokenNotifImg] = React.useState<Record<string, boolean>>({});
 
   React.useEffect(() => {
     return notificationHistory.subscribe(() => {
       setNotifList(notificationHistory.list());
     });
   }, []);
+
+  // Resolve real Windows app logos for notification senders (best-effort; falls back to default icon)
+  React.useEffect(() => {
+    if (activeTab !== "notifications" || notifList.length === 0) return;
+    const sources = notifList
+      .map((n) => (n.sourceApp || "").trim())
+      .filter((s) => s.length > 0 && !notifAppIcons[s.toLowerCase()]);
+    if (sources.length === 0) return;
+    let alive = true;
+    void resolveSourceAppIcons(sources).then((found) => {
+      if (!alive || Object.keys(found).length === 0) return;
+      setNotifAppIcons((prev) => ({ ...prev, ...found }));
+    });
+    return () => {
+      alive = false;
+    };
+  }, [activeTab, notifList, notifAppIcons]);
 
   React.useEffect(() => {
     if (activeTab !== "controls" && activeTab !== "aoi") return;
@@ -1818,15 +1838,29 @@ export function MiniApps({
                 }}
               >
                 <span className="fd-nc-icon">
-                  {n.category === "media_track" ? (
-                    <Disc3 size={11} className="fd-accent" />
-                  ) : n.source === "water" ? (
-                    <Droplets size={11} className="fd-accent" />
-                  ) : n.source === "prayer" ? (
-                    <Moon size={11} className="fd-ok" />
-                  ) : (
-                    <CheckCircle2 size={11} className="fd-ok" />
-                  )}
+                  {(() => {
+                    const srcKey = (n.sourceApp || "").trim().toLowerCase();
+                    const appLogo = srcKey ? notifAppIcons[srcKey] : undefined;
+                    const artOk = n.artworkDataUrl && !brokenNotifImg[n.artworkDataUrl];
+                    const logoOk = appLogo && !brokenNotifImg[appLogo];
+                    const primarySrc = artOk ? n.artworkDataUrl! : logoOk ? appLogo! : null;
+                    if (primarySrc) {
+                      return (
+                        <img
+                          src={primarySrc}
+                          alt={n.sourceApp || n.source}
+                          className="fd-nc-icon-img"
+                          onError={() => {
+                            setBrokenNotifImg((prev) => (prev[primarySrc] ? prev : { ...prev, [primarySrc]: true }));
+                          }}
+                        />
+                      );
+                    }
+                    if (n.category === "media_track") return <Disc3 size={11} className="fd-accent" />;
+                    if (n.source === "water") return <Droplets size={11} className="fd-accent" />;
+                    if (n.source === "prayer") return <Moon size={11} className="fd-ok" />;
+                    return <CheckCircle2 size={11} className="fd-ok" />;
+                  })()}
                 </span>
                 <div className="fd-nc-body">
                   <div className="fd-nc-top">

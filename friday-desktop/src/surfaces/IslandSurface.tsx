@@ -28,6 +28,7 @@ import { MascotQuickPanel, MascotSpeechBubble } from "../components/MascotCompan
 import { MINI_APP_TABS, MiniApps } from "../components/MiniApps";
 import { QuickCapturePanel } from "../components/QuickCapturePanel";
 import { matchGameProfile } from "../lib/gamingProfiles";
+import { resolveSourceAppIcons } from "../lib/sourceAppIcon";
 import {
   BreakReminderController,
   formatMinutesLabel,
@@ -156,7 +157,25 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
   const [fileDropUploading, setFileDropUploading] = React.useState(false);
   const [hudToast, setHudToast] = React.useState<string | null>(null);
   const [activeNotif, setActiveNotif] = React.useState<FridayNotificationEvent | null>(null);
+  const [activeNotifAppLogo, setActiveNotifAppLogo] = React.useState<string | null>(null);
+  const [brokenActiveNotifImg, setBrokenActiveNotifImg] = React.useState<Record<string, boolean>>({});
   const [notifSnoozeOpen, setNotifSnoozeOpen] = React.useState(false);
+
+  React.useEffect(() => {
+    const src = activeNotif?.sourceApp?.trim();
+    if (!src) {
+      setActiveNotifAppLogo(null);
+      return;
+    }
+    let alive = true;
+    const key = src.toLowerCase();
+    void resolveSourceAppIcons([src]).then((found) => {
+      if (alive) setActiveNotifAppLogo(found[key] ?? null);
+    });
+    return () => {
+      alive = false;
+    };
+  }, [activeNotif?.id, activeNotif?.sourceApp]);
   const [notifActionBusy, setNotifActionBusy] = React.useState(false);
   const [queuedNotifCount, setQueuedNotifCount] = React.useState(0);
   const [hudVolume, setHudVolume] = React.useState<{ level: number; muted: boolean } | null>(null);
@@ -1696,6 +1715,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
               category: "media_track",
               title: m.title,
               body: m.artist || m.sourceApp,
+              sourceApp: m.sourceApp,
               artworkDataUrl: m.artworkDataUrl,
               priority: "normal",
               dedupKey: `media-track::${key}`,
@@ -2750,19 +2770,35 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                     setIslandState((s) => transitionIslandState(s, { type: "HOVER_TIMER_FIRED" }));
                   }}
                 >
-                  {activeNotif.category === "media_track" ? (
-                    activeNotif.artworkDataUrl ? (
-                      <img src={activeNotif.artworkDataUrl} alt="" className="fd-notif-art" />
-                    ) : (
-                      <Disc3 size={13} className="fd-accent" />
-                    )
-                  ) : activeNotif.source === "water" ? (
-                    <Droplets size={12} className="fd-accent" />
-                  ) : activeNotif.source === "prayer" ? (
-                    <Moon size={12} className="fd-ok" />
-                  ) : (
-                    <CheckCircle2 size={12} className="fd-ok" />
-                  )}
+                  {(() => {
+                    const artOk = activeNotif.artworkDataUrl && !brokenActiveNotifImg[activeNotif.artworkDataUrl];
+                    const logoOk = activeNotifAppLogo && !brokenActiveNotifImg[activeNotifAppLogo];
+                    const primarySrc = artOk ? activeNotif.artworkDataUrl! : logoOk ? activeNotifAppLogo! : null;
+                    if (primarySrc) {
+                      return (
+                        <img
+                          src={primarySrc}
+                          alt=""
+                          className="fd-notif-art"
+                          onError={() => {
+                            setBrokenActiveNotifImg((prev) =>
+                              prev[primarySrc] ? prev : { ...prev, [primarySrc]: true },
+                            );
+                          }}
+                        />
+                      );
+                    }
+                    if (activeNotif.category === "media_track") {
+                      return <Disc3 size={13} className="fd-accent" />;
+                    }
+                    if (activeNotif.source === "water") {
+                      return <Droplets size={12} className="fd-accent" />;
+                    }
+                    if (activeNotif.source === "prayer") {
+                      return <Moon size={12} className="fd-ok" />;
+                    }
+                    return <CheckCircle2 size={12} className="fd-ok" />;
+                  })()}
                   <span key={activeNotif.category === "media_track" ? mediaNotifStage : activeNotif.id} className="fd-truncate fd-notif-text fade-in">
                     {activeNotif.category === "media_track"
                       ? mediaNotifStage === "label"
