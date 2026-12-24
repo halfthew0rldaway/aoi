@@ -1445,25 +1445,10 @@ textarea {
   52%, 100% { opacity: 0.35; }
 }
 
-@keyframes fdModePing {
-  0% { transform: scale(1); opacity: 0.72; }
-  100% { transform: scale(2.8); opacity: 0; }
-}
-
 @keyframes fdIconPop {
   0% { transform: scale(0.84); }
   55% { transform: scale(1.18) translateY(-1px); }
   100% { transform: scale(1) translateY(0); }
-}
-
-@keyframes fdCelPulse {
-  0%, 100% { opacity: 0.45; transform: scale(1); }
-  50% { opacity: 0.95; transform: scale(1.26); }
-}
-
-@keyframes fdCelRadar {
-  0% { transform: scale(0.85); opacity: 0.85; }
-  100% { transform: scale(2.6); opacity: 0; }
 }
 
 @keyframes fdCelArcDraw {
@@ -1484,11 +1469,6 @@ textarea {
 @keyframes fdGlyphFloat {
   0%, 100% { transform: translateY(0px); }
   50% { transform: translateY(-2px); }
-}
-
-@keyframes fdMoonGlow {
-  0%, 100% { opacity: 0.12; transform: scale(0.92); }
-  50% { opacity: 0.3; transform: scale(1.28); }
 }
 
 @keyframes fdReadoutSwap {
@@ -1523,11 +1503,6 @@ textarea {
 @keyframes fdFaderSheen {
   0% { background-position: 0% 100%; }
   100% { background-position: 0% -100%; }
-}
-
-@keyframes fdFridayBreath {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(99, 102, 241, 0); border-color: rgba(129, 140, 248, 0.24); }
-  50% { box-shadow: 0 0 14px rgba(99, 102, 241, 0.22); border-color: rgba(129, 140, 248, 0.45); }
 }
 
 .fd-clock-colon {
@@ -3868,7 +3843,7 @@ textarea {
 .fd-qc-mod.friday {
   background: linear-gradient(135deg, rgba(59, 130, 246, 0.16) 0%, rgba(99, 102, 241, 0.14) 100%);
   border-color: rgba(129, 140, 248, 0.28);
-  animation: fdRiseStagger 300ms cubic-bezier(0.22, 1.18, 0.36, 1) 150ms both, fdFridayBreath 3.6s ease-in-out infinite;
+  animation: fdRiseStagger 300ms cubic-bezier(0.22, 1.18, 0.36, 1) 150ms both;
 }
 
 .fd-qc-mod.friday::after {
@@ -3904,15 +3879,6 @@ textarea {
   border-radius: 999px;
   background: #4ade80;
   border: 1.5px solid #0e1014;
-}
-
-.fd-qc-live-dot::after {
-  content: "";
-  position: absolute;
-  inset: -1px;
-  border-radius: 999px;
-  background: #4ade80;
-  animation: fdModePing 2.2s cubic-bezier(0.2, 0.8, 0.4, 1) infinite;
 }
 
 .fd-qc-mod-copy {
@@ -5079,19 +5045,6 @@ textarea {
 
 .fd-mode-pill-btn.open .fd-mode-pill-chev {
   transform: rotate(180deg);
-}
-
-.fd-mode-pill-btn .fd-mode-dot {
-  position: relative;
-}
-
-.fd-mode-pill-btn .fd-mode-dot::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: 999px;
-  background: inherit;
-  animation: fdModePing 2.2s cubic-bezier(0.2, 0.8, 0.4, 1) infinite;
 }
 
 .fd-mode-popover {
@@ -6797,36 +6750,6 @@ textarea {
 .fd-cel-star.s4 { animation-delay: 0.4s; animation-duration: 3.1s; }
 .fd-cel-star.s5 { animation-delay: 1.5s; animation-duration: 2.7s; }
 .fd-cel-star.s6 { animation-delay: 0.9s; animation-duration: 3.6s; }
-
-.fd-cel-radar {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: fdCelRadar 2.4s cubic-bezier(0.18, 0.82, 0.38, 1) infinite;
-  pointer-events: none;
-}
-
-.fd-cel-radar.r2 {
-  animation-delay: 1.2s;
-}
-
-.fd-cel-moon-halo {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: fdMoonGlow 4.1s ease-in-out infinite;
-  pointer-events: none;
-}
-
-.fd-cel-pulse {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: fdCelPulse 2.4s ease-in-out infinite;
-}
-
-.fd-cel-sun-halo {
-  transform-box: fill-box;
-  transform-origin: center;
-  animation: fdCelPulse 3.2s ease-in-out infinite;
-}
 
 .fd-cel-node-hit {
   cursor: pointer;
