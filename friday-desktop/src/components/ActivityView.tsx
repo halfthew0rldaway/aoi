@@ -117,13 +117,23 @@ export function ActivityView({ settings, onUpdateSettings }: ActivityViewProps) 
     return out;
   }, [workspace]);
 
+  const activeDurationRow = React.useMemo(() => {
+    const appId = workspace?.focusedWindow?.appId;
+    if (!appId) return null;
+    return (workspace?.appDurations ?? []).find((d) => d.appId === appId && d.isRunning) ?? null;
+  }, [workspace]);
+
+  const timerTooltip = activeDurationRow
+    ? `Focused ${formatActivityDuration(activeDurationRow.foregroundDurationMs)} · Open ${formatActivityDuration(activeDurationRow.processLifetimeMs)}`
+    : undefined;
+
   return (
     <div className="fd-act-grid">
       <div className="fd-act-col-main">
         <div className="fd-act-eyebrow-row">
           <span className="fd-act-eyebrow">{statusLabel}</span>
           {!trackingOff && !privateMode && !paused && live && live.currentSessionSec > 0 && (
-            <span className="fd-act-timer">
+            <span className="fd-act-timer" title={timerTooltip}>
               {formatActivityDuration(live.currentSessionSec * 1000)}
             </span>
           )}

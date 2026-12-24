@@ -1688,6 +1688,7 @@ pub fn run() {
                     "quit" => {
                         if let Some(st) = app.try_state::<AppState>() {
                             st.activity.flush_now();
+                            st.workspace_monitor.flush_now();
                         }
                         app.exit(0);
                     }
@@ -1871,16 +1872,19 @@ pub fn run() {
                 .name("friday-workspace-events".to_string())
                 .spawn(move || {
                     let rx = spawn_workspace_event_listener();
-                    // Take an initial baseline snapshot right away
+                    // Take an initial baseline snapshot right away (isInitialSnapshot=true seeds running apps silently!)
                     if let Some(st) = ws_handle.try_state::<AppState>() {
                         let mappings = st.activity.list_mappings();
                         let rules = st.settings.lock().unwrap().activity_custom_rules.clone();
-                        let (snap, _) = st.workspace_monitor.snapshot_now(
+                        let (snap, evs) = st.workspace_monitor.snapshot_now(
                             &mappings,
                             &rules,
                             WorkspaceTrigger::PollRecovery,
                         );
                         let _ = ws_handle.emit("workspace-snapshot-changed", &snap);
+                        if !evs.is_empty() {
+                            let _ = ws_handle.emit("workspace-lifecycle-events", &evs);
+                        }
                     }
                     loop {
                         let trig = match rx.recv_timeout(std::time::Duration::from_secs(15)) {
@@ -1939,9 +1943,12 @@ pub fn run() {
                         if let Some(st) = ws_handle.try_state::<AppState>() {
                             let mappings = st.activity.list_mappings();
                             let rules = st.settings.lock().unwrap().activity_custom_rules.clone();
-                            let (snap, _) =
+                            let (snap, evs) =
                                 st.workspace_monitor.snapshot_now(&mappings, &rules, highest);
                             let _ = ws_handle.emit("workspace-snapshot-changed", &snap);
+                            if !evs.is_empty() {
+                                let _ = ws_handle.emit("workspace-lifecycle-events", &evs);
+                            }
                         }
                     }
                 })
@@ -2482,6 +2489,7 @@ pub fn run() {
             ) {
                 if let Some(st) = app.try_state::<AppState>() {
                     st.activity.flush_now();
+                    st.workspace_monitor.flush_now();
                 }
             }
         });

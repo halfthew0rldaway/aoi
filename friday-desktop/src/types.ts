@@ -385,6 +385,8 @@ export interface MonitorDescriptor {
 export interface TrackedWindow {
   hwnd: number;
   pid: number;
+  processInstanceId?: string;
+  processStartMs?: number;
   appId: string;
   displayName: string;
   category: string;
@@ -399,12 +401,61 @@ export interface TrackedWindow {
   sessionId: string;
 }
 
+export interface PublicAppDuration {
+  appId: string;
+  displayName: string;
+  category: string;
+  appSessionId: string;
+  processStartMs: number;
+  processLifetimeMs: number;
+  sessionStartMs: number;
+  sessionDurationMs: number;
+  previousSessionMs: number;
+  foregroundDurationMs: number;
+  visibleDurationMs: number;
+  lastActivatedMs: number;
+  lastDeactivatedMs: number;
+  lastInteractionMs: number;
+  windowCount: number;
+  isRunning: boolean;
+}
+
+export interface WorkspaceLifecycleEvent {
+  eventId: string;
+  eventType:
+    | "process_started"
+    | "process_exited"
+    | "window_created"
+    | "window_destroyed"
+    | "window_activated"
+    | "window_deactivated"
+    | "foreground_changed"
+    | "monitor_changed"
+    | "window_moved"
+    | "window_minimized"
+    | "window_restored"
+    | "display_topology_changed";
+  appId: string;
+  displayName: string;
+  category?: string;
+  processInstanceId?: string;
+  appSessionId?: string;
+  isInitialSnapshot?: boolean;
+  hwnd: number;
+  monitorId: string;
+  prevMonitorId?: string | null;
+  processLifetimeMs?: number;
+  foregroundDurationMs?: number;
+  tsMs: number;
+}
+
 export interface PublicWorkspaceSnapshot {
   monitors: MonitorDescriptor[];
   focusedWindow?: TrackedWindow | null;
   visibleOtherMonitors: TrackedWindow[];
   minimizedApps: string[];
   windowCountsByApp: Record<string, number>;
+  appDurations?: PublicAppDuration[];
   runningAppCount: number;
   captureLatencyMs: number;
   capturedAtMs: number;

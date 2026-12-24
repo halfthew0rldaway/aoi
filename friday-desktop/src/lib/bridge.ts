@@ -331,6 +331,7 @@ export const desktopBridge = {
       visibleOtherMonitors: [],
       minimizedApps: [],
       windowCountsByApp: {},
+      appDurations: [],
       runningAppCount: 0,
       captureLatencyMs: 0,
       capturedAtMs: 0,

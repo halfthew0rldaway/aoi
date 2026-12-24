@@ -52,6 +52,7 @@ import {
 import { desktopBridge } from "../lib/bridge";
 import { computeCelestialState, computeDailyPrayerSchedule } from "../lib/celestial";
 import { GreetingStateMachine, getLocalDateKey } from "../lib/greetingMachine";
+import { MascotAnimFsm, type MascotAnimState } from "../lib/mascotAnimFsm";
 import { buildAoiCaptureRequest } from "../lib/quickCapture";
 import { getTotalWaterMl, loadWaterLedger, saveWaterLedger } from "../lib/waterLedger";
 import { isIslandExpanded, transitionIslandState, type IslandState } from "../lib/islandMachine";
@@ -98,6 +99,7 @@ import type {
   MiniAppId,
   OverlayPolicyState,
   ProactiveSuggestion,
+  WorkspaceLifecycleEvent,
 } from "../types";
 
 export interface IslandSurfaceProps {
@@ -209,10 +211,11 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
   const mascotMsgRef = React.useRef<MascotMessageItem | null>(null);
   mascotMsgRef.current = mascotMsg;
   const mascotPoseTimerRef = React.useRef<number | null>(null);
-  const poseGenRef = React.useRef(0);
-  const greetingMachineRef = React.useRef(new GreetingStateMachine(settings.lastWelcomeDate || ""));
+  const mascotAnimFsmRef = React.useRef(new MascotAnimFsm());
+  const greetingMachineRef = React.useRef(
+    new GreetingStateMachine(settings.lastWelcomeDate || "", { persist: true }),
+  );
   const welcomeFiredRef = React.useRef(false);
-  const prevOverlayAppRef = React.useRef<{ exe: string; mode: string; name: string }>({ exe: "", mode: "idle", name: "" });
   const prevVoiceStateRef = React.useRef<string>("idle");
   const prevIdleRef = React.useRef<boolean>(false);
   const prevVpsOnlineRef = React.useRef<boolean | null>(null);
@@ -331,6 +334,50 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
 
   const mascotVisibility = getMascotVisibility(settings);
 
+  const requestMascotAnim = React.useCallback(
+    (
+      nextState: MascotAnimState,
+      opts?: {
+        durationMs?: number;
+        pose?: MascotPose;
+        expression?: FridayExpression;
+        force?: boolean;
+        onExpire?: () => void;
+      },
+    ) => {
+      const res = mascotAnimFsmRef.current.request(nextState, {
+        nowMs: Date.now(),
+        durationMs: opts?.durationMs,
+        pose: opts?.pose,
+        expression: opts?.expression,
+        force: opts?.force,
+      });
+      if (!res.accepted) return false;
+      const snap = res.snapshot;
+      setMascotPose(snap.pose);
+      setExpression(snap.expression);
+      if (mascotPoseTimerRef.current !== null) {
+        window.clearTimeout(mascotPoseTimerRef.current);
+        mascotPoseTimerRef.current = null;
+      }
+      if (snap.expiresAtMs !== null) {
+        const delay = Math.max(0, snap.expiresAtMs - Date.now());
+        const gen = snap.generation;
+        mascotPoseTimerRef.current = window.setTimeout(() => {
+          mascotPoseTimerRef.current = null;
+          if (mascotAnimFsmRef.current.expire(gen, Date.now())) {
+            const idleSnap = mascotAnimFsmRef.current.getSnapshot();
+            setMascotPose(idleSnap.pose);
+            setExpression(idleSnap.expression);
+            opts?.onExpire?.();
+          }
+        }, delay);
+      }
+      return true;
+    },
+    [],
+  );
+
   const emitMascotReaction = React.useCallback(
     (
       eventId: MascotEventId,
@@ -363,16 +410,36 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
       const item = mascotEngineRef.current.buildMessage(eventId, s, ctx, overrides);
       if (!item) return;
 
-      // Always drive subtle rig pose/expression even when speech bubbles are disabled
-      const gen = ++poseGenRef.current;
-      setMascotPose(item.pose);
-      setExpression(item.expression);
-      if (mascotPoseTimerRef.current !== null) window.clearTimeout(mascotPoseTimerRef.current);
-      mascotPoseTimerRef.current = window.setTimeout(() => {
-        if (poseGenRef.current !== gen) return;
-        setMascotPose("idle");
-        setExpression("neutral");
-      }, Math.min(item.durationMs + 400, 4800));
+      // Drive priority-aware rig FSM (never overrides active speaking/listening/notification!)
+      const animState: MascotAnimState = isWelcome
+        ? "greeting"
+        : isMilestone
+          ? "happy"
+          : eventId === "activity.break_gentle" || eventId === "activity.break_strong" || isSystem
+            ? "notification"
+            : eventId === "friday.processing"
+              ? "thinking"
+              : eventId === "app.focus_launch" || eventId === "app.game_launch" || eventId === "mascot.peek"
+                ? "greeting"
+                : eventId === "mascot.goodbye"
+                  ? "dismissed"
+                  : "curious";
+      requestMascotAnim(animState, {
+        pose: item.pose,
+        expression: item.expression,
+        durationMs: Math.min(item.durationMs + 400, 4800),
+        force: opts?.force,
+        onExpire:
+          animState === "greeting"
+            ? () => {
+                greetingMachineRef.current.transition({
+                  type: "greeting_ended",
+                  nowMs: Date.now(),
+                  localDateKey: getLocalDateKey(),
+                });
+              }
+            : undefined,
+      });
 
       if (s.mascotBubbleEnabled === false && !opts?.force) {
         return;
@@ -388,15 +455,10 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
         playFridaySfx("error_gentle", s.soundEnabled && s.soundMascot !== false, s.soundVolume);
       }
     },
-    [],
+    [requestMascotAnim],
   );
 
   const dismissMascotMsg = React.useCallback(() => {
-    if (mascotPoseTimerRef.current !== null) {
-      window.clearTimeout(mascotPoseTimerRef.current);
-      mascotPoseTimerRef.current = null;
-    }
-    poseGenRef.current += 1;
     greetingMachineRef.current.transition({
       type: "greeting_dismissed",
       nowMs: Date.now(),
@@ -406,13 +468,16 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
     setMascotMsg(next);
     setMascotQueueCount(mascotEngineRef.current.getQueueLength());
     if (!next) {
-      setMascotPose("idle");
-      setExpression("neutral");
+      requestMascotAnim("dismissed", { durationMs: 360, force: true });
     } else {
-      setMascotPose(next.pose);
-      setExpression(next.expression);
+      requestMascotAnim("notification", {
+        pose: next.pose,
+        expression: next.expression,
+        durationMs: Math.min(next.durationMs + 400, 4800),
+        force: true,
+      });
     }
-  }, []);
+  }, [requestMascotAnim]);
 
   React.useEffect(() => {
     return () => {
@@ -525,8 +590,20 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
           { text: payload?.text || undefined, durationMs: 6000 },
           { force: true, allowInQuiet: true },
         );
-        setMascotPose(pose);
-        setExpression(poseToDefaultExpression(pose));
+        requestMascotAnim(
+          pose === "thinking"
+            ? "thinking"
+            : pose === "talking"
+              ? "speaking"
+              : pose === "sleepy"
+                ? "sleeping"
+                : pose === "goodbye"
+                  ? "dismissed"
+                  : pose === "celebration" || pose === "happy"
+                    ? "happy"
+                    : "greeting",
+          { pose, expression: poseToDefaultExpression(pose), durationMs: 6000, force: true },
+        );
       })
       .then((fn) => {
         unlistenPreview = fn;
@@ -536,59 +613,95 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
       window.removeEventListener("friday-mascot-event", onMascotEv);
       unlistenPreview();
     };
-  }, [emitMascotReaction]);
+  }, [emitMascotReaction, requestMascotAnim]);
 
-  // React to real voice assistant state transitions (thinking, talking, happy, error)
+  // React to real voice assistant state transitions via priority-aware MascotAnimFsm
   React.useEffect(() => {
     const prev = prevVoiceStateRef.current;
     const cur = voiceSnap.state;
     prevVoiceStateRef.current = cur;
     if (prev === cur) return;
-    if (cur === "thinking" || cur === "executing") {
-      setMascotPose("thinking");
+    if (cur === "listening" || cur === "speech_detected" || cur === "wake_detected") {
+      requestMascotAnim("listening");
+    } else if (cur === "thinking" || cur === "executing") {
+      requestMascotAnim("thinking");
     } else if (cur === "speaking") {
-      setMascotPose("talking");
+      requestMascotAnim("speaking");
     } else if (cur === "completed") {
-      const gen = ++poseGenRef.current;
-      setMascotPose("happy");
-      if (mascotPoseTimerRef.current !== null) window.clearTimeout(mascotPoseTimerRef.current);
-      mascotPoseTimerRef.current = window.setTimeout(() => {
-        if (poseGenRef.current !== gen) return;
-        setMascotPose("idle");
-      }, 1800);
+      requestMascotAnim("happy", { durationMs: 1800, force: true });
     } else if (cur === "error" && voiceSnap.errorText) {
       emitMascotReaction("friday.error", { detail: voiceSnap.errorText.slice(0, 72) });
     } else if (cur === "idle") {
-      setMascotPose("idle");
+      const snap = mascotAnimFsmRef.current.getSnapshot();
+      if (snap.state === "listening" || snap.state === "speaking" || snap.state === "thinking") {
+        const idleSnap = mascotAnimFsmRef.current.reset(Date.now());
+        setMascotPose(idleSnap.pose);
+        setExpression(idleSnap.expression);
+      } else {
+        requestMascotAnim("idle");
+      }
     }
-  }, [voiceSnap.state, voiceSnap.errorText, emitMascotReaction]);
+  }, [voiceSnap.state, voiceSnap.errorText, emitMascotReaction, requestMascotAnim]);
 
-  // React to real foreground app/mode transitions via deterministic GreetingStateMachine
-  // (never spam greetings when returning to Chrome, browsers, or clicking Friday itself!)
+  // Subscribe to typed native Windows lifecycle events from workspace_monitor.rs.
+  // ONLY genuinely new post-baseline `process_started` events may greet; focus switches,
+  // secondary-monitor activation, window creation, moves, minimizes, and restores stay silent!
   React.useEffect(() => {
-    const prev = prevOverlayAppRef.current;
-    const curExe = (overlayPolicy.foregroundExe || "").toLowerCase();
-    const curMode = overlayPolicy.activeMode || (overlayPolicy.gameModeActive ? "gaming" : "idle");
-    const curName = (overlayPolicy.appDisplayName || "").trim();
-    prevOverlayAppRef.current = { exe: curExe, mode: curMode, name: curName };
-    if (!curExe || (prev.exe === curExe && prev.mode === curMode)) return;
-    const isSelf = /^(friday|friday desktop)$/i.test(curName);
-    const gate = greetingMachineRef.current.transition({
-      type: "focus_change",
-      appId: curExe,
-      category: overlayPolicy.activityCategory,
-      isFridaySelf: isSelf,
-      nowMs: Date.now(),
-      localDateKey: getLocalDateKey(),
-    });
-    if (prev.mode === "gaming" && curMode !== "gaming" && prev.name && !isSelf) {
-      emitMascotReaction("app.closed", { appName: prev.name });
-    } else if (curMode === "gaming" && prev.mode !== "gaming" && curName && !isSelf) {
-      emitMascotReaction("app.game_launch", { appName: curName });
-    } else if (gate.shouldGreet && curName && !isSelf) {
-      emitMascotReaction("app.focus_launch", { appName: curName });
-    }
-  }, [overlayPolicy.foregroundExe, overlayPolicy.activeMode, overlayPolicy.gameModeActive, overlayPolicy.appDisplayName, overlayPolicy.activityCategory, emitMascotReaction]);
+    let alive = true;
+    let unlisten = () => {};
+    void desktopBridge
+      .listen<WorkspaceLifecycleEvent[]>("workspace-lifecycle-events", (events) => {
+        if (!alive || !Array.isArray(events) || events.length === 0) return;
+        const s = latestSettingsRef.current;
+        const pol = overlayPolicyRef.current;
+        const now = new Date();
+        const nowMs = now.getTime();
+        const todayKey = getLocalDateKey(now);
+        const isFs = Boolean(pol.mode === "suppressed_fullscreen" || pol.mode === "suppressed_lock_screen");
+
+        for (const ev of events) {
+          const isSelf = /^(friday|friday desktop)$/i.test((ev.displayName || "").trim());
+          const decision = greetingMachineRef.current.evaluateLifecycleEvent({
+            eventType: ev.eventType,
+            appId: ev.appId,
+            displayName: ev.displayName,
+            category: ev.category || "general",
+            processInstanceId: ev.processInstanceId,
+            appSessionId: ev.appSessionId,
+            processLifetimeMs: ev.processLifetimeMs,
+            activeDurationMs: ev.foregroundDurationMs,
+            isInitialSnapshot: Boolean(ev.isInitialSnapshot),
+            isFridaySelf: isSelf,
+            isFullscreenOrGame: isFs,
+            personality: s.mascotPersonality,
+            nowMs,
+            localDateKey: todayKey,
+            hourOfDay: now.getHours(),
+          });
+          if (decision.shouldGreet && decision.text && !isFs) {
+            const cat = (ev.category || "general").toLowerCase();
+            const action =
+              cat === "gaming"
+                ? { label: "Stats", kind: "open_device" as const }
+                : cat === "development" || cat === "productivity"
+                  ? { label: "Focus", kind: "open_focus" as const }
+                  : undefined;
+            emitMascotReaction(
+              decision.eventId === "app.game_launch" ? "app.game_launch" : "app.focus_launch",
+              { appName: ev.displayName },
+              { text: decision.text, action },
+            );
+          }
+        }
+      })
+      .then((fn) => {
+        unlisten = fn;
+      });
+    return () => {
+      alive = false;
+      unlisten();
+    };
+  }, [emitMascotReaction]);
 
   React.useEffect(() => {
     if (canonicalOverlay) {
@@ -2200,7 +2313,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
           localDateKey: getLocalDateKey(),
         });
         emitMascotReaction("mascot.peek", {}, { text: "Hey! Ready whenever you are." }, { force: true, allowInQuiet: true });
-        setMascotPose("greeting");
+        requestMascotAnim("greeting", { durationMs: 2800, force: true });
       } else if (action === "settings") {
         void desktopBridge.openSettingsWindow("mascot");
       } else if (action === "hide") {
@@ -2214,7 +2327,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
         }, 750);
       }
     },
-    [selectTab, settings.mascotBreakSnoozeMin, showToast, emitMascotReaction],
+    [selectTab, settings.mascotBreakSnoozeMin, showToast, emitMascotReaction, requestMascotAnim],
   );
 
   const visualDims =
@@ -2820,15 +2933,15 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                     onPointerUp={handleMascotPointerUp}
                     onPointerCancel={handleMascotPointerUp}
                     onPointerEnter={() => {
-                      if (settings.mascotHoverReactions && !settings.mascotPaused && mascotPose === "idle") {
-                        setMascotPose("wave");
-                        setExpression("happy");
+                      if (settings.mascotHoverReactions && !settings.mascotPaused && mascotAnimFsmRef.current.getSnapshot().state === "idle") {
+                        requestMascotAnim("curious", { pose: "wave", expression: "happy", durationMs: 0 });
                       }
                     }}
                     onPointerLeave={() => {
-                      if (settings.mascotHoverReactions && mascotPose === "wave") {
-                        setMascotPose("idle");
-                        setExpression("neutral");
+                      if (settings.mascotHoverReactions && mascotAnimFsmRef.current.getSnapshot().state === "curious") {
+                        const idleSnap = mascotAnimFsmRef.current.reset(Date.now());
+                        setMascotPose(idleSnap.pose);
+                        setExpression(idleSnap.expression);
                       }
                     }}
                     onContextMenu={(e) => {
@@ -3287,16 +3400,11 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                 onClose={() => setQuickCaptureOpen(false)}
                 onSyncStateChange={(st) => {
                   if (st === "working") {
-                    setMascotPose("working");
-                    setExpression("thinking");
+                    requestMascotAnim("focused", { pose: "working", expression: "thinking", durationMs: 0 });
                   } else if (st === "done") {
-                    setMascotPose("happy");
-                    setExpression("happy");
-                    window.setTimeout(() => setMascotPose("idle"), 1600);
+                    requestMascotAnim("happy", { pose: "happy", expression: "happy", durationMs: 1600 });
                   } else if (st === "error") {
-                    setMascotPose("error");
-                    setExpression("annoyed");
-                    window.setTimeout(() => setMascotPose("idle"), 1800);
+                    requestMascotAnim("notification", { pose: "error", expression: "annoyed", durationMs: 1800 });
                   }
                 }}
               />

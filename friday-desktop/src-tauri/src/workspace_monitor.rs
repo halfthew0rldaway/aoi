@@ -51,6 +51,10 @@ pub enum WindowVisibility {
 pub struct TrackedWindow {
     pub hwnd: u64,
     pub pid: u32,
+    #[serde(default)]
+    pub process_instance_id: String,
+    #[serde(default)]
+    pub process_start_ms: i64,
     pub app_id: String,
     pub display_name: String,
     pub category: String,
@@ -65,6 +69,29 @@ pub struct TrackedWindow {
     pub session_id: String,
 }
 
+/// Continuous per-application duration breakdown (never reset on focus switch!).
+/// Explicitly separates process uptime from foreground interaction and visibility.
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicAppDuration {
+    pub app_id: String,
+    pub display_name: String,
+    pub category: String,
+    pub app_session_id: String,
+    pub process_start_ms: i64,
+    pub process_lifetime_ms: i64,
+    pub session_start_ms: i64,
+    pub session_duration_ms: i64,
+    pub previous_session_ms: i64,
+    pub foreground_duration_ms: i64,
+    pub visible_duration_ms: i64,
+    pub last_activated_ms: i64,
+    pub last_deactivated_ms: i64,
+    pub last_interaction_ms: i64,
+    pub window_count: usize,
+    pub is_running: bool,
+}
+
 /// Privacy-safe summary exposed to the Notch UI and AOI context (no raw exe paths,
 /// command lines, or window titles!).
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -75,6 +102,7 @@ pub struct PublicWorkspaceSnapshot {
     pub visible_other_monitors: Vec<TrackedWindow>,
     pub minimized_apps: Vec<String>,
     pub window_counts_by_app: HashMap<String, usize>,
+    pub app_durations: Vec<PublicAppDuration>,
     pub running_app_count: usize,
     pub capture_latency_ms: u32,
     pub captured_at_ms: i64,
@@ -88,9 +116,21 @@ pub struct WorkspaceLifecycleEvent {
     pub event_type: String,
     pub app_id: String,
     pub display_name: String,
+    #[serde(default)]
+    pub category: String,
+    #[serde(default)]
+    pub process_instance_id: String,
+    #[serde(default)]
+    pub app_session_id: String,
+    #[serde(default)]
+    pub is_initial_snapshot: bool,
     pub hwnd: u64,
     pub monitor_id: String,
     pub prev_monitor_id: Option<String>,
+    #[serde(default)]
+    pub process_lifetime_ms: i64,
+    #[serde(default)]
+    pub foreground_duration_ms: i64,
     pub ts_ms: i64,
 }
 
@@ -191,135 +231,306 @@ pub fn diff_workspace_events(
             event_type: "display_topology_changed".to_string(),
             app_id: "system".to_string(),
             display_name: format!("{} display(s)", next_monitors.len()),
+            category: "system".to_string(),
+            process_instance_id: String::new(),
+            app_session_id: String::new(),
+            is_initial_snapshot: false,
             hwnd: 0,
             monitor_id: String::new(),
             prev_monitor_id: None,
+            process_lifetime_ms: 0,
+            foreground_duration_ms: 0,
             ts_ms,
         });
     }
 
+    let is_initial = prev_windows.is_empty();
     let prev_by_hwnd: HashMap<u64, &TrackedWindow> = prev_windows.iter().map(|w| (w.hwnd, w)).collect();
     let next_by_hwnd: HashMap<u64, &TrackedWindow> = next_windows.iter().map(|w| (w.hwnd, w)).collect();
 
-    let prev_app_counts = count_apps(prev_windows);
-    let next_app_counts = count_apps(next_windows);
-
-    // 2. Launched windows / apps
+    let mut prev_procs: HashSet<String> = HashSet::new();
+    for w in prev_windows {
+        let key = if !w.process_instance_id.is_empty() {
+            w.process_instance_id.clone()
+        } else {
+            format!("{}:{}", w.app_id, w.pid)
+        };
+        prev_procs.insert(key);
+    }
+    let mut next_procs: HashSet<String> = HashSet::new();
     for w in next_windows {
-        if !prev_by_hwnd.contains_key(&w.hwnd) {
-            let is_first_for_app = prev_app_counts.get(&w.app_id).copied().unwrap_or(0) == 0;
-            if is_first_for_app {
+        let key = if !w.process_instance_id.is_empty() {
+            w.process_instance_id.clone()
+        } else {
+            format!("{}:{}", w.app_id, w.pid)
+        };
+        next_procs.insert(key);
+    }
+
+    let surviving_apps_from_prev: HashSet<String> = next_windows
+        .iter()
+        .filter(|nw| {
+            let pk = if !nw.process_instance_id.is_empty() {
+                nw.process_instance_id.as_str()
+            } else {
+                ""
+            };
+            if !pk.is_empty() {
+                prev_procs.contains(pk)
+            } else {
+                prev_procs.contains(&format!("{}:{}", nw.app_id, nw.pid))
+            }
+        })
+        .map(|nw| nw.app_id.clone())
+        .collect();
+
+    // 2. Process lifecycle (process_started) vs window lifecycle (window_created, window_moved, window_minimized/restored)
+    let mut started_procs: HashSet<String> = HashSet::new();
+    let mut started_apps_this_tick: HashSet<String> = HashSet::new();
+    for w in next_windows {
+        let proc_key = if !w.process_instance_id.is_empty() {
+            w.process_instance_id.clone()
+        } else {
+            format!("{}:{}", w.app_id, w.pid)
+        };
+        let proc_lifetime = if w.process_start_ms > 0 {
+            (ts_ms - w.process_start_ms).max(0)
+        } else {
+            0
+        };
+
+        let mut emitted_proc_start = false;
+        // Emit `process_started` ONLY for a genuinely new PID+creation-time process instance
+        // when no prior process instance for that app survives on this tick.
+        if !prev_procs.contains(&proc_key) && started_procs.insert(proc_key.clone()) {
+            let is_first_for_app = !surviving_apps_from_prev.contains(&w.app_id)
+                && started_apps_this_tick.insert(w.app_id.clone());
+            if is_first_for_app || !prev_procs.is_empty() {
+                emitted_proc_start = true;
                 events.push(WorkspaceLifecycleEvent {
-                    event_id: format!("launch:{}:{ts_ms}", w.app_id),
-                    event_type: "app_launched".to_string(),
+                    event_id: format!("proc_start:{proc_key}"),
+                    event_type: if is_first_for_app {
+                        "process_started".to_string()
+                    } else {
+                        "window_created".to_string()
+                    },
                     app_id: w.app_id.clone(),
                     display_name: w.display_name.clone(),
+                    category: w.category.clone(),
+                    process_instance_id: proc_key.clone(),
+                    app_session_id: w.session_id.clone(),
+                    is_initial_snapshot: is_initial,
                     hwnd: w.hwnd,
                     monitor_id: w.monitor_id.clone(),
                     prev_monitor_id: None,
+                    process_lifetime_ms: proc_lifetime,
+                    foreground_duration_ms: 0,
+                    ts_ms,
+                });
+            }
+        }
+
+        if !emitted_proc_start && !prev_by_hwnd.contains_key(&w.hwnd) {
+            if !is_initial {
+                events.push(WorkspaceLifecycleEvent {
+                    event_id: format!("win_create:{}:{ts_ms}", w.hwnd),
+                    event_type: "window_created".to_string(),
+                    app_id: w.app_id.clone(),
+                    display_name: w.display_name.clone(),
+                    category: w.category.clone(),
+                    process_instance_id: proc_key,
+                    app_session_id: w.session_id.clone(),
+                    is_initial_snapshot: false,
+                    hwnd: w.hwnd,
+                    monitor_id: w.monitor_id.clone(),
+                    prev_monitor_id: None,
+                    process_lifetime_ms: proc_lifetime,
+                    foreground_duration_ms: 0,
                     ts_ms,
                 });
             }
         } else if let Some(pw) = prev_by_hwnd.get(&w.hwnd) {
-            // Monitor move (must NOT emit app_closed or focus greeting!)
+            // Monitor move (must NOT emit process_exited or process_started!)
             if pw.monitor_id != w.monitor_id {
                 events.push(WorkspaceLifecycleEvent {
-                    event_id: format!("move:{}:{}:{ts_ms}", w.hwnd, w.monitor_id),
-                    event_type: "window_moved_monitor".to_string(),
+                    event_id: format!("win_move:{}:{}:{ts_ms}", w.hwnd, w.monitor_id),
+                    event_type: "window_moved".to_string(),
                     app_id: w.app_id.clone(),
                     display_name: w.display_name.clone(),
+                    category: w.category.clone(),
+                    process_instance_id: proc_key.clone(),
+                    app_session_id: w.session_id.clone(),
+                    is_initial_snapshot: false,
                     hwnd: w.hwnd,
                     monitor_id: w.monitor_id.clone(),
                     prev_monitor_id: Some(pw.monitor_id.clone()),
+                    process_lifetime_ms: proc_lifetime,
+                    foreground_duration_ms: 0,
                     ts_ms,
                 });
             }
             // Minimize / Restore
             if pw.visibility != WindowVisibility::Minimized && w.visibility == WindowVisibility::Minimized {
                 events.push(WorkspaceLifecycleEvent {
-                    event_id: format!("min:{}:{ts_ms}", w.hwnd),
-                    event_type: "app_minimized".to_string(),
+                    event_id: format!("win_min:{}:{ts_ms}", w.hwnd),
+                    event_type: "window_minimized".to_string(),
                     app_id: w.app_id.clone(),
                     display_name: w.display_name.clone(),
+                    category: w.category.clone(),
+                    process_instance_id: proc_key,
+                    app_session_id: w.session_id.clone(),
+                    is_initial_snapshot: false,
                     hwnd: w.hwnd,
                     monitor_id: w.monitor_id.clone(),
                     prev_monitor_id: None,
+                    process_lifetime_ms: proc_lifetime,
+                    foreground_duration_ms: 0,
                     ts_ms,
                 });
             } else if pw.visibility == WindowVisibility::Minimized && w.visibility != WindowVisibility::Minimized {
                 events.push(WorkspaceLifecycleEvent {
-                    event_id: format!("restore:{}:{ts_ms}", w.hwnd),
-                    event_type: "app_restored".to_string(),
+                    event_id: format!("win_restore:{}:{ts_ms}", w.hwnd),
+                    event_type: "window_restored".to_string(),
                     app_id: w.app_id.clone(),
                     display_name: w.display_name.clone(),
+                    category: w.category.clone(),
+                    process_instance_id: proc_key,
+                    app_session_id: w.session_id.clone(),
+                    is_initial_snapshot: false,
                     hwnd: w.hwnd,
                     monitor_id: w.monitor_id.clone(),
                     prev_monitor_id: None,
+                    process_lifetime_ms: proc_lifetime,
+                    foreground_duration_ms: 0,
                     ts_ms,
                 });
             }
         }
     }
 
-    // 3. Focus transitions (only when focused HWND actually changes)
+    // 3. Focus transitions (window_deactivated / window_activated / foreground_changed / monitor_changed)
     let prev_fg = prev_windows.iter().find(|w| w.is_foreground);
     let next_fg = next_windows.iter().find(|w| w.is_foreground);
-    if prev_fg.map(|w| w.hwnd) != next_fg.map(|w| w.hwnd) {
+    if !is_initial && prev_fg.map(|w| w.hwnd) != next_fg.map(|w| w.hwnd) {
         if let Some(pf) = prev_fg {
+            let pk = if !pf.process_instance_id.is_empty() { pf.process_instance_id.clone() } else { format!("{}:{}", pf.app_id, pf.pid) };
             events.push(WorkspaceLifecycleEvent {
-                event_id: format!("away:{}:{ts_ms}", pf.hwnd),
-                event_type: "app_switched_away".to_string(),
+                event_id: format!("deact:{}:{ts_ms}", pf.hwnd),
+                event_type: "window_deactivated".to_string(),
                 app_id: pf.app_id.clone(),
                 display_name: pf.display_name.clone(),
+                category: pf.category.clone(),
+                process_instance_id: pk,
+                app_session_id: pf.session_id.clone(),
+                is_initial_snapshot: false,
                 hwnd: pf.hwnd,
                 monitor_id: pf.monitor_id.clone(),
                 prev_monitor_id: None,
+                process_lifetime_ms: 0,
+                foreground_duration_ms: 0,
                 ts_ms,
             });
         }
         if let Some(nf) = next_fg {
+            let nk = if !nf.process_instance_id.is_empty() { nf.process_instance_id.clone() } else { format!("{}:{}", nf.app_id, nf.pid) };
             events.push(WorkspaceLifecycleEvent {
-                event_id: format!("focus:{}:{ts_ms}", nf.hwnd),
-                event_type: "app_focused".to_string(),
+                event_id: format!("act:{}:{ts_ms}", nf.hwnd),
+                event_type: "window_activated".to_string(),
                 app_id: nf.app_id.clone(),
                 display_name: nf.display_name.clone(),
+                category: nf.category.clone(),
+                process_instance_id: nk.clone(),
+                app_session_id: nf.session_id.clone(),
+                is_initial_snapshot: false,
                 hwnd: nf.hwnd,
                 monitor_id: nf.monitor_id.clone(),
                 prev_monitor_id: None,
+                process_lifetime_ms: 0,
+                foreground_duration_ms: 0,
                 ts_ms,
             });
-            if prev_fg.map(|w| w.app_id.as_str()) != Some(nf.app_id.as_str()) {
-                events.push(WorkspaceLifecycleEvent {
-                    event_id: format!("activate:{}:{ts_ms}", nf.app_id),
-                    event_type: "app_activated".to_string(),
-                    app_id: nf.app_id.clone(),
-                    display_name: nf.display_name.clone(),
-                    hwnd: nf.hwnd,
-                    monitor_id: nf.monitor_id.clone(),
-                    prev_monitor_id: None,
-                    ts_ms,
-                });
+            events.push(WorkspaceLifecycleEvent {
+                event_id: format!("fg:{}:{ts_ms}", nf.hwnd),
+                event_type: "foreground_changed".to_string(),
+                app_id: nf.app_id.clone(),
+                display_name: nf.display_name.clone(),
+                category: nf.category.clone(),
+                process_instance_id: nk.clone(),
+                app_session_id: nf.session_id.clone(),
+                is_initial_snapshot: false,
+                hwnd: nf.hwnd,
+                monitor_id: nf.monitor_id.clone(),
+                prev_monitor_id: prev_fg.map(|w| w.monitor_id.clone()),
+                process_lifetime_ms: 0,
+                foreground_duration_ms: 0,
+                ts_ms,
+            });
+            if let Some(pf) = prev_fg {
+                if pf.monitor_id != nf.monitor_id {
+                    events.push(WorkspaceLifecycleEvent {
+                        event_id: format!("mon:{}:{}:{ts_ms}", nf.hwnd, nf.monitor_id),
+                        event_type: "monitor_changed".to_string(),
+                        app_id: nf.app_id.clone(),
+                        display_name: nf.display_name.clone(),
+                        category: nf.category.clone(),
+                        process_instance_id: nk,
+                        app_session_id: nf.session_id.clone(),
+                        is_initial_snapshot: false,
+                        hwnd: nf.hwnd,
+                        monitor_id: nf.monitor_id.clone(),
+                        prev_monitor_id: Some(pf.monitor_id.clone()),
+                        process_lifetime_ms: 0,
+                        foreground_duration_ms: 0,
+                        ts_ms,
+                    });
+                }
             }
         }
     }
 
-    // 4. Closed apps (ONLY when the last window of an app exits — never on focus loss or multi-window close!)
-    let mut closed_emitted: HashSet<String> = HashSet::new();
+    // 4. Destroyed windows vs exited processes (PID+creation_time aware!)
+    let mut exited_procs: HashSet<String> = HashSet::new();
     for pw in prev_windows {
-        if !next_by_hwnd.contains_key(&pw.hwnd)
-            && next_app_counts.get(&pw.app_id).copied().unwrap_or(0) == 0
-            && closed_emitted.insert(pw.app_id.clone())
-        {
+        if !next_by_hwnd.contains_key(&pw.hwnd) {
+            let pk = if !pw.process_instance_id.is_empty() {
+                pw.process_instance_id.clone()
+            } else {
+                format!("{}:{}", pw.app_id, pw.pid)
+            };
             events.push(WorkspaceLifecycleEvent {
-                event_id: format!("close:{}:{ts_ms}", pw.app_id),
-                event_type: "app_closed".to_string(),
+                event_id: format!("win_destroy:{}:{ts_ms}", pw.hwnd),
+                event_type: "window_destroyed".to_string(),
                 app_id: pw.app_id.clone(),
                 display_name: pw.display_name.clone(),
+                category: pw.category.clone(),
+                process_instance_id: pk.clone(),
+                app_session_id: pw.session_id.clone(),
+                is_initial_snapshot: false,
                 hwnd: pw.hwnd,
                 monitor_id: pw.monitor_id.clone(),
                 prev_monitor_id: None,
+                process_lifetime_ms: 0,
+                foreground_duration_ms: 0,
                 ts_ms,
             });
+            if !next_procs.contains(&pk) && exited_procs.insert(pk.clone()) {
+                events.push(WorkspaceLifecycleEvent {
+                    event_id: format!("proc_exit:{pk}:{ts_ms}"),
+                    event_type: "process_exited".to_string(),
+                    app_id: pw.app_id.clone(),
+                    display_name: pw.display_name.clone(),
+                    category: pw.category.clone(),
+                    process_instance_id: pk,
+                    app_session_id: pw.session_id.clone(),
+                    is_initial_snapshot: false,
+                    hwnd: pw.hwnd,
+                    monitor_id: pw.monitor_id.clone(),
+                    prev_monitor_id: None,
+                    process_lifetime_ms: 0,
+                    foreground_duration_ms: 0,
+                    ts_ms,
+                });
+            }
         }
     }
 
@@ -378,10 +589,45 @@ pub fn build_public_snapshot(
         visible_other_monitors,
         minimized_apps,
         window_counts_by_app: counts,
+        app_durations: Vec::new(),
         running_app_count,
         capture_latency_ms,
         captured_at_ms,
         trigger: trigger.to_string(),
+    }
+}
+
+fn default_continuity_path() -> Option<std::path::PathBuf> {
+    std::env::var_os("APPDATA").map(|p| {
+        std::path::PathBuf::from(p)
+            .join("friday-desktop")
+            .join("activity")
+            .join("app_continuity.json")
+    })
+}
+
+fn load_continuity_map(path: Option<&std::path::Path>) -> HashMap<String, PublicAppDuration> {
+    let Some(p) = path else {
+        return HashMap::new();
+    };
+    let Ok(raw) = std::fs::read_to_string(p) else {
+        return HashMap::new();
+    };
+    serde_json::from_str::<HashMap<String, PublicAppDuration>>(&raw).unwrap_or_default()
+}
+
+fn save_continuity_map(path: Option<&std::path::Path>, map: &HashMap<String, PublicAppDuration>) {
+    let Some(p) = path else {
+        return;
+    };
+    if let Some(parent) = p.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string(map) {
+        let tmp = p.with_extension("json.tmp");
+        if std::fs::write(&tmp, json).is_ok() {
+            let _ = std::fs::rename(&tmp, p);
+        }
     }
 }
 
@@ -392,6 +638,10 @@ struct WorkspaceInner {
     last_public: PublicWorkspaceSnapshot,
     recent_events: Vec<WorkspaceLifecycleEvent>,
     active_by_hwnd: HashMap<u64, (i64, String)>,
+    app_durations: HashMap<String, PublicAppDuration>,
+    last_tick_ms: i64,
+    last_persist_ms: i64,
+    continuity_path: Option<std::path::PathBuf>,
 }
 
 pub struct WorkspaceMonitor {
@@ -400,6 +650,13 @@ pub struct WorkspaceMonitor {
 
 impl WorkspaceMonitor {
     pub fn new() -> Self {
+        let path = default_continuity_path();
+        let mut loaded = load_continuity_map(path.as_deref());
+        // Mark loaded entries as not currently running until live Win32 confirms process existence
+        for rec in loaded.values_mut() {
+            rec.is_running = false;
+            rec.window_count = 0;
+        }
         Self {
             inner: Mutex::new(WorkspaceInner {
                 resolver: AppIdentityResolver::new(),
@@ -408,8 +665,18 @@ impl WorkspaceMonitor {
                 last_public: PublicWorkspaceSnapshot::default(),
                 recent_events: Vec::new(),
                 active_by_hwnd: HashMap::new(),
+                app_durations: loaded,
+                last_tick_ms: 0,
+                last_persist_ms: 0,
+                continuity_path: path,
             }),
         }
+    }
+
+    pub fn flush_now(&self) {
+        let mut g = self.inner.lock().unwrap();
+        save_continuity_map(g.continuity_path.as_deref(), &g.app_durations);
+        g.last_persist_ms = now_ms();
     }
 
     pub fn snapshot_now(
@@ -470,9 +737,12 @@ impl WorkspaceMonitor {
                 WindowVisibility::VisibleBackground
             };
 
+            let proc_instance_id = format!("{}:{}:{}", identity.app_id, rw.pid, rw.process_start_ms);
             next_windows.push(TrackedWindow {
                 hwnd: rw.hwnd,
                 pid: rw.pid,
+                process_instance_id: proc_instance_id,
+                process_start_ms: rw.process_start_ms,
                 app_id: identity.app_id,
                 display_name,
                 category: identity.category.as_str().to_string(),
@@ -502,13 +772,104 @@ impl WorkspaceMonitor {
             }
         }
 
-        let events = diff_workspace_events(
+        // Update continuous per-app lifetime / session / foreground / visibility durations
+        // WITHOUT resetting durations when focus shifts across apps or monitors!
+        let dt = if guard.last_tick_ms > 0 {
+            (ts - guard.last_tick_ms).clamp(0, 60_000)
+        } else {
+            0
+        };
+        guard.last_tick_ms = ts;
+
+        let mut live_by_app: HashMap<String, Vec<&TrackedWindow>> = HashMap::new();
+        for w in &next_windows {
+            live_by_app.entry(w.app_id.clone()).or_default().push(w);
+        }
+
+        // First decay running state on exited apps (preserving previous_session_ms safely)
+        for (aid, rec) in guard.app_durations.iter_mut() {
+            if !live_by_app.contains_key(aid) && rec.is_running {
+                rec.is_running = false;
+                rec.window_count = 0;
+                rec.previous_session_ms = rec.session_duration_ms;
+                rec.last_deactivated_ms = ts;
+            }
+        }
+        for (aid, wins) in &live_by_app {
+            let first = wins[0];
+            let earliest_start = wins
+                .iter()
+                .map(|w| w.process_start_ms)
+                .filter(|&s| s > 0)
+                .min()
+                .unwrap_or(ts);
+            let any_fg = wins.iter().any(|w| w.is_foreground);
+            let any_vis = wins.iter().any(|w| w.visibility != WindowVisibility::Minimized);
+            let rec = guard
+                .app_durations
+                .entry(aid.clone())
+                .or_insert_with(|| PublicAppDuration {
+                    app_id: aid.clone(),
+                    display_name: first.display_name.clone(),
+                    category: first.category.clone(),
+                    app_session_id: format!("appsess_{}_{ts}", aid),
+                    process_start_ms: earliest_start,
+                    process_lifetime_ms: (ts - earliest_start).max(0),
+                    session_start_ms: ts,
+                    session_duration_ms: 0,
+                    previous_session_ms: 0,
+                    foreground_duration_ms: 0,
+                    visible_duration_ms: 0,
+                    last_activated_ms: if any_fg { ts } else { 0 },
+                    last_deactivated_ms: 0,
+                    last_interaction_ms: if any_fg { ts } else { 0 },
+                    window_count: wins.len(),
+                    is_running: true,
+                });
+            // Fresh session ONLY when process was previously NOT running (never on focus switch!)
+            if !rec.is_running {
+                rec.is_running = true;
+                rec.app_session_id = format!("appsess_{}_{ts}", aid);
+                rec.process_start_ms = earliest_start;
+                rec.session_start_ms = ts;
+                rec.session_duration_ms = 0;
+            }
+            rec.display_name = first.display_name.clone();
+            rec.category = first.category.clone();
+            rec.window_count = wins.len();
+            let start_ms = match (rec.process_start_ms > 0, earliest_start > 0) {
+                (true, true) => rec.process_start_ms.min(earliest_start),
+                (true, false) => rec.process_start_ms,
+                (false, true) => earliest_start,
+                (false, false) => rec.session_start_ms,
+            };
+            rec.process_start_ms = start_ms;
+            rec.process_lifetime_ms = (ts - start_ms).max(0);
+            rec.session_duration_ms = (ts - rec.session_start_ms).max(0);
+            if any_vis {
+                rec.visible_duration_ms += dt;
+            }
+            if any_fg {
+                rec.foreground_duration_ms += dt;
+                rec.last_activated_ms = ts;
+                rec.last_interaction_ms = ts;
+            }
+        }
+        // Attach real continuous durations onto emitted lifecycle events & snapshot
+        let mut events = diff_workspace_events(
             &guard.prev_monitors,
             &monitors,
             &guard.prev_windows,
             &next_windows,
             ts,
         );
+        for ev in &mut events {
+            if let Some(rec) = guard.app_durations.get(&ev.app_id) {
+                ev.app_session_id = rec.app_session_id.clone();
+                ev.process_lifetime_ms = rec.process_lifetime_ms;
+                ev.foreground_duration_ms = rec.foreground_duration_ms;
+            }
+        }
         if !events.is_empty() {
             guard.recent_events.extend(events.iter().cloned());
             if guard.recent_events.len() > 200 {
@@ -518,7 +879,23 @@ impl WorkspaceMonitor {
         }
 
         let latency = t0.elapsed().as_millis().min(u32::MAX as u128) as u32;
-        let public = build_public_snapshot(monitors.clone(), &next_windows, latency, ts, trigger.as_str());
+        let mut public = build_public_snapshot(monitors.clone(), &next_windows, latency, ts, trigger.as_str());
+        let mut durs: Vec<PublicAppDuration> = guard
+            .app_durations
+            .values()
+            .filter(|r| r.is_running || r.foreground_duration_ms > 0)
+            .cloned()
+            .collect();
+        durs.sort_by(|a, b| b.foreground_duration_ms.cmp(&a.foreground_duration_ms));
+        durs.truncate(32);
+        public.app_durations = durs;
+
+        // Periodic bounded persistence (every 30 s)
+        if ts - guard.last_persist_ms >= 30_000 {
+            save_continuity_map(guard.continuity_path.as_deref(), &guard.app_durations);
+            guard.last_persist_ms = ts;
+        }
+
         guard.prev_monitors = monitors;
         guard.prev_windows = next_windows;
         guard.last_public = public.clone();
@@ -540,6 +917,7 @@ impl WorkspaceMonitor {
 struct RawWindow {
     hwnd: u64,
     pid: u32,
+    process_start_ms: i64,
     exe_name: String,
     exe_path: String,
     window_class: String,
@@ -691,7 +1069,7 @@ fn enumerate_windows_native(monitors: &[MonitorDescriptor]) -> Vec<RawWindow> {
         self_pid: u32,
         monitors: &'a [MonitorDescriptor],
         out: Vec<RawWindow>,
-        exe_cache: HashMap<u32, (String, String)>,
+        exe_cache: HashMap<u32, (String, String, i64)>,
     }
 
     unsafe extern "system" fn cb(hwnd: HWND, data: LPARAM) -> BOOL {
@@ -753,9 +1131,10 @@ fn enumerate_windows_native(monitors: &[MonitorDescriptor]) -> Vec<RawWindow> {
             return BOOL(1);
         }
 
-        let (exe_name, exe_path) = ctx.exe_cache.entry(pid).or_insert_with(|| {
+        let (exe_name, exe_path, process_start_ms) = ctx.exe_cache.entry(pid).or_insert_with(|| {
             let mut path = String::new();
             let mut name = String::new();
+            let mut start_ms = 0i64;
             if let Ok(ph) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
                 let mut buf = [0u16; 512];
                 let mut len = buf.len() as u32;
@@ -765,9 +1144,29 @@ fn enumerate_windows_native(monitors: &[MonitorDescriptor]) -> Vec<RawWindow> {
                         name = n.to_lowercase();
                     }
                 }
+                let mut creation = windows::Win32::Foundation::FILETIME::default();
+                let mut exit = windows::Win32::Foundation::FILETIME::default();
+                let mut kernel = windows::Win32::Foundation::FILETIME::default();
+                let mut user = windows::Win32::Foundation::FILETIME::default();
+                if windows::Win32::System::Threading::GetProcessTimes(
+                    ph,
+                    &mut creation,
+                    &mut exit,
+                    &mut kernel,
+                    &mut user,
+                )
+                .is_ok()
+                {
+                    let ft_100ns = ((creation.dwHighDateTime as u64) << 32) | (creation.dwLowDateTime as u64);
+                    // Windows FILETIME epoch (1601-01-01) -> Unix epoch (1970-01-01) = 11644473600s
+                    const EPOCH_DIFF_100NS: u64 = 116_444_736_000_000_000;
+                    if ft_100ns > EPOCH_DIFF_100NS {
+                        start_ms = ((ft_100ns - EPOCH_DIFF_100NS) / 10_000) as i64;
+                    }
+                }
                 let _ = CloseHandle(ph);
             }
-            (name, path)
+            (name, path, start_ms)
         }).clone();
         if exe_name.is_empty() {
             return BOOL(1);
@@ -806,6 +1205,7 @@ fn enumerate_windows_native(monitors: &[MonitorDescriptor]) -> Vec<RawWindow> {
         ctx.out.push(RawWindow {
             hwnd: hwnd.0 as u64,
             pid,
+            process_start_ms,
             exe_name,
             exe_path,
             window_class,
@@ -969,6 +1369,8 @@ mod tests {
         TrackedWindow {
             hwnd,
             pid: hwnd as u32,
+            process_instance_id: format!("{app_id}:{hwnd}:1000"),
+            process_start_ms: 1000,
             app_id: app_id.into(),
             display_name: name.into(),
             category: "development".into(),
@@ -997,9 +1399,12 @@ mod tests {
             mk_win(2, "app_vscode", "Visual Studio Code", "display2", false, WindowVisibility::VisibleOtherMonitor),
         ];
         let evs = diff_workspace_events(&[m1.clone(), m2.clone()], &[m1.clone(), m2.clone()], &prev, &next, 5000);
-        assert!(evs.iter().any(|e| e.event_type == "app_focused" && e.display_name == "Google Chrome"));
-        assert!(evs.iter().any(|e| e.event_type == "app_switched_away" && e.display_name == "Visual Studio Code"));
-        assert!(!evs.iter().any(|e| e.event_type == "app_closed"));
+        assert!(evs.iter().any(|e| e.event_type == "window_activated" && e.display_name == "Google Chrome"));
+        assert!(evs.iter().any(|e| e.event_type == "foreground_changed" && e.display_name == "Google Chrome"));
+        assert!(evs.iter().any(|e| e.event_type == "monitor_changed"));
+        assert!(evs.iter().any(|e| e.event_type == "window_deactivated" && e.display_name == "Visual Studio Code"));
+        assert!(!evs.iter().any(|e| e.event_type == "process_started"));
+        assert!(!evs.iter().any(|e| e.event_type == "process_exited"));
 
         let pub_snap = build_public_snapshot(vec![m1, m2], &next, 2, 5000, "test");
         assert_eq!(pub_snap.focused_window.unwrap().display_name, "Google Chrome");
@@ -1011,18 +1416,39 @@ mod tests {
     fn chrome_secondary_and_vscode_primary_and_multi_window_close() {
         let m1 = mk_mon("display1", 0, true);
         let m2 = mk_mon("display2", 1920, false);
+        let mut w10 = mk_win(10, "app_vscode", "Visual Studio Code", "display1", true, WindowVisibility::Foreground);
+        let mut w11 = mk_win(11, "app_vscode", "Visual Studio Code", "display1", false, WindowVisibility::VisibleBackground);
+        // Same process_instance_id (multi-window VS Code)
+        w10.process_instance_id = "app_vscode:999:5000".into();
+        w11.process_instance_id = "app_vscode:999:5000".into();
         let prev = vec![
-            mk_win(10, "app_vscode", "Visual Studio Code", "display1", true, WindowVisibility::Foreground),
-            mk_win(11, "app_vscode", "Visual Studio Code", "display1", false, WindowVisibility::VisibleBackground),
+            w10.clone(),
+            w11,
             mk_win(20, "app_chrome", "Google Chrome", "display2", false, WindowVisibility::VisibleOtherMonitor),
         ];
-        // Close one of two VS Code windows -> MUST NOT emit app_closed!
+        // Close one of two VS Code windows -> emits window_destroyed, NEVER process_exited!
         let next = vec![
-            mk_win(10, "app_vscode", "Visual Studio Code", "display1", true, WindowVisibility::Foreground),
+            w10,
             mk_win(20, "app_chrome", "Google Chrome", "display2", false, WindowVisibility::VisibleOtherMonitor),
         ];
         let evs = diff_workspace_events(&[m1.clone(), m2.clone()], &[m1, m2], &prev, &next, 6000);
-        assert!(!evs.iter().any(|e| e.event_type == "app_closed"));
+        assert!(evs.iter().any(|e| e.event_type == "window_destroyed"));
+        assert!(!evs.iter().any(|e| e.event_type == "process_exited"));
+    }
+
+    #[test]
+    fn pid_reuse_with_new_creation_time_emits_exit_and_new_process_started() {
+        let m1 = mk_mon("display1", 0, true);
+        let mut old = mk_win(5, "app_spotify", "Spotify", "display1", false, WindowVisibility::VisibleBackground);
+        old.pid = 4242;
+        old.process_instance_id = "app_spotify:4242:1000".into();
+        let mut restarted = old.clone();
+        restarted.hwnd = 9;
+        restarted.process_start_ms = 90_000;
+        restarted.process_instance_id = "app_spotify:4242:90000".into();
+        let evs = diff_workspace_events(&[m1.clone()], &[m1], &[old], &[restarted], 95_000);
+        assert!(evs.iter().any(|e| e.event_type == "process_exited" && e.process_instance_id == "app_spotify:4242:1000"));
+        assert!(evs.iter().any(|e| e.event_type == "process_started" && e.process_instance_id == "app_spotify:4242:90000"));
     }
 
     #[test]
@@ -1033,17 +1459,18 @@ mod tests {
         // Identical snapshot -> zero duplicate events
         assert!(diff_workspace_events(&[m1.clone()], &[m1.clone()], &[w1.clone()], &[w1.clone()], 100).is_empty());
 
-        // Move across monitors + disconnect display2
+        // Move across monitors + disconnect display2 -> window_moved, NOT process_started/exited
         let w1_moved = mk_win(5, "app_chrome", "Google Chrome", "display2", true, WindowVisibility::Foreground);
         let evs = diff_workspace_events(&[m1.clone(), m2.clone()], &[m1.clone()], &[w1.clone()], &[w1_moved.clone()], 200);
         assert!(evs.iter().any(|e| e.event_type == "display_topology_changed"));
-        assert!(evs.iter().any(|e| e.event_type == "window_moved_monitor"));
-        assert!(!evs.iter().any(|e| e.event_type == "app_closed"));
+        assert!(evs.iter().any(|e| e.event_type == "window_moved"));
+        assert!(!evs.iter().any(|e| e.event_type == "process_exited"));
+        assert!(!evs.iter().any(|e| e.event_type == "process_started"));
 
         // Minimize & restore
         let w1_min = mk_win(5, "app_chrome", "Google Chrome", "display1", false, WindowVisibility::Minimized);
-        assert!(diff_workspace_events(&[m1.clone()], &[m1.clone()], &[w1.clone()], &[w1_min.clone()], 300).iter().any(|e| e.event_type == "app_minimized"));
-        assert!(diff_workspace_events(&[m1.clone()], &[m1], &[w1_min], &[w1], 400).iter().any(|e| e.event_type == "app_restored"));
+        assert!(diff_workspace_events(&[m1.clone()], &[m1.clone()], &[w1.clone()], &[w1_min.clone()], 300).iter().any(|e| e.event_type == "window_minimized"));
+        assert!(diff_workspace_events(&[m1.clone()], &[m1], &[w1_min], &[w1], 400).iter().any(|e| e.event_type == "window_restored"));
     }
 
     #[test]
@@ -1057,11 +1484,35 @@ mod tests {
     #[test]
     fn live_windows_monitor_and_window_enumeration_is_fast_and_clean() {
         let mon = WorkspaceMonitor::new();
-        let (snap, _) = mon.snapshot_now(&[], "", WorkspaceTrigger::PollRecovery);
+        let (snap, evs) = mon.snapshot_now(&[], "", WorkspaceTrigger::PollRecovery);
         assert!(!snap.monitors.is_empty(), "Expected at least 1 real Windows monitor");
         if let Some(fw) = &snap.focused_window {
             assert!(!fw.display_name.to_ascii_lowercase().ends_with(".exe"));
+            assert!(!fw.process_instance_id.is_empty(), "Expected PID+creation process_instance_id");
+            assert!(fw.process_start_ms > 0, "Expected GetProcessTimes start_ms > 0");
         }
+        // First snapshot must mark any emitted process_started events as initial baseline
+        assert!(
+            evs.iter().all(|e| e.event_type != "process_started" || e.is_initial_snapshot),
+            "Baseline snapshot must set is_initial_snapshot=true"
+        );
+        // Sanity check continuous duration never overflows to epoch scale (e.g. > 10 years)
+        for d in &snap.app_durations {
+            assert!(
+                d.process_lifetime_ms < 10 * 365 * 24 * 3600 * 1000i64,
+                "Invalid process_lifetime_ms for {}: {}",
+                d.display_name,
+                d.process_lifetime_ms
+            );
+        }
+        println!(
+            "LIVE_WS monitors={} running_apps={} visible_other={} latency_ms={} baseline_events={}",
+            snap.monitors.len(),
+            snap.running_app_count,
+            snap.visible_other_monitors.len(),
+            snap.capture_latency_ms,
+            evs.len()
+        );
         assert!(snap.capture_latency_ms < 500, "Enumeration too slow: {}ms", snap.capture_latency_ms);
     }
 }

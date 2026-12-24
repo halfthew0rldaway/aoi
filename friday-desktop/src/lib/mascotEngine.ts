@@ -611,7 +611,7 @@ export class MascotEngine {
       ),
       cooldownMs: entry.cooldownMs,
       expiresAtMs: nowMs + 30_000,
-      action: overrides.action ?? entry.action,
+      action: "action" in overrides ? overrides.action : entry.action,
       snoozeMinutes: overrides.snoozeMinutes,
       expandable: text.length > 72,
       compactOnly: overrides.compactOnly,
