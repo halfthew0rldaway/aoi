@@ -28,6 +28,7 @@ import { MascotQuickPanel, MascotSpeechBubble } from "../components/MascotCompan
 import { MINI_APP_TABS, MiniApps } from "../components/MiniApps";
 import { QuickCapturePanel } from "../components/QuickCapturePanel";
 import { matchGameProfile } from "../lib/gamingProfiles";
+import { computeNotchEdgeGlow } from "../lib/notchGlow";
 import { resolveSourceAppIcons } from "../lib/sourceAppIcon";
 import {
   BreakReminderController,
@@ -160,6 +161,49 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
   const [activeNotifAppLogo, setActiveNotifAppLogo] = React.useState<string | null>(null);
   const [brokenActiveNotifImg, setBrokenActiveNotifImg] = React.useState<Record<string, boolean>>({});
   const [notifSnoozeOpen, setNotifSnoozeOpen] = React.useState(false);
+  const [unreadAlertCount, setUnreadAlertCount] = React.useState(
+    () => notificationHistory.list().filter((n) => !n.read).length,
+  );
+  const [pendingTodoBadge, setPendingTodoBadge] = React.useState(() => {
+    try {
+      const raw = localStorage.getItem("friday.desktop.todos.v2");
+      const parsed = raw ? (JSON.parse(raw) as Array<{ done?: boolean }>) : [];
+      return Array.isArray(parsed) ? parsed.filter((t) => !t?.done).length : 0;
+    } catch {
+      return 0;
+    }
+  });
+  const [shelfBadgeCount, setShelfBadgeCount] = React.useState(0);
+
+  React.useEffect(() => {
+    return notificationHistory.subscribe(() => {
+      setUnreadAlertCount(notificationHistory.list().filter((n) => !n.read).length);
+    });
+  }, []);
+
+  React.useEffect(() => {
+    const refreshTodos = () => {
+      try {
+        const raw = localStorage.getItem("friday.desktop.todos.v2");
+        const parsed = raw ? (JSON.parse(raw) as Array<{ done?: boolean }>) : [];
+        setPendingTodoBadge(Array.isArray(parsed) ? parsed.filter((t) => !t?.done).length : 0);
+      } catch {
+        setPendingTodoBadge(0);
+      }
+    };
+    window.addEventListener("friday-tasks-updated", refreshTodos);
+    let unlistenClip = () => {};
+    void desktopBridge.getClipboardHistory().then((l) => setShelfBadgeCount(l.length)).catch(() => {});
+    void desktopBridge.listen<unknown[]>("clipboard-updated", (l) => {
+      if (Array.isArray(l)) setShelfBadgeCount(l.length);
+    }).then((fn) => {
+      unlistenClip = fn;
+    });
+    return () => {
+      window.removeEventListener("friday-tasks-updated", refreshTodos);
+      unlistenClip();
+    };
+  }, []);
 
   React.useEffect(() => {
     const src = activeNotif?.sourceApp?.trim();
@@ -1187,11 +1231,20 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
       if (activeNotif.reminderId && isUrgentSeverity(activeNotif.severity)) {
         return { width: 326, height: notifSnoozeOpen ? 104 : 80, radiusBottom: 18 };
       }
-      return activeNotif.category === "media_track"
-        ? { width: 242, height: isFloating ? 32 : 30, radiusBottom: isFloating ? 16 : 15 }
-        : activeNotif.reminderId
-          ? { width: 302, height: notifSnoozeOpen ? 98 : 70, radiusBottom: 16 }
-          : { width: 222, height: isFloating ? 30 : 28, radiusBottom: isFloating ? 15 : 14 };
+      if (activeNotif.category === "media_track") {
+        return { width: 242, height: isFloating ? 32 : 30, radiusBottom: isFloating ? 16 : 15 };
+      }
+      if (activeNotif.reminderId) {
+        return { width: 302, height: notifSnoozeOpen ? 98 : 70, radiusBottom: 16 };
+      }
+      const needsWide =
+        activeNotif.priority === "high" ||
+        activeNotif.isOverdue ||
+        activeNotif.category === "prayer_time" ||
+        activeNotif.category === "prayer_upcoming" ||
+        activeNotif.category === "todo_deadline" ||
+        activeNotif.category === "water_reminder";
+      return { width: needsWide ? 312 : 222, height: isFloating ? 30 : 28, radiusBottom: isFloating ? 15 : 14 };
     }
     if (hudToast) {
       return { width: 204, height: isFloating ? 30 : 26, radiusBottom: isFloating ? 15 : 13 };
@@ -2396,7 +2449,18 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
     return () => ro.disconnect();
   }, [collapsedBubbleAuto, mascotMsg?.id, updateHitbox]);
   const activeTabMeta = visibleTabs.find((t) => t.id === activeTab);
-  const activeTabIndex = Math.max(0, visibleTabs.findIndex((t) => t.id === activeTab));
+  const edgeGlow = React.useMemo(
+    () =>
+      computeNotchEdgeGlow({
+        expanded,
+        locked: Boolean(settings.notchLocked),
+        voiceBusy,
+        activeNotif,
+        queuedNotifCount,
+        hudToast,
+      }),
+    [expanded, settings.notchLocked, voiceBusy, activeNotif, queuedNotifCount, hudToast],
+  );
 
   React.useEffect(() => {
     if (!expanded || chatOpen) setModeMenuOpen(false);
@@ -2496,7 +2560,8 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
       }}
     >
       <div
-        className={`fd-notch-assembly ${isFloating ? "floating" : ""}`}
+        data-edge-glow={edgeGlow.tone}
+        className={`fd-notch-assembly ${isFloating ? "floating" : ""} ${edgeGlow.tone !== "none" && !settings.reducedMotion ? `glow-${edgeGlow.tone}` : ""}`}
         style={{
           ...(isFloating ? { ["--fd-floating-offset" as string]: `${floatingTopOffset}px` } : {}),
           ...(scaleFactor !== 1 ? { transform: `scale(${scaleFactor})`, transformOrigin: "top center" } : {}),
@@ -2813,6 +2878,9 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                         : activeNotif.title}
                   </span>
                 </button>
+                {edgeGlow.badge && !activeNotif.taskId && !overlayPolicy.clickThroughLocked && (
+                  <span className="fd-edge-glow-badge">{edgeGlow.badge}</span>
+                )}
                 {activeNotif.taskId && !overlayPolicy.clickThroughLocked && (
                   <div style={{ display: "flex", alignItems: "center", gap: 4, flexShrink: 0 }}>
                     <button
@@ -3727,27 +3795,35 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                 </div>
               )}
 
-              {/* Icon Navigation Row with smooth sliding active indicator */}
+              {/* Glance-inspired pill navigation dock with live badge counts */}
               <nav className="fd-icon-nav" aria-label="Friday Island pages">
-                <div className="fd-icon-nav-track">
-                  <span
-                    className="fd-icon-nav-pill"
-                    aria-hidden="true"
-                    style={{ transform: `translate3d(${activeTabIndex * 26}px, 0, 0)` }}
-                  />
-                  {visibleTabs.map(({ id, label, icon: Icon }) => (
-                    <button
-                      key={id}
-                      type="button"
-                      className={`fd-icon-nav-btn ${activeTab === id ? "active" : ""}`}
-                      onClick={() => selectTab(id)}
-                      title={label}
-                      aria-label={label}
-                      aria-current={activeTab === id ? "page" : undefined}
-                    >
-                      <Icon size={12} />
-                    </button>
-                  ))}
+                <div className="fd-icon-nav-track fd-pill-nav-track">
+                  {visibleTabs.map(({ id, label, icon: Icon }) => {
+                    const isActive = activeTab === id;
+                    const badge =
+                      id === "notifications"
+                        ? unreadAlertCount
+                        : id === "todo"
+                          ? pendingTodoBadge
+                          : id === "shelf"
+                            ? shelfBadgeCount
+                            : 0;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        className={`fd-icon-nav-btn fd-pill-nav-btn ${isActive ? "active" : ""}`}
+                        onClick={() => selectTab(id)}
+                        title={label}
+                        aria-label={label}
+                        aria-current={isActive ? "page" : undefined}
+                      >
+                        <Icon size={12} />
+                        {isActive && <span className="fd-pill-nav-label">{label}</span>}
+                        {badge > 0 && <span className="fd-pill-nav-badge">{badge > 9 ? "9+" : badge}</span>}
+                      </button>
+                    );
+                  })}
                 </div>
               </nav>
             </div>

@@ -279,6 +279,8 @@ export const desktopBridge = {
     invokeSafe<ClipboardEntry[]>("toggle_clipboard_pin", { id }, []),
   toggleClipboardFavorite: (id: string) =>
     invokeSafe<ClipboardEntry[]>("toggle_clipboard_favorite", { id }, []),
+  getLocalFilePreview: (path: string) =>
+    invokeSafe<{ sizeBytes: number; dataUrl: string | null } | null>("get_local_file_preview", { path }, null),
   listQuickCaptures: () =>
     invokeSafe<QuickCaptureItem[]>("list_quick_captures", undefined, []),
   getPendingCaptureCount: () =>

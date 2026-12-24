@@ -73,8 +73,8 @@ use workspace_monitor::{
     WorkspaceMonitor, WorkspaceTrigger,
 };
 
-const ISLAND_CANVAS_W: f64 = 740.0;
-const ISLAND_CANVAS_H: f64 = 360.0;
+const ISLAND_CANVAS_W: f64 = 820.0;
+const ISLAND_CANVAS_H: f64 = 380.0;
 
 #[derive(Clone)]
 struct TrayMenuHandles {
@@ -422,6 +422,66 @@ fn toggle_clipboard_pin(
     let updated = state.clipboard.toggle_pin(&id, remember)?;
     let _ = app.emit("clipboard-updated", &updated);
     Ok(updated)
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LocalFilePreview {
+    size_bytes: u64,
+    data_url: Option<String>,
+}
+
+/// Strictly scoped metadata/thumbnail helper: only reads files currently present
+/// in the user's local clipboard history (never an arbitrary path reader).
+#[tauri::command]
+fn get_local_file_preview(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<Option<LocalFilePreview>, String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let allowed = state
+        .clipboard
+        .list()
+        .iter()
+        .any(|e| e.file_paths.iter().any(|p| p == trimmed));
+    if !allowed {
+        return Ok(None);
+    }
+    let p = std::path::Path::new(trimmed);
+    let meta = match std::fs::metadata(p) {
+        Ok(m) if m.is_file() => m,
+        _ => return Ok(None),
+    };
+    let size_bytes = meta.len();
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        "bmp" => Some("image/bmp"),
+        _ => None,
+    };
+    let data_url = if let Some(m) = mime {
+        if size_bytes <= 2 * 1024 * 1024 {
+            use base64::Engine as _;
+            std::fs::read(p)
+                .ok()
+                .map(|bytes| format!("data:{m};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    Ok(Some(LocalFilePreview { size_bytes, data_url }))
 }
 
 #[tauri::command]
@@ -2469,6 +2529,7 @@ pub fn run() {
             local_remove_custom_dir,
             local_add_alias,
             local_get_app_icon,
+            get_local_file_preview,
             local_list_windows,
             local_close_app,
             aoi_ping_vps,

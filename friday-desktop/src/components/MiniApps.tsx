@@ -10,47 +10,30 @@ import {
   Cable,
   Camera,
   Check,
-  CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
-  Clipboard,
   CloudSun,
-  Code2,
   Compass,
-  Copy,
   Cpu,
-  Disc3,
   Droplets,
-  File as FileIcon,
   FolderOpen,
   Gamepad2,
   Gauge,
   HardDrive,
   Laptop,
   Leaf,
-  Link2,
   Lock,
   MemoryStick,
   Monitor,
-  Moon,
   Pause,
-  Pin,
   Play,
   Plug,
-  Plus,
-  Search,
   SlidersHorizontal,
   Sparkles,
-  Star,
   Sun,
   Timer,
-  Trash2,
-  Upload,
   Volume2,
   VolumeX,
   Wifi,
   WifiOff,
-  X,
   Zap,
 } from "lucide-react";
 import { desktopBridge } from "../lib/bridge";
@@ -60,9 +43,9 @@ import {
   type StoredNotification,
 } from "../lib/notificationBus";
 import { resolveSourceAppIcons } from "../lib/sourceAppIcon";
+import { parseWeatherInspectResponse, type ParsedWeatherBrief } from "../lib/weatherFormat";
 import { playFridaySfx, soundManager } from "../lib/sfx";
 import { formatMhz, formatSessionDuration, getTempSeverity } from "../lib/gamingProfiles";
-import { computeNextPrayerCountdown } from "../lib/celestial";
 import { getLocalDateKey } from "../lib/greetingMachine";
 import {
   addWaterEntry,
@@ -76,7 +59,6 @@ import {
   type WaterLogEntry,
 } from "../lib/waterLedger";
 import type {
-  ClipboardCategory,
   ClipboardEntry,
   DesktopSettings,
   FridayExpression,
@@ -86,6 +68,10 @@ import type {
   QuickControlsState,
 } from "../types";
 import { ActivityView } from "./ActivityView";
+import { GlanceAlertsView } from "./GlanceAlertsView";
+import { GlanceShelfView } from "./GlanceShelfView";
+import { GlanceTodoCalendarView } from "./GlanceTodoCalendarView";
+import { GlanceWeatherCard } from "./GlanceWeatherCard";
 import { MediaPlayer } from "./MediaPlayer";
 import { PrayerArcWidget } from "./PrayerArcWidget";
 import { QuickLauncher } from "./QuickLauncher";
@@ -131,8 +117,8 @@ export const MINI_APP_TABS: Array<{ id: MiniAppId; label: string; icon: React.Co
   { id: "controls", label: "Controls", icon: SlidersHorizontal },
   { id: "launcher", label: "Apps", icon: AppWindow },
   { id: "activity", label: "Activity", icon: Activity },
-  { id: "weather", label: "Widgets", icon: CloudSun },
-  { id: "todo", label: "TodoList", icon: Check },
+  { id: "weather", label: "Weather", icon: CloudSun },
+  { id: "todo", label: "Tasks", icon: Check },
   { id: "notifications", label: "Alerts", icon: Bell },
   { id: "device", label: "This PC", icon: Laptop },
   { id: "focus", label: "Focus", icon: Timer },
@@ -141,66 +127,16 @@ export const MINI_APP_TABS: Array<{ id: MiniAppId; label: string; icon: React.Co
   { id: "shelf", label: "Shelf", icon: FolderOpen },
 ];
 
-function getWeekDays(
-  now: Date,
-  weekStartsOn: "monday" | "sunday" = "monday",
-): Array<{ letter: string; day: number; isToday: boolean }> {
-  const isSun = weekStartsOn === "sunday";
-  const letters = isSun ? ["S", "M", "T", "W", "T", "F", "S"] : ["M", "T", "W", "T", "F", "S", "S"];
-  const dow = isSun ? now.getDay() : (now.getDay() + 6) % 7;
-  const start = new Date(now);
-  start.setDate(now.getDate() - dow);
-  return letters.map((letter, i) => {
-    const d = new Date(start);
-    d.setDate(start.getDate() + i);
-    return { letter, day: d.getDate(), isToday: i === dow };
-  });
-}
-
-function getMonthGrid(
-  now: Date,
-  weekStartsOn: "monday" | "sunday" = "monday",
-): { label: string; cells: Array<{ day: number; inMonth: boolean; isToday: boolean }> } {
-  const year = now.getFullYear();
-  const month = now.getMonth();
-  const first = new Date(year, month, 1);
-  const startOffset = weekStartsOn === "sunday" ? first.getDay() : (first.getDay() + 6) % 7;
-  const daysInMonth = new Date(year, month + 1, 0).getDate();
-  const cells: Array<{ day: number; inMonth: boolean; isToday: boolean }> = [];
-  for (let i = 0; i < startOffset; i += 1) {
-    cells.push({ day: 0, inMonth: false, isToday: false });
-  }
-  for (let d = 1; d <= daysInMonth; d += 1) {
-    cells.push({ day: d, inMonth: true, isToday: d === now.getDate() });
-  }
-  const label = now.toLocaleDateString("en-US", { month: "short", year: "numeric" });
-  return { label, cells };
-}
-
 function formatNetSpeed(kbps: number): string {
   if (!Number.isFinite(kbps) || kbps < 0.5) return "0K";
   if (kbps >= 1024) return `${(kbps / 1024).toFixed(1)}M`;
   return `${Math.round(kbps)}K`;
 }
 
-function formatShortDueDate(iso?: string): string {
-  if (!iso) return "";
-  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})/);
-  if (!m) return iso.slice(0, 6);
-  const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-  return d.toLocaleDateString("en-US", { month: "short", day: "numeric" });
-}
-
 // Module-level UI caches so collapsing/re-expanding the Island renders Controls, This PC & Weather with 0ms flicker
 let cachedQcState: QuickControlsState | null = null;
 let cachedDeviceState: LocalDeviceMetrics | null = null;
-let cachedWeatherState: {
-  temp?: number;
-  rainProb?: number;
-  summary?: string;
-  loc?: string;
-  err?: string;
-} | null = null;
+let cachedWeatherState: ParsedWeatherBrief | null = null;
 
 export function MiniApps({
   activeTab,
@@ -308,13 +244,7 @@ export function MiniApps({
   }, [activeTab, settings.widgetLeft, settings.widgetRight]);
 
   // ── 3. Weather + Widgets Overview ────────────────────────────────────────
-  const [weatherData, setWeatherData] = React.useState<{
-    temp?: number;
-    rainProb?: number;
-    summary?: string;
-    loc?: string;
-    err?: string;
-  } | null>(() => cachedWeatherState);
+  const [weatherData, setWeatherData] = React.useState<ParsedWeatherBrief | null>(() => cachedWeatherState);
 
   const fetchWeather = React.useCallback(() => {
     desktopBridge
@@ -322,21 +252,19 @@ export function MiniApps({
         `/api/weather/inspect?location=${encodeURIComponent(settings.weatherLocation)}`,
       )
       .then((res) => {
-        const cur = (res?.current && typeof res.current === "object" ? res.current : {}) as Record<string, unknown>;
-        const loc = (res?.location && typeof res.location === "object" ? res.location : {}) as Record<string, unknown>;
-        const rawTemp = cur.temperature_c ?? cur.temp_c ?? cur.temperature ?? res?.temperature_c ?? res?.temp_c;
-        const parsedTemp = typeof rawTemp === "number" ? rawTemp : typeof rawTemp === "string" ? Number(rawTemp) : NaN;
-        const nextWeather = {
-          temp: Number.isFinite(parsedTemp) ? parsedTemp : undefined,
-          rainProb: typeof cur.precipitation_probability === "number" ? cur.precipitation_probability : undefined,
-          summary: String(cur.condition || cur.weather_label || cur.summary || "Clear"),
-          loc: String(loc.name || settings.weatherLocation),
-        };
+        const nextWeather = parseWeatherInspectResponse(res, settings.weatherLocation);
         cachedWeatherState = nextWeather;
         setWeatherData(nextWeather);
       })
       .catch(() => {
-        const fallback = { loc: settings.weatherLocation, summary: "Offline" };
+        const fallback: ParsedWeatherBrief = {
+          loc: settings.weatherLocation,
+          summary: "Offline",
+          icon: "cloudy",
+          hourly: [],
+          daily: [],
+          offline: true,
+        };
         cachedWeatherState = fallback;
         setWeatherData(fallback);
       });
@@ -387,6 +315,7 @@ export function MiniApps({
         try {
           localStorage.setItem("friday.desktop.todos.v2", JSON.stringify(mapped));
         } catch {}
+        window.dispatchEvent(new Event("friday-tasks-updated"));
       })
       .catch(() => setTodoSynced("local"));
   }, []);
@@ -408,6 +337,7 @@ export function MiniApps({
     try {
       localStorage.setItem("friday.desktop.todos.v2", JSON.stringify(next));
     } catch {}
+    window.dispatchEvent(new Event("friday-tasks-updated"));
     // Push live to AOI PocketDock using canonical camelCase fields so AOI Web & Telegram stay in sync
     const nowMs = Date.now();
     const payloadTasks = next.map((t) => {
@@ -776,12 +706,9 @@ export function MiniApps({
 
   // ── 9. Smart Clipboard (Local-only, categorized, pinned/fav, privacy-guarded) ──
   const [clipboardItems, setClipboardItems] = React.useState<ClipboardEntry[]>([]);
-  const [clipQuery, setClipQuery] = React.useState("");
-  const [clipFilter, setClipFilter] = React.useState<"all" | "pinned" | ClipboardCategory>("all");
   const [copiedId, setCopiedId] = React.useState<string | null>(null);
   const [beamingClipId, setBeamingClipId] = React.useState<string | null>(null);
   const [beamDragOver, setBeamDragOver] = React.useState(false);
-  const beamFileInputRef = React.useRef<HTMLInputElement | null>(null);
 
   React.useEffect(() => {
     if (activeTab !== "shelf") return;
@@ -845,452 +772,40 @@ export function MiniApps({
     );
   }
 
-  // ── RENDER: Dynamic Widgets (Driven by Settings Left & Right choices!) ───
-  if (activeTab === "weather" || activeTab === "calendar") {
-    const week = getWeekDays(today, settings.weekStartsOn);
-    const shortDate = today.toLocaleDateString("en-US", { month: "short", day: "numeric" });
-    const weekday = today.toLocaleDateString("en-US", { weekday: "long" });
-    const pendingCount = todos.filter((t) => !t.done).length;
-    const nextPrayer = computeNextPrayerCountdown(nowTick, settings.prayerShiftMin || 0, settings.prayerCity);
-    const waterPct = Math.min(100, Math.round((waterMl / Math.max(250, settings.waterGoalMl)) * 100));
-
-    const renderWidgetCard = (kind: string, key: string) => {
-      if (kind === "weather") {
-        const cond = (weatherData?.summary || "clear").toLowerCase();
-        const isThunder = cond.includes("thunder") || cond.includes("storm");
-        const isHeavyRain = cond.includes("heavy rain") || cond.includes("downpour");
-        const isRain = isThunder || isHeavyRain || cond.includes("rain") || cond.includes("drizzle") || cond.includes("shower");
-        const isSnow = cond.includes("snow") || cond.includes("sleet");
-        const isPartly = cond.includes("partly");
-        const isCloudy = cond.includes("cloud") || cond.includes("overcast") || cond.includes("fog") || cond.includes("mist");
-        const isNight = today.getHours() >= 18 || today.getHours() < 6;
-        const fxType = isThunder
-          ? "thunder"
-          : isHeavyRain
-            ? "heavy-rain"
-            : isRain
-              ? "rain"
-              : isSnow
-                ? "snow"
-                : isPartly
-                  ? isNight
-                    ? "night-cloudy"
-                    : "partly-cloudy"
-                  : isCloudy
-                    ? isNight
-                      ? "night-cloudy"
-                      : "cloudy"
-                    : isNight
-                      ? "night"
-                      : "sunny";
-
-        return (
-          <div key={key} className={`fd-solid-card fd-weather-card fx-${fxType}`}>
-            {/* Condition-driven atmospheric animation strictly clipped inside this card square */}
-            {!settings.reducedMotion && (
-              <div className="fd-wx-fx" aria-hidden="true">
-                {(fxType === "rain" || fxType === "heavy-rain" || fxType === "thunder") && (
-                  <>
-                    <span className="fd-wx-drop d1" />
-                    <span className="fd-wx-drop d2" />
-                    <span className="fd-wx-drop d3" />
-                    <span className="fd-wx-drop d4" />
-                    <span className="fd-wx-drop d5" />
-                    <span className="fd-wx-drop d6" />
-                    {fxType === "thunder" && <span className="fd-wx-flash" />}
-                  </>
-                )}
-                {(fxType === "sunny" || fxType === "partly-cloudy") && <span className="fd-wx-sun-ring" />}
-                {(fxType === "night" || fxType === "night-cloudy") && (
-                  <>
-                    <span className="fd-wx-star s1" />
-                    <span className="fd-wx-star s2" />
-                    <span className="fd-wx-star s3" />
-                    <span className="fd-wx-star s4" />
-                  </>
-                )}
-                {(fxType === "cloudy" || fxType === "partly-cloudy" || fxType === "night-cloudy") && (
-                  <>
-                    <span className="fd-wx-cloud c1" />
-                    <span className="fd-wx-cloud c2" />
-                  </>
-                )}
-                {fxType === "snow" && (
-                  <>
-                    <span className="fd-wx-snow sf1" />
-                    <span className="fd-wx-snow sf2" />
-                    <span className="fd-wx-snow sf3" />
-                    <span className="fd-wx-snow sf4" />
-                  </>
-                )}
-              </div>
-            )}
-            <div className="fd-row-between" style={{ position: "relative", zIndex: 1 }}>
-              <div>
-                <div className="fd-card-big-date">{shortDate}</div>
-                <div className="fd-muted">{weatherData?.loc || settings.weatherLocation}</div>
-              </div>
-              {isNight && !isRain ? (
-                <Moon size={20} className="fd-accent" />
-              ) : (
-                <CloudSun size={22} className={isRain ? "fd-accent" : "fd-warn"} />
-              )}
-            </div>
-            <div className="fd-row-between" style={{ marginTop: "auto", position: "relative", zIndex: 1 }}>
-              <div>
-                <div style={{ fontWeight: 600 }}>{weekday}</div>
-                <div className="fd-muted">{weatherData?.summary || "Loading…"}</div>
-              </div>
-              <div className="fd-card-temp">
-                {weatherData?.temp != null ? `${Math.round(weatherData.temp)}°` : "—"}
-              </div>
-            </div>
-          </div>
-        );
-      }
-      if (kind === "prayer") {
-        return (
-          <div key={key} className="fd-solid-card">
-            <span className="fd-metric-label">NEXT PRAYER</span>
-            <div style={{ fontSize: 18, fontWeight: 700, marginTop: 2 }}>{nextPrayer.name}</div>
-            <div className="fd-accent" style={{ fontSize: 11.5 }}>{nextPrayer.time} WIB</div>
-            <div className="fd-muted" style={{ marginTop: "auto", fontSize: 11 }}>
-              In {nextPrayer.countdown} · {settings.prayerCity}
-            </div>
-          </div>
-        );
-      }
-      if (kind === "water") {
-        return (
-          <div key={key} className="fd-solid-card">
-            <div className="fd-row-between">
-              <span className="fd-metric-label">WATER</span>
-              <button
-                type="button"
-                className="fd-chip active"
-                onClick={() => addWater(settings.waterBottleMl || 250)}
-              >
-                +{settings.waterBottleMl || 250}ml
-              </button>
-            </div>
-            <div style={{ fontSize: 18, fontWeight: 700 }}>
-              {(waterMl / 1000).toFixed(2)} <span className="fd-muted" style={{ fontSize: 11 }}>/ {(settings.waterGoalMl / 1000).toFixed(1)}L</span>
-            </div>
-            <div className="fd-bar" style={{ marginTop: "auto" }}>
-              <div className="fd-bar-fill" style={{ width: `${waterPct}%` }} />
-            </div>
-          </div>
-        );
-      }
-      if (kind === "focus") {
-        const mm = String(Math.floor(focusSec / 60)).padStart(2, "0");
-        const ss = String(focusSec % 60).padStart(2, "0");
-        return (
-          <div key={key} className="fd-solid-card">
-            <span className="fd-metric-label">FOCUS TODAY</span>
-            <div style={{ fontSize: 22, fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
-              {mm}:{ss}
-            </div>
-            <div className="fd-row-between" style={{ marginTop: "auto" }}>
-              <span className="fd-muted" style={{ fontSize: 11 }}>
-                {focusRunning ? "Running" : `${focusPresetMin}m ready`}
-              </span>
-              <button
-                type="button"
-                className="fd-chip active"
-                onClick={() => setFocusRunning((r) => !r)}
-              >
-                {focusRunning ? "Pause" : "Start"}
-              </button>
-            </div>
-          </div>
-        );
-      }
-      if (kind === "battery") {
-        return (
-          <div key={key} className="fd-solid-card">
-            <span className="fd-metric-label">POWER</span>
-            <div style={{ fontSize: 20, fontWeight: 700 }}>
-              {device?.battery.present && device.battery.percent != null
-                ? `${device.battery.percent}%`
-                : "AC Power"}
-            </div>
-            <div className="fd-muted" style={{ marginTop: "auto", fontSize: 11 }}>
-              {device?.battery.statusLabel || "Plugged in"}
-            </div>
-          </div>
-        );
-      }
-      // Default: "week"
-      return (
-        <div key={key} className="fd-solid-card fd-week-card">
-          <div className="fd-row-between">
-            <span className="fd-metric-label">THIS WEEK</span>
-            <span className="fd-muted" style={{ fontSize: 9.5 }}>
-              {calEvents.length > 0 ? "AOI Cal Synced" : "Local"}
-            </span>
-          </div>
-          <div className="fd-week-strip">
-            {week.map((d, idx) => (
-              <div key={idx} className="fd-week-col">
-                <span className="fd-muted">{d.letter}</span>
-                <span className={`fd-week-day ${d.isToday ? "today" : ""}`}>{d.day}</span>
-              </div>
-            ))}
-          </div>
-          <div className="fd-week-footer">
-            <span className="fd-status-dot online" />
-            <strong className="fd-truncate">
-              {calEvents[0]
-                ? `${calEvents[0].title}${calEvents[0].timeStr ? ` · ${calEvents[0].timeStr}` : ""}`
-                : pendingCount === 0
-                  ? "All clear today"
-                  : `${pendingCount} task${pendingCount > 1 ? "s" : ""} pending`}
-            </strong>
-          </div>
-        </div>
-      );
-    };
-
+  // ── RENDER: Glance-Inspired 3-Column Weather Briefing ─────────────────────
+  if (activeTab === "weather") {
     return (
-      <div className="fd-widgets-grid">
-        {renderWidgetCard(settings.widgetLeft || "week", "left")}
-        {renderWidgetCard(settings.widgetRight || "weather", "right")}
-      </div>
+      <GlanceWeatherCard
+        data={weatherData}
+        fallbackLocation={settings.weatherLocation}
+        reducedMotion={Boolean(settings.reducedMotion)}
+        onRefresh={fetchWeather}
+      />
     );
   }
 
-  // ── RENDER: TodoList (Redesigned: Task-First Layout + Interactive Month Calendar) ──
-  if (activeTab === "todo") {
-    const doneCount = todos.filter((t) => t.done).length;
-    const viewDate = new Date(today.getFullYear(), today.getMonth() + calMonthOffset, 1);
-    const isCurrentMonth =
-      viewDate.getFullYear() === today.getFullYear() && viewDate.getMonth() === today.getMonth();
-    const grid = getMonthGrid(
-      isCurrentMonth ? today : new Date(viewDate.getFullYear(), viewDate.getMonth(), 1),
-      settings.weekStartsOn,
-    );
-    const monthPrefix = `${viewDate.getFullYear()}-${String(viewDate.getMonth() + 1).padStart(2, "0")}`;
-    const eventDayNums = new Set(
-      calEvents
-        .filter((ev) => ev.dateStr.startsWith(monthPrefix))
-        .map((ev) => Number(ev.dateStr.slice(8, 10))),
-    );
-    const taskDayStatus = new Map<number, "pending" | "done">();
-    for (const t of todos) {
-      if (t.time && t.time.startsWith(monthPrefix)) {
-        const dayNum = Number(t.time.slice(8, 10));
-        if (dayNum >= 1 && dayNum <= 31) {
-          const prev = taskDayStatus.get(dayNum);
-          // Pending blue takes priority over done green if both exist on same day
-          if (!t.done || !prev) {
-            taskDayStatus.set(dayNum, t.done ? "done" : "pending");
-          }
-        }
-      }
-    }
-    const pct = todos.length > 0 ? Math.round((doneCount / todos.length) * 100) : 0;
-
+  // ── RENDER: Glance-Inspired 2-Column Tasks & Calendar Workspace ──────────
+  if (activeTab === "todo" || activeTab === "calendar") {
     return (
-      <div className="fd-todo-redesign">
-        {/* Primary Task Workspace */}
-        <div className="fd-solid-card fd-todo-main">
-          <div className="fd-todo-head">
-            <div className="fd-row-gap" style={{ gap: 5, minWidth: 0, flex: 1 }}>
-              <span className="fd-todo-count">
-                {doneCount}/{todos.length}
-              </span>
-              <span className="fd-muted fd-truncate" style={{ fontSize: 9.5 }}>
-                {todoSynced === "synced" ? "PocketDock" : "Local"}
-              </span>
-              {todos.length > 0 && (
-                <div className="fd-bar" style={{ flex: 1, minWidth: 14, maxWidth: 32 }}>
-                  <div className="fd-bar-fill" style={{ width: `${pct}%` }} />
-                </div>
-              )}
-            </div>
-            <button
-              type="button"
-              className="fd-pill-action"
-              style={{ flexShrink: 0, padding: "2px 7px" }}
-              onClick={() => setAddingTodo((v) => !v)}
-            >
-              <Plus size={10} /> Add
-            </button>
-          </div>
-
-          {addingTodo && (
-            <form
-              className="fd-todo-add-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!newTodo.trim()) return;
-                saveTodos([
-                  { id: String(Date.now()), text: newTodo.trim(), done: false, time: newTodoDate || undefined },
-                  ...todos,
-                ]);
-                soundManager.playEvent("todo.add", settings);
-                setNewTodo("");
-                setAddingTodo(false);
-              }}
-            >
-              <input
-                value={newTodo}
-                onChange={(e) => setNewTodo(e.target.value)}
-                placeholder="Task title… (click calendar for date)"
-                className="fd-input fd-todo-input"
-                autoFocus
-              />
-              <button
-                type="button"
-                className="fd-todo-due"
-                style={{ border: "none", cursor: "pointer" }}
-                title="Click any day on the calendar to change date, or click here to clear"
-                onClick={() => setNewTodoDate((cur) => (cur ? "" : `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, "0")}-${String(today.getDate()).padStart(2, "0")}`))}
-              >
-                {newTodoDate ? formatShortDueDate(newTodoDate) : "No date"}
-              </button>
-            </form>
-          )}
-
-          {todos.length === 0 && !addingTodo ? (
-            <div className="fd-todo-empty">
-              <CheckCircle2 size={16} className="fd-ok" />
-              <div>
-                <strong>All clear</strong>
-                <span className="fd-muted"> · No pending tasks</span>
-              </div>
-              <button
-                type="button"
-                className="fd-chip active"
-                onClick={() => setAddingTodo(true)}
-              >
-                + New task
-              </button>
-            </div>
-          ) : (
-            <div className="fd-list fd-todo-list">
-              {todos.slice(0, 6).map((t) => (
-                <div key={t.id} className={`fd-todo-row ${t.done ? "done" : ""}`}>
-                  <button
-                    type="button"
-                    className={`fd-todo-check ${t.done ? "checked" : ""}`}
-                    onClick={() => {
-                      const nextDone = !t.done;
-                      if (nextDone) {
-                        soundManager.playEvent("todo.complete", settings);
-                        window.dispatchEvent(
-                          new CustomEvent("friday-mascot-event", { detail: { eventId: "activity.task_complete" } }),
-                        );
-                      }
-                      saveTodos(todos.map((x) => (x.id === t.id ? { ...x, done: nextDone } : x)));
-                    }}
-                    aria-label={t.done ? "Mark incomplete" : "Mark complete"}
-                  >
-                    {t.done && <Check size={9} />}
-                  </button>
-                  <span
-                    className={`fd-truncate ${t.done ? "fd-done" : ""}`}
-                    style={{ flex: 1, minWidth: 0, cursor: "pointer" }}
-                    onClick={() => {
-                      const nextDone = !t.done;
-                      if (nextDone) soundManager.playEvent("todo.complete", settings);
-                      saveTodos(todos.map((x) => (x.id === t.id ? { ...x, done: nextDone } : x)));
-                    }}
-                  >
-                    {t.text}
-                  </span>
-                  {t.time && <span className="fd-todo-due">{formatShortDueDate(t.time)}</span>}
-                  <button
-                    type="button"
-                    className="fd-icon-btn fd-todo-del"
-                    onClick={() => {
-                      soundManager.playEvent("todo.delete", settings);
-                      saveTodos(todos.filter((x) => x.id !== t.id));
-                    }}
-                    aria-label="Delete"
-                  >
-                    <Trash2 size={10} />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {/* Supporting Interactive Month Calendar (matched card balance!) */}
-        <div className="fd-solid-card fd-mini-cal">
-          <div className="fd-mini-cal-bar">
-            <span className="fd-mini-cal-title">{grid.label}</span>
-            <div className="fd-row-gap" style={{ gap: 1 }}>
-              <button
-                type="button"
-                className="fd-cal-nav-btn"
-                onClick={() => {
-                  setCalMonthOffset((o) => o - 1);
-                  setSelectedCalDay(null);
-                }}
-                aria-label="Previous month"
-              >
-                <ChevronLeft size={10} />
-              </button>
-              <button
-                type="button"
-                className="fd-cal-nav-btn"
-                onClick={() => {
-                  setCalMonthOffset((o) => o + 1);
-                  setSelectedCalDay(null);
-                }}
-                aria-label="Next month"
-              >
-                <ChevronRight size={10} />
-              </button>
-            </div>
-          </div>
-          <div className="fd-mini-cal-grid">
-            {(settings.weekStartsOn === "sunday"
-              ? ["S", "M", "T", "W", "T", "F", "S"]
-              : ["M", "T", "W", "T", "F", "S", "S"]
-            ).map((h, i) => (
-              <span key={i} className="fd-mini-cal-head">
-                {h}
-              </span>
-            ))}
-            {grid.cells.map((c, i) => {
-              const isTodayCell = isCurrentMonth && c.isToday;
-              const isSelected = c.inMonth && selectedCalDay === c.day;
-              const taskSt = c.inMonth ? taskDayStatus.get(c.day) : undefined;
-              const hasCalEv = c.inMonth && eventDayNums.has(c.day);
-              const dotClass =
-                taskSt === "pending"
-                  ? "dot-pending"
-                  : taskSt === "done"
-                    ? "dot-done"
-                    : hasCalEv
-                      ? "dot-event"
-                      : "";
-              return (
-                <button
-                  key={i}
-                  type="button"
-                  disabled={!c.inMonth}
-                  onClick={() => {
-                    if (!c.inMonth) return;
-                    setSelectedCalDay(c.day);
-                    setNewTodoDate(`${monthPrefix}-${String(c.day).padStart(2, "0")}`);
-                  }}
-                  className={`fd-mini-cal-day ${
-                    isTodayCell ? "today" : isSelected ? "selected" : ""
-                  }`}
-                >
-                  <span>{c.inMonth ? c.day : ""}</span>
-                  {dotClass && <i className={`fd-cal-dot ${dotClass}`} aria-hidden="true" />}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-      </div>
+      <GlanceTodoCalendarView
+        initialView={activeTab === "calendar" ? "calendar" : "tasks"}
+        today={today}
+        settings={settings}
+        todos={todos}
+        todoSynced={todoSynced}
+        calEvents={calEvents}
+        calMonthOffset={calMonthOffset}
+        setCalMonthOffset={setCalMonthOffset}
+        selectedCalDay={selectedCalDay}
+        setSelectedCalDay={setSelectedCalDay}
+        addingTodo={addingTodo}
+        setAddingTodo={setAddingTodo}
+        newTodo={newTodo}
+        setNewTodo={setNewTodo}
+        newTodoDate={newTodoDate}
+        setNewTodoDate={setNewTodoDate}
+        onSaveTodos={saveTodos}
+      />
     );
   }
 
@@ -1793,170 +1308,19 @@ export function MiniApps({
     );
   }
 
-  // ── RENDER: Unified Notification Center ──────────────────────────────────
+  // ── RENDER: Glance-Inspired Unified Alerts Center ────────────────────────
   if (activeTab === "notifications") {
-    const formatAgo = (ts: number) => {
-      const sec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-      if (sec < 60) return "now";
-      if (sec < 3600) return `${Math.floor(sec / 60)}m`;
-      return `${Math.floor(sec / 3600)}h`;
-    };
     return (
-      <div className="fd-nc-wrap">
-        <div className="fd-row-between">
-          <span className="fd-metric-label">
-            NOTIFICATIONS · {notifList.filter((n) => !n.read).length} UNREAD
-          </span>
-          {notifList.length > 0 && (
-            <button
-              type="button"
-              className="fd-chip"
-              style={{ padding: "1px 7px", fontSize: 9.5 }}
-              onClick={() => {
-                notificationHistory.clearAll();
-                soundManager.playEvent("ui.click", settings);
-              }}
-            >
-              Clear all
-            </button>
-          )}
-        </div>
-        {notifList.length === 0 ? (
-          <div className="fd-nc-empty">
-            <Bell size={15} className="fd-muted" />
-            <span>All caught up · Friday, Todo, Water, Prayer &amp; Media alerts appear here</span>
-          </div>
-        ) : (
-          <div className="fd-nc-list fd-chat-scroll">
-            {notifList.map((n) => (
-              <div
-                key={n.id}
-                className={`fd-nc-item ${n.read ? "read" : ""}`}
-                onClick={() => {
-                  notificationHistory.markRead(n.id);
-                  if (n.targetTab && onNavigateTab) onNavigateTab(n.targetTab);
-                }}
-              >
-                <span className="fd-nc-icon">
-                  {(() => {
-                    const srcKey = (n.sourceApp || "").trim().toLowerCase();
-                    const appLogo = srcKey ? notifAppIcons[srcKey] : undefined;
-                    const artOk = n.artworkDataUrl && !brokenNotifImg[n.artworkDataUrl];
-                    const logoOk = appLogo && !brokenNotifImg[appLogo];
-                    const primarySrc = artOk ? n.artworkDataUrl! : logoOk ? appLogo! : null;
-                    if (primarySrc) {
-                      return (
-                        <img
-                          src={primarySrc}
-                          alt={n.sourceApp || n.source}
-                          className="fd-nc-icon-img"
-                          onError={() => {
-                            setBrokenNotifImg((prev) => (prev[primarySrc] ? prev : { ...prev, [primarySrc]: true }));
-                          }}
-                        />
-                      );
-                    }
-                    if (n.category === "media_track") return <Disc3 size={11} className="fd-accent" />;
-                    if (n.source === "water") return <Droplets size={11} className="fd-accent" />;
-                    if (n.source === "prayer") return <Moon size={11} className="fd-ok" />;
-                    return <CheckCircle2 size={11} className="fd-ok" />;
-                  })()}
-                </span>
-                <div className="fd-nc-body">
-                  <div className="fd-nc-top">
-                    <strong className="fd-truncate">{n.title}</strong>
-                    <span className="fd-muted" style={{ fontSize: 9 }}>{formatAgo(n.timestampMs)}</span>
-                  </div>
-                  {n.body && <div className="fd-muted fd-truncate" style={{ fontSize: 10 }}>{n.body}</div>}
-                  {(n.reminderId || n.taskId) && (
-                    <div className="fd-row" style={{ gap: 4, marginTop: 4 }}>
-                      <button
-                        type="button"
-                        className="fd-chip"
-                        style={{ padding: "1px 6px", fontSize: 9 }}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (n.reminderId) {
-                            void desktopBridge.aoiPost(`/api/reminders/${encodeURIComponent(n.reminderId)}/ack`, {
-                              via: "desktop",
-                            });
-                          } else if (n.taskId) {
-                            void desktopBridge.aoiPost("/api/tasks/reminders/ack", {
-                              dedup_key: n.dedupKey,
-                              task_id: n.taskId,
-                              client_surface: "desktop_notch",
-                            });
-                          }
-                          notificationHistory.dismiss(n.id);
-                          window.dispatchEvent(new Event("friday-tasks-updated"));
-                        }}
-                      >
-                        Ack
-                      </button>
-                      <button
-                        type="button"
-                        className="fd-chip"
-                        style={{ padding: "1px 6px", fontSize: 9 }}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          const snoozeMin = settings.todoSnoozeMin || 15;
-                          if (n.reminderId) {
-                            void desktopBridge.aoiPost(`/api/reminders/${encodeURIComponent(n.reminderId)}/snooze`, {
-                              minutes: snoozeMin,
-                              source_interface: "desktop",
-                            });
-                          } else if (n.taskId) {
-                            void desktopBridge.aoiPost(`/api/tasks/${encodeURIComponent(n.taskId)}/snooze`, {
-                              minutes: snoozeMin,
-                              client_surface: "desktop_notch",
-                            });
-                          }
-                          notificationHistory.dismiss(n.id);
-                          window.dispatchEvent(new Event("friday-tasks-updated"));
-                        }}
-                      >
-                        +{settings.todoSnoozeMin || 15}m
-                      </button>
-                      <button
-                        type="button"
-                        className="fd-chip"
-                        style={{ padding: "1px 6px", fontSize: 9 }}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (n.reminderId) {
-                            void desktopBridge.aoiPost(`/api/reminders/${encodeURIComponent(n.reminderId)}/complete`, {
-                              sync_task: true,
-                              source_interface: "desktop",
-                            });
-                          } else if (n.taskId) {
-                            void desktopBridge.aoiPost(`/api/tasks/${encodeURIComponent(n.taskId)}/complete`, {});
-                          }
-                          notificationHistory.dismiss(n.id);
-                          window.dispatchEvent(new Event("friday-tasks-updated"));
-                        }}
-                      >
-                        Done
-                      </button>
-                    </div>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  className="fd-icon-btn"
-                  style={{ width: 18, height: 18 }}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    notificationHistory.dismiss(n.id);
-                  }}
-                  aria-label="Dismiss"
-                >
-                  <X size={10} />
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+      <GlanceAlertsView
+        notifList={notifList}
+        notifAppIcons={notifAppIcons}
+        brokenNotifImg={brokenNotifImg}
+        onMarkBrokenImg={(src) =>
+          setBrokenNotifImg((prev) => (prev[src] ? prev : { ...prev, [src]: true }))
+        }
+        settings={settings}
+        onNavigateTab={onNavigateTab}
+      />
     );
   }
 
@@ -2050,236 +1414,26 @@ export function MiniApps({
     return <PrayerArcWidget now={nowTick} settings={settings} />;
   }
 
-  // ── RENDER: Shelf (Side-by-Side Smart Clipboard + AOI Beam Send) ──
-  const normalizedClipQ = clipQuery.trim().toLowerCase();
-  const filteredClipItems = clipboardItems.filter((c) => {
-    const cat = c.category || (c.kind === "files" ? "files" : "text");
-    if (clipFilter === "pinned" && !c.pinned) return false;
-    if (clipFilter !== "all" && clipFilter !== "pinned" && cat !== clipFilter) return false;
-    if (!normalizedClipQ) return true;
-    return c.preview.toLowerCase().includes(normalizedClipQ) || c.text.toLowerCase().includes(normalizedClipQ);
-  });
+  // ── RENDER: Glance-Inspired Visual Shelf Grid + AOI Beam Send ───────────
   return (
-    <div className="fd-shelf-split">
-      {/* Left: Smart Local Clipboard (categorized, searchable, pinned, privacy-guarded) */}
-      <div className="fd-solid-card fd-shelf-col">
-        <div className="fd-row-between" style={{ gap: 4 }}>
-          <span className="fd-metric-label" style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-            <Clipboard size={11} /> CLIPBOARD
-            {settings.clipboardPrivateMode && <span className="fd-clip-private-tag">Private</span>}
-          </span>
-          <div style={{ display: "inline-flex", alignItems: "center", gap: 2 }}>
-            {clipboardItems.length > 0 && (
-              <button
-                type="button"
-                className="fd-icon-btn"
-                onClick={() => void desktopBridge.clearClipboardHistory(true).then(setClipboardItems)}
-                title="Clear unpinned clipboard history"
-                aria-label="Clear unpinned clipboard history"
-              >
-                <Trash2 size={11} />
-              </button>
-            )}
-          </div>
-        </div>
-        {!settings.clipboardHistoryEnabled ? (
-          <p className="fd-hint">Clipboard history is turned off in Settings.</p>
-        ) : (
-          <>
-            <div className="fd-clip-tools">
-              <div className="fd-clip-search-wrap">
-                <Search size={10} className="fd-muted" />
-                <input
-                  className="fd-clip-search"
-                  value={clipQuery}
-                  onChange={(e) => setClipQuery(e.target.value)}
-                  placeholder="Search local…"
-                  aria-label="Search clipboard history"
-                />
-              </div>
-              <div className="fd-clip-filters">
-                {(["all", "pinned", "code", "url", "files"] as const).map((f) => (
-                  <button
-                    key={f}
-                    type="button"
-                    className={`fd-clip-filter-btn ${clipFilter === f ? "active" : ""}`}
-                    onClick={() => setClipFilter(f)}
-                  >
-                    {f === "all" ? "All" : f === "pinned" ? "Pin" : f === "url" ? "URL" : f[0].toUpperCase() + f.slice(1)}
-                  </button>
-                ))}
-              </div>
-            </div>
-            {filteredClipItems.length === 0 ? (
-              <p className="fd-hint">
-                {settings.clipboardPrivateMode
-                  ? "Private mode paused new captures."
-                  : clipboardItems.length === 0
-                    ? "Copy text, code, URLs, or files (Ctrl+C). Kept local only."
-                    : "No matching items."}
-              </p>
-            ) : (
-              <div className="fd-list fd-shelf-list">
-                {filteredClipItems.slice(0, 6).map((c) => {
-                  const cat = c.category || (c.kind === "files" ? "files" : "text");
-                  return (
-                    <div key={c.id} className={`fd-list-item fd-clip-item ${c.pinned ? "pinned" : ""}`}>
-                      <button
-                        type="button"
-                        className="fd-clip-btn"
-                        onClick={() => handleCopyHistory(c.id)}
-                        title={c.kind === "files" ? c.filePaths.join("\n") : c.text}
-                      >
-                        {cat === "files" ? (
-                          <FileIcon size={11} className={copiedId === c.id ? "fd-accent" : "fd-ok"} />
-                        ) : cat === "code" ? (
-                          <Code2 size={11} className={copiedId === c.id ? "fd-accent" : "fd-muted"} />
-                        ) : cat === "url" ? (
-                          <Link2 size={11} className={copiedId === c.id ? "fd-accent" : "fd-muted"} />
-                        ) : (
-                          <Copy size={11} className={copiedId === c.id ? "fd-accent" : "fd-muted"} />
-                        )}
-                        <span className="fd-truncate">
-                          {copiedId === c.id
-                            ? c.kind === "files"
-                              ? "File Copied!"
-                              : "Copied!"
-                            : c.preview}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        className={`fd-icon-btn ${c.pinned ? "active" : ""}`}
-                        onClick={() => void desktopBridge.toggleClipboardPin(c.id).then(setClipboardItems)}
-                        title={c.pinned ? "Unpin" : "Pin item"}
-                        aria-label={c.pinned ? "Unpin item" : "Pin item"}
-                      >
-                        <Pin size={10} />
-                      </button>
-                      <button
-                        type="button"
-                        className={`fd-icon-btn ${c.favorite ? "active" : ""}`}
-                        onClick={() => void desktopBridge.toggleClipboardFavorite(c.id).then(setClipboardItems)}
-                        title={c.favorite ? "Remove favorite" : "Favorite"}
-                        aria-label={c.favorite ? "Remove favorite" : "Favorite"}
-                      >
-                        <Star size={10} fill={c.favorite ? "currentColor" : "none"} />
-                      </button>
-                      {c.kind === "files" && c.filePaths.length > 0 && (
-                        <button
-                          type="button"
-                          className="fd-icon-btn"
-                          onClick={() => void handleBeamClipboardFile(c)}
-                          title="Send this file to AOI Beam"
-                        >
-                          <Upload size={11} className={beamingClipId === c.id ? "fd-accent" : ""} />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        className="fd-icon-btn"
-                        onClick={() => void desktopBridge.removeClipboardItem(c.id).then(setClipboardItems)}
-                        title="Remove"
-                      >
-                        <Trash2 size={10} />
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </>
-        )}
-      </div>
-
-      {/* Right: AOI Beam — SEND / DROP ONLY (zero pulling from website) */}
-      <div
-        className={`fd-solid-card fd-shelf-col fd-shelf-drop ${beamDragOver ? "drag-over" : ""}`}
-        onDragOver={(e) => {
-          e.preventDefault();
-          setBeamDragOver(true);
-        }}
-        onDragLeave={() => setBeamDragOver(false)}
-        onDrop={(e) => {
-          setBeamDragOver(false);
-          void handleDropFiles(e);
-        }}
-      >
-        <input
-          ref={beamFileInputRef}
-          type="file"
-          multiple
-          style={{ display: "none" }}
-          onChange={(e) => {
-            void handlePickBeamFiles(e.target.files);
-            e.target.value = "";
-          }}
-        />
-        <div className="fd-row-between">
-          <span className="fd-metric-label">
-            AOI BEAM ·{" "}
-            {beamSendState === "uploading"
-              ? "SENDING…"
-              : beamSendState === "sent"
-                ? "SENT"
-                : beamSendState === "error"
-                  ? "FAILED"
-                  : "DROP TO SEND"}
-          </span>
-          <div className="fd-row-gap" style={{ gap: 2 }}>
-            <button
-              type="button"
-              className="fd-icon-btn"
-              onClick={() => beamFileInputRef.current?.click()}
-              title="Choose file to send to AOI Beam"
-            >
-              <Upload size={12} />
-            </button>
-            {sentBeam.length > 0 && (
-              <button
-                type="button"
-                className="fd-icon-btn"
-                onClick={() => {
-                  setSentBeam([]);
-                  setBeamSendState("idle");
-                }}
-                title="Clear sent list"
-              >
-                <Trash2 size={12} />
-              </button>
-            )}
-          </div>
-        </div>
-        {beamDragOver ? (
-          <div className="fd-beam-drop-active">
-            <Upload size={18} className="fd-accent" />
-            <span>Release to Send to Beam</span>
-          </div>
-        ) : sentBeam.length === 0 ? (
-          <button
-            type="button"
-            className="fd-beam-empty-btn"
-            onClick={() => beamFileInputRef.current?.click()}
-          >
-            <Upload size={16} className="fd-muted" />
-            <span>Drop or click to send</span>
-          </button>
-        ) : (
-          <div className="fd-list fd-shelf-list">
-            {sentBeam.slice(0, 5).map((f) => (
-              <div key={f.id} className="fd-list-item fd-clip-item">
-                <Check size={11} className="fd-ok" style={{ flexShrink: 0 }} />
-                <span className="fd-truncate" title={f.name} style={{ fontSize: 11, flex: 1 }}>
-                  {f.name}
-                </span>
-                <span className="fd-muted" style={{ fontSize: 9.5, flexShrink: 0 }}>
-                  {f.addedAt}
-                </span>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
+    <GlanceShelfView
+      settings={settings}
+      clipboardItems={clipboardItems}
+      setClipboardItems={setClipboardItems}
+      copiedId={copiedId}
+      beamingClipId={beamingClipId}
+      onCopyHistory={handleCopyHistory}
+      onBeamClipboardFile={(entry) => void handleBeamClipboardFile(entry)}
+      sentBeam={sentBeam}
+      beamSendState={beamSendState}
+      beamDragOver={beamDragOver}
+      setBeamDragOver={setBeamDragOver}
+      onDropFiles={(e) => void handleDropFiles(e)}
+      onPickBeamFiles={(files) => void handlePickBeamFiles(files)}
+      onClearBeam={() => {
+        setSentBeam([]);
+        setBeamSendState("idle");
+      }}
+    />
   );
 }
