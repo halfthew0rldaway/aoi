@@ -1562,6 +1562,61 @@ FRIDAY_TOOL_SCHEMAS.extend(
                 },
             },
         },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_desktop_activity",
+                "description": (
+                    "Retrieve Bleu's measured Windows PC application usage, gaming time, productivity duration, "
+                    "daily timeline, and last-opened timestamps from AOI's structured desktop activity store. "
+                    "Use this whenever Bleu asks what they did today/yesterday/this week/month, how long they "
+                    "played a game or coded, or when they last opened an app. Always report only measured records; "
+                    "never invent missing activity."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "range": {
+                            "type": "string",
+                            "enum": ["day", "week", "month"],
+                            "description": "Aggregation period (default 'day').",
+                        },
+                        "date": {
+                            "type": "string",
+                            "description": "Optional YYYY-MM-DD local anchor date (defaults to today in Asia/Jakarta).",
+                        },
+                        "app_query": {
+                            "type": "string",
+                            "description": "Optional app display name or exe filter (e.g. 'VALORANT', 'Visual Studio Code').",
+                        },
+                        "category": {
+                            "type": "string",
+                            "description": "Optional category filter (gaming, development, writing, research, creative, communication, media).",
+                        },
+                        "include_timeline": {
+                            "type": "boolean",
+                            "description": "Include session-by-session local timeline rows.",
+                        },
+                        "last_opened": {
+                            "type": "boolean",
+                            "description": "Set true to query when app_query was last opened instead of a duration summary.",
+                        },
+                        "project_name": {
+                            "type": "string",
+                            "description": "Optional confirmed project name to retrieve linked sessions and last known activity.",
+                        },
+                        "include_journal": {
+                            "type": "boolean",
+                            "description": "Include daily digital journal annotations and notable transitions.",
+                        },
+                        "include_workflows": {
+                            "type": "boolean",
+                            "description": "Include confirmed recurring workflows.",
+                        },
+                    },
+                },
+            },
+        },
     ]
 )
 

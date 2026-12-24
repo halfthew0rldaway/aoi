@@ -4003,6 +4003,17 @@ async def stream_friday_chat(
     except Exception:
         pass
 
+    try:
+        from desktop_activity import get_desktop_activity_engine
+
+        _act_ctx = get_desktop_activity_engine(getattr(store, "workspace_dir", None)).build_activity_prompt_context(
+            effective_user_query
+        )
+        if _act_ctx:
+            system_prompt += f"\n\n[MEASURED DESKTOP ACTIVITY]\n{_act_ctx}"
+    except Exception:
+        pass
+
     # Adaptive Style Mirroring + Simple/Thinking Response Mode + Grounded Sources Directive
     try:
         from cognitive_continuity import (

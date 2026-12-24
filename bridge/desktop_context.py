@@ -7,15 +7,67 @@ import json
 import threading
 import time
 import uuid
+from collections import deque
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 
 DESKTOP_ONLINE_TTL_SEC = 95.0
+DESKTOP_STALE_WARN_SEC = 300.0
+MAX_SEEN_NONCES = 512
 ALLOWED_DESKTOP_ACTIONS = frozenset(
     {"launch_app", "list_apps", "list_windows", "media_control", "water_add", "close_app"}
 )
+WIB_TZ = ZoneInfo("Asia/Jakarta")
+
+
+def _today_wib() -> str:
+    return datetime.now(WIB_TZ).strftime("%Y-%m-%d")
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+class _SlidingRateLimiter:
+    """Lightweight per-bucket sliding-window limiter (zero external deps)."""
+
+    def __init__(self) -> None:
+        self._hits: dict[str, deque[float]] = {}
+
+    def allow(self, bucket: str, limit: int, window_sec: float = 60.0) -> bool:
+        now = time.monotonic()
+        dq = self._hits.setdefault(bucket, deque())
+        cutoff = now - window_sec
+        while dq and dq[0] <= cutoff:
+            dq.popleft()
+        if len(dq) >= limit:
+            return False
+        dq.append(now)
+        return True
+
+
+def _sanitize_display_name(raw: Any) -> str:
+    s = str(raw or "").strip()
+    if s.lower().endswith(".exe"):
+        s = s[:-4].strip()
+    return s[:64]
+
+
+def _default_preferences() -> dict[str, Any]:
+    return {
+        "waterGoalMl": 2400,
+        "waterBottleMl": 250,
+        "waterReminders": True,
+        "prayerCity": "Bekasi",
+        "prayerShiftMin": 0,
+        "weatherLocation": "Pekayon",
+        "updatedAt": 0,
+        "version": 0,
+        "lastSource": "default",
+    }
 
 
 class DesktopContextHub:
@@ -32,17 +84,27 @@ class DesktopContextHub:
             "permissions": {},
             "modules": {},
             "water": {
-                "date": datetime.now().strftime("%Y-%m-%d"),
+                "date": _today_wib(),
                 "intakeMl": 0,
                 "goalMl": 2400,
                 "entries": [],
                 "updatedAt": 0,
+                "version": 0,
+                "lastSource": "default",
             },
+            "preferences": _default_preferences(),
         }
         self._subscribers: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]] = {}
-        self._pending_cmds: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Future[dict[str, Any]]]] = {}
+        self._pending_cmds: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Future[dict[str, Any]], int]] = {}
+        self._seen_nonces: set[str] = set()
+        self._nonce_order: deque[str] = deque()
+        self._limiter = _SlidingRateLimiter()
         self._cmd_audit: list[dict[str, Any]] = []
         self._load()
+
+    def allow_rate(self, bucket: str, limit: int, window_sec: float = 60.0) -> bool:
+        with self._lock:
+            return self._limiter.allow(bucket, limit, window_sec)
 
     def _load(self) -> None:
         if not self._state_path or not self._state_path.is_file():
@@ -52,7 +114,15 @@ class DesktopContextHub:
             if isinstance(raw, dict):
                 with self._lock:
                     if isinstance(raw.get("water"), dict):
-                        self._state["water"] = raw["water"]
+                        merged_w = dict(self._state["water"])
+                        merged_w.update(raw["water"])
+                        merged_w.setdefault("version", 0)
+                        merged_w.setdefault("lastSource", "persisted")
+                        self._state["water"] = merged_w
+                    if isinstance(raw.get("preferences"), dict):
+                        merged_p = _default_preferences()
+                        merged_p.update(raw["preferences"])
+                        self._state["preferences"] = merged_p
                     if raw.get("device_id"):
                         self._state["device_id"] = raw["device_id"]
         except Exception:
@@ -66,8 +136,11 @@ class DesktopContextHub:
             payload = {
                 "device_id": self._state.get("device_id"),
                 "water": self._state.get("water"),
+                "preferences": self._state.get("preferences"),
             }
-            self._state_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            tmp = self._state_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            tmp.replace(self._state_path)
         except Exception:
             pass
 
@@ -83,7 +156,21 @@ class DesktopContextHub:
 
         # Strict privacy sanitization: strip any accidental raw clipboard text or file bytes
         safe_mods: dict[str, Any] = {}
-        for key in ("media", "device", "water", "prayer", "weather", "shelfMeta", "clipboardMeta", "appsCount"):
+        for key in (
+            "media",
+            "device",
+            "water",
+            "prayer",
+            "weather",
+            "shelfMeta",
+            "clipboardMeta",
+            "appsCount",
+            "activity",
+            "focus",
+            "game",
+            "pendingCapturesCount",
+            "confirmedProject",
+        ):
             if key not in raw_mods or raw_mods[key] is None:
                 continue
             val = raw_mods[key]
@@ -93,6 +180,55 @@ class DesktopContextHub:
                     "count": int(val.get("count", 0)),
                     "latestKind": str(val.get("latestKind") or "none")[:24],
                 }
+            elif key == "activity" and isinstance(val, dict):
+                raw_other = val.get("visibleOtherMonitors")
+                clean_other: list[dict[str, str]] = []
+                if isinstance(raw_other, list):
+                    for item in raw_other[:6]:
+                        if not isinstance(item, dict):
+                            continue
+                        dn = _sanitize_display_name(item.get("displayName"))
+                        ml = str(item.get("monitorLabel") or "Other display").strip()[:28]
+                        if dn:
+                            clean_other.append({"displayName": dn, "monitorLabel": ml})
+                safe_mods[key] = {
+                    "currentApp": _sanitize_display_name(val.get("currentApp")),
+                    "activeMode": str(val.get("activeMode") or "idle")[:24],
+                    "category": str(val.get("category") or "unknown")[:32],
+                    "sessionSec": max(0, int(val.get("sessionSec") or 0)),
+                    "visibleOtherMonitors": clean_other,
+                }
+            elif key == "prayer" and isinstance(val, dict):
+                safe_mods[key] = {
+                    "city": str(val.get("city") or "")[:64],
+                    "phase": str(val.get("phase") or "")[:24],
+                    "phaseLabel": str(val.get("phaseLabel") or "")[:24],
+                    "nextPrayer": str(val.get("nextPrayer") or "")[:24],
+                    "nextTime": str(val.get("nextTime") or "")[:12],
+                    "countdown": str(val.get("countdown") or "")[:24],
+                    "shiftMin": max(-120, min(120, int(val.get("shiftMin") or 0))),
+                    "isNight": bool(val.get("isNight", False)),
+                }
+            elif key == "focus" and isinstance(val, dict):
+                safe_mods[key] = {
+                    "active": bool(val.get("active", False)),
+                    "label": str(val.get("label") or "")[:96],
+                }
+            elif key == "game" and isinstance(val, dict):
+                safe_mods[key] = {
+                    "active": bool(val.get("active", False)),
+                    "name": str(val.get("name") or "")[:96],
+                    "fps": None,  # never accept fabricated FPS unless provider is explicitly wired
+                    "fpsProvider": str(val.get("fpsProvider") or "unavailable")[:32],
+                    "gpuTempC": val.get("gpuTempC"),
+                    "gpuClockMhz": val.get("gpuClockMhz"),
+                    "vramUsedMb": val.get("vramUsedMb"),
+                    "cpuFreqMhz": val.get("cpuFreqMhz"),
+                }
+            elif key == "pendingCapturesCount":
+                safe_mods[key] = max(0, int(val))
+            elif key == "confirmedProject":
+                safe_mods[key] = str(val)[:64]
             elif key == "shelfMeta" and isinstance(val, dict):
                 items = val.get("items") if isinstance(val.get("items"), list) else []
                 safe_mods[key] = {
@@ -114,21 +250,36 @@ class DesktopContextHub:
             self._state["permissions"] = {str(k)[:48]: bool(v) for k, v in perms.items()}
             self._state["modules"] = safe_mods
 
-            # Keep canonical water record in sync when desktop reports today's intake
+            # Reconcile canonical water record via LWW (never let stale heartbeat clobber newer web/desktop write!)
             if isinstance(safe_mods.get("water"), dict):
                 w = safe_mods["water"]
-                today = datetime.now().strftime("%Y-%m-%d")
+                today = _today_wib()
                 w_date = str(w.get("date") or today)
-                w_intake = max(0, int(w.get("intakeMl", 0)))
-                w_goal = max(250, int(w.get("goalMl", 2400)))
+                w_intake = max(0, min(20000, int(w.get("intakeMl", 0))))
+                w_goal = max(250, min(10000, int(w.get("goalMl", 2400))))
+                w_updated = max(0, int(w.get("updatedAt") or 0))
                 cur_w = self._state["water"]
-                if cur_w.get("date") != w_date or w_intake >= int(cur_w.get("intakeMl", 0)):
+                cur_date = str(cur_w.get("date") or "")
+                cur_updated = int(cur_w.get("updatedAt") or 0)
+                if cur_date != w_date and w_date == today:
+                    self._state["water"] = {
+                        "date": today,
+                        "intakeMl": w_intake,
+                        "goalMl": w_goal,
+                        "entries": [],
+                        "updatedAt": w_updated or int(now * 1000),
+                        "version": int(cur_w.get("version") or 0) + 1,
+                        "lastSource": "desktop",
+                    }
+                elif cur_date == w_date and w_updated > cur_updated:
                     self._state["water"] = {
                         "date": w_date,
                         "intakeMl": w_intake,
                         "goalMl": w_goal,
-                        "entries": cur_w.get("entries", []) if cur_w.get("date") == w_date else [],
-                        "updatedAt": int(now * 1000),
+                        "entries": cur_w.get("entries", []),
+                        "updatedAt": w_updated,
+                        "version": int(cur_w.get("version") or 0) + 1,
+                        "lastSource": "desktop",
                     }
             self._save()
         return self.get_snapshot()
@@ -140,9 +291,13 @@ class DesktopContextHub:
             age = max(0.0, now - last_seen) if last_seen > 0 else None
             channel_live = len(self._subscribers) > 0
             connected = channel_live or (age is not None and age <= DESKTOP_ONLINE_TTL_SEC)
+            sync_status = "live" if connected else ("stale" if (age is not None and age <= DESKTOP_STALE_WARN_SEC) else "offline")
             return {
                 "connected": connected,
                 "commandChannelConnected": channel_live,
+                "syncStatus": sync_status,
+                "serverTimeMs": int(now * 1000),
+                "lastSyncAtMs": int(last_seen * 1000) if last_seen > 0 else None,
                 "staleSec": round(age, 1) if age is not None else None,
                 "deviceId": self._state.get("device_id"),
                 "interfaceType": self._state.get("interface_type"),
@@ -150,6 +305,7 @@ class DesktopContextHub:
                 "permissions": dict(self._state.get("permissions") or {}) if connected else {},
                 "modules": dict(self._state.get("modules") or {}) if connected else {},
                 "water": dict(self._state.get("water") or {}),
+                "preferences": dict(self._state.get("preferences") or _default_preferences()),
             }
 
     # ── Phase 3: Fast Direct Web -> Desktop Typed Command Channel (SSE + Result Return) ──
@@ -200,6 +356,7 @@ class DesktopContextHub:
         cmd_id = f"dcmd-{uuid.uuid4().hex[:12]}"
         corr_id = correlation_id or uuid.uuid4().hex[:12]
         now_s = int(time.time())
+        expires_s = now_s + 15
         envelope = {
             "cmdId": cmd_id,
             "correlationId": corr_id,
@@ -207,7 +364,7 @@ class DesktopContextHub:
             "action": act,
             "params": clean_params,
             "issuedAtSec": now_s,
-            "expiresAtSec": now_s + 15,
+            "expiresAtSec": expires_s,
         }
 
         fut: asyncio.Future[dict[str, Any]] = loop.create_future()
@@ -216,9 +373,10 @@ class DesktopContextHub:
                 return {
                     "ok": False,
                     "status": "desktop_offline",
+                    "correlationId": corr_id,
                     "message": "Friday Desktop is not currently connected to the direct command channel.",
                 }
-            self._pending_cmds[cmd_id] = (loop, fut)
+            self._pending_cmds[cmd_id] = (loop, fut, expires_s)
             targets = list(self._subscribers.values())
 
         t0 = time.monotonic()
@@ -261,12 +419,29 @@ class DesktopContextHub:
             return res
 
     def resolve_command_result(self, cmd_id: str, result: dict[str, Any]) -> bool:
+        now_s = int(time.time())
+        nonce = str(result.get("nonce") or "").strip()[:64]
         with self._lock:
+            if nonce:
+                if nonce in self._seen_nonces:
+                    return False
+                self._seen_nonces.add(nonce)
+                self._nonce_order.append(nonce)
+                while len(self._nonce_order) > MAX_SEEN_NONCES:
+                    oldest = self._nonce_order.popleft()
+                    self._seen_nonces.discard(oldest)
             pending = self._pending_cmds.pop(cmd_id, None)
             self._state["last_seen_ts"] = time.time()
         if not pending:
             return False
-        loop, fut = pending
+        loop, fut, expires_s = pending
+        if now_s > expires_s + 5:
+            if not fut.done():
+                loop.call_soon_threadsafe(
+                    fut.set_result,
+                    {"ok": False, "status": "expired", "message": "Command response arrived after expiry."},
+                )
+            return False
         if not fut.done():
             loop.call_soon_threadsafe(fut.set_result, dict(result))
         return True
@@ -287,7 +462,7 @@ class DesktopContextHub:
                 self._cmd_audit = self._cmd_audit[-50:]
 
     def get_water(self) -> dict[str, Any]:
-        today = datetime.now().strftime("%Y-%m-%d")
+        today = _today_wib()
         with self._lock:
             w = dict(self._state.get("water") or {})
             if w.get("date") != today:
@@ -296,7 +471,9 @@ class DesktopContextHub:
                     "intakeMl": 0,
                     "goalMl": int(w.get("goalMl", 2400)),
                     "entries": [],
-                    "updatedAt": int(time.time() * 1000),
+                    "updatedAt": _now_ms(),
+                    "version": int(w.get("version") or 0) + 1,
+                    "lastSource": "daily_reset",
                 }
                 self._state["water"] = w
                 self._save()
@@ -309,24 +486,112 @@ class DesktopContextHub:
         add_ml: int | None = None,
         goal_ml: int | None = None,
         entries: list[dict[str, Any]] | None = None,
+        date: str | None = None,
+        client_updated_at: int | None = None,
+        source: str = "api",
     ) -> dict[str, Any]:
-        today = datetime.now().strftime("%Y-%m-%d")
+        today = _today_wib()
+        req_date = str(date or today).strip()[:10]
+        if req_date != today:
+            # Ignore stale cross-day payloads so yesterday never overwrites today
+            out = self.get_water()
+            out["staleRejected"] = True
+            return out
+
+        now_ms = _now_ms()
         with self._lock:
             w = dict(self._state.get("water") or {})
             if w.get("date") != today:
-                w = {"date": today, "intakeMl": 0, "goalMl": int(w.get("goalMl", 2400)), "entries": []}
+                w = {
+                    "date": today,
+                    "intakeMl": 0,
+                    "goalMl": int(w.get("goalMl", 2400)),
+                    "entries": [],
+                    "updatedAt": 0,
+                    "version": int(w.get("version") or 0),
+                    "lastSource": "daily_reset",
+                }
+            cur_updated = int(w.get("updatedAt") or 0)
+            if client_updated_at is not None and int(client_updated_at) > 0 and int(client_updated_at) < cur_updated:
+                rejected = dict(w)
+                rejected["staleRejected"] = True
+                return rejected
+
             if goal_ml is not None:
                 w["goalMl"] = max(250, min(10000, int(goal_ml)))
+            if isinstance(entries, list):
+                deduped: list[dict[str, Any]] = []
+                seen_ids: set[str] = set()
+                for e in entries[:40]:
+                    if not isinstance(e, dict):
+                        continue
+                    eid = str(e.get("id") or "").strip()[:64]
+                    ml = max(0, min(5000, int(e.get("ml") or 0)))
+                    if ml <= 0 or (eid and eid in seen_ids):
+                        continue
+                    if eid:
+                        seen_ids.add(eid)
+                    deduped.append({"id": eid or uuid.uuid4().hex[:10], "ml": ml, "time": str(e.get("time") or "")[:16]})
+                w["entries"] = deduped
             if intake_ml is not None:
                 w["intakeMl"] = max(0, min(20000, int(intake_ml)))
             elif add_ml is not None:
-                w["intakeMl"] = max(0, min(20000, int(w.get("intakeMl", 0)) + int(add_ml)))
-            if isinstance(entries, list):
-                w["entries"] = entries[:40]
-            w["updatedAt"] = int(time.time() * 1000)
+                delta = max(25, min(2000, int(add_ml)))
+                w["intakeMl"] = max(0, min(20000, int(w.get("intakeMl", 0)) + delta))
+                cur_entries = list(w.get("entries") or [])
+                new_entry = {
+                    "id": f"web-{now_ms}-{uuid.uuid4().hex[:4]}",
+                    "ml": delta,
+                    "time": datetime.now(WIB_TZ).strftime("%H:%M"),
+                }
+                w["entries"] = [new_entry, *cur_entries][:40]
+            w["updatedAt"] = max(now_ms, int(client_updated_at or 0))
+            w["version"] = int(w.get("version") or 0) + 1
+            w["lastSource"] = str(source or "api")[:24]
             self._state["water"] = w
             self._save()
-            return dict(w)
+            out = dict(w)
+            out["staleRejected"] = False
+            return out
+
+    def get_preferences(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(self._state.get("preferences") or _default_preferences())
+
+    def update_preferences(self, patch: dict[str, Any], *, source: str = "api") -> dict[str, Any]:
+        now_ms = _now_ms()
+        client_ts = int(patch.get("updatedAt") or 0) if patch.get("updatedAt") is not None else None
+        with self._lock:
+            prefs = dict(self._state.get("preferences") or _default_preferences())
+            cur_ts = int(prefs.get("updatedAt") or 0)
+            if client_ts is not None and client_ts > 0 and client_ts < cur_ts:
+                rejected = dict(prefs)
+                rejected["staleRejected"] = True
+                return rejected
+            if "waterGoalMl" in patch and patch["waterGoalMl"] is not None:
+                prefs["waterGoalMl"] = max(500, min(8000, int(patch["waterGoalMl"])))
+            if "waterBottleMl" in patch and patch["waterBottleMl"] is not None:
+                prefs["waterBottleMl"] = max(50, min(2000, int(patch["waterBottleMl"])))
+            if "waterReminders" in patch and patch["waterReminders"] is not None:
+                prefs["waterReminders"] = bool(patch["waterReminders"])
+            if "prayerCity" in patch and patch["prayerCity"] is not None:
+                city = str(patch["prayerCity"]).strip()[:64]
+                if city:
+                    prefs["prayerCity"] = city
+            if "prayerShiftMin" in patch and patch["prayerShiftMin"] is not None:
+                prefs["prayerShiftMin"] = max(-120, min(120, int(patch["prayerShiftMin"])))
+            if "weatherLocation" in patch and patch["weatherLocation"] is not None:
+                loc = str(patch["weatherLocation"]).strip()[:64]
+                if loc:
+                    prefs["weatherLocation"] = loc
+            prefs["updatedAt"] = max(now_ms, int(client_ts or 0))
+            prefs["version"] = int(prefs.get("version") or 0) + 1
+            prefs["lastSource"] = str(source or "api")[:24]
+            self._state["preferences"] = prefs
+            self._save()
+            out = dict(prefs)
+            out["staleRejected"] = False
+            return out
 
     def build_tiered_prompt_context(self, user_message: str) -> str:
         """Build token-efficient Tier 1 (presence/capabilities) + Tier 2 (relevance-gated module) context."""
@@ -371,16 +636,56 @@ class DesktopContextHub:
 
         if snap["connected"] and any(
             k in q
-            for k in ("cpu", "ram", "memory", "gpu", "battery", "disk", "hardware", "pc", "laptop", "computer", "wifi", "ethernet")
+            for k in ("cpu", "ram", "memory", "gpu", "battery", "disk", "hardware", "pc", "laptop", "computer", "wifi", "ethernet", "fps", "temp", "vram")
         ):
             d = mods.get("device")
             if isinstance(d, dict):
+                freq_s = f" @ {d.get('cpuFreqMhz')} MHz" if d.get("cpuFreqMhz") else ""
+                gpu_clk = f" @ {d.get('gpuClockMhz')} MHz" if d.get("gpuClockMhz") else ""
+                gpu_tmp = f", {d.get('gpuTempC')}°C" if d.get("gpuTempC") is not None else ""
                 lines.append(
-                    f"Local Desktop Telemetry: CPU {d.get('cpuPercent', '?')}%, "
+                    f"Local Desktop Telemetry: CPU {d.get('cpuPercent', '?')}%{freq_s}, "
                     f"RAM {d.get('ramUsedGb', '?')}/{d.get('ramTotalGb', '?')} GB, "
-                    f"GPU {d.get('gpuName') or 'N/A'} ({d.get('gpuPercent', '?')}%), "
+                    f"GPU {d.get('gpuName') or 'N/A'} ({d.get('gpuPercent', '?')}%{gpu_clk}{gpu_tmp}), "
                     f"Power {'AC' if d.get('acOnline', True) else str(d.get('batteryPercent', '?')) + '%'}."
                 )
+
+        if snap["connected"] and any(
+            k in q
+            for k in (
+                "doing", "current app", "right now", "using now", "working on", "project", "focus",
+                "lagi ngapain", "sedang", "buka apa", "proyek", "fokus",
+            )
+        ):
+            act = mods.get("activity")
+            if isinstance(act, dict) and (act.get("currentApp") or act.get("activeMode")):
+                mins = int(act.get("sessionSec") or 0) // 60
+                lines.append(
+                    f"Desktop Activity (live): mode={act.get('activeMode', 'idle')}, "
+                    f"app={act.get('currentApp') or 'none'}, session={mins}m."
+                )
+            foc = mods.get("focus")
+            if isinstance(foc, dict) and foc.get("active"):
+                lines.append(f"Desktop Focus session: {foc.get('label') or 'active'}.")
+            if mods.get("confirmedProject"):
+                lines.append(f"Confirmed desktop project: {mods['confirmedProject']}.")
+
+        if snap["connected"] and any(
+            k in q for k in ("game", "playing", "gaming", "main apa", "fps", "frametime")
+        ):
+            gm = mods.get("game")
+            if isinstance(gm, dict) and gm.get("active"):
+                lines.append(
+                    f"Active Game: {gm.get('name') or 'Unknown'} "
+                    f"(FPS unavailable — no capture hook; GPU temp={gm.get('gpuTempC', 'N/A')}°C, "
+                    f"VRAM={gm.get('vramUsedMb', 'N/A')} MB)."
+                )
+            else:
+                lines.append("Active Game: none detected right now.")
+
+        if snap["connected"] and any(k in q for k in ("capture", "pending", "unsynced", "sync", "outbox")):
+            if "pendingCapturesCount" in mods:
+                lines.append(f"Desktop Quick Capture pending offline items: {mods['pendingCapturesCount']}.")
 
         if snap["connected"] and any(
             k in q for k in ("prayer", "sholat", "salat", "subuh", "dzuhur", "ashar", "maghrib", "isya", "adzan", "azan")

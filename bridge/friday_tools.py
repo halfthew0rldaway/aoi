@@ -2863,6 +2863,38 @@ async def _execute_friday_tool_body(
                 res = await orch.orchestrate(q, module=mod, allow_external=allow_ext)
             return json.dumps(res, ensure_ascii=False)[:8000]
 
+        if name == "get_desktop_activity":
+            from desktop_activity import get_desktop_activity_engine
+
+            eng = get_desktop_activity_engine(getattr(store, "workspace_dir", None))
+            app_q = str(args.get("app_query") or "").strip()
+            proj_q = str(args.get("project_name") or "").strip()
+            if proj_q:
+                return json.dumps(eng.query_project_activity(proj_q), ensure_ascii=False)
+            if args.get("last_opened") and app_q:
+                return json.dumps(eng.find_last_opened(app_q), ensure_ascii=False)
+            if args.get("include_journal"):
+                return json.dumps(
+                    eng.query_journal(str(args.get("date") or "").strip() or None),
+                    ensure_ascii=False,
+                )[:8000]
+            summary = eng.query_summary(
+                target_date=str(args.get("date") or "").strip() or None,
+                range_kind=str(args.get("range") or "day"),
+                app_query=app_q,
+                category=str(args.get("category") or "").strip(),
+            )
+            if args.get("include_workflows"):
+                summary["workflows"] = eng.query_workflows(status="confirmed")
+            if args.get("include_timeline"):
+                summary["timeline"] = eng.query_timeline(
+                    target_date=summary["date"],
+                    q=app_q,
+                    category=str(args.get("category") or "").strip(),
+                    limit=40,
+                )["sessions"]
+            return json.dumps(summary, ensure_ascii=False)[:8000]
+
         if name == "desktop_action":
             try:
                 from desktop_context import get_desktop_context_hub
