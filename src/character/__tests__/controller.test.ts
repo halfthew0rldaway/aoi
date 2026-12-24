@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_BEHAVIOR_CONFIG, FRIDAY_SKINS, mergeBehaviorConfig } from "@/character/behaviorConfig";
 import { FridayCharacterController } from "@/character/controller";
 import { ALL_EXPRESSION_IDS, EXPRESSION_LIBRARY } from "@/character/expressions";
+import { findNearestSafeAnchor, resolveObstacleFreePosition } from "@/character/locomotionEngine";
 
 describe("FridayCharacterController & Expression Library", () => {
   it("defines all 39 composable expressions across everyday, attitude, reaction, and detail categories", () => {
@@ -280,6 +281,7 @@ describe("FridayCharacterController & Expression Library", () => {
     const ctrl = new FridayCharacterController({
       now: () => fakeNow,
       rng: () => 0.01,
+      config: { soundEnabled: true },
       soundEngine: mockSoundEngine,
     });
 
@@ -526,5 +528,78 @@ describe("FridayCharacterController & Expression Library", () => {
       skin: "unknown_skin" as typeof DEFAULT_BEHAVIOR_CONFIG.skin,
     });
     expect(sanitized.skin).toBe("memphis");
+  });
+
+  it("defaults SFX OFF and sanitizes new living mascot personalization fields", () => {
+    expect(DEFAULT_BEHAVIOR_CONFIG.soundEnabled).toBe(false);
+    expect(DEFAULT_BEHAVIOR_CONFIG.visibilityMode).toBe("always");
+    expect(DEFAULT_BEHAVIOR_CONFIG.ambientPropsEnabled).toBe(true);
+    expect(DEFAULT_BEHAVIOR_CONFIG.reducedMotionMode).toBe("system");
+
+    const merged = mergeBehaviorConfig(DEFAULT_BEHAVIOR_CONFIG, {
+      visibilityMode: "contextual",
+      idleFrequency: 1.8,
+      reducedMotionMode: "on",
+      preferredPerchId: "peek_right",
+    });
+    expect(merged.visibilityMode).toBe("contextual");
+    expect(merged.idleFrequency).toBe(1);
+    expect(merged.reducedMotionMode).toBe("on");
+    expect(merged.preferredPerchId).toBe("peek_right");
+  });
+
+  it("drives companionPhase, deduplicated reminders, focus mode, streaks, and editorial glances", () => {
+    let clock = 10_000;
+    const ctrl = new FridayCharacterController({ persistConfig: false, now: () => clock });
+    expect(ctrl.getSnapshot().companionPhase).toBe("idle");
+
+    ctrl.setInteracting(true);
+    expect(ctrl.getSnapshot().companionPhase).toBe("interacting");
+    ctrl.setInteracting(false);
+
+    ctrl.dispatchEvent({ type: "reminder.due", id: "r1", title: "Submit thesis draft" });
+    expect(ctrl.getSnapshot().companionPhase).toBe("alert");
+    expect(ctrl.getSnapshot().movementIntent.mode).toBe("context_perch");
+    expect(ctrl.getSnapshot().lastReactionNote).toContain("Submit thesis");
+
+    // Duplicate alert ID is coalesced cleanly
+    ctrl.dispatchEvent({ type: "reminder.acknowledged", id: "r1" });
+    expect(ctrl.getSnapshot().state).toBe("happy");
+    ctrl.dispatchEvent({ type: "reminder.due", id: "r1", title: "Submit thesis draft" });
+    expect(ctrl.getSnapshot().companionPhase).not.toBe("alert");
+
+    // 3 completed reminders trigger playful streak celebration
+    ctrl.dispatchEvent({ type: "reminder.completed", id: "a", title: "Task 1" });
+    expect(ctrl.getSnapshot().companionPhase).toBe("celebrating");
+    ctrl.dispatchEvent({ type: "reminder.completed", id: "b", title: "Task 2" });
+    ctrl.dispatchEvent({ type: "reminder.completed", id: "c", title: "Task 3" });
+    expect(ctrl.getSnapshot().lastReactionNote).toContain("3 done");
+
+    // Focus mode perches quietly at right edge; ending celebrates completion
+    clock += 5000;
+    ctrl.dispatchEvent({ type: "focus.started" });
+    expect(ctrl.getSnapshot().focusMode).toBe(true);
+    expect(ctrl.getSnapshot().movementIntent.anchor?.id).toBe("peek_right");
+    ctrl.dispatchEvent({ type: "focus.ended" });
+    expect(ctrl.getSnapshot().focusMode).toBe(false);
+    expect(ctrl.getSnapshot().lastReactionNote).toContain("Focus session complete");
+
+    // Rich editorial card acknowledgement + cooldown
+    clock += 5000;
+    ctrl.dispatchEvent({ type: "editorial.rendered", category: "news" });
+    expect(ctrl.getSnapshot().lastReactionNote).toBe("News edition ready");
+  });
+
+  it("avoids real UI obstacles and snaps magnetically to nearby safe perches", () => {
+    const bounds = { minX: 16, maxX: 1200, minY: 64, maxY: 700 };
+    const composer = { left: 200, top: 680, right: 1260, bottom: 790 };
+    const resolved = resolveObstacleFreePosition({ x: 1180, y: 670 }, 150, bounds, [composer]);
+    expect(resolved.y + 150).toBeLessThanOrEqual(composer.top);
+    expect(resolved.x).toBeGreaterThanOrEqual(bounds.minX);
+    expect(resolved.y).toBeGreaterThanOrEqual(bounds.minY);
+
+    const nearest = findNearestSafeAnchor(0.92, 0.91);
+    expect(nearest.id).toBe("rest_bottom_right");
+    expect(findNearestSafeAnchor(0.08, 0.9).id).toBe("rest_bottom_left");
   });
 });

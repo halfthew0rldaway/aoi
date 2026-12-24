@@ -506,6 +506,19 @@ export function AdaptiveBlockView({
   const [diffMode, setDiffMode] = React.useState<"both" | "before" | "after">("both");
   const [diffCopied, setDiffCopied] = React.useState(false);
 
+  React.useEffect(() => {
+    const category =
+      block.type === "news_editorial"
+        ? "news"
+        : block.type === "editorial_weather"
+          ? "weather"
+          : block.type;
+    fridayCharacterController.dispatchEvent({
+      type: "editorial.rendered",
+      category,
+    });
+  }, [block.type]);
+
   if (block.type === "editorial_weather") {
     return <EditorialWeatherCard block={block} onSendPrompt={onSendPrompt} />;
   }

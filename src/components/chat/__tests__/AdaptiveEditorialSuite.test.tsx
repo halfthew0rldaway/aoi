@@ -65,9 +65,9 @@ describe("Adaptive Editorial Response Suite", () => {
       expect(screen.getByTestId("news-editorial-card")).toBeInTheDocument();
     }, { timeout: 5000 });
     expect(screen.getByRole("heading", { name: "Panel OLED Generasi Baru Dirilis" })).toBeInTheDocument();
-    expect(screen.getByText("Kenapa Penting")).toBeInTheDocument();
+    expect(screen.getByText(/Kenapa Penting/i)).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Firmware Baru Monitor 27 inci" })).toBeInTheDocument();
-    expect(screen.getByText("Pengumuman resmi")).toBeInTheDocument();
+    expect(screen.getAllByText("Pengumuman resmi").length).toBeGreaterThanOrEqual(1);
   });
 
   it("renders Tech Comparison with interactive Overview/Benchmarks/Specs tab switching", async () => {
@@ -256,7 +256,7 @@ describe("Adaptive Editorial Response Suite", () => {
       ...extra,
     });
 
-    // 1-story hero-only briefing (no supporting section, no image -> typography poster)
+    // 1-story hero-only briefing (no story deck)
     const one = parseValidatedAdaptiveBlock(
       JSON.stringify({
         type: "news_editorial",
@@ -269,10 +269,26 @@ describe("Adaptive Editorial Response Suite", () => {
     render(<AdaptiveBlockView block={one} />);
     await waitFor(() => expect(screen.getByTestId("news-editorial-card")).toBeInTheDocument(), { timeout: 5000 });
     expect(screen.getByRole("heading", { name: "Tech Story 1" })).toBeInTheDocument();
-    expect(screen.queryByLabelText("Berita pendukung")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("news-deck-counter")).not.toBeInTheDocument();
     cleanup();
 
-    // 3-story briefing (hero + 2 supporting stories)
+    // 2-story asymmetric split spread (no empty carousel)
+    const two = parseValidatedAdaptiveBlock(
+      JSON.stringify({
+        type: "news_editorial",
+        language: "id",
+        headline: "Edisi Dua Berita",
+        heroStory: mkStory(1),
+        stories: [mkStory(2)],
+      }),
+    )!;
+    render(<AdaptiveBlockView block={two} />);
+    await waitFor(() => expect(screen.getByTestId("news-editorial-card")).toBeInTheDocument(), { timeout: 5000 });
+    expect(screen.getByRole("heading", { name: "Tech Story 2" })).toBeInTheDocument();
+    expect(screen.queryByTestId("news-deck-counter")).not.toBeInTheDocument();
+    cleanup();
+
+    // 3-story briefing (cover + swipeable deck)
     const three = parseValidatedAdaptiveBlock(
       JSON.stringify({
         type: "news_editorial",
@@ -285,23 +301,27 @@ describe("Adaptive Editorial Response Suite", () => {
     render(<AdaptiveBlockView block={three} />);
     await waitFor(() => expect(screen.getByTestId("news-editorial-card")).toBeInTheDocument(), { timeout: 5000 });
     expect(screen.getByText("3 Berita")).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Tech Story 3" })).toBeInTheDocument();
-    expect(screen.queryByText(/Arsip Kilat Tambahan/i)).not.toBeInTheDocument();
+    expect(screen.getByTestId("news-deck-counter")).toHaveTextContent("02 / 03");
     cleanup();
 
-    // 5-story briefing (#01 hero + #02 wide spread expanded + #03-#05 expandable strip + snippet banner + timeline)
+    // 5-story briefing (cover + swipeable deck w/ varied slide compositions + timeline + source shelf)
     const five = parseValidatedAdaptiveBlock(
       JSON.stringify({
         type: "news_editorial",
         language: "id",
-        editionLabel: "EDISI BERITA / TEKNOLOGI",
+        editionLabel: "NEWS / TECHNOLOGY EDITION",
         headline: "Rangkuman 5 Berita Teknologi Terpenting",
         accessNote: "Berdasarkan snippet judul & tanggal saja — bukan artikel lengkap.",
         topics: ["AI", "Chips"],
         heroStory: mkStory(1, {
           extraSources: [{ label: "Kompas Tekno", url: "https://tekno.kompas.com/a", date: "21 Des 2026" }],
         }),
-        stories: [mkStory(2), mkStory(3), mkStory(4), mkStory(5)],
+        stories: [
+          mkStory(2, { title: "Nasdaq rebound +4,1% pasca sell-off chip" }),
+          mkStory(3),
+          mkStory(4, { title: "TSMC siapkan fab US $265 miliar" }),
+          mkStory(5),
+        ],
         timeline: [
           { when: "14 Des 2026", title: "Sell-off chip", detail: "Tekanan saham semikonduktor." },
           { when: "17 Des 2026", title: "Rebound Nasdaq", detail: "Naik +4,1% pasca data." },
@@ -312,36 +332,55 @@ describe("Adaptive Editorial Response Suite", () => {
     await waitFor(() => expect(screen.getByTestId("news-editorial-card")).toBeInTheDocument(), { timeout: 5000 });
     expect(screen.getByRole("note")).toHaveTextContent(/snippet judul/i);
     expect(screen.getByText("5 Berita")).toBeInTheDocument();
-    // Story #2 is featured wide and starts expanded so impact is visible immediately
-    expect(screen.getByText("Dampak praktis berita 2.")).toBeInTheDocument();
-    // Story #3-#5 start collapsed and expand on click
-    const expandBtns = screen.getAllByRole("button", { name: /Lihat dampak & status/i });
-    expect(expandBtns.length).toBe(3);
+    expect(screen.getByTestId("news-deck-counter")).toHaveTextContent("02 / 05");
+
+    // Verify slide composition variety (e.g. data-split extracts real +4,1% stat)
+    const slide2 = screen.getByTestId("news-slide-2");
+    expect(slide2).toHaveAttribute("data-variant", "data-split");
+
+    // Next button & keyboard ArrowRight/ArrowLeft advance deck counter
+    const nextBtn = screen.getByRole("button", { name: "Berita berikutnya" });
+    fireEvent.click(nextBtn);
+    expect(screen.getByTestId("news-deck-counter")).toHaveTextContent("03 / 05");
+    const deck = screen.getByLabelText("Berita pendukung");
+    fireEvent.keyDown(deck, { key: "ArrowRight" });
+    expect(screen.getByTestId("news-deck-counter")).toHaveTextContent("04 / 05");
+    fireEvent.keyDown(deck, { key: "ArrowLeft" });
+    expect(screen.getByTestId("news-deck-counter")).toHaveTextContent("03 / 05");
+
+    // Expandable editorial analysis on a slide
+    const expandBtns = screen.getAllByRole("button", { name: /Analisis & Dampak/i });
     fireEvent.click(expandBtns[0]);
-    expect(screen.getByText("Dampak praktis berita 3.")).toBeInTheDocument();
+    expect(screen.getByText("Dampak praktis berita 2.")).toBeInTheDocument();
+
     // Timeline milestone interaction
-    fireEvent.click(screen.getByRole("button", { name: /17 Des 2026/i }));
+    fireEvent.click(screen.getAllByRole("button", { name: /17 Des 2026/i })[0]);
     expect(screen.getAllByText(/Naik \+4,1% pasca data/i).length).toBeGreaterThanOrEqual(1);
-    // Structured source ledger
-    expect(screen.getByText(/Sumber Asli & Status Akses/i)).toBeInTheDocument();
+
+    // Compact horizontal source shelf expands into full article index
+    fireEvent.click(screen.getByRole("button", { name: /Indeks artikel/i }));
+    expect(screen.getAllByRole("link", { name: /^Open /i }).length).toBeGreaterThanOrEqual(4);
     cleanup();
 
-    // 10-story briefing verifies zero truncation below 12 and compact wire archive for #07-#10
+    // 10-story briefing with topic filtering (6+ stories unlocks underlined topic filter)
     const ten = parseValidatedAdaptiveBlock(
       JSON.stringify({
         type: "news_editorial",
         language: "id",
         headline: "Edisi Sepuluh Berita",
-        heroStory: mkStory(1),
-        stories: Array.from({ length: 9 }, (_, i) => mkStory(i + 2)),
+        heroStory: mkStory(1, { tag: "AI" }),
+        stories: Array.from({ length: 9 }, (_, i) =>
+          mkStory(i + 2, { tag: i % 2 === 0 ? "Chips" : "AI" }),
+        ),
       }),
     )!;
     expect(ten.type === "news_editorial" ? ten.stories.length : 0).toBe(9);
     render(<AdaptiveBlockView block={ten} />);
     await waitFor(() => expect(screen.getByTestId("news-editorial-card")).toBeInTheDocument(), { timeout: 5000 });
     expect(screen.getByText("10 Berita")).toBeInTheDocument();
-    expect(screen.getByText(/Arsip Kilat Tambahan \(4\)/i)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Tech Story 10" })).toBeInTheDocument();
+    expect(screen.getByTestId("news-deck-counter")).toHaveTextContent("02 / 10");
+    fireEvent.click(screen.getByRole("button", { name: "Chips" }));
+    expect(screen.getByTestId("news-deck-counter")).toHaveTextContent("01 / 05");
   });
 
   it("deduplicates numbered news prose before a news_editorial block while preserving unrelated headings", async () => {

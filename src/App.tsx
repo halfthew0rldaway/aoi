@@ -931,6 +931,20 @@ export function App() {
     );
   };
 
+  const seenIncomingIdsRef = React.useRef<Set<string>>(new Set());
+  React.useEffect(() => {
+    for (const alert of reminderSync.incomingAlerts) {
+      if (!seenIncomingIdsRef.current.has(alert.notificationId)) {
+        seenIncomingIdsRef.current.add(alert.notificationId);
+        fridayCharacterController.dispatchEvent({
+          type: "reminder.due",
+          id: alert.notificationId,
+          title: alert.reminder.title,
+        });
+      }
+    }
+  }, [reminderSync.incomingAlerts]);
+
   return (
     <ThemeProvider>
     <MediaPlayerProvider>
@@ -1156,6 +1170,11 @@ export function App() {
           onDone={async (id) => {
             const target = reminderSync.reminders.find((r) => r.id === id);
             await reminderSync.completeReminder(id, true);
+            fridayCharacterController.dispatchEvent({
+              type: "reminder.completed",
+              id,
+              title: target?.title,
+            });
             if (target) {
               setUndoItem({
                 reminderId: id,
@@ -1167,7 +1186,10 @@ export function App() {
               });
             }
           }}
-          onAck={(id) => reminderSync.ackReminder(id)}
+          onAck={async (id) => {
+            await reminderSync.ackReminder(id);
+            fridayCharacterController.dispatchEvent({ type: "reminder.acknowledged", id });
+          }}
           onSnooze={(id, mins) => reminderSync.snoozeReminder(id, mins)}
           onDismiss={async (id) => {
             const target = reminderSync.reminders.find((r) => r.id === id);
@@ -1212,6 +1234,16 @@ export function App() {
         {typeof navigator !== "undefined" && !/jsdom/i.test(navigator.userAgent || "") && (
           <React.Suspense fallback={null}>
             <FridayCompanionDock
+              onNavigateSurface={(surface) => handleSelectSurface(surface)}
+              onFocusChat={() => {
+                handleSelectSurface("chat");
+                window.setTimeout(() => {
+                  const input = document.querySelector<HTMLTextAreaElement>(
+                    'textarea[placeholder*="Friday"], [data-chat-composer] textarea',
+                  );
+                  input?.focus();
+                }, 80);
+              }}
               onAskAboutArticle={(title, url) => {
                 setChatSeed({
                   id: `article-${Date.now()}`,

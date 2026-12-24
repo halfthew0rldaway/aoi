@@ -126,6 +126,12 @@ export function DesktopCompanionCard({ onAuthRequired }: { onAuthRequired?: () =
               {act.visibleOtherMonitors.map((m) => `${m.monitorLabel}: ${m.displayName}`).join(" · ")}
             </div>
           )}
+          {typeof bundle?.activitySummary?.totalActiveMs === "number" && bundle.activitySummary.totalActiveMs > 0 && (
+            <div className="truncate font-mono text-[10px] text-[var(--text-muted)]">
+              Today: {Math.floor(bundle.activitySummary.totalActiveMs / 3_600_000)}h{" "}
+              {Math.floor((bundle.activitySummary.totalActiveMs % 3_600_000) / 60_000)}m
+            </div>
+          )}
         </div>
 
         <div className="space-y-0.5">

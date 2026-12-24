@@ -1261,6 +1261,12 @@ export const nexusApi = {
       version: number;
       lastSource?: string;
     };
+    activitySummary?: {
+      date?: string;
+      totalActiveMs?: number;
+      sessionCount?: number;
+      topApps?: Array<{ displayName: string; activeMs: number }>;
+    } | null;
   }> {
     return requestJson("/api/desktop/sync/bundle", {}, true);
   },

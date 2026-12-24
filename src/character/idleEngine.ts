@@ -169,7 +169,7 @@ export class IdleBehaviorEngine {
     const beat = pickWeightedNonRepeating(pool, this.lastBeat, this.rng);
     this.lastBeat = beat;
 
-    // Schedule next beat with bounded cooldown scaled by intensity
+    // Schedule next beat with bounded cooldown scaled by idleFrequency & intensity
     const baseCooldownMs =
       nextStage === "deep_rest"
         ? 28_000
@@ -178,16 +178,16 @@ export class IdleBehaviorEngine {
           : nextStage === "mildly_bored"
             ? 15_000
             : 13_000;
-    const intensityFactor = 1.45 - config.idlePersonalityIntensity * 0.6;
+    const freqFactor = 1.65 - (config.idleFrequency ?? config.idlePersonalityIntensity) * 0.85;
     const jitter = 0.8 + this.rng() * 0.45;
-    this.nextBeatAtMs = nowMs + beat.durationMs + baseCooldownMs * intensityFactor * jitter;
+    this.nextBeatAtMs = nowMs + beat.durationMs + baseCooldownMs * freqFactor * jitter;
 
     return {
       stage: nextStage,
       expression: beat.expression,
       durationMs: beat.durationMs,
       note: beat.note,
-      motionScale: this.getMotionScale(nextStage),
+      motionScale: this.getMotionScale(nextStage) * (0.55 + config.idlePersonalityIntensity * 0.45),
     };
   }
 }

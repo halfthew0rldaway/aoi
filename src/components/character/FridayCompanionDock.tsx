@@ -2,19 +2,36 @@ import * as React from "react";
 import {
   Bell,
   BellOff,
+  Calendar,
   ExternalLink,
+  Home,
   MessageSquare,
   Minimize2,
   Palette,
   RotateCcw,
   SlidersHorizontal,
   Sparkles,
+  Target,
   Volume2,
   VolumeX,
   X,
 } from "lucide-react";
 
-import { FRIDAY_SKINS, FRIDAY_SKIN_ORDER, getFridaySkinSpec, type FridaySkinId } from "@/character/behaviorConfig";
+import {
+  FRIDAY_SKINS,
+  FRIDAY_SKIN_ORDER,
+  getFridaySkinSpec,
+  type FridaySkinId,
+  type MascotVisibilityMode,
+  type ReducedMotionMode,
+} from "@/character/behaviorConfig";
+import {
+  SAFE_WANDER_ANCHORS,
+  findAnchorById,
+  findNearestSafeAnchor,
+  resolveObstacleFreePosition,
+  type ObstacleRect,
+} from "@/character/locomotionEngine";
 
 import {
   fridayCharacterController,
@@ -29,7 +46,7 @@ import {
   type ExpressionId,
 } from "@/character/expressions";
 import { FridayCharacterCanvas } from "@/components/character/FridayCharacterCanvas";
-import { FridayVfxOverlay } from "@/components/character/FridayVfxOverlay";
+import { FridayAmbientProps, FridayVfxOverlay } from "@/components/character/FridayVfxOverlay";
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
@@ -38,6 +55,8 @@ import { cn } from "@/lib/utils";
 export interface FridayCompanionDockProps {
   controller?: FridayCharacterController;
   onAskAboutArticle?: (title: string, url?: string) => void;
+  onNavigateSurface?: (surface: "chat" | "situation" | "reminders" | "intel") => void;
+  onFocusChat?: () => void;
   className?: string;
 }
 
@@ -108,12 +127,15 @@ function writeSavedRatio(ratio: SavedFloatRatio | null): void {
 export function FridayCompanionDock({
   controller = fridayCharacterController,
   onAskAboutArticle,
+  onNavigateSurface,
+  onFocusChat,
   className,
 }: FridayCompanionDockProps) {
-  const reducedMotion = usePrefersReducedMotion();
+  const osReducedMotion = usePrefersReducedMotion();
   const [snap, setSnap] = React.useState<CharacterControllerSnapshot>(() => controller.getSnapshot());
   const [expanded, setExpanded] = React.useState(false);
-  const [hidden, setHidden] = React.useState(false);
+  const [menuOpen, setMenuOpen] = React.useState(false);
+  const [hidden, setHidden] = React.useState(() => controller.getConfig().visibilityMode === "hidden");
   const [activeCat, setActiveCat] = React.useState<ExpressionCategory>("attitude");
   const [viewport, setViewport] = React.useState<{ w: number; h: number }>(() => ({
     w: typeof window !== "undefined" ? window.innerWidth : 1280,
@@ -124,6 +146,17 @@ export function FridayCompanionDock({
   const [dragPos, setDragPos] = React.useState<{ x: number; y: number } | null>(null);
   const [isDragging, setIsDragging] = React.useState(false);
   const [isHovered, setIsHovered] = React.useState(false);
+  const [obstacles, setObstacles] = React.useState<ObstacleRect[]>([]);
+  const [travelTiltDeg, setTravelTiltDeg] = React.useState(0);
+  const prevPosRef = React.useRef<{ x: number; y: number } | null>(null);
+  const dockRef = React.useRef<HTMLDivElement | null>(null);
+
+  const reducedMotion =
+    behaviorCfg.reducedMotionMode === "on"
+      ? true
+      : behaviorCfg.reducedMotionMode === "off"
+        ? false
+        : osReducedMotion;
 
   const dragStateRef = React.useRef<{
     pointerId: number;
@@ -139,6 +172,33 @@ export function FridayCompanionDock({
     controller.setReducedMotion(reducedMotion);
   }, [controller, reducedMotion]);
 
+  // Snapshot real UI obstacle rectangles on resize / module switch (zero polling)
+  const measureObstacles = React.useCallback(() => {
+    if (typeof document === "undefined") return;
+    const selectors = [
+      "[data-chat-composer]",
+      "textarea[placeholder*='Friday']",
+      "nav[aria-label='Mobile navigation']",
+      "[data-mobile-nav]",
+    ];
+    const rects: ObstacleRect[] = [];
+    for (const sel of selectors) {
+      document.querySelectorAll<HTMLElement>(sel).forEach((el) => {
+        const r = el.getBoundingClientRect();
+        if (r.width > 40 && r.height > 20) {
+          rects.push({ left: r.left - 8, top: r.top - 8, right: r.right + 8, bottom: r.bottom + 8 });
+        }
+      });
+    }
+    setObstacles(rects);
+  }, []);
+
+  React.useEffect(() => {
+    measureObstacles();
+    const timer = window.setTimeout(measureObstacles, 250);
+    return () => window.clearTimeout(timer);
+  }, [measureObstacles, snap.currentModule, viewport.w, viewport.h]);
+
   React.useEffect(() => {
     const onResize = () => setViewport({ w: window.innerWidth, h: window.innerHeight });
     const onVisibility = () => controller.handleVisibilityChange(document.visibilityState === "visible");
@@ -150,20 +210,37 @@ export function FridayCompanionDock({
     };
   }, [controller]);
 
-  // Optional keyboard shortcut Alt+Shift+F to open/close Friday Studio playground
+  // Close mini-menu on outside click or Escape; Alt+Shift+F toggles Studio
   React.useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.altKey && e.shiftKey && e.key.toLowerCase() === "f") {
         e.preventDefault();
         setHidden(false);
+        setMenuOpen(false);
+        controller.setInteracting(false);
         setExpanded((prev) => !prev);
-      } else if (e.key === "Escape" && expanded) {
-        setExpanded(false);
+      } else if (e.key === "Escape") {
+        if (menuOpen) {
+          setMenuOpen(false);
+          controller.setInteracting(false);
+        } else if (expanded) {
+          setExpanded(false);
+        }
+      }
+    };
+    const onDocPointerDown = (e: PointerEvent) => {
+      if (menuOpen && dockRef.current && !dockRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+        controller.setInteracting(false);
       }
     };
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [expanded]);
+    document.addEventListener("pointerdown", onDocPointerDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      document.removeEventListener("pointerdown", onDocPointerDown);
+    };
+  }, [controller, expanded, menuOpen]);
 
   // Trigger subtle welcome greeting once per browser session + unlock audio on first user gesture
   React.useEffect(() => {
@@ -180,33 +257,45 @@ export function FridayCompanionDock({
     };
   }, [controller]);
 
-  // Responsive mascot stage size (invisible transparent canvas; only the silhouette is visible)
-  const mascotSize = viewport.w < 640 ? 112 : viewport.w < 1024 ? 132 : 152;
+  // Responsive mascot stage size (smaller footprint on mobile w/ safe-area clearance)
+  const isMobile = viewport.w < 640;
+  const mascotSize = isMobile ? 96 : viewport.w < 1024 ? 128 : 150;
+  const safeBottom = isMobile ? 148 : SAFE_BOTTOM;
 
   const clampToSafeBounds = React.useCallback(
     (x: number, y: number) => {
       const minX = SAFE_PAD_X;
       const maxX = Math.max(minX, viewport.w - mascotSize - SAFE_PAD_X);
       const minY = SAFE_TOP;
-      const maxY = Math.max(minY, viewport.h - mascotSize - SAFE_BOTTOM);
+      const maxY = Math.max(minY, viewport.h - mascotSize - safeBottom);
       return {
         x: Math.max(minX, Math.min(maxX, x)),
         y: Math.max(minY, Math.min(maxY, y)),
       };
     },
-    [viewport.w, viewport.h, mascotSize],
+    [viewport.w, viewport.h, mascotSize, safeBottom],
   );
 
   // Compute collision-aware floating position:
-  // 1) Active drag position, 2) Contextual hovered article approach, 3) Saved user ratio or default safe resting corner
+  // 1) Active drag position, 2) Contextual hovered article approach, 3) Context perch / autonomous wander / saved or preferred perch
   const floatingLayout = React.useMemo(() => {
     const minX = SAFE_PAD_X;
     const maxX = Math.max(minX, viewport.w - mascotSize - SAFE_PAD_X);
     const minY = SAFE_TOP;
-    const maxY = Math.max(minY, viewport.h - mascotSize - SAFE_BOTTOM);
+    const maxY = Math.max(minY, viewport.h - mascotSize - safeBottom);
+    const bounds = { minX, maxX, minY, maxY };
 
-    const restX = savedRatio ? minX + savedRatio.rx * (maxX - minX) : maxX - 6;
-    const restY = savedRatio ? minY + savedRatio.ry * (maxY - minY) : maxY - 6;
+    const preferredAnchor = findAnchorById(behaviorCfg.preferredPerchId);
+    const restX = savedRatio
+      ? minX + savedRatio.rx * (maxX - minX)
+      : preferredAnchor
+        ? minX + preferredAnchor.rx * (maxX - minX)
+        : maxX - 6;
+    const restY = savedRatio
+      ? minY + savedRatio.ry * (maxY - minY)
+      : preferredAnchor
+        ? minY + preferredAnchor.ry * (maxY - minY)
+        : maxY - 6;
 
     if (dragPos) {
       const clamped = clampToSafeBounds(dragPos.x, dragPos.y);
@@ -216,6 +305,7 @@ export function FridayCompanionDock({
         bubbleSide: clamped.x > viewport.w * 0.5 ? ("left" as const) : ("right" as const),
         orientX: 0,
         orientY: 0,
+        peekOffsetX: 0,
       };
     }
 
@@ -225,12 +315,22 @@ export function FridayCompanionDock({
       let targetY = restY;
       let orientX = 0;
       let orientY = 0;
+      let peekOffsetX = 0;
 
-      // Autonomous idle wandering perch (only when user hasn't pinned a custom drag position)
+      // Autonomous idle wander or contextual perch (reduced roaming range on mobile)
       const intent = snap.movementIntent;
-      if (!expanded && !savedRatio && intent.mode === "idle_wander" && intent.anchor) {
+      const useAnchor =
+        !expanded &&
+        !menuOpen &&
+        intent.anchor &&
+        ((intent.mode === "idle_wander" && !savedRatio && !isMobile) ||
+          intent.mode === "context_perch");
+      if (useAnchor && intent.anchor) {
         targetX = minX + intent.anchor.rx * (maxX - minX);
         targetY = minY + intent.anchor.ry * (maxY - minY);
+        if (intent.anchor.kind === "peek" && !isHovered && !isMobile) {
+          peekOffsetX = intent.anchor.id === "peek_right" ? mascotSize * 0.34 : -mascotSize * 0.34;
+        }
       }
 
       // Coordinated media spatial awareness: subtle recoil on loud media, gentle glance on normal playback
@@ -243,7 +343,6 @@ export function FridayCompanionDock({
         const dy = mediaCy - restCy;
 
         if (intent.mode === "media_recoil") {
-          // Shift slightly away from the loud media player within safe bounds
           const recoilX = dx >= 0 ? -38 : 38;
           const recoilY = dy >= 0 ? -24 : 20;
           targetX = restX + recoilX;
@@ -251,19 +350,24 @@ export function FridayCompanionDock({
           orientX = Math.max(-0.55, Math.min(0.55, -dx / 340));
           orientY = 0.08;
         } else {
-          // Gentle glance toward the playing media
           orientX = Math.max(-0.65, Math.min(0.65, dx / 320));
           orientY = Math.max(-0.45, Math.min(0.45, -dy / 320));
         }
       }
 
-      const clamped = clampToSafeBounds(targetX, targetY);
+      const avoided = resolveObstacleFreePosition(
+        { x: targetX, y: targetY },
+        mascotSize,
+        bounds,
+        obstacles,
+      );
       return {
-        x: clamped.x,
-        y: clamped.y,
-        bubbleSide: clamped.x > viewport.w * 0.5 ? ("left" as const) : ("right" as const),
+        x: avoided.x,
+        y: avoided.y,
+        bubbleSide: avoided.x > viewport.w * 0.5 ? ("left" as const) : ("right" as const),
         orientX,
         orientY,
+        peekOffsetX,
       };
     }
 
@@ -274,7 +378,6 @@ export function FridayCompanionDock({
     const rawY = art.rect.top + Math.min(20, Math.max(0, (art.rect.height - mascotSize) * 0.35));
     const clamped = clampToSafeBounds(rawX, rawY);
 
-    // Orient optical eyes & head toward the article center
     const artCx = art.rect.left + art.rect.width * 0.5;
     const artCy = art.rect.top + art.rect.height * 0.5;
     const mascotCx = clamped.x + mascotSize * 0.5;
@@ -291,6 +394,7 @@ export function FridayCompanionDock({
       bubbleSide,
       orientX,
       orientY,
+      peekOffsetX: 0,
     };
   }, [
     snap.hoveredArticle,
@@ -298,11 +402,34 @@ export function FridayCompanionDock({
     viewport.w,
     viewport.h,
     mascotSize,
+    safeBottom,
     expanded,
+    menuOpen,
     savedRatio,
+    behaviorCfg.preferredPerchId,
     dragPos,
+    isHovered,
+    isMobile,
+    obstacles,
     clampToSafeBounds,
   ]);
+
+  // Subtle direction-aware tilt while moving between perches (settles smoothly back to 0)
+  React.useEffect(() => {
+    if (reducedMotion || isDragging) {
+      setTravelTiltDeg(0);
+      prevPosRef.current = { x: floatingLayout.x, y: floatingLayout.y };
+      return;
+    }
+    const prev = prevPosRef.current;
+    prevPosRef.current = { x: floatingLayout.x, y: floatingLayout.y };
+    if (!prev) return;
+    const dx = floatingLayout.x - prev.x;
+    if (Math.abs(dx) < 28) return;
+    setTravelTiltDeg(Math.max(-8, Math.min(8, dx > 0 ? 6 : -6)));
+    const t = window.setTimeout(() => setTravelTiltDeg(0), 620);
+    return () => window.clearTimeout(t);
+  }, [floatingLayout.x, floatingLayout.y, reducedMotion, isDragging]);
 
   // Orient Friday's contextual gaze toward hovered article or active media target via unified GazeResolver
   React.useEffect(() => {
@@ -423,17 +550,28 @@ export function FridayCompanionDock({
       const minX = SAFE_PAD_X;
       const maxX = Math.max(minX + 1, viewport.w - mascotSize - SAFE_PAD_X);
       const minY = SAFE_TOP;
-      const maxY = Math.max(minY + 1, viewport.h - mascotSize - SAFE_BOTTOM);
-      const ratio: SavedFloatRatio = {
-        rx: Math.max(0, Math.min(1, (finalPos.x - minX) / (maxX - minX))),
-        ry: Math.max(0, Math.min(1, (finalPos.y - minY) / (maxY - minY))),
-      };
+      const maxY = Math.max(minY + 1, viewport.h - mascotSize - safeBottom);
+      let rx = Math.max(0, Math.min(1, (finalPos.x - minX) / (maxX - minX)));
+      let ry = Math.max(0, Math.min(1, (finalPos.y - minY) / (maxY - minY)));
+      // Gentle magnetic snap to nearby resting perch zone when dropped close to an anchor
+      const nearest = findNearestSafeAnchor(rx, ry);
+      if (Math.hypot(nearest.rx - rx, nearest.ry - ry) < 0.14) {
+        rx = nearest.rx;
+        ry = nearest.ry;
+      }
+      const ratio: SavedFloatRatio = { rx, ry };
       setSavedRatio(ratio);
       writeSavedRatio(ratio);
       setDragPos(null);
       setIsDragging(false);
     } else {
       setIsDragging(false);
+      setMenuOpen((prev) => {
+        const next = !prev;
+        controller.setInteracting(next);
+        if (next) controller.clearHoveredArticle();
+        return next;
+      });
       controller.handleUserClick();
     }
   };
@@ -442,11 +580,59 @@ export function FridayCompanionDock({
     setSavedRatio(null);
     setDragPos(null);
     writeSavedRatio(null);
+    const next = controller.updateConfig({ preferredPerchId: null });
+    setBehaviorCfg(next);
   };
 
   const handleToggleReactions = () => {
     const next = controller.updateConfig({ reactionsEnabled: !behaviorCfg.reactionsEnabled });
     setBehaviorCfg(next);
+  };
+
+  const handleVisibilityModeChange = (visibilityMode: MascotVisibilityMode) => {
+    const next = controller.updateConfig({ visibilityMode });
+    setBehaviorCfg(next);
+    if (visibilityMode === "hidden") {
+      setMenuOpen(false);
+      setExpanded(false);
+      controller.setInteracting(false);
+      setHidden(true);
+    } else {
+      setHidden(false);
+    }
+  };
+
+  const handleReducedMotionModeChange = (reducedMotionMode: ReducedMotionMode) => {
+    const next = controller.updateConfig({ reducedMotionMode });
+    setBehaviorCfg(next);
+  };
+
+  const handlePreferredPerchChange = (preferredPerchId: string | null) => {
+    setSavedRatio(null);
+    writeSavedRatio(null);
+    const next = controller.updateConfig({ preferredPerchId });
+    setBehaviorCfg(next);
+  };
+
+  const handleToggleAmbientProps = () => {
+    const next = controller.updateConfig({ ambientPropsEnabled: !behaviorCfg.ambientPropsEnabled });
+    setBehaviorCfg(next);
+  };
+
+  const handleIdleFrequencyChange = (val: number) => {
+    const next = controller.updateConfig({ idleFrequency: val / 100 });
+    setBehaviorCfg(next);
+  };
+
+  const handleMovementIntensityChange = (val: number) => {
+    const next = controller.updateConfig({ movementIntensity: val / 100 });
+    setBehaviorCfg(next);
+  };
+
+  const handleToggleFocus = () => {
+    controller.setFocusMode(!snap.focusMode);
+    setMenuOpen(false);
+    controller.setInteracting(false);
   };
 
   const handleLoudThresholdChange = (val: number) => {
@@ -488,18 +674,37 @@ export function FridayCompanionDock({
   const activeSkin = getFridaySkinSpec(behaviorCfg.skin);
   const shadowVariant = activeSkin.id === "memphis" ? "memphis" : "soft";
 
-  if (hidden) {
+  const isContextuallyActive =
+    expanded ||
+    menuOpen ||
+    Boolean(snap.hoveredArticle) ||
+    snap.focusMode ||
+    snap.companionPhase === "thinking" ||
+    snap.companionPhase === "alert" ||
+    snap.companionPhase === "celebrating" ||
+    snap.companionPhase === "greeting";
+
+  if (hidden || (behaviorCfg.visibilityMode === "contextual" && !isContextuallyActive)) {
     return (
       <button
         type="button"
-        onClick={() => setHidden(false)}
+        onClick={() => {
+          setHidden(false);
+          if (behaviorCfg.visibilityMode === "hidden") {
+            const next = controller.updateConfig({ visibilityMode: "always" });
+            setBehaviorCfg(next);
+          }
+          setMenuOpen(true);
+          controller.setInteracting(true);
+        }}
         title="Summon Friday companion"
+        aria-label="Summon Friday companion"
         className={cn(
-          "fixed right-5 bottom-24 z-30 inline-flex items-center gap-1.5 rounded-full border border-[var(--border-default)] bg-[#0c0d12]/80 px-3 py-1.5 text-xs text-[var(--text-secondary)] shadow-lg backdrop-blur-md transition-colors hover:border-[var(--accent-signal)]/50 hover:text-[var(--text-primary)]",
+          "fixed right-3 bottom-36 z-30 inline-flex items-center gap-1.5 rounded-full border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] px-3 py-1.5 font-display text-xs font-semibold text-[var(--text-primary)] shadow-[3px_3px_0_var(--memphis-shadow)] transition-transform hover:-translate-y-0.5 sm:right-5 sm:bottom-24",
           className,
         )}
       >
-        <Sparkles className="size-3.5 text-[var(--accent-soft)]" />
+        <Sparkles className="size-3.5 text-[#F04432]" />
         <span>Friday</span>
       </button>
     );
@@ -521,24 +726,179 @@ export function FridayCompanionDock({
       {/* True Floating Boxless Robotic Companion Overlay */}
       {!expanded && (
         <div
+          ref={dockRef}
+          data-testid="friday-living-mascot"
+          data-phase={snap.companionPhase}
           style={{
             width: mascotSize,
             height: mascotSize,
-            transform: `translate3d(${Math.round(floatingLayout.x)}px, ${Math.round(floatingLayout.y)}px, 0)`,
+            transform: `translate3d(${Math.round(floatingLayout.x + floatingLayout.peekOffsetX)}px, ${Math.round(floatingLayout.y)}px, 0) rotate(${travelTiltDeg}deg)`,
             transition:
               isDragging || reducedMotion
                 ? "none"
                 : snap.movementIntent.mode === "idle_wander"
-                  ? "transform 1150ms cubic-bezier(0.22, 1, 0.36, 1)"
-                  : "transform 540ms cubic-bezier(0.22, 1, 0.36, 1)",
+                  ? "transform 1100ms cubic-bezier(0.22, 1, 0.36, 1)"
+                  : "transform 520ms cubic-bezier(0.22, 1, 0.36, 1)",
           }}
           className={cn(
             "pointer-events-none fixed top-0 left-0 z-30 isolate select-none",
             className,
           )}
         >
+          {/* Compact Memphis Interactive Mini-Menu (click to open, Escape/outside to close) */}
+          {menuOpen && !isDragging && (
+            <div
+              role="menu"
+              aria-label="Friday companion quick menu"
+              data-testid="friday-mascot-menu"
+              style={{
+                width: isMobile ? 228 : 244,
+                bottom: isMobile ? mascotSize + 6 : 8,
+                ...(isMobile
+                  ? { right: 0 }
+                  : floatingLayout.bubbleSide === "left"
+                    ? { right: mascotSize + 8 }
+                    : { left: mascotSize + 8 }),
+              }}
+              className="pointer-events-auto absolute z-50 overflow-hidden rounded-2xl border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] text-[var(--text-primary)] shadow-[5px_5px_0_var(--memphis-shadow)]"
+            >
+              <div className="flex h-1.5 w-full" aria-hidden="true">
+                <div className="flex-1 bg-[#F04432]" />
+                <div className="flex-1 bg-[#FFD400]" />
+                <div className="flex-1 bg-[#16A995]" />
+                <div className="flex-1 bg-[#315BEA]" />
+              </div>
+              <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3 py-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-display text-xs font-bold">Friday</span>
+                    <span className="rounded border border-[var(--memphis-ink-border)] bg-[var(--memphis-mustard)] px-1.5 py-0.5 font-mono text-[9px] font-bold uppercase tracking-wider text-[#171717]">
+                      {snap.companionPhase}
+                    </span>
+                  </div>
+                  <p className="mt-0.5 truncate font-mono text-[10px] text-[var(--text-muted)]">
+                    {snap.lastReactionNote}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    controller.setInteracting(false);
+                  }}
+                  aria-label="Close companion menu"
+                  className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="size-3.5" />
+                </button>
+              </div>
+              <div className="grid grid-cols-1 gap-0.5 p-1.5 text-xs">
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    controller.setInteracting(false);
+                    onFocusChat?.();
+                  }}
+                  className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-left font-medium hover:bg-[var(--surface-2)]"
+                >
+                  <MessageSquare className="size-3.5 text-[#315BEA]" />
+                  <span>Chat with Friday</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    controller.setInteracting(false);
+                    onNavigateSurface?.("situation");
+                  }}
+                  className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-left font-medium hover:bg-[var(--surface-2)]"
+                >
+                  <Home className="size-3.5 text-[#16A995]" />
+                  <span>Open Today</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    controller.setInteracting(false);
+                    onNavigateSurface?.("reminders");
+                  }}
+                  className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-left font-medium hover:bg-[var(--surface-2)]"
+                >
+                  <Calendar className="size-3.5 text-[#F04432]" />
+                  <span>View Reminders</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={handleToggleFocus}
+                  className="flex items-center gap-2 rounded-lg px-2.5 py-2 text-left font-medium hover:bg-[var(--surface-2)]"
+                >
+                  <Target className="size-3.5 text-[#B58900] dark:text-[#FFD400]" />
+                  <span>{snap.focusMode ? "End Focus Session" : "Start Focus Session"}</span>
+                </button>
+                <div className="my-1 border-t border-[var(--border-subtle)]" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={handleToggleReactions}
+                  className="flex items-center justify-between rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--surface-2)]"
+                >
+                  <span className="flex items-center gap-2">
+                    {behaviorCfg.reactionsEnabled ? <Bell className="size-3.5" /> : <BellOff className="size-3.5 text-[#F04432]" />}
+                    <span>Quiet Mode</span>
+                  </span>
+                  <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                    {behaviorCfg.reactionsEnabled ? "Off" : "On"}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setMenuOpen(false);
+                    controller.setInteracting(false);
+                    setExpanded(true);
+                  }}
+                  className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--surface-2)]"
+                >
+                  <SlidersHorizontal className="size-3.5" />
+                  <span>Behavior &amp; Studio</span>
+                </button>
+                {(savedRatio || behaviorCfg.preferredPerchId) && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      handleResetPosition();
+                      setMenuOpen(false);
+                      controller.setInteracting(false);
+                    }}
+                    className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left hover:bg-[var(--surface-2)]"
+                  >
+                    <RotateCcw className="size-3.5" />
+                    <span>Reset Position</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => handleVisibilityModeChange("hidden")}
+                  className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--text-primary)]"
+                >
+                  <X className="size-3.5" />
+                  <span>Hide Mascot</span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Independently positioned Floating Contextual Article Speech Bubble (only shown when relevant) */}
-          {activeArticle && !isDragging && (
+          {activeArticle && !isDragging && !menuOpen && (
             <div
               onMouseEnter={() =>
                 controller.dispatchEvent({ type: "article.hover_enter", article: activeArticle })
@@ -551,7 +911,7 @@ export function FridayCompanionDock({
                 top: bubbleTopOffset,
                 [floatingLayout.bubbleSide === "left" ? "right" : "left"]: mascotSize + 6,
               }}
-              className="pointer-events-auto absolute z-40 rounded-2xl border border-[var(--accent-signal)]/30 bg-[#0d1018]/94 p-3.5 shadow-2xl backdrop-blur-xl"
+              className="pointer-events-auto absolute z-40 rounded-2xl border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] p-3.5 shadow-[4px_4px_0_var(--memphis-shadow)]"
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="flex items-center gap-1.5 font-mono text-[10px] uppercase tracking-wider text-[var(--accent-soft)]">
@@ -607,6 +967,13 @@ export function FridayCompanionDock({
             </div>
           )}
 
+          {/* Lightweight Memphis Ambient Geometric Props */}
+          <FridayAmbientProps
+            phase={snap.companionPhase}
+            enabled={behaviorCfg.ambientPropsEnabled && behaviorCfg.reactionsEnabled}
+            reducedMotion={reducedMotion}
+          />
+
           {/* Transparent Behind-Character VFX Layer (shock bursts, pulse rings) */}
           <FridayVfxOverlay cues={snap.activeVfx} layer="behind" reducedMotion={reducedMotion} />
 
@@ -629,7 +996,9 @@ export function FridayCompanionDock({
           <div
             role="button"
             tabIndex={0}
-            aria-label="Friday floating companion — click to interact, drag to move, double-click to reset position"
+            aria-expanded={menuOpen}
+            aria-haspopup="menu"
+            aria-label="Friday floating companion — click for quick menu, drag to move, double-click to reset position"
             onPointerEnter={() => setIsHovered(true)}
             onPointerLeave={() => setIsHovered(false)}
             onPointerDown={handleHitPointerDown}
@@ -640,6 +1009,11 @@ export function FridayCompanionDock({
             onKeyDown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
                 e.preventDefault();
+                setMenuOpen((prev) => {
+                  const next = !prev;
+                  controller.setInteracting(next);
+                  return next;
+                });
                 controller.handleUserClick();
               }
             }}
@@ -656,13 +1030,13 @@ export function FridayCompanionDock({
             )}
           />
 
-          {/* Whisper-Quiet Hover-Only Micro Controls (No Enclosing Frame) */}
+          {/* Whisper-Quiet Hover-Only Micro Controls (Desktop convenience; mobile uses tap menu) */}
           <div
             onPointerEnter={() => setIsHovered(true)}
             onPointerLeave={() => setIsHovered(false)}
             className={cn(
-              "absolute -top-1 right-2 z-40 flex items-center gap-1 transition-opacity duration-200",
-              isHovered && !isDragging
+              "absolute -top-1 right-2 z-40 hidden items-center gap-1 transition-opacity duration-200 sm:flex",
+              isHovered && !isDragging && !menuOpen
                 ? "pointer-events-auto opacity-100"
                 : "pointer-events-none opacity-0",
             )}
@@ -673,7 +1047,7 @@ export function FridayCompanionDock({
                 onClick={handleResetPosition}
                 title="Return Friday to default position"
                 aria-label="Reset Friday position"
-                className="inline-flex size-6 items-center justify-center rounded-full bg-black/55 text-white/70 backdrop-blur-md transition-colors hover:bg-[var(--overlay-backdrop)] hover:text-[var(--text-primary)]"
+                className="inline-flex size-6 items-center justify-center rounded-full border border-[var(--memphis-ink-border)] bg-[var(--surface-1)] text-[var(--text-primary)] shadow-[2px_2px_0_var(--memphis-shadow)] transition-transform hover:-translate-y-0.5"
               >
                 <RotateCcw className="size-3" />
               </button>
@@ -684,8 +1058,8 @@ export function FridayCompanionDock({
               title={behaviorCfg.soundEnabled ? "Mute Friday SFX" : "Unmute Friday SFX"}
               aria-label={behaviorCfg.soundEnabled ? "Mute Friday SFX" : "Unmute Friday SFX"}
               className={cn(
-                "inline-flex size-6 items-center justify-center rounded-full bg-black/55 backdrop-blur-md transition-colors hover:bg-[var(--overlay-backdrop)] hover:text-[var(--text-primary)]",
-                behaviorCfg.soundEnabled ? "text-white/70" : "text-white/40",
+                "inline-flex size-6 items-center justify-center rounded-full border border-[var(--memphis-ink-border)] bg-[var(--surface-1)] shadow-[2px_2px_0_var(--memphis-shadow)] transition-transform hover:-translate-y-0.5",
+                behaviorCfg.soundEnabled ? "text-[var(--text-primary)]" : "text-[var(--text-muted)]",
               )}
             >
               {behaviorCfg.soundEnabled ? <Volume2 className="size-3" /> : <VolumeX className="size-3" />}
@@ -696,8 +1070,8 @@ export function FridayCompanionDock({
               title={behaviorCfg.reactionsEnabled ? "Pause autonomous reactions (quiet mode)" : "Resume autonomous reactions"}
               aria-label={behaviorCfg.reactionsEnabled ? "Pause autonomous reactions" : "Resume autonomous reactions"}
               className={cn(
-                "inline-flex size-6 items-center justify-center rounded-full bg-black/55 backdrop-blur-md transition-colors hover:bg-[var(--overlay-backdrop)] hover:text-[var(--text-primary)]",
-                behaviorCfg.reactionsEnabled ? "text-white/70" : "text-amber-300",
+                "inline-flex size-6 items-center justify-center rounded-full border border-[var(--memphis-ink-border)] bg-[var(--surface-1)] shadow-[2px_2px_0_var(--memphis-shadow)] transition-transform hover:-translate-y-0.5",
+                behaviorCfg.reactionsEnabled ? "text-[var(--text-primary)]" : "text-[#F04432]",
               )}
             >
               {behaviorCfg.reactionsEnabled ? <Bell className="size-3" /> : <BellOff className="size-3" />}
@@ -707,7 +1081,7 @@ export function FridayCompanionDock({
               onClick={handleCycleSkin}
               title={`Skin: ${activeSkin.label} (click to switch)`}
               aria-label={`Switch Friday skin from ${activeSkin.label}`}
-              className="inline-flex size-6 items-center justify-center rounded-full bg-black/55 text-white/70 backdrop-blur-md transition-colors hover:bg-[var(--overlay-backdrop)] hover:text-[var(--text-primary)]"
+              className="inline-flex size-6 items-center justify-center rounded-full border border-[var(--memphis-ink-border)] bg-[var(--surface-1)] text-[var(--text-primary)] shadow-[2px_2px_0_var(--memphis-shadow)] transition-transform hover:-translate-y-0.5"
             >
               <Palette className="size-3" />
             </button>
@@ -719,19 +1093,16 @@ export function FridayCompanionDock({
               }}
               title="Open Friday expression studio (Alt+Shift+F)"
               aria-label="Open Friday expression studio"
-              className="inline-flex size-6 items-center justify-center rounded-full bg-black/55 text-white/70 backdrop-blur-md transition-colors hover:bg-[var(--overlay-backdrop)] hover:text-[var(--text-primary)]"
+              className="inline-flex size-6 items-center justify-center rounded-full border border-[var(--memphis-ink-border)] bg-[var(--surface-1)] text-[var(--text-primary)] shadow-[2px_2px_0_var(--memphis-shadow)] transition-transform hover:-translate-y-0.5"
             >
               <SlidersHorizontal className="size-3" />
             </button>
             <button
               type="button"
-              onClick={() => {
-                controller.clearHoveredArticle();
-                setHidden(true);
-              }}
+              onClick={() => handleVisibilityModeChange("hidden")}
               title="Hide Friday companion"
               aria-label="Hide Friday companion"
-              className="inline-flex size-6 items-center justify-center rounded-full bg-black/55 text-white/70 backdrop-blur-md transition-colors hover:bg-[var(--overlay-backdrop)] hover:text-[var(--text-primary)]"
+              className="inline-flex size-6 items-center justify-center rounded-full border border-[var(--memphis-ink-border)] bg-[var(--surface-1)] text-[var(--text-primary)] shadow-[2px_2px_0_var(--memphis-shadow)] transition-transform hover:-translate-y-0.5"
             >
               <X className="size-3" />
             </button>
@@ -799,9 +1170,9 @@ export function FridayCompanionDock({
               </p>
             </div>
 
-            {/* Right Expression & Gesture Controls */}
-            <div className="flex w-full flex-col border-t border-[var(--border-subtle)] bg-[var(--bg-base)] lg:w-[340px] lg:border-t-0 lg:border-l">
-              <div className="border-b border-[var(--border-subtle)] p-3.5">
+            {/* Right Expression & Gesture Controls (scrollable as one unified pane) */}
+            <div className="flex w-full flex-col overflow-y-auto border-t border-[var(--border-subtle)] bg-[var(--bg-base)] lg:w-[360px] lg:border-t-0 lg:border-l">
+              <div className="sticky top-0 z-10 border-b border-[var(--border-subtle)] bg-[var(--bg-base)] p-3.5">
                 <div className="flex flex-wrap gap-1.5">
                   {CATEGORY_TABS.map((cat) => (
                     <button
@@ -821,7 +1192,7 @@ export function FridayCompanionDock({
                 </div>
               </div>
 
-              <ScrollArea className="max-h-[260px] flex-1 lg:max-h-none">
+              <ScrollArea className="max-h-[240px] shrink-0">
                 <div className="grid grid-cols-2 gap-1.5 p-3.5">
                   {exprList.map((id) => {
                     const active = snap.expression === id;
@@ -967,6 +1338,108 @@ export function FridayCompanionDock({
                       {behaviorCfg.vfxEnabled ? "On" : "Off"}
                     </button>
                   </div>
+                  <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
+                    <span>Ambient geometric props</span>
+                    <button
+                      type="button"
+                      onClick={handleToggleAmbientProps}
+                      className={cn(
+                        "rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors",
+                        behaviorCfg.ambientPropsEnabled
+                          ? "border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
+                          : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-muted)]",
+                      )}
+                    >
+                      {behaviorCfg.ambientPropsEnabled ? "On" : "Off"}
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
+                    <span>Visibility</span>
+                    <div className="flex gap-1">
+                      {(["always", "contextual", "hidden"] as const).map((mode) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => handleVisibilityModeChange(mode)}
+                          aria-pressed={behaviorCfg.visibilityMode === mode}
+                          className={cn(
+                            "rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium capitalize transition-colors",
+                            behaviorCfg.visibilityMode === mode
+                              ? "border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
+                              : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-muted)]",
+                          )}
+                        >
+                          {mode === "hidden" ? "Off" : mode}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
+                    <span>Reduced motion</span>
+                    <div className="flex gap-1">
+                      {(["system", "on", "off"] as const).map((mode) => (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => handleReducedMotionModeChange(mode)}
+                          aria-pressed={behaviorCfg.reducedMotionMode === mode}
+                          className={cn(
+                            "rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium capitalize transition-colors",
+                            behaviorCfg.reducedMotionMode === mode
+                              ? "border-[var(--accent-signal)]/50 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
+                              : "border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--text-muted)]",
+                          )}
+                        >
+                          {mode}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <label className="block space-y-1 text-[11px] text-[var(--text-muted)]">
+                    <div className="flex items-center justify-between">
+                      <span>Movement intensity</span>
+                      <span className="font-mono text-[var(--text-primary)]">{Math.round(behaviorCfg.movementIntensity * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      step={5}
+                      value={Math.round(behaviorCfg.movementIntensity * 100)}
+                      onChange={(e) => handleMovementIntensityChange(Number(e.target.value))}
+                      className="w-full accent-[var(--accent-signal)]"
+                    />
+                  </label>
+                  <label className="block space-y-1 text-[11px] text-[var(--text-muted)]">
+                    <div className="flex items-center justify-between">
+                      <span>Idle animation frequency</span>
+                      <span className="font-mono text-[var(--text-primary)]">{Math.round(behaviorCfg.idleFrequency * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={10}
+                      max={100}
+                      step={5}
+                      value={Math.round(behaviorCfg.idleFrequency * 100)}
+                      onChange={(e) => handleIdleFrequencyChange(Number(e.target.value))}
+                      className="w-full accent-[var(--accent-signal)]"
+                    />
+                  </label>
+                  <label className="block space-y-1 text-[11px] text-[var(--text-muted)]">
+                    <span>Preferred resting perch</span>
+                    <select
+                      value={behaviorCfg.preferredPerchId ?? ""}
+                      onChange={(e) => handlePreferredPerchChange(e.target.value || null)}
+                      className="w-full rounded-md border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 py-1 text-[11px] text-[var(--text-primary)]"
+                    >
+                      <option value="">Auto (roam safely)</option>
+                      {SAFE_WANDER_ANCHORS.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.label ?? a.id} ({a.kind ?? "perch"})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                   <div className="flex items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
                     <span>Sound effects (SFX)</span>
                     <button

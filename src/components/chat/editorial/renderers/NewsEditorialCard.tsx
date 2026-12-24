@@ -1,26 +1,19 @@
 import * as React from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
+  ArrowLeft,
+  ArrowRight,
+  ArrowUpRight,
   ChevronDown,
   ChevronUp,
   ExternalLink,
-  FileSearch,
-  Info,
-  Newspaper,
+  MessageSquare,
   Pin,
-  Radio,
-  Sparkles,
-  TrendingUp,
 } from "lucide-react";
 
 import { fridayCharacterController } from "@/character/controller";
 import type { PinnableCardPayload } from "@/components/chat/AdaptiveResponseBlocks";
-import {
-  FollowUpChips,
-  MemphisSectionHeader,
-  RichResponseShell,
-  StatusBadge,
-} from "@/components/chat/editorial/primitives";
+import { RichResponseShell } from "@/components/chat/editorial/primitives";
 import type {
   EditorialSourceRef,
   NewsEditorialBlock,
@@ -29,69 +22,111 @@ import type {
 } from "@/components/chat/editorial/types";
 import { cn } from "@/lib/utils";
 
-const STORY_ACCENTS = [
-  { rule: "#315BEA", numColor: "text-[#315BEA]", softBg: "var(--memphis-cobalt-bg)" },
-  { rule: "#16A995", numColor: "text-[#16A995]", softBg: "var(--memphis-teal-bg)" },
-  { rule: "#FFD400", numColor: "text-[#B58900] dark:text-[#FFD400]", softBg: "var(--memphis-mustard-bg)" },
-  { rule: "#F04432", numColor: "text-[#F04432]", softBg: "var(--memphis-coral-bg)" },
+const ACCENT_PALETTE = [
+  { hex: "#315BEA", ink: "text-[#315BEA] dark:text-[#7FA0FF]", wash: "var(--memphis-cobalt-bg)" },
+  { hex: "#16A995", ink: "text-[#0F7F70] dark:text-[#5CDAC6]", wash: "var(--memphis-teal-bg)" },
+  { hex: "#F04432", ink: "text-[#C72F1F] dark:text-[#FF7F70]", wash: "var(--memphis-coral-bg)" },
+  { hex: "#D4A800", ink: "text-[#8A6D00] dark:text-[#FFD400]", wash: "var(--memphis-mustard-bg)" },
 ] as const;
 
-function NewsVerificationBadge({
-  kind,
-  statusText,
-  lang = "id",
-}: {
-  kind?: NewsEvidenceKind;
-  statusText?: string;
-  lang?: "id" | "en";
-}) {
-  if (kind === "confirmed") {
-    return (
-      <StatusBadge
-        label={statusText && statusText.length <= 26 ? statusText : lang === "id" ? "Terkonfirmasi" : "Confirmed"}
-        tone="success"
-      />
-    );
-  }
-  if (kind === "analysis") {
-    return (
-      <StatusBadge
-        label={statusText && statusText.length <= 26 ? statusText : lang === "id" ? "Berkembang / Analisis" : "Developing"}
-        tone="info"
-      />
-    );
-  }
-  if (kind === "allegation") {
-    return (
-      <StatusBadge
-        label={statusText && statusText.length <= 26 ? statusText : lang === "id" ? "Klaim / Dugaan" : "Allegation"}
-        tone="warning"
-      />
-    );
-  }
-  if (kind === "speculation") {
-    return (
-      <StatusBadge
-        label={statusText && statusText.length <= 26 ? statusText : lang === "id" ? "Spekulasi" : "Speculation"}
-        tone="danger"
-      />
-    );
+type SlideVariant = "image-lead" | "data-split" | "pull-quote" | "numbered-feature" | "editorial-note";
+
+/** Extract ONE authentic quantitative headline metric (never fabricated; skips date ranges like 2026/2027). */
+function extractHeadlineStat(story: NewsStoryItem): { value: string; context: string } | null {
+  const text = story.title;
+  const patterns: Array<[RegExp, string]> = [
+    [/(\$[\d.,]+\s*(?:miliar|billion|triliun|trillion|juta|million|[BMTK])?)/i, "Nilai / Investasi"],
+    [/([+-]?\d+(?:[.,]\d+)?%)/, "Pergerakan"],
+    [/(\b\d+(?:[.,]\d+)?x\b)/i, "Perbandingan"],
+    [/^(\d{2,4})\s+[A-Za-z]+/, "Skala Laporan"],
+    [/\b(?:sampai|hingga|through|until)\s+(20[2-3]\d)\b(?![/-]\d)/i, "Target Tahun"],
+  ];
+  for (const [re, fallback] of patterns) {
+    const m = text.match(re);
+    if (m && m[1]) {
+      const value = m[1].replace(/\s+miliar/i, "M").replace(/\s+billion/i, "B").trim();
+      if (value.length <= 10) {
+        return { value, context: fallback };
+      }
+    }
   }
   return null;
 }
 
-function AccessBadge({ level, lang }: { level?: "snippet" | "full_article"; lang: "id" | "en" }) {
-  if (!level) return null;
-  if (level === "full_article") {
-    return (
-      <span className="inline-flex items-center gap-1 rounded border border-[var(--status-success)]/50 bg-[var(--status-success-bg)] px-1.5 py-0.5 font-mono text-[9.5px] font-bold uppercase tracking-wider text-[var(--status-success-text)]">
-        {lang === "id" ? "Artikel Penuh" : "Full Article"}
-      </span>
-    );
+function chooseSlideVariant(
+  story: NewsStoryItem,
+  idx: number,
+  hasLiveImage: boolean,
+  prevVariant: SlideVariant | null,
+): SlideVariant {
+  if (hasLiveImage) return "image-lead";
+  const hasStat = Boolean(extractHeadlineStat(story));
+  const pool: SlideVariant[] = [
+    ...(hasStat ? (["data-split"] as SlideVariant[]) : []),
+    ...(story.whyItMatters ? (["pull-quote"] as SlideVariant[]) : []),
+    "numbered-feature",
+    "editorial-note",
+  ];
+  const preferredOrder: SlideVariant[] =
+    idx % 4 === 0
+      ? ["data-split", "pull-quote", "numbered-feature", "editorial-note"]
+      : idx % 4 === 1
+        ? ["numbered-feature", "pull-quote", "editorial-note", "data-split"]
+        : idx % 4 === 2
+          ? ["pull-quote", "data-split", "editorial-note", "numbered-feature"]
+          : ["data-split", "editorial-note", "numbered-feature", "pull-quote"];
+  const picked = preferredOrder.find((v) => pool.includes(v) && v !== prevVariant);
+  return picked ?? preferredOrder.find((v) => pool.includes(v)) ?? "editorial-note";
+}
+
+function statusMeta(
+  kind: NewsEvidenceKind | undefined,
+  lang: "id" | "en",
+): { dot: string; label: string } {
+  switch (kind) {
+    case "confirmed":
+      return { dot: "#16A995", label: lang === "id" ? "Terkonfirmasi" : "Confirmed" };
+    case "analysis":
+      return { dot: "#315BEA", label: lang === "id" ? "Berkembang" : "Developing" };
+    case "allegation":
+      return { dot: "#D4A800", label: lang === "id" ? "Klaim" : "Allegation" };
+    case "speculation":
+      return { dot: "#F04432", label: lang === "id" ? "Spekulasi" : "Speculation" };
+    default:
+      return { dot: "#16A995", label: lang === "id" ? "Dilaporkan" : "Reported" };
   }
+}
+
+function StatusInline({
+  kind,
+  accessLevel,
+  lang,
+}: {
+  kind?: NewsEvidenceKind;
+  accessLevel?: "snippet" | "full_article";
+  lang: "id" | "en";
+}) {
+  const st = statusMeta(kind, lang);
   return (
-    <span className="inline-flex items-center gap-1 rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[9.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-      {lang === "id" ? "Snippet" : "Snippet"}
+    <span className="inline-flex items-center gap-2 font-mono text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--text-secondary)]">
+      <span className="inline-flex items-center gap-1.5">
+        <span className="size-1.5 rounded-full" style={{ backgroundColor: st.dot }} aria-hidden="true" />
+        <span>{st.label}</span>
+      </span>
+      {accessLevel && (
+        <>
+          <span aria-hidden="true" className="text-[var(--border-strong)]">
+            /
+          </span>
+          <span className="text-[var(--text-muted)]">
+            {accessLevel === "full_article"
+              ? lang === "id"
+                ? "Artikel Penuh"
+                : "Full Article"
+              : "Snippet"}
+          </span>
+        </>
+      )}
     </span>
   );
 }
@@ -123,210 +158,197 @@ function dispatchArticleHover(
   });
 }
 
-function NewsImpactPanel({
-  whyItMatters,
-  impact,
-  statusText,
-  lang,
-  compact = false,
-}: {
-  whyItMatters?: string;
-  impact?: string;
-  statusText?: string;
-  lang: "id" | "en";
-  compact?: boolean;
-}) {
-  if (!whyItMatters && !impact && !statusText) return null;
-  return (
-    <div
-      className={cn(
-        "grid gap-2.5",
-        !compact && whyItMatters && impact ? "sm:grid-cols-2" : "grid-cols-1",
-      )}
-    >
-      {whyItMatters && (
-        <div className="rounded-xl border-l-4 border-[#F04432] bg-[var(--memphis-coral-bg)] px-3.5 py-2.5">
-          <div className="flex items-center gap-1.5 font-mono text-[9.5px] font-bold uppercase tracking-[0.12em] text-[var(--status-danger-text)]">
-            <Sparkles className="size-3" strokeWidth={2.2} />
-            <span>{lang === "id" ? "Kenapa Penting" : "Why It Matters"}</span>
-          </div>
-          <p className="mt-1 font-sans text-[12.5px] leading-relaxed text-[var(--text-primary)]">
-            {whyItMatters}
-          </p>
-        </div>
-      )}
-      {impact && (
-        <div className="rounded-xl border-l-4 border-[#315BEA] bg-[var(--memphis-cobalt-bg)] px-3.5 py-2.5">
-          <div className="flex items-center gap-1.5 font-mono text-[9.5px] font-bold uppercase tracking-[0.12em] text-[var(--status-info-text)]">
-            <TrendingUp className="size-3" strokeWidth={2.2} />
-            <span>{lang === "id" ? "Dampak" : "Impact"}</span>
-          </div>
-          <p className="mt-1 font-sans text-[12.5px] leading-relaxed text-[var(--text-primary)]">
-            {impact}
-          </p>
-        </div>
-      )}
-      {statusText && (
-        <div className={cn("flex items-start gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-2)]/70 px-3 py-2 text-[12px] text-[var(--text-secondary)]", !compact && whyItMatters && impact && "sm:col-span-2")}>
-          <Info className="mt-0.5 size-3.5 shrink-0 text-[var(--text-muted)]" />
-          <div>
-            <span className="mr-1.5 font-mono text-[9.5px] font-bold uppercase tracking-wider text-[var(--text-primary)]">
-              {lang === "id" ? "Status:" : "Status:"}
-            </span>
-            <span>{statusText}</span>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-}
-
-function NewsMasthead({
+/* ------------------------------------------------------------------ */
+/* A. Compact Publication Masthead (NOT a dashboard toolbar)          */
+/* ------------------------------------------------------------------ */
+function EditorialMasthead({
   block,
   totalStories,
   lang,
+  activeTopic,
+  topics,
+  onSelectTopic,
 }: {
   block: NewsEditorialBlock;
   totalStories: number;
   lang: "id" | "en";
+  activeTopic: string;
+  topics: string[];
+  onSelectTopic: (topic: string) => void;
 }) {
   const edition =
     block.editionLabel ||
     block.eyebrow ||
-    (lang === "id" ? "EDISI BERITA / TEKNOLOGI" : "NEWS / TECHNOLOGY EDITION");
+    (lang === "id" ? "NEWS / TECHNOLOGY EDITION" : "NEWS / TECHNOLOGY EDITION");
 
   return (
-    <header className="relative overflow-hidden border-b-2 border-[var(--memphis-ink-border)] bg-[var(--surface-2)]/55 px-4 py-4 sm:px-6 sm:py-5">
-      {/* Subtle geometric Memphis masthead ornament — kept clear of topic chips */}
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute -right-6 -top-6 size-20 rounded-full border-2 border-[var(--memphis-ink-border)] bg-[var(--memphis-mustard)] opacity-85"
-      />
-      <div
-        aria-hidden="true"
-        className="pointer-events-none absolute right-20 top-3 hidden h-2 w-10 rounded-full bg-[#F04432] sm:block"
-      />
-
-      <div className="relative z-10 flex flex-col gap-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 rounded-md border border-[var(--memphis-ink-border)] bg-[#F04432] px-2.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[#FFFDF7] shadow-[2px_2px_0_var(--memphis-shadow)]">
-              <Radio className="size-3" strokeWidth={2.2} />
-              <span>{edition}</span>
-            </span>
-            <span className="inline-flex items-center gap-1 rounded-md border border-[var(--memphis-ink-border)] bg-[var(--memphis-mustard)] px-2 py-0.5 font-mono-tabular text-[10px] font-bold uppercase tracking-wider text-[#171717]">
-              {totalStories} {lang === "id" ? "Berita" : totalStories === 1 ? "Story" : "Stories"}
-            </span>
-            {block.generatedAt && (
-              <span className="font-mono-tabular text-[10.5px] font-medium text-[var(--text-secondary)]">
+    <header className="relative border-b-2 border-[var(--memphis-ink-border)] px-5 py-3.5 sm:px-8 sm:py-4">
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+          {/* Subtle geometric Memphis emblem */}
+          <span aria-hidden="true" className="inline-flex items-center gap-1">
+            <span className="size-2.5 rounded-full bg-[#F04432]" />
+            <span className="size-2.5 rotate-45 bg-[#FFD400]" />
+            <span className="h-2.5 w-1.5 rounded-sm bg-[#315BEA]" />
+          </span>
+          <span className="font-mono text-[10.5px] font-bold uppercase tracking-[0.18em] text-[var(--text-primary)]">
+            {edition}
+          </span>
+          {block.generatedAt && (
+            <>
+              <span aria-hidden="true" className="text-[var(--border-strong)]">
+                ·
+              </span>
+              <span className="font-mono-tabular text-[10.5px] text-[var(--text-muted)]">
                 {block.generatedAt}
               </span>
-            )}
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div className="min-w-0 max-w-4xl">
-            <div className="font-editorial text-[26px] leading-[1.06] tracking-[-0.015em] text-[var(--text-primary)] sm:text-[32px]">
-              {block.headline}
-            </div>
-            {block.summary && block.summary !== block.heroStory.summary && (
-              <p className="mt-1 max-w-[78ch] font-sans text-[13px] leading-relaxed text-[var(--text-secondary)]">
-                {block.summary}
-              </p>
-            )}
-          </div>
-
-          {block.topics && block.topics.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
-              {block.topics.map((topic) => (
-                <span
-                  key={topic}
-                  className="rounded-full border border-[var(--border-default)] bg-[var(--surface-1)] px-2.5 py-0.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]"
-                >
-                  {topic}
-                </span>
-              ))}
-            </div>
+            </>
           )}
         </div>
+
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <span className="font-editorial italic text-[17px] leading-none text-[var(--text-secondary)]">
+            {totalStories}{" "}
+            {lang === "id" ? "Berita" : totalStories === 1 ? "Story" : "Stories"}
+          </span>
+        </div>
       </div>
+
+      {/* Topic underlined navigation for multi-story briefings (acts as filter on 6+ stories) */}
+      {topics.length > 0 && (
+        <nav
+          aria-label={lang === "id" ? "Kategori edisi" : "Edition topics"}
+          className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-[var(--border-subtle)] pt-2"
+        >
+          {totalStories >= 6 ? (
+            <>
+              {[lang === "id" ? "Semua" : "All", ...topics].map((topic) => {
+                const isAll = topic === (lang === "id" ? "Semua" : "All");
+                const selected = isAll ? activeTopic === "__all__" : activeTopic === topic;
+                return (
+                  <button
+                    key={topic}
+                    type="button"
+                    onClick={() => onSelectTopic(isAll ? "__all__" : topic)}
+                    aria-pressed={selected}
+                    className={cn(
+                      "border-b-2 pb-0.5 font-mono text-[10px] font-semibold uppercase tracking-[0.13em] transition-colors",
+                      selected
+                        ? "border-[#F04432] text-[var(--text-primary)]"
+                        : "border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)]",
+                    )}
+                  >
+                    {topic}
+                  </button>
+                );
+              })}
+            </>
+          ) : (
+            topics.map((topic) => (
+              <span
+                key={topic}
+                className="font-mono text-[10px] uppercase tracking-[0.14em] text-[var(--text-muted)]"
+              >
+                #{topic}
+              </span>
+            ))
+          )}
+        </nav>
+      )}
     </header>
   );
 }
 
-function NewsAccessBanner({ note, lang }: { note: string; lang: "id" | "en" }) {
-  return (
-    <div
-      role="note"
-      className="flex items-start gap-2.5 border-b border-[var(--border-default)] bg-[var(--memphis-mustard-bg)] px-4 py-2.5 text-[12px] text-[var(--text-primary)] sm:px-6"
-    >
-      <FileSearch className="mt-0.5 size-4 shrink-0 text-[var(--status-warning-text)]" />
-      <p className="leading-relaxed">
-        <strong className="mr-1.5 font-mono text-[10px] font-bold uppercase tracking-wider">
-          {lang === "id" ? "Catatan Akses Sumber:" : "Source Access Note:"}
-        </strong>
-        {note}
-      </p>
-    </div>
-  );
-}
-
-function NewsHeroStory({
+/* ------------------------------------------------------------------ */
+/* B. Magazine Cover Lead Feature (ZERO giant empty color boxes)      */
+/* ------------------------------------------------------------------ */
+function CoverLeadFeature({
+  block,
   story,
-  fallbackSummary,
   lang,
   reduced,
+  compactSplit = false,
   onPinCard,
+  onSendPrompt,
 }: {
+  block: NewsEditorialBlock;
   story: NewsStoryItem;
-  fallbackSummary?: string;
   lang: "id" | "en";
   reduced: boolean | null;
+  compactSplit?: boolean;
   onPinCard?: (card: PinnableCardPayload) => void;
+  onSendPrompt?: (prompt: string) => void;
 }) {
   const [imgFailed, setImgFailed] = React.useState(false);
-  React.useEffect(() => {
-    setImgFailed(false);
-  }, [story.imageUrl]);
+  React.useEffect(() => setImgFailed(false), [story.imageUrl]);
 
   const hasImage = Boolean(story.imageUrl && !imgFailed);
-  const displaySummary =
-    story.summary && story.summary !== story.whyItMatters ? story.summary : fallbackSummary && fallbackSummary !== story.whyItMatters ? fallbackSummary : undefined;
+  const dek =
+    story.summary && story.summary !== story.whyItMatters
+      ? story.summary
+      : block.summary && block.summary !== story.whyItMatters
+        ? block.summary
+        : undefined;
+  const coverStat = !hasImage ? extractHeadlineStat(story) : null;
 
   return (
     <motion.section
       aria-label={lang === "id" ? "Berita utama" : "Lead story"}
       initial={reduced ? false : { opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
-      className="grid grid-cols-1 border-b-2 border-[var(--memphis-ink-border)] lg:grid-cols-12"
+      transition={{ duration: 0.32, ease: [0.22, 1, 0.36, 1] }}
+      className={cn(
+        "relative grid grid-cols-1 border-b border-[var(--border-default)]",
+        compactSplit ? "border-b-0" : "lg:grid-cols-12",
+      )}
     >
-      {/* Left Lead Story Zone */}
-      <div className="flex flex-col justify-between gap-4 p-4 sm:p-6 lg:col-span-8">
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-editorial text-[20px] leading-none text-[#F04432]">01</span>
+      {/* Left Cover Typography Column */}
+      <div
+        className={cn(
+          "relative flex flex-col justify-between gap-5 overflow-hidden px-5 py-6 sm:px-8 sm:py-8",
+          !compactSplit && (hasImage ? "lg:col-span-7" : "lg:col-span-8"),
+        )}
+      >
+        {/* Subtle oversized editorial issue numeral as background typographic texture */}
+        <span
+          aria-hidden="true"
+          className="pointer-events-none absolute right-6 top-3 select-none font-editorial text-[120px] leading-[0.8] tracking-[-0.05em] text-[var(--text-primary)] opacity-[0.04] sm:text-[168px]"
+        >
+          01
+        </span>
+
+        <div className="relative z-10 space-y-4">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
             {story.tag && (
-              <span className="rounded-md border border-[var(--memphis-ink-border)] bg-[var(--memphis-mustard)] px-2 py-0.5 font-display text-[10px] font-bold uppercase tracking-[0.08em] text-[#171717]">
+              <span className="border-b-2 border-[#FFD400] pb-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[var(--text-primary)]">
                 {story.tag}
               </span>
             )}
-            <NewsVerificationBadge kind={story.evidenceKind} statusText={story.statusText} lang={lang} />
-            <AccessBadge level={story.accessLevel} lang={lang} />
-            <span className="font-mono text-[11px] font-medium text-[var(--text-secondary)]">
+            <span className="font-mono text-[11px] font-semibold text-[var(--text-primary)]">
               {story.source}
-              {story.date ? ` · ${story.date}` : ""}
             </span>
+            {story.date && (
+              <span className="font-mono-tabular text-[11px] text-[var(--text-muted)]">
+                {story.date}
+              </span>
+            )}
+            <StatusInline kind={story.evidenceKind} accessLevel={story.accessLevel} lang={lang} />
           </div>
 
-          <h2 className="font-editorial text-[32px] leading-[1.04] tracking-[-0.02em] text-[var(--text-primary)] sm:text-[42px]">
+          <h2
+            className={cn(
+              "font-editorial tracking-[-0.024em] text-[var(--text-primary)]",
+              compactSplit
+                ? "text-[30px] leading-[1.03] sm:text-[38px]"
+                : "text-[34px] leading-[1.0] sm:text-[48px] xl:text-[54px]",
+            )}
+          >
             {story.url ? (
               <a
                 href={story.url}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="decoration-[#F04432] decoration-2 underline-offset-4 hover:underline"
+                className="decoration-[#F04432] decoration-[2.5px] underline-offset-[6px] hover:underline"
               >
                 {story.title}
               </a>
@@ -335,46 +357,64 @@ function NewsHeroStory({
             )}
           </h2>
 
-          {displaySummary && (
-            <p className="max-w-[74ch] font-sans text-[14.5px] leading-[1.65] text-[var(--text-secondary)]">
-              {displaySummary}
+          {dek && (
+            <p className="max-w-[64ch] font-sans text-[15px] leading-[1.68] text-[var(--text-secondary)] sm:text-[15.5px]">
+              {dek}
             </p>
           )}
 
-          <NewsImpactPanel
-            whyItMatters={story.whyItMatters}
-            impact={story.impact}
-            statusText={story.statusText}
-            lang={lang}
-          />
+          {compactSplit && (story.whyItMatters || story.impact || story.statusText) && (
+            <div className="space-y-2.5 border-t border-[var(--border-subtle)] pt-3">
+              {story.whyItMatters && (
+                <div>
+                  <span className="font-mono text-[9.5px] font-bold uppercase tracking-[0.16em] text-[#C72F1F] dark:text-[#FF8577]">
+                    {lang === "id" ? "Kenapa Penting" : "Why It Matters"}
+                  </span>
+                  <blockquote className="mt-0.5 border-l-2 border-[#F04432] pl-3 font-editorial italic text-[19px] leading-snug text-[var(--text-primary)]">
+                    “{story.whyItMatters}”
+                  </blockquote>
+                </div>
+              )}
+              {story.impact && (
+                <p className="font-sans text-[13px] leading-relaxed text-[var(--text-secondary)]">
+                  {story.impact}
+                </p>
+              )}
+              {story.statusText && (
+                <p className="font-mono text-[11px] text-[var(--text-muted)]">{story.statusText}</p>
+              )}
+            </div>
+          )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 pt-1">
+        {/* Clean editorial action row — zero pill clutter */}
+        <div className="relative z-10 flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-[var(--border-subtle)] pt-3.5 text-[12px]">
           {story.url && (
             <a
               href={story.url}
               target="_blank"
               rel="noopener noreferrer"
-              className="aoi-btn-primary h-9 px-3.5 text-xs"
+              className="group inline-flex items-center gap-1.5 font-display font-bold text-[var(--text-primary)] decoration-[#F04432] decoration-2 underline-offset-4 hover:underline"
             >
               <span>{lang === "id" ? "Baca sumber asli" : "Read original source"}</span>
-              <ExternalLink className="size-3.5" strokeWidth={2.2} />
+              <ArrowUpRight className="size-3.5 text-[#F04432] transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5" />
             </a>
           )}
-          {(story.extraSources ?? []).map((src, i) =>
-            src.url ? (
-              <a
-                key={`${src.label}-${i}`}
-                href={src.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex h-9 items-center gap-1 rounded-lg border border-[var(--border-default)] bg-[var(--surface-2)] px-2.5 font-mono text-[10.5px] text-[var(--text-secondary)] hover:border-[var(--memphis-ink-border)] hover:text-[var(--text-primary)]"
-              >
-                <span>{src.label}</span>
-                {src.date && <span className="opacity-70">· {src.date}</span>}
-                <ExternalLink className="size-3" />
-              </a>
-            ) : null,
+          {onSendPrompt && (
+            <button
+              type="button"
+              onClick={() =>
+                onSendPrompt(
+                  lang === "id"
+                    ? `Bahas lebih dalam soal berita ini: "${story.title}"`
+                    : `Dive deeper into this story: "${story.title}"`,
+                )
+              }
+              className="inline-flex items-center gap-1 font-mono text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            >
+              <MessageSquare className="size-3" />
+              <span>{lang === "id" ? "Bedah lebih lanjut" : "Ask follow-up"}</span>
+            </button>
           )}
           {onPinCard && (
             <button
@@ -388,123 +428,508 @@ function NewsHeroStory({
                   sourceUrl: story.url,
                 })
               }
-              className="aoi-btn-secondary h-9 px-3 text-xs"
+              className="inline-flex items-center gap-1 font-mono text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             >
               <Pin className="size-3" />
               <span>Pin</span>
             </button>
           )}
+          {(story.extraSources ?? []).map((src, i) =>
+            src.url ? (
+              <a
+                key={`${src.label}-${i}`}
+                href={src.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-mono text-[10.5px] text-[var(--text-muted)] underline-offset-4 hover:text-[var(--text-primary)] hover:underline"
+              >
+                <span>+ {src.label}</span>
+                {src.date && <span>({src.date})</span>}
+              </a>
+            ) : null,
+          )}
         </div>
       </div>
 
-      {/* Right Visual Zone: Authentic Image OR Intentional Typography-Led Editorial Poster */}
-      <div className="relative flex flex-col justify-center overflow-hidden border-t-2 border-[var(--memphis-ink-border)] bg-[var(--surface-2)] lg:col-span-4 lg:border-l-2 lg:border-t-0">
-        {hasImage ? (
-          <div className="group relative h-full min-h-[220px] w-full overflow-hidden">
-            <img
-              src={story.imageUrl}
-              alt={story.title}
-              loading="lazy"
-              onError={() => setImgFailed(true)}
-              className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
-            />
-            <span className="absolute bottom-3 left-3 rounded-md border border-[var(--memphis-ink-border)] bg-[var(--surface-1)]/92 px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider text-[var(--text-primary)]">
-              {story.source}
-            </span>
-          </div>
-        ) : (
-          <div
-            className="relative flex h-full min-h-[190px] flex-col justify-between p-6 text-[#FFFDF7]"
-            style={{
-              backgroundColor: "#F04432",
-              backgroundImage: "radial-gradient(rgba(23,23,23,0.16) 1.3px, transparent 1.3px)",
-              backgroundSize: "14px 14px",
-            }}
-          >
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute -bottom-10 -right-10 size-36 rounded-full border-2 border-[#171717]/25 bg-[#FFD400]/85"
-            />
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute right-6 top-16 hidden h-3 w-16 rotate-[-12deg] rounded-full border border-[#171717]/40 bg-[#16A995] lg:block"
-            />
-            <div className="relative z-10 flex items-center justify-between font-mono text-[10px] font-bold uppercase tracking-[0.16em]">
-              <span className="rounded border border-[#171717] bg-[#FFFDF7] px-2 py-0.5 text-[#171717]">
-                {lang === "id" ? "SOROTAN UTAMA" : "LEAD DISPATCH"}
-              </span>
-              <span className="opacity-90">{story.date ? story.date.split(",")[0] : "01"}</span>
-            </div>
-            <div className="relative z-10 my-3 flex flex-col gap-1">
-              <div className="font-editorial text-[84px] leading-[0.86] tracking-[-0.04em] text-[#FFFDF7] drop-shadow-[4px_4px_0_#171717] sm:text-[108px]">
-                01
+      {/* Right Column: Authentic Photo OR Editorial Pull-Quote Commentary Column (zero dead blocks!) */}
+      {!compactSplit && (
+        <aside
+          className={cn(
+            "relative flex flex-col justify-between border-t border-[var(--border-default)] lg:border-l lg:border-t-0",
+            hasImage
+              ? "lg:col-span-5"
+              : "bg-[var(--memphis-coral-bg)]/45 px-5 py-6 sm:px-7 sm:py-8 lg:col-span-4",
+          )}
+        >
+          {hasImage ? (
+            <div className="group relative flex h-full min-h-[260px] flex-col overflow-hidden">
+              <div className="relative flex-1 overflow-hidden">
+                <img
+                  src={story.imageUrl}
+                  alt={story.title}
+                  loading="lazy"
+                  onError={() => setImgFailed(true)}
+                  className="h-full w-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.03]"
+                />
               </div>
-              {story.tag && (
-                <div className="w-fit rounded bg-[#171717] px-2 py-0.5 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[#FFD400]">
-                  {story.tag}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--surface-2)]/70 px-4 py-2 font-mono text-[10px] text-[var(--text-secondary)]">
+                <span className="font-semibold">{story.source}</span>
+                {story.whyItMatters && (
+                  <span className="line-clamp-1 max-w-[38ch] text-[var(--text-muted)]">
+                    {story.whyItMatters}
+                  </span>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="flex h-full flex-col justify-between gap-6">
+              {/* Top: Real Pull-Quote Editorial Annotation */}
+              <div className="space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="font-mono text-[9.5px] font-bold uppercase tracking-[0.18em] text-[#C72F1F] dark:text-[#FF8577]">
+                    {lang === "id" ? "Catatan Redaksi · Kenapa Penting" : "Editorial Note · Why It Matters"}
+                  </span>
+                  {coverStat && (
+                    <span className="font-editorial text-[22px] leading-none text-[#F04432]">
+                      {coverStat.value}
+                    </span>
+                  )}
                 </div>
-              )}
+
+                {story.whyItMatters ? (
+                  <blockquote className="relative pl-4">
+                    <span
+                      aria-hidden="true"
+                      className="absolute -left-1 -top-2 font-editorial text-[42px] leading-none text-[#F04432]"
+                    >
+                      “
+                    </span>
+                    <p className="font-editorial italic text-[20px] leading-[1.32] text-[var(--text-primary)] sm:text-[22px]">
+                      {story.whyItMatters}
+                    </p>
+                  </blockquote>
+                ) : (
+                  <p className="font-sans text-[13px] leading-relaxed text-[var(--text-secondary)]">
+                    {lang === "id"
+                      ? "Analisis lanjutan belum tersedia dari snippet yang diambil."
+                      : "Further commentary is not available from the retrieved snippet."}
+                  </p>
+                )}
+              </div>
+
+              {/* Bottom: Hairline-divided Impact & Status Footnote (not boxes!) */}
+              <div className="space-y-3 border-t border-[var(--memphis-ink-border)]/25 pt-4">
+                {story.impact && (
+                  <div>
+                    <div className="font-mono text-[9.5px] font-bold uppercase tracking-[0.16em] text-[#315BEA] dark:text-[#86A6FF]">
+                      {lang === "id" ? "Dampak Praktis" : "Practical Impact"}
+                    </div>
+                    <p className="mt-1 font-sans text-[13px] leading-[1.58] text-[var(--text-primary)]">
+                      {story.impact}
+                    </p>
+                  </div>
+                )}
+                {story.statusText && (
+                  <p className="border-l-2 border-[#FFD400] pl-2.5 font-mono text-[11px] leading-snug text-[var(--text-secondary)]">
+                    {story.statusText}
+                  </p>
+                )}
+              </div>
             </div>
-            <div className="relative z-10 flex items-center gap-1.5 font-mono text-[11px] font-semibold">
-              <Newspaper className="size-3.5 shrink-0" />
-              <span className="truncate">{story.source}</span>
-            </div>
-          </div>
-        )}
-      </div>
+          )}
+        </aside>
+      )}
     </motion.section>
   );
 }
 
-function SupportingStoryCard({
+/* ------------------------------------------------------------------ */
+/* Inline Analysis Strip for Image-Led Hero (only when hero has photo)*/
+/* ------------------------------------------------------------------ */
+function HeroPhotoAnalysisBand({ story, lang }: { story: NewsStoryItem; lang: "id" | "en" }) {
+  if (!story.whyItMatters && !story.impact && !story.statusText) return null;
+  return (
+    <div className="grid grid-cols-1 gap-4 border-b border-[var(--border-default)] bg-[var(--surface-2)]/35 px-5 py-4 sm:px-8 md:grid-cols-12">
+      {story.whyItMatters && (
+        <div className="md:col-span-5">
+          <div className="font-mono text-[9.5px] font-bold uppercase tracking-[0.16em] text-[#C72F1F] dark:text-[#FF8577]">
+            {lang === "id" ? "Kenapa Penting" : "Why It Matters"}
+          </div>
+          <p className="mt-1 font-editorial italic text-[19px] leading-[1.35] text-[var(--text-primary)]">
+            “{story.whyItMatters}”
+          </p>
+        </div>
+      )}
+      {story.impact && (
+        <div className={cn("md:border-l md:border-[var(--border-subtle)] md:pl-5", story.whyItMatters ? "md:col-span-4" : "md:col-span-8")}>
+          <div className="font-mono text-[9.5px] font-bold uppercase tracking-[0.16em] text-[#315BEA] dark:text-[#86A6FF]">
+            {lang === "id" ? "Dampak" : "Impact"}
+          </div>
+          <p className="mt-1 font-sans text-[13px] leading-relaxed text-[var(--text-primary)]">
+            {story.impact}
+          </p>
+        </div>
+      )}
+      {story.statusText && (
+        <div className="md:col-span-3 md:border-l md:border-[var(--border-subtle)] md:pl-5">
+          <div className="font-mono text-[9.5px] font-bold uppercase tracking-[0.16em] text-[var(--text-muted)]">
+            Status
+          </div>
+          <p className="mt-1 font-mono text-[11.5px] leading-snug text-[var(--text-secondary)]">
+            {story.statusText}
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* C. Individual Editorial Slide (5 Distinct Art-Directed Variants)   */
+/* ------------------------------------------------------------------ */
+function StorySlide({
   story,
-  number,
-  accentIdx,
-  featuredWide = false,
+  issueNum,
+  index,
+  variant,
   headline,
   fallbackSummary,
-  reduced,
   lang,
+  reduced,
   onPinCard,
+  onSendPrompt,
+  isExpanded,
+  onToggleExpand,
+  isActive,
 }: {
   story: NewsStoryItem;
-  number: number;
-  accentIdx: number;
-  featuredWide?: boolean;
+  issueNum: number;
+  index: number;
+  variant: SlideVariant;
   headline: string;
   fallbackSummary?: string;
-  reduced: boolean | null;
   lang: "id" | "en";
+  reduced: boolean | null;
   onPinCard?: (card: PinnableCardPayload) => void;
+  onSendPrompt?: (prompt: string) => void;
+  isExpanded: boolean;
+  onToggleExpand: () => void;
+  isActive: boolean;
 }) {
-  const accent = STORY_ACCENTS[accentIdx % STORY_ACCENTS.length];
-  const [expanded, setExpanded] = React.useState(featuredWide);
-  const hasDetails = Boolean(story.whyItMatters || story.impact || story.statusText || (story.extraSources && story.extraSources.length > 0));
-  const articleId = `news-ed:${headline}:${number}:${story.url || story.title}`;
-  const numStr = String(number).padStart(2, "0");
+  const [imgFailed, setImgFailed] = React.useState(false);
+  React.useEffect(() => setImgFailed(false), [story.imageUrl]);
+
+  const accent = ACCENT_PALETTE[index % ACCENT_PALETTE.length];
+  const hasLiveImage = Boolean(story.imageUrl && !imgFailed);
+  const resolvedVariant: SlideVariant = variant === "image-lead" && !hasLiveImage ? "numbered-feature" : variant;
+  const stat = resolvedVariant === "data-split" ? extractHeadlineStat(story) : null;
+  const numStr = String(issueNum).padStart(2, "0");
+  const hasMore = Boolean(story.whyItMatters || story.impact || story.statusText || (story.extraSources?.length ?? 0) > 0);
+  const articleId = `news-mag:${headline}:${issueNum}:${story.url || story.title}`;
 
   return (
-    <motion.article
-      initial={reduced ? false : { opacity: 0, y: 10 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.24, delay: reduced ? 0 : Math.min(0.28, (number - 2) * 0.05) }}
+    <article
+      data-testid={`news-slide-${issueNum}`}
+      data-variant={resolvedVariant}
       onMouseEnter={(e) => dispatchArticleHover(e, articleId, story, fallbackSummary || "")}
       onMouseLeave={() => fridayCharacterController.dispatchEvent({ type: "article.hover_leave", articleId })}
       className={cn(
-        "group flex flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-1)] transition-all duration-150 hover:-translate-y-0.5 hover:border-[var(--memphis-ink-border)] hover:shadow-[3px_3px_0_var(--memphis-shadow)]",
-        featuredWide && "md:col-span-full",
+        "group relative flex h-full shrink-0 snap-start flex-col justify-between overflow-hidden border-r border-[var(--border-default)] transition-opacity duration-300",
+        resolvedVariant === "pull-quote" ? "bg-[var(--surface-2)]/55" : "bg-transparent",
+        isActive ? "opacity-100" : "opacity-80 hover:opacity-100",
+        "w-[88%] sm:w-[74%] lg:w-[66%]",
       )}
     >
-      <div className="h-1.5 w-full shrink-0" style={{ backgroundColor: accent.rule }} aria-hidden="true" />
-      <div className={cn("flex flex-1 flex-col gap-3 p-4", featuredWide && "md:flex-row md:items-start md:gap-5 md:p-5")}>
-        {/* Editorial Number & Metadata Spine */}
-        <div className={cn("flex flex-col gap-2", featuredWide ? "md:w-[44%]" : "flex-1")}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className={cn("font-editorial text-[26px] leading-none", accent.numColor)}>{numStr}</span>
-              <NewsVerificationBadge kind={story.evidenceKind} statusText={story.statusText} lang={lang} />
-              <AccessBadge level={story.accessLevel} lang={lang} />
+      {/* Top editorial color hairline */}
+      <div className="h-1 w-full shrink-0" style={{ backgroundColor: accent.hex }} aria-hidden="true" />
+
+      <div className="flex flex-1 flex-col justify-between gap-4 p-5 sm:p-7">
+        {/* Slide Header Meta */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+            <span className={cn("font-editorial text-[24px] leading-none", accent.ink)}>
+              {numStr}
+            </span>
+            {story.tag && (
+              <span className="font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[var(--text-secondary)]">
+                {story.tag}
+              </span>
+            )}
+            <span className="font-mono text-[10.5px] font-semibold text-[var(--text-primary)]">
+              {story.source}
+            </span>
+            {story.date && (
+              <span className="font-mono-tabular text-[10.5px] text-[var(--text-muted)]">
+                · {story.date}
+              </span>
+            )}
+          </div>
+          <StatusInline kind={story.evidenceKind} accessLevel={story.accessLevel} lang={lang} />
+        </div>
+
+        {/* Distinct Composition per Slide Variant */}
+        {resolvedVariant === "image-lead" && hasLiveImage && (
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-12 md:items-center">
+            <div className="aspect-[16/10] overflow-hidden rounded-lg md:col-span-5">
+              <img
+                src={story.imageUrl}
+                alt={story.title}
+                loading="lazy"
+                onError={() => setImgFailed(true)}
+                className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.04]"
+              />
             </div>
+            <div className="space-y-2 md:col-span-7">
+              <h3 className="font-editorial text-[26px] leading-[1.08] text-[var(--text-primary)] sm:text-[30px]">
+                {story.url ? (
+                  <a href={story.url} target="_blank" rel="noopener noreferrer" className="underline-offset-4 hover:underline">
+                    {story.title}
+                  </a>
+                ) : (
+                  story.title
+                )}
+              </h3>
+              {story.summary && (
+                <p className="font-sans text-[13px] leading-relaxed text-[var(--text-secondary)]">
+                  {story.summary}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+
+        {resolvedVariant === "data-split" && stat && (
+          <div className="grid grid-cols-1 gap-5 sm:grid-cols-12 sm:items-end">
+            <div className="sm:col-span-8 space-y-2.5">
+              <h3 className="font-editorial text-[26px] leading-[1.08] text-[var(--text-primary)] sm:text-[32px]">
+                {story.url ? (
+                  <a href={story.url} target="_blank" rel="noopener noreferrer" className="underline-offset-4 hover:underline">
+                    {story.title}
+                  </a>
+                ) : (
+                  story.title
+                )}
+              </h3>
+              {story.summary && story.summary !== story.whyItMatters && (
+                <p className="max-w-[54ch] font-sans text-[13px] leading-relaxed text-[var(--text-secondary)]">
+                  {story.summary}
+                </p>
+              )}
+            </div>
+            <div className="flex flex-col sm:col-span-4 sm:items-end sm:border-l sm:border-[var(--border-subtle)] sm:pl-4 sm:text-right">
+              <span className="font-mono text-[9.5px] font-bold uppercase tracking-[0.16em] text-[var(--text-muted)]">
+                {stat.context}
+              </span>
+              <span
+                className="font-editorial text-[48px] leading-[0.9] tracking-[-0.03em] sm:text-[56px]"
+                style={{ color: accent.hex }}
+              >
+                {stat.value}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {resolvedVariant === "pull-quote" && (
+          <div className="grid grid-cols-1 gap-5 md:grid-cols-12">
+            <div className="space-y-2 md:col-span-6">
+              <h3 className="font-editorial text-[26px] leading-[1.08] text-[var(--text-primary)] sm:text-[30px]">
+                {story.url ? (
+                  <a href={story.url} target="_blank" rel="noopener noreferrer" className="underline-offset-4 hover:underline">
+                    {story.title}
+                  </a>
+                ) : (
+                  story.title
+                )}
+              </h3>
+              {story.statusText && (
+                <p className="border-l-2 pl-2.5 font-mono text-[11px] text-[var(--text-secondary)]" style={{ borderColor: accent.hex }}>
+                  {story.statusText}
+                </p>
+              )}
+            </div>
+            <div className="md:col-span-6 md:border-l md:border-[var(--border-subtle)] md:pl-5">
+              <blockquote className="font-editorial italic text-[20px] leading-[1.32] text-[var(--text-primary)]">
+                “{story.whyItMatters || story.summary}”
+              </blockquote>
+              {story.impact && (
+                <p className="mt-2 font-sans text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
+                  <strong className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-primary)]">
+                    {lang === "id" ? "Dampak: " : "Impact: "}
+                  </strong>
+                  {story.impact}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
+
+        {resolvedVariant === "numbered-feature" && (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-12">
+            <div className="space-y-2 sm:col-span-7">
+              <h3 className="font-editorial text-[26px] leading-[1.08] text-[var(--text-primary)] sm:text-[31px]">
+                {story.url ? (
+                  <a href={story.url} target="_blank" rel="noopener noreferrer" className="underline-offset-4 hover:underline">
+                    {story.title}
+                  </a>
+                ) : (
+                  story.title
+                )}
+              </h3>
+              {story.summary && story.summary !== story.whyItMatters && (
+                <p className="font-sans text-[13px] leading-relaxed text-[var(--text-secondary)]">
+                  {story.summary}
+                </p>
+              )}
+            </div>
+            <ol className="space-y-2 text-[12.5px] sm:col-span-5 sm:border-l sm:border-[var(--border-subtle)] sm:pl-4">
+              {story.whyItMatters && (
+                <li className="flex gap-2">
+                  <span className="font-mono text-[10px] font-bold text-[#F04432]">01</span>
+                  <span className="leading-snug text-[var(--text-primary)]">{story.whyItMatters}</span>
+                </li>
+              )}
+              {story.impact && (
+                <li className="flex gap-2">
+                  <span className="font-mono text-[10px] font-bold text-[#315BEA]">02</span>
+                  <span className="leading-snug text-[var(--text-secondary)]">{story.impact}</span>
+                </li>
+              )}
+            </ol>
+          </div>
+        )}
+
+        {resolvedVariant === "editorial-note" && (
+          <div className="space-y-2.5">
+            <h3 className="max-w-[34ch] font-editorial text-[27px] leading-[1.08] text-[var(--text-primary)] sm:text-[32px]">
+              {story.url ? (
+                <a href={story.url} target="_blank" rel="noopener noreferrer" className="underline-offset-4 hover:underline">
+                  {story.title}
+                </a>
+              ) : (
+                story.title
+              )}
+            </h3>
+            {(story.whyItMatters || story.summary) && (
+              <p className="max-w-[60ch] font-sans text-[13.5px] leading-relaxed text-[var(--text-secondary)]">
+                {story.whyItMatters || story.summary}
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* Expandable Deep Analysis Annotation (open hairline, never boxed card!) */}
+        <AnimatePresence initial={false}>
+          {isExpanded && hasMore && (
+            <motion.div
+              initial={reduced ? false : { opacity: 0, height: 0 }}
+              animate={{ opacity: 1, height: "auto" }}
+              exit={reduced ? undefined : { opacity: 0, height: 0 }}
+              transition={{ duration: 0.2 }}
+              className="overflow-hidden border-t border-[var(--border-subtle)] pt-3"
+            >
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {story.whyItMatters && (
+                  <div>
+                    <div className="font-mono text-[9.5px] font-bold uppercase tracking-[0.14em] text-[#C72F1F] dark:text-[#FF8577]">
+                      {lang === "id" ? "Kenapa Penting" : "Why It Matters"}
+                    </div>
+                    <p className="mt-1 font-editorial italic text-[17px] leading-snug text-[var(--text-primary)]">
+                      “{story.whyItMatters}”
+                    </p>
+                  </div>
+                )}
+                {story.impact && (
+                  <div>
+                    <div className="font-mono text-[9.5px] font-bold uppercase tracking-[0.14em] text-[#315BEA] dark:text-[#86A6FF]">
+                      {lang === "id" ? "Dampak" : "Impact"}
+                    </div>
+                    <p className="mt-1 font-sans text-[12.5px] leading-relaxed text-[var(--text-primary)]">
+                      {story.impact}
+                    </p>
+                  </div>
+                )}
+              </div>
+              {story.statusText && (
+                <p className="mt-2.5 border-l-2 border-[#FFD400] pl-2.5 font-mono text-[11px] text-[var(--text-secondary)]">
+                  {story.statusText}
+                </p>
+              )}
+              {(story.extraSources ?? []).length > 0 && (
+                <div className="mt-2.5 flex flex-wrap gap-3 font-mono text-[10.5px]">
+                  {story.extraSources!.map((s, si) =>
+                    s.url ? (
+                      <a
+                        key={si}
+                        href={s.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 text-[var(--text-secondary)] underline-offset-4 hover:text-[var(--text-primary)] hover:underline"
+                      >
+                        <span>+ {s.label}</span>
+                        {s.date && <span>({s.date})</span>}
+                        <ExternalLink className="size-2.5" />
+                      </a>
+                    ) : null,
+                  )}
+                </div>
+              )}
+            </motion.div>
+          )}
+        </AnimatePresence>
+
+        {/* Slide Footer Controls */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-3">
+          <div className="flex flex-wrap items-center gap-4">
+            {hasMore && (
+              <button
+                type="button"
+                onClick={onToggleExpand}
+                aria-expanded={isExpanded}
+                className="inline-flex items-center gap-1 font-mono text-[10.5px] font-bold uppercase tracking-[0.1em] text-[var(--text-primary)] hover:text-[#F04432]"
+              >
+                <span>
+                  {isExpanded
+                    ? lang === "id"
+                      ? "Ringkas"
+                      : "Collapse"
+                    : lang === "id"
+                      ? "Analisis & Dampak"
+                      : "Analysis & Impact"}
+                </span>
+                {isExpanded ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
+              </button>
+            )}
+            {story.url && (
+              <a
+                href={story.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 font-mono text-[10.5px] text-[var(--text-secondary)] underline-offset-4 hover:text-[var(--text-primary)] hover:underline"
+              >
+                <span>{lang === "id" ? "Sumber" : "Source"}</span>
+                <ArrowUpRight className="size-3" />
+              </a>
+            )}
+          </div>
+
+          <div className="flex items-center gap-3">
+            {onSendPrompt && (
+              <button
+                type="button"
+                onClick={() =>
+                  onSendPrompt(
+                    lang === "id"
+                      ? `Jelaskan detail lebih lanjut berita #${issueNum}: "${story.title}"`
+                      : `Tell me more about story #${issueNum}: "${story.title}"`,
+                  )
+                }
+                aria-label={`${lang === "id" ? "Tanya detail" : "Ask about"} ${story.title}`}
+                className="font-mono text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                {lang === "id" ? "Tanya" : "Ask"}
+              </button>
+            )}
             {onPinCard && (
               <button
                 type="button"
@@ -517,321 +942,377 @@ function SupportingStoryCard({
                   })
                 }
                 aria-label={`Pin ${story.title}`}
-                className="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-muted)] hover:border-[var(--memphis-ink-border)] hover:text-[var(--text-primary)]"
+                className="font-mono text-[10px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
               >
                 Pin
               </button>
             )}
           </div>
-
-          <h3 className={cn("font-editorial leading-[1.12] text-[var(--text-primary)]", featuredWide ? "text-[26px]" : "text-[21px]")}>
-            {story.url ? (
-              <a
-                href={story.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="underline-offset-4 hover:underline"
-              >
-                {story.title}
-              </a>
-            ) : (
-              story.title
-            )}
-          </h3>
-
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[10.5px] text-[var(--text-muted)]">
-            <span className="font-semibold text-[var(--text-secondary)]">{story.source}</span>
-            {story.date && <span>· {story.date}</span>}
-            {story.tag && (
-              <span className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 text-[9.5px] uppercase tracking-wider text-[var(--text-secondary)]">
-                {story.tag}
-              </span>
-            )}
-          </div>
-
-          {story.summary && story.summary !== story.whyItMatters && (
-            <p className="font-sans text-[12.5px] leading-relaxed text-[var(--text-secondary)]">
-              {story.summary}
-            </p>
-          )}
-
-          {!featuredWide && hasDetails && (
-            <button
-              type="button"
-              onClick={() => setExpanded((p) => !p)}
-              aria-expanded={expanded}
-              className="mt-auto inline-flex w-fit items-center gap-1 pt-1 font-mono text-[10.5px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-            >
-              <span>{expanded ? (lang === "id" ? "Sembunyikan analisis" : "Hide analysis") : (lang === "id" ? "Lihat dampak & status" : "Show impact & status")}</span>
-              {expanded ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
-            </button>
-          )}
         </div>
-
-        {/* Distinct Analysis & Impact Column (Always shown on featuredWide, animated expand on compact cards) */}
-        {featuredWide && hasDetails && (
-          <div className="flex-1 space-y-2.5 md:border-l md:border-[var(--border-subtle)] md:pl-5">
-            <NewsImpactPanel
-              whyItMatters={story.whyItMatters}
-              impact={story.impact}
-              statusText={story.statusText}
-              lang={lang}
-              compact
-            />
-            {(story.extraSources ?? []).length > 0 && (
-              <div className="flex flex-wrap gap-1.5 pt-1">
-                {story.extraSources!.map((s, si) =>
-                  s.url ? (
-                    <a
-                      key={si}
-                      href={s.url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center gap-1 rounded border border-[var(--border-default)] bg-[var(--surface-2)] px-2 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] hover:border-[var(--memphis-ink-border)] hover:text-[var(--text-primary)]"
-                    >
-                      <span>{s.label}</span>
-                      {s.date && <span className="opacity-70">· {s.date}</span>}
-                      <ExternalLink className="size-2.5" />
-                    </a>
-                  ) : null,
-                )}
-              </div>
-            )}
-          </div>
-        )}
       </div>
-
-      {!featuredWide && (
-        <AnimatePresence initial={false}>
-          {expanded && hasDetails && (
-            <motion.div
-              initial={reduced ? false : { opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: "auto" }}
-              exit={reduced ? undefined : { opacity: 0, height: 0 }}
-              transition={{ duration: 0.18 }}
-              className="overflow-hidden border-t border-[var(--border-subtle)] bg-[var(--surface-2)]/35 p-3.5"
-            >
-              <NewsImpactPanel
-                whyItMatters={story.whyItMatters}
-                impact={story.impact}
-                statusText={story.statusText}
-                lang={lang}
-                compact
-              />
-            </motion.div>
-          )}
-        </AnimatePresence>
-      )}
-    </motion.article>
+    </article>
   );
 }
 
-function NewsSupportingStories({
+/* ------------------------------------------------------------------ */
+/* D. Swipeable Horizontal Story Deck (drag, touch, snap, keyboard)   */
+/* ------------------------------------------------------------------ */
+function SwipeableStoryDeck({
   stories,
+  totalStories,
+  isFiltered = false,
   headline,
   fallbackSummary,
   lang,
   reduced,
   onPinCard,
+  onSendPrompt,
 }: {
   stories: NewsStoryItem[];
+  totalStories: number;
+  isFiltered?: boolean;
   headline: string;
   fallbackSummary?: string;
   lang: "id" | "en";
   reduced: boolean | null;
   onPinCard?: (card: PinnableCardPayload) => void;
+  onSendPrompt?: (prompt: string) => void;
 }) {
-  if (stories.length === 0) return null;
+  const scrollerRef = React.useRef<HTMLDivElement | null>(null);
+  const dragRef = React.useRef<{ active: boolean; startX: number; scrollLeft: number; moved: boolean }>({
+    active: false,
+    startX: 0,
+    scrollLeft: 0,
+    moved: false,
+  });
+  const [activeIdx, setActiveIdx] = React.useState(0);
+  const [expandedMap, setExpandedMap] = React.useState<Record<number, boolean>>({});
 
-  // Varied editorial layouts instead of repeating N identical boxes:
-  // - 1–2 stories: asymmetric 2-col split
-  // - 3–4 stories (4–5 total briefing!): Story #2 wide horizontal spread + #3–#5 3-col magazine strip
-  // - 5+ stories (6–12 total briefing!): #2–#3 featured pair + #4–#6 3-col strip + #7+ compact wire ledger
-  const showWideSecond = stories.length >= 3 && stories.length <= 4;
-  const featuredPair = stories.length >= 5 ? stories.slice(0, 2) : [];
-  const gridStories = showWideSecond ? stories.slice(1) : stories.length >= 5 ? stories.slice(2, 5) : stories;
-  const wireStories = stories.length >= 5 ? stories.slice(5) : [];
+  React.useEffect(() => {
+    setActiveIdx(0);
+    const el = scrollerRef.current;
+    if (!el) return;
+    if (typeof el.scrollTo === "function") {
+      el.scrollTo({ left: 0 });
+    } else {
+      el.scrollLeft = 0;
+    }
+  }, [stories.length]);
+
+  const goToIndex = React.useCallback(
+    (next: number) => {
+      const clamped = Math.max(0, Math.min(stories.length - 1, next));
+      setActiveIdx(clamped);
+      const container = scrollerRef.current;
+      const slide = container?.children[clamped] as HTMLElement | undefined;
+      if (container && slide) {
+        if (typeof container.scrollTo === "function") {
+          container.scrollTo({
+            left: slide.offsetLeft,
+            behavior: reduced ? "auto" : "smooth",
+          });
+        } else {
+          container.scrollLeft = slide.offsetLeft;
+        }
+      }
+    },
+    [stories.length, reduced],
+  );
+
+  const handleScroll = React.useCallback(() => {
+    const container = scrollerRef.current;
+    if (!container || stories.length === 0) return;
+    let closestIdx = 0;
+    let minDiff = Infinity;
+    Array.from(container.children).forEach((child, i) => {
+      const el = child as HTMLElement;
+      const diff = Math.abs(el.offsetLeft - container.scrollLeft);
+      if (diff < minDiff) {
+        minDiff = diff;
+        closestIdx = i;
+      }
+    });
+    if (closestIdx !== activeIdx) setActiveIdx(closestIdx);
+  }, [activeIdx, stories.length]);
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "touch" || e.button !== 0) return;
+    const target = e.target as HTMLElement;
+    if (target.closest("a, button")) return;
+    const el = scrollerRef.current;
+    if (!el) return;
+    dragRef.current = { active: true, startX: e.clientX, scrollLeft: el.scrollLeft, moved: false };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = dragRef.current;
+    const el = scrollerRef.current;
+    if (!d.active || !el) return;
+    const dx = e.clientX - d.startX;
+    if (Math.abs(dx) > 6) d.moved = true;
+    el.scrollLeft = d.scrollLeft - dx;
+  };
+
+  const handlePointerUp = () => {
+    dragRef.current.active = false;
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
+    if (e.key === "ArrowRight") {
+      e.preventDefault();
+      goToIndex(activeIdx + 1);
+    } else if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      goToIndex(activeIdx - 1);
+    }
+  };
+
+  const displayNum = isFiltered ? String(activeIdx + 1).padStart(2, "0") : String(activeIdx + 2).padStart(2, "0");
+  const displayTotal = isFiltered ? String(stories.length).padStart(2, "0") : String(totalStories).padStart(2, "0");
 
   return (
     <section
       aria-label={lang === "id" ? "Berita pendukung" : "Supporting stories"}
-      className="space-y-4 bg-[var(--surface-inset)]/45 p-4 sm:p-6"
+      tabIndex={0}
+      onKeyDown={handleKeyDown}
+      className="border-b border-[var(--border-default)] focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#315BEA]"
     >
-      <MemphisSectionHeader
-        title={lang === "id" ? "Edisi Pendukung & Analisis Dampak" : "More Stories & Impact Briefs"}
-        count={stories.length}
-      />
-
-      {showWideSecond && (
-        <SupportingStoryCard
-          story={stories[0]}
-          number={2}
-          accentIdx={0}
-          featuredWide
-          headline={headline}
-          fallbackSummary={fallbackSummary}
-          reduced={reduced}
-          lang={lang}
-          onPinCard={onPinCard}
-        />
-      )}
-
-      {featuredPair.length > 0 && (
-        <div className="grid grid-cols-1 items-start gap-3.5 md:grid-cols-2">
-          {featuredPair.map((story, idx) => (
-            <SupportingStoryCard
-              key={`${story.title}-${idx}`}
-              story={story}
-              number={idx + 2}
-              accentIdx={idx}
-              featuredWide={false}
-              headline={headline}
-              fallbackSummary={fallbackSummary}
-              reduced={reduced}
-              lang={lang}
-              onPinCard={onPinCard}
-            />
-          ))}
+      {/* Compact Deck Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--surface-2)]/40 px-5 py-2.5 sm:px-8">
+        <div className="flex items-center gap-3">
+          <span className="font-mono text-[10px] font-bold uppercase tracking-[0.16em] text-[var(--text-secondary)]">
+            {lang === "id" ? "Dek Berita Pendukung" : "Supporting Story Deck"}
+          </span>
+          <span
+            data-testid="news-deck-counter"
+            className="font-mono-tabular text-[11px] font-bold text-[var(--text-primary)]"
+          >
+            {displayNum} / {displayTotal}
+          </span>
         </div>
-      )}
 
-      {gridStories.length > 0 && (
-        <div
-          className={cn(
-            "grid grid-cols-1 items-start gap-3.5",
-            gridStories.length === 1
-              ? "md:grid-cols-1"
-              : gridStories.length === 2
-                ? "md:grid-cols-2"
-                : "md:grid-cols-2 xl:grid-cols-3",
-          )}
-        >
-          {gridStories.map((story, idx) => {
-            const num = showWideSecond ? idx + 3 : stories.length >= 5 ? idx + 4 : idx + 2;
+        <div className="flex items-center gap-3">
+          {/* Interactive progress ticks */}
+          <div className="hidden items-center gap-1.5 sm:flex" role="tablist" aria-label="Story slides">
+            {stories.map((st, i) => (
+              <button
+                key={`${st.title}-${i}`}
+                type="button"
+                role="tab"
+                aria-selected={i === activeIdx}
+                aria-label={`${lang === "id" ? "Berita" : "Story"} ${i + 2}: ${st.title}`}
+                onClick={() => goToIndex(i)}
+                className={cn(
+                  "h-1.5 rounded-full transition-all",
+                  i === activeIdx ? "w-6 bg-[#F04432]" : "w-2 bg-[var(--border-strong)] hover:bg-[var(--text-muted)]",
+                )}
+              />
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => goToIndex(activeIdx - 1)}
+              disabled={activeIdx <= 0}
+              aria-label={lang === "id" ? "Berita sebelumnya" : "Previous story"}
+              className="inline-flex size-7 items-center justify-center rounded-full border border-[var(--border-default)] text-[var(--text-primary)] transition-colors hover:border-[var(--memphis-ink-border)] disabled:opacity-30"
+            >
+              <ArrowLeft className="size-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => goToIndex(activeIdx + 1)}
+              disabled={activeIdx >= stories.length - 1}
+              aria-label={lang === "id" ? "Berita berikutnya" : "Next story"}
+              className="inline-flex size-7 items-center justify-center rounded-full border border-[var(--border-default)] text-[var(--text-primary)] transition-colors hover:border-[var(--memphis-ink-border)] disabled:opacity-30"
+            >
+              <ArrowRight className="size-3.5" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Horizontal Scroll-Snap Track with partial next-slide peek */}
+      <div
+        ref={scrollerRef}
+        onScroll={handleScroll}
+        onPointerDown={handlePointerDown}
+        onPointerMove={handlePointerMove}
+        onPointerUp={handlePointerUp}
+        onPointerLeave={handlePointerUp}
+        className="flex cursor-grab snap-x snap-mandatory overflow-x-auto touch-pan-y active:cursor-grabbing [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
+        {(() => {
+          let prev: SlideVariant | null = null;
+          return stories.map((story, idx) => {
+            const v = chooseSlideVariant(story, idx, Boolean(story.imageUrl), prev);
+            prev = v;
             return (
-              <SupportingStoryCard
-                key={`${story.title}-${num}`}
+              <StorySlide
+                key={`${story.title}-${idx}`}
                 story={story}
-                number={num}
-                accentIdx={num - 2}
+                issueNum={idx + 2}
+                index={idx}
+                variant={v}
                 headline={headline}
                 fallbackSummary={fallbackSummary}
-                reduced={reduced}
                 lang={lang}
+                reduced={reduced}
                 onPinCard={onPinCard}
+                onSendPrompt={onSendPrompt}
+                isActive={idx === activeIdx}
+                isExpanded={Boolean(expandedMap[idx])}
+                onToggleExpand={() =>
+                  setExpandedMap((prevMap) => ({ ...prevMap, [idx]: !prevMap[idx] }))
+                }
               />
             );
-          })}
-        </div>
-      )}
-
-      {wireStories.length > 0 && (
-        <div className="overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-1)]">
-          <div className="border-b border-[var(--border-subtle)] bg-[var(--surface-2)]/60 px-4 py-2 font-mono text-[10px] font-bold uppercase tracking-[0.14em] text-[var(--text-secondary)]">
-            {lang === "id" ? "Arsip Kilat Tambahan" : "Additional Wire Dispatches"} ({wireStories.length})
-          </div>
-          <ol className="divide-y divide-[var(--border-subtle)]">
-            {wireStories.map((story, idx) => {
-              const num = idx + 7;
-              return (
-                <li key={`${story.title}-${num}`} className="flex flex-wrap items-baseline justify-between gap-2 px-4 py-2.5 text-[12.5px]">
-                  <div className="flex min-w-0 flex-1 items-baseline gap-2.5">
-                    <span className="font-mono-tabular text-[11px] font-bold text-[var(--text-muted)]">
-                      {String(num).padStart(2, "0")}
-                    </span>
-                    {story.url ? (
-                      <a href={story.url} target="_blank" rel="noopener noreferrer" className="truncate font-semibold text-[var(--text-primary)] hover:underline">
-                        {story.title}
-                      </a>
-                    ) : (
-                      <span className="truncate font-semibold text-[var(--text-primary)]">{story.title}</span>
-                    )}
-                  </div>
-                  <span className="shrink-0 font-mono text-[10.5px] text-[var(--text-muted)]">
-                    {story.source}
-                    {story.date ? ` · ${story.date}` : ""}
-                  </span>
-                </li>
-              );
-            })}
-          </ol>
-        </div>
-      )}
+          });
+        })()}
+      </div>
     </section>
   );
 }
 
-function NewsTimeline({
+/* ------------------------------------------------------------------ */
+/* E. Chronological Development Timeline (Rail + Dots — NO card grid) */
+/* ------------------------------------------------------------------ */
+function EditorialTimeline({
   timeline,
   lang,
 }: {
   timeline: NonNullable<NewsEditorialBlock["timeline"]>;
   lang: "id" | "en";
 }) {
-  const [selectedIdx, setSelectedIdx] = React.useState(0);
+  const [selectedIdx, setSelectedIdx] = React.useState(timeline.length - 1);
   const active = timeline[selectedIdx] ?? timeline[0];
 
   return (
     <section
       aria-label={lang === "id" ? "Linimasa perkembangan" : "Developing timeline"}
-      className="border-t-2 border-[var(--memphis-ink-border)] bg-[var(--surface-2)]/30 p-4 sm:px-6"
+      className="border-b border-[var(--border-default)] px-5 py-5 sm:px-8 sm:py-6"
     >
-      <MemphisSectionHeader
-        title={lang === "id" ? "Linimasa Perkembangan" : "Developing Story Timeline"}
-        count={timeline.length}
-      />
-      <div
-        className={cn(
-          "grid gap-2.5",
-          timeline.length <= 4
-            ? "grid-cols-1 sm:grid-cols-2 lg:grid-cols-4"
-            : timeline.length === 5
-              ? "grid-cols-1 sm:grid-cols-2 lg:grid-cols-5"
-              : "flex overflow-x-auto pb-1",
-        )}
-      >
+      <div className="mb-4 flex items-center justify-between gap-2">
+        <span className="font-mono text-[10px] font-bold uppercase tracking-[0.18em] text-[var(--text-secondary)]">
+          {lang === "id" ? "Linimasa Perkembangan" : "Developing Timeline"}
+        </span>
+        <span className="font-mono-tabular text-[10.5px] text-[var(--text-muted)]">
+          {timeline.length} {lang === "id" ? "titik" : "milestones"}
+        </span>
+      </div>
+
+      {/* Desktop horizontal connected axis (pixel-centered line bisecting every dot) */}
+      <div className="hidden md:block">
+        <div
+          className="relative grid gap-3"
+          style={{
+            gridTemplateColumns: `repeat(${Math.min(timeline.length, 6)}, minmax(0, 1fr))`,
+          }}
+        >
+          {timeline.slice(0, 6).map((step, idx) => {
+            const selected = idx === selectedIdx;
+            const dotColor = ACCENT_PALETTE[idx % ACCENT_PALETTE.length].hex;
+            const isLast = idx === Math.min(timeline.length, 6) - 1;
+            return (
+              <button
+                key={`${step.when}-${idx}`}
+                type="button"
+                onClick={() => setSelectedIdx(idx)}
+                aria-pressed={selected}
+                className="group relative flex flex-col items-start text-left focus:outline-none"
+              >
+                <span
+                  className={cn(
+                    "font-mono-tabular text-[10.5px] font-semibold transition-colors",
+                    selected ? "text-[var(--text-primary)]" : "text-[var(--text-muted)] group-hover:text-[var(--text-primary)]",
+                  )}
+                >
+                  {step.when}
+                </span>
+                <div className="relative my-2 flex h-4 w-full items-center">
+                  {!isLast && (
+                    <span
+                      aria-hidden="true"
+                      className="absolute left-2 -right-3 top-1/2 h-[2px] -translate-y-1/2 bg-[var(--memphis-ink-border)]/35"
+                    />
+                  )}
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "relative z-10 shrink-0 rounded-full border-2 border-[var(--memphis-ink-border)] transition-transform",
+                      selected ? "size-3.5 scale-110" : "size-2.5 bg-[var(--surface-1)] group-hover:scale-110",
+                    )}
+                    style={{ backgroundColor: selected ? dotColor : undefined }}
+                  />
+                </div>
+                <span
+                  className={cn(
+                    "font-display text-[12.5px] leading-snug transition-colors",
+                    selected ? "font-bold text-[var(--text-primary)]" : "font-medium text-[var(--text-secondary)]",
+                  )}
+                >
+                  {step.title}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Mobile vertical left-rail timeline */}
+      <ol className="relative space-y-3 border-l-2 border-[var(--memphis-ink-border)]/35 pl-4 md:hidden">
         {timeline.map((step, idx) => {
-          const isSelected = idx === selectedIdx;
+          const selected = idx === selectedIdx;
+          const dotColor = ACCENT_PALETTE[idx % ACCENT_PALETTE.length].hex;
           return (
-            <button
-              key={`${step.when}-${idx}`}
-              type="button"
-              onClick={() => setSelectedIdx(idx)}
-              aria-pressed={isSelected}
-              className={cn(
-                "rounded-xl border p-3 text-left transition-all",
-                timeline.length > 5 && "w-56 shrink-0",
-                isSelected
-                  ? "border-2 border-[var(--memphis-ink-border)] bg-[var(--surface-1)] shadow-[3px_3px_0_var(--memphis-shadow)]"
-                  : "border-[var(--border-default)] bg-[var(--surface-1)]/70 hover:border-[var(--memphis-ink-border)]",
-              )}
-            >
-              <div className="flex items-center gap-1.5 font-mono text-[10.5px] font-bold text-[#F04432]">
-                <span className={cn("size-2 rounded-full", isSelected ? "bg-[#F04432]" : "bg-[var(--border-strong)]")} aria-hidden="true" />
-                <span>{step.when}</span>
-              </div>
-              <div className="mt-1 font-display text-[12.5px] font-bold text-[var(--text-primary)]">
-                {step.title}
-              </div>
-              {step.detail && (
-                <p className="mt-0.5 line-clamp-2 font-sans text-[11.5px] leading-snug text-[var(--text-secondary)]">
-                  {step.detail}
-                </p>
-              )}
-            </button>
+            <li key={`${step.when}-${idx}`} className="relative">
+              <span
+                aria-hidden="true"
+                className="absolute -left-[22px] top-1 size-2.5 rounded-full border-2 border-[var(--memphis-ink-border)]"
+                style={{ backgroundColor: selected ? dotColor : "var(--surface-1)" }}
+              />
+              <button
+                type="button"
+                onClick={() => setSelectedIdx(idx)}
+                aria-pressed={selected}
+                className="w-full text-left"
+              >
+                <span className="font-mono-tabular text-[10px] font-semibold text-[var(--text-muted)]">
+                  {step.when}
+                </span>
+                <div className="font-display text-[13px] font-bold text-[var(--text-primary)]">
+                  {step.title}
+                </div>
+                {selected && step.detail && (
+                  <p className="mt-0.5 font-sans text-[12px] text-[var(--text-secondary)]">
+                    {step.detail}
+                  </p>
+                )}
+              </button>
+            </li>
           );
         })}
-      </div>
+      </ol>
+
+      {/* Shared detail annotation strip on desktop */}
       {active && (active.detail || active.source) && (
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-1)] px-3.5 py-2 text-[12px]">
-          <span className="text-[var(--text-primary)]">
-            <strong className="mr-1.5 font-mono text-[10.5px] text-[#F04432]">{active.when}:</strong>
+        <div className="mt-4 hidden flex-wrap items-baseline justify-between gap-3 border-t border-[var(--border-subtle)] pt-3 text-[12.5px] md:flex">
+          <p className="max-w-[78ch] text-[var(--text-secondary)]">
+            <strong className="mr-2 font-mono-tabular text-[11px] font-bold text-[var(--text-primary)]">
+              {active.when}
+            </strong>
             {active.detail || active.title}
-          </span>
+          </p>
           {active.url ? (
-            <a href={active.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-mono text-[10.5px] font-semibold text-[var(--status-info-text)] hover:underline">
+            <a
+              href={active.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 font-mono text-[10.5px] font-semibold text-[var(--text-primary)] underline-offset-4 hover:underline"
+            >
               <span>{active.source || "Source"}</span>
-              <ExternalLink className="size-3" />
+              <ArrowUpRight className="size-3 text-[#F04432]" />
             </a>
           ) : active.source ? (
             <span className="font-mono text-[10.5px] text-[var(--text-muted)]">{active.source}</span>
@@ -842,71 +1323,134 @@ function NewsTimeline({
   );
 }
 
-function NewsSourceList({
+/* ------------------------------------------------------------------ */
+/* F. Compact Publication Source Shelf (NOT a dashboard grid)         */
+/* ------------------------------------------------------------------ */
+function PublicationSourceShelf({
   sources,
   lang,
 }: {
   sources: EditorialSourceRef[];
   lang: "id" | "en";
 }) {
+  const [expanded, setExpanded] = React.useState(false);
   if (sources.length === 0) return null;
+
   return (
     <section
       aria-label={lang === "id" ? "Daftar sumber & verifikasi" : "Sources & verification"}
-      className="border-t-2 border-[var(--memphis-ink-border)] bg-[var(--surface-2)]/40 p-4 sm:px-6"
+      className="bg-[var(--surface-2)]/35 px-5 py-3.5 sm:px-8"
     >
-      <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-        <span className="font-mono text-[10.5px] font-bold uppercase tracking-[0.14em] text-[var(--text-secondary)]">
-          {lang === "id" ? "Sumber Asli & Status Akses" : "Original Sources & Access"} ({sources.length})
-        </span>
-        <span className="font-sans text-[11px] text-[var(--text-muted)]">
-          {sources.length <= 1
-            ? lang === "id"
-              ? "1 sumber terverifikasi — bukan konsensus banyak media."
-              : "Single verified source — not multi-source consensus."
-            : lang === "id"
-              ? "Fakta sumber dipisahkan dari analisis dampak."
-              : "Source facts separated from impact analysis."}
-        </span>
-      </div>
-      <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-        {sources.map((src, idx) => (
-          <div
-            key={`${src.label}-${idx}`}
-            className="flex items-start justify-between gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-1)] px-3 py-2 text-[11.5px]"
-          >
-            <div className="min-w-0 flex-1 space-y-0.5">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="font-display font-bold text-[var(--text-primary)]">{src.label}</span>
-                {src.accessLevel && <AccessBadge level={src.accessLevel} lang={lang} />}
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1.5">
+          <span className="shrink-0 font-mono text-[9.5px] font-bold uppercase tracking-[0.16em] text-[var(--text-muted)]">
+            {sources.length === 1
+              ? lang === "id"
+                ? "Satu sumber terverifikasi"
+                : "Single verified source"
+              : `${lang === "id" ? "Sumber" : "Sources"} (${sources.length})`}
+          </span>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            {sources.map((src, idx) => (
+              <div key={`${src.label}-${idx}`} className="flex shrink-0 items-center gap-1.5">
+                {idx > 0 && (
+                  <span aria-hidden="true" className="mr-1.5 text-[var(--border-strong)]">
+                    ·
+                  </span>
+                )}
+                <span
+                  aria-hidden="true"
+                  className="size-1.5 rounded-full"
+                  style={{
+                    backgroundColor: src.accessLevel === "full_article" ? "#16A995" : "#D4A800",
+                  }}
+                />
+                {src.url ? (
+                  <a
+                    href={src.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title={src.articleTitle || src.label}
+                    className="inline-flex items-center gap-1 font-display text-[11.5px] font-bold text-[var(--text-primary)] underline-offset-4 hover:underline"
+                  >
+                    <span>{src.label}</span>
+                    {src.date && (
+                      <span className="font-mono-tabular text-[10px] font-normal text-[var(--text-muted)]">
+                        {src.date.split(",")[0]}
+                      </span>
+                    )}
+                    <ArrowUpRight className="size-2.5 text-[var(--text-muted)]" />
+                  </a>
+                ) : (
+                  <span className="font-display text-[11.5px] font-bold text-[var(--text-primary)]">
+                    {src.label}
+                  </span>
+                )}
               </div>
-              {src.articleTitle && (
-                <div className="truncate text-[11px] text-[var(--text-secondary)]" title={src.articleTitle}>
-                  {src.articleTitle}
-                </div>
-              )}
-              {src.date && (
-                <div className="font-mono-tabular text-[10px] text-[var(--text-muted)]">{src.date}</div>
-              )}
-            </div>
-            {src.url && (
-              <a
-                href={src.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label={`Open ${src.label}`}
-                className="shrink-0 rounded-md border border-[var(--border-default)] bg-[var(--surface-2)] p-1.5 text-[var(--text-secondary)] hover:border-[var(--memphis-ink-border)] hover:text-[var(--text-primary)]"
-              >
-                <ExternalLink className="size-3.5" />
-              </a>
-            )}
+            ))}
           </div>
-        ))}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setExpanded((p) => !p)}
+          aria-expanded={expanded}
+          className="shrink-0 font-mono text-[10px] font-semibold text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+        >
+          {expanded
+            ? lang === "id"
+              ? "Tutup indeks"
+              : "Hide index"
+            : lang === "id"
+              ? "Indeks artikel"
+              : "Article index"}
+        </button>
       </div>
+
+      <AnimatePresence initial={false}>
+        {expanded && (
+          <motion.ol
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: "auto" }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.18 }}
+            className="mt-3 divide-y divide-[var(--border-subtle)] overflow-hidden border-t border-[var(--border-default)] pt-1"
+          >
+            {sources.map((src, idx) => (
+              <li key={`idx-${src.label}-${idx}`} className="flex flex-wrap items-baseline justify-between gap-2 py-2 text-[12px]">
+                <div className="min-w-0 flex-1">
+                  <span className="mr-2 font-display font-bold text-[var(--text-primary)]">{src.label}</span>
+                  {src.articleTitle && (
+                    <span className="text-[var(--text-secondary)]">{src.articleTitle}</span>
+                  )}
+                </div>
+                <div className="flex shrink-0 items-center gap-3 font-mono text-[10px] text-[var(--text-muted)]">
+                  <span>{src.accessLevel === "full_article" ? (lang === "id" ? "Artikel penuh" : "Full article") : "Snippet"}</span>
+                  {src.date && <span>{src.date}</span>}
+                  {src.url && (
+                    <a
+                      href={src.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      aria-label={`Open ${src.label}`}
+                      className="text-[var(--text-primary)] underline-offset-4 hover:underline"
+                    >
+                      {lang === "id" ? "Buka" : "Open"} ↗
+                    </a>
+                  )}
+                </div>
+              </li>
+            ))}
+          </motion.ol>
+        )}
+      </AnimatePresence>
     </section>
   );
 }
 
+/* ------------------------------------------------------------------ */
+/* Main Adaptive News Editorial Publication                           */
+/* ------------------------------------------------------------------ */
 export function NewsEditorialCard({
   block,
   onPinCard,
@@ -918,56 +1462,189 @@ export function NewsEditorialCard({
 }) {
   const reduced = useReducedMotion();
   const lang = block.language === "en" ? "en" : "id";
-  const totalStories = 1 + (block.stories?.length ?? 0);
+  const allStories = React.useMemo(
+    () => [block.heroStory, ...(block.stories ?? [])],
+    [block.heroStory, block.stories],
+  );
+  const totalStories = allStories.length;
+
+  const derivedTopics = React.useMemo(() => {
+    const raw = [
+      ...(block.topics ?? []),
+      ...allStories.map((s) => s.tag || "").filter(Boolean),
+    ];
+    return Array.from(new Set(raw)).slice(0, 6);
+  }, [block.topics, allStories]);
+
+  const [activeTopic, setActiveTopic] = React.useState<string>("__all__");
+  const filteredSupporting = React.useMemo(() => {
+    const base = block.stories ?? [];
+    if (activeTopic === "__all__" || totalStories < 6) return base;
+    return base.filter((s) => (s.tag || "").toLowerCase() === activeTopic.toLowerCase());
+  }, [block.stories, activeTopic, totalStories]);
+
   const allSources: EditorialSourceRef[] = React.useMemo(() => {
     if (block.sources && block.sources.length > 0) return block.sources;
-    const derived: EditorialSourceRef[] = [];
-    for (const s of [block.heroStory, ...(block.stories ?? [])]) {
-      derived.push({
-        label: s.source,
-        url: s.url,
-        date: s.date,
-        articleTitle: s.articleTitle || s.title,
-        accessLevel: s.accessLevel,
-      });
+    const seen = new Set<string>();
+    const out: EditorialSourceRef[] = [];
+    for (const s of allStories) {
+      const entries: EditorialSourceRef[] = [
+        {
+          label: s.source,
+          url: s.url,
+          date: s.date,
+          articleTitle: s.articleTitle || s.title,
+          accessLevel: s.accessLevel,
+        },
+        ...(s.extraSources ?? []),
+      ];
+      for (const e of entries) {
+        const key = `${e.label}|${e.url || ""}`.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(e);
+      }
     }
-    return derived;
-  }, [block.sources, block.heroStory, block.stories]);
+    return out;
+  }, [block.sources, allStories]);
 
-  const showSnippetBanner = Boolean(
-    block.accessNote ||
-      [block.heroStory, ...(block.stories ?? [])].some((s) => s.accessLevel === "snippet"),
+  const showSnippetNote = Boolean(
+    block.accessNote || allStories.some((s) => s.accessLevel === "snippet"),
   );
-  const bannerNote =
+  const snippetNoteText =
     block.accessNote ||
     (lang === "id"
-      ? "Sebagian berita berasal dari snippet judul & tanggal hasil pencarian — isi artikel penuh belum diakses."
-      : "Some items come from search headlines and snippets only — full article bodies were not fetched.");
+      ? "Berdasarkan snippet judul & tanggal hasil pencarian — isi artikel penuh belum dibuka."
+      : "Based on search snippets and headlines only — full article bodies were not fetched.");
+
+  const heroHasImage = Boolean(block.heroStory.imageUrl);
 
   return (
     <RichResponseShell category="news" ariaLabel={block.headline} testId="news-editorial-card">
-      <NewsMasthead block={block} totalStories={totalStories} lang={lang} />
-      {showSnippetBanner && <NewsAccessBanner note={bannerNote} lang={lang} />}
-      <NewsHeroStory
-        story={block.heroStory}
-        fallbackSummary={block.summary}
+      <EditorialMasthead
+        block={block}
+        totalStories={totalStories}
         lang={lang}
-        reduced={reduced}
-        onPinCard={onPinCard}
+        activeTopic={activeTopic}
+        topics={derivedTopics}
+        onSelectTopic={setActiveTopic}
       />
-      <NewsSupportingStories
-        stories={block.stories ?? []}
-        headline={block.headline}
-        fallbackSummary={block.summary}
-        lang={lang}
-        reduced={reduced}
-        onPinCard={onPinCard}
-      />
-      {block.timeline && block.timeline.length > 0 && (
-        <NewsTimeline timeline={block.timeline} lang={lang} />
+
+      {/* Quiet editorial transparency note (NO heavy yellow alert banner box) */}
+      {showSnippetNote && (
+        <div
+          role="note"
+          className="border-b border-[var(--border-subtle)] bg-[var(--memphis-mustard-bg)]/55 px-5 py-2 font-sans text-[12px] text-[var(--text-secondary)] sm:px-8"
+        >
+          <span className="mr-2 font-mono text-[9.5px] font-bold uppercase tracking-[0.14em] text-[var(--text-primary)]">
+            {lang === "id" ? "Catatan sumber:" : "Source note:"}
+          </span>
+          {snippetNoteText}
+        </div>
       )}
-      <NewsSourceList sources={allSources} lang={lang} />
-      <FollowUpChips prompts={block.follow_ups} onSendPrompt={onSendPrompt} />
+
+      {/* Adaptive Layout Engine based on story count */}
+      {totalStories === 2 ? (
+        /* 2 Stories: Asymmetric Split Editorial Spread (60 / 40) */
+        <div className="grid grid-cols-1 border-b border-[var(--border-default)] lg:grid-cols-12">
+          <div className="lg:col-span-7">
+            <CoverLeadFeature
+              block={block}
+              story={block.heroStory}
+              lang={lang}
+              reduced={reduced}
+              compactSplit
+              onPinCard={onPinCard}
+              onSendPrompt={onSendPrompt}
+            />
+          </div>
+          <div className="border-t border-[var(--border-default)] bg-[var(--surface-2)]/40 p-5 sm:p-7 lg:col-span-5 lg:border-l lg:border-t-0">
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="font-editorial text-[24px] leading-none text-[#315BEA]">02</span>
+                <span className="font-mono text-[10.5px] font-semibold text-[var(--text-primary)]">
+                  {block.stories[0].source}
+                </span>
+                {block.stories[0].date && (
+                  <span className="font-mono-tabular text-[10.5px] text-[var(--text-muted)]">
+                    · {block.stories[0].date}
+                  </span>
+                )}
+              </div>
+              <h3 className="font-editorial text-[26px] leading-[1.08] text-[var(--text-primary)] sm:text-[30px]">
+                {block.stories[0].url ? (
+                  <a href={block.stories[0].url} target="_blank" rel="noopener noreferrer" className="underline-offset-4 hover:underline">
+                    {block.stories[0].title}
+                  </a>
+                ) : (
+                  block.stories[0].title
+                )}
+              </h3>
+              {block.stories[0].whyItMatters && (
+                <blockquote className="border-l-2 border-[#315BEA] pl-3 font-editorial italic text-[19px] leading-snug text-[var(--text-primary)]">
+                  “{block.stories[0].whyItMatters}”
+                </blockquote>
+              )}
+              {block.stories[0].impact && (
+                <p className="font-sans text-[13px] leading-relaxed text-[var(--text-secondary)]">
+                  {block.stories[0].impact}
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      ) : (
+        /* 1 Story = Standalone cover; 3+ Stories = Magazine Cover + Swipeable Story Deck */
+        <>
+          <CoverLeadFeature
+            block={block}
+            story={block.heroStory}
+            lang={lang}
+            reduced={reduced}
+            onPinCard={onPinCard}
+            onSendPrompt={onSendPrompt}
+          />
+          {heroHasImage && <HeroPhotoAnalysisBand story={block.heroStory} lang={lang} />}
+          {filteredSupporting.length > 0 && (
+            <SwipeableStoryDeck
+              stories={filteredSupporting}
+              totalStories={totalStories}
+              isFiltered={activeTopic !== "__all__"}
+              headline={block.headline}
+              fallbackSummary={block.summary}
+              lang={lang}
+              reduced={reduced}
+              onPinCard={onPinCard}
+              onSendPrompt={onSendPrompt}
+            />
+          )}
+        </>
+      )}
+
+      {block.timeline && block.timeline.length > 0 && (
+        <EditorialTimeline timeline={block.timeline} lang={lang} />
+      )}
+
+      <PublicationSourceShelf sources={allSources} lang={lang} />
+
+      {/* Quiet underlined follow-up strip (NOT pill soup) */}
+      {block.follow_ups && block.follow_ups.length > 0 && onSendPrompt && (
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-[var(--border-subtle)] px-5 py-3 text-[11.5px] sm:px-8">
+          <span className="font-mono text-[9.5px] font-bold uppercase tracking-[0.16em] text-[var(--text-muted)]">
+            {lang === "id" ? "Lanjut:" : "Next:"}
+          </span>
+          {block.follow_ups.map((prompt) => (
+            <button
+              key={prompt}
+              type="button"
+              onClick={() => onSendPrompt(prompt)}
+              className="font-sans font-medium text-[var(--text-secondary)] decoration-[#FFD400] decoration-2 underline-offset-4 hover:text-[var(--text-primary)] hover:underline"
+            >
+              {prompt}
+            </button>
+          ))}
+        </div>
+      )}
     </RichResponseShell>
   );
 }

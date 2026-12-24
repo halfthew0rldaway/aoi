@@ -39,6 +39,7 @@ import {
 import { IdleBehaviorEngine, type IdleStage } from "./idleEngine";
 import {
   AutonomousLocomotionEngine,
+  findAnchorById,
   type SafeAnchor,
 } from "./locomotionEngine";
 import {
@@ -141,8 +142,20 @@ const STATE_DEFAULT_CLIP: Partial<Record<CharacterState, CharacterClipName>> = {
   frustrated: "Facepalm",
 };
 
+export type CompanionPhase =
+  | "idle"
+  | "roaming"
+  | "greeting"
+  | "curious"
+  | "thinking"
+  | "focused"
+  | "alert"
+  | "celebrating"
+  | "resting"
+  | "interacting";
+
 export interface MovementIntent {
-  mode: "default" | "idle_wander" | "article" | "media_glance" | "media_recoil";
+  mode: "default" | "idle_wander" | "article" | "media_glance" | "media_recoil" | "context_perch";
   rect?: SpatialRect;
   anchor?: SafeAnchor;
 }
@@ -197,15 +210,24 @@ export type MascotAppEvent =
   | { type: "media.state_changed"; media: MediaPlaybackSnapshot }
   | { type: "media.ended"; mediaId: string }
   | { type: "user.activity"; source?: string }
+  | { type: "focus.started" }
+  | { type: "focus.ended" }
+  | { type: "reminder.due"; id: string; title?: string }
+  | { type: "reminder.completed"; id?: string; title?: string }
+  | { type: "reminder.acknowledged"; id?: string }
+  | { type: "editorial.rendered"; category: string; title?: string }
   | { type: "system.offline" }
   | { type: "system.online" };
 
 export interface CharacterControllerSnapshot {
   state: CharacterState;
+  companionPhase: CompanionPhase;
   expression: ExpressionId;
   clip: CharacterClipName;
   activeSpeechId: string | null;
   reducedMotion: boolean;
+  focusMode: boolean;
+  interacting: boolean;
   lastReactionNote: string;
   hoveredArticle: HoveredArticleTarget | null;
   idleStage: IdleStage;
@@ -265,6 +287,11 @@ export class FridayCharacterController {
   private activeMediaMood: ExpressionId | null = null;
   private tabVisible = true;
   private recentClickTimestamps: number[] = [];
+  private focusMode = false;
+  private interacting = false;
+  private contextPerchAnchor: SafeAnchor | null = null;
+  private seenReminderAlertIds = new Set<string>();
+  private completedTaskCount = 0;
 
   // Layered animation sequence & VFX cue runtime
   private activeSequence: AnimationSequenceDef | null = null;
@@ -400,13 +427,55 @@ export class FridayCharacterController {
     };
   }
 
+  private deriveCompanionPhase(): CompanionPhase {
+    if (this.interacting) return "interacting";
+    if (this.state === "greeting") return "greeting";
+    if (this.state === "celebrating" || this.state === "excited") return "celebrating";
+    if (this.state === "concerned" || this.state === "error" || this.lastReactionNote.startsWith("Reminder:")) return "alert";
+    if (this.state === "thinking" || this.state === "speaking" || this.state === "listening") return "thinking";
+    if (this.focusMode) return "focused";
+    if (this.movementIntent.mode === "idle_wander") return "roaming";
+    if (this.state === "sleepy" || this.state === "offline" || this.idleEngine.getStage() === "deep_rest") return "resting";
+    if (this.state === "curious" || this.state === "wondering" || this.hoveredArticle) return "curious";
+    return "idle";
+  }
+
+  public setInteracting(active: boolean): void {
+    if (this.interacting === active) return;
+    this.interacting = active;
+    if (active) {
+      this.idleEngine.recordMeaningfulActivity(this.nowFn());
+      if (this.state === "sleepy") this.wakeFromSleepIfNeeded(false);
+    }
+    this.emit();
+  }
+
+  public setFocusMode(active: boolean): void {
+    if (this.focusMode === active) return;
+    this.focusMode = active;
+    const now = this.nowFn();
+    if (active) {
+      const step = this.locomotionEngine.chooseContextualAnchor("focus", now);
+      this.movementIntent = { mode: "context_perch", anchor: step.anchor };
+      this.transition("idle", { expression: "focused", clip: "Idle", force: this.state !== "speaking", note: "Focus mode active" });
+    } else {
+      this.locomotionEngine.resetToRest(now);
+      this.reconcileMovementIntent();
+      this.transition("happy", { expression: "proud", clip: "Celebrating", durationMs: 2600, note: "Focus session complete!" });
+    }
+    this.recordBehaviorTrace(active ? "focus.started" : "focus.ended", this.currentModule, active ? "Quiet focus perch" : "Focus finished");
+  }
+
   public getSnapshot(): CharacterControllerSnapshot {
     return {
       state: this.state,
+      companionPhase: this.deriveCompanionPhase(),
       expression: this.expression,
       clip: this.clip,
       activeSpeechId: this.activeSpeechId,
       reducedMotion: this.reducedMotion,
+      focusMode: this.focusMode,
+      interacting: this.interacting,
       lastReactionNote: this.lastReactionNote,
       hoveredArticle: this.hoveredArticle,
       idleStage: this.idleEngine.getStage(),
@@ -532,6 +601,22 @@ export class FridayCharacterController {
         return;
       }
     }
+    if (this.focusMode) {
+      const focusAnchor = findAnchorById("peek_right");
+      if (focusAnchor) {
+        this.movementIntent = { mode: "context_perch", anchor: focusAnchor };
+        return;
+      }
+    }
+    if (this.contextPerchAnchor && this.config.reactionsEnabled) {
+      this.movementIntent = { mode: "context_perch", anchor: this.contextPerchAnchor };
+      return;
+    }
+    const preferred = findAnchorById(this.config.preferredPerchId);
+    if (preferred && preferred.id !== "rest_bottom_right") {
+      this.movementIntent = { mode: "context_perch", anchor: preferred };
+      return;
+    }
     const anchor = this.locomotionEngine.getCurrentAnchor();
     if (
       this.config.reactionsEnabled &&
@@ -545,6 +630,7 @@ export class FridayCharacterController {
   }
 
   private returnToUnderlyingState(emitUpdate = true): void {
+    this.contextPerchAnchor = null;
     this.reconcileMovementIntent();
     if (this.activeMediaMood && this.config.reactionsEnabled && this.config.mediaReactionsEnabled) {
       this.state = this.mediaEngine.isLoudConditionActive() ? "unimpressed" : "idle";
@@ -585,6 +671,88 @@ export class FridayCharacterController {
           this.transition("idle", { force: true, note: "Back online" });
         }
         return;
+      case "focus.started":
+        this.setFocusMode(true);
+        return;
+      case "focus.ended":
+        this.setFocusMode(false);
+        return;
+      case "reminder.due": {
+        if (!this.config.reactionsEnabled || this.seenReminderAlertIds.has(event.id)) return;
+        this.seenReminderAlertIds.add(event.id);
+        if (this.seenReminderAlertIds.size > 60) {
+          const oldest = this.seenReminderAlertIds.values().next().value;
+          if (oldest) this.seenReminderAlertIds.delete(oldest);
+        }
+        const perch = this.locomotionEngine.chooseContextualAnchor("notification", now);
+        this.contextPerchAnchor = perch.anchor;
+        this.gazeResolver.setTarget("ui_hover", 0.55, 0.45, { proximity: 0.85, ttlMs: 4200, nowMs: now });
+        const label = event.title ? `Reminder: ${event.title.slice(0, 26)}` : "Reminder: Due now";
+        const applied = this.transition("curious", {
+          expression: "surprised",
+          durationMs: 3600,
+          force: this.state !== "offline" && this.state !== "speaking",
+          note: label,
+        });
+        if (applied) this.triggerSequenceById("surprise_mild_pop");
+        this.recordBehaviorTrace("reminder.due", "reminders", label);
+        return;
+      }
+      case "reminder.completed": {
+        this.idleEngine.recordMeaningfulActivity(now);
+        this.contextPerchAnchor = null;
+        this.completedTaskCount += 1;
+        if (!this.config.reactionsEnabled) return;
+        const streakNote =
+          this.completedTaskCount >= 3
+            ? `${this.completedTaskCount} done — nice streak!`
+            : event.title
+              ? `Done: ${event.title.slice(0, 24)}`
+              : "Reminder done!";
+        const applied = this.transition("celebrating", {
+          expression: this.completedTaskCount >= 3 ? "excited" : "celebrating",
+          clip: "Celebrating",
+          durationMs: 2800,
+          force: this.state !== "offline" && this.state !== "speaking",
+          note: streakNote,
+        });
+        if (applied) this.triggerSequenceById("happy_warm_sparkle");
+        this.recordBehaviorTrace("reminder.completed", "reminders", streakNote);
+        return;
+      }
+      case "reminder.acknowledged": {
+        this.idleEngine.recordMeaningfulActivity(now);
+        this.contextPerchAnchor = null;
+        if (!this.config.reactionsEnabled) return;
+        this.locomotionEngine.resetToRest(now);
+        this.reconcileMovementIntent();
+        this.transition("happy", {
+          expression: "subtle_smile",
+          durationMs: 2000,
+          note: "Reminder acknowledged",
+        });
+        this.recordBehaviorTrace("reminder.acknowledged", "reminders", "Acknowledged");
+        return;
+      }
+      case "editorial.rendered": {
+        if (!this.config.reactionsEnabled || this.focusMode) return;
+        const key = `ed:${event.category}`;
+        if (this.sessionMemory.isCoolingDown(key, now)) return;
+        this.sessionMemory.markCooldown(key, 12_000, now);
+        const note =
+          event.category === "news"
+            ? "News edition ready"
+            : event.category === "weather"
+              ? "Weather brief ready"
+              : `${event.category} brief ready`;
+        const applied = this.transition("curious", {
+          expression: event.category === "system_health" ? "focused" : "interested",
+          durationMs: 2200,
+          note,
+        });
+        this.recordBehaviorTrace("editorial.rendered", "chat", applied ? note : "Deferred");
+        return;
+      }
       case "chat.typing":
         this.idleEngine.recordMeaningfulActivity(now);
         if (this.state === "idle" || this.state === "sleepy" || this.state === "unimpressed") {

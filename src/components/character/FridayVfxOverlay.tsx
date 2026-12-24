@@ -296,4 +296,112 @@ export function FridayVfxOverlay({ cues, layer, reducedMotion = false }: FridayV
   );
 }
 
+/**
+ * Lightweight Memphis-inspired ambient geometric props orbiting/bobbing gently
+ * around Friday (100% pure SVG/CSS, zero physics engine, hidden in reduced-motion
+ * or Quiet Mode).
+ */
+export function FridayAmbientProps({
+  phase,
+  enabled = true,
+  reducedMotion = false,
+}: {
+  phase: "idle" | "roaming" | "greeting" | "curious" | "thinking" | "focused" | "alert" | "celebrating" | "resting" | "interacting";
+  enabled?: boolean;
+  reducedMotion?: boolean;
+}) {
+  if (!enabled || reducedMotion || phase === "resting") return null;
+
+  const isThinking = phase === "thinking" || phase === "curious";
+  const isCelebrating = phase === "celebrating" || phase === "greeting";
+  const isAlert = phase === "alert";
+  const isFocused = phase === "focused";
+
+  return (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none absolute -inset-3 overflow-visible"
+      style={{ zIndex: 5 }}
+    >
+      <style>{`
+        @keyframes memphis-prop-orbit {
+          0% { transform: rotate(0deg); }
+          100% { transform: rotate(360deg); }
+        }
+        @keyframes memphis-prop-bob {
+          0%, 100% { transform: translateY(0px) rotate(0deg); }
+          50% { transform: translateY(-5px) rotate(8deg); }
+        }
+        @keyframes memphis-prop-pop {
+          0%, 100% { transform: scale(1) translateY(0px); }
+          50% { transform: scale(1.25) translateY(-7px); }
+        }
+      `}</style>
+      <div
+        className="absolute inset-0"
+        style={{
+          opacity: isFocused ? 0.35 : 0.85,
+          animation: isThinking
+            ? "memphis-prop-orbit 9s linear infinite"
+            : undefined,
+        }}
+      >
+        {/* Mustard Memphis dot */}
+        <span
+          className="absolute top-[10%] left-[8%] size-2.5 rounded-full border border-[#171717] bg-[#FFD400] shadow-[1px_1px_0_#171717]"
+          style={{
+            animation: isCelebrating
+              ? "memphis-prop-pop 1.1s ease-in-out infinite"
+              : "memphis-prop-bob 4.2s ease-in-out infinite",
+          }}
+        />
+        {/* Coral diamond / star accent */}
+        <svg
+          viewBox="0 0 16 16"
+          width="11"
+          height="11"
+          className="absolute top-[14%] right-[6%]"
+          style={{
+            animation: isCelebrating
+              ? "memphis-prop-pop 0.9s ease-in-out 120ms infinite"
+              : isAlert
+                ? "memphis-prop-pop 0.7s ease-in-out infinite"
+                : "memphis-prop-bob 4.8s ease-in-out 600ms infinite",
+          }}
+        >
+          <path
+            d="M8 1L10 6L15 8L10 10L8 15L6 10L1 8L6 6Z"
+            fill="#F04432"
+            stroke="#171717"
+            strokeWidth="1.2"
+          />
+        </svg>
+        {/* Teal ring prop */}
+        {!isFocused && (
+          <span
+            className="absolute bottom-[18%] left-[4%] size-2.5 rounded-full border-2 border-[#16A995]"
+            style={{
+              animation: "memphis-prop-bob 5.4s ease-in-out 900ms infinite",
+            }}
+          />
+        )}
+        {/* Cobalt triangle prop */}
+        {!isFocused && (
+          <svg
+            viewBox="0 0 14 14"
+            width="10"
+            height="10"
+            className="absolute bottom-[16%] right-[8%]"
+            style={{
+              animation: "memphis-prop-bob 4.6s ease-in-out 300ms infinite",
+            }}
+          >
+            <polygon points="7,1 13,12 1,12" fill="#315BEA" stroke="#171717" strokeWidth="1.1" />
+          </svg>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export default FridayVfxOverlay;

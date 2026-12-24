@@ -50,15 +50,28 @@ export function getFridaySkinSpec(skin?: FridaySkinId | null): FridaySkinSpec {
   return skin === "classic" ? FRIDAY_SKINS.classic : FRIDAY_SKINS.memphis;
 }
 
+export type MascotVisibilityMode = "always" | "contextual" | "hidden";
+export type ReducedMotionMode = "system" | "on" | "off";
+
 export interface BehaviorConfig {
   /** Active 3D mascot surface skin (Milan 1981 Memphis or Classic Mk-II). */
   skin: FridaySkinId;
   /** Master toggle for autonomous reactions (idle personality, media & nav reactions). */
   reactionsEnabled: boolean;
-  /** 0..1 multiplier for idle personality expressiveness & frequency. */
+  /** Visibility mode: always floating, contextual only, or fully disabled/hidden. */
+  visibilityMode: MascotVisibilityMode;
+  /** 0..1 multiplier for idle personality expressiveness & amplitude. */
   idlePersonalityIntensity: number;
+  /** 0..1 multiplier for how frequently idle personality beats occur. */
+  idleFrequency: number;
   /** 0..1 multiplier for autonomous floating/drift movement intensity. */
   movementIntensity: number;
+  /** Whether subtle Memphis decorative geometric props float/orbit near Friday. */
+  ambientPropsEnabled: boolean;
+  /** Reduced-motion override (defaults to following OS prefers-reduced-motion). */
+  reducedMotionMode: ReducedMotionMode;
+  /** Optional user-preferred resting perch anchor ID. */
+  preferredPerchId: string | null;
   /** Whether Friday reacts to embedded YouTube / HTML5 media playback & volume. */
   mediaReactionsEnabled: boolean;
   /**
@@ -75,7 +88,7 @@ export interface BehaviorConfig {
   vfxEnabled: boolean;
   /** 0..1 intensity multiplier for VFX opacity/density. */
   vfxIntensity: number;
-  /** Whether synchronized mascot sound effects are enabled. */
+  /** Whether synchronized mascot sound effects are enabled (OFF by default). */
   soundEnabled: boolean;
   /** 0..1 master volume for Friday sound effects (default 0.36 = subtle companion level). */
   soundVolume: number;
@@ -86,15 +99,20 @@ export interface BehaviorConfig {
 export const DEFAULT_BEHAVIOR_CONFIG: BehaviorConfig = {
   skin: "memphis",
   reactionsEnabled: true,
+  visibilityMode: "always",
   idlePersonalityIntensity: 0.78,
-  movementIntensity: 0.85,
+  idleFrequency: 0.65,
+  movementIntensity: 0.8,
+  ambientPropsEnabled: true,
+  reducedMotionMode: "system",
+  preferredPerchId: null,
   mediaReactionsEnabled: true,
   loudVolumeThreshold: 82,
   moderateVolumeThreshold: 65,
   reactionCooldownMs: 6500,
   vfxEnabled: true,
   vfxIntensity: 0.85,
-  soundEnabled: true,
+  soundEnabled: false,
   soundVolume: 0.36,
   idleStagesSec: {
     contemplative: 20,
@@ -139,8 +157,25 @@ export function mergeBehaviorConfig(
   return {
     skin: patch.skin === "classic" || patch.skin === "memphis" ? patch.skin : base.skin,
     reactionsEnabled: typeof patch.reactionsEnabled === "boolean" ? patch.reactionsEnabled : base.reactionsEnabled,
+    visibilityMode:
+      patch.visibilityMode === "always" || patch.visibilityMode === "contextual" || patch.visibilityMode === "hidden"
+        ? patch.visibilityMode
+        : base.visibilityMode,
     idlePersonalityIntensity: clamp01(patch.idlePersonalityIntensity, base.idlePersonalityIntensity),
+    idleFrequency: clamp01(patch.idleFrequency, base.idleFrequency),
     movementIntensity: clamp01(patch.movementIntensity, base.movementIntensity),
+    ambientPropsEnabled:
+      typeof patch.ambientPropsEnabled === "boolean" ? patch.ambientPropsEnabled : base.ambientPropsEnabled,
+    reducedMotionMode:
+      patch.reducedMotionMode === "system" || patch.reducedMotionMode === "on" || patch.reducedMotionMode === "off"
+        ? patch.reducedMotionMode
+        : base.reducedMotionMode,
+    preferredPerchId:
+      patch.preferredPerchId === null
+        ? null
+        : typeof patch.preferredPerchId === "string" && patch.preferredPerchId.trim()
+          ? patch.preferredPerchId.trim().slice(0, 48)
+          : base.preferredPerchId,
     mediaReactionsEnabled:
       typeof patch.mediaReactionsEnabled === "boolean" ? patch.mediaReactionsEnabled : base.mediaReactionsEnabled,
     loudVolumeThreshold: clampPct(patch.loudVolumeThreshold, base.loudVolumeThreshold),
