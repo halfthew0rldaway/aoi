@@ -69,6 +69,10 @@ export function PrayerArcWidget({ now, settings }: PrayerArcWidgetProps) {
   const subuhNode = state.nodes[0];
   const maghribNode = state.nodes[3];
   const toggleSelect = (name: string) => setSelectedName((prev) => (prev === name ? null : name));
+  const activeIdx = focusedNode
+    ? state.nodes.findIndex((n) => n.name === focusedNode.name)
+    : state.nodes.findIndex((n) => n.status === "next");
+  const guideNode = focusedNode ?? state.nodes.find((n) => n.status === "next") ?? null;
 
   return (
     <div
@@ -151,8 +155,39 @@ export function PrayerArcWidget({ now, settings }: PrayerArcWidgetProps) {
         >
           {/* Shaded muted-indigo nocturnal trough fill below the horizon */}
           {nightFills.map((d, idx) => (
-            <path key={idx} className="fd-cel-night-fill" d={d} fill={state.nightFillHex} opacity="0.72" />
+            <path key={idx} className="fd-cel-night-fill" d={d} fill={state.nightFillHex} opacity="0.76" />
           ))}
+
+          {/* Subtle twinkling stars inside the nocturnal troughs */}
+          {!reduced && (
+            <g className="fd-cel-stars" aria-hidden="true">
+              <circle className="fd-cel-star s1" cx={x0 + 18} cy={horizonY + 12} r="0.95" fill="#e2e8f0" />
+              <circle className="fd-cel-star s2" cx={x0 + 46} cy={horizonY + 19} r="0.8" fill="#cbd5e1" />
+              <circle className="fd-cel-star s3" cx={x0 + 70} cy={horizonY + 8} r="0.75" fill="#f8fafc" />
+              <circle className="fd-cel-star s4" cx={x1 - 60} cy={horizonY + 9} r="0.85" fill="#cbd5e1" />
+              <circle className="fd-cel-star s5" cx={x1 - 36} cy={horizonY + 17} r="0.95" fill="#e2e8f0" />
+              <circle className="fd-cel-star s6" cx={x1 - 14} cy={horizonY + 12} r="0.7" fill="#f8fafc" />
+            </g>
+          )}
+
+          {/* Smooth sliding vertical guide line tracking hovered / selected / next prayer */}
+          {guideNode && (
+            <line
+              className="fd-cel-guide"
+              x1={0}
+              y1={4}
+              x2={0}
+              y2={height - 2}
+              stroke={state.accentHex}
+              strokeWidth="0.9"
+              strokeDasharray="2 2.5"
+              opacity={focusedNode ? 0.58 : 0.24}
+              style={{
+                transform: `translateX(${guideNode.x.toFixed(1)}px)`,
+                transition: reduced ? "none" : "transform 280ms cubic-bezier(0.22, 1.15, 0.36, 1), opacity 200ms ease",
+              }}
+            />
+          )}
 
           {/* Horizon baseline + crisp right arrowhead */}
           <line
@@ -203,22 +238,36 @@ export function PrayerArcWidget({ now, settings }: PrayerArcWidgetProps) {
             strokeLinecap="round"
           />
 
-          {/* Elapsed wave highlight with smooth draw-in */}
+          {/* Elapsed wave highlight with smooth draw-in + ambient flowing energy shimmer */}
           {elapsedWave && (
-            <path
-              className="fd-cel-arc-draw"
-              pathLength={1}
-              d={elapsedWave}
-              fill="none"
-              stroke={state.arcStrokeHex}
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              opacity={state.isNight ? 0.78 : 0.92}
-            />
+            <>
+              <path
+                className="fd-cel-arc-draw"
+                pathLength={1}
+                d={elapsedWave}
+                fill="none"
+                stroke={state.arcStrokeHex}
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                opacity={state.isNight ? 0.78 : 0.92}
+              />
+              {!reduced && (
+                <path
+                  className="fd-cel-arc-stream"
+                  pathLength={1}
+                  d={elapsedWave}
+                  fill="none"
+                  stroke="#e0f2fe"
+                  strokeWidth="1.4"
+                  strokeLinecap="round"
+                  opacity="0.72"
+                />
+              )}
+            </>
           )}
 
           {/* Interactive prayer marker nodes along the sine curve */}
-          {state.nodes.map((node) => {
+          {state.nodes.map((node, idx) => {
             const isNext = node.status === "next";
             const isCurrent = node.status === "current";
             const isSelected = selectedName === node.name;
@@ -234,11 +283,34 @@ export function PrayerArcWidget({ now, settings }: PrayerArcWidgetProps) {
               <g
                 key={node.name}
                 className="fd-cel-node-hit"
+                style={{ animationDelay: `${120 + idx * 55}ms` }}
                 onClick={() => toggleSelect(node.name)}
                 onMouseEnter={() => setHoveredName(node.name)}
                 onMouseLeave={() => setHoveredName(null)}
               >
                 <circle cx={node.x} cy={node.y} r="9" fill="transparent" />
+                {isNext && !reduced && (
+                  <>
+                    <circle
+                      className="fd-cel-radar r1"
+                      cx={node.x}
+                      cy={node.y}
+                      r="6"
+                      fill="none"
+                      stroke={state.accentHex}
+                      strokeWidth="1"
+                    />
+                    <circle
+                      className="fd-cel-radar r2"
+                      cx={node.x}
+                      cy={node.y}
+                      r="6"
+                      fill="none"
+                      stroke={state.accentHex}
+                      strokeWidth="0.8"
+                    />
+                  </>
+                )}
                 {(isNext || isSelected) && (
                   <circle
                     className={isNext ? "fd-cel-pulse" : undefined}
@@ -248,40 +320,48 @@ export function PrayerArcWidget({ now, settings }: PrayerArcWidgetProps) {
                     fill="none"
                     stroke={state.accentHex}
                     strokeWidth={isSelected ? "1.1" : "0.9"}
-                    opacity={isSelected ? 0.85 : 0.52}
+                    opacity={isSelected ? 0.85 : 0.56}
                   />
                 )}
                 <circle
                   cx={node.x}
                   cy={node.y}
-                  r={isNext || isHovered || isSelected ? 3.1 : isCurrent ? 2.6 : 2.1}
+                  r={isNext || isHovered || isSelected ? 3.2 : isCurrent ? 2.6 : 2.1}
                   fill={fill}
-                  style={{ transition: reduced ? "none" : "r 180ms cubic-bezier(0.34,1.56,0.64,1), fill 220ms ease" }}
+                  style={{ transition: reduced ? "none" : "r 200ms cubic-bezier(0.34,1.56,0.64,1), fill 220ms ease" }}
                 />
               </g>
             );
           })}
 
-          {/* Moon disc with real synodic phase terminator */}
+          {/* Moon disc with ambient silver glow + real synodic phase terminator */}
           <g
             style={{
               transform: `translate(${state.moonPoint.x.toFixed(1)}px, ${state.moonPoint.y.toFixed(1)}px)`,
-              transition: reduced ? "none" : "transform 480ms cubic-bezier(0.22, 1, 0.36, 1)",
+              transition: reduced ? "none" : "transform 520ms cubic-bezier(0.22, 1.15, 0.36, 1)",
             }}
-            opacity={state.moonBelowHorizon ? 0.72 : 1}
+            opacity={state.moonBelowHorizon ? 0.78 : 1}
           >
-            <circle r="5.5" fill="#1c2029" stroke="rgba(255,255,255,0.16)" strokeWidth="0.8" />
+            {!reduced && <circle className="fd-cel-moon-halo" r="8.2" fill="#dfd698" opacity="0.16" />}
+            <circle r="5.5" fill="#1c2029" stroke="rgba(255,255,255,0.18)" strokeWidth="0.8" />
             {moonLitPath && <path d={moonLitPath} fill="#dfd698" />}
           </g>
 
-          {/* Sun disc */}
+          {/* Sun disc with warm breathing corona */}
           <g
             style={{
               transform: `translate(${state.body.x.toFixed(1)}px, ${state.body.y.toFixed(1)}px)`,
-              transition: reduced ? "none" : "transform 480ms cubic-bezier(0.22, 1, 0.36, 1)",
+              transition: reduced ? "none" : "transform 520ms cubic-bezier(0.22, 1.15, 0.36, 1)",
             }}
           >
-            {!state.sunBelowHorizon && <circle className="fd-cel-sun-halo" r="9" fill={state.sunFillHex} opacity="0.18" />}
+            {!reduced && (
+              <circle
+                className="fd-cel-sun-halo"
+                r={state.sunBelowHorizon ? 8.2 : 10}
+                fill={state.sunBelowHorizon ? "#bc8962" : state.sunFillHex}
+                opacity={state.sunBelowHorizon ? 0.16 : 0.22}
+              />
+            )}
             <circle
               r={state.sunBelowHorizon ? 5.6 : 5.2}
               fill={state.sunBelowHorizon ? "#bc8962" : state.sunFillHex}
@@ -291,9 +371,18 @@ export function PrayerArcWidget({ now, settings }: PrayerArcWidgetProps) {
           </g>
         </svg>
 
-        {/* Crisp clickable 5-column prayer readout row aligned below the sine wave */}
+        {/* Crisp clickable 5-column prayer readout row with smooth gliding highlight pill */}
         <div className="fd-cel-labels fd-cel-labels-wave" role="list">
-          {state.nodes.map((node) => {
+          {activeIdx >= 0 && (
+            <span
+              className="fd-cel-glide-pill"
+              aria-hidden="true"
+              style={{
+                transform: `translate3d(${activeIdx * 100}%, 0, 0)`,
+              }}
+            />
+          )}
+          {state.nodes.map((node, idx) => {
             const isNext = node.status === "next";
             const isCurrent = node.status === "current";
             const isPast = node.status === "past";
@@ -304,6 +393,7 @@ export function PrayerArcWidget({ now, settings }: PrayerArcWidgetProps) {
                 type="button"
                 role="listitem"
                 aria-pressed={isSelected}
+                style={{ animationDelay: `${160 + idx * 45}ms` }}
                 className={`fd-cel-node-btn ${isNext ? "next" : isCurrent ? "current" : isPast ? "past" : ""} ${isSelected ? "selected" : ""}`}
                 onClick={() => toggleSelect(node.name)}
                 onMouseEnter={() => setHoveredName(node.name)}

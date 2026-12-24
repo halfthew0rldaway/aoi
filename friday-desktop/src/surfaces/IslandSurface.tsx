@@ -3100,7 +3100,11 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                   <span className="fd-notch-date">
                     {clock.date.replace(/^[A-Za-z]+,\s*/, "").replace(/\s+\d{4}$/, "")}
                   </span>
-                  <strong className="fd-notch-time">{clock.time}</strong>
+                  <strong className="fd-notch-time">
+                    {clock.time.split(":")[0]}
+                    <span className="fd-clock-colon">:</span>
+                    {clock.time.split(":")[1] ?? ""}
+                  </strong>
                 </div>
               )}
 

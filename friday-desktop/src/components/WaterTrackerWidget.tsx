@@ -186,6 +186,29 @@ export function WaterTrackerWidget({
                   </g>
                 )}
               </g>
+
+              {/* Rising micro-bubbles inside the liquid */}
+              {!reduced && (fillHeight >= 18 || isOverflowing) && (
+                <g className={`fd-liq-bubbles ${isOverflowing ? "fast" : ""}`} aria-hidden="true">
+                  <circle className="fd-liq-bub b1" cx="24" cy="86" r="1.4" fill="#e0f2fe" />
+                  <circle className="fd-liq-bub b2" cx="44" cy="90" r="1.8" fill="#bae6fd" />
+                  <circle className="fd-liq-bub b3" cx="35" cy="84" r="1.1" fill="#e0f2fe" />
+                  <circle className="fd-liq-bub b4" cx="50" cy="80" r="1.3" fill="#e0f2fe" />
+                  <circle className="fd-liq-bub b5" cx="20" cy="78" r="1.2" fill="#bae6fd" />
+                </g>
+              )}
+
+              {/* Subtle diagonal glass sheen sweep */}
+              {!reduced && (
+                <rect
+                  className="fd-liq-glass-sheen"
+                  x="-30"
+                  y="0"
+                  width="18"
+                  height="110"
+                  fill="rgba(255,255,255,0.14)"
+                />
+              )}
             </g>
 
             {/* Unclipped overflowing ("luber") meniscus & continuous liquid rivulets pouring down outer walls! */}
