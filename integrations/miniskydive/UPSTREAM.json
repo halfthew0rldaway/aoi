@@ -1,0 +1,29 @@
+{
+  "upstream_repo": "https://github.com/MiG-NJU/MiniSkydive",
+  "version": "0.2.1",
+  "commit_sha": "5af59114a045eaf00a5e9eb833d0c68c8e67af04",
+  "commit_summary": "Merge pull request #84 from MiG-NJU/fix/local-server-guard-and-vad-fallback",
+  "license": "Apache-2.0",
+  "embedded_in_repo": false,
+  "integration_mode": "managed_loopback_sidecar_and_adapter",
+  "local_patches": [],
+  "notes": [
+    "Upstream repo is NOT vendored into git to avoid 248 unrelated files (macOS/Android/MuJoCo/arena assets).",
+    "Clone upstream separately to integrations/miniskydive/upstream/ (gitignored) or install via pip when enabling the feature flags.",
+    "Upstream has NO wake-word engine, NO TTS, NO Indonesian ASR model (SenseVoice covers zh/en/ja/ko/yue), and NO HTTP login token on 127.0.0.1:8790."
+  ],
+  "required_optional_deps_for_daemon": [
+    "starlette>=0.37",
+    "uvicorn>=0.29",
+    "sherpa-onnx>=1.10"
+  ],
+  "already_present_system_python_deps": [
+    "httpx",
+    "numpy",
+    "onnxruntime",
+    "pillow",
+    "pydantic",
+    "sounddevice",
+    "websockets"
+  ]
+}

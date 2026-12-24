@@ -657,6 +657,38 @@ export const desktopBridge = {
     }),
   voiceSttSetProfile: (profile: string) =>
     invokeSafe<void>("voice_stt_set_profile", { profile }, undefined),
+  voiceDaemonHealth: () =>
+    invokeSafe<{
+      reachable: boolean;
+      state: string;
+      micOpen: boolean;
+      kwsReady: boolean;
+      asrReady: boolean;
+      ttsPrimary: string;
+      wakeEnabled: boolean;
+      micEnabled: boolean;
+    }>("voice_daemon_health", undefined, {
+      reachable: false,
+      state: "unavailable",
+      micOpen: false,
+      kwsReady: false,
+      asrReady: false,
+      ttsPrimary: "none",
+      wakeEnabled: false,
+      micEnabled: false,
+    }),
+  voiceDaemonDevices: () =>
+    invokeSafe<
+      Array<{ index: number; name: string; channels: number; sampleRate: number; isDefault: boolean }>
+    >("voice_daemon_devices", undefined, []),
+  voiceDaemonCommand: (path: string, body?: Record<string, unknown>) =>
+    invokeSafe<Record<string, unknown>>("voice_daemon_command", { path, body: body ?? {} }, {}),
+  voiceDaemonTts: (text: string, voiceId?: string, rate?: number) =>
+    invokeSafe<string | null>("voice_daemon_tts", { text, voiceId: voiceId ?? null, rate: rate ?? null }, null),
+  voiceDaemonSetStream: (enabled: boolean) =>
+    invokeSafe<void>("voice_daemon_set_stream", { enabled }, undefined),
+  listenVoiceDaemonEvent: (cb: (evt: Record<string, unknown>) => void) =>
+    desktopBridge.listen<Record<string, unknown>>("voice-daemon-event", cb),
   voiceSttTranscribe: (
     audioInput: number[] | string,
     opts?: { lang?: string; hotwords?: string; prompt?: string; isPartial?: boolean },

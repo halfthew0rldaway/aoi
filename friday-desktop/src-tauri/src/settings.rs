@@ -201,6 +201,8 @@ pub struct DesktopSettings {
     pub wake_word_enabled: bool,
     #[serde(default = "default_wake_phrase")]
     pub wake_phrase: String,
+    #[serde(default = "default_wake_sensitivity")]
+    pub wake_sensitivity: f32,
     #[serde(default = "default_voice_id")]
     pub voice_id: String,
     #[serde(default = "default_auto")]
@@ -229,6 +231,12 @@ pub struct DesktopSettings {
     pub voice_custom_vocab: String,
     #[serde(default)]
     pub voice_diagnostics: bool,
+    #[serde(default)]
+    pub voice_miniskydive_enabled: bool,
+    #[serde(default)]
+    pub voice_miniskydive_computer_use: bool,
+    #[serde(default = "default_true")]
+    pub voice_barge_in_enabled: bool,
     // Persistent overlay & Game Mode settings
     #[serde(default)]
     pub notch_locked: bool,
@@ -482,7 +490,10 @@ fn default_clipboard_max() -> usize {
     25
 }
 fn default_wake_phrase() -> String {
-    "hey friday".to_string()
+    "friday".to_string()
+}
+fn default_wake_sensitivity() -> f32 {
+    0.65
 }
 fn default_voice_id() -> String {
     "en-US-AvaMultilingualNeural".to_string()
@@ -626,6 +637,7 @@ impl Default for DesktopSettings {
             voice_enabled: true,
             wake_word_enabled: false,
             wake_phrase: default_wake_phrase(),
+            wake_sensitivity: default_wake_sensitivity(),
             voice_id: default_voice_id(),
             voice_lang: default_auto(),
             voice_rate: default_voice_rate(),
@@ -640,6 +652,9 @@ impl Default for DesktopSettings {
             voice_noise_suppression: true,
             voice_custom_vocab: String::new(),
             voice_diagnostics: false,
+            voice_miniskydive_enabled: false,
+            voice_miniskydive_computer_use: false,
+            voice_barge_in_enabled: true,
             game_mode_enabled: true,
             game_mode_auto_detect: true,
             game_mode_manual: false,

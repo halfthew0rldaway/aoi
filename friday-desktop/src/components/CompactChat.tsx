@@ -446,6 +446,19 @@ export function CompactChat({
       }
 
       try {
+        if (routed.capabilityId === "local.adjust_volume") {
+          const [curVol] = await desktopBridge.getSystemVolume();
+          const next = Math.max(0, Math.min(100, Math.round(curVol + routed.delta)));
+          await desktopBridge.setSystemVolume(next);
+          setToolBadge(null);
+          onExpressionChange?.("happy");
+          playFridaySfx("confirm_soft", settings.soundEnabled, settings.soundVolume);
+          setMessages((prev) => [
+            ...prev,
+            { role: "assistant", content: `Volume ${routed.delta > 0 ? "increased" : "decreased"} to ${next}%.` },
+          ]);
+          return;
+        }
         const res =
           routed.capabilityId === "local.launch_app"
             ? await desktopBridge.localLaunchApp(routed.query, routed.folderArg)

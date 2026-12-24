@@ -32,6 +32,13 @@ import {
   extractSpeakableSentences,
   normalizeForSpeech,
 } from "./speechNormalizer";
+import {
+  DEFAULT_MINISKYDIVE_FLAGS,
+  mapVoiceSnapshotToNotchState,
+  SpeculativeTurnCoordinator,
+  type MiniSkydiveDesktopFlags,
+  type NotchInteractionState,
+} from "./miniskydiveAdapter";
 import type { DesktopSettings, FridayExpression } from "../types";
 
 export { encodePcm16Wav };
@@ -164,6 +171,8 @@ function previewSpeculativeIntent(text: string): string | null {
       return `Ready: Open ${routed.query}`;
     case "local.set_volume":
       return `Ready: Volume ${routed.level}%`;
+    case "local.adjust_volume":
+      return routed.delta > 0 ? `Ready: Volume +${routed.delta}%` : `Ready: Volume ${routed.delta}%`;
     case "local.set_mute":
       return routed.muted ? "Ready: Mute audio" : "Ready: Unmute audio";
     case "local.device_metrics":
@@ -197,6 +206,8 @@ export function formatActionLabel(routed: ReturnType<typeof classifyIntent>): st
       return `Open folder ${routed.folder}`;
     case "local.set_volume":
       return `Set volume to ${routed.level}%`;
+    case "local.adjust_volume":
+      return routed.delta > 0 ? `Increase volume (+${routed.delta}%)` : `Decrease volume (${routed.delta}%)`;
     case "local.set_mute":
       return routed.muted ? "Mute system audio" : "Unmute system audio";
     case "local.device_metrics":
@@ -326,6 +337,29 @@ export class FridayVoiceController {
   private turnAbort: AbortController | null = null;
   private streamGuard: ActionStreamGuard | null = null;
   private unlistenChat: (() => void) | null = null;
+  private unlistenDaemon: (() => void) | null = null;
+  private daemonActive = false;
+  private miniSkydiveFlags: MiniSkydiveDesktopFlags = { ...DEFAULT_MINISKYDIVE_FLAGS };
+  private speculativeCoord = new SpeculativeTurnCoordinator();
+
+  public setMiniSkydiveFlags(patch: Partial<MiniSkydiveDesktopFlags>): void {
+    this.miniSkydiveFlags = { ...this.miniSkydiveFlags, ...patch };
+    if (!this.miniSkydiveFlags.enabled) {
+      this.speculativeCoord.interrupt();
+    }
+  }
+
+  public getMiniSkydiveFlags(): MiniSkydiveDesktopFlags {
+    return { ...this.miniSkydiveFlags };
+  }
+
+  public getNotchInteractionState(opts?: {
+    micUnavailable?: boolean;
+    connectionUnavailable?: boolean;
+    observing?: boolean;
+  }): NotchInteractionState {
+    return mapVoiceSnapshotToNotchState(this.snapshot, opts);
+  }
 
   constructor(settings: DesktopSettings) {
     this.settings = settings;
@@ -337,7 +371,22 @@ export class FridayVoiceController {
 
   public updateSettings(next: DesktopSettings): void {
     const profileChanged = next.voiceSttProfile !== this.settings.voiceSttProfile;
+    const daemonCfgChanged =
+      next.voiceMiniskydiveEnabled !== this.settings.voiceMiniskydiveEnabled ||
+      next.wakeWordEnabled !== this.settings.wakeWordEnabled ||
+      next.wakePhrase !== this.settings.wakePhrase ||
+      next.wakeSensitivity !== this.settings.wakeSensitivity ||
+      next.voiceMicDeviceId !== this.settings.voiceMicDeviceId ||
+      next.voiceBargeInEnabled !== this.settings.voiceBargeInEnabled ||
+      next.permissions.microphone !== this.settings.permissions.microphone;
     this.settings = next;
+    this.setMiniSkydiveFlags({
+      enabled: Boolean(next.voiceMiniskydiveEnabled),
+      voiceEnabled: Boolean(next.voiceMiniskydiveEnabled),
+      wakewordEnabled: Boolean(next.voiceMiniskydiveEnabled && next.wakeWordEnabled),
+      computerUseEnabled: Boolean(next.voiceMiniskydiveEnabled && next.voiceMiniskydiveComputerUse),
+      notchEnabled: Boolean(next.voiceMiniskydiveEnabled),
+    });
     if (next.voiceMode !== undefined) {
       const normalized = normalizeVoiceMode(next.voiceMode);
       if (normalized !== this.voiceMode) {
@@ -346,6 +395,9 @@ export class FridayVoiceController {
     }
     if (profileChanged && next.voiceSttProfile) {
       void desktopBridge.voiceSttSetProfile(next.voiceSttProfile);
+    }
+    if (daemonCfgChanged) {
+      this.syncWakeListener();
     }
   }
 
@@ -555,6 +607,9 @@ export class FridayVoiceController {
     this.streamChunker.reset();
     this.ttsQueue = [];
     this.ttsPlaying = false;
+    if (this.daemonActive) {
+      void desktopBridge.voiceDaemonCommand("/control/speaking", { speaking: false });
+    }
     if (this.currentAudio) {
       const audio = this.currentAudio;
       this.currentAudio = null;
@@ -586,6 +641,13 @@ export class FridayVoiceController {
     this.clearIdleReturnTimer();
     this.streamGuard?.cancel("interrupted");
     this.streamGuard = null;
+    this.speculativeCoord.interrupt();
+    if (this.miniSkydiveFlags.enabled && this.settings.aoiBaseUrl) {
+      void desktopBridge.aoiPost("/api/integrations/miniskydive/control/stop", {}).catch(() => {});
+    }
+    if (this.daemonActive) {
+      void desktopBridge.voiceDaemonCommand("/control/emergency-stop", {});
+    }
     this.activeReqId = null;
     this.partialInFlight = false;
     this.stopTtsPlayback();
@@ -639,6 +701,13 @@ export class FridayVoiceController {
     }
     this.streamGuard?.cancel(_source);
     this.streamGuard = null;
+    this.speculativeCoord.interrupt();
+    if (this.miniSkydiveFlags.enabled && this.settings.aoiBaseUrl) {
+      void desktopBridge.aoiPost("/api/integrations/miniskydive/emergency-stop", {}).catch(() => {});
+    }
+    if (this.daemonActive) {
+      void desktopBridge.voiceDaemonCommand("/control/emergency-stop", {});
+    }
     this.activeReqId = null;
     this.pendingConfirmationToken = null;
     this.pendingPosClarification = false;
@@ -1028,6 +1097,15 @@ export class FridayVoiceController {
     if (routed.capabilityId === "local.set_volume") {
       await desktopBridge.setSystemVolume(routed.level);
       return { ok: true, reply: `Volume set to ${routed.level}%.` };
+    }
+    if (routed.capabilityId === "local.adjust_volume") {
+      const [curVol] = await desktopBridge.getSystemVolume();
+      const next = Math.max(0, Math.min(100, Math.round(curVol + routed.delta)));
+      await desktopBridge.setSystemVolume(next);
+      return {
+        ok: true,
+        reply: `${routed.delta > 0 ? "Volume increased" : "Volume decreased"} to ${next}%.`,
+      };
     }
     if (routed.capabilityId === "local.set_mute") {
       await desktopBridge.setSystemMute(routed.muted);
@@ -1940,6 +2018,9 @@ export class FridayVoiceController {
 
   private async pumpTtsQueue(): Promise<void> {
     this.ttsPlaying = true;
+    if (this.daemonActive) {
+      void desktopBridge.voiceDaemonCommand("/control/speaking", { speaking: true });
+    }
     let lastGen = this.generation;
     let prevChunkEndedAt: number | null = null;
     while (this.ttsQueue.length > 0) {
@@ -1980,6 +2061,9 @@ export class FridayVoiceController {
       prevChunkEndedAt = performance.now();
     }
     this.ttsPlaying = false;
+    if (this.daemonActive) {
+      void desktopBridge.voiceDaemonCommand("/control/speaking", { speaking: false });
+    }
     if (!this.activeReqId && lastGen === this.generation) {
       if (this.turnClock && this.pendingClockRoute) {
         this.turnClock.mark("speechComplete");
@@ -2113,11 +2197,174 @@ export class FridayVoiceController {
     });
   }
 
+  private handleDaemonEvent(evt: Record<string, unknown>): void {
+    const type = String(evt.type || "");
+    if (!type || type === "keepalive") return;
+    if (type === "connected" || type === "mic_ready" || type === "mic_recovered") {
+      this.emit({
+        wakeActive: Boolean(this.settings.wakeWordEnabled && this.settings.permissions.microphone),
+        errorText: this.snapshot.state === "error" ? null : this.snapshot.errorText,
+        state: this.snapshot.state === "error" ? "idle" : this.snapshot.state,
+      });
+      return;
+    }
+    if (type === "daemon_unavailable") {
+      if (this.settings.voiceMiniskydiveEnabled && this.settings.wakeWordEnabled) {
+        this.emit({
+          wakeActive: false,
+          engineUsed: "daemon_unavailable",
+        });
+      }
+      return;
+    }
+    if (type === "mic_unavailable") {
+      this.emit({
+        wakeActive: false,
+        state: "error",
+        errorText: "Microphone unavailable — reconnect device or check Settings.",
+        micLevel: 0,
+      });
+      return;
+    }
+    if (type === "mic_level") {
+      this.emit({ micLevel: Number(evt.level ?? 0) });
+      return;
+    }
+    if (type === "wake_detected") {
+      this.clearIdleReturnTimer();
+      this.stopTtsPlayback();
+      this.generation += 1;
+      this.speculativeCoord.resetTurn();
+      this.emit({
+        state: "wake_detected",
+        partialTranscript: "",
+        stableTranscript: "",
+        provisionalTranscript: "",
+        finalTranscript: "",
+        responseText: "",
+        errorText: null,
+        detectedLanguage: "en",
+        engineUsed: "sherpa_onnx_kws",
+        lastLatencyMs: typeof evt.detect_ms === "number" ? Math.round(evt.detect_ms) : null,
+      });
+      soundManager.playEvent("ui.click", this.settings);
+      return;
+    }
+    if (type === "listening") {
+      this.emit({ state: "listening", errorText: null });
+      return;
+    }
+    if (type === "partial_transcription") {
+      const text = String(evt.text || "");
+      if (!text) return;
+      const stab = stabilizePartialTranscript(this.snapshot.partialTranscript, text);
+      this.emit({
+        state: "speech_detected",
+        partialTranscript: text,
+        stableTranscript: stab.stableText,
+        provisionalTranscript: stab.provisionalText,
+        detectedLanguage: "en",
+        engineUsed: "sherpa_onnx_en",
+        preparedIntentLabel: previewSpeculativeIntent(text),
+      });
+      return;
+    }
+    if (type === "final_transcription") {
+      const text = String(evt.text || "").trim();
+      if (!text) return;
+      const decision = this.speculativeCoord.handleUtterance(text, {
+        flags: this.miniSkydiveFlags,
+        isPartial: false,
+      });
+      if (decision.action === "supersede" && decision.command) {
+        this.emit({
+          state: "interrupted",
+          responseText: `Switching from ${decision.cancelledTarget || "previous"} to ${decision.command.target}.`,
+        });
+        const cmdText =
+          decision.command.verb === "open_app"
+            ? `open ${decision.command.target}`
+            : decision.command.verb === "open_url"
+              ? `open ${decision.command.target}`
+              : text;
+        void this.handleTranscript(cmdText);
+        return;
+      }
+      void this.handleTranscript(text);
+      return;
+    }
+    if (type === "barge_in") {
+      this.generation += 1;
+      this.stopTtsPlayback();
+      this.speculativeCoord.interrupt();
+      this.emit({
+        state: "interrupted",
+        partialTranscript: "",
+        responseText: "",
+        errorText: null,
+        micLevel: 0,
+      });
+      return;
+    }
+    if (type === "listen_timeout") {
+      if (this.snapshot.state === "listening" || this.snapshot.state === "wake_detected") {
+        this.emit({ state: "idle", micLevel: 0, partialTranscript: "" });
+      }
+      return;
+    }
+    if (type === "interrupted") {
+      this.emit({ state: "interrupted", micLevel: 0, partialTranscript: "" });
+      this.scheduleReturnToIdle(900, this.generation);
+    }
+  }
+
   public syncWakeListener(): void {
-    // Wake word is intentionally push-to-talk or local VAD-triggered; no broken cloud WebSpeech spin-loop.
+    const wantsDaemon = Boolean(
+      this.settings.voiceMiniskydiveEnabled &&
+        this.settings.wakeWordEnabled &&
+        this.settings.permissions.microphone,
+    );
+    if (!wantsDaemon) {
+      if (this.daemonActive) {
+        this.daemonActive = false;
+        void desktopBridge.voiceDaemonCommand("/config", { wake_enabled: false });
+        void desktopBridge.voiceDaemonSetStream(false);
+        this.unlistenDaemon?.();
+        this.unlistenDaemon = null;
+      }
+      if (this.snapshot.wakeActive) {
+        this.emit({ wakeActive: false });
+      }
+      return;
+    }
+
+    this.daemonActive = true;
+    if (!this.unlistenDaemon) {
+      void desktopBridge
+        .listenVoiceDaemonEvent((evt) => this.handleDaemonEvent(evt))
+        .then((fn) => {
+          this.unlistenDaemon = fn;
+        });
+    }
+    void desktopBridge.voiceDaemonSetStream(true);
+    void desktopBridge.voiceDaemonCommand("/config", {
+      wake_enabled: true,
+      mic_enabled: this.settings.permissions.microphone,
+      wake_phrase: this.settings.wakePhrase || "friday",
+      sensitivity: this.settings.wakeSensitivity ?? 0.65,
+      barge_in_enabled: this.settings.voiceBargeInEnabled !== false,
+      mic_device: this.settings.voiceMicDeviceId || null,
+      voice_id: this.settings.voiceId || "en-US-EmmaMultilingualNeural",
+    });
   }
 
   public dispose(): void {
+    if (this.daemonActive) {
+      this.daemonActive = false;
+      void desktopBridge.voiceDaemonSetStream(false);
+      this.unlistenDaemon?.();
+      this.unlistenDaemon = null;
+    }
     this.interrupt(false);
     this.unlistenChat?.();
   }

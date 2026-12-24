@@ -306,6 +306,16 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
   const [appMsg, setAppMsg] = React.useState<string | null>(null);
   const [micDevices, setMicDevices] = React.useState<MicDeviceInfo[]>([]);
   const [sttHealth, setSttHealth] = React.useState<SttHealthStatus | null>(null);
+  const [daemonHealth, setDaemonHealth] = React.useState<{
+    reachable: boolean;
+    state: string;
+    micOpen: boolean;
+    kwsReady: boolean;
+    asrReady: boolean;
+    ttsPrimary: string;
+    wakeEnabled: boolean;
+    micEnabled: boolean;
+  } | null>(null);
   const [clockStats, setClockStats] = React.useState<SixClockAggregateStats>(() => voiceClockStore.getStats());
   const [overlayState, setOverlayState] = React.useState<OverlayPolicyState | null>(null);
   const [gpuStatus, setGpuStatus] = React.useState<GpuResourceStatus | null>(null);
@@ -319,6 +329,7 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
   const loadVoiceMeta = React.useCallback(() => {
     void listAudioInputDevices().then(setMicDevices).catch(() => {});
     void desktopBridge.voiceSttHealth().then(setSttHealth).catch(() => {});
+    void desktopBridge.voiceDaemonHealth().then(setDaemonHealth).catch(() => {});
     setClockStats(voiceClockStore.getStats());
   }, []);
 
@@ -1200,13 +1211,67 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
               <div className="fd-sw-row">
                 <div>
                   <div className="fd-sw-row-title">Wake phrase</div>
-                  <div className="fd-sw-row-sub">Say this phrase to wake Friday hands-free</div>
+                  <div className="fd-sw-row-sub">Say this English phrase to wake Friday hands-free</div>
                 </div>
                 <input
                   className="fd-input"
                   style={{ width: 140 }}
-                  value={settings.wakePhrase ?? "hey friday"}
+                  value={settings.wakePhrase ?? "friday"}
                   onChange={(e) => patch({ wakePhrase: e.target.value })}
+                />
+              </div>
+              <div className="fd-sw-row">
+                <div>
+                  <div className="fd-sw-row-title">Acoustic wake engine (MiniSkydive)</div>
+                  <div className="fd-sw-row-sub">
+                    Local Sherpa-ONNX wake word + streaming English ASR · reversible feature flag
+                    {daemonHealth?.reachable
+                      ? ` · Daemon online (KWS ${daemonHealth.kwsReady ? "ready" : "missing"}, ASR ${daemonHealth.asrReady ? "ready" : "missing"}, Mic ${daemonHealth.micOpen ? "active" : "released"})`
+                      : " · Daemon offline"}
+                  </div>
+                </div>
+                <Toggle
+                  checked={Boolean(settings.voiceMiniskydiveEnabled)}
+                  onChange={(v) => patch({ voiceMiniskydiveEnabled: v })}
+                  ariaLabel="Acoustic wake engine"
+                />
+              </div>
+              <div className="fd-sw-row">
+                <div>
+                  <div className="fd-sw-row-title">Wake sensitivity</div>
+                  <div className="fd-sw-row-sub">Higher values trigger easier (0.20–0.95) · current {(settings.wakeSensitivity ?? 0.65).toFixed(2)}</div>
+                </div>
+                <input
+                  type="range"
+                  min={0.2}
+                  max={0.95}
+                  step={0.05}
+                  style={{ width: 130 }}
+                  value={settings.wakeSensitivity ?? 0.65}
+                  onChange={(e) => patch({ wakeSensitivity: Number(e.target.value) })}
+                  aria-label="Wake sensitivity"
+                />
+              </div>
+              <div className="fd-sw-row">
+                <div>
+                  <div className="fd-sw-row-title">Full-duplex barge-in</div>
+                  <div className="fd-sw-row-sub">Interrupt Friday immediately by speaking while TTS plays</div>
+                </div>
+                <Toggle
+                  checked={settings.voiceBargeInEnabled !== false}
+                  onChange={(v) => patch({ voiceBargeInEnabled: v })}
+                  ariaLabel="Full-duplex barge-in"
+                />
+              </div>
+              <div className="fd-sw-row">
+                <div>
+                  <div className="fd-sw-row-title">MiniSkydive computer-use</div>
+                  <div className="fd-sw-row-sub">Allow AOI-authorized GUI tasks via local sidecar (default off)</div>
+                </div>
+                <Toggle
+                  checked={Boolean(settings.voiceMiniskydiveComputerUse)}
+                  onChange={(v) => patch({ voiceMiniskydiveComputerUse: v })}
+                  ariaLabel="MiniSkydive computer-use"
                 />
               </div>
             </div>
