@@ -2467,20 +2467,11 @@ textarea {
 }
 
 .fd-island-shell.floating[data-adaptive-mode="desktop"],
-.fd-island-shell.floating[data-adaptive-mode="idle"] {
-  border-color: rgba(255, 255, 255, 0.10);
-}
-
-.fd-island-shell.floating[data-adaptive-mode="focus"] {
-  border-color: rgba(76, 166, 120, 0.38);
-}
-
-.fd-island-shell.floating[data-adaptive-mode="gaming"] {
-  border-color: rgba(217, 137, 82, 0.38);
-}
-
+.fd-island-shell.floating[data-adaptive-mode="idle"],
+.fd-island-shell.floating[data-adaptive-mode="focus"],
+.fd-island-shell.floating[data-adaptive-mode="gaming"],
 .fd-island-shell.floating[data-adaptive-mode="media"] {
-  border-color: rgba(136, 150, 200, 0.30);
+  border-color: rgba(255, 255, 255, 0.08);
 }
 
 .fd-island-shell.floating.dock-ready {
@@ -4913,20 +4904,11 @@ textarea {
 
 /* ── Adaptive Context Modes, Restrained Utility Strip & Icon Navigation ─── */
 
-.fd-island-shell[data-adaptive-mode] {
-  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
-}
-
-.fd-island-shell[data-adaptive-mode="focus"] {
-  border-bottom-color: rgba(76, 166, 120, 0.42);
-}
-
-.fd-island-shell[data-adaptive-mode="gaming"] {
-  border-bottom-color: rgba(217, 137, 82, 0.42);
-}
-
+.fd-island-shell[data-adaptive-mode],
+.fd-island-shell[data-adaptive-mode="focus"],
+.fd-island-shell[data-adaptive-mode="gaming"],
 .fd-island-shell[data-adaptive-mode="media"] {
-  border-bottom-color: rgba(136, 150, 200, 0.34);
+  border-bottom: none;
 }
 
 .fd-island-shell.anim-minimal {
@@ -5503,10 +5485,10 @@ textarea {
 }
 
 .fd-idle-focus-sliver {
-  width: 28px;
-  height: 3px;
+  width: 24px;
+  height: 2px;
   border-radius: 999px;
-  background: var(--fd-mode-accent, #4ca678);
+  background: #3a3f4b;
 }
 
 /* ── Personal Activity Intelligence (Compact Notch + Settings History) ──── */
