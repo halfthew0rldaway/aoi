@@ -5,6 +5,7 @@ import {
   buildMoonPhasePath,
   CELESTIAL_VIEWBOX,
   computeCelestialState,
+  computeDailyPrayerSchedule,
   computeMoonPhase,
   evalHorizonArc,
   PRAYER_SCHEDULE_WIB,
@@ -47,6 +48,26 @@ describe("celestial prayer sine-wave & lunar helpers", () => {
     expect(moon.illuminationPct).toBeLessThanOrEqual(100);
     expect(buildMoonPhasePath(0.25).startsWith("M ")).toBe(true);
     expect(buildMoonPhasePath(0)).toBe("");
+  });
+
+  it("computes real Kemenag solar times per Indonesian city and timezone", () => {
+    const day = at(12, 0);
+    const bekasi = computeDailyPrayerSchedule(day, "Bekasi", 0);
+    const surabaya = computeDailyPrayerSchedule(day, "Surabaya", 0);
+    const makassar = computeDailyPrayerSchedule(day, "Makassar", 0);
+    expect(bekasi.city.tzLabel).toBe("WIB");
+    expect(makassar.city.tzLabel).toBe("WITA");
+    // Bekasi Dec 24 Kemenag RI rough window: Subuh ~04:10-04:22, Dzuhur ~11:46-11:58, Maghrib ~17:58-18:10
+    expect(bekasi.items[0].totalMin).toBeGreaterThanOrEqual(248);
+    expect(bekasi.items[0].totalMin).toBeLessThanOrEqual(264);
+    expect(bekasi.items[1].totalMin).toBeGreaterThanOrEqual(704);
+    expect(bekasi.items[1].totalMin).toBeLessThanOrEqual(720);
+    expect(bekasi.items[3].totalMin).toBeGreaterThanOrEqual(1075);
+    expect(bekasi.items[3].totalMin).toBeLessThanOrEqual(1092);
+    // Surabaya is ~5.8° east of Bekasi -> Dzuhur occurs ~23 min earlier in WIB
+    expect(surabaya.items[1].totalMin).toBeLessThan(bekasi.items[1].totalMin - 15);
+    // Unknown city falls back cleanly to Bekasi
+    expect(computeDailyPrayerSchedule(day, "Atlantis", 0).city.name).toBe("Bekasi");
   });
 
   it("transitions phases accurately across dawn, midday, sunset, and night", () => {

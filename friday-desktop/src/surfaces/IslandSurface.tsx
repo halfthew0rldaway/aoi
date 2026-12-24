@@ -50,8 +50,9 @@ import {
   SuggestionThrottle,
 } from "../lib/adaptiveContext";
 import { desktopBridge } from "../lib/bridge";
-import { computeCelestialState } from "../lib/celestial";
+import { computeCelestialState, computeDailyPrayerSchedule } from "../lib/celestial";
 import { GreetingStateMachine, getLocalDateKey } from "../lib/greetingMachine";
+import { buildAoiCaptureRequest } from "../lib/quickCapture";
 import { getTotalWaterMl, loadWaterLedger, saveWaterLedger } from "../lib/waterLedger";
 import { isIslandExpanded, transitionIslandState, type IslandState } from "../lib/islandMachine";
 import {
@@ -63,6 +64,7 @@ import {
   MOTION_TIMING,
 } from "../lib/motionController";
 import {
+  dispatchFridayNotification,
   NotificationQueue,
   notificationHistory,
   shouldPreemptActiveNotification,
@@ -214,8 +216,118 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
   const prevVoiceStateRef = React.useRef<string>("idle");
   const prevIdleRef = React.useRef<boolean>(false);
   const prevVpsOnlineRef = React.useRef<boolean | null>(null);
+  const activeFocusMetaRef = React.useRef<{ active: boolean; label: string }>({ active: false, label: "" });
+  const captureFlushBusyRef = React.useRef(false);
   const onUpdateSettingsRef = React.useRef(onUpdateSettings);
   onUpdateSettingsRef.current = onUpdateSettings;
+
+  // Flush queued offline Quick Captures automatically when connectivity returns
+  const flushPendingCaptures = React.useCallback(async () => {
+    if (captureFlushBusyRef.current) return;
+    captureFlushBusyRef.current = true;
+    try {
+      const list = await desktopBridge.listQuickCaptures();
+      const pending = list.filter((i) => i.syncStatus !== "synced").slice(0, 8);
+      for (const item of pending) {
+        const req = buildAoiCaptureRequest(item);
+        try {
+          const res = await desktopBridge.aoiPost<Record<string, unknown>>(req.endpoint, req.body);
+          const remoteId =
+            typeof res?.id === "string"
+              ? res.id
+              : typeof (res?.reminder as { id?: string } | undefined)?.id === "string"
+                ? (res.reminder as { id: string }).id
+                : typeof (res?.task as { id?: string } | undefined)?.id === "string"
+                  ? (res.task as { id: string }).id
+                  : null;
+          await desktopBridge.markQuickCaptureSync(item.id, true, remoteId, null);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "AOI unreachable";
+          await desktopBridge.markQuickCaptureSync(item.id, false, null, msg);
+          break; // stop on first failure until next reconnect
+        }
+      }
+    } catch {
+      // ignore offline error
+    } finally {
+      captureFlushBusyRef.current = false;
+    }
+  }, []);
+
+  // Always-mounted offline Prayer reminder scheduler (persisted per-day Set + 2-min catch-up window)
+  React.useEffect(() => {
+    const STORE_KEY = "friday_fired_prayers_v1";
+    const loadFired = (todayKey: string): Set<string> => {
+      try {
+        const raw = JSON.parse(localStorage.getItem(STORE_KEY) || "{}");
+        if (raw && raw.date === todayKey && Array.isArray(raw.keys)) {
+          return new Set<string>(raw.keys.map(String));
+        }
+      } catch {}
+      return new Set<string>();
+    };
+    const saveFired = (todayKey: string, set: Set<string>) => {
+      try {
+        localStorage.setItem(STORE_KEY, JSON.stringify({ date: todayKey, keys: Array.from(set).slice(-32) }));
+      } catch {}
+    };
+    const checkPrayer = () => {
+      const s = latestSettingsRef.current;
+      if (!s.prayerReminderAtTime && !s.prayerReminderBefore10m) return;
+      const now = new Date();
+      const todayKey = getLocalDateKey(now);
+      const fired = loadFired(todayKey);
+      const curMin = now.getHours() * 60 + now.getMinutes();
+      const { city, items } = computeDailyPrayerSchedule(now, s.prayerCity, s.prayerShiftMin || 0);
+      let changed = false;
+      for (const p of items) {
+        const keyAt = `at-${p.name}-${todayKey}`;
+        const keyPre = `pre-${p.name}-${todayKey}`;
+        // 2-minute catch-up window handles timer drift or brief PC sleep/wake
+        if (s.prayerReminderAtTime && curMin >= p.totalMin && curMin <= p.totalMin + 2 && !fired.has(keyAt)) {
+          fired.add(keyAt);
+          changed = true;
+          dispatchFridayNotification({
+            source: "prayer",
+            category: "prayer_time",
+            title: `${p.name} time`,
+            body: `${p.time} ${city.tzLabel} · ${city.name}`,
+            priority: "high",
+            dedupKey: keyAt,
+            targetTab: "prayer",
+          });
+          if (s.prayerSound) playFridaySfx("greeting_chime", true, s.soundVolume);
+          if (s.prayerPauseMedia) {
+            void desktopBridge.getNativeMedia().then((m) => {
+              if (m.playing) void desktopBridge.sendMediaCommand("play_pause");
+            });
+          }
+        } else if (
+          s.prayerReminderBefore10m &&
+          curMin >= p.totalMin - 10 &&
+          curMin <= p.totalMin - 8 &&
+          !fired.has(keyPre)
+        ) {
+          fired.add(keyPre);
+          changed = true;
+          dispatchFridayNotification({
+            source: "prayer",
+            category: "prayer_upcoming",
+            title: `${p.name} in 10m`,
+            body: `${p.time} ${city.tzLabel} · ${city.name}`,
+            priority: "normal",
+            dedupKey: keyPre,
+            targetTab: "prayer",
+          });
+          if (s.prayerSound) playFridaySfx("confirm_soft", true, s.soundVolume);
+        }
+      }
+      if (changed) saveFired(todayKey, fired);
+    };
+    checkPrayer();
+    const id = window.setInterval(checkPrayer, 20_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const mascotVisibility = getMascotVisibility(settings);
 
@@ -897,6 +1009,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
             emitMascotReaction("friday.offline");
           } else if (prevVpsOnlineRef.current === false && p.online) {
             emitMascotReaction("friday.reconnected");
+            void flushPendingCaptures();
           }
           prevVpsOnlineRef.current = Boolean(p.online);
         })
@@ -1126,9 +1239,13 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
         } catch {}
 
         try {
-          const cel = computeCelestialState(new Date(), latestSettingsRef.current.prayerShiftMin || 0);
+          const cel = computeCelestialState(
+            new Date(),
+            latestSettingsRef.current.prayerShiftMin || 0,
+            latestSettingsRef.current.prayerCity,
+          );
           modules.prayer = {
-            city: latestSettingsRef.current.prayerCity || "Bekasi",
+            city: cel.cityLabel,
             phase: cel.phase,
             phaseLabel: cel.phaseLabel,
             nextPrayer: cel.next.name,
@@ -1139,6 +1256,9 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
           };
           capabilities.push("prayer.schedule");
         } catch {}
+        if (activeFocusMetaRef.current.active) {
+          modules.focus = { active: true, label: activeFocusMetaRef.current.label };
+        }
 
         // Shelf & Clipboard METADATA ONLY (never raw clipboard text or file bytes!)
         if (settings.permissions.fileShelf) {
@@ -1384,9 +1504,14 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
               endsAtMs: typeof res.active.ends_at_ms === "number" ? res.active.ends_at_ms : null,
               remainingSec: Number(res.active.remaining_sec ?? 0),
             };
+            activeFocusMetaRef.current = {
+              active: res.active.status === "running",
+              label: activeFocusMeta.title,
+            };
             renderFocusPill();
           } else if (activeFocusMeta !== null) {
             activeFocusMeta = null;
+            activeFocusMetaRef.current = { active: false, label: "" };
             setLiveActivity(null);
           }
         })
@@ -1400,6 +1525,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
     const onOnline = () => {
       if (settings.hudWifi) showToast("Wi-Fi Connected", false);
       emitMascotReaction("friday.reconnected");
+      void flushPendingCaptures();
     };
     const onOffline = () => {
       if (settings.hudWifi) showToast("Network Offline", false);

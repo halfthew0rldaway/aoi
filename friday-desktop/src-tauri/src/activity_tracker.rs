@@ -7,7 +7,6 @@
 //! - Idle & minimized windows never count as active usage
 //! - Idempotent event/session IDs, crash/restart reconciliation, retention pruning
 
-use crate::activity_classifier::ActivityCategory;
 use crate::app_identity::{AppIdentityMapping, AppIdentityResolver, ResolvedAppIdentity};
 use crate::settings::DesktopSettings;
 use crate::win_native::{ForegroundActivitySnapshot, ForegroundKind};
@@ -1725,10 +1724,6 @@ impl ActivityTracker {
     pub fn prune_retention(&self, retention_days: u32) {
         let guard = self.inner.lock().unwrap();
         guard.prune_older_than_days(retention_days, now_epoch_ms());
-    }
-
-    pub fn get_mappings_clone(&self) -> Vec<AppIdentityMapping> {
-        self.inner.lock().unwrap().mappings.clone()
     }
 
     pub fn flush_now(&self) {

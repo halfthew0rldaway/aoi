@@ -49,4 +49,14 @@ describe("waterLedger", () => {
     const ms = getHydrationMilestones(1200, 2400);
     expect(ms.map((m) => m.reached)).toEqual([true, true, false, false]);
   });
+
+  it("retains overflow intake in archivedMl when more than 24 drinks are logged", () => {
+    let ledger = resetWaterLedger("2026-12-24");
+    for (let i = 0; i < 30; i++) {
+      ledger = addWaterEntry(ledger, 100, new Date(2026, 11, 24, 8, i, 0));
+    }
+    expect(ledger.entries).toHaveLength(24);
+    expect(ledger.archivedMl).toBe(600);
+    expect(getTotalWaterMl(ledger)).toBe(3000);
+  });
 });

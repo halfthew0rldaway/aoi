@@ -3,6 +3,7 @@ import { Bell, BellOff, Droplets, History, Plus, RotateCcw, Trash2, Undo2, X } f
 import {
   clampDrinkMl,
   getHydrationMilestones,
+  getTotalWaterMl,
   type WaterLedgerState,
 } from "../lib/waterLedger";
 import type { DesktopSettings } from "../types";
@@ -42,7 +43,7 @@ export function WaterTrackerWidget({
 
   const bottle = settings.waterBottleMl || 250;
   const goal = Math.max(250, settings.waterGoalMl);
-  const waterMl = ledger.entries.reduce((sum, x) => sum + x.ml, 0);
+  const waterMl = getTotalWaterMl(ledger);
   const pct = Math.min(100, Math.round((waterMl / goal) * 100));
   const remainingMl = Math.max(0, goal - waterMl);
   const milestones = getHydrationMilestones(waterMl, goal);

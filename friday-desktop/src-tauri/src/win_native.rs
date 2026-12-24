@@ -292,6 +292,7 @@ pub struct ForegroundEnvironment {
 pub struct ForegroundActivitySnapshot {
     pub env: ForegroundEnvironment,
     pub exe_path: String,
+    #[allow(dead_code)]
     pub pid: u32,
     pub minimized: bool,
     pub idle_sec: u64,

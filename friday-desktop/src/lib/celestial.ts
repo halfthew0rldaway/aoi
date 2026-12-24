@@ -1,7 +1,7 @@
 /**
- * Pure solar/lunar horizon sine-wave geometry & real synodic moon phase helpers
- * for the Friday Island Prayer widget.
- * Preserves the existing WIB prayer schedule verbatim — never invents prayer times.
+ * Offline Kemenag RI solar-equation prayer calculator, full 24h sine-wave horizon geometry,
+ * and real synodic moon phase helpers for the Friday Island Prayer widget.
+ * Zero network dependency — supports Indonesian cities across WIB/WITA/WIT accurately.
  */
 
 export type CelestialPhase = "dawn" | "morning" | "midday" | "afternoon" | "sunset" | "night";
@@ -12,6 +12,14 @@ export interface PrayerScheduleItem {
   name: string;
   time: string;
   totalMin: number;
+}
+
+export interface PrayerCityCoords {
+  name: string;
+  lat: number;
+  lon: number;
+  tzHours: number;
+  tzLabel: "WIB" | "WITA" | "WIT";
 }
 
 export interface ArcPoint {
@@ -37,6 +45,8 @@ export interface CelestialState {
   phase: CelestialPhase;
   phaseLabel: string;
   isNight: boolean;
+  cityLabel: string;
+  tzLabel: "WIB" | "WITA" | "WIT";
   progress: number; // 0..1 normalized 24h solar position on sine wave
   body: ArcPoint;
   sunBelowHorizon: boolean;
@@ -53,7 +63,7 @@ export interface CelestialState {
   nightFillHex: string;
 }
 
-/** Existing canonical WIB prayer schedule source (kept intact verbatim). */
+/** Legacy baseline kept exported for reference/fallback compatibility. */
 export const PRAYER_SCHEDULE_WIB = [
   { name: "Subuh", time: "04:15" },
   { name: "Dzuhur", time: "11:51" },
@@ -61,6 +71,125 @@ export const PRAYER_SCHEDULE_WIB = [
   { name: "Maghrib", time: "18:04" },
   { name: "Isya", time: "19:19" },
 ] as const;
+
+export const PRAYER_CITIES: Record<string, PrayerCityCoords> = {
+  bekasi: { name: "Bekasi", lat: -6.2383, lon: 106.9756, tzHours: 7, tzLabel: "WIB" },
+  jakarta: { name: "Jakarta", lat: -6.2088, lon: 106.8456, tzHours: 7, tzLabel: "WIB" },
+  bogor: { name: "Bogor", lat: -6.5971, lon: 106.806, tzHours: 7, tzLabel: "WIB" },
+  depok: { name: "Depok", lat: -6.4025, lon: 106.7942, tzHours: 7, tzLabel: "WIB" },
+  tangerang: { name: "Tangerang", lat: -6.1783, lon: 106.6319, tzHours: 7, tzLabel: "WIB" },
+  cikarang: { name: "Cikarang", lat: -6.2833, lon: 107.1525, tzHours: 7, tzLabel: "WIB" },
+  bandung: { name: "Bandung", lat: -6.9175, lon: 107.6191, tzHours: 7, tzLabel: "WIB" },
+  semarang: { name: "Semarang", lat: -6.9667, lon: 110.4167, tzHours: 7, tzLabel: "WIB" },
+  yogyakarta: { name: "Yogyakarta", lat: -7.7956, lon: 110.3695, tzHours: 7, tzLabel: "WIB" },
+  surabaya: { name: "Surabaya", lat: -7.2575, lon: 112.7521, tzHours: 7, tzLabel: "WIB" },
+  malang: { name: "Malang", lat: -7.9666, lon: 112.6326, tzHours: 7, tzLabel: "WIB" },
+  medan: { name: "Medan", lat: 3.5952, lon: 98.6722, tzHours: 7, tzLabel: "WIB" },
+  palembang: { name: "Palembang", lat: -2.9761, lon: 104.7754, tzHours: 7, tzLabel: "WIB" },
+  padang: { name: "Padang", lat: -0.9471, lon: 100.4172, tzHours: 7, tzLabel: "WIB" },
+  batam: { name: "Batam", lat: 1.0456, lon: 104.0305, tzHours: 7, tzLabel: "WIB" },
+  pontianak: { name: "Pontianak", lat: -0.0263, lon: 109.3425, tzHours: 7, tzLabel: "WIB" },
+  makassar: { name: "Makassar", lat: -5.1477, lon: 119.4327, tzHours: 8, tzLabel: "WITA" },
+  balikpapan: { name: "Balikpapan", lat: -1.2379, lon: 116.8529, tzHours: 8, tzLabel: "WITA" },
+  banjarmasin: { name: "Banjarmasin", lat: -3.3194, lon: 114.5908, tzHours: 8, tzLabel: "WITA" },
+  denpasar: { name: "Denpasar", lat: -8.6705, lon: 115.2126, tzHours: 8, tzLabel: "WITA" },
+  bali: { name: "Bali", lat: -8.6705, lon: 115.2126, tzHours: 8, tzLabel: "WITA" },
+  manado: { name: "Manado", lat: 1.4748, lon: 124.8421, tzHours: 8, tzLabel: "WITA" },
+  jayapura: { name: "Jayapura", lat: -2.5916, lon: 140.669, tzHours: 9, tzLabel: "WIT" },
+};
+
+export function resolvePrayerCity(city?: string): PrayerCityCoords {
+  const key = (city || "").trim().toLowerCase();
+  if (key && PRAYER_CITIES[key]) return PRAYER_CITIES[key];
+  for (const [k, coords] of Object.entries(PRAYER_CITIES)) {
+    if (key && key.includes(k)) return coords;
+  }
+  return PRAYER_CITIES.bekasi;
+}
+
+const DEG = Math.PI / 180;
+const RAD = 180 / Math.PI;
+
+function fixAngle(a: number): number {
+  return ((a % 360) + 360) % 360;
+}
+
+function fixHour(h: number): number {
+  return ((h % 24) + 24) % 24;
+}
+
+function julianDate(year: number, month: number, day: number): number {
+  let y = year;
+  let m = month;
+  if (m <= 2) {
+    y -= 1;
+    m += 12;
+  }
+  const A = Math.floor(y / 100);
+  const B = 2 - A + Math.floor(A / 4);
+  return Math.floor(365.25 * (y + 4716)) + Math.floor(30.6001 * (m + 1)) + day + B - 1524.5;
+}
+
+function sunPosition(jd: number): { declDeg: number; eqtHours: number } {
+  const D = jd - 2451545.0;
+  const g = fixAngle(357.529 + 0.98560028 * D);
+  const q = fixAngle(280.459 + 0.98564736 * D);
+  const L = fixAngle(q + 1.915 * Math.sin(g * DEG) + 0.02 * Math.sin(2 * g * DEG));
+  const e = 23.439 - 0.00000036 * D;
+  const RA = Math.atan2(Math.cos(e * DEG) * Math.sin(L * DEG), Math.cos(L * DEG)) * RAD / 15;
+  const eqtHours = q / 15 - fixHour(RA);
+  const declDeg = Math.asin(Math.sin(e * DEG) * Math.sin(L * DEG)) * RAD;
+  return { declDeg, eqtHours };
+}
+
+function hourAngleHours(latDeg: number, declDeg: number, altDeg: number): number {
+  const num = Math.sin(altDeg * DEG) - Math.sin(latDeg * DEG) * Math.sin(declDeg * DEG);
+  const den = Math.cos(latDeg * DEG) * Math.cos(declDeg * DEG);
+  const ratio = Math.max(-1, Math.min(1, num / den));
+  return (Math.acos(ratio) * RAD) / 15;
+}
+
+function fmtMinutes(totalMinRaw: number): { time: string; totalMin: number } {
+  const totalMin = ((Math.round(totalMinRaw) % 1440) + 1440) % 1440;
+  const hh = String(Math.floor(totalMin / 60)).padStart(2, "0");
+  const mm = String(totalMin % 60).padStart(2, "0");
+  return { time: `${hh}:${mm}`, totalMin };
+}
+
+/**
+ * Deterministic Kemenag RI solar-equation prayer calculation (zero external API).
+ * Angles: Subuh -20°, Maghrib -0.833°, Isya -18°, Ashar Shafi'i shadow=1, +2m ihtiyat.
+ */
+export function computeDailyPrayerSchedule(
+  date: Date,
+  city?: string,
+  shiftMin = 0,
+): { city: PrayerCityCoords; items: PrayerScheduleItem[] } {
+  const coords = resolvePrayerCity(city);
+  const jd = julianDate(date.getFullYear(), date.getMonth() + 1, date.getDate()) - coords.lon / (15 * 24);
+  const { declDeg, eqtHours } = sunPosition(jd);
+
+  // Solar noon in local clock hours
+  const transitHours = 12 + coords.tzHours - coords.lon / 15 - eqtHours;
+  const fajrDelta = hourAngleHours(coords.lat, declDeg, -20.0);
+  const maghribDelta = hourAngleHours(coords.lat, declDeg, -0.833);
+  const ishaDelta = hourAngleHours(coords.lat, declDeg, -18.0);
+  const asrAltDeg = Math.atan(1 / (1 + Math.tan(Math.abs(coords.lat - declDeg) * DEG))) * RAD;
+  const asrDelta = hourAngleHours(coords.lat, declDeg, asrAltDeg);
+
+  const ihtiyatMin = 2;
+  const raw: Array<[string, number]> = [
+    ["Subuh", (transitHours - fajrDelta) * 60 + ihtiyatMin + shiftMin],
+    ["Dzuhur", transitHours * 60 + ihtiyatMin + shiftMin],
+    ["Ashar", (transitHours + asrDelta) * 60 + ihtiyatMin + shiftMin],
+    ["Maghrib", (transitHours + maghribDelta) * 60 + ihtiyatMin + shiftMin],
+    ["Isya", (transitHours + ishaDelta) * 60 + ihtiyatMin + shiftMin],
+  ];
+  return {
+    city: coords,
+    items: raw.map(([name, m]) => ({ name, ...fmtMinutes(m) })),
+  };
+}
 
 /** Fixed geometric bounds for the full 24h sine-wave horizon diagram. */
 export const CELESTIAL_VIEWBOX = {
@@ -72,16 +201,6 @@ export const CELESTIAL_VIEWBOX = {
   amp: 29,
 } as const;
 
-/**
- * Prayer anchors mapped onto the canonical cosine horizon curve:
- * - t=0.00 (00:00): bottom night trough (below horizon)
- * - t=0.25 (Subuh): rising horizon crossing
- * - t=0.50 (Dzuhur): upper solar noon crest
- * - t=0.64 (Ashar): afternoon descent
- * - t=0.75 (Maghrib): setting horizon crossing
- * - t=0.87 (Isya): post-dusk night descent
- * - t=1.00 (24:00): bottom night trough
- */
 const ANCHOR_T = [0.25, 0.5, 0.64, 0.75, 0.87] as const;
 
 const PHASE_PALETTE: Record<
@@ -116,20 +235,15 @@ export function computeMoonPhase(date: Date): MoonPhaseInfo {
   return { phase01, illuminationPct, name, isWaxing };
 }
 
-/**
- * Generates an SVG path for the illuminated portion of a moon disc centered at (0, 0) with radius r.
- */
 export function buildMoonPhasePath(phase01: number, r = 5.2): string {
   const p = ((phase01 % 1) + 1) % 1;
-  if (p < 0.02 || p > 0.98) return ""; // New moon
+  if (p < 0.02 || p > 0.98) return "";
   if (p > 0.48 && p < 0.52) {
-    return `M 0 ${-r} A ${r} ${r} 0 1 1 0 ${r} A ${r} ${r} 0 1 1 0 ${-r} Z`; // Full moon
+    return `M 0 ${-r} A ${r} ${r} 0 1 1 0 ${r} A ${r} ${r} 0 1 1 0 ${-r} Z`;
   }
   const waxing = p < 0.5;
-  // Terminator horizontal ellipse radius scales with |cos(2πp)|
   const rx = Math.max(0.05, Math.abs(Math.cos(2 * Math.PI * p)) * r);
   const outerSweep = waxing ? 1 : 0;
-  // When crescent (<0.25 or >0.75), inner arc bows toward lit side; when gibbous, bows away
   const isCrescent = p < 0.25 || p > 0.75;
   const innerSweep = waxing ? (isCrescent ? 0 : 1) : isCrescent ? 1 : 0;
   return [
@@ -140,21 +254,22 @@ export function buildMoonPhasePath(phase01: number, r = 5.2): string {
   ].join(" ");
 }
 
-export function shiftPrayerSchedule(shiftMin = 0): PrayerScheduleItem[] {
+export function shiftPrayerSchedule(shiftMin = 0, city?: string, date?: Date): PrayerScheduleItem[] {
+  if (city || date) {
+    return computeDailyPrayerSchedule(date || new Date(), city, shiftMin).items;
+  }
   return PRAYER_SCHEDULE_WIB.map((p) => {
     const [hh, mm] = p.time.split(":").map(Number);
-    const shifted = (((hh * 60 + mm + shiftMin) % 1440) + 1440) % 1440;
-    const sh = String(Math.floor(shifted / 60)).padStart(2, "0");
-    const sm = String(shifted % 60).padStart(2, "0");
-    return { name: p.name, time: `${sh}:${sm}`, totalMin: shifted };
+    return { name: p.name, ...fmtMinutes(hh * 60 + mm + shiftMin) };
   });
 }
 
 export function computeNextPrayerCountdown(
   now: Date,
   shiftMin = 0,
+  city?: string,
 ): PrayerScheduleItem & { countdown: string } {
-  const schedule = shiftPrayerSchedule(shiftMin);
+  const { items: schedule } = computeDailyPrayerSchedule(now, city, shiftMin);
   const curSec = now.getHours() * 3600 + now.getMinutes() * 60 + now.getSeconds();
   for (const p of schedule) {
     const targetSec = p.totalMin * 60;
@@ -174,10 +289,6 @@ export function computeNextPrayerCountdown(
   };
 }
 
-/**
- * Full 24-hour cosine horizon curve:
- * t=0 trough -> t=0.25 rising crossing -> t=0.50 peak -> t=0.75 setting crossing -> t=1 trough.
- */
 export function evalHorizonArc(t: number): ArcPoint {
   const clamped = Math.max(0, Math.min(1, t));
   const { x0, x1, horizonY, amp } = CELESTIAL_VIEWBOX;
@@ -187,7 +298,6 @@ export function evalHorizonArc(t: number): ArcPoint {
   };
 }
 
-/** Returns SVG stroke path for the full sine wave or a prefix from 0..endT. */
 export function buildArcPath(endT = 1, steps = 64): string {
   const clamped = Math.max(0, Math.min(1, endT));
   if (clamped <= 0) return "";
@@ -200,10 +310,6 @@ export function buildArcPath(endT = 1, steps = 64): string {
   return parts.join(" ");
 }
 
-/**
- * Builds closed polygon SVG paths for the shaded nocturnal area between the horizon line
- * and the sine wave wherever the curve sits below the horizon (elapsed up to `endT`).
- */
 export function buildBelowHorizonFillPaths(endT: number, steps = 64): string[] {
   const clamped = Math.max(0, Math.min(1, endT));
   if (clamped <= 0) return [];
@@ -229,7 +335,6 @@ export function buildBelowHorizonFillPaths(endT: number, steps = 64): string[] {
   return paths;
 }
 
-/** Maps current local minute (0..1440) smoothly onto the 24h prayer-anchored sine curve. */
 export function interpolateCurveT(curMin: number, schedule: PrayerScheduleItem[]): number {
   const m = ((curMin % 1440) + 1440) % 1440;
   if (schedule.length < 5) return m / 1440;
@@ -268,9 +373,9 @@ export function resolveCelestialPhase(curMin: number, schedule: PrayerScheduleIt
   return "sunset";
 }
 
-export function computeCelestialState(now: Date, shiftMin = 0): CelestialState {
-  const schedule = shiftPrayerSchedule(shiftMin);
-  const next = computeNextPrayerCountdown(now, shiftMin);
+export function computeCelestialState(now: Date, shiftMin = 0, city?: string): CelestialState {
+  const { city: coords, items: schedule } = computeDailyPrayerSchedule(now, city, shiftMin);
+  const next = computeNextPrayerCountdown(now, shiftMin, city);
   const curMin = now.getHours() * 60 + now.getMinutes() + now.getSeconds() / 60;
   const phase = resolveCelestialPhase(curMin, schedule);
   const meta = PHASE_PALETTE[phase];
@@ -278,7 +383,6 @@ export function computeCelestialState(now: Date, shiftMin = 0): CelestialState {
   const body = evalHorizonArc(progress);
   const sunBelowHorizon = progress < 0.25 || progress > 0.75;
 
-  // Real synodic lunar phase + physically grounded angular offset from the Sun
   const moon = computeMoonPhase(now);
   const moonT = (((progress - moon.phase01) % 1) + 1) % 1;
   const moonPoint = evalHorizonArc(moonT);
@@ -309,6 +413,8 @@ export function computeCelestialState(now: Date, shiftMin = 0): CelestialState {
     phase,
     phaseLabel: meta.label,
     isNight: meta.isNight,
+    cityLabel: coords.name,
+    tzLabel: coords.tzLabel,
     progress,
     body,
     sunBelowHorizon,

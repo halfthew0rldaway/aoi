@@ -57,7 +57,7 @@ import {
 } from "../lib/notificationBus";
 import { playFridaySfx, soundManager } from "../lib/sfx";
 import { formatMhz, formatSessionDuration, getTempSeverity } from "../lib/gamingProfiles";
-import { computeNextPrayerCountdown, shiftPrayerSchedule } from "../lib/celestial";
+import { computeNextPrayerCountdown } from "../lib/celestial";
 import { getLocalDateKey } from "../lib/greetingMachine";
 import {
   addWaterEntry,
@@ -671,70 +671,13 @@ export function MiniApps({
     return () => window.clearInterval(id);
   }, [settings.waterReminders, waterMl, settings.waterGoalMl, settings.soundEnabled, settings.soundVolume]);
 
-  // ── 7. Prayer (live shift + reminders + optional pause media) ────────────
+  // ── 7. Prayer display clock (alert scheduler lives in always-mounted IslandSurface!) ──
   const [nowTick, setNowTick] = React.useState(() => new Date());
-  const firedPrayerKeyRef = React.useRef<string>("");
 
   React.useEffect(() => {
-    const checkPrayer = () => {
-      const now = new Date();
-      setNowTick(now);
-      const curMin = now.getHours() * 60 + now.getMinutes();
-      const schedule = shiftPrayerSchedule(settings.prayerShiftMin || 0);
-      for (const p of schedule) {
-        const keyAt = `at-${p.name}-${now.toDateString()}`;
-        const keyPre = `pre-${p.name}-${now.toDateString()}`;
-        if (settings.prayerReminderAtTime && curMin === p.totalMin && firedPrayerKeyRef.current !== keyAt) {
-          firedPrayerKeyRef.current = keyAt;
-          dispatchFridayNotification({
-            source: "prayer",
-            category: "prayer_time",
-            title: `${p.name} time`,
-            body: `${p.time} WIB · ${settings.prayerCity}`,
-            priority: "high",
-            dedupKey: keyAt,
-            targetTab: "prayer",
-          });
-          if (settings.prayerSound) {
-            playFridaySfx("greeting_chime", true, settings.soundVolume);
-          }
-          if (settings.prayerPauseMedia) {
-            void desktopBridge.getNativeMedia().then((m) => {
-              if (m.playing) void desktopBridge.sendMediaCommand("play_pause");
-            });
-          }
-        } else if (
-          settings.prayerReminderBefore10m &&
-          curMin === p.totalMin - 10 &&
-          firedPrayerKeyRef.current !== keyPre
-        ) {
-          firedPrayerKeyRef.current = keyPre;
-          dispatchFridayNotification({
-            source: "prayer",
-            category: "prayer_upcoming",
-            title: `${p.name} in 10m`,
-            body: `${p.time} WIB · ${settings.prayerCity}`,
-            priority: "normal",
-            dedupKey: keyPre,
-            targetTab: "prayer",
-          });
-          if (settings.prayerSound) {
-            playFridaySfx("confirm_soft", true, settings.soundVolume);
-          }
-        }
-      }
-    };
-    const id = window.setInterval(checkPrayer, 20000);
+    const id = window.setInterval(() => setNowTick(new Date()), 20_000);
     return () => window.clearInterval(id);
-  }, [
-    settings.prayerShiftMin,
-    settings.prayerReminderAtTime,
-    settings.prayerReminderBefore10m,
-    settings.prayerSound,
-    settings.prayerPauseMedia,
-    settings.prayerCity,
-    settings.soundVolume,
-  ]);
+  }, []);
 
   // ── 8. Shelf: AOI Beam SEND / DROP ONLY (never pulls items from website) ─
   const [sentBeam, setSentBeam] = React.useState<ShelfItem[]>([]);
@@ -884,7 +827,7 @@ export function MiniApps({
     const shortDate = today.toLocaleDateString("en-US", { month: "short", day: "numeric" });
     const weekday = today.toLocaleDateString("en-US", { weekday: "long" });
     const pendingCount = todos.filter((t) => !t.done).length;
-    const nextPrayer = computeNextPrayerCountdown(nowTick, settings.prayerShiftMin || 0);
+    const nextPrayer = computeNextPrayerCountdown(nowTick, settings.prayerShiftMin || 0, settings.prayerCity);
     const waterPct = Math.min(100, Math.round((waterMl / Math.max(250, settings.waterGoalMl)) * 100));
 
     const renderWidgetCard = (kind: string, key: string) => {

@@ -33,8 +33,8 @@ function PhaseIcon({ name, size = 11 }: { name: string; size?: number }) {
 export function PrayerArcWidget({ now, settings }: PrayerArcWidgetProps) {
   const [hoveredName, setHoveredName] = React.useState<string | null>(null);
   const state = React.useMemo(
-    () => computeCelestialState(now, settings.prayerShiftMin || 0),
-    [now, settings.prayerShiftMin],
+    () => computeCelestialState(now, settings.prayerShiftMin || 0, settings.prayerCity),
+    [now, settings.prayerShiftMin, settings.prayerCity],
   );
 
   const fullWave = React.useMemo(() => buildArcPath(1, 72), []);
@@ -103,7 +103,7 @@ export function PrayerArcWidget({ now, settings }: PrayerArcWidgetProps) {
           <span className="fd-cel-moon-chip" title={`Moon illumination ${state.moon.illuminationPct}%`}>
             {state.moon.name} · {state.moon.illuminationPct}%
           </span>
-          <span className="fd-cel-tz">WIB</span>
+          <span className="fd-cel-tz">{state.tzLabel}</span>
         </div>
       </div>
 

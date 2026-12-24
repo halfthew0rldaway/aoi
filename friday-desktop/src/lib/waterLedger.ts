@@ -14,6 +14,7 @@ export interface WaterLogEntry {
 export interface WaterLedgerState {
   date: string; // local YYYY-MM-DD
   entries: WaterLogEntry[];
+  archivedMl?: number; // overflow intake beyond MAX_WATER_ENTRIES so total never shrinks!
   updatedAt?: number; // epoch ms for deterministic LWW sync
 }
 
@@ -23,7 +24,8 @@ export const MIN_DRINK_ML = 25;
 export const MAX_DRINK_ML = 2000;
 
 export function getTotalWaterMl(ledger: WaterLedgerState): number {
-  return ledger.entries.reduce((sum, entry) => sum + Math.max(0, Number(entry.ml) || 0), 0);
+  const listed = ledger.entries.reduce((sum, entry) => sum + Math.max(0, Number(entry.ml) || 0), 0);
+  return Math.max(0, Number(ledger.archivedMl) || 0) + listed;
 }
 
 export function clampDrinkMl(raw: number): number | null {
@@ -50,11 +52,11 @@ export function normalizeWaterLedger(raw: unknown, todayKey = getLocalDateKey())
   }
 
   if (typeof raw === "object") {
-    const obj = raw as { date?: unknown; entries?: unknown; updatedAt?: unknown };
+    const obj = raw as { date?: unknown; entries?: unknown; archivedMl?: unknown; updatedAt?: unknown };
     const storedDate = typeof obj.date === "string" ? obj.date : "";
     // Automatic local-day reset when calendar rolls past midnight!
     if (storedDate !== todayKey) {
-      return { date: todayKey, entries: [], updatedAt: 0 };
+      return { date: todayKey, entries: [], archivedMl: 0, updatedAt: 0 };
     }
     const arr = Array.isArray(obj.entries) ? obj.entries : [];
     const entries = arr
@@ -65,8 +67,9 @@ export function normalizeWaterLedger(raw: unknown, todayKey = getLocalDateKey())
         ml: Math.round(Number(x.ml)),
         time: String(x.time || ""),
       }));
+    const archivedMl = typeof obj.archivedMl === "number" && Number.isFinite(obj.archivedMl) ? Math.max(0, Math.round(obj.archivedMl)) : 0;
     const updatedAt = typeof obj.updatedAt === "number" && Number.isFinite(obj.updatedAt) ? obj.updatedAt : 0;
-    return { date: todayKey, entries, updatedAt };
+    return { date: todayKey, entries, archivedMl, updatedAt };
   }
 
   return { date: todayKey, entries: [] };
@@ -104,9 +107,14 @@ export function addWaterEntry(
     ml: clamped,
     time: now.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
   };
+  const combined = [nextEntry, ...baseEntries];
+  const kept = combined.slice(0, MAX_WATER_ENTRIES);
+  const overflowMl = combined.slice(MAX_WATER_ENTRIES).reduce((s, e) => s + e.ml, 0);
+  const prevArchived = ledger.date === todayKey ? Math.max(0, Number(ledger.archivedMl) || 0) : 0;
   return {
     date: todayKey,
-    entries: [nextEntry, ...baseEntries].slice(0, MAX_WATER_ENTRIES),
+    entries: kept,
+    archivedMl: prevArchived + overflowMl,
     updatedAt: now.getTime(),
   };
 }
@@ -116,10 +124,11 @@ export function removeWaterEntry(
   id: string,
   todayKey = getLocalDateKey(),
 ): WaterLedgerState {
-  if (ledger.date !== todayKey) return { date: todayKey, entries: [], updatedAt: Date.now() };
+  if (ledger.date !== todayKey) return { date: todayKey, entries: [], archivedMl: 0, updatedAt: Date.now() };
   return {
     date: todayKey,
     entries: ledger.entries.filter((e) => e.id !== id),
+    archivedMl: ledger.archivedMl || 0,
     updatedAt: Date.now(),
   };
 }
@@ -129,17 +138,17 @@ export function undoLastWaterEntry(
   todayKey = getLocalDateKey(),
 ): { next: WaterLedgerState; removed: WaterLogEntry | null } {
   if (ledger.date !== todayKey || ledger.entries.length === 0) {
-    return { next: { date: todayKey, entries: [], updatedAt: Date.now() }, removed: null };
+    return { next: { date: todayKey, entries: [], archivedMl: ledger.date === todayKey ? ledger.archivedMl || 0 : 0, updatedAt: Date.now() }, removed: null };
   }
   const [removed, ...rest] = ledger.entries;
   return {
-    next: { date: todayKey, entries: rest, updatedAt: Date.now() },
+    next: { date: todayKey, entries: rest, archivedMl: ledger.archivedMl || 0, updatedAt: Date.now() },
     removed,
   };
 }
 
 export function resetWaterLedger(todayKey = getLocalDateKey()): WaterLedgerState {
-  return { date: todayKey, entries: [], updatedAt: Date.now() };
+  return { date: todayKey, entries: [], archivedMl: 0, updatedAt: Date.now() };
 }
 
 export function getHydrationMilestones(totalMl: number, goalMl: number): Array<{ pct: number; reached: boolean }> {
