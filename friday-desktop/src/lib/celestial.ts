@@ -1,6 +1,7 @@
 /**
- * Pure solar/lunar horizon geometry & day-phase helpers for the Prayer widget.
- * Uses the existing WIB prayer schedule verbatim — never invents or replaces times.
+ * Pure solar/lunar horizon sine-wave geometry & real synodic moon phase helpers
+ * for the Friday Island Prayer widget.
+ * Preserves the existing WIB prayer schedule verbatim — never invents prayer times.
  */
 
 export type CelestialPhase = "dawn" | "morning" | "midday" | "afternoon" | "sunset" | "night";
@@ -19,23 +20,37 @@ export interface ArcPoint {
 }
 
 export interface PrayerArcNode extends PrayerScheduleItem {
-  t: number; // normalized 0..1 along the horizon curve
+  t: number; // normalized 0..1 along the 24h sine wave
   x: number;
   y: number;
   status: PrayerPointStatus;
+}
+
+export interface MoonPhaseInfo {
+  phase01: number; // 0 = new moon, 0.25 = first quarter, 0.5 = full, 0.75 = last quarter
+  illuminationPct: number;
+  name: string;
+  isWaxing: boolean;
 }
 
 export interface CelestialState {
   phase: CelestialPhase;
   phaseLabel: string;
   isNight: boolean;
-  progress: number; // 0..1 along solar arc (day) or lunar arc (night)
+  progress: number; // 0..1 normalized 24h solar position on sine wave
   body: ArcPoint;
+  sunBelowHorizon: boolean;
+  moon: MoonPhaseInfo;
+  moonT: number; // 0..1 normalized moon position on the same horizon curve
+  moonPoint: ArcPoint;
+  moonBelowHorizon: boolean;
   nodes: PrayerArcNode[];
   currentName: string | null;
   next: PrayerScheduleItem & { countdown: string };
   accentHex: string;
   arcStrokeHex: string;
+  sunFillHex: string;
+  nightFillHex: string;
 }
 
 /** Existing canonical WIB prayer schedule source (kept intact verbatim). */
@@ -47,24 +62,83 @@ export const PRAYER_SCHEDULE_WIB = [
   { name: "Isya", time: "19:19" },
 ] as const;
 
-/** Fixed geometric bounds for the SVG celestial horizon curve. */
+/** Fixed geometric bounds for the full 24h sine-wave horizon diagram. */
 export const CELESTIAL_VIEWBOX = {
-  width: 396,
-  height: 76,
-  x0: 26,
-  x1: 370,
-  horizonY: 54,
-  apexY: 12,
+  width: 420,
+  height: 82,
+  x0: 14,
+  x1: 400,
+  horizonY: 42,
+  amp: 29,
 } as const;
 
-const PHASE_PALETTE: Record<CelestialPhase, { label: string; accent: string; stroke: string; isNight: boolean }> = {
-  dawn: { label: "Sunrise", accent: "#d89b6e", stroke: "#c98b61", isNight: false },
-  morning: { label: "Morning", accent: "#d8b46d", stroke: "#c6a462", isNight: false },
-  midday: { label: "Midday", accent: "#dec47a", stroke: "#c7ad69", isNight: false },
-  afternoon: { label: "Afternoon", accent: "#d3a16a", stroke: "#bd8f5e", isNight: false },
-  sunset: { label: "Sunset", accent: "#cb826b", stroke: "#b8745f", isNight: false },
-  night: { label: "Night", accent: "#8fa2cf", stroke: "#6f82ad", isNight: true },
+/**
+ * Prayer anchors mapped onto the canonical cosine horizon curve:
+ * - t=0.00 (00:00): bottom night trough (below horizon)
+ * - t=0.25 (Subuh): rising horizon crossing
+ * - t=0.50 (Dzuhur): upper solar noon crest
+ * - t=0.64 (Ashar): afternoon descent
+ * - t=0.75 (Maghrib): setting horizon crossing
+ * - t=0.87 (Isya): post-dusk night descent
+ * - t=1.00 (24:00): bottom night trough
+ */
+const ANCHOR_T = [0.25, 0.5, 0.64, 0.75, 0.87] as const;
+
+const PHASE_PALETTE: Record<
+  CelestialPhase,
+  { label: string; accent: string; stroke: string; sun: string; isNight: boolean }
+> = {
+  dawn: { label: "Sunrise", accent: "#d89b6e", stroke: "#c98b61", sun: "#d6a06c", isNight: false },
+  morning: { label: "Morning", accent: "#d8b46d", stroke: "#c6a462", sun: "#dfbe75", isNight: false },
+  midday: { label: "Midday", accent: "#e0c77e", stroke: "#c7ad69", sun: "#e5cb82", isNight: false },
+  afternoon: { label: "Afternoon", accent: "#d3a16a", stroke: "#bd8f5e", sun: "#d9a96f", isNight: false },
+  sunset: { label: "Sunset", accent: "#cb826b", stroke: "#b8745f", sun: "#ce876d", isNight: false },
+  night: { label: "Night", accent: "#8fa2cf", stroke: "#6c7ea8", sun: "#b98761", isNight: true },
 };
+
+const SYNODIC_MONTH_DAYS = 29.530588853;
+const KNOWN_NEW_MOON_MS = Date.UTC(2000, 0, 6, 18, 14, 0);
+
+export function computeMoonPhase(date: Date): MoonPhaseInfo {
+  const days = (date.getTime() - KNOWN_NEW_MOON_MS) / 86_400_000;
+  const phase01 = (((days % SYNODIC_MONTH_DAYS) + SYNODIC_MONTH_DAYS) % SYNODIC_MONTH_DAYS) / SYNODIC_MONTH_DAYS;
+  const illuminationPct = Math.round(((1 - Math.cos(2 * Math.PI * phase01)) / 2) * 100);
+  const isWaxing = phase01 < 0.5;
+  let name = "New moon";
+  if (phase01 < 0.04 || phase01 >= 0.96) name = "New moon";
+  else if (phase01 < 0.22) name = "Waxing crescent";
+  else if (phase01 < 0.28) name = "First quarter";
+  else if (phase01 < 0.46) name = "Waxing gibbous";
+  else if (phase01 < 0.54) name = "Full moon";
+  else if (phase01 < 0.72) name = "Waning gibbous";
+  else if (phase01 < 0.78) name = "Last quarter";
+  else name = "Waning crescent";
+  return { phase01, illuminationPct, name, isWaxing };
+}
+
+/**
+ * Generates an SVG path for the illuminated portion of a moon disc centered at (0, 0) with radius r.
+ */
+export function buildMoonPhasePath(phase01: number, r = 5.2): string {
+  const p = ((phase01 % 1) + 1) % 1;
+  if (p < 0.02 || p > 0.98) return ""; // New moon
+  if (p > 0.48 && p < 0.52) {
+    return `M 0 ${-r} A ${r} ${r} 0 1 1 0 ${r} A ${r} ${r} 0 1 1 0 ${-r} Z`; // Full moon
+  }
+  const waxing = p < 0.5;
+  // Terminator horizontal ellipse radius scales with |cos(2πp)|
+  const rx = Math.max(0.05, Math.abs(Math.cos(2 * Math.PI * p)) * r);
+  const outerSweep = waxing ? 1 : 0;
+  // When crescent (<0.25 or >0.75), inner arc bows toward lit side; when gibbous, bows away
+  const isCrescent = p < 0.25 || p > 0.75;
+  const innerSweep = waxing ? (isCrescent ? 0 : 1) : isCrescent ? 1 : 0;
+  return [
+    `M 0 ${(-r).toFixed(2)}`,
+    `A ${r.toFixed(2)} ${r.toFixed(2)} 0 0 ${outerSweep} 0 ${r.toFixed(2)}`,
+    `A ${rx.toFixed(2)} ${r.toFixed(2)} 0 0 ${innerSweep} 0 ${(-r).toFixed(2)}`,
+    "Z",
+  ].join(" ");
+}
 
 export function shiftPrayerSchedule(shiftMin = 0): PrayerScheduleItem[] {
   return PRAYER_SCHEDULE_WIB.map((p) => {
@@ -100,22 +174,21 @@ export function computeNextPrayerCountdown(
   };
 }
 
-/** Smooth quadratic Bézier point along the horizon arc (t = 0..1). */
+/**
+ * Full 24-hour cosine horizon curve:
+ * t=0 trough -> t=0.25 rising crossing -> t=0.50 peak -> t=0.75 setting crossing -> t=1 trough.
+ */
 export function evalHorizonArc(t: number): ArcPoint {
   const clamped = Math.max(0, Math.min(1, t));
-  const { x0, x1, horizonY, apexY } = CELESTIAL_VIEWBOX;
-  const cx = (x0 + x1) / 2;
-  // Control point y so that curve apex at t=0.5 lands exactly at apexY
-  const cy = 2 * apexY - horizonY;
-  const inv = 1 - clamped;
+  const { x0, x1, horizonY, amp } = CELESTIAL_VIEWBOX;
   return {
-    x: inv * inv * x0 + 2 * inv * clamped * cx + clamped * clamped * x1,
-    y: inv * inv * horizonY + 2 * inv * clamped * cy + clamped * clamped * horizonY,
+    x: x0 + (x1 - x0) * clamped,
+    y: horizonY + amp * Math.cos(2 * Math.PI * clamped),
   };
 }
 
-/** Returns SVG path data for the full arc or a clipped prefix from 0..t. */
-export function buildArcPath(endT = 1, steps = 36): string {
+/** Returns SVG stroke path for the full sine wave or a prefix from 0..endT. */
+export function buildArcPath(endT = 1, steps = 64): string {
   const clamped = Math.max(0, Math.min(1, endT));
   if (clamped <= 0) return "";
   const count = Math.max(2, Math.round(steps * clamped));
@@ -128,28 +201,53 @@ export function buildArcPath(endT = 1, steps = 36): string {
 }
 
 /**
- * Evenly spaced prayer anchors along the curve keep labels crisp and legible
- * regardless of uneven daytime gaps (e.g., Maghrib → Isya is only 75 min).
+ * Builds closed polygon SVG paths for the shaded nocturnal area between the horizon line
+ * and the sine wave wherever the curve sits below the horizon (elapsed up to `endT`).
  */
-const ANCHOR_T = [0.04, 0.34, 0.56, 0.78, 0.96] as const;
-
-export function interpolateCurveT(curMin: number, schedule: PrayerScheduleItem[]): number {
-  if (schedule.length < 2) return 0;
-  const first = schedule[0].totalMin;
-  const last = schedule[schedule.length - 1].totalMin;
-  if (curMin >= last || curMin < first) {
-    // Night cycle: traverse smoothly back across the horizon between Isya and Subuh
-    const nightSpan = 1440 - last + first;
-    const elapsedNight = curMin >= last ? curMin - last : 1440 - last + curMin;
-    const nt = Math.max(0, Math.min(1, elapsedNight / Math.max(1, nightSpan)));
-    return nt;
+export function buildBelowHorizonFillPaths(endT: number, steps = 64): string[] {
+  const clamped = Math.max(0, Math.min(1, endT));
+  if (clamped <= 0) return [];
+  const { horizonY } = CELESTIAL_VIEWBOX;
+  const ranges: Array<[number, number]> = [
+    [0, Math.min(clamped, 0.25)],
+    [0.75, Math.min(clamped, 1.0)],
+  ];
+  const paths: string[] = [];
+  for (const [start, end] of ranges) {
+    if (end <= start + 0.004) continue;
+    const count = Math.max(4, Math.round(steps * (end - start)));
+    const p0 = evalHorizonArc(start);
+    const pEnd = evalHorizonArc(end);
+    const seg: string[] = [`M ${p0.x.toFixed(1)} ${horizonY.toFixed(1)}`];
+    for (let i = 0; i <= count; i++) {
+      const pt = evalHorizonArc(start + ((end - start) * i) / count);
+      seg.push(`L ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`);
+    }
+    seg.push(`L ${pEnd.x.toFixed(1)} ${horizonY.toFixed(1)}`, "Z");
+    paths.push(seg.join(" "));
   }
-  for (let i = 0; i < schedule.length - 1; i++) {
-    const a = schedule[i];
-    const b = schedule[i + 1];
-    if (curMin >= a.totalMin && curMin <= b.totalMin) {
-      const local = (curMin - a.totalMin) / Math.max(1, b.totalMin - a.totalMin);
-      return ANCHOR_T[i] + (ANCHOR_T[i + 1] - ANCHOR_T[i]) * local;
+  return paths;
+}
+
+/** Maps current local minute (0..1440) smoothly onto the 24h prayer-anchored sine curve. */
+export function interpolateCurveT(curMin: number, schedule: PrayerScheduleItem[]): number {
+  const m = ((curMin % 1440) + 1440) % 1440;
+  if (schedule.length < 5) return m / 1440;
+  const knots: Array<[number, number]> = [
+    [0, 0],
+    [schedule[0].totalMin, ANCHOR_T[0]],
+    [schedule[1].totalMin, ANCHOR_T[1]],
+    [schedule[2].totalMin, ANCHOR_T[2]],
+    [schedule[3].totalMin, ANCHOR_T[3]],
+    [schedule[4].totalMin, ANCHOR_T[4]],
+    [1440, 1],
+  ];
+  for (let i = 0; i < knots.length - 1; i++) {
+    const [m0, t0] = knots[i];
+    const [m1, t1] = knots[i + 1];
+    if (m >= m0 && m <= m1) {
+      const frac = (m - m0) / Math.max(1, m1 - m0);
+      return t0 + (t1 - t0) * frac;
     }
   }
   return 0;
@@ -178,8 +276,14 @@ export function computeCelestialState(now: Date, shiftMin = 0): CelestialState {
   const meta = PHASE_PALETTE[phase];
   const progress = interpolateCurveT(curMin, schedule);
   const body = evalHorizonArc(progress);
+  const sunBelowHorizon = progress < 0.25 || progress > 0.75;
 
-  // Determine currently active prayer window (the most recent passed prayer within the day)
+  // Real synodic lunar phase + physically grounded angular offset from the Sun
+  const moon = computeMoonPhase(now);
+  const moonT = (((progress - moon.phase01) % 1) + 1) % 1;
+  const moonPoint = evalHorizonArc(moonT);
+  const moonBelowHorizon = moonT < 0.25 || moonT > 0.75;
+
   let currentName: string | null = null;
   for (let i = schedule.length - 1; i >= 0; i--) {
     if (curMin >= schedule[i].totalMin) {
@@ -195,20 +299,10 @@ export function computeCelestialState(now: Date, shiftMin = 0): CelestialState {
     const t = ANCHOR_T[idx] ?? idx / Math.max(1, schedule.length - 1);
     const pt = evalHorizonArc(t);
     let status: PrayerPointStatus = "upcoming";
-    if (item.name === next.name) {
-      status = "next";
-    } else if (item.name === currentName) {
-      status = "current";
-    } else if (curMin >= item.totalMin) {
-      status = "past";
-    }
-    return {
-      ...item,
-      t,
-      x: pt.x,
-      y: pt.y,
-      status,
-    };
+    if (item.name === next.name) status = "next";
+    else if (item.name === currentName) status = "current";
+    else if (curMin >= item.totalMin) status = "past";
+    return { ...item, t, x: pt.x, y: pt.y, status };
   });
 
   return {
@@ -217,10 +311,17 @@ export function computeCelestialState(now: Date, shiftMin = 0): CelestialState {
     isNight: meta.isNight,
     progress,
     body,
+    sunBelowHorizon,
+    moon,
+    moonT,
+    moonPoint,
+    moonBelowHorizon,
     nodes,
     currentName,
     next,
     accentHex: meta.accent,
     arcStrokeHex: meta.stroke,
+    sunFillHex: meta.sun,
+    nightFillHex: "#444c8c",
   };
 }

@@ -51,8 +51,11 @@ export function getTargetExpandedDimensions(
   if (activeTab === "shelf") {
     return { width: 528, height: 228 + extraH, radiusBottom: 18 };
   }
-  // Curved celestial arc (Prayer) & living liquid vessel (Water)
-  if (activeTab === "prayer" || activeTab === "water") {
+  // Curved sine-wave celestial arc (Prayer) & living liquid vessel (Water)
+  if (activeTab === "prayer") {
+    return { width: 444, height: 210 + extraH, radiusBottom: 18 };
+  }
+  if (activeTab === "water") {
     return { width: 432, height: 188 + extraH, radiusBottom: 18 };
   }
   return { width: 416, height: 168 + extraH, radiusBottom: 18 };

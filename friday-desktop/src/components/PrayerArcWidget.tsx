@@ -2,6 +2,8 @@ import * as React from "react";
 import { Moon, Sun, SunDim, Sunrise, Sunset } from "lucide-react";
 import {
   buildArcPath,
+  buildBelowHorizonFillPaths,
+  buildMoonPhasePath,
   CELESTIAL_VIEWBOX,
   computeCelestialState,
   type PrayerArcNode,
@@ -22,9 +24,11 @@ function PhaseIcon({ name, size = 11 }: { name: string; size?: number }) {
 }
 
 /**
- * Solar & lunar horizon timeline for Prayer times.
- * Open-canvas geometry (zero nested card boxes), preserving the exact WIB schedule,
- * city, shift offset, and restrained warm-to-calm time-of-day palette.
+ * Full 24-hour sine-wave solar & lunar horizon diagram for Prayer times.
+ * - Matches the reference geometry: full below/above horizon wave, arrowhead horizon axis,
+ *   muted indigo below-horizon night trough fill, vertical crossing ticks for Subuh & Maghrib,
+ *   dual live Sun + phase-accurate Moon discs on the exact same trajectory.
+ * - Preserves the existing WIB schedule, city, shift offset, and restrained color palette.
  */
 export function PrayerArcWidget({ now, settings }: PrayerArcWidgetProps) {
   const [hoveredName, setHoveredName] = React.useState<string | null>(null);
@@ -33,17 +37,19 @@ export function PrayerArcWidget({ now, settings }: PrayerArcWidgetProps) {
     [now, settings.prayerShiftMin],
   );
 
-  const fullArc = React.useMemo(() => buildArcPath(1, 44), []);
-  const elapsedArc = React.useMemo(() => buildArcPath(state.progress, 44), [state.progress]);
+  const fullWave = React.useMemo(() => buildArcPath(1, 72), []);
+  const elapsedWave = React.useMemo(() => buildArcPath(state.progress, 72), [state.progress]);
+  const nightFills = React.useMemo(() => buildBelowHorizonFillPaths(state.progress, 72), [state.progress]);
+  const moonLitPath = React.useMemo(() => buildMoonPhasePath(state.moon.phase01, 5.2), [state.moon.phase01]);
 
   const focusedNode: PrayerArcNode | null = hoveredName
     ? state.nodes.find((n) => n.name === hoveredName) ?? null
     : null;
 
   const { width, height, x0, x1, horizonY } = CELESTIAL_VIEWBOX;
-  const cx = state.body.x;
-  const cy = state.body.y;
   const reduced = Boolean(settings.reducedMotion);
+  const subuhNode = state.nodes[0];
+  const maghribNode = state.nodes[3];
 
   return (
     <div
@@ -93,51 +99,90 @@ export function PrayerArcWidget({ now, settings }: PrayerArcWidgetProps) {
             </div>
           </div>
         </div>
-        <span className="fd-cel-tz">WIB</span>
+        <div className="fd-cel-head-right">
+          <span className="fd-cel-moon-chip" title={`Moon illumination ${state.moon.illuminationPct}%`}>
+            {state.moon.name} · {state.moon.illuminationPct}%
+          </span>
+          <span className="fd-cel-tz">WIB</span>
+        </div>
       </div>
 
-      {/* Curved solar / lunar horizon SVG */}
+      {/* Full 24h sine-wave solar & lunar horizon SVG */}
       <div className="fd-cel-stage">
         <svg
-          className="fd-cel-svg"
+          className="fd-cel-svg fd-cel-svg-wave"
           viewBox={`0 0 ${width} ${height}`}
           preserveAspectRatio="xMidYMid meet"
           aria-hidden="true"
         >
-          {/* Quiet horizon baseline */}
+          {/* Shaded muted-indigo nocturnal trough fill below the horizon */}
+          {nightFills.map((d, idx) => (
+            <path key={idx} d={d} fill={state.nightFillHex} opacity="0.72" />
+          ))}
+
+          {/* Horizon baseline + crisp right arrowhead */}
           <line
-            x1={x0 - 12}
+            x1={x0 - 4}
             y1={horizonY}
-            x2={x1 + 12}
+            x2={x1 + 8}
             y2={horizonY}
-            stroke="rgba(255,255,255,0.09)"
+            stroke="rgba(255,255,255,0.22)"
             strokeWidth="1"
           />
-
-          {/* Subtle future path (dashed arc) */}
-          <path
-            d={fullArc}
+          <polyline
+            points={`${x1 + 3},${horizonY - 3} ${x1 + 8.5},${horizonY} ${x1 + 3},${horizonY + 3}`}
             fill="none"
-            stroke="rgba(255,255,255,0.14)"
-            strokeWidth="1.25"
-            strokeDasharray="2.5 4"
+            stroke="rgba(255,255,255,0.24)"
+            strokeWidth="1"
             strokeLinecap="round"
+            strokeLinejoin="round"
           />
 
-          {/* Elapsed arc segment */}
-          {elapsedArc && (
-            <path
-              d={elapsedArc}
-              fill="none"
-              stroke={state.arcStrokeHex}
-              strokeWidth="1.8"
-              strokeLinecap="round"
-              opacity={state.isNight ? 0.65 : 0.85}
-              style={{ transition: reduced ? "none" : "opacity 400ms ease" }}
+          {/* Vertical crossing ticks at Subuh (Sunrise) & Maghrib (Sunset) like the reference */}
+          {subuhNode && (
+            <line
+              x1={subuhNode.x}
+              y1={4}
+              x2={subuhNode.x}
+              y2={horizonY}
+              stroke="rgba(255,255,255,0.24)"
+              strokeWidth="1"
+            />
+          )}
+          {maghribNode && (
+            <line
+              x1={maghribNode.x}
+              y1={4}
+              x2={maghribNode.x}
+              y2={horizonY}
+              stroke="rgba(255,255,255,0.24)"
+              strokeWidth="1"
             />
           )}
 
-          {/* Prayer marker dots along the curve */}
+          {/* Full 24h sine wave baseline */}
+          <path
+            d={fullWave}
+            fill="none"
+            stroke="rgba(255,255,255,0.18)"
+            strokeWidth="1.2"
+            strokeLinecap="round"
+          />
+
+          {/* Elapsed wave highlight */}
+          {elapsedWave && (
+            <path
+              d={elapsedWave}
+              fill="none"
+              stroke={state.arcStrokeHex}
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              opacity={state.isNight ? 0.72 : 0.88}
+              style={{ transition: reduced ? "none" : "opacity 360ms ease" }}
+            />
+          )}
+
+          {/* Subtle prayer marker nodes along the sine curve */}
           {state.nodes.map((node) => {
             const isNext = node.status === "next";
             const isCurrent = node.status === "current";
@@ -145,73 +190,65 @@ export function PrayerArcWidget({ now, settings }: PrayerArcWidgetProps) {
             const fill = isNext
               ? state.accentHex
               : isCurrent
-                ? "rgba(236, 238, 242, 0.85)"
+                ? "rgba(236, 238, 242, 0.9)"
                 : node.status === "past"
-                  ? "rgba(255, 255, 255, 0.34)"
-                  : "rgba(255, 255, 255, 0.18)";
+                  ? "rgba(255, 255, 255, 0.42)"
+                  : "rgba(255, 255, 255, 0.22)";
             return (
               <g key={node.name}>
                 {isNext && (
                   <circle
                     cx={node.x}
                     cy={node.y}
-                    r="6.2"
+                    r="5.6"
                     fill="none"
                     stroke={state.accentHex}
-                    strokeWidth="1"
-                    opacity="0.45"
+                    strokeWidth="0.9"
+                    opacity="0.5"
                   />
                 )}
                 <circle
                   cx={node.x}
                   cy={node.y}
-                  r={isNext || isHovered ? 3.4 : isCurrent ? 2.8 : 2.2}
+                  r={isNext || isHovered ? 2.9 : isCurrent ? 2.5 : 2.0}
                   fill={fill}
                   style={{ transition: reduced ? "none" : "r 180ms ease, fill 220ms ease" }}
-                />
-                {/* Subtle vertical stem connecting node down toward its label */}
-                <line
-                  x1={node.x}
-                  y1={node.y + 4.5}
-                  x2={node.x}
-                  y2={horizonY}
-                  stroke={isNext ? state.accentHex : "rgba(255,255,255,0.06)"}
-                  strokeWidth={isNext ? 0.9 : 0.7}
-                  strokeDasharray="1.5 2.5"
-                  opacity={isNext ? 0.55 : 0.7}
                 />
               </g>
             );
           })}
 
-          {/* Live celestial body: subtle sun disc (day) or crescent moon (night) */}
+          {/* Moon disc with real synodic phase terminator (rendered along the same curve!) */}
           <g
-            className="fd-cel-body"
             style={{
-              transform: `translate(${cx.toFixed(1)}px, ${cy.toFixed(1)}px)`,
+              transform: `translate(${state.moonPoint.x.toFixed(1)}px, ${state.moonPoint.y.toFixed(1)}px)`,
+              transition: reduced ? "none" : "transform 480ms cubic-bezier(0.22, 1, 0.36, 1)",
+            }}
+            opacity={state.moonBelowHorizon ? 0.72 : 1}
+          >
+            <circle r="5.5" fill="#1c2029" stroke="rgba(255,255,255,0.16)" strokeWidth="0.8" />
+            {moonLitPath && <path d={moonLitPath} fill="#dfd698" />}
+          </g>
+
+          {/* Sun disc (warm muted copper when below horizon, clear warm gold when above!) */}
+          <g
+            style={{
+              transform: `translate(${state.body.x.toFixed(1)}px, ${state.body.y.toFixed(1)}px)`,
               transition: reduced ? "none" : "transform 480ms cubic-bezier(0.22, 1, 0.36, 1)",
             }}
           >
-            {state.isNight ? (
-              <>
-                <circle r="7.5" fill={state.accentHex} opacity="0.14" />
-                <path
-                  d="M 1.5 -5 A 5.2 5.2 0 1 0 5.4 3.4 A 4.2 4.2 0 1 1 1.5 -5 Z"
-                  fill={state.accentHex}
-                />
-              </>
-            ) : (
-              <>
-                <circle r="8.5" fill={state.accentHex} opacity="0.14" />
-                <circle r="4.6" fill={state.accentHex} />
-                <circle cx="-1.1" cy="-1.1" r="1.4" fill="#fff8e8" opacity="0.55" />
-              </>
-            )}
+            {!state.sunBelowHorizon && <circle r="8.5" fill={state.sunFillHex} opacity="0.16" />}
+            <circle
+              r={state.sunBelowHorizon ? 5.6 : 5.2}
+              fill={state.sunBelowHorizon ? "#bc8962" : state.sunFillHex}
+              stroke={state.sunBelowHorizon ? "#0e1014" : "none"}
+              strokeWidth={state.sunBelowHorizon ? 0.8 : 0}
+            />
           </g>
         </svg>
 
-        {/* Accessible, hairline-free prayer labels row aligned cleanly below the horizon */}
-        <div className="fd-cel-labels" role="list">
+        {/* Crisp 5-column prayer readout row aligned below the sine wave */}
+        <div className="fd-cel-labels fd-cel-labels-wave" role="list">
           {state.nodes.map((node) => {
             const isNext = node.status === "next";
             const isCurrent = node.status === "current";
