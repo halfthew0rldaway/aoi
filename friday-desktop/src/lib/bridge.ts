@@ -282,6 +282,34 @@ export const desktopBridge = {
     invokeSafe<ClipboardEntry[]>("toggle_clipboard_favorite", { id }, []),
   getLocalFilePreview: (path: string) =>
     invokeSafe<{ sizeBytes: number; dataUrl: string | null } | null>("get_local_file_preview", { path }, null),
+  getShelfMediaPreview: (path: string) =>
+    invokeSafe<{
+      ok: boolean;
+      kind: "image" | "video" | "audio" | "text" | "other";
+      mimeType: string;
+      sizeBytes: number;
+      dataUrl: string | null;
+      textSnippet: string | null;
+      tooLarge: boolean;
+      error: string | null;
+    }>("get_shelf_media_preview", { path }, {
+      ok: false,
+      kind: "other",
+      mimeType: "",
+      sizeBytes: 0,
+      dataUrl: null,
+      textSnippet: null,
+      tooLarge: false,
+      error: "Preview unavailable",
+    }),
+  openShelfPath: (path: string) =>
+    invokeSafe<boolean>("open_shelf_path", { path }, false),
+  fetchOpenMeteoDaily: (lat: number, lon: number) =>
+    invokeSafe<{ ok: boolean; daily: Array<Record<string, unknown>> }>(
+      "fetch_open_meteo_daily",
+      { lat, lon },
+      { ok: false, daily: [] },
+    ),
   shelfCollectPaths: (paths: string[]) =>
     invokeSafe<{
       entries: ClipboardEntry[];

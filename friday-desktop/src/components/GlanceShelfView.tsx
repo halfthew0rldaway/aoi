@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Check, Pin, Search, Star, Trash2, Upload, X } from "lucide-react";
+import { Check, ExternalLink, Eye, Music, Pin, Play, Search, Star, Trash2, Upload, X } from "lucide-react";
 import { desktopBridge } from "../lib/bridge";
 import { classifyShelfTile, formatByteSize } from "../lib/shelfFormat";
 import type { ClipboardEntry, DesktopSettings } from "../types";
@@ -30,7 +30,7 @@ export interface GlanceShelfViewProps {
 
 type ShelfFilter = "all" | "images" | "docs" | "code" | "urls" | "pinned";
 
-export function GlanceShelfView({
+export const GlanceShelfView = React.memo(function GlanceShelfView({
   settings,
   clipboardItems,
   setClipboardItems,
@@ -50,6 +50,18 @@ export function GlanceShelfView({
   const [query, setQuery] = React.useState("");
   const [shelfFeedback, setShelfFeedback] = React.useState<{ message: string; kind: "ok" | "err" | "info" } | null>(null);
   const [previews, setPreviews] = React.useState<Record<string, { sizeBytes: number; dataUrl: string | null }>>({});
+  const [activePreviewId, setActivePreviewId] = React.useState<string | null>(null);
+  const [mediaPreview, setMediaPreview] = React.useState<{
+    loading: boolean;
+    ok: boolean;
+    kind: "image" | "video" | "audio" | "text" | "other";
+    mimeType: string;
+    sizeBytes: number;
+    dataUrl: string | null;
+    textSnippet: string | null;
+    tooLarge: boolean;
+    error: string | null;
+  } | null>(null);
   const requestedPathsRef = React.useRef<Set<string>>(new Set());
   const beamInputRef = React.useRef<HTMLInputElement | null>(null);
 
@@ -111,6 +123,75 @@ export function GlanceShelfView({
       return { item: c, fp, name: nameOrPreview, meta };
     });
   }, [clipboardItems]);
+
+  const activePreviewEntry = React.useMemo(
+    () => (activePreviewId ? enriched.find((e) => e.item.id === activePreviewId) ?? null : null),
+    [activePreviewId, enriched],
+  );
+
+  const openPreview = React.useCallback((entry: ClipboardEntry) => {
+    setActivePreviewId(entry.id);
+    if (entry.kind === "text") {
+      setMediaPreview({
+        loading: false,
+        ok: true,
+        kind: "text",
+        mimeType: entry.category === "url" ? "text/uri-list" : "text/plain",
+        sizeBytes: entry.byteLen ?? entry.text.length,
+        dataUrl: null,
+        textSnippet: entry.text,
+        tooLarge: false,
+        error: null,
+      });
+      return;
+    }
+    const fp = entry.filePaths?.[0];
+    if (!fp) {
+      setMediaPreview({
+        loading: false,
+        ok: false,
+        kind: "other",
+        mimeType: "",
+        sizeBytes: 0,
+        dataUrl: null,
+        textSnippet: null,
+        tooLarge: false,
+        error: "No file path available",
+      });
+      return;
+    }
+    setMediaPreview({
+      loading: true,
+      ok: false,
+      kind: "other",
+      mimeType: "",
+      sizeBytes: 0,
+      dataUrl: null,
+      textSnippet: null,
+      tooLarge: false,
+      error: null,
+    });
+    void desktopBridge.getShelfMediaPreview(fp).then((res) => {
+      setMediaPreview({ loading: false, ...res });
+    });
+  }, []);
+
+  const closePreview = React.useCallback(() => {
+    setActivePreviewId(null);
+    setMediaPreview(null);
+  }, []);
+
+  React.useEffect(() => {
+    if (!activePreviewId) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        closePreview();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [activePreviewId, closePreview]);
 
   const counts = React.useMemo(() => {
     let images = 0;
@@ -323,12 +404,16 @@ export function GlanceShelfView({
                   key={item.id}
                   className={`fd-gs-tile ${item.pinned ? "pinned" : ""} ${item.available === false ? "missing" : ""}`}
                   onClick={() => onCopyHistory(item.id)}
+                  onDoubleClick={(e) => {
+                    e.stopPropagation();
+                    openPreview(item);
+                  }}
                   title={
                     item.available === false
                       ? `Original missing: ${item.filePaths.join("\n")}`
                       : item.kind === "files"
-                        ? item.filePaths.join("\n")
-                        : item.text
+                        ? `${item.filePaths.join("\n")}\nDouble-click or press eye to preview`
+                        : `${item.text}\nDouble-click or press eye to preview`
                   }
                 >
                   <div
@@ -336,11 +421,25 @@ export function GlanceShelfView({
                     style={imgUrl ? undefined : { background: meta.bg, color: meta.fg }}
                   >
                     {imgUrl ? (
-                      <img src={imgUrl} alt={name} className="fd-gs-tile-img" />
+                      <img src={imgUrl} alt={name} className="fd-gs-tile-img" decoding="async" />
                     ) : (
                       <span className="fd-gs-tile-badge">{meta.badge}</span>
                     )}
+                    {(meta.isVideo || meta.isAudio) && (
+                      <span className="fd-gs-media-badge" aria-hidden="true">
+                        {meta.isVideo ? <Play size={8} fill="currentColor" /> : <Music size={8} />}
+                      </span>
+                    )}
                     <div className="fd-gs-tile-actions" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        className="fd-gs-act"
+                        onClick={() => openPreview(item)}
+                        aria-label="Preview item"
+                        title="Preview media"
+                      >
+                        <Eye size={9} />
+                      </button>
                       <button
                         type="button"
                         className={`fd-gs-act ${item.pinned ? "active" : ""}`}
@@ -391,7 +490,111 @@ export function GlanceShelfView({
             })}
           </div>
         )}
+
+        {activePreviewId && (
+          <div
+            className="fd-gs-preview-overlay"
+            role="dialog"
+            aria-label="Shelf media preview"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="fd-gs-preview-head">
+              <strong className="fd-truncate" style={{ fontSize: 11 }}>
+                {activePreviewEntry?.name ?? "Preview"}
+              </strong>
+              <span className="fd-muted" style={{ fontSize: 9.5, flexShrink: 0 }}>
+                {formatByteSize(mediaPreview?.sizeBytes ?? activePreviewEntry?.item.byteLen)}
+              </span>
+              <button
+                type="button"
+                className="fd-ga-clear-btn"
+                onClick={closePreview}
+                aria-label="Close preview"
+              >
+                <X size={11} />
+              </button>
+            </div>
+            <div className="fd-gs-preview-stage">
+              {mediaPreview?.loading ? (
+                <span className="fd-muted" style={{ fontSize: 10.5 }}>Loading preview…</span>
+              ) : mediaPreview?.error ? (
+                <span className="fd-muted" style={{ fontSize: 10.5 }}>{mediaPreview.error}</span>
+              ) : mediaPreview?.kind === "image" && mediaPreview.dataUrl ? (
+                <img
+                  src={mediaPreview.dataUrl}
+                  alt={activePreviewEntry?.name ?? "preview"}
+                  className="fd-gs-preview-media"
+                />
+              ) : mediaPreview?.kind === "video" && mediaPreview.dataUrl ? (
+                <video
+                  src={mediaPreview.dataUrl}
+                  controls
+                  autoPlay
+                  playsInline
+                  className="fd-gs-preview-media"
+                />
+              ) : mediaPreview?.kind === "audio" && mediaPreview.dataUrl ? (
+                <div className="fd-gs-preview-audio">
+                  <Music size={22} className="fd-accent" />
+                  <audio src={mediaPreview.dataUrl} controls autoPlay style={{ width: "100%", height: 32 }} />
+                </div>
+              ) : mediaPreview?.kind === "text" && mediaPreview.textSnippet ? (
+                <pre className="fd-gs-preview-code">{mediaPreview.textSnippet}</pre>
+              ) : mediaPreview?.tooLarge ? (
+                <span className="fd-muted" style={{ fontSize: 10.5, textAlign: "center" }}>
+                  File is larger than the 20 MB inline limit.
+                  <br />
+                  Click Open to play in your system viewer.
+                </span>
+              ) : (
+                <span className="fd-muted" style={{ fontSize: 10.5 }}>
+                  Inline preview unavailable for this item type.
+                </span>
+              )}
+            </div>
+            {activePreviewEntry && (
+              <div className="fd-gs-preview-foot">
+                <button
+                  type="button"
+                  className="fd-ga-pill"
+                  onClick={() => onCopyHistory(activePreviewEntry.item.id)}
+                >
+                  Copy
+                </button>
+                {activePreviewEntry.item.kind === "files" && activePreviewEntry.fp && (
+                  <button
+                    type="button"
+                    className="fd-ga-pill"
+                    onClick={() => void desktopBridge.openShelfPath(activePreviewEntry.fp!)}
+                  >
+                    <ExternalLink size={9} style={{ marginRight: 3 }} />
+                    Open
+                  </button>
+                )}
+                {activePreviewEntry.item.kind === "text" && activePreviewEntry.item.category === "url" && (
+                  <button
+                    type="button"
+                    className="fd-ga-pill"
+                    onClick={() => void desktopBridge.localOpenUrl(activePreviewEntry.item.text)}
+                  >
+                    <ExternalLink size={9} style={{ marginRight: 3 }} />
+                    Open URL
+                  </button>
+                )}
+                {activePreviewEntry.item.kind === "files" && activePreviewEntry.item.filePaths.length > 0 && (
+                  <button
+                    type="button"
+                    className="fd-ga-pill active"
+                    onClick={() => onBeamClipboardFile(activePreviewEntry.item)}
+                  >
+                    Send to Beam
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
-}
+});

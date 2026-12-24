@@ -78,13 +78,21 @@ export interface GlanceWeatherCardProps {
   onRefresh: () => void;
 }
 
-export function GlanceWeatherCard({
+export const GlanceWeatherCard = React.memo(function GlanceWeatherCard({
   data,
   fallbackLocation,
   reducedMotion,
   onRefresh,
 }: GlanceWeatherCardProps) {
   const [selectedDayKey, setSelectedDayKey] = React.useState<string | null>(null);
+  const hourScrollRef = React.useRef<HTMLDivElement | null>(null);
+
+  const handleHourWheel = React.useCallback((e: React.WheelEvent<HTMLDivElement>) => {
+    const el = hourScrollRef.current;
+    if (!el || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+    if (el.scrollWidth <= el.clientWidth) return;
+    el.scrollLeft += e.deltaY;
+  }, []);
 
   const icon = data?.icon ?? "partly";
   const fxClass = icon === "partly" ? "partly-cloudy" : icon;
@@ -235,7 +243,11 @@ export function GlanceWeatherCard({
           )}
         </div>
         {hourly.length > 0 ? (
-          <div className="fd-gw-hour-scroll">
+          <div
+            ref={hourScrollRef}
+            className="fd-gw-hour-scroll"
+            onWheel={handleHourWheel}
+          >
             <div className="fd-gw-hour-inner" style={{ width: `${hourly.length * 46}px` }}>
               {sparkPoints && (
                 <svg
@@ -317,6 +329,7 @@ export function GlanceWeatherCard({
             </div>
           </div>
         ) : daily.length > 0 ? (
+          <>
           <div className="fd-gw-day-list">
             {daily.map((d) => {
               const leftPct = ((d.low - rangeMin) / rangeSpan) * 100;
@@ -352,10 +365,33 @@ export function GlanceWeatherCard({
               );
             })}
           </div>
+          {daily.length > 0 && daily.length <= 4 && (
+            <div className="fd-gw-outlook">
+              <div className="fd-gw-outlook-title">Outlook</div>
+              <div className="fd-gw-metrics">
+                {(() => {
+                  const peakRain = Math.max(...daily.map((d) => d.rainProb));
+                  const totalMm = daily.reduce((s, d) => s + (d.precipMm ?? 0), 0);
+                  const maxWind = Math.max(0, ...daily.map((d) => d.windMaxKmh ?? 0));
+                  const firstSun = daily.find((d) => d.sunrise || d.sunset);
+                  return (
+                    <>
+                      <span>Peak rain <strong>{peakRain}%</strong></span>
+                      {totalMm > 0 && <span>Vol <strong>{totalMm.toFixed(1)} mm</strong></span>}
+                      {maxWind > 0 && <span>Wind <strong>{Math.round(maxWind)} km/h</strong></span>}
+                      {firstSun?.sunrise && <span>Rise <strong>{firstSun.sunrise}</strong></span>}
+                      {firstSun?.sunset && <span>Set <strong>{firstSun.sunset}</strong></span>}
+                    </>
+                  );
+                })()}
+              </div>
+            </div>
+          )}
+        </>
         ) : (
           <div className="fd-gw-empty">Multi-day range unavailable</div>
         )}
       </div>
     </div>
   );
-}
+});

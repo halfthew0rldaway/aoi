@@ -467,10 +467,12 @@ fn get_local_file_preview(
         "webp" => Some("image/webp"),
         "gif" => Some("image/gif"),
         "bmp" => Some("image/bmp"),
+        "svg" => Some("image/svg+xml"),
+        "avif" => Some("image/avif"),
         _ => None,
     };
     let data_url = if let Some(m) = mime {
-        if size_bytes <= 2 * 1024 * 1024 {
+        if size_bytes <= 6 * 1024 * 1024 {
             use base64::Engine as _;
             std::fs::read(p)
                 .ok()
@@ -482,6 +484,258 @@ fn get_local_file_preview(
         None
     };
     Ok(Some(LocalFilePreview { size_bytes, data_url }))
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShelfMediaPreview {
+    ok: bool,
+    kind: String, // "image" | "video" | "audio" | "text" | "other"
+    mime_type: String,
+    size_bytes: u64,
+    data_url: Option<String>,
+    text_snippet: Option<String>,
+    too_large: bool,
+    error: Option<String>,
+}
+
+/// Strictly scoped on-demand media preview loader for items currently on Shelf.
+/// Never reads arbitrary paths outside `state.clipboard.list()`.
+#[tauri::command]
+fn get_shelf_media_preview(
+    state: State<'_, AppState>,
+    path: String,
+) -> ShelfMediaPreview {
+    let trimmed = path.trim();
+    let allowed = !trimmed.is_empty()
+        && state
+            .clipboard
+            .list()
+            .iter()
+            .any(|e| e.file_paths.iter().any(|p| p == trimmed));
+    if !allowed {
+        return ShelfMediaPreview {
+            ok: false,
+            kind: "other".to_string(),
+            mime_type: String::new(),
+            size_bytes: 0,
+            data_url: None,
+            text_snippet: None,
+            too_large: false,
+            error: Some("Item is not on the Shelf".to_string()),
+        };
+    }
+    let p = std::path::Path::new(trimmed);
+    let meta = match std::fs::metadata(p) {
+        Ok(m) => m,
+        Err(_) => {
+            return ShelfMediaPreview {
+                ok: false,
+                kind: "other".to_string(),
+                mime_type: String::new(),
+                size_bytes: 0,
+                data_url: None,
+                text_snippet: None,
+                too_large: false,
+                error: Some("Original file is missing".to_string()),
+            };
+        }
+    };
+    if !meta.is_file() {
+        return ShelfMediaPreview {
+            ok: true,
+            kind: "other".to_string(),
+            mime_type: "inode/directory".to_string(),
+            size_bytes: 0,
+            data_url: None,
+            text_snippet: None,
+            too_large: false,
+            error: None,
+        };
+    }
+    let size_bytes = meta.len();
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let (kind, mime, cap_bytes): (&str, &str, u64) = match ext.as_str() {
+        "png" => ("image", "image/png", 12 * 1024 * 1024),
+        "jpg" | "jpeg" => ("image", "image/jpeg", 12 * 1024 * 1024),
+        "webp" => ("image", "image/webp", 12 * 1024 * 1024),
+        "gif" => ("image", "image/gif", 12 * 1024 * 1024),
+        "bmp" => ("image", "image/bmp", 12 * 1024 * 1024),
+        "svg" => ("image", "image/svg+xml", 4 * 1024 * 1024),
+        "avif" => ("image", "image/avif", 12 * 1024 * 1024),
+        "mp4" | "m4v" => ("video", "video/mp4", 20 * 1024 * 1024),
+        "webm" => ("video", "video/webm", 20 * 1024 * 1024),
+        "mov" => ("video", "video/quicktime", 20 * 1024 * 1024),
+        "mp3" => ("audio", "audio/mpeg", 20 * 1024 * 1024),
+        "wav" => ("audio", "audio/wav", 20 * 1024 * 1024),
+        "ogg" => ("audio", "audio/ogg", 20 * 1024 * 1024),
+        "m4a" => ("audio", "audio/mp4", 20 * 1024 * 1024),
+        "flac" => ("audio", "audio/flac", 20 * 1024 * 1024),
+        "aac" => ("audio", "audio/aac", 20 * 1024 * 1024),
+        "md" | "txt" | "log" | "json" | "yaml" | "yml" | "toml" | "csv" | "xml"
+        | "ts" | "tsx" | "js" | "jsx" | "py" | "rs" | "css" | "html" | "sh" | "sql" | "go" => {
+            ("text", "text/plain", 4096)
+        }
+        _ => ("other", "application/octet-stream", 0),
+    };
+    if kind == "text" {
+        use std::io::Read as _;
+        let mut buf = Vec::with_capacity(4096);
+        let snippet = std::fs::File::open(p)
+            .ok()
+            .and_then(|f| f.take(4096).read_to_end(&mut buf).ok())
+            .map(|_| String::from_utf8_lossy(&buf).into_owned());
+        return ShelfMediaPreview {
+            ok: true,
+            kind: kind.to_string(),
+            mime_type: mime.to_string(),
+            size_bytes,
+            data_url: None,
+            text_snippet: snippet,
+            too_large: size_bytes > 4096,
+            error: None,
+        };
+    }
+    if matches!(kind, "image" | "video" | "audio") {
+        if size_bytes > cap_bytes {
+            return ShelfMediaPreview {
+                ok: true,
+                kind: kind.to_string(),
+                mime_type: mime.to_string(),
+                size_bytes,
+                data_url: None,
+                text_snippet: None,
+                too_large: true,
+                error: None,
+            };
+        }
+        use base64::Engine as _;
+        let data_url = std::fs::read(p)
+            .ok()
+            .map(|bytes| format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)));
+        return ShelfMediaPreview {
+            ok: data_url.is_some(),
+            kind: kind.to_string(),
+            mime_type: mime.to_string(),
+            size_bytes,
+            data_url,
+            text_snippet: None,
+            too_large: false,
+            error: None,
+        };
+    }
+    ShelfMediaPreview {
+        ok: true,
+        kind: "other".to_string(),
+        mime_type: mime.to_string(),
+        size_bytes,
+        data_url: None,
+        text_snippet: None,
+        too_large: false,
+        error: None,
+    }
+}
+
+/// Strictly allowlisted open-with-default-app helper for Shelf files/folders.
+#[tauri::command]
+fn open_shelf_path(state: State<'_, AppState>, path: String) -> Result<bool, String> {
+    let trimmed = path.trim();
+    let allowed = !trimmed.is_empty()
+        && state
+            .clipboard
+            .list()
+            .iter()
+            .any(|e| e.file_paths.iter().any(|p| p == trimmed));
+    if !allowed {
+        return Err("Item is not on the Shelf".to_string());
+    }
+    if !std::path::Path::new(trimmed).exists() {
+        return Err("Original file or folder is missing".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("explorer")
+            .arg(trimmed)
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed to open path: {e}"))?;
+        Ok(true)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = trimmed;
+        Err("Unsupported platform".to_string())
+    }
+}
+
+/// Free, no-key Open-Meteo 7-day daily forecast enrichment when the VPS payload omits `daily`.
+#[tauri::command]
+async fn fetch_open_meteo_daily(lat: f64, lon: f64) -> Result<Value, String> {
+    if !lat.is_finite() || !lon.is_finite() || lat.abs() > 90.0 || lon.abs() > 180.0 {
+        return Err("Invalid coordinates".to_string());
+    }
+    let url = format!(
+        "https://api.open-meteo.com/v1/forecast?latitude={lat:.4}&longitude={lon:.4}&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,precipitation_sum,sunrise,sunset,wind_speed_10m_max&timezone=auto&forecast_days=7&wind_speed_unit=kmh"
+    );
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(6))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client.get(&url).send().await.map_err(|e| e.to_string())?;
+    if !resp.status().is_success() {
+        return Err(format!("Open-Meteo HTTP {}", resp.status()));
+    }
+    let raw: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let d = raw.get("daily").ok_or_else(|| "Missing daily field".to_string())?;
+    let times = d.get("time").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let get_arr = |k: &str| d.get(k).and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let codes = get_arr("weather_code");
+    let tmax = get_arr("temperature_2m_max");
+    let tmin = get_arr("temperature_2m_min");
+    let pop = get_arr("precipitation_probability_max");
+    let psum = get_arr("precipitation_sum");
+    let wmax = get_arr("wind_speed_10m_max");
+    let rises = get_arr("sunrise");
+    let sets = get_arr("sunset");
+    let wmo_label = |code: i64| -> &'static str {
+        match code {
+            0 => "Clear",
+            1 | 2 => "Partly cloudy",
+            3 => "Cloudy",
+            45 | 48 => "Foggy",
+            51 | 53 | 55 | 56 | 57 => "Drizzle",
+            61 | 63 | 66 => "Light rain",
+            65 | 67 | 82 => "Heavy rain",
+            71 | 73 | 75 | 77 | 85 | 86 => "Snow",
+            80 | 81 => "Rain",
+            95 | 96 | 99 => "Thunderstorm",
+            _ => "Cloudy",
+        }
+    };
+    let mut rows: Vec<Value> = Vec::new();
+    for (i, t) in times.iter().take(7).enumerate() {
+        let Some(date_str) = t.as_str() else { continue };
+        let code = codes.get(i).and_then(|v| v.as_i64()).unwrap_or(3);
+        rows.push(serde_json::json!({
+            "date": date_str,
+            "weather_code": code,
+            "condition": wmo_label(code),
+            "temp_max_c": tmax.get(i).cloned().unwrap_or(Value::Null),
+            "temp_min_c": tmin.get(i).cloned().unwrap_or(Value::Null),
+            "precipitation_probability_max_pct": pop.get(i).cloned().unwrap_or(Value::Null),
+            "precipitation_sum_mm": psum.get(i).cloned().unwrap_or(Value::Null),
+            "wind_speed_max_kmh": wmax.get(i).cloned().unwrap_or(Value::Null),
+            "sunrise": rises.get(i).cloned().unwrap_or(Value::Null),
+            "sunset": sets.get(i).cloned().unwrap_or(Value::Null),
+        }));
+    }
+    Ok(serde_json::json!({ "ok": true, "daily": rows }))
 }
 
 #[tauri::command]
@@ -2601,6 +2855,9 @@ pub fn run() {
             local_add_alias,
             local_get_app_icon,
             get_local_file_preview,
+            get_shelf_media_preview,
+            open_shelf_path,
+            fetch_open_meteo_daily,
             local_list_windows,
             local_close_app,
             aoi_ping_vps,

@@ -108,6 +108,18 @@ describe("shelfFormat", () => {
       group: "images",
       isImage: true,
     });
+    expect(classifyShelfTile({ kind: "files", nameOrPreview: "clip.mp4" })).toMatchObject({
+      badge: "MP4",
+      subLabel: "Video",
+      group: "images",
+      isVideo: true,
+    });
+    expect(classifyShelfTile({ kind: "files", nameOrPreview: "track.mp3" })).toMatchObject({
+      badge: "MP3",
+      subLabel: "Audio",
+      group: "images",
+      isAudio: true,
+    });
     expect(classifyShelfTile({ kind: "text", category: "url", nameOrPreview: "https://aoihq.com" })).toMatchObject({
       badge: "URL",
       group: "urls",

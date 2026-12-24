@@ -34,7 +34,7 @@
   --fd-dur-instant: 90ms;
   --fd-dur-fast: 130ms;
   --fd-dur-med: 190ms;
-  --fd-dur-morph: 260ms;
+  --fd-dur-morph: 220ms;
   --fd-dur-liquid: 460ms;
   --fd-dur-celestial: 480ms;
   --fd-ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
@@ -178,20 +178,20 @@ textarea {
   overflow: hidden;
   display: flex;
   flex-direction: column;
+  contain: layout style;
+  transform: translateZ(0);
   will-change: width, height, border-radius;
   transition:
     width var(--fd-dur-morph) var(--fd-ease-spring),
     height var(--fd-dur-morph) var(--fd-ease-spring),
-    border-radius var(--fd-dur-morph) var(--fd-ease-spring),
-    padding var(--fd-dur-med) var(--fd-ease-spring);
+    border-radius var(--fd-dur-morph) var(--fd-ease-spring);
 }
 
 .fd-island-shell.phase-collapsing {
   transition:
-    width 205ms var(--fd-ease-collapse),
-    height 205ms var(--fd-ease-collapse),
-    border-radius 195ms var(--fd-ease-collapse),
-    padding 160ms ease;
+    width 185ms var(--fd-ease-collapse),
+    height 185ms var(--fd-ease-collapse),
+    border-radius 175ms var(--fd-ease-collapse);
 }
 
 .fd-island-shell.reduced,
@@ -229,7 +229,7 @@ textarea {
   padding: 5px 9px 6px;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.08),
-    0 14px 36px rgba(0, 0, 0, 0.52);
+    0 10px 24px rgba(0, 0, 0, 0.44);
 }
 
 /* ── Minimalist Top Bar ─────────────────────────────────────────────────── */
@@ -3144,6 +3144,7 @@ textarea {
   background: #60a5fa;
   opacity: 0.45;
   transform: rotate(14deg);
+  will-change: transform, opacity;
   animation: fdRainFall 0.9s linear infinite;
 }
 .fd-wx-drop.d1 { left: 14%; animation-delay: 0s; animation-duration: 0.85s; }
@@ -7582,6 +7583,7 @@ textarea {
   overflow: hidden;
   min-width: 0;
   min-height: 0;
+  contain: layout style paint;
 }
 
 .fd-gw-city {
@@ -7686,11 +7688,14 @@ textarea {
   overflow-x: auto;
   overflow-y: hidden;
   margin: auto 0 2px;
-  padding-bottom: 4px;
+  padding-bottom: 2px;
   mask-image: linear-gradient(to right, #000 86%, transparent 100%);
   -webkit-mask-image: linear-gradient(to right, #000 86%, transparent 100%);
-  scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.14) transparent;
+  scrollbar-width: none;
+}
+
+.fd-gw-hour-scroll::-webkit-scrollbar {
+  display: none;
 }
 
 .fd-gw-hour-inner {
@@ -7754,12 +7759,34 @@ textarea {
 .fd-gw-day-list {
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  margin-top: 4px;
+  gap: 3px;
+  margin-top: 6px;
   flex: 1;
   min-height: 0;
-  justify-content: space-between;
+  justify-content: flex-start;
   overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.fd-gw-day-list::-webkit-scrollbar {
+  display: none;
+}
+
+.fd-gw-outlook {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fd-gw-outlook-title {
+  font-size: 9px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.65);
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
 }
 
 .fd-gw-day-row {
@@ -8265,7 +8292,105 @@ textarea {
   border: 1px solid rgba(255, 255, 255, 0.065);
   cursor: pointer;
   min-width: 0;
+  contain: layout style paint;
   transition: background 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.fd-gs-media-badge {
+  position: absolute;
+  left: 5px;
+  bottom: 5px;
+  width: 18px;
+  height: 18px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(12, 14, 20, 0.78);
+  color: #f8fafc;
+  pointer-events: none;
+}
+
+.fd-gs-preview-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border-radius: 14px;
+  background: #12151b;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
+}
+
+.fd-gs-preview-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.fd-gs-preview-head > strong {
+  flex: 1;
+  min-width: 0;
+}
+
+.fd-gs-preview-stage {
+  flex: 1;
+  min-height: 0;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 6px;
+}
+
+.fd-gs-preview-media {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 7px;
+  object-fit: contain;
+}
+
+.fd-gs-preview-audio {
+  width: 100%;
+  padding: 0 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.fd-gs-preview-code {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  line-height: 1.45;
+  color: rgba(226, 232, 240, 0.92);
+  white-space: pre-wrap;
+  word-break: break-word;
+  scrollbar-width: none;
+}
+
+.fd-gs-preview-code::-webkit-scrollbar {
+  display: none;
+}
+
+.fd-gs-preview-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  flex-shrink: 0;
 }
 
 .fd-gs-tile:hover {

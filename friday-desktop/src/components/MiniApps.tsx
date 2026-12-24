@@ -251,8 +251,24 @@ export function MiniApps({
       .aoiGet<Record<string, unknown>>(
         `/api/weather/inspect?location=${encodeURIComponent(settings.weatherLocation)}`,
       )
-      .then((res) => {
-        const nextWeather = parseWeatherInspectResponse(res, settings.weatherLocation);
+      .then(async (res) => {
+        let nextWeather = parseWeatherInspectResponse(res, settings.weatherLocation);
+        if (nextWeather.daily.length < 5) {
+          const loc = (res?.location && typeof res.location === "object"
+            ? res.location
+            : {}) as Record<string, unknown>;
+          const lat = typeof loc.latitude === "number" ? loc.latitude : Number(loc.latitude);
+          const lon = typeof loc.longitude === "number" ? loc.longitude : Number(loc.longitude);
+          if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
+            const enriched = await desktopBridge.fetchOpenMeteoDaily(lat, lon);
+            if (enriched.ok && enriched.daily.length >= 3) {
+              nextWeather = parseWeatherInspectResponse(
+                { ...res, daily: enriched.daily },
+                settings.weatherLocation,
+              );
+            }
+          }
+        }
         cachedWeatherState = nextWeather;
         setWeatherData(nextWeather);
       })
