@@ -94,6 +94,12 @@ export interface DesktopSettings {
   voiceMiniskydiveEnabled?: boolean;
   voiceMiniskydiveComputerUse?: boolean;
   voiceBargeInEnabled?: boolean;
+  voiceStreamingEnabled?: boolean;
+  voiceEarlyExecutionEnabled?: boolean;
+  voiceSilenceTimeoutSec?: number;
+  voiceGameModeAutoPause?: boolean;
+  voiceGameModeManualOverride?: boolean;
+  voiceGlobalMute?: boolean;
   voiceId?: string;
   voiceLang?: string;
   voiceRate?: number;

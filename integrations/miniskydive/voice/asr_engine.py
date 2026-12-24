@@ -16,13 +16,12 @@ from typing import Any
 
 import numpy as np
 
+from .kws_engine import resolve_models_root
+
 _LOG = logging.getLogger("friday.miniskydive.asr")
 
 DEFAULT_ASR_MODEL_DIR = (
-    Path(__file__).resolve().parents[1]
-    / ".runtime"
-    / "models"
-    / "sherpa-onnx-streaming-zipformer-en-2023-06-26"
+    resolve_models_root() / "sherpa-onnx-streaming-zipformer-en-2023-06-26"
 )
 SAMPLE_RATE = 16000
 
@@ -30,14 +29,22 @@ _PROPER_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bv\.?\s*s\.?\s*co(?:de|at)\b", re.I), "VS Code"),
     (re.compile(r"\bvisual studio co(?:de|at)\b", re.I), "Visual Studio Code"),
     (re.compile(r"\bgoogle chrome\b", re.I), "Google Chrome"),
+    (re.compile(r"\b(open|launch|start|use|switch to|focus)\s+(?:crowb?|crown|crew|crone)\b", re.I), r"\1 Chrome"),
     (re.compile(r"\bchrome\b|\bcrone\b", re.I), "Chrome"),
-    (re.compile(r"\bspot+ify\b", re.I), "Spotify"),
+    (re.compile(r"\bfire\s*fox\b", re.I), "Firefox"),
+    (re.compile(r"\bmozilla\b", re.I), "Mozilla"),
+    (re.compile(r"\bspot+ify\b|\bspot\s+if\s+(?:i|eye)\b", re.I), "Spotify"),
     (re.compile(r"\bdiscord\b", re.I), "Discord"),
     (re.compile(r"\byoutube\b", re.I), "YouTube"),
     (re.compile(r"\bgithub\b", re.I), "GitHub"),
     (re.compile(r"\bgmail\b", re.I), "Gmail"),
     (re.compile(r"\bfriday\b", re.I), "Friday"),
     (re.compile(r"\baoi\b", re.I), "AOI"),
+    (re.compile(r"\b(?:ryzen|ris(?:en|ing))\s+process\s*or\b", re.I), "Ryzen processor"),
+    (re.compile(r"\bryzen\b|\bris(?:en|ing)\b(?=\s+(?:processor|cpu|benchmark))", re.I), "Ryzen"),
+    (re.compile(r"\bprocess\s+or\b", re.I), "processor"),
+    (re.compile(r"\bto\s+morrow\b", re.I), "tomorrow"),
+    (re.compile(r"\br\.?\s*t\.?\s*x\.?\b", re.I), "RTX"),
     (re.compile(r"\bnotepad\b", re.I), "Notepad"),
     (re.compile(r"\bexplorer\b", re.I), "Explorer"),
     (re.compile(r"\bterminal\b", re.I), "Terminal"),
@@ -50,6 +57,7 @@ _PROPER_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
 _DEFAULT_HOTWORDS: tuple[str, ...] = (
     "CHROME",
     "GOOGLE CHROME",
+    "FIREFOX",
     "SPOTIFY",
     "VS CODE",
     "VISUAL STUDIO CODE",
@@ -57,18 +65,16 @@ _DEFAULT_HOTWORDS: tuple[str, ...] = (
     "YOUTUBE",
     "GITHUB",
     "GMAIL",
-    "NOTEPAD",
-    "TERMINAL",
-    "EXPLORER",
-    "SETTINGS",
-    "CALCULATOR",
     "FRIDAY",
-    "INCREASE",
-    "DECREASE",
+    "RYZEN",
+    "PROCESSOR",
+    "BENCHMARKS",
+    "TOMORROW",
+    "EIGHT",
+    "WAIT",
     "VOLUME",
     "MUTE",
     "UNMUTE",
-    "WAIT",
     "INSTEAD",
 )
 
@@ -123,9 +129,9 @@ class SherpaOnnxStreamingEnglishASR:
         *,
         model_dir: Path | str | None = None,
         num_threads: int = 3,
-        rule1_min_trailing_silence: float = 2.0,
-        rule2_min_trailing_silence: float = 0.85,
-        rule3_min_utterance_length: float = 18.0,
+        rule1_min_trailing_silence: float = 2.2,
+        rule2_min_trailing_silence: float = 1.05,
+        rule3_min_utterance_length: float = 22.0,
     ) -> None:
         self.model_dir = Path(model_dir) if model_dir else DEFAULT_ASR_MODEL_DIR
         self.num_threads = max(1, min(6, int(num_threads)))
@@ -218,7 +224,7 @@ class SherpaOnnxStreamingEnglishASR:
                 kwargs["decoding_method"] = "modified_beam_search"
                 kwargs["max_active_paths"] = 4
                 kwargs["hotwords_file"] = str(hw_file)
-                kwargs["hotwords_score"] = 2.2
+                kwargs["hotwords_score"] = 2.8
             else:
                 kwargs["decoding_method"] = "greedy_search"
             self._recognizer = sherpa_onnx.OnlineRecognizer.from_transducer(**kwargs)
@@ -241,11 +247,21 @@ class SherpaOnnxStreamingEnglishASR:
             return False
 
     def reset_stream(self) -> None:
-        with self._lock:
+        # Never block HTTP control handlers while background model preload holds _lock.
+        if self._recognizer is None:
+            self._last_partial = ""
+            self._turn_started_at = time.perf_counter()
+            return
+        if not self._lock.acquire(blocking=False):
+            self._last_partial = ""
+            return
+        try:
             if self._recognizer is not None:
                 self._stream = self._recognizer.create_stream()
             self._last_partial = ""
             self._turn_started_at = time.perf_counter()
+        finally:
+            self._lock.release()
 
     def feed_pcm16(self, pcm16: bytes, *, sample_rate: int = SAMPLE_RATE) -> StreamingASREvent | None:
         if not pcm16:

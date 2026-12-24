@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  classifyIntentExecutionClass,
   DEFAULT_MINISKYDIVE_FLAGS,
+  detectExplicitCancellation,
   detectMidTurnCorrection,
+  extractRemainingClauseAfterEarlyAction,
   LocalWakeWordGate,
   mapVoiceSnapshotToNotchState,
   matchSpeculativeFastPath,
@@ -13,15 +16,20 @@ describe("miniskydiveAdapter", () => {
     expect(DEFAULT_MINISKYDIVE_FLAGS.enabled).toBe(false);
     expect(DEFAULT_MINISKYDIVE_FLAGS.voiceEnabled).toBe(false);
     expect(DEFAULT_MINISKYDIVE_FLAGS.wakewordEnabled).toBe(false);
+    expect(DEFAULT_MINISKYDIVE_FLAGS.streamingEnabled).toBe(false);
+    expect(DEFAULT_MINISKYDIVE_FLAGS.earlyExecutionEnabled).toBe(false);
     expect(DEFAULT_MINISKYDIVE_FLAGS.computerUseEnabled).toBe(false);
     expect(DEFAULT_MINISKYDIVE_FLAGS.notchEnabled).toBe(false);
     expect(DEFAULT_MINISKYDIVE_FLAGS.nocaExecutionEnabled).toBe(false);
   });
 
-  it("maps every real voice snapshot and error condition across all 15 Notch states", () => {
+  it("maps every real voice snapshot and error condition across all 19 Notch states", () => {
     expect(mapVoiceSnapshotToNotchState({ state: "idle", partialTranscript: "", errorText: null })).toBe("idle");
+    expect(mapVoiceSnapshotToNotchState({ state: "initializing_mic", partialTranscript: "", errorText: null })).toBe("initializing_mic");
+    expect(mapVoiceSnapshotToNotchState({ state: "idle", partialTranscript: "", errorText: null, wakeActive: true })).toBe("wake_listening");
     expect(mapVoiceSnapshotToNotchState({ state: "wake_detected", partialTranscript: "", errorText: null })).toBe("wake_detected");
     expect(mapVoiceSnapshotToNotchState({ state: "listening", partialTranscript: "", errorText: null })).toBe("listening");
+    expect(mapVoiceSnapshotToNotchState({ state: "speech_detected", partialTranscript: "", errorText: null })).toBe("speech_detected");
     expect(mapVoiceSnapshotToNotchState({ state: "listening", partialTranscript: "open chr", errorText: null })).toBe("partial_transcription");
     expect(mapVoiceSnapshotToNotchState({ state: "understanding", partialTranscript: "", errorText: null })).toBe("understanding_intent");
     expect(mapVoiceSnapshotToNotchState({ state: "thinking", partialTranscript: "", errorText: null })).toBe("thinking");
@@ -33,43 +41,82 @@ describe("miniskydiveAdapter", () => {
     expect(mapVoiceSnapshotToNotchState({ state: "completed", partialTranscript: "", errorText: null })).toBe("completed");
     expect(mapVoiceSnapshotToNotchState({ state: "error", partialTranscript: "", errorText: "boom" })).toBe("failed");
     expect(mapVoiceSnapshotToNotchState({ state: "error", partialTranscript: "", errorText: "microphone denied" })).toBe("mic_unavailable");
+    expect(mapVoiceSnapshotToNotchState({ state: "error", partialTranscript: "", errorText: "Voice provider unavailable" })).toBe("asr_unavailable");
     expect(mapVoiceSnapshotToNotchState({ state: "error", partialTranscript: "", errorText: "network offline" })).toBe("connection_unavailable");
+    expect(mapVoiceSnapshotToNotchState({ state: "idle", partialTranscript: "", errorText: null, privacyPaused: true })).toBe("game_mode_paused");
+    expect(mapVoiceSnapshotToNotchState({ state: "listening", partialTranscript: "", errorText: null, globallyMuted: true })).toBe("globally_muted");
   });
 
-  it("handles 'Friday, open Chrome' then 'Wait, not Chrome. Open VS Code.' cleanly", () => {
-    const enabledFlags = { ...DEFAULT_MINISKYDIVE_FLAGS, enabled: true, voiceEnabled: true };
+  it("enforces partial stability gate, execution ledger deduplication, compound remainder & correction", () => {
+    const earlyFlags = {
+      ...DEFAULT_MINISKYDIVE_FLAGS,
+      enabled: true,
+      voiceEnabled: true,
+      streamingEnabled: true,
+      earlyExecutionEnabled: true,
+    };
     const coord = new SpeculativeTurnCoordinator();
+    coord.startSession("sess-1");
 
     // Disabled flags do nothing
     expect(
-      coord.handleUtterance("Friday, open Chrome.", { flags: DEFAULT_MINISKYDIVE_FLAGS, isPartial: true }).action,
+      coord.handleUtterance("Hey Friday, open Chrome.", { flags: DEFAULT_MINISKYDIVE_FLAGS, isPartial: true }).action,
     ).toBe("ignore");
 
-    // Partial fast path opens Chrome immediately without LLM wait
-    const first = coord.handleUtterance("Friday, open Chrome", { flags: enabledFlags, isPartial: true });
+    // Single transient partial waits for stability
+    const cand = coord.handleUtterance("Open Chrome", { flags: earlyFlags, isPartial: true, sessionId: "sess-1" });
+    expect(cand.action).toBe("ignore");
+    expect(cand.lifecycleState).toBe("candidate");
+    expect(cand.reason).toBe("awaiting_partial_stability");
+
+    // Second stable partial OR continuation clause ("and search...") dispatches Class A immediately
+    const first = coord.handleUtterance("Open Chrome and search for the latest Ryzen", {
+      flags: earlyFlags,
+      isPartial: true,
+      sessionId: "sess-1",
+    });
     expect(first.action).toBe("execute");
+    expect(first.executionClass).toBe("A_safe_reversible");
     expect(first.command?.target).toBe("Google Chrome");
     expect(first.notchState).toBe("executing_action");
 
-    // Duplicate partial for same command suppressed
-    const dup = coord.handleUtterance("Friday, open Chrome please", { flags: enabledFlags, isPartial: false });
+    // Final compound utterance suppresses duplicate Chrome launch & extracts search remainder
+    const full = "Open Chrome and search for the latest Ryzen processor benchmarks.";
+    const dup = coord.handleUtterance(full, { flags: earlyFlags, isPartial: false, sessionId: "sess-1" });
     expect(dup.action).toBe("ignore");
     expect(dup.reason).toBe("duplicate_speculative_suppressed");
+    expect(extractRemainingClauseAfterEarlyAction(full, "open_app:google chrome")).toBe(
+      "search for the latest Ryzen processor benchmarks",
+    );
 
-    // Mid-turn correction supersedes Chrome and launches VS Code
-    const corr = coord.handleUtterance("Wait, not Chrome. Open VS Code.", { flags: enabledFlags, isPartial: false });
+    // Acceptance scenario correction: "Actually, wait. Use Firefox instead."
+    const corr = coord.handleUtterance("Actually, wait. Use Firefox instead.", {
+      flags: earlyFlags,
+      isPartial: false,
+      sessionId: "sess-1",
+    });
     expect(corr.action).toBe("supersede");
-    expect(corr.cancelledTarget?.toLowerCase()).toBe("chrome");
-    expect(corr.command?.target).toBe("Visual Studio Code");
+    expect(corr.command?.target).toBe("Mozilla Firefox");
     expect(corr.generation).toBeGreaterThan(first.generation);
 
-    // Indonesian negation & destructive commands never trigger speculative execution
-    expect(matchSpeculativeFastPath("jangan buka Chrome")).toBeNull();
+    // Ledger records supersession cleanly
+    const ledger = coord.getLedger();
+    expect(ledger.length).toBe(2);
+    expect(ledger[0].lifecycleState).toBe("superseded");
+    expect(ledger[0].supersededBy).toBe(ledger[1].intentId);
+
+    // Explicit cancellations & Class B/C safety guards
+    expect(detectExplicitCancellation("Wait, don't do that.")).toBe(true);
+    expect(detectExplicitCancellation("Actually, never mind.")).toBe(true);
+    expect(classifyIntentExecutionClass("Delete all files")).toBe("C_consequential");
+    expect(classifyIntentExecutionClass("Open that")).toBe("B_ambiguous");
     expect(matchSpeculativeFastPath("delete Chrome")).toBeNull();
+    expect(matchSpeculativeFastPath("jangan buka Chrome")).toBeNull();
     expect(detectMidTurnCorrection("Tunggu, bukan Chrome, buka Spotify").replacement?.target).toBe("Spotify");
 
-    const intr = coord.interrupt();
-    expect(intr.cancelledTarget).toBe("Visual Studio Code");
+    const cancelRes = coord.handleUtterance("Cancel that.", { flags: earlyFlags, isPartial: false, sessionId: "sess-1" });
+    expect(cancelRes.action).toBe("cancel");
+    expect(cancelRes.lifecycleState).toBe("cancelled");
   });
 
   it("gates local wake-word hits with cooldown, sensitivity, and mic disable", () => {
@@ -78,8 +125,10 @@ describe("miniskydiveAdapter", () => {
     expect(h1.matched).toBe(true);
     expect(h1.remainder).toBe("open chrome");
 
+    // Normal conversation mentioning bare "Friday" does NOT trigger default "hey friday" phrase
+    expect(gate.evaluate("I have a meeting on Friday afternoon", 5000, 0.95).matched).toBe(false);
     expect(gate.evaluate("Hey Friday open Chrome", 1800, 0.95).reason).toBe("cooldown_active");
-    expect(gate.evaluate("Friday", 5000, 0.4).reason).toBe("below_sensitivity");
+    expect(gate.evaluate("Hey Friday", 5000, 0.4).reason).toBe("below_sensitivity");
 
     const off = new LocalWakeWordGate({ enabled: true, micEnabled: false });
     expect(off.evaluate("Hey Friday", 1000, 0.99).reason).toBe("mic_disabled");

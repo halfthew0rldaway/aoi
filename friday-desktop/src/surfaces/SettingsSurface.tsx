@@ -1210,30 +1210,81 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
               </div>
               <div className="fd-sw-row">
                 <div>
+                  <div className="fd-sw-row-title">Global microphone mute</div>
+                  <div className="fd-sw-row-sub">Immediately closes and releases physical microphone capture</div>
+                </div>
+                <Toggle
+                  checked={Boolean(settings.voiceGlobalMute)}
+                  onChange={(v) => patch({ voiceGlobalMute: v })}
+                  ariaLabel="Global microphone mute"
+                />
+              </div>
+              <div className="fd-sw-row">
+                <div>
                   <div className="fd-sw-row-title">Wake phrase</div>
                   <div className="fd-sw-row-sub">Say this English phrase to wake Friday hands-free</div>
                 </div>
                 <input
                   className="fd-input"
                   style={{ width: 140 }}
-                  value={settings.wakePhrase ?? "friday"}
+                  value={settings.wakePhrase ?? "Hey Friday"}
                   onChange={(e) => patch({ wakePhrase: e.target.value })}
                 />
               </div>
               <div className="fd-sw-row">
                 <div>
-                  <div className="fd-sw-row-title">Acoustic wake engine (MiniSkydive)</div>
+                  <div className="fd-sw-row-title">Voice 2.0 streaming engine (Sherpa-ONNX)</div>
                   <div className="fd-sw-row-sub">
-                    Local Sherpa-ONNX wake word + streaming English ASR · reversible feature flag
+                    Local acoustic wake word + streaming English ASR · single mic owner · 0 MB GPU VRAM
                     {daemonHealth?.reachable
-                      ? ` · Daemon online (KWS ${daemonHealth.kwsReady ? "ready" : "missing"}, ASR ${daemonHealth.asrReady ? "ready" : "missing"}, Mic ${daemonHealth.micOpen ? "active" : "released"})`
-                      : " · Daemon offline"}
+                      ? ` · Online (${daemonHealth.state}, KWS ${daemonHealth.kwsReady ? "ready" : "missing"}, ASR ${daemonHealth.asrReady ? "ready" : "missing"}, Mic ${daemonHealth.micOpen ? "active" : "released"})`
+                      : " · Standby (starts automatically when enabled)"}
                   </div>
                 </div>
                 <Toggle
-                  checked={Boolean(settings.voiceMiniskydiveEnabled)}
-                  onChange={(v) => patch({ voiceMiniskydiveEnabled: v })}
-                  ariaLabel="Acoustic wake engine"
+                  checked={Boolean(settings.voiceMiniskydiveEnabled || settings.voiceStreamingEnabled)}
+                  onChange={(v) => patch({ voiceMiniskydiveEnabled: v, voiceStreamingEnabled: v })}
+                  ariaLabel="Voice 2.0 streaming engine"
+                />
+              </div>
+              <div className="fd-sw-row">
+                <div>
+                  <div className="fd-sw-row-title">Early safe mid-speech execution</div>
+                  <div className="fd-sw-row-sub">Start safe reversible actions (open app, volume, mute) while you keep speaking; risky actions always wait</div>
+                </div>
+                <Toggle
+                  checked={Boolean(settings.voiceEarlyExecutionEnabled)}
+                  onChange={(v) => patch({ voiceEarlyExecutionEnabled: v })}
+                  ariaLabel="Early safe mid-speech execution"
+                />
+              </div>
+              <div className="fd-sw-row">
+                <div>
+                  <div className="fd-sw-row-title">Conversational silence timeout</div>
+                  <div className="fd-sw-row-sub">
+                    End session and resume wake standby after {(settings.voiceSilenceTimeoutSec ?? 6.5).toFixed(1)}s of silence
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  min={5.0}
+                  max={8.0}
+                  step={0.5}
+                  style={{ width: 130 }}
+                  value={settings.voiceSilenceTimeoutSec ?? 6.5}
+                  onChange={(e) => patch({ voiceSilenceTimeoutSec: Number(e.target.value) })}
+                  aria-label="Conversational silence timeout"
+                />
+              </div>
+              <div className="fd-sw-row">
+                <div>
+                  <div className="fd-sw-row-title">Auto-pause in Gaming &amp; Discord Voice</div>
+                  <div className="fd-sw-row-sub">Releases mic during fullscreen games or active Discord calls (ignores idle Discord); Push-to-Talk stays ready</div>
+                </div>
+                <Toggle
+                  checked={settings.voiceGameModeAutoPause !== false}
+                  onChange={(v) => patch({ voiceGameModeAutoPause: v, voiceGameModeManualOverride: false })}
+                  ariaLabel="Auto-pause in Gaming and Discord Voice"
                 />
               </div>
               <div className="fd-sw-row">

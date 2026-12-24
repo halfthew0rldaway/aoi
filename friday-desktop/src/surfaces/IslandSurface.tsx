@@ -3300,31 +3300,43 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                 <button
                   type="button"
                   className={`fd-icon-btn fd-voice-mic-btn ${
-                    voiceSnap.state === "listening"
-                      ? "listening"
-                      : voiceSnap.state === "speaking"
-                        ? "speaking"
-                        : voiceSnap.wakeActive
-                          ? "armed"
-                          : ""
+                    voiceSnap.globallyMuted
+                      ? "muted"
+                      : voiceSnap.state === "listening" || voiceSnap.state === "speech_detected"
+                        ? "listening"
+                        : voiceSnap.state === "speaking"
+                          ? "speaking"
+                          : voiceSnap.wakeActive
+                            ? "armed"
+                            : ""
                   }`}
                   onClick={handleVoiceMicClick}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    const nextMuted = !settings.voiceGlobalMute;
+                    voiceCtrlRef.current?.setGlobalMute(nextMuted);
+                    onUpdateSettings({ ...settings, voiceGlobalMute: nextMuted });
+                  }}
                   title={
-                    voiceSnap.state === "listening"
-                      ? "Stop listening"
-                      : voiceSnap.state === "speaking"
-                        ? "Interrupt Friday & speak (Barge-in)"
-                        : settings.permissions.microphone
-                          ? voiceSnap.wakeActive
-                            ? `Acoustic wake armed ("${settings.wakePhrase || "Friday"}") · click for Push-to-Talk`
-                            : voiceSnap.engineUsed === "daemon_unavailable"
-                              ? "Wake daemon offline · click for Push-to-Talk"
-                              : "Push-to-Talk with Friday"
-                          : "Enable Microphone in Settings → Voice"
+                    voiceSnap.globallyMuted
+                      ? "Microphone globally muted · right-click to unmute"
+                      : voiceSnap.privacyPaused
+                        ? `Wake paused (${voiceSnap.privacyPauseReason === "discord_voice" ? "Discord Voice" : "Game Mode"}) · click for Push-to-Talk`
+                        : voiceSnap.state === "listening"
+                          ? "Stop listening (right-click to mute mic)"
+                          : voiceSnap.state === "speaking"
+                            ? "Interrupt Friday & speak (Barge-in)"
+                            : settings.permissions.microphone
+                              ? voiceSnap.wakeActive
+                                ? `Acoustic wake armed ("${settings.wakePhrase || "Hey Friday"}") · click for Push-to-Talk · right-click to mute`
+                                : voiceSnap.engineUsed === "daemon_unavailable"
+                                  ? "Wake daemon offline · click for Push-to-Talk"
+                                  : "Push-to-Talk with Friday · right-click to mute"
+                              : "Enable Microphone in Settings → Voice"
                   }
                   aria-label="Friday Voice Push-to-Talk"
                 >
-                  {settings.permissions.microphone ? <Mic size={13} /> : <MicOff size={13} />}
+                  {settings.permissions.microphone && !voiceSnap.globallyMuted ? <Mic size={13} /> : <MicOff size={13} />}
                 </button>
                 {(mediaPlaying || voiceSnap.state === "speaking") && (
                   <div className="fd-eq-bars" aria-hidden="true">
@@ -3413,45 +3425,57 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
               <div className="fd-voice-top">
                 <div className="fd-row-gap" style={{ gap: 6, minWidth: 0 }}>
                   <span className={`fd-voice-badge ${voiceSnap.state}`}>
-                    {voiceSnap.state === "initializing_mic"
-                      ? "Starting mic…"
-                      : (() => {
-                          const mapped = voiceCtrlRef.current?.getNotchInteractionState({
-                            connectionUnavailable: voiceSnap.engineUsed === "daemon_unavailable",
-                          });
-                          switch (mapped) {
-                            case "wake_detected":
-                              return "Wake Detected";
-                            case "listening":
-                              return "Listening…";
-                            case "partial_transcription":
-                              return "Transcribing…";
-                            case "understanding_intent":
-                              return voiceSnap.state === "clarifying" ? "Needs Clarification" : "Understanding…";
-                            case "awaiting_confirmation":
-                              return "Approve Action?";
-                            case "thinking":
-                              return "Thinking…";
-                            case "executing_action":
-                              return "Executing…";
-                            case "observing_verifying":
-                              return "Observing…";
-                            case "speaking":
-                              return "Speaking";
-                            case "interrupted":
-                              return "Interrupted";
-                            case "completed":
-                              return "Completed";
-                            case "mic_unavailable":
-                              return "Mic Unavailable";
-                            case "connection_unavailable":
-                              return "Provider Unavailable";
-                            case "failed":
-                              return "Failed";
-                            default:
-                              return "Idle";
-                          }
-                        })()}
+                    {(() => {
+                      const mapped = voiceCtrlRef.current?.getNotchInteractionState({
+                        connectionUnavailable: voiceSnap.engineUsed === "daemon_unavailable",
+                      });
+                      switch (mapped) {
+                        case "initializing_mic":
+                          return "Starting mic…";
+                        case "wake_listening":
+                          return "Wake Ready";
+                        case "wake_detected":
+                          return "Hey Friday";
+                        case "listening":
+                          return "Listening…";
+                        case "speech_detected":
+                          return "Speech…";
+                        case "partial_transcription":
+                          return "Transcribing…";
+                        case "understanding_intent":
+                          return voiceSnap.state === "clarifying" ? "Needs Clarification" : "Understanding…";
+                        case "awaiting_confirmation":
+                          return "Approve Action?";
+                        case "thinking":
+                          return "Thinking…";
+                        case "executing_action":
+                          return "Executing…";
+                        case "observing_verifying":
+                          return "Observing…";
+                        case "speaking":
+                          return "Speaking";
+                        case "interrupted":
+                          return "Interrupted";
+                        case "completed":
+                          return "Completed";
+                        case "mic_unavailable":
+                          return "Mic Unavailable";
+                        case "asr_unavailable":
+                          return "ASR Unavailable";
+                        case "connection_unavailable":
+                          return "Provider Unavailable";
+                        case "game_mode_paused":
+                          return voiceSnap.privacyPauseReason === "discord_voice"
+                            ? "Discord Paused"
+                            : "Game Mode Paused";
+                        case "globally_muted":
+                          return "Mic Muted";
+                        case "failed":
+                          return "Failed";
+                        default:
+                          return "Idle";
+                      }
+                    })()}
                   </span>
                   {((voiceSnap.state === "listening" || voiceSnap.state === "speech_detected") &&
                     voiceSnap.micLevel > 0.04) ||
@@ -3522,6 +3546,19 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                   </div>
                   <button
                     type="button"
+                    className={`fd-icon-btn ${voiceSnap.globallyMuted ? "active" : ""}`}
+                    onClick={() => {
+                      const nextMuted = !settings.voiceGlobalMute;
+                      voiceCtrlRef.current?.setGlobalMute(nextMuted);
+                      onUpdateSettings({ ...settings, voiceGlobalMute: nextMuted });
+                    }}
+                    title={voiceSnap.globallyMuted ? "Unmute microphone" : "Global microphone mute"}
+                    aria-label={voiceSnap.globallyMuted ? "Unmute microphone" : "Global microphone mute"}
+                  >
+                    {voiceSnap.globallyMuted ? <MicOff size={12} /> : <Mic size={12} />}
+                  </button>
+                  <button
+                    type="button"
                     className="fd-icon-btn"
                     onClick={() => {
                       voiceCtrlRef.current?.interrupt(false);
@@ -3584,7 +3621,41 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                 )}
 
                 {voiceSnap.errorText ? (
-                  <p className="fd-voice-err">{voiceSnap.errorText}</p>
+                  <div>
+                    <p className="fd-voice-err">{voiceSnap.errorText}</p>
+                    {voiceSnap.action?.candidates && voiceSnap.action.candidates.length > 0 && (
+                      <div className="fd-action-steps" style={{ marginTop: 6 }}>
+                        {voiceSnap.action.candidates.map((cand) => (
+                          <button
+                            key={cand.id}
+                            type="button"
+                            className="fd-action-step-chip pending"
+                            style={{ cursor: "pointer" }}
+                            onClick={() => void voiceCtrlRef.current?.launchCandidate(cand.displayName)}
+                          >
+                            → {cand.displayName}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ) : voiceSnap.privacyPaused ? (
+                  <div className="fd-row-gap" style={{ justifyContent: "space-between", gap: 8 }}>
+                    <p className="fd-muted" style={{ fontSize: 11 }}>
+                      Wake listening paused during {voiceSnap.privacyPauseReason === "discord_voice" ? "Discord Voice" : "Game Mode"}. Push-to-Talk stays ready.
+                    </p>
+                    <button
+                      type="button"
+                      className="fd-action-step-chip pending"
+                      style={{ cursor: "pointer" }}
+                      onClick={() => {
+                        voiceCtrlRef.current?.setGameModeOverride(true);
+                        onUpdateSettings({ ...settings, voiceGameModeManualOverride: true });
+                      }}
+                    >
+                      Resume anyway
+                    </button>
+                  </div>
                 ) : voiceSnap.state === "awaiting_confirmation" ? (
                   <div>
                     <p className="fd-voice-reply">{voiceSnap.responseText}</p>

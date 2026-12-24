@@ -662,20 +662,50 @@ export const desktopBridge = {
       reachable: boolean;
       state: string;
       micOpen: boolean;
+      micMuted: boolean;
+      privacyPaused: boolean;
+      privacyPauseReason: string;
       kwsReady: boolean;
       asrReady: boolean;
       ttsPrimary: string;
       wakeEnabled: boolean;
       micEnabled: boolean;
+      deviceName: string;
+      sampleRate: number;
     }>("voice_daemon_health", undefined, {
       reachable: false,
       state: "unavailable",
       micOpen: false,
+      micMuted: false,
+      privacyPaused: false,
+      privacyPauseReason: "",
       kwsReady: false,
       asrReady: false,
       ttsPrimary: "none",
       wakeEnabled: false,
       micEnabled: false,
+      deviceName: "",
+      sampleRate: 16000,
+    }),
+  voiceDaemonEnsureStarted: () =>
+    invokeSafe<boolean>("voice_daemon_ensure_started", undefined, false),
+  voiceDaemonStop: () =>
+    invokeSafe<void>("voice_daemon_stop", undefined, undefined),
+  voicePrivacyProbe: () =>
+    invokeSafe<{
+      gameModeActive: boolean;
+      discordVoiceActive: boolean;
+      gameMicActive: boolean;
+      activeMicApp: string | null;
+      shouldPause: boolean;
+      reason: string;
+    }>("voice_privacy_probe", undefined, {
+      gameModeActive: false,
+      discordVoiceActive: false,
+      gameMicActive: false,
+      activeMicApp: null,
+      shouldPause: false,
+      reason: "",
     }),
   voiceDaemonDevices: () =>
     invokeSafe<

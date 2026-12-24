@@ -237,6 +237,18 @@ pub struct DesktopSettings {
     pub voice_miniskydive_computer_use: bool,
     #[serde(default = "default_true")]
     pub voice_barge_in_enabled: bool,
+    #[serde(default)]
+    pub voice_streaming_enabled: bool,
+    #[serde(default)]
+    pub voice_early_execution_enabled: bool,
+    #[serde(default = "default_voice_silence_timeout")]
+    pub voice_silence_timeout_sec: f32,
+    #[serde(default = "default_true")]
+    pub voice_game_mode_auto_pause: bool,
+    #[serde(default)]
+    pub voice_game_mode_manual_override: bool,
+    #[serde(default)]
+    pub voice_global_mute: bool,
     // Persistent overlay & Game Mode settings
     #[serde(default)]
     pub notch_locked: bool,
@@ -490,7 +502,10 @@ fn default_clipboard_max() -> usize {
     25
 }
 fn default_wake_phrase() -> String {
-    "friday".to_string()
+    "Hey Friday".to_string()
+}
+fn default_voice_silence_timeout() -> f32 {
+    6.5
 }
 fn default_wake_sensitivity() -> f32 {
     0.65
@@ -655,6 +670,12 @@ impl Default for DesktopSettings {
             voice_miniskydive_enabled: false,
             voice_miniskydive_computer_use: false,
             voice_barge_in_enabled: true,
+            voice_streaming_enabled: false,
+            voice_early_execution_enabled: false,
+            voice_silence_timeout_sec: default_voice_silence_timeout(),
+            voice_game_mode_auto_pause: true,
+            voice_game_mode_manual_override: false,
+            voice_global_mute: false,
             game_mode_enabled: true,
             game_mode_auto_detect: true,
             game_mode_manual: false,

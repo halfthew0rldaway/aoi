@@ -1,13 +1,13 @@
 /**
- * Modular, reversible MiniSkydive integration adapter for Friday Desktop & Notch.
+ * Friday Voice 2.0 & MiniSkydive — Deterministic Intent Lifecycle, Execution Ledger,
+ * Partial Stability Gate, Mid-Speech Correction/Cancellation & 19-State Notch Mapper.
  *
- * - All flags default to FALSE so existing Friday voice/Notch behavior is untouched until enabled.
- * - Reuses existing Friday VoiceController states, capabilityRouter, and ActionStreamGuard concepts.
- * - Adds:
- *   1) Canonical 15-state Notch status mapper tied to real engine snapshots
- *   2) Speculative partial-command matcher (ID + EN, non-destructive/non-negated only)
- *   3) Mid-utterance interruption & correction detector ("Wait, not Chrome. Open VS Code.")
- *   4) Local-only wake-word phrase gate with anti-repeat cooldown & global mic disable
+ * Architectural guarantees:
+ * - All advanced flags default to FALSE so existing behavior stays intact unless enabled.
+ * - Partial transcripts are NEVER authorization for Class B (ambiguous) or Class C (consequential) actions.
+ * - Class A (safe, reversible) actions require partial stability (2 consecutive matching partials OR
+ *   explicit continuation clause like "open Chrome and search...") before early dispatch.
+ * - ExecutionLedger prevents duplicate launches as ASR revises partials, and tracks supersession/cancellation.
  */
 import type { VoiceSnapshot, VoiceState } from "./voiceController";
 
@@ -15,6 +15,8 @@ export interface MiniSkydiveDesktopFlags {
   enabled: boolean;
   voiceEnabled: boolean;
   wakewordEnabled: boolean;
+  streamingEnabled?: boolean;
+  earlyExecutionEnabled?: boolean;
   computerUseEnabled: boolean;
   notchEnabled: boolean;
   nocaExecutionEnabled: boolean;
@@ -24,6 +26,8 @@ export const DEFAULT_MINISKYDIVE_FLAGS: MiniSkydiveDesktopFlags = {
   enabled: false,
   voiceEnabled: false,
   wakewordEnabled: false,
+  streamingEnabled: false,
+  earlyExecutionEnabled: false,
   computerUseEnabled: false,
   notchEnabled: false,
   nocaExecutionEnabled: false,
@@ -31,8 +35,11 @@ export const DEFAULT_MINISKYDIVE_FLAGS: MiniSkydiveDesktopFlags = {
 
 export type NotchInteractionState =
   | "idle"
+  | "initializing_mic"
+  | "wake_listening"
   | "wake_detected"
   | "listening"
+  | "speech_detected"
   | "partial_transcription"
   | "understanding_intent"
   | "thinking"
@@ -44,27 +51,74 @@ export type NotchInteractionState =
   | "completed"
   | "failed"
   | "mic_unavailable"
-  | "connection_unavailable";
+  | "asr_unavailable"
+  | "connection_unavailable"
+  | "game_mode_paused"
+  | "globally_muted";
+
+export type IntentExecutionClass =
+  | "A_safe_reversible"
+  | "B_ambiguous"
+  | "C_consequential";
+
+export type IntentLifecycleState =
+  | "detected"
+  | "candidate"
+  | "stable"
+  | "authorized"
+  | "executing"
+  | "verified"
+  | "rejected"
+  | "awaiting_clarification"
+  | "awaiting_confirmation"
+  | "cancelled"
+  | "superseded"
+  | "failed";
+
+export interface ExecutionLedgerEntry {
+  sessionId: string;
+  intentId: string;
+  transcriptRevision: number;
+  actionId: string;
+  executionClass: IntentExecutionClass;
+  canonicalKey: string;
+  verb: SpeculativeAction["verb"];
+  target: string;
+  authState: "pending" | "authorized" | "denied";
+  lifecycleState: IntentLifecycleState;
+  startedAtMs: number;
+  completedAtMs: number | null;
+  cancelReason: string | null;
+  supersededBy: string | null;
+}
 
 export function mapVoiceSnapshotToNotchState(
-  snap: Pick<VoiceSnapshot, "state" | "partialTranscript" | "errorText">,
+  snap: Pick<VoiceSnapshot, "state" | "partialTranscript" | "errorText"> &
+    Partial<Pick<VoiceSnapshot, "wakeActive" | "privacyPaused" | "globallyMuted">>,
   opts?: {
     micUnavailable?: boolean;
+    asrUnavailable?: boolean;
     connectionUnavailable?: boolean;
     observing?: boolean;
   },
 ): NotchInteractionState {
+  if (snap.globallyMuted) return "globally_muted";
   if (opts?.micUnavailable) return "mic_unavailable";
+  if (opts?.asrUnavailable) return "asr_unavailable";
   if (opts?.connectionUnavailable) return "connection_unavailable";
+  if (snap.privacyPaused && snap.state === "idle") return "game_mode_paused";
   if (opts?.observing && snap.state === "executing") return "observing_verifying";
 
   const st: VoiceState = snap.state;
   switch (st) {
+    case "initializing_mic":
+      return "initializing_mic";
     case "wake_detected":
       return "wake_detected";
     case "listening":
-    case "speech_detected":
       return snap.partialTranscript.trim() ? "partial_transcription" : "listening";
+    case "speech_detected":
+      return snap.partialTranscript.trim() ? "partial_transcription" : "speech_detected";
     case "transcribing":
       return "partial_transcription";
     case "understanding":
@@ -84,19 +138,30 @@ export function mapVoiceSnapshotToNotchState(
     case "completed":
       return "completed";
     case "error":
-      return /mic|audio|permission/i.test(snap.errorText || "")
+      return /mic|audio|permission|no audio|input level/i.test(snap.errorText || "")
         ? "mic_unavailable"
-        : /network|offline|unreachable|connection|model/i.test(snap.errorText || "")
-          ? "connection_unavailable"
-          : "failed";
+        : /provider unavailable|asr|stt|transcription/i.test(snap.errorText || "")
+          ? "asr_unavailable"
+          : /network|offline|unreachable|connection|model/i.test(snap.errorText || "")
+            ? "connection_unavailable"
+            : "failed";
     case "idle":
     default:
+      if (snap.privacyPaused) return "game_mode_paused";
+      if (snap.wakeActive) return "wake_listening";
       return "idle";
   }
 }
 
 export interface SpeculativeAction {
-  verb: "open_app" | "open_url" | "volume_up" | "volume_down" | "set_mute";
+  verb:
+    | "open_app"
+    | "open_url"
+    | "volume_up"
+    | "volume_down"
+    | "set_mute"
+    | "check_weather"
+    | "media_play_pause";
   target: string;
   canonicalKey: string;
 }
@@ -108,16 +173,35 @@ export interface CorrectionIntent {
 }
 
 const DESTRUCTIVE_OR_NEGATED_RE =
-  /\b(delete|remove|erase|format|wipe|kill|close|quit|exit|shutdown|restart|uninstall|send|pay|buy|don'?t|do\s+not|never\s*mind|cancel|stop|batal|hapus|buang|tutup|jangan|gak\s+usah|ga\s+usah|nggak\s+usah|tidak\s+perlu|kirim|bayar)\b/i;
+  /\b(delete|remove|erase|format|wipe|kill|close|quit|exit|shutdown|restart|uninstall|send|pay|buy|purchase|submit|transfer|archive|don'?t|do\s+not|never\s*mind|cancel|stop|batal|hapus|buang|tutup|jangan|gak\s+usah|ga\s+usah|nggak\s+usah|tidak\s+perlu|kirim|bayar)\b/i;
+
+const CONSEQUENTIAL_RE =
+  /\b(delete|remove|erase|format|wipe|kill|close|quit|exit|shutdown|restart|uninstall|send|pay|buy|purchase|submit|transfer|archive)\b/i;
+
+const AMBIGUOUS_RE =
+  /^\s*(?:open|close|send|delete|search\s+for|find|show)\s+(?:that|this|it|them|the\s+other\s+one|the)\s*[.!?…]*$/i;
+
+const EXPLICIT_CANCEL_RE =
+  /^\s*(?:(?:actually|wait|hey\s+friday)[,.\s]+)*(?:stop|cancel(?:\s+that)?|wait|don'?t\s+do\s+that|never\s*mind|forget\s+it|abort)\s*[.!?]*$/i;
 
 const OPEN_VERB_RE =
-  /\b(open|launch|start|switch\s+to|focus|buka|nyalain|pindah\s+ke|ganti\s+ke)\b/i;
+  /\b(open|launch|start|switch\s+to|focus|show|buka|nyalain|pindah\s+ke|ganti\s+ke)\b/i;
 
-const CORRECTION_RE =
-  /^\s*(?:wait|no|sorry|actually|hold\s+on|tunggu|eh|maaf|bukan|nggak|gak|ga)[,.\s]+(?:not\s+|bukan\s+)?([^.,]+?)[,.\s]+(?:open|launch|switch\s+to|buka|pindah\s+ke|ganti\s+ke)\s+(.+?)\s*[.!?]*$/i;
+const CONTINUATION_CLAUSE_RE =
+  /\b(?:and|then|to\s+search|to\s+look|to\s+find|for)\s+\w+/i;
 
-const CORRECTION_INSTEAD_RE =
-  /^\s*(?:wait|no|sorry|actually|hold\s+on|instead|tunggu|eh|maaf)[,.\s]+(?:open|launch|use|switch\s+to|buka|pindah\s+ke|ganti\s+ke)\s+(.+?)(?:\s+instead)?\s*[.!?]*$/i;
+const CORRECTION_PREAMBLE =
+  "(?:(?:wait|no|sorry|actually|hold\\s+on|instead|tunggu|eh|maaf|bukan|nggak|gak|ga)[,.\\s]+)+";
+
+const CORRECTION_RE = new RegExp(
+  `^\\s*${CORRECTION_PREAMBLE}(?:not\\s+|bukan\\s+)?([^.,]+?)[,.\\s]+(?:open|launch|use|switch\\s+to|buka|pindah\\s+ke|ganti\\s+ke)\\s+(.+?)(?:\\s+instead)?\\s*[.!?]*$`,
+  "i",
+);
+
+const CORRECTION_INSTEAD_RE = new RegExp(
+  `^\\s*${CORRECTION_PREAMBLE}(?:open|launch|use|switch\\s+to|buka|pindah\\s+ke|ganti\\s+ke)\\s+(.+?)(?:\\s+instead)?\\s*[.!?]*$`,
+  "i",
+);
 
 const VOLUME_RULES: ReadonlyArray<[RegExp, SpeculativeAction["verb"], string]> = [
   [/\b(?:increase|raise|turn\s+up|bump\s+up)\s+(?:the\s+)?volume\b|\bvolume\s+up\b|\blouder\b/i, "volume_up", "+10"],
@@ -126,12 +210,17 @@ const VOLUME_RULES: ReadonlyArray<[RegExp, SpeculativeAction["verb"], string]> =
   [/\bmute(?:\s+(?:the\s+)?(?:audio|volume|sound))?\b/i, "set_mute", "true"],
 ];
 
+const MEDIA_WEATHER_RULES: ReadonlyArray<[RegExp, SpeculativeAction["verb"], string]> = [
+  [/\b(?:pause|resume|play)\s+(?:the\s+)?(?:music|media|spotify|playback)\b/i, "media_play_pause", "toggle"],
+  [/\b(?:check|show|what'?s)\s+(?:the\s+)?weather\b/i, "check_weather", "current"],
+];
+
 const APP_RULES: ReadonlyArray<[RegExp, string]> = [
   [/\b(?:vs\s*code|visual\s*studio\s*code)\b/i, "Visual Studio Code"],
   [/\b(?:google\s+)?chrome\b/i, "Google Chrome"],
   [/\bspotify\b/i, "Spotify"],
   [/\b(?:microsoft\s+)?edge\b/i, "Microsoft Edge"],
-  [/\bfirefox\b/i, "Mozilla Firefox"],
+  [/\b(?:mozilla\s+)?firefox\b/i, "Mozilla Firefox"],
   [/\bdiscord\b/i, "Discord"],
   [/\b(?:windows\s+)?terminal\b/i, "Terminal"],
   [/\bnotepad\b/i, "Notepad"],
@@ -146,11 +235,29 @@ const SITE_RULES: ReadonlyArray<[RegExp, string]> = [
   [/\bgithub\b/i, "https://github.com"],
 ];
 
+export function detectExplicitCancellation(utterance: string): boolean {
+  return EXPLICIT_CANCEL_RE.test((utterance || "").trim());
+}
+
+export function classifyIntentExecutionClass(text: string): IntentExecutionClass {
+  const clean = (text || "").trim();
+  if (!clean) return "B_ambiguous";
+  if (CONSEQUENTIAL_RE.test(clean)) return "C_consequential";
+  if (AMBIGUOUS_RE.test(clean)) return "B_ambiguous";
+  if (matchSpeculativeFastPath(clean)) return "A_safe_reversible";
+  return "B_ambiguous";
+}
+
 export function matchSpeculativeFastPath(partialText: string): SpeculativeAction | null {
   const clean = (partialText || "").trim();
   if (clean.length < 4) return null;
   if (DESTRUCTIVE_OR_NEGATED_RE.test(clean)) return null;
   for (const [pat, verb, target] of VOLUME_RULES) {
+    if (pat.test(clean)) {
+      return { verb, target, canonicalKey: `${verb}:${target}` };
+    }
+  }
+  for (const [pat, verb, target] of MEDIA_WEATHER_RULES) {
     if (pat.test(clean)) {
       return { verb, target, canonicalKey: `${verb}:${target}` };
     }
@@ -171,18 +278,44 @@ export function matchSpeculativeFastPath(partialText: string): SpeculativeAction
 
 export function detectMidTurnCorrection(utterance: string): CorrectionIntent {
   const clean = (utterance || "").trim();
+  // Match direct multi-preamble corrections first ("Actually, wait. Use Firefox instead.")
+  const m2 = clean.match(CORRECTION_INSTEAD_RE);
+  if (m2) {
+    const replacement = matchSpeculativeFastPath(`open ${m2[1].trim()}`);
+    if (replacement) {
+      return { isCorrection: true, cancelledTarget: "previous", replacement };
+    }
+  }
   const m = clean.match(CORRECTION_RE);
   if (m) {
     const cancelledTarget = m[1].trim();
     const replacement = matchSpeculativeFastPath(`open ${m[2].trim()}`);
     return { isCorrection: true, cancelledTarget, replacement };
   }
-  const m2 = clean.match(CORRECTION_INSTEAD_RE);
-  if (m2) {
-    const replacement = matchSpeculativeFastPath(`open ${m2[1].trim()}`);
-    return { isCorrection: true, cancelledTarget: "previous", replacement };
-  }
   return { isCorrection: false, cancelledTarget: "", replacement: null };
+}
+
+/**
+ * After a Class-A prefix (e.g. "open Chrome") has already launched mid-speech,
+ * extract the remaining follow-up clause from a compound utterance like:
+ *   "Open Chrome and search for the latest Ryzen processor benchmarks."
+ * -> "search for the latest Ryzen processor benchmarks"
+ */
+export function extractRemainingClauseAfterEarlyAction(
+  fullUtterance: string,
+  executedKey: string,
+): string | null {
+  const clean = (fullUtterance || "").trim().replace(/[.!?]+$/, "");
+  if (!clean) return null;
+  if (executedKey.startsWith("open_app:") || executedKey.startsWith("open_url:")) {
+    const m = clean.match(
+      /^(?:(?:hey\s+)?friday[,.\s]+)?(?:open|launch|start|switch\s+to|focus|show)\s+[^,]+?\s+(?:and|then)\s+(.+)$/i,
+    );
+    if (m && m[1].trim().length >= 4) {
+      return m[1].trim();
+    }
+  }
+  return null;
 }
 
 export class LocalWakeWordGate {
@@ -226,7 +359,7 @@ export class LocalWakeWordGate {
       .replace(/[.,!?]+/g, " ")
       .replace(/\s+/g, " ")
       .trim();
-    const phrases = (this.opts.phrases ?? ["hey friday", "hei friday", "hi friday", "ok friday", "friday"])
+    const phrases = (this.opts.phrases ?? ["hey friday"])
       .map((p) => p.trim().toLowerCase())
       .filter(Boolean)
       .sort((a, b) => b.length - a.length);
@@ -244,40 +377,153 @@ export class LocalWakeWordGate {
 }
 
 /**
- * Coordinates speculative partial-command execution + interruption/supersede cleanly.
- * Example:
- *  - partial "Friday, open Chrome." -> dispatches `open_app:google chrome` on gen 1
- *  - correction "Wait, not Chrome. Open VS Code." -> cancels gen 1, dispatches `open_app:visual studio code` on gen 2
+ * Authoritative lightweight Execution Ledger & Skydive-style Speculative Turn Coordinator.
+ *
+ * Lifecycle:
+ *   Detected -> Candidate -> Stable -> Authorized -> Executing -> Verified
+ *   (plus Rejected / AwaitingClarification / AwaitingConfirmation / Cancelled / Superseded / Failed)
  */
 export class SpeculativeTurnCoordinator {
   private generation = 0;
+  private transcriptRevision = 0;
   private executedKeys = new Set<string>();
   private activeTarget: string | null = null;
+  private activeIntentId: string | null = null;
+  private sessionId = "sess-0";
+  private pendingPartialKey: string | null = null;
+  private pendingPartialHits = 0;
+  private ledger: ExecutionLedgerEntry[] = [];
+
+  public startSession(sessionId: string): void {
+    this.sessionId = sessionId;
+    this.transcriptRevision = 0;
+    this.executedKeys.clear();
+    this.activeTarget = null;
+    this.activeIntentId = null;
+    this.pendingPartialKey = null;
+    this.pendingPartialHits = 0;
+  }
+
+  public getLedger(): ReadonlyArray<ExecutionLedgerEntry> {
+    return this.ledger;
+  }
+
+  public hasExecutedKey(canonicalKey: string): boolean {
+    return this.executedKeys.has(canonicalKey);
+  }
+
+  public getExecutedKeys(): string[] {
+    return Array.from(this.executedKeys);
+  }
+
+  public markVerified(intentId: string, ok: boolean): void {
+    const entry = this.ledger.find((e) => e.intentId === intentId);
+    if (!entry) return;
+    entry.lifecycleState = ok ? "verified" : "failed";
+    entry.completedAtMs = Date.now();
+  }
 
   handleUtterance(
     text: string,
-    opts: { flags: MiniSkydiveDesktopFlags; isPartial: boolean },
+    opts: { flags: MiniSkydiveDesktopFlags; isPartial: boolean; sessionId?: string },
   ): {
-    action: "execute" | "supersede" | "ignore";
+    action: "execute" | "supersede" | "cancel" | "ignore";
     generation: number;
+    intentId?: string;
+    executionClass: IntentExecutionClass;
+    lifecycleState: IntentLifecycleState;
     notchState: NotchInteractionState;
     command: SpeculativeAction | null;
     cancelledTarget?: string;
     reason: string;
   } {
+    if (opts.sessionId && opts.sessionId !== this.sessionId) {
+      this.startSession(opts.sessionId);
+    }
+    this.transcriptRevision += 1;
+    const execClass = classifyIntentExecutionClass(text);
+
     if (!opts.flags.enabled || !opts.flags.voiceEnabled) {
-      return { action: "ignore", generation: this.generation, notchState: "idle", command: null, reason: "feature_flag_disabled" };
+      return {
+        action: "ignore",
+        generation: this.generation,
+        executionClass: execClass,
+        lifecycleState: "rejected",
+        notchState: "idle",
+        command: null,
+        reason: "feature_flag_disabled",
+      };
     }
 
+    // Explicit cancellation ("Stop.", "Cancel that.", "Wait.", "Don't do that.", "Never mind.")
+    if (detectExplicitCancellation(text)) {
+      const prev = this.interrupt("user_explicit_cancel");
+      return {
+        action: "cancel",
+        generation: prev.generation,
+        executionClass: execClass,
+        lifecycleState: "cancelled",
+        notchState: "interrupted",
+        command: null,
+        cancelledTarget: prev.cancelledTarget ?? undefined,
+        reason: "explicit_cancellation",
+      };
+    }
+
+    // Mid-turn or follow-up correction ("Actually, wait. Use Firefox instead.")
     const corr = detectMidTurnCorrection(text);
     if (corr.isCorrection && corr.replacement) {
+      // Never execute corrections on unstable 1-frame partial; require final or 2 consecutive matches
+      if (opts.isPartial) {
+        if (this.pendingPartialKey !== corr.replacement.canonicalKey) {
+          this.pendingPartialKey = corr.replacement.canonicalKey;
+          this.pendingPartialHits = 1;
+          return {
+            action: "ignore",
+            generation: this.generation,
+            executionClass: "A_safe_reversible",
+            lifecycleState: "candidate",
+            notchState: "partial_transcription",
+            command: corr.replacement,
+            reason: "correction_awaiting_stability",
+          };
+        }
+        this.pendingPartialHits += 1;
+        if (this.pendingPartialHits < 2) {
+          return {
+            action: "ignore",
+            generation: this.generation,
+            executionClass: "A_safe_reversible",
+            lifecycleState: "candidate",
+            notchState: "partial_transcription",
+            command: corr.replacement,
+            reason: "correction_awaiting_stability",
+          };
+        }
+      }
       this.generation += 1;
+      const newIntentId = `${this.sessionId}:int-${this.generation}`;
+      if (this.activeIntentId) {
+        const prevEntry = this.ledger.find((e) => e.intentId === this.activeIntentId);
+        if (prevEntry && prevEntry.lifecycleState !== "cancelled") {
+          prevEntry.lifecycleState = "superseded";
+          prevEntry.supersededBy = newIntentId;
+          if (!prevEntry.completedAtMs) prevEntry.completedAtMs = Date.now();
+        }
+      }
       this.executedKeys.clear();
       this.executedKeys.add(corr.replacement.canonicalKey);
       this.activeTarget = corr.replacement.target;
+      this.activeIntentId = newIntentId;
+      this.pendingPartialKey = null;
+      this.pendingPartialHits = 0;
+      this.pushLedgerEntry(newIntentId, "A_safe_reversible", corr.replacement);
       return {
         action: "supersede",
         generation: this.generation,
+        intentId: newIntentId,
+        executionClass: "A_safe_reversible",
+        lifecycleState: "authorized",
         notchState: "executing_action",
         command: corr.replacement,
         cancelledTarget: corr.cancelledTarget,
@@ -285,14 +531,31 @@ export class SpeculativeTurnCoordinator {
       };
     }
 
-    const spec = matchSpeculativeFastPath(text);
-    if (!spec) {
+    // Class C (consequential) NEVER executes on partials
+    if (execClass === "C_consequential") {
       return {
         action: "ignore",
         generation: this.generation,
+        executionClass: "C_consequential",
+        lifecycleState: "awaiting_confirmation",
+        notchState: opts.isPartial ? "partial_transcription" : "awaiting_confirmation",
+        command: null,
+        reason: "consequential_requires_final_confirmation",
+      };
+    }
+
+    const spec = matchSpeculativeFastPath(text);
+    if (!spec) {
+      this.pendingPartialKey = null;
+      this.pendingPartialHits = 0;
+      return {
+        action: "ignore",
+        generation: this.generation,
+        executionClass: execClass,
+        lifecycleState: AMBIGUOUS_RE.test(text) ? "awaiting_clarification" : "detected",
         notchState: opts.isPartial ? "partial_transcription" : "understanding_intent",
         command: null,
-        reason: "no_safe_fast_path_match",
+        reason: AMBIGUOUS_RE.test(text) ? "ambiguous_target_needs_clarification" : "no_safe_fast_path_match",
       };
     }
 
@@ -300,34 +563,118 @@ export class SpeculativeTurnCoordinator {
       return {
         action: "ignore",
         generation: this.generation,
+        executionClass: "A_safe_reversible",
+        lifecycleState: "verified",
         notchState: "executing_action",
         command: null,
         reason: "duplicate_speculative_suppressed",
       };
     }
 
+    // Partial stability gate: if early execution is explicitly gated off, wait for final.
+    // Otherwise require either 2 consecutive matching partials OR explicit continuation clause ("and search...").
+    if (opts.isPartial) {
+      if (opts.flags.earlyExecutionEnabled === false) {
+        return {
+          action: "ignore",
+          generation: this.generation,
+          executionClass: "A_safe_reversible",
+          lifecycleState: "candidate",
+          notchState: "partial_transcription",
+          command: spec,
+          reason: "early_execution_disabled",
+        };
+      }
+      const hasContinuation = CONTINUATION_CLAUSE_RE.test(text);
+      if (this.pendingPartialKey === spec.canonicalKey) {
+        this.pendingPartialHits += 1;
+      } else {
+        this.pendingPartialKey = spec.canonicalKey;
+        this.pendingPartialHits = 1;
+      }
+      if (!hasContinuation && this.pendingPartialHits < 2) {
+        return {
+          action: "ignore",
+          generation: this.generation,
+          executionClass: "A_safe_reversible",
+          lifecycleState: "candidate",
+          notchState: "partial_transcription",
+          command: spec,
+          reason: "awaiting_partial_stability",
+        };
+      }
+    }
+
     this.generation += 1;
+    const intentId = `${this.sessionId}:int-${this.generation}`;
     this.executedKeys.add(spec.canonicalKey);
     this.activeTarget = spec.target;
+    this.activeIntentId = intentId;
+    this.pendingPartialKey = null;
+    this.pendingPartialHits = 0;
+    this.pushLedgerEntry(intentId, "A_safe_reversible", spec);
     return {
       action: "execute",
       generation: this.generation,
+      intentId,
+      executionClass: "A_safe_reversible",
+      lifecycleState: "authorized",
       notchState: "executing_action",
       command: spec,
       reason: opts.isPartial ? "speculative_partial_fast_path" : "final_fast_path",
     };
   }
 
-  interrupt(): { generation: number; cancelledTarget: string | null } {
+  private pushLedgerEntry(
+    intentId: string,
+    executionClass: IntentExecutionClass,
+    spec: SpeculativeAction,
+  ): void {
+    this.ledger.push({
+      sessionId: this.sessionId,
+      intentId,
+      transcriptRevision: this.transcriptRevision,
+      actionId: `act-${this.generation}-${spec.verb}`,
+      executionClass,
+      canonicalKey: spec.canonicalKey,
+      verb: spec.verb,
+      target: spec.target,
+      authState: "authorized",
+      lifecycleState: "executing",
+      startedAtMs: Date.now(),
+      completedAtMs: null,
+      cancelReason: null,
+      supersededBy: null,
+    });
+    if (this.ledger.length > 50) {
+      this.ledger.splice(0, this.ledger.length - 50);
+    }
+  }
+
+  interrupt(reason = "interrupted"): { generation: number; cancelledTarget: string | null } {
     const prev = this.activeTarget;
+    if (this.activeIntentId) {
+      const entry = this.ledger.find((e) => e.intentId === this.activeIntentId);
+      if (entry && entry.lifecycleState !== "verified") {
+        entry.lifecycleState = "cancelled";
+        entry.cancelReason = reason;
+        entry.completedAtMs = Date.now();
+      }
+    }
     this.generation += 1;
     this.activeTarget = null;
+    this.activeIntentId = null;
+    this.pendingPartialKey = null;
+    this.pendingPartialHits = 0;
     this.executedKeys.clear();
     return { generation: this.generation, cancelledTarget: prev };
   }
 
   resetTurn(): void {
     this.activeTarget = null;
+    this.activeIntentId = null;
+    this.pendingPartialKey = null;
+    this.pendingPartialHits = 0;
     this.executedKeys.clear();
   }
 }

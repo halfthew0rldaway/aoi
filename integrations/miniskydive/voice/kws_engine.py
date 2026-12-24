@@ -24,11 +24,25 @@ from ..adapter.wakeword import WakeWordHit
 
 _LOG = logging.getLogger("friday.miniskydive.kws")
 
+def resolve_models_root() -> Path:
+    env_dir = os.environ.get("FRIDAY_VOICE_MODELS_DIR", "").strip()
+    if env_dir:
+        p = Path(env_dir)
+        if p.is_dir():
+            return p
+    local_root = Path(__file__).resolve().parents[1] / ".runtime" / "models"
+    if local_root.is_dir():
+        return local_root
+    # Shared sibling worktree fallback (avoids duplicating ~340 MB of ONNX models on disk)
+    repo_parent = Path(__file__).resolve().parents[4]
+    sibling_root = repo_parent / "aoi-miniskydive" / "integrations" / "miniskydive" / ".runtime" / "models"
+    if sibling_root.is_dir():
+        return sibling_root
+    return local_root
+
+
 DEFAULT_KWS_MODEL_DIR = (
-    Path(__file__).resolve().parents[1]
-    / ".runtime"
-    / "models"
-    / "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
+    resolve_models_root() / "sherpa-onnx-kws-zipformer-gigaspeech-3.3M-2024-01-01"
 )
 SAMPLE_RATE = 16000
 
@@ -133,13 +147,16 @@ def encode_wake_phrase_tokens(
     return f"{' '.join(pieces)} @{label}"
 
 
-def default_wake_phrases(primary_phrase: str = "friday") -> tuple[str, ...]:
-    base = re.sub(r"\s+", " ", (primary_phrase or "friday").strip().lower())
-    out: list[str] = []
-    for p in (base, "hey friday", "friday"):
-        if p and p not in out:
-            out.append(p)
-    return tuple(out)
+def default_wake_phrases(primary_phrase: str = "hey friday") -> tuple[str, ...]:
+    """Return strict wake phrase list.
+
+    When a multi-word phrase like 'Hey Friday' is configured, do NOT also add bare 'friday'
+    so normal English conversation mentioning Friday does not false-trigger.
+    """
+    base = re.sub(r"\s+", " ", (primary_phrase or "hey friday").strip().lower())
+    if not base:
+        return ("hey friday",)
+    return (base,)
 
 
 class SherpaOnnxWakeWordEngine:
@@ -159,7 +176,7 @@ class SherpaOnnxWakeWordEngine:
         num_threads: int = 2,
     ) -> None:
         self.model_dir = Path(model_dir) if model_dir else DEFAULT_KWS_MODEL_DIR
-        self.phrases = phrases if phrases else ("friday", "hey friday")
+        self.phrases = phrases if phrases else ("hey friday",)
         self.sensitivity = max(0.1, min(1.0, float(sensitivity)))
         self.cooldown_ms = max(500, int(cooldown_ms))
         self.enabled = bool(enabled)
@@ -280,7 +297,7 @@ class SherpaOnnxWakeWordEngine:
         needs_reload = False
         with self._lock:
             if phrases is not None and tuple(p.lower() for p in phrases) != self.phrases:
-                self.phrases = tuple(p.strip().lower() for p in phrases if p.strip()) or ("friday",)
+                self.phrases = tuple(p.strip().lower() for p in phrases if p.strip()) or ("hey friday",)
                 needs_reload = True
             if sensitivity is not None:
                 clamped = max(0.1, min(1.0, float(sensitivity)))
@@ -299,9 +316,15 @@ class SherpaOnnxWakeWordEngine:
                 self._load_unlocked()
 
     def reset(self) -> None:
-        with self._lock:
+        if self._spotter is None:
+            return
+        if not self._lock.acquire(blocking=False):
+            return
+        try:
             if self._spotter is not None:
                 self._stream = self._spotter.create_stream()
+        finally:
+            self._lock.release()
 
     def clear_cooldown(self) -> None:
         self._last_hit_ms = 0

@@ -671,6 +671,7 @@ fn discover_installed_apps(
 
     let mut entries: Vec<AppEntry> = Vec::new();
     let mut seen_name: HashMap<String, usize> = HashMap::new();
+    let mut seen_alias: HashMap<String, usize> = HashMap::new();
 
     let mut push_dedup = |mut item: AppEntry| {
         if let Some((cnt, last)) = prev_stats.get(&item.id) {
@@ -686,15 +687,33 @@ fn discover_installed_apps(
             }
         }
         let key = item.display_name.trim().to_lowercase();
-        if let Some(&idx) = seen_name.get(&key) {
+        // Deduplicate by display_name AND prevent lower-priority Registry App Paths / UWP stubs
+        // (e.g. `reg:chrome` vs Start Menu `Google Chrome`) from causing false launch ambiguity.
+        let existing_idx = seen_name.get(&key).copied().or_else(|| {
+            if item.source == "registry_app_paths" || item.source == "packaged_uwp" {
+                seen_alias.get(&key).copied().or_else(|| {
+                    item.aliases.iter().find_map(|a| seen_alias.get(a).copied())
+                })
+            } else {
+                None
+            }
+        });
+        if let Some(idx) = existing_idx {
             // Merge aliases into the higher-priority entry
             for a in item.aliases {
                 if !entries[idx].aliases.contains(&a) {
-                    entries[idx].aliases.push(a);
+                    entries[idx].aliases.push(a.clone());
                 }
+                seen_alias.entry(a).or_insert(idx);
             }
+            seen_name.entry(key).or_insert(idx);
         } else {
-            seen_name.insert(key, entries.len());
+            let idx = entries.len();
+            seen_name.insert(key.clone(), idx);
+            seen_alias.entry(key).or_insert(idx);
+            for a in &item.aliases {
+                seen_alias.entry(a.clone()).or_insert(idx);
+            }
             entries.push(item);
         }
     };
@@ -1556,21 +1575,47 @@ impl LocalActionEngine {
 
         let resolve_ms = t0.elapsed().as_millis() as u64;
 
+        let source_rank = |src: &str| -> u8 {
+            match src {
+                "custom_entry" => 5,
+                "start_menu" => 4,
+                "system_builtin" => 3,
+                "custom_dir" => 2,
+                "registry_app_paths" => 1,
+                _ => 0,
+            }
+        };
+
         let chosen = if exact.len() == 1 {
             exact[0].clone()
         } else if exact.len() > 1 {
-            return ActionExecutionResult {
-                ok: false,
-                status: "ambiguous".to_string(),
-                message: format!("Multiple applications match '{query}'. Pick one:"),
-                capability_id: "local.launch_app".to_string(),
-                provider: "native_local".to_string(),
-                resolved_target: None,
-                candidates: exact.into_iter().take(5).collect(),
-                resolve_ms,
-                exec_ms: 0,
-                total_ms: t0.elapsed().as_millis() as u64,
-            };
+            let mut ranked = exact;
+            ranked.sort_by(|a, b| {
+                source_rank(&b.source)
+                    .cmp(&source_rank(&a.source))
+                    .then_with(|| b.launch_count.cmp(&a.launch_count))
+                    .then_with(|| a.display_name.len().cmp(&b.display_name.len()))
+            });
+            // If the top candidate strictly outranks the runner-up by discovery priority
+            // (e.g. Start Menu `Google Chrome` vs Registry stub `chrome`), launch it directly!
+            if source_rank(&ranked[0].source) > source_rank(&ranked[1].source)
+                || ranked[0].launch_count > ranked[1].launch_count.saturating_add(2)
+            {
+                ranked[0].clone()
+            } else {
+                return ActionExecutionResult {
+                    ok: false,
+                    status: "ambiguous".to_string(),
+                    message: format!("Multiple applications match '{query}'. Pick one:"),
+                    capability_id: "local.launch_app".to_string(),
+                    provider: "native_local".to_string(),
+                    resolved_target: None,
+                    candidates: ranked.into_iter().take(5).collect(),
+                    resolve_ms,
+                    exec_ms: 0,
+                    total_ms: t0.elapsed().as_millis() as u64,
+                };
+            }
         } else if partial.len() == 1 {
             partial[0].clone()
         } else if partial.len() > 1 {
@@ -2079,6 +2124,23 @@ mod tests {
             enum_ms,
             windows.len(),
             match_us
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_chrome_deduplicates_without_false_ambiguity() {
+        let cfg = CustomAppConfig::default();
+        let apps = discover_installed_apps(&cfg, &[], false);
+        let exact_chrome: Vec<&AppEntry> = apps
+            .iter()
+            .filter(|e| score_app_match(e, "chrome").map(|s| s >= 1000).unwrap_or(false))
+            .collect();
+        assert!(
+            exact_chrome.len() <= 1,
+            "Expected at most 1 exact 'chrome' match after alias dedup, found {}: {:?}",
+            exact_chrome.len(),
+            exact_chrome.iter().map(|e| (&e.id, &e.display_name, &e.source)).collect::<Vec<_>>()
         );
     }
 }

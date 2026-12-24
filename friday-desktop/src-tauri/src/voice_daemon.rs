@@ -1,22 +1,36 @@
-//! Loopback proxy & SSE bridge to the optional local MiniSkydive Voice & Acoustic Wake Daemon
-//! (`127.0.0.1:18792`).
+//! Loopback supervisor, SSE bridge & Windows active-mic privacy monitor for the local
+//! Friday Voice 2.0 / MiniSkydive Acoustic Wake & Streaming ASR Daemon (`127.0.0.1:18792`).
 //!
-//! Security:
+//! Security & resource guarantees:
 //! - Strictly loopback URL (`127.0.0.1:18792`).
 //! - Bearer token loaded from `FRIDAY_VOICE_LOCAL_TOKEN` or `.runtime/voice_token` and kept
 //!   strictly inside Rust — never exposed to the frontend bundle.
-//! - Zero background connection attempts until the frontend explicitly starts the listener.
+//! - Single-instance supervision: probes `127.0.0.1:18792` before spawning, and kills the full
+//!   process tree (`taskkill /PID /T /F` on Windows) on shutdown so zero orphans survive.
+//! - Native Windows `ConsentStore\microphone\NonPackaged` privacy signal detects active Discord
+//!   voice capture without UI scraping or reading private Discord data.
 
 use base64::Engine as _;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
+#[cfg(target_os = "windows")]
+use std::os::windows::process::CommandExt;
+
+const VOICE_DAEMON_PORT: u16 = 18792;
 const VOICE_DAEMON_BASE: &str = "http://127.0.0.1:18792";
+
+fn is_port_open(port: u16) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -24,11 +38,16 @@ pub struct VoiceDaemonHealth {
     pub reachable: bool,
     pub state: String,
     pub mic_open: bool,
+    pub mic_muted: bool,
+    pub privacy_paused: bool,
+    pub privacy_pause_reason: String,
     pub kws_ready: bool,
     pub asr_ready: bool,
     pub tts_primary: String,
     pub wake_enabled: bool,
     pub mic_enabled: bool,
+    pub device_name: String,
+    pub sample_rate: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,9 +60,198 @@ pub struct VoiceDaemonDevice {
     pub is_default: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct VoicePrivacySignal {
+    pub game_mode_active: bool,
+    pub discord_voice_active: bool,
+    pub game_mic_active: bool,
+    pub active_mic_app: Option<String>,
+    pub should_pause: bool,
+    pub reason: String,
+}
+
+/// Pure classifier for active Windows ConsentStore non-packaged microphone keys.
+/// Keys encode paths with `#` instead of `\` (e.g. `C:#Users#...#Discord.exe`).
+pub fn classify_active_mic_key(key_name: &str) -> Option<(&'static str, String)> {
+    let lower = key_name.to_lowercase();
+    let exe = key_name
+        .rsplit('#')
+        .next()
+        .unwrap_or(key_name)
+        .trim()
+        .to_string();
+    // Never treat Voicemeeter / Friday / Python voice workers as a conflicting voice call
+    if lower.contains("voicemeeter")
+        || lower.contains("friday")
+        || lower.contains("python.exe")
+        || lower.contains("pythonw.exe")
+    {
+        return None;
+    }
+    if lower.contains("discord") && lower.ends_with(".exe") {
+        return Some(("discord_voice", exe));
+    }
+    const GAME_VOICE_MARKERS: &[&str] = &[
+        "valorant",
+        "dota2.exe",
+        "cs2.exe",
+        "deadlock.exe",
+        "tslgame.exe",
+        "bf2042.exe",
+        "bf6.exe",
+        "bf1.exe",
+        "rainbowsix.exe",
+        "vrchat.exe",
+        "overwatch.exe",
+        "r5apex.exe",
+        "discovery.exe",
+        "discovery-d.exe",
+        "marvel-win64-shipping.exe",
+        "haloinfinite.exe",
+        "left4dead2.exe",
+    ];
+    if GAME_VOICE_MARKERS.iter().any(|m| lower.contains(m)) {
+        return Some(("game_voice", exe));
+    }
+    None
+}
+
+/// Native Windows Registry query for currently active capture sessions in:
+/// `HKCU\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged`
+/// An application is actively holding a microphone capture stream iff `LastUsedTimeStart > 0 && LastUsedTimeStop == 0`.
+#[cfg(windows)]
+pub fn probe_windows_active_mic_sessions(game_mode_active: bool) -> VoicePrivacySignal {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_CURRENT_USER,
+        KEY_READ, REG_QWORD, REG_VALUE_TYPE,
+    };
+
+    let mut sig = VoicePrivacySignal {
+        game_mode_active,
+        ..Default::default()
+    };
+
+    let subkey: Vec<u16> = OsStr::new(
+        r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged",
+    )
+    .encode_wide()
+    .chain(Some(0))
+    .collect();
+
+    let mut root = HKEY::default();
+    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(subkey.as_ptr()), 0, KEY_READ, &mut root) }.is_ok() {
+        let start_val: Vec<u16> = OsStr::new("LastUsedTimeStart").encode_wide().chain(Some(0)).collect();
+        let stop_val: Vec<u16> = OsStr::new("LastUsedTimeStop").encode_wide().chain(Some(0)).collect();
+
+        let mut index: u32 = 0;
+        loop {
+            let mut name_buf = [0u16; 512];
+            let mut name_len = name_buf.len() as u32;
+            let enum_res = unsafe {
+                RegEnumKeyExW(
+                    root,
+                    index,
+                    windows::core::PWSTR(name_buf.as_mut_ptr()),
+                    &mut name_len,
+                    None,
+                    windows::core::PWSTR::null(),
+                    None,
+                    None,
+                )
+            };
+            if enum_res.is_err() {
+                break;
+            }
+            index += 1;
+            let key_name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+            let Some((kind, exe_name)) = classify_active_mic_key(&key_name) else {
+                continue;
+            };
+            let child_w: Vec<u16> = OsStr::new(&key_name).encode_wide().chain(Some(0)).collect();
+            let mut child = HKEY::default();
+            if unsafe { RegOpenKeyExW(root, PCWSTR(child_w.as_ptr()), 0, KEY_READ, &mut child) }.is_err() {
+                continue;
+            }
+
+            let read_qword = |val_w: &[u16]| -> u64 {
+                let mut val_type = REG_VALUE_TYPE::default();
+                let mut data = [0u8; 8];
+                let mut data_len = data.len() as u32;
+                let ok = unsafe {
+                    RegQueryValueExW(
+                        child,
+                        PCWSTR(val_w.as_ptr()),
+                        None,
+                        Some(&mut val_type),
+                        Some(data.as_mut_ptr()),
+                        Some(&mut data_len),
+                    )
+                };
+                if ok.is_ok() && val_type == REG_QWORD && data_len == 8 {
+                    u64::from_le_bytes(data)
+                } else {
+                    0
+                }
+            };
+
+            let started = read_qword(&start_val);
+            let stopped = read_qword(&stop_val);
+            unsafe {
+                let _ = RegCloseKey(child);
+            }
+
+            if started > 0 && stopped == 0 {
+                if kind == "discord_voice" {
+                    sig.discord_voice_active = true;
+                    sig.active_mic_app = Some(exe_name);
+                } else if kind == "game_voice" {
+                    sig.game_mic_active = true;
+                    if sig.active_mic_app.is_none() {
+                        sig.active_mic_app = Some(exe_name);
+                    }
+                }
+            }
+        }
+        unsafe {
+            let _ = RegCloseKey(root);
+        }
+    }
+
+    if sig.discord_voice_active {
+        sig.should_pause = true;
+        sig.reason = "discord_voice".to_string();
+    } else if sig.game_mode_active {
+        sig.should_pause = true;
+        sig.reason = "gaming".to_string();
+    } else if sig.game_mic_active {
+        sig.should_pause = true;
+        sig.reason = "game_voice".to_string();
+    }
+    sig
+}
+
+#[cfg(not(windows))]
+pub fn probe_windows_active_mic_sessions(game_mode_active: bool) -> VoicePrivacySignal {
+    VoicePrivacySignal {
+        game_mode_active,
+        should_pause: game_mode_active,
+        reason: if game_mode_active {
+            "gaming".to_string()
+        } else {
+            String::new()
+        },
+        ..Default::default()
+    }
+}
+
 pub struct VoiceDaemonBridge {
     client: reqwest::Client,
     sse_running: Arc<AtomicBool>,
+    child: Mutex<Option<Child>>,
 }
 
 impl VoiceDaemonBridge {
@@ -56,6 +264,182 @@ impl VoiceDaemonBridge {
         Self {
             client,
             sse_running: Arc::new(AtomicBool::new(false)),
+            child: Mutex::new(None),
+        }
+    }
+
+    /// Locate `(python_exe, repo_root, models_dir_opt)` for the local Sherpa-ONNX Voice Daemon.
+    fn locate_daemon() -> Option<(PathBuf, PathBuf, Option<PathBuf>)> {
+        let mut roots: Vec<PathBuf> = Vec::new();
+        if let Ok(env_root) = std::env::var("FRIDAY_AOI_ROOT") {
+            let p = PathBuf::from(env_root.trim());
+            if p.is_dir() {
+                roots.push(p);
+            }
+        }
+        if let Ok(cwd) = std::env::current_dir() {
+            roots.push(cwd.clone());
+            if let Some(p1) = cwd.parent() {
+                roots.push(p1.to_path_buf());
+                if let Some(p2) = p1.parent() {
+                    roots.push(p2.join("aoi"));
+                    roots.push(p2.join("aoi-miniskydive"));
+                }
+            }
+        }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(dir) = exe.parent() {
+                roots.push(dir.to_path_buf());
+                if let Some(p1) = dir.parent() {
+                    roots.push(p1.to_path_buf());
+                    if let Some(p2) = p1.parent() {
+                        roots.push(p2.to_path_buf());
+                        if let Some(p3) = p2.parent() {
+                            roots.push(p3.to_path_buf());
+                        }
+                    }
+                }
+            }
+        }
+        // Known dev workspace roots on Windows (used when launched from installed AppData path)
+        for fallback in [r"d:\dev\aoi\aoi", r"d:\dev\aoi\aoi-miniskydive"] {
+            let p = PathBuf::from(fallback);
+            if p.is_dir() && !roots.contains(&p) {
+                roots.push(p);
+            }
+        }
+
+        let mut repo_root: Option<PathBuf> = None;
+        let mut py_exe: Option<PathBuf> = None;
+        let mut models_dir: Option<PathBuf> = None;
+
+        for r in &roots {
+            let daemon_py = r
+                .join("integrations")
+                .join("miniskydive")
+                .join("voice")
+                .join("daemon.py");
+            if repo_root.is_none() && daemon_py.is_file() {
+                repo_root = Some(r.clone());
+            }
+            let cand_py = r.join(".venv-voice").join("Scripts").join("python.exe");
+            if py_exe.is_none() && cand_py.is_file() {
+                py_exe = Some(cand_py);
+            }
+            let cand_models = r
+                .join("integrations")
+                .join("miniskydive")
+                .join(".runtime")
+                .join("models");
+            if models_dir.is_none() && cand_models.is_dir() {
+                models_dir = Some(cand_models);
+            }
+        }
+
+        if py_exe.is_none() {
+            if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
+                let app_py = PathBuf::from(local_app)
+                    .join("Friday Desktop")
+                    .join("voice-daemon")
+                    .join(".venv-voice")
+                    .join("Scripts")
+                    .join("python.exe");
+                if app_py.is_file() {
+                    py_exe = Some(app_py);
+                }
+            }
+        }
+
+        match (py_exe, repo_root) {
+            (Some(py), Some(root)) => Some((py, root, models_dir)),
+            _ => None,
+        }
+    }
+
+    pub fn ensure_started(&self, wake_phrase: &str, silence_timeout_s: f32) -> bool {
+        let mut guard = match self.child.lock() {
+            Ok(g) => g,
+            Err(_) => return false,
+        };
+        if let Some(ref mut ch) = *guard {
+            if let Ok(None) = ch.try_wait() {
+                return true;
+            }
+        }
+        if is_port_open(VOICE_DAEMON_PORT) {
+            return true;
+        }
+        let Some((py, root, models_dir)) = Self::locate_daemon() else {
+            return false;
+        };
+
+        let phrase = if wake_phrase.trim().is_empty() {
+            "Hey Friday"
+        } else {
+            wake_phrase.trim()
+        };
+        let timeout_clamped = silence_timeout_s.clamp(3.0, 20.0);
+
+        let mut cmd = Command::new(&py);
+        cmd.current_dir(&root)
+            .args([
+                "-m",
+                "integrations.miniskydive.voice.daemon",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &VOICE_DAEMON_PORT.to_string(),
+                "--wake-phrase",
+                phrase,
+                "--silence-timeout-s",
+                &format!("{timeout_clamped:.1}"),
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(mdir) = models_dir {
+            cmd.env("FRIDAY_VOICE_MODELS_DIR", mdir);
+        }
+
+        #[cfg(target_os = "windows")]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
+        match cmd.spawn() {
+            Ok(ch) => {
+                *guard = Some(ch);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+
+    pub fn shutdown(&self) {
+        self.stop_event_stream();
+        if let Ok(mut guard) = self.child.lock() {
+            if let Some(mut ch) = guard.take() {
+                #[cfg(target_os = "windows")]
+                {
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    let killed = Command::new("taskkill")
+                        .args(["/PID", &ch.id().to_string(), "/T", "/F"])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .status();
+                    if !matches!(killed, Ok(s) if s.success()) {
+                        let _ = ch.kill();
+                    }
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let _ = ch.kill();
+                }
+                let _ = ch.wait();
+            }
         }
     }
 
@@ -82,6 +466,15 @@ impl VoiceDaemonBridge {
                 }
             }
         }
+        for dev_root in [r"d:\dev\aoi\aoi", r"d:\dev\aoi\aoi-miniskydive"] {
+            candidates.push(
+                PathBuf::from(dev_root)
+                    .join("integrations")
+                    .join("miniskydive")
+                    .join(".runtime")
+                    .join("voice_token"),
+            );
+        }
         if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
             candidates.push(PathBuf::from(local_app).join("friday-desktop").join("voice_token"));
         }
@@ -105,11 +498,24 @@ impl VoiceDaemonBridge {
                         reachable: true,
                         state: v.get("state").and_then(|x| x.as_str()).unwrap_or("idle").to_string(),
                         mic_open: v.get("mic_open").and_then(|x| x.as_bool()).unwrap_or(false),
+                        mic_muted: v.get("mic_muted").and_then(|x| x.as_bool()).unwrap_or(false),
+                        privacy_paused: v.get("privacy_paused").and_then(|x| x.as_bool()).unwrap_or(false),
+                        privacy_pause_reason: v
+                            .get("privacy_pause_reason")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
+                            .to_string(),
                         kws_ready: v.get("kws_ready").and_then(|x| x.as_bool()).unwrap_or(false),
                         asr_ready: v.get("asr_ready").and_then(|x| x.as_bool()).unwrap_or(false),
                         tts_primary: v.get("tts_primary").and_then(|x| x.as_str()).unwrap_or("none").to_string(),
                         wake_enabled: v.get("wake_enabled").and_then(|x| x.as_bool()).unwrap_or(false),
                         mic_enabled: v.get("mic_enabled").and_then(|x| x.as_bool()).unwrap_or(false),
+                        device_name: v
+                            .get("device_name")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
+                            .to_string(),
+                        sample_rate: v.get("sample_rate").and_then(|x| x.as_u64()).unwrap_or(16000) as u32,
                     };
                 }
             }
@@ -149,6 +555,9 @@ impl VoiceDaemonBridge {
             | "/control/start-listening"
             | "/control/stop-listening"
             | "/control/speaking"
+            | "/control/executing"
+            | "/control/privacy-pause"
+            | "/control/mute"
             | "/control/emergency-stop" => path,
             _ => return Err("Unsupported voice daemon path".to_string()),
         };
@@ -289,6 +698,31 @@ impl VoiceDaemonBridge {
 
 impl Drop for VoiceDaemonBridge {
     fn drop(&mut self) {
-        self.stop_event_stream();
+        self.shutdown();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_discord_and_games_while_ignoring_voicemeeter_and_friday() {
+        assert_eq!(
+            classify_active_mic_key(r"C:#Users#bleu#AppData#Local#Discord#app-1.0.9220#Discord.exe"),
+            Some(("discord_voice", "Discord.exe".to_string()))
+        );
+        assert_eq!(
+            classify_active_mic_key(r"G:#Riot Games#VALORANT#live#ShooterGame#Binaries#Win64#VALORANT-Win64-Shipping.exe"),
+            Some(("game_voice", "VALORANT-Win64-Shipping.exe".to_string()))
+        );
+        assert_eq!(
+            classify_active_mic_key(r"C:#Program Files (x86)#VB#Voicemeeter#voicemeeter.exe"),
+            None
+        );
+        assert_eq!(
+            classify_active_mic_key(r"C:#Users#bleu#AppData#Local#Friday Desktop#friday-desktop.exe"),
+            None
+        );
     }
 }

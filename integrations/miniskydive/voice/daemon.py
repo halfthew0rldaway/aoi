@@ -34,7 +34,10 @@ from starlette.routing import Route
 from ..adapter.speculative import (
     CorrectionResult,
     SpeculativeCommand,
+    classify_execution_class,
+    detect_cancellation,
     detect_correction,
+    detect_session_goodbye,
     match_speculative_command,
 )
 from .asr_engine import SherpaOnnxStreamingEnglishASR
@@ -93,12 +96,13 @@ def wav_bytes_to_16k_float32(wav_bytes: bytes) -> np.ndarray:
 class VoiceDaemonConfig:
     wake_enabled: bool = True
     mic_enabled: bool = True
-    wake_phrase: str = "friday"
+    wake_phrase: str = "hey friday"
     sensitivity: float = 0.65
     cooldown_ms: int = 2500
     mic_device: str | int | None = None
     barge_in_enabled: bool = True
-    listen_timeout_s: float = 9.0
+    silence_timeout_s: float = 6.5
+    listen_timeout_s: float = 24.0
     voice_id: str = "en-US-EmmaMultilingualNeural"
     voice_rate: float = 1.04
     kws_model_dir: str = str(DEFAULT_KWS_MODEL_DIR)
@@ -112,6 +116,8 @@ class DaemonMetrics:
     final_events: int = 0
     barge_ins: int = 0
     mic_reconnects: int = 0
+    dropped_frames: int = 0
+    sessions_completed: int = 0
     last_wake_latency_ms: float | None = None
     last_first_partial_ms: float | None = None
     last_final_ms: float | None = None
@@ -136,15 +142,27 @@ class VoiceDaemonCore:
         self.tts = LocalEnglishTTSEngine(default_voice=self.cfg.voice_id)
 
         self._lock = threading.Lock()
-        self._state = "idle"  # idle | wake_detected | listening | speaking | interrupted | mic_unavailable
+        self._state = "idle"  # idle | wake_listening | wake_detected | listening | speaking | interrupted | mic_unavailable | game_mode_paused | globally_muted
         self._speaking = False
+        self._speaking_started_at = 0.0
+        self._executing = False
+        self._mic_muted = False
+        self._privacy_paused = False
+        self._privacy_pause_reason = ""
+        self._ptt_active = False
+        self._session_id: str | None = None
         self._listen_started_at = 0.0
+        self._last_voice_activity_at = 0.0
         self._first_partial_recorded = False
         self._active_turn_id = 0
         self._noise_floor_rms = 0.004
         self._barge_in_streak = 0
+        self._kws_energy_tail = 0
         self._last_emitted_mic_level_at = 0.0
         self._last_mic_error: str | None = None
+        self._device_name = ""
+        self._capture_rate = SAMPLE_RATE
+        self._device_reopen_requested = False
         self._stream_open = False
         self._stop_event = threading.Event()
         self._mic_thread: threading.Thread | None = None
@@ -173,6 +191,7 @@ class VoiceDaemonCore:
             "ts_ms": int(time.time() * 1000),
             "state": self._state,
             "turn_id": self._active_turn_id,
+            "session_id": self._session_id,
             **(payload or {}),
         }
         loop = self._loop
@@ -198,13 +217,33 @@ class VoiceDaemonCore:
 
     def _resolve_mic_device(self) -> int | str | None:
         dev = self.cfg.mic_device
-        if dev is None or dev == "" or dev == "default":
+        if dev is None or dev == "" or str(dev).lower() in ("default", "auto"):
             return None
         if isinstance(dev, int):
             return dev
-        if isinstance(dev, str) and dev.isdigit():
-            return int(dev)
-        return dev
+        dev_str = str(dev).strip()
+        if dev_str.isdigit():
+            return int(dev_str)
+        # Match by case-insensitive substring against PortAudio input devices (supports WebView2 labels)
+        try:
+            import sounddevice as sd  # type: ignore[import-not-found]
+
+            needle = dev_str.lower()
+            for idx, d in enumerate(sd.query_devices()):
+                if int(d.get("max_input_channels", 0)) > 0 and needle in str(d.get("name", "")).lower():
+                    return idx
+        except Exception:
+            pass
+        return None
+
+    def _standby_state_unlocked(self) -> str:
+        if not self.cfg.mic_enabled or self._mic_muted:
+            return "globally_muted"
+        if self._privacy_paused:
+            return "game_mode_paused"
+        if self.cfg.wake_enabled:
+            return "wake_listening"
+        return "idle"
 
     def list_input_devices(self) -> list[dict[str, Any]]:
         try:
@@ -242,7 +281,11 @@ class VoiceDaemonCore:
         self._stream_open = False
 
     def _need_mic_open(self) -> bool:
-        return self.cfg.mic_enabled and (self.cfg.wake_enabled or self._state == "listening" or self._speaking)
+        if not self.cfg.mic_enabled or self._mic_muted:
+            return False
+        if self._privacy_paused and not self._ptt_active:
+            return False
+        return bool(self.cfg.wake_enabled or self._state == "listening" or self._speaking or self._ptt_active)
 
     def _mic_worker(self) -> None:
         import sounddevice as sd  # type: ignore[import-not-found]
@@ -252,21 +295,29 @@ class VoiceDaemonCore:
             if not self._need_mic_open():
                 if self._stream_open:
                     self._stream_open = False
-                    self._emit("mic_released", {"reason": "idle_or_disabled"})
-                time.sleep(0.15)
+                    reason = (
+                        "globally_muted"
+                        if self._mic_muted or not self.cfg.mic_enabled
+                        else (f"privacy_paused:{self._privacy_pause_reason}" if self._privacy_paused else "idle_or_disabled")
+                    )
+                    self._emit("mic_released", {"reason": reason})
+                time.sleep(0.12)
                 continue
 
+            self._device_reopen_requested = False
             device = self._resolve_mic_device()
             capture_rate = SAMPLE_RATE
             try:
                 dev_info = sd.query_devices(device, "input")
+                self._device_name = str(dev_info.get("name", ""))
                 capture_rate = int(float(dev_info.get("default_samplerate", SAMPLE_RATE))) or SAMPLE_RATE
-                # Prefer 16kHz directly if accepted; otherwise capture native rate and resample in memory.
+                # Prefer 16kHz mono directly if accepted; otherwise capture native rate and resample in memory.
                 try:
                     sd.check_input_settings(device=device, samplerate=SAMPLE_RATE, channels=1, dtype="int16")
                     capture_rate = SAMPLE_RATE
                 except Exception:
                     pass
+                self._capture_rate = capture_rate
                 blocksize = max(256, int(round(capture_rate * 0.032)))
                 with sd.RawInputStream(
                     samplerate=capture_rate,
@@ -276,19 +327,20 @@ class VoiceDaemonCore:
                     dtype="int16",
                 ) as stream:
                     self._stream_open = True
+                    if self._state in ("idle", "mic_unavailable") and self.cfg.wake_enabled and not self._privacy_paused:
+                        self._state = "wake_listening"
                     if self._last_mic_error is not None:
                         self._last_mic_error = None
                         self.metrics.mic_reconnects += 1
-                        if self._state == "mic_unavailable":
-                            self._state = "idle"
-                        self._emit("mic_recovered", {"sample_rate": capture_rate})
+                        self._emit("mic_recovered", {"sample_rate": capture_rate, "device": self._device_name})
                     else:
-                        self._emit("mic_ready", {"sample_rate": capture_rate})
+                        self._emit("mic_ready", {"sample_rate": capture_rate, "device": self._device_name})
                     backoff_s = 1.0
 
-                    while not self._stop_event.is_set() and self._need_mic_open():
+                    while not self._stop_event.is_set() and self._need_mic_open() and not self._device_reopen_requested:
                         raw, overflowed = stream.read(blocksize)
                         if overflowed:
+                            self.metrics.dropped_frames += 1
                             continue
                         samples = resample_to_16k_mono(bytes(raw), capture_rate, 1)
                         self.process_audio_frame(samples)
@@ -301,7 +353,7 @@ class VoiceDaemonCore:
                     self._emit("mic_unavailable", {"error": err_msg})
                 # Bounded reconnect backoff
                 waited = 0.0
-                while waited < backoff_s and not self._stop_event.is_set():
+                while waited < backoff_s and not self._stop_event.is_set() and not self._device_reopen_requested:
                     time.sleep(0.15)
                     waited += 0.15
                 backoff_s = min(8.0, backoff_s * 2.0)
@@ -318,52 +370,70 @@ class VoiceDaemonCore:
         rms_db = round(20.0 * np.log10(max(rms, 1e-5)), 1)
         self.metrics.last_rms_db = rms_db
 
-        # Adaptive noise floor only when idle & not speaking
-        if self._state == "idle" and not self._speaking and rms < max(0.03, self._noise_floor_rms * 3.0):
+        # Adaptive noise floor only when idle/standby & not speaking
+        if self._state in ("idle", "wake_listening") and not self._speaking and rms < max(0.03, self._noise_floor_rms * 3.0):
             self._noise_floor_rms = 0.985 * self._noise_floor_rms + 0.015 * max(0.001, rms)
 
         now_s = time.monotonic()
+        now_perf = time.perf_counter()
         if (now_s - self._last_emitted_mic_level_at) >= 0.12 and (self._state == "listening" or self._speaking):
             self._last_emitted_mic_level_at = now_s
             self._emit("mic_level", {"level": round(min(1.0, rms * 10.0), 3), "rms_db": rms_db})
 
-        # Keep tiny RAM pre-roll so first syllable right after "Friday" isn't clipped
+        # Keep tiny RAM pre-roll so first syllable right after "Hey Friday" or barge-in isn't clipped
         self._pre_roll.append(samples.copy())
 
-        # 1) Full-duplex barge-in detection while Friday is speaking
-        if self._speaking and self.cfg.barge_in_enabled and self.cfg.mic_enabled:
-            barge_thresh = max(0.035, self._noise_floor_rms * 5.2)
-            if rms >= barge_thresh:
-                self._barge_in_streak += 1
-                if self._barge_in_streak >= 4:  # ~128ms sustained user speech
+        # 1) Full-duplex barge-in detection while Friday is speaking (with 260ms onset echo settle guard)
+        if self._speaking and self.cfg.barge_in_enabled and self.cfg.mic_enabled and not self._mic_muted:
+            self._last_voice_activity_at = now_perf
+            if (now_perf - self._speaking_started_at) >= 0.26:
+                barge_thresh = max(0.045, self._noise_floor_rms * 5.8)
+                kws_barge = False
+                if self.cfg.wake_enabled and rms >= 0.004:
+                    hit = self.kws.process_float32(samples, sample_rate=SAMPLE_RATE, now_ms=now_ms)
+                    kws_barge = bool(hit and hit.matched)
+                if rms >= barge_thresh:
+                    self._barge_in_streak += 1
+                else:
+                    self._barge_in_streak = max(0, self._barge_in_streak - 1)
+                if kws_barge or self._barge_in_streak >= 4:  # ~128ms sustained user speech or wake phrase
                     self._barge_in_streak = 0
                     self.metrics.barge_ins += 1
                     self._speaking = False
                     self.tts.cancel()
                     self._state = "interrupted"
-                    self._emit("barge_in", {"rms_db": rms_db})
+                    self._emit("barge_in", {"rms_db": rms_db, "via": "wake_word" if kws_barge else "speech_energy"})
                     events.append({"type": "barge_in", "rms_db": rms_db})
-                    self._begin_listening_unlocked(reason="barge_in", include_pre_roll=True)
+                    self._begin_listening_unlocked(reason="barge_in", include_pre_roll=not kws_barge)
                     return events
-            else:
-                self._barge_in_streak = max(0, self._barge_in_streak - 1)
             return events
 
-        # 2) Active streaming ASR listening
+        # 2) Active streaming ASR listening with silence-based conversational session timeout
         if self._state == "listening":
-            if (time.perf_counter() - self._listen_started_at) >= self.cfg.listen_timeout_s:
+            speech_gate = max(0.011, self._noise_floor_rms * 2.5)
+            if rms >= speech_gate or self._executing or self._speaking:
+                self._last_voice_activity_at = now_perf
+
+            silent_for = now_perf - self._last_voice_activity_at
+            hard_elapsed = now_perf - self._listen_started_at
+            if (not self._executing and not self._speaking and silent_for >= self.cfg.silence_timeout_s) or (
+                hard_elapsed >= self.cfg.listen_timeout_s and not self._executing
+            ):
                 fin = self.asr.finalize()
                 if fin and fin.text:
-                    self._handle_final_asr(fin, events)
-                else:
-                    self._state = "idle"
-                    self._emit("listen_timeout", {})
+                    self._handle_final_asr(fin, events, keep_session=False)
+                self._end_session_unlocked(reason="silence_timeout", events=events)
                 return events
 
             asr_ev = self.asr.feed_float32(samples, sample_rate=SAMPLE_RATE)
             if asr_ev is not None:
+                self._last_voice_activity_at = now_perf
                 if asr_ev.is_final:
-                    self._handle_final_asr(asr_ev, events)
+                    keep = (not self._ptt_active or not self._privacy_paused) and not detect_session_goodbye(asr_ev.text)
+                    self._handle_final_asr(asr_ev, events, keep_session=keep)
+                    if not keep:
+                        reason = "user_goodbye" if detect_session_goodbye(asr_ev.text) else "ptt_complete"
+                        self._end_session_unlocked(reason=reason, events=events)
                 else:
                     self.metrics.partial_events += 1
                     if not self._first_partial_recorded:
@@ -373,14 +443,28 @@ class VoiceDaemonCore:
                         "text": asr_ev.text,
                         "raw_text": asr_ev.raw_text,
                         "elapsed_ms": asr_ev.elapsed_ms,
+                        "execution_class": classify_execution_class(asr_ev.text),
                         "speculative": self._classify_intent_dict(asr_ev.text),
                     }
                     self._emit("partial_transcription", payload)
                     events.append({"type": "partial_transcription", **payload})
             return events
 
-        # 3) Local-only acoustic wake-word spotting when idle
-        if self._state == "idle" and self.cfg.wake_enabled and self.cfg.mic_enabled:
+        # 3) Local-only acoustic wake-word spotting when idle/standby (energy-gated against pure silence)
+        if (
+            self._state in ("idle", "wake_listening")
+            and self.cfg.wake_enabled
+            and self.cfg.mic_enabled
+            and not self._mic_muted
+            and not self._privacy_paused
+        ):
+            if rms >= 0.0025:
+                self._kws_energy_tail = 12  # ~384ms hangover so quiet trailing syllables still reach KWS
+            elif self._kws_energy_tail > 0:
+                self._kws_energy_tail -= 1
+            else:
+                return events
+
             t0 = time.perf_counter()
             hit = self.kws.process_float32(samples, sample_rate=SAMPLE_RATE, now_ms=now_ms)
             if hit and hit.matched:
@@ -388,19 +472,25 @@ class VoiceDaemonCore:
                 self.metrics.wake_hits += 1
                 self.metrics.last_wake_latency_ms = det_ms
                 self._active_turn_id += 1
+                self._session_id = f"sess-{self._active_turn_id}-{int(time.time())}"
+                self._ptt_active = False
                 self._state = "wake_detected"
                 payload = {
                     "phrase": hit.phrase,
                     "confidence": hit.confidence,
                     "detect_ms": det_ms,
                     "is_local_only": True,
+                    "session_id": self._session_id,
                 }
                 self._emit("wake_detected", payload)
                 events.append({"type": "wake_detected", **payload})
+                self._emit("session_started", {"reason": "wake_word", "silence_timeout_s": self.cfg.silence_timeout_s})
                 self._begin_listening_unlocked(reason="wake_word", include_pre_roll=False)
         return events
 
     def _classify_intent_dict(self, text: str) -> dict[str, Any] | None:
+        if detect_cancellation(text):
+            return {"kind": "cancellation", "verb": "cancel", "target": "active", "canonical_key": "cancel:active"}
         corr: CorrectionResult = detect_correction(text)
         if corr.is_correction:
             return {
@@ -417,73 +507,171 @@ class VoiceDaemonCore:
             return {"kind": "command", "verb": spec.verb, "target": spec.target, "canonical_key": spec.canonical_key}
         return None
 
-    def _handle_final_asr(self, fin: Any, events: list[dict[str, Any]]) -> None:
+    def _handle_final_asr(self, fin: Any, events: list[dict[str, Any]], *, keep_session: bool = True) -> None:
         self.metrics.final_events += 1
         self.metrics.last_final_ms = fin.elapsed_ms
-        self._state = "idle"
+        self._last_voice_activity_at = time.perf_counter()
+        if not keep_session:
+            self._state = self._standby_state_unlocked()
+        else:
+            self._listen_started_at = time.perf_counter()
+            self._first_partial_recorded = False
+            self.asr.reset_stream()
         payload = {
             "text": fin.text,
             "raw_text": fin.raw_text,
             "elapsed_ms": fin.elapsed_ms,
+            "execution_class": classify_execution_class(fin.text),
+            "is_cancellation": detect_cancellation(fin.text),
+            "is_goodbye": detect_session_goodbye(fin.text),
+            "session_active": keep_session,
             "intent": self._classify_intent_dict(fin.text),
         }
         self._emit("final_transcription", payload)
         events.append({"type": "final_transcription", **payload})
 
+    def _end_session_unlocked(self, *, reason: str, events: list[dict[str, Any]] | None = None) -> None:
+        prev_sess = self._session_id
+        self._session_id = None
+        self._ptt_active = False
+        self._executing = False
+        self.asr.reset_stream()
+        self.kws.reset()
+        self._state = self._standby_state_unlocked()
+        self.metrics.sessions_completed += 1
+        payload = {"reason": reason, "ended_session_id": prev_sess, "next_state": self._state}
+        self._emit("session_ended", payload)
+        if events is not None:
+            events.append({"type": "session_ended", **payload})
+
     def _begin_listening_unlocked(self, *, reason: str, include_pre_roll: bool) -> None:
         self._state = "listening"
-        self._listen_started_at = time.perf_counter()
+        now_perf = time.perf_counter()
+        self._listen_started_at = now_perf
+        self._last_voice_activity_at = now_perf
         self._first_partial_recorded = False
         self.asr.reset_stream()
         if include_pre_roll:
             for chunk in list(self._pre_roll):
                 self.asr.feed_float32(chunk, sample_rate=SAMPLE_RATE)
-        self._emit("listening", {"reason": reason})
+        self._emit("listening", {"reason": reason, "silence_timeout_s": self.cfg.silence_timeout_s})
 
     def start_listening(self, reason: str = "push_to_talk") -> dict[str, Any]:
         with self._lock:
-            if not self.cfg.mic_enabled:
-                return {"ok": False, "reason": "mic_disabled"}
+            if not self.cfg.mic_enabled or self._mic_muted:
+                return {"ok": False, "reason": "mic_muted" if self._mic_muted else "mic_disabled"}
             self._speaking = False
             self.tts.cancel()
             self._active_turn_id += 1
+            self._ptt_active = reason == "push_to_talk"
+            if not self._session_id:
+                self._session_id = f"sess-{self._active_turn_id}-{int(time.time())}"
+                self._emit("session_started", {"reason": reason, "silence_timeout_s": self.cfg.silence_timeout_s})
             self._begin_listening_unlocked(reason=reason, include_pre_roll=False)
-            return {"ok": True, "state": self._state, "turn_id": self._active_turn_id}
+            return {"ok": True, "state": self._state, "turn_id": self._active_turn_id, "session_id": self._session_id}
 
     def stop_listening(self) -> dict[str, Any]:
         with self._lock:
             fin = self.asr.finalize() if self._state == "listening" else None
-            self._state = "idle"
+            events: list[dict[str, Any]] = []
             if fin and fin.text:
-                events: list[dict[str, Any]] = []
-                self._handle_final_asr(fin, events)
-                return {"ok": True, "final": fin.text, "state": self._state}
-            self._emit("idle", {"reason": "stopped"})
-            return {"ok": True, "final": "", "state": self._state}
+                self._handle_final_asr(fin, events, keep_session=False)
+            self._end_session_unlocked(reason="stopped", events=events)
+            return {"ok": True, "final": fin.text if fin else "", "state": self._state}
 
     def set_speaking(self, speaking: bool) -> dict[str, Any]:
         with self._lock:
             self._speaking = bool(speaking)
             self._barge_in_streak = 0
+            now_perf = time.perf_counter()
+            self._last_voice_activity_at = now_perf
             if self._speaking:
+                self._speaking_started_at = now_perf
                 self._state = "speaking"
                 self._emit("speaking", {})
             else:
                 if self._state == "speaking":
-                    self._state = "idle"
-                    self._emit("idle", {"reason": "speaking_done"})
+                    if self._session_id and not self._mic_muted and not (self._privacy_paused and not self._ptt_active):
+                        self._begin_listening_unlocked(reason="post_tts_followup", include_pre_roll=False)
+                    else:
+                        self._state = self._standby_state_unlocked()
+                        self._emit("idle", {"reason": "speaking_done"})
             return {"ok": True, "speaking": self._speaking, "state": self._state}
+
+    def set_executing(self, executing: bool) -> dict[str, Any]:
+        with self._lock:
+            self._executing = bool(executing)
+            if self._executing:
+                self._last_voice_activity_at = time.perf_counter()
+            return {"ok": True, "executing": self._executing, "state": self._state}
+
+    def set_privacy_pause(self, paused: bool, reason: str = "") -> dict[str, Any]:
+        with self._lock:
+            new_paused = bool(paused)
+            new_reason = (reason or "").strip() if new_paused else ""
+            changed = (new_paused != self._privacy_paused) or (new_reason != self._privacy_pause_reason)
+            self._privacy_paused = new_paused
+            self._privacy_pause_reason = new_reason
+            if new_paused and not self._ptt_active:
+                self._speaking = False
+                self._executing = False
+                self.tts.cancel()
+                self.asr.reset_stream()
+                self.kws.reset()
+                self._pre_roll.clear()
+                self._session_id = None
+                self._state = "globally_muted" if self._mic_muted else "game_mode_paused"
+                if changed:
+                    self._emit("privacy_paused", {"reason": new_reason or "gaming"})
+            elif not new_paused and self._state == "game_mode_paused":
+                self._state = self._standby_state_unlocked()
+                if changed:
+                    self._emit("privacy_resumed", {"next_state": self._state})
+            return {
+                "ok": True,
+                "privacy_paused": self._privacy_paused,
+                "privacy_pause_reason": self._privacy_pause_reason,
+                "state": self._state,
+            }
+
+    def set_muted(self, muted: bool) -> dict[str, Any]:
+        with self._lock:
+            new_muted = bool(muted)
+            changed = new_muted != self._mic_muted
+            self._mic_muted = new_muted
+            self.kws.mic_enabled = self.cfg.mic_enabled and not self._mic_muted
+            if new_muted:
+                self._speaking = False
+                self._executing = False
+                self._ptt_active = False
+                self._session_id = None
+                self.tts.cancel()
+                self.asr.reset_stream()
+                self.kws.reset()
+                self._pre_roll.clear()
+                self._state = "globally_muted"
+                if changed:
+                    self._emit("globally_muted", {"muted": True})
+            else:
+                if self._state == "globally_muted":
+                    self._state = self._standby_state_unlocked()
+                if changed:
+                    self._emit("globally_muted", {"muted": False, "next_state": self._state})
+            return {"ok": True, "mic_muted": self._mic_muted, "state": self._state}
 
     def emergency_stop(self) -> dict[str, Any]:
         with self._lock:
             self._speaking = False
+            self._executing = False
+            self._ptt_active = False
+            self._session_id = None
             self.tts.cancel()
             self.asr.reset_stream()
             self.kws.reset()
             self._pre_roll.clear()
             self._state = "interrupted"
             self._emit("interrupted", {"reason": "emergency_stop"})
-            self._state = "idle"
+            self._state = self._standby_state_unlocked()
             return {"ok": True, "state": self._state}
 
     def update_config(self, patch: dict[str, Any]) -> dict[str, Any]:
@@ -494,16 +682,24 @@ class VoiceDaemonCore:
                 self.cfg.mic_enabled = bool(patch["mic_enabled"])
                 if not self.cfg.mic_enabled:
                     self._pre_roll.clear()
+                    self._session_id = None
                     if self._state == "listening":
-                        self._state = "idle"
+                        self._state = self._standby_state_unlocked()
+            if "mic_muted" in patch:
+                self._mic_muted = bool(patch["mic_muted"])
             if "wake_phrase" in patch and str(patch["wake_phrase"]).strip():
                 self.cfg.wake_phrase = str(patch["wake_phrase"]).strip()
             if "sensitivity" in patch:
                 self.cfg.sensitivity = max(0.1, min(1.0, float(patch["sensitivity"])))
             if "cooldown_ms" in patch:
                 self.cfg.cooldown_ms = max(500, int(patch["cooldown_ms"]))
+            if "silence_timeout_s" in patch:
+                self.cfg.silence_timeout_s = max(3.0, min(20.0, float(patch["silence_timeout_s"])))
             if "mic_device" in patch:
-                self.cfg.mic_device = patch["mic_device"]
+                new_dev = patch["mic_device"]
+                if new_dev != self.cfg.mic_device:
+                    self.cfg.mic_device = new_dev
+                    self._device_reopen_requested = True
             if "barge_in_enabled" in patch:
                 self.cfg.barge_in_enabled = bool(patch["barge_in_enabled"])
             if "voice_id" in patch and str(patch["voice_id"]).strip():
@@ -517,8 +713,10 @@ class VoiceDaemonCore:
                 sensitivity=self.cfg.sensitivity,
                 cooldown_ms=self.cfg.cooldown_ms,
                 enabled=self.cfg.wake_enabled,
-                mic_enabled=self.cfg.mic_enabled,
+                mic_enabled=self.cfg.mic_enabled and not self._mic_muted,
             )
+            if self._state in ("idle", "wake_listening", "globally_muted"):
+                self._state = self._standby_state_unlocked()
             return self.health_dict()
 
     def evaluate_wav(
@@ -616,7 +814,14 @@ class VoiceDaemonCore:
             "ok": True,
             "state": self._state,
             "speaking": self._speaking,
+            "executing": self._executing,
             "mic_open": self._stream_open,
+            "mic_muted": self._mic_muted,
+            "privacy_paused": self._privacy_paused,
+            "privacy_pause_reason": self._privacy_pause_reason,
+            "session_id": self._session_id,
+            "device_name": self._device_name,
+            "sample_rate": self._capture_rate,
             "mic_error": self._last_mic_error,
             "config": {
                 "wake_enabled": self.cfg.wake_enabled,
@@ -624,6 +829,7 @@ class VoiceDaemonCore:
                 "wake_phrase": self.cfg.wake_phrase,
                 "sensitivity": self.cfg.sensitivity,
                 "cooldown_ms": self.cfg.cooldown_ms,
+                "silence_timeout_s": self.cfg.silence_timeout_s,
                 "mic_device": self.cfg.mic_device,
                 "barge_in_enabled": self.cfg.barge_in_enabled,
                 "voice_id": self.cfg.voice_id,
@@ -639,6 +845,8 @@ class VoiceDaemonCore:
                 "final_events": self.metrics.final_events,
                 "barge_ins": self.metrics.barge_ins,
                 "mic_reconnects": self.metrics.mic_reconnects,
+                "dropped_frames": self.metrics.dropped_frames,
+                "sessions_completed": self.metrics.sessions_completed,
                 "last_wake_latency_ms": self.metrics.last_wake_latency_ms,
                 "last_first_partial_ms": self.metrics.last_first_partial_ms,
                 "last_final_ms": self.metrics.last_final_ms,
@@ -673,11 +881,16 @@ def build_voice_daemon_app(
                 "ok": True,
                 "state": h["state"],
                 "mic_open": h["mic_open"],
+                "mic_muted": h["mic_muted"],
+                "privacy_paused": h["privacy_paused"],
+                "privacy_pause_reason": h["privacy_pause_reason"],
                 "kws_ready": h["kws"]["model_ready"],
                 "asr_ready": h["asr"]["model_ready"],
                 "tts_primary": h["tts"]["primary"],
                 "wake_enabled": h["config"]["wake_enabled"],
                 "mic_enabled": h["config"]["mic_enabled"],
+                "device_name": h["device_name"],
+                "sample_rate": h["sample_rate"],
             }
         )
 
@@ -714,6 +927,29 @@ def build_voice_daemon_app(
             return _unauth()
         body = await req.json()
         return JSONResponse(daemon.set_speaking(bool(body.get("speaking", False))))
+
+    async def executing(req: Request) -> JSONResponse:
+        if not _authorized(req):
+            return _unauth()
+        body = await req.json()
+        return JSONResponse(daemon.set_executing(bool(body.get("executing", False))))
+
+    async def privacy_pause(req: Request) -> JSONResponse:
+        if not _authorized(req):
+            return _unauth()
+        body = await req.json()
+        return JSONResponse(
+            daemon.set_privacy_pause(
+                bool(body.get("paused", False)),
+                str(body.get("reason", "")),
+            )
+        )
+
+    async def mute_toggle(req: Request) -> JSONResponse:
+        if not _authorized(req):
+            return _unauth()
+        body = await req.json()
+        return JSONResponse(daemon.set_muted(bool(body.get("muted", False))))
 
     async def emergency_stop(req: Request) -> JSONResponse:
         if not _authorized(req):
@@ -803,6 +1039,9 @@ def build_voice_daemon_app(
             Route("/control/start-listening", start_listen, methods=["POST"]),
             Route("/control/stop-listening", stop_listen, methods=["POST"]),
             Route("/control/speaking", speaking, methods=["POST"]),
+            Route("/control/executing", executing, methods=["POST"]),
+            Route("/control/privacy-pause", privacy_pause, methods=["POST"]),
+            Route("/control/mute", mute_toggle, methods=["POST"]),
             Route("/control/emergency-stop", emergency_stop, methods=["POST"]),
             Route("/tts", tts_synth, methods=["POST"]),
             Route("/eval/wav", eval_wav, methods=["POST"]),
@@ -820,21 +1059,40 @@ def main() -> None:
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--no-mic", action="store_true")
-    parser.add_argument("--wake-phrase", default="friday")
+    parser.add_argument("--wake-phrase", nargs="+", default=["Hey", "Friday"])
     parser.add_argument("--sensitivity", type=float, default=0.65)
+    parser.add_argument("--silence-timeout-s", type=float, default=6.5)
     parser.add_argument("--wake-disabled", action="store_true")
     args = parser.parse_args()
+    wake_phrase = " ".join(args.wake_phrase).strip() or "Hey Friday"
 
     if args.host not in ("127.0.0.1", "localhost", "::1"):
         raise SystemExit("Refusing to bind voice daemon to non-loopback host.")
     if args.no_mic:
         os.environ["FRIDAY_VOICE_DAEMON_NO_MIC"] = "1"
 
+    # Single-instance exclusive socket check on Windows (prevents duplicate voice daemon processes)
+    if os.name == "nt":
+        import socket
+
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            excl = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+            if excl is not None:
+                probe.setsockopt(socket.SOL_SOCKET, excl, 1)
+            probe.bind((args.host, args.port))
+        except OSError as exc:
+            probe.close()
+            print(f"[friday-voice] Port {args.host}:{args.port} already in use ({exc}); exiting duplicate.", flush=True)
+            return
+        probe.close()
+
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     cfg = VoiceDaemonConfig(
         wake_enabled=not args.wake_disabled,
-        wake_phrase=args.wake_phrase,
+        wake_phrase=wake_phrase,
         sensitivity=args.sensitivity,
+        silence_timeout_s=args.silence_timeout_s,
     )
     core = VoiceDaemonCore(cfg)
     app = build_voice_daemon_app(core)

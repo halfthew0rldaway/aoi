@@ -55,8 +55,16 @@ def validate_loopback_url(url: str) -> str:
 @dataclass(frozen=True)
 class MiniSkydiveFlags:
     enabled: bool = False
+    voice_runtime_enabled: bool = True
     voice_enabled: bool = False
     wakeword_enabled: bool = False
+    wakeword_local_only: bool = True
+    wakeword_phrase: str = "Hey Friday"
+    voice_streaming_enabled: bool = False
+    voice_early_execution_enabled: bool = False
+    voice_game_mode_auto_pause: bool = True
+    voice_push_to_talk_enabled: bool = True
+    voice_silence_timeout_s: float = 6.5
     computer_use_enabled: bool = False
     notch_enabled: bool = False
     noca_execution_enabled: bool = False
@@ -103,10 +111,23 @@ def load_flags(env: Mapping[str, str] | None = None) -> MiniSkydiveFlags:
     timeout_s = float(_env_int(src, "FRIDAY_MINISKYDIVE_ACTION_TIMEOUT_S", 15, min_val=1, max_val=120))
     raw_vad = src.get("FRIDAY_MINISKYDIVE_VAD_BACKEND", "energy").strip().lower()
     raw_asr = src.get("FRIDAY_MINISKYDIVE_ASR_MODE", "local").strip().lower()
+    wake_flag = _env_bool(src, "FRIDAY_WAKEWORD_ENABLED", False) or (
+        master and _env_bool(src, "FRIDAY_MINISKYDIVE_WAKEWORD_ENABLED", False)
+    )
+    wake_phrase = src.get("FRIDAY_WAKEWORD_PHRASE", "Hey Friday").strip() or "Hey Friday"
+    silence_timeout = float(_env_int(src, "FRIDAY_VOICE_SILENCE_TIMEOUT_S", 7, min_val=3, max_val=20))
     return MiniSkydiveFlags(
         enabled=master,
+        voice_runtime_enabled=_env_bool(src, "FRIDAY_VOICE_RUNTIME_ENABLED", True),
         voice_enabled=master and _env_bool(src, "FRIDAY_MINISKYDIVE_VOICE_ENABLED", False),
-        wakeword_enabled=master and _env_bool(src, "FRIDAY_MINISKYDIVE_WAKEWORD_ENABLED", False),
+        wakeword_enabled=wake_flag,
+        wakeword_local_only=_env_bool(src, "FRIDAY_WAKEWORD_LOCAL_ONLY", True),
+        wakeword_phrase=wake_phrase,
+        voice_streaming_enabled=_env_bool(src, "FRIDAY_VOICE_STREAMING_ENABLED", False),
+        voice_early_execution_enabled=_env_bool(src, "FRIDAY_VOICE_EARLY_EXECUTION_ENABLED", False),
+        voice_game_mode_auto_pause=_env_bool(src, "FRIDAY_VOICE_GAME_MODE_AUTO_PAUSE", True),
+        voice_push_to_talk_enabled=_env_bool(src, "FRIDAY_VOICE_PUSH_TO_TALK_ENABLED", True),
+        voice_silence_timeout_s=silence_timeout,
         computer_use_enabled=master and _env_bool(src, "FRIDAY_MINISKYDIVE_COMPUTER_USE_ENABLED", False),
         notch_enabled=master and _env_bool(src, "FRIDAY_MINISKYDIVE_NOTCH_ENABLED", False),
         noca_execution_enabled=master and _env_bool(src, "FRIDAY_NOCA_EXECUTION_ENABLED", False),

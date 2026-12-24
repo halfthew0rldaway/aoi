@@ -242,8 +242,27 @@ impl LocalSttSupervisor {
         }
     }
 
+    /// Non-spawning health check (never boots the heavy Whisper worker on idle/cloud_first status polls).
+    pub async fn peek_health(&self, profile: &str) -> SttHealthStatus {
+        if !is_port_open(STT_PORT) {
+            return SttHealthStatus {
+                available: Self::locate_worker().is_some(),
+                ready: false,
+                loading: false,
+                profile: profile.to_string(),
+                error: Some("On-demand (idle)".to_string()),
+                ..Default::default()
+            };
+        }
+        self.query_health_http(profile, true).await
+    }
+
     pub async fn health(&self, profile: &str) -> SttHealthStatus {
         let spawned = self.ensure_started(profile);
+        self.query_health_http(profile, spawned).await
+    }
+
+    async fn query_health_http(&self, profile: &str, spawned: bool) -> SttHealthStatus {
         let url = format!("{STT_BASE}/health");
         match self.client.get(&url).timeout(Duration::from_millis(900)).send().await {
             Ok(resp) if resp.status().is_success() => {
@@ -285,7 +304,10 @@ impl LocalSttSupervisor {
     }
 
     pub async fn set_profile(&self, profile: &str) -> Result<(), String> {
-        self.ensure_started(profile);
+        // Never spawn the heavy Whisper worker solely because initial settings synced a profile name.
+        if !is_port_open(STT_PORT) {
+            return Ok(());
+        }
         let url = format!("{STT_BASE}/profile?profile={}", urlencoding_simple(profile));
         let _ = self.client.post(&url).timeout(Duration::from_secs(3)).send().await;
         Ok(())

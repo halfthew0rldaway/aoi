@@ -49,7 +49,10 @@ use quick_controls::{
 use serde::Serialize;
 use serde_json::Value;
 use settings::{load_settings, save_settings, DesktopSettings};
-use voice_daemon::{VoiceDaemonBridge, VoiceDaemonDevice, VoiceDaemonHealth};
+use voice_daemon::{
+    probe_windows_active_mic_sessions, VoiceDaemonBridge, VoiceDaemonDevice, VoiceDaemonHealth,
+    VoicePrivacySignal,
+};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
@@ -1346,7 +1349,7 @@ async fn get_gpu_resource_status(state: State<'_, AppState>) -> Result<GpuResour
     let cfg = state.settings.lock().unwrap().clone();
     let overlay = state.overlay.get_state();
     let metrics = state.device_monitor.sample(overlay.game_mode_active);
-    let stt_health = state.local_stt.health(&cfg.voice_stt_profile).await;
+    let stt_health = state.local_stt.peek_health(&cfg.voice_stt_profile).await;
     let resident = stt_health.ready && stt_health.device == "cuda";
     Ok(state.gpu_manager.update(&metrics, &overlay, &cfg, resident))
 }
@@ -1361,8 +1364,18 @@ async fn unload_stt_gpu_vram(state: State<'_, AppState>, reason: Option<String>)
 
 #[tauri::command]
 async fn voice_stt_health(state: State<'_, AppState>) -> Result<SttHealthStatus, String> {
-    let profile = state.settings.lock().unwrap().voice_stt_profile.clone();
-    Ok(state.local_stt.health(&profile).await)
+    let (profile, needs_local) = {
+        let cfg = state.settings.lock().unwrap();
+        let local_only = cfg.voice_stt_provider == "local"
+            || cfg.voice_privacy_mode == "local_only"
+            || cfg.voice_privacy_mode == "offline_only";
+        (cfg.voice_stt_profile.clone(), local_only)
+    };
+    if needs_local {
+        Ok(state.local_stt.health(&profile).await)
+    } else {
+        Ok(state.local_stt.peek_health(&profile).await)
+    }
 }
 
 #[tauri::command]
@@ -1373,6 +1386,26 @@ async fn voice_stt_set_profile(state: State<'_, AppState>, profile: String) -> R
 #[tauri::command]
 async fn voice_daemon_health(state: State<'_, AppState>) -> Result<VoiceDaemonHealth, String> {
     Ok(state.voice_daemon.health().await)
+}
+
+#[tauri::command]
+fn voice_daemon_ensure_started(state: State<'_, AppState>) -> bool {
+    let (phrase, timeout_s) = {
+        let cfg = state.settings.lock().unwrap();
+        (cfg.wake_phrase.clone(), cfg.voice_silence_timeout_sec)
+    };
+    state.voice_daemon.ensure_started(&phrase, timeout_s)
+}
+
+#[tauri::command]
+fn voice_daemon_stop(state: State<'_, AppState>) {
+    state.voice_daemon.shutdown();
+}
+
+#[tauri::command]
+fn voice_privacy_probe(state: State<'_, AppState>) -> VoicePrivacySignal {
+    let overlay = state.overlay.get_state();
+    probe_windows_active_mic_sessions(overlay.game_mode_active || overlay.active_mode == "gaming")
 }
 
 #[tauri::command]
@@ -2803,10 +2836,26 @@ pub fn run() {
             if initial_settings.start_with_windows {
                 apply_start_with_windows(true);
             }
+            let wants_voice_daemon_boot = initial_settings.voice_enabled
+                && initial_settings.permissions.microphone
+                && !initial_settings.voice_global_mute
+                && (initial_settings.voice_miniskydive_enabled
+                    || initial_settings.voice_streaming_enabled
+                    || initial_settings.wake_word_enabled);
+            if wants_voice_daemon_boot {
+                let vd_handle = app.handle().clone();
+                let vd_phrase = initial_settings.wake_phrase.clone();
+                let vd_timeout = initial_settings.voice_silence_timeout_sec;
+                tauri::async_runtime::spawn(async move {
+                    if let Some(st) = vd_handle.try_state::<AppState>() {
+                        st.voice_daemon.ensure_started(&vd_phrase, vd_timeout);
+                    }
+                });
+            }
             let wants_local_boot = initial_settings.voice_privacy_mode == "local_only"
                 || initial_settings.voice_privacy_mode == "offline_only"
                 || initial_settings.voice_allow_local_gpu;
-            if initial_settings.voice_enabled && wants_local_boot {
+            if initial_settings.voice_enabled && wants_local_boot && !wants_voice_daemon_boot {
                 let stt_handle = app.handle().clone();
                 let init_profile = initial_settings.voice_stt_profile.clone();
                 tauri::async_runtime::spawn(async move {
@@ -2894,6 +2943,9 @@ pub fn run() {
             voice_stt_transcribe,
             voice_stt_set_profile,
             voice_daemon_health,
+            voice_daemon_ensure_started,
+            voice_daemon_stop,
+            voice_privacy_probe,
             voice_daemon_devices,
             voice_daemon_command,
             voice_daemon_tts,
@@ -2940,7 +2992,8 @@ pub fn run() {
                 tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
             ) {
                 if let Some(st) = app.try_state::<AppState>() {
-                    st.voice_daemon.stop_event_stream();
+                    st.voice_daemon.shutdown();
+                    st.local_stt.shutdown();
                     st.activity.flush_now();
                     st.workspace_monitor.flush_now();
                 }

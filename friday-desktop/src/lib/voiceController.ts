@@ -34,10 +34,14 @@ import {
 } from "./speechNormalizer";
 import {
   DEFAULT_MINISKYDIVE_FLAGS,
+  detectExplicitCancellation,
+  extractRemainingClauseAfterEarlyAction,
   mapVoiceSnapshotToNotchState,
   SpeculativeTurnCoordinator,
+  type ExecutionLedgerEntry,
   type MiniSkydiveDesktopFlags,
   type NotchInteractionState,
+  type SpeculativeAction,
 } from "./miniskydiveAdapter";
 import type { DesktopSettings, FridayExpression } from "../types";
 
@@ -74,6 +78,7 @@ export interface ActionFeedback {
   verified: boolean;
   steps?: ActionStepFeedback[];
   pendingConfirmation?: boolean;
+  candidates?: Array<{ id: string; displayName: string }>;
 }
 
 export interface VoiceSnapshot {
@@ -90,6 +95,10 @@ export interface VoiceSnapshot {
   action: ActionFeedback | null;
   micLevel: number;
   wakeActive: boolean;
+  privacyPaused: boolean;
+  privacyPauseReason: string;
+  globallyMuted: boolean;
+  activeSessionId: string | null;
   captureMode: "local_stream" | "remote_cloud" | "recorder";
   lastLatencyMs: number | null;
   firstPartialMs: number | null;
@@ -120,6 +129,10 @@ export function createInitialVoiceSnapshot(): VoiceSnapshot {
     action: null,
     micLevel: 0,
     wakeActive: false,
+    privacyPaused: false,
+    privacyPauseReason: "",
+    globallyMuted: false,
+    activeSessionId: null,
     captureMode: "local_stream",
     lastLatencyMs: null,
     firstPartialMs: null,
@@ -339,6 +352,10 @@ export class FridayVoiceController {
   private unlistenChat: (() => void) | null = null;
   private unlistenDaemon: (() => void) | null = null;
   private daemonActive = false;
+  private daemonReachable = false;
+  private privacyPollTimer: ReturnType<typeof setInterval> | null = null;
+  private lastPrivacyPausedSent: boolean | null = null;
+  private lastPrivacyReasonSent = "";
   private miniSkydiveFlags: MiniSkydiveDesktopFlags = { ...DEFAULT_MINISKYDIVE_FLAGS };
   private speculativeCoord = new SpeculativeTurnCoordinator();
 
@@ -353,12 +370,73 @@ export class FridayVoiceController {
     return { ...this.miniSkydiveFlags };
   }
 
+  public getExecutionLedger(): ReadonlyArray<ExecutionLedgerEntry> {
+    return this.speculativeCoord.getLedger();
+  }
+
   public getNotchInteractionState(opts?: {
     micUnavailable?: boolean;
+    asrUnavailable?: boolean;
     connectionUnavailable?: boolean;
     observing?: boolean;
   }): NotchInteractionState {
     return mapVoiceSnapshotToNotchState(this.snapshot, opts);
+  }
+
+  public setGlobalMute(muted: boolean): void {
+    this.settings = { ...this.settings, voiceGlobalMute: muted };
+    if (muted) {
+      this.stopCaptureHardware();
+      this.stopTtsPlayback();
+    }
+    this.emit({
+      globallyMuted: muted,
+      wakeActive: muted ? false : this.snapshot.wakeActive,
+      state: muted ? "idle" : this.snapshot.state,
+      micLevel: 0,
+    });
+    if (this.daemonActive) {
+      void desktopBridge.voiceDaemonCommand("/control/mute", { muted });
+    }
+  }
+
+  public setGameModeOverride(override: boolean): void {
+    this.settings = { ...this.settings, voiceGameModeManualOverride: override };
+    void this.pollPrivacyPolicy();
+  }
+
+  public async launchCandidate(displayName: string): Promise<void> {
+    const clean = displayName.trim();
+    if (!clean) return;
+    const myGen = ++this.generation;
+    this.emit({
+      state: "executing",
+      errorText: null,
+      action: {
+        intent: "local.launch_app",
+        actionLabel: `Launch ${clean}`,
+        capability: "local.launch_app",
+        verified: false,
+      },
+    });
+    const res = await desktopBridge.localLaunchApp(clean);
+    if (myGen !== this.generation) return;
+    const ok = res.ok !== false;
+    this.emit({
+      state: ok ? "completed" : "error",
+      responseText: ok ? res.message || `Launched ${clean}.` : "",
+      errorText: ok ? null : res.message || `Could not launch ${clean}.`,
+      action: {
+        intent: "local.launch_app",
+        actionLabel: `Launch ${clean}`,
+        capability: "local.launch_app",
+        verified: ok,
+      },
+    });
+    if (ok) {
+      soundManager.playEvent("todo.complete", this.settings);
+      this.scheduleReturnToIdle(1800, myGen);
+    }
   }
 
   constructor(settings: DesktopSettings) {
@@ -373,20 +451,32 @@ export class FridayVoiceController {
     const profileChanged = next.voiceSttProfile !== this.settings.voiceSttProfile;
     const daemonCfgChanged =
       next.voiceMiniskydiveEnabled !== this.settings.voiceMiniskydiveEnabled ||
+      next.voiceStreamingEnabled !== this.settings.voiceStreamingEnabled ||
+      next.voiceEarlyExecutionEnabled !== this.settings.voiceEarlyExecutionEnabled ||
       next.wakeWordEnabled !== this.settings.wakeWordEnabled ||
       next.wakePhrase !== this.settings.wakePhrase ||
       next.wakeSensitivity !== this.settings.wakeSensitivity ||
+      next.voiceSilenceTimeoutSec !== this.settings.voiceSilenceTimeoutSec ||
+      next.voiceGameModeAutoPause !== this.settings.voiceGameModeAutoPause ||
+      next.voiceGameModeManualOverride !== this.settings.voiceGameModeManualOverride ||
+      next.voiceGlobalMute !== this.settings.voiceGlobalMute ||
       next.voiceMicDeviceId !== this.settings.voiceMicDeviceId ||
       next.voiceBargeInEnabled !== this.settings.voiceBargeInEnabled ||
       next.permissions.microphone !== this.settings.permissions.microphone;
     this.settings = next;
+    const streamingOn = Boolean(next.voiceMiniskydiveEnabled || next.voiceStreamingEnabled);
     this.setMiniSkydiveFlags({
-      enabled: Boolean(next.voiceMiniskydiveEnabled),
-      voiceEnabled: Boolean(next.voiceMiniskydiveEnabled),
-      wakewordEnabled: Boolean(next.voiceMiniskydiveEnabled && next.wakeWordEnabled),
+      enabled: streamingOn,
+      voiceEnabled: streamingOn,
+      wakewordEnabled: Boolean(streamingOn && next.wakeWordEnabled),
+      streamingEnabled: streamingOn,
+      earlyExecutionEnabled: Boolean(next.voiceEarlyExecutionEnabled ?? next.voiceMiniskydiveEnabled),
       computerUseEnabled: Boolean(next.voiceMiniskydiveEnabled && next.voiceMiniskydiveComputerUse),
-      notchEnabled: Boolean(next.voiceMiniskydiveEnabled),
+      notchEnabled: streamingOn,
     });
+    if (Boolean(next.voiceGlobalMute) !== this.snapshot.globallyMuted) {
+      this.emit({ globallyMuted: Boolean(next.voiceGlobalMute) });
+    }
     if (next.voiceMode !== undefined) {
       const normalized = normalizeVoiceMode(next.voiceMode);
       if (normalized !== this.voiceMode) {
@@ -776,6 +866,48 @@ export class FridayVoiceController {
       });
       return;
     }
+    if (this.settings.voiceGlobalMute) {
+      this.emit({
+        state: "idle",
+        globallyMuted: true,
+        errorText: "Microphone is globally muted — unmute to speak.",
+      });
+      return;
+    }
+
+    // Single authoritative microphone owner: when the local Voice Daemon is active & reachable,
+    // trigger Push-to-Talk through it instead of opening a second WebView2 getUserMedia stream!
+    if (this.daemonActive && this.daemonReachable && followUpTimeoutMs === 0) {
+      this.clearIdleReturnTimer();
+      this.stopTtsPlayback();
+      this.stopCaptureHardware();
+      this.speculativeCoord.resetTurn();
+      this.emit({
+        state: "initializing_mic",
+        partialTranscript: "",
+        stableTranscript: "",
+        provisionalTranscript: "",
+        preparedIntentLabel: null,
+        responseText: "",
+        errorText: null,
+        micLevel: 0,
+      });
+      soundManager.playEvent("ui.click", this.settings);
+      const res = await desktopBridge.voiceDaemonCommand("/control/start-listening", {
+        reason: "push_to_talk",
+      });
+      if (res && res.ok === true) {
+        this.emit({
+          state: "listening",
+          activeSessionId: typeof res.session_id === "string" ? res.session_id : this.snapshot.activeSessionId,
+          engineUsed: "sherpa_onnx_en",
+          errorText: null,
+        });
+        return;
+      }
+      // Daemon failed to start listening -> gracefully fall back to browser capture below
+      this.daemonReachable = false;
+    }
 
     this.clearIdleReturnTimer();
     if (this.snapshot.state === "speaking" || this.snapshot.state === "thinking") {
@@ -1062,13 +1194,21 @@ export class FridayVoiceController {
 
   private async executeSingleLocalAction(
     routed: ReturnType<typeof classifyIntent>,
-  ): Promise<{ ok: boolean; reply: string }> {
+  ): Promise<{ ok: boolean; reply: string; candidates?: Array<{ id: string; displayName: string }> }> {
     if (routed.provider !== "native_local") {
       return { ok: false, reply: "Requested capability is not available locally." };
     }
     if (routed.capabilityId === "local.launch_app") {
       const res = await desktopBridge.localLaunchApp(routed.query, routed.folderArg);
-      return { ok: res.ok !== false, reply: res.message || (res.ok === false ? `Could not launch ${routed.query}.` : `Launched ${routed.query}.`) };
+      const cands =
+        res.status === "ambiguous" && Array.isArray(res.candidates)
+          ? res.candidates.map((c) => ({ id: c.id, displayName: c.displayName }))
+          : undefined;
+      return {
+        ok: res.ok !== false,
+        reply: res.message || (res.ok === false ? `Could not launch ${routed.query}.` : `Launched ${routed.query}.`),
+        candidates: cands,
+      };
     }
     if (routed.capabilityId === "local.close_app") {
       const res = await desktopBridge.localCloseApp(routed.query);
@@ -1679,7 +1819,7 @@ export class FridayVoiceController {
       });
       try {
         this.turnClock?.mark("firstExecutedAction");
-        const { ok, reply } = await this.executeSingleLocalAction(routed);
+        const { ok, reply, candidates } = await this.executeSingleLocalAction(routed);
         const elapsed = Math.round(performance.now() - t0);
         if (myGen !== this.generation) return;
         if (ok) this.lastActionText = text;
@@ -1696,6 +1836,7 @@ export class FridayVoiceController {
             actionLabel,
             capability: routed.capabilityId,
             verified: ok,
+            candidates,
           },
           lastLatencyMs: elapsed,
         });
@@ -2197,19 +2338,131 @@ export class FridayVoiceController {
     });
   }
 
+  private async dispatchSpeculativeClassA(
+    cmd: SpeculativeAction,
+    intentId: string,
+    myGen: number,
+  ): Promise<void> {
+    if (this.daemonActive) {
+      void desktopBridge.voiceDaemonCommand("/control/executing", { executing: true });
+    }
+    const label =
+      cmd.verb === "open_app"
+        ? `Launching ${cmd.target}`
+        : cmd.verb === "open_url"
+          ? `Opening ${cmd.target}`
+          : cmd.verb === "volume_up"
+            ? "Volume +10%"
+            : cmd.verb === "volume_down"
+              ? "Volume -10%"
+              : cmd.verb === "set_mute"
+                ? cmd.target === "true"
+                  ? "Mute audio"
+                  : "Unmute audio"
+                : cmd.verb === "media_play_pause"
+                  ? "Toggle media"
+                  : "Check weather";
+    this.emit({
+      preparedIntentLabel: label,
+      action: {
+        intent: `speculative.${cmd.verb}`,
+        actionLabel: label,
+        capability: cmd.verb,
+        verified: false,
+      },
+    });
+    let ok = false;
+    try {
+      if (cmd.verb === "open_app") {
+        const r = await desktopBridge.localLaunchApp(cmd.target);
+        ok = r.ok !== false;
+      } else if (cmd.verb === "open_url") {
+        const r = await desktopBridge.localOpenUrl(cmd.target);
+        ok = r.ok !== false;
+      } else if (cmd.verb === "volume_up" || cmd.verb === "volume_down") {
+        const qc = await desktopBridge.getQuickControls();
+        const delta = cmd.verb === "volume_up" ? 10 : -10;
+        await desktopBridge.setSystemVolume(Math.max(0, Math.min(100, Math.round((qc.volume ?? 50) + delta))));
+        ok = true;
+      } else if (cmd.verb === "set_mute") {
+        await desktopBridge.setSystemMute(cmd.target === "true");
+        ok = true;
+      } else if (cmd.verb === "media_play_pause") {
+        await desktopBridge.sendMediaCommand("play_pause");
+        ok = true;
+      } else if (cmd.verb === "check_weather") {
+        window.dispatchEvent(new CustomEvent("friday-open-weather"));
+        ok = true;
+      }
+    } catch {
+      ok = false;
+    } finally {
+      this.speculativeCoord.markVerified(intentId, ok);
+      if (this.daemonActive) {
+        void desktopBridge.voiceDaemonCommand("/control/executing", { executing: false });
+      }
+    }
+    if (myGen !== this.generation) return;
+    this.emit({
+      action: {
+        intent: `speculative.${cmd.verb}`,
+        actionLabel: ok ? `${label} (early)` : `${label} failed`,
+        capability: cmd.verb,
+        verified: ok,
+      },
+    });
+  }
+
+  private async pollPrivacyPolicy(): Promise<void> {
+    if (!this.daemonActive || !this.daemonReachable) return;
+    if (this.settings.voiceGameModeAutoPause === false || this.settings.voiceGameModeManualOverride) {
+      if (this.lastPrivacyPausedSent !== false) {
+        this.lastPrivacyPausedSent = false;
+        this.lastPrivacyReasonSent = "";
+        await desktopBridge.voiceDaemonCommand("/control/privacy-pause", { paused: false, reason: "" });
+        this.emit({ privacyPaused: false, privacyPauseReason: "" });
+      }
+      return;
+    }
+    const sig = await desktopBridge.voicePrivacyProbe();
+    const shouldPause = Boolean(sig.shouldPause);
+    const reason = sig.reason || "";
+    if (shouldPause !== this.lastPrivacyPausedSent || reason !== this.lastPrivacyReasonSent) {
+      this.lastPrivacyPausedSent = shouldPause;
+      this.lastPrivacyReasonSent = reason;
+      await desktopBridge.voiceDaemonCommand("/control/privacy-pause", { paused: shouldPause, reason });
+      this.emit({
+        privacyPaused: shouldPause,
+        privacyPauseReason: reason,
+        wakeActive: shouldPause ? false : Boolean(this.settings.wakeWordEnabled && !this.settings.voiceGlobalMute),
+      });
+    }
+  }
+
   private handleDaemonEvent(evt: Record<string, unknown>): void {
     const type = String(evt.type || "");
     if (!type || type === "keepalive") return;
+    const sessId = typeof evt.session_id === "string" ? evt.session_id : this.snapshot.activeSessionId;
+
     if (type === "connected" || type === "mic_ready" || type === "mic_recovered") {
+      this.daemonReachable = true;
       this.emit({
-        wakeActive: Boolean(this.settings.wakeWordEnabled && this.settings.permissions.microphone),
+        wakeActive: Boolean(
+          this.settings.wakeWordEnabled &&
+            this.settings.permissions.microphone &&
+            !this.settings.voiceGlobalMute &&
+            !this.snapshot.privacyPaused,
+        ),
+        deviceUsed: typeof evt.device === "string" && evt.device ? evt.device : this.snapshot.deviceUsed,
         errorText: this.snapshot.state === "error" ? null : this.snapshot.errorText,
         state: this.snapshot.state === "error" ? "idle" : this.snapshot.state,
       });
+      void this.pollPrivacyPolicy();
       return;
     }
     if (type === "daemon_unavailable") {
-      if (this.settings.voiceMiniskydiveEnabled && this.settings.wakeWordEnabled) {
+      this.daemonReachable = false;
+      if ((this.settings.voiceMiniskydiveEnabled || this.settings.voiceStreamingEnabled) && this.settings.wakeWordEnabled) {
         this.emit({
           wakeActive: false,
           engineUsed: "daemon_unavailable",
@@ -2226,17 +2479,67 @@ export class FridayVoiceController {
       });
       return;
     }
+    if (type === "privacy_paused") {
+      const reason = String(evt.reason || "gaming");
+      this.emit({
+        privacyPaused: true,
+        privacyPauseReason: reason,
+        wakeActive: false,
+        state: "idle",
+        micLevel: 0,
+      });
+      return;
+    }
+    if (type === "privacy_resumed") {
+      this.emit({
+        privacyPaused: false,
+        privacyPauseReason: "",
+        wakeActive: Boolean(this.settings.wakeWordEnabled && !this.settings.voiceGlobalMute),
+      });
+      return;
+    }
+    if (type === "globally_muted") {
+      const muted = Boolean(evt.muted);
+      this.emit({
+        globallyMuted: muted,
+        wakeActive: muted ? false : Boolean(this.settings.wakeWordEnabled && !this.snapshot.privacyPaused),
+        state: muted ? "idle" : this.snapshot.state,
+        micLevel: 0,
+      });
+      return;
+    }
     if (type === "mic_level") {
       this.emit({ micLevel: Number(evt.level ?? 0) });
+      return;
+    }
+    if (type === "session_started") {
+      const nextSess = typeof evt.session_id === "string" ? evt.session_id : `sess-${Date.now()}`;
+      this.speculativeCoord.startSession(nextSess);
+      this.emit({ activeSessionId: nextSess });
+      return;
+    }
+    if (type === "session_ended") {
+      this.speculativeCoord.resetTurn();
+      this.emit({
+        activeSessionId: null,
+        state: "idle",
+        micLevel: 0,
+        partialTranscript: "",
+        stableTranscript: "",
+        provisionalTranscript: "",
+        preparedIntentLabel: null,
+      });
       return;
     }
     if (type === "wake_detected") {
       this.clearIdleReturnTimer();
       this.stopTtsPlayback();
       this.generation += 1;
-      this.speculativeCoord.resetTurn();
+      const nextSess = typeof evt.session_id === "string" ? evt.session_id : `sess-${Date.now()}`;
+      this.speculativeCoord.startSession(nextSess);
       this.emit({
         state: "wake_detected",
+        activeSessionId: nextSess,
         partialTranscript: "",
         stableTranscript: "",
         provisionalTranscript: "",
@@ -2247,7 +2550,7 @@ export class FridayVoiceController {
         engineUsed: "sherpa_onnx_kws",
         lastLatencyMs: typeof evt.detect_ms === "number" ? Math.round(evt.detect_ms) : null,
       });
-      soundManager.playEvent("ui.click", this.settings);
+      // Subtle visual feedback only — never force a spoken "Yes?"
       return;
     }
     if (type === "listening") {
@@ -2267,27 +2570,66 @@ export class FridayVoiceController {
         engineUsed: "sherpa_onnx_en",
         preparedIntentLabel: previewSpeculativeIntent(text),
       });
+      // Skydive-style mid-speech execution: ONLY stable Class A safe reversible actions!
+      const decision = this.speculativeCoord.handleUtterance(text, {
+        flags: this.miniSkydiveFlags,
+        isPartial: true,
+        sessionId: sessId ?? undefined,
+      });
+      if (decision.action === "cancel") {
+        this.emergencyCancel("partial_voice_cancel");
+        return;
+      }
+      if ((decision.action === "execute" || decision.action === "supersede") && decision.command && decision.intentId) {
+        void this.dispatchSpeculativeClassA(decision.command, decision.intentId, this.generation);
+      }
       return;
     }
     if (type === "final_transcription") {
       const text = String(evt.text || "").trim();
       if (!text) return;
+      if (evt.is_cancellation || detectExplicitCancellation(text)) {
+        this.emergencyCancel("voice_cancel");
+        return;
+      }
+      if (evt.is_goodbye) {
+        this.emit({ state: "completed", responseText: "Standing by.", finalTranscript: text });
+        this.scheduleReturnToIdle(1200, this.generation);
+        return;
+      }
+      const alreadyExecuted = this.speculativeCoord.getExecutedKeys();
       const decision = this.speculativeCoord.handleUtterance(text, {
         flags: this.miniSkydiveFlags,
         isPartial: false,
+        sessionId: sessId ?? undefined,
       });
       if (decision.action === "supersede" && decision.command) {
         this.emit({
           state: "interrupted",
-          responseText: `Switching from ${decision.cancelledTarget || "previous"} to ${decision.command.target}.`,
+          finalTranscript: text,
+          responseText: `Switching to ${decision.command.target}.`,
         });
         const cmdText =
-          decision.command.verb === "open_app"
+          decision.command.verb === "open_app" || decision.command.verb === "open_url"
             ? `open ${decision.command.target}`
-            : decision.command.verb === "open_url"
-              ? `open ${decision.command.target}`
-              : text;
+            : text;
         void this.handleTranscript(cmdText);
+        return;
+      }
+      // If a Class-A prefix (e.g. "open Chrome") already launched mid-speech, NEVER launch it twice!
+      // Run only the remaining clause (e.g. "search for the latest Ryzen processor benchmarks") if present.
+      if (decision.reason === "duplicate_speculative_suppressed" && alreadyExecuted.length > 0) {
+        const remainder = extractRemainingClauseAfterEarlyAction(text, alreadyExecuted[0]);
+        if (remainder) {
+          this.emit({ finalTranscript: text });
+          void this.handleTranscript(remainder);
+        } else {
+          this.emit({
+            state: "completed",
+            finalTranscript: text,
+            responseText: this.snapshot.action?.actionLabel || "Done.",
+          });
+        }
         return;
       }
       void this.handleTranscript(text);
@@ -2296,7 +2638,7 @@ export class FridayVoiceController {
     if (type === "barge_in") {
       this.generation += 1;
       this.stopTtsPlayback();
-      this.speculativeCoord.interrupt();
+      this.speculativeCoord.interrupt("barge_in");
       this.emit({
         state: "interrupted",
         partialTranscript: "",
@@ -2320,25 +2662,30 @@ export class FridayVoiceController {
 
   public syncWakeListener(): void {
     const wantsDaemon = Boolean(
-      this.settings.voiceMiniskydiveEnabled &&
-        this.settings.wakeWordEnabled &&
+      (this.settings.voiceMiniskydiveEnabled || this.settings.voiceStreamingEnabled || this.settings.wakeWordEnabled) &&
         this.settings.permissions.microphone,
     );
     if (!wantsDaemon) {
+      if (this.privacyPollTimer) {
+        clearInterval(this.privacyPollTimer);
+        this.privacyPollTimer = null;
+      }
       if (this.daemonActive) {
         this.daemonActive = false;
+        this.daemonReachable = false;
         void desktopBridge.voiceDaemonCommand("/config", { wake_enabled: false });
         void desktopBridge.voiceDaemonSetStream(false);
         this.unlistenDaemon?.();
         this.unlistenDaemon = null;
       }
-      if (this.snapshot.wakeActive) {
-        this.emit({ wakeActive: false });
+      if (this.snapshot.wakeActive || this.snapshot.privacyPaused) {
+        this.emit({ wakeActive: false, privacyPaused: false, privacyPauseReason: "" });
       }
       return;
     }
 
     this.daemonActive = true;
+    void desktopBridge.voiceDaemonEnsureStarted();
     if (!this.unlistenDaemon) {
       void desktopBridge
         .listenVoiceDaemonEvent((evt) => this.handleDaemonEvent(evt))
@@ -2348,19 +2695,32 @@ export class FridayVoiceController {
     }
     void desktopBridge.voiceDaemonSetStream(true);
     void desktopBridge.voiceDaemonCommand("/config", {
-      wake_enabled: true,
+      wake_enabled: Boolean(this.settings.wakeWordEnabled),
       mic_enabled: this.settings.permissions.microphone,
-      wake_phrase: this.settings.wakePhrase || "friday",
+      mic_muted: Boolean(this.settings.voiceGlobalMute),
+      wake_phrase: this.settings.wakePhrase || "Hey Friday",
       sensitivity: this.settings.wakeSensitivity ?? 0.65,
+      silence_timeout_s: this.settings.voiceSilenceTimeoutSec ?? 6.5,
       barge_in_enabled: this.settings.voiceBargeInEnabled !== false,
       mic_device: this.settings.voiceMicDeviceId || null,
       voice_id: this.settings.voiceId || "en-US-EmmaMultilingualNeural",
     });
+    if (!this.privacyPollTimer) {
+      this.privacyPollTimer = setInterval(() => {
+        void this.pollPrivacyPolicy();
+      }, 2500);
+    }
+    void this.pollPrivacyPolicy();
   }
 
   public dispose(): void {
+    if (this.privacyPollTimer) {
+      clearInterval(this.privacyPollTimer);
+      this.privacyPollTimer = null;
+    }
     if (this.daemonActive) {
       this.daemonActive = false;
+      this.daemonReachable = false;
       void desktopBridge.voiceDaemonSetStream(false);
       this.unlistenDaemon?.();
       this.unlistenDaemon = null;
