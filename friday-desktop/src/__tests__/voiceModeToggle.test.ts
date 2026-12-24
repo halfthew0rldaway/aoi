@@ -56,9 +56,9 @@ describe("Functional Cmd | Chat Mode Toggle — Runtime Behavior & Persistence",
     expect(restoredCtrl.getVoiceMode()).toBe("conversation");
     expect(restoredCtrl.getSnapshot().voiceMode).toBe("conversation");
     expect(restoredCtrl.getActiveEndpointingProfile()).toMatchObject({
-      preRollMs: 240,
-      shortHangoverMs: 520,
-      longHangoverMs: 880,
+      preRollMs: 360,
+      shortHangoverMs: 900,
+      longHangoverMs: 1400,
     });
   });
 
@@ -72,18 +72,18 @@ describe("Functional Cmd | Chat Mode Toggle — Runtime Behavior & Persistence",
     // Attach an active capture session simulating live listening
     (ctrl as unknown as { capture: AdaptiveAudioCapture | null }).capture = liveCapture;
     expect(ctrl.getActiveEndpointingProfile()).toMatchObject({
-      preRollMs: 200,
-      shortHangoverMs: 300,
-      longHangoverMs: 480,
+      preRollMs: 320,
+      shortHangoverMs: 650,
+      longHangoverMs: 950,
     });
 
     // Switch Cmd -> Chat while actively listening
     ctrl.setVoiceMode("conversation");
     expect(liveCapture.getMode()).toBe("conversation");
     expect(ctrl.getActiveEndpointingProfile()).toMatchObject({
-      preRollMs: 240,
-      shortHangoverMs: 520,
-      longHangoverMs: 880,
+      preRollMs: 360,
+      shortHangoverMs: 900,
+      longHangoverMs: 1400,
     });
     // Same capture instance preserved (no duplicate mic session created!)
     expect((ctrl as unknown as { capture: AdaptiveAudioCapture | null }).capture).toBe(liveCapture);
@@ -92,9 +92,9 @@ describe("Functional Cmd | Chat Mode Toggle — Runtime Behavior & Persistence",
     ctrl.setVoiceMode("command");
     expect(liveCapture.getMode()).toBe("command");
     expect(ctrl.getActiveEndpointingProfile()).toMatchObject({
-      preRollMs: 200,
-      shortHangoverMs: 300,
-      longHangoverMs: 480,
+      preRollMs: 320,
+      shortHangoverMs: 650,
+      longHangoverMs: 950,
     });
   });
 

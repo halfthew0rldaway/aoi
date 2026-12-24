@@ -3405,7 +3405,9 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
               <div className="fd-voice-top">
                 <div className="fd-row-gap" style={{ gap: 6, minWidth: 0 }}>
                   <span className={`fd-voice-badge ${voiceSnap.state}`}>
-                    {voiceSnap.state === "wake_detected"
+                    {voiceSnap.state === "initializing_mic"
+                      ? "Starting mic…"
+                      : voiceSnap.state === "wake_detected"
                       ? "Ready"
                       : voiceSnap.state === "listening"
                         ? "Listening…"
@@ -3429,15 +3431,15 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                                           ? "Cancelled"
                                           : "Failed"}
                   </span>
-                  {(voiceSnap.state === "listening" ||
-                    voiceSnap.state === "speech_detected" ||
-                    voiceSnap.state === "speaking") && (
+                  {((voiceSnap.state === "listening" || voiceSnap.state === "speech_detected") &&
+                    voiceSnap.micLevel > 0.04) ||
+                    voiceSnap.state === "speaking" ? (
                     <div className="fd-eq-bars fd-eq-mini" aria-hidden="true">
                       <span style={{ height: `${Math.max(4, Math.round(4 + voiceSnap.micLevel * 10))}px` }} />
                       <span style={{ height: `${Math.max(5, Math.round(6 + voiceSnap.micLevel * 12))}px` }} />
                       <span style={{ height: `${Math.max(4, Math.round(4 + voiceSnap.micLevel * 9))}px` }} />
                     </div>
-                  )}
+                  ) : null}
                   {voiceSnap.detectedLanguage && (
                     <span className="fd-muted" style={{ fontSize: 9, textTransform: "uppercase" }}>
                       {voiceSnap.detectedLanguage === "mixed" ? "ID·EN" : voiceSnap.detectedLanguage}

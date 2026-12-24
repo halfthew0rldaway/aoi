@@ -262,6 +262,7 @@ class LocalSttEngine:
         idle_unload_sec: int = 600,
     ) -> None:
         self._lock = threading.Lock()
+        self._load_lock = threading.Lock()
         self._infer_lock = threading.Lock()
         self._model: Any = None
         self._cpu_fallback_model: Any = None
@@ -309,15 +310,26 @@ class LocalSttEngine:
             print(f"[friday-stt] Released CUDA model VRAM (reason={reason})", flush=True)
         return released
 
+    def _open_whisper(self, model_id: str, **kwargs: Any) -> Any:
+        """Load cached model locally first to avoid HuggingFace lock/network stalls."""
+        from faster_whisper import WhisperModel
+
+        try:
+            return WhisperModel(model_id, local_files_only=True, **kwargs)
+        except Exception as local_err:
+            msg = str(local_err).lower()
+            if "not found" in msg or "cannot find" in msg or "local" in msg or "snapshot" in msg:
+                return WhisperModel(model_id, local_files_only=False, **kwargs)
+            raise
+
     def _load_cpu_fallback(self) -> Any:
         with self._lock:
             if self._cpu_fallback_model is not None:
                 return self._cpu_fallback_model
-        from faster_whisper import WhisperModel
 
         cpu_threads = max(2, min(6, (os.cpu_count() or 6) // 2))
         t0 = time.perf_counter()
-        m = WhisperModel(
+        m = self._open_whisper(
             "small",
             device="cpu",
             compute_type="int8",
@@ -342,89 +354,88 @@ class LocalSttEngine:
 
     def load(self, profile: str | None = None, force_device: str | None = None) -> None:
         target_profile = profile if profile in PROFILE_MODELS else self._profile
-        with self._lock:
-            if (
-                self._ready
-                and target_profile == self._profile
-                and self._model is not None
-                and (force_device is None or self._device == force_device)
-            ):
-                return
-            self._loading = True
-            self._error = None
+        with self._load_lock:
+            with self._lock:
+                if (
+                    self._ready
+                    and target_profile == self._profile
+                    and self._model is not None
+                    and (force_device is None or self._device == force_device)
+                ):
+                    return
+                self._loading = True
+                self._error = None
 
-        try:
-            from faster_whisper import WhisperModel
+            try:
+                spec = PROFILE_MODELS[target_profile]
+                free_vram = query_free_vram_mb()
+                vram_ok = free_vram is None or free_vram >= 1350
+                use_cuda = (force_device != "cpu") and self._detect_cuda() and vram_ok
 
-            spec = PROFILE_MODELS[target_profile]
-            free_vram = query_free_vram_mb()
-            vram_ok = free_vram is None or free_vram >= 1350
-            use_cuda = (force_device != "cpu") and self._detect_cuda() and vram_ok
-
-            model = None
-            chosen_device = "cpu"
-            chosen_model = spec["cpu"]
-            chosen_compute = spec["cpu_compute"]
-
-            if use_cuda:
-                try:
-                    t0 = time.perf_counter()
-                    model = WhisperModel(
-                        spec["cuda"],
-                        device="cuda",
-                        compute_type=spec["cuda_compute"],
-                        download_root=self._cache_dir,
-                    )
-                    chosen_device = "cuda"
-                    chosen_model = spec["cuda"]
-                    chosen_compute = spec["cuda_compute"]
-                    print(
-                        f"[friday-stt] Loaded {chosen_model} on CUDA ({chosen_compute}, free_vram={free_vram}MB) in {int((time.perf_counter()-t0)*1000)}ms",
-                        flush=True,
-                    )
-                except Exception as cuda_err:
-                    print(f"[friday-stt] CUDA init failed ({cuda_err}); falling back to CPU int8", flush=True)
-                    model = None
-            elif force_device != "cpu" and not vram_ok:
-                print(
-                    f"[friday-stt] Skipping CUDA load due to low free VRAM ({free_vram}MB < 1350MB); using CPU int8",
-                    flush=True,
-                )
-
-            if model is None:
-                t0 = time.perf_counter()
-                cpu_threads = max(2, min(6, (os.cpu_count() or 6) // 2))
-                model = WhisperModel(
-                    spec["cpu"],
-                    device="cpu",
-                    compute_type=spec["cpu_compute"],
-                    cpu_threads=cpu_threads,
-                    download_root=self._cache_dir,
-                )
+                model = None
                 chosen_device = "cpu"
                 chosen_model = spec["cpu"]
                 chosen_compute = spec["cpu_compute"]
-                print(
-                    f"[friday-stt] Loaded {chosen_model} on CPU ({chosen_compute}, {cpu_threads}T) in {int((time.perf_counter()-t0)*1000)}ms",
-                    flush=True,
-                )
 
-            with self._lock:
-                self._model = model
-                self._profile = target_profile
-                self._model_id = chosen_model
-                self._device = chosen_device
-                self._compute_type = chosen_compute
-                self._ready = True
-                self._loading = False
-                self._last_used_at = time.monotonic()
-                self._error = None
-        except Exception as exc:
-            with self._lock:
-                self._ready = False
-                self._loading = False
-                self._error = str(exc)
-            print(f"[friday-stt] Failed to load model: {exc}", flush=True)
+                if use_cuda:
+                    try:
+                        t0 = time.perf_counter()
+                        model = self._open_whisper(
+                            spec["cuda"],
+                            device="cuda",
+                            compute_type=spec["cuda_compute"],
+                            download_root=self._cache_dir,
+                        )
+                        chosen_device = "cuda"
+                        chosen_model = spec["cuda"]
+                        chosen_compute = spec["cuda_compute"]
+                        print(
+                            f"[friday-stt] Loaded {chosen_model} on CUDA ({chosen_compute}, free_vram={free_vram}MB) in {int((time.perf_counter()-t0)*1000)}ms",
+                            flush=True,
+                        )
+                    except Exception as cuda_err:
+                        print(f"[friday-stt] CUDA init failed ({cuda_err}); falling back to CPU int8", flush=True)
+                        model = None
+                elif force_device != "cpu" and not vram_ok:
+                    print(
+                        f"[friday-stt] Skipping CUDA load due to low free VRAM ({free_vram}MB < 1350MB); using CPU int8",
+                        flush=True,
+                    )
+
+                if model is None:
+                    t0 = time.perf_counter()
+                    cpu_threads = max(2, min(6, (os.cpu_count() or 6) // 2))
+                    model = self._open_whisper(
+                        spec["cpu"],
+                        device="cpu",
+                        compute_type=spec["cpu_compute"],
+                        cpu_threads=cpu_threads,
+                        download_root=self._cache_dir,
+                    )
+                    chosen_device = "cpu"
+                    chosen_model = spec["cpu"]
+                    chosen_compute = spec["cpu_compute"]
+                    print(
+                        f"[friday-stt] Loaded {chosen_model} on CPU ({chosen_compute}, {cpu_threads}T) in {int((time.perf_counter()-t0)*1000)}ms",
+                        flush=True,
+                    )
+
+                with self._lock:
+                    self._model = model
+                    self._profile = target_profile
+                    self._model_id = chosen_model
+                    self._device = chosen_device
+                    self._compute_type = chosen_compute
+                    self._ready = True
+                    self._loading = False
+                    self._last_used_at = time.monotonic()
+                    self._error = None
+            except Exception as exc:
+                with self._lock:
+                    self._ready = False
+                    self._loading = False
+                    self._error = str(exc)
+                print(f"[friday-stt] Failed to load model: {exc}", flush=True)
 
     def health(self) -> dict[str, Any]:
         return {
@@ -581,13 +592,15 @@ class LocalSttEngine:
         is_partial: bool,
     ) -> dict[str, Any]:
 
-        # Fast bilingual conditioning:
-        # Benchmarks proved language="id" + bilingual prompt runs ~358ms faster than language=None
-        # while transcribing ID (0.036 WER), mixed ID-EN (0.115 WER), AND pure EN (0.000 WER) accurately!
-        if lang.lower().startswith("en"):
+        # Respect explicit language selection, and use true auto-detect when lang="auto"
+        # (previously non-"en" forced "id", hurting English/code-switching recognition).
+        lang_norm = (lang or "").strip().lower()
+        if lang_norm.startswith("en"):
             whisper_lang: str | None = "en"
-        else:
+        elif lang_norm.startswith("id"):
             whisper_lang = "id"
+        else:
+            whisper_lang = None
 
         # Ablation-proven contextual biasing:
         # Use clean bounded initial_prompt WITHOUT CTranslate2 hotwords logit-gluing.
@@ -808,6 +821,21 @@ def make_handler(engine: LocalSttEngine):
     return SttHandler
 
 
+class ExclusiveThreadingHTTPServer(ThreadingHTTPServer):
+    """Single-instance loopback server: reject duplicate binds on Windows (SO_EXCLUSIVEADDRUSE)."""
+
+    allow_reuse_address = os.name != "nt"
+
+    def server_bind(self) -> None:
+        if os.name == "nt":
+            import socket
+
+            excl = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)
+            if excl is not None:
+                self.socket.setsockopt(socket.SOL_SOCKET, excl, 1)
+        super().server_bind()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Friday Desktop Local STT Worker")
     parser.add_argument("--host", default="127.0.0.1")
@@ -817,10 +845,16 @@ def main() -> None:
     args = parser.parse_args()
 
     engine = LocalSttEngine(initial_profile=args.profile, idle_unload_sec=args.idle_unload_sec)
+    # Bind port EXCLUSIVELY before spawning model load so duplicate workers exit immediately with 0 model RAM.
+    try:
+        server = ExclusiveThreadingHTTPServer((args.host, args.port), make_handler(engine))
+    except OSError as exc:
+        print(f"[friday-stt] Port {args.host}:{args.port} already in use ({exc}); exiting duplicate.", flush=True)
+        return
+
     # Pre-warm model asynchronously so /health responds immediately while loading
     threading.Thread(target=engine.load, args=(args.profile,), daemon=True).start()
 
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(engine))
     print(f"[friday-stt] Listening on http://{args.host}:{args.port} (profile={args.profile})", flush=True)
     try:
         server.serve_forever()

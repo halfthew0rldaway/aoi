@@ -27,6 +27,15 @@ export interface LiveAudioDiagnostics {
   speechMs: number;
   durationMs: number;
   deviceLabel: string;
+  sampleRate: number;
+  channels: number;
+  droppedFrames: number;
+  failureKind:
+    | "none"
+    | "mic_unavailable"
+    | "mic_silence"
+    | "mic_too_quiet"
+    | "mic_noisy";
   warning: string | null;
 }
 
@@ -86,10 +95,11 @@ export function encodePcm16Wav(
     offset += c.length;
   }
 
-  // Gentle quiet-speech normalization (boost up to 5x if speech is quiet, never amplify pure digital silence)
+  // Conservative quiet-speech normalization: avoid blasting room noise floor up to 5x!
+  // Only boost when speech peak clearly exceeds room hum (> 0.012) and cap at 3.0x.
   let gain = 1.0;
-  if (peak > 0.004 && peak < 0.24) {
-    gain = Math.min(5.0, 0.55 / peak);
+  if (peak > 0.012 && peak < 0.28) {
+    gain = Math.min(3.0, 0.55 / peak);
   }
 
   const ratio = inputSampleRate > 0 ? inputSampleRate / targetSampleRate : 1;
@@ -151,10 +161,11 @@ export function uint8ToBase64(bytes: Uint8Array): string {
 }
 
 export interface AudioCaptureCallbacks {
+  onReady?: (deviceLabel: string, sampleRate: number, channels: number) => void;
   onLevel: (level: number, speechActive: boolean, diag: LiveAudioDiagnostics) => void;
   onPartialAudio?: (wavBytes: Uint8Array) => void;
   onSpeechEnd: (wavBytes: Uint8Array, diag: LiveAudioDiagnostics) => void;
-  onError: (message: string) => void;
+  onError: (message: string, kind?: LiveAudioDiagnostics["failureKind"], diag?: LiveAudioDiagnostics) => void;
 }
 
 export type VoiceCaptureMode = "command" | "conversation";
@@ -182,23 +193,24 @@ export interface EndpointingProfile {
 }
 
 export const VOICE_ENDPOINTING_PROFILES: Record<VoiceCaptureMode, EndpointingProfile> = {
-  // Command Mode: snappy endpointing for fast instructions without clipping Indonesian suffixes or short words
+  // Command Mode: preserves natural pauses ("Friday, ... open Chrome" / "Wait, ... don't do that")
+  // without clipping beginnings or short words.
   command: {
-    preRollMs: 200,
-    shortHangoverMs: 300,
-    longHangoverMs: 480,
-    continuationBoostMs: 220,
-    maxDurationMs: 10_000,
-    shortUtteranceCutoffMs: 1800,
+    preRollMs: 320,
+    shortHangoverMs: 650,
+    longHangoverMs: 950,
+    continuationBoostMs: 400,
+    maxDurationMs: 12_000,
+    shortUtteranceCutoffMs: 2000,
   },
-  // Conversation Mode: tolerant endpointing for natural thinking pauses and multi-sentence speech
+  // Conversation Mode: generous pauses for multi-sentence English reasoning
   conversation: {
-    preRollMs: 240,
-    shortHangoverMs: 520,
-    longHangoverMs: 880,
-    continuationBoostMs: 320,
-    maxDurationMs: 25_000,
-    shortUtteranceCutoffMs: 2200,
+    preRollMs: 360,
+    shortHangoverMs: 900,
+    longHangoverMs: 1400,
+    continuationBoostMs: 450,
+    maxDurationMs: 28_000,
+    shortUtteranceCutoffMs: 2500,
   },
 };
 
@@ -224,7 +236,9 @@ export class AdaptiveAudioCapture {
   private profile: EndpointingProfile = VOICE_ENDPOINTING_PROFILES.command;
 
   private sampleRate = 48000;
+  private channels = 1;
   private deviceLabel = "Default Microphone";
+  private droppedFrames = 0;
   private preRollChunks: Float32Array[] = [];
   private speechChunks: Float32Array[] = [];
   private speechStarted = false;
@@ -319,6 +333,8 @@ export class AdaptiveAudioCapture {
       this.stream = stream;
       const track = stream.getAudioTracks()[0];
       this.deviceLabel = track?.label || "System Microphone";
+      const trackSettings = track?.getSettings?.();
+      this.channels = Math.max(1, Number(trackSettings?.channelCount || 1));
 
       const ctx = new AudioContext();
       if (ctx.state === "suspended") {
@@ -326,6 +342,8 @@ export class AdaptiveAudioCapture {
       }
       this.ctx = ctx;
       this.sampleRate = ctx.sampleRate || 48000;
+      this.droppedFrames = 0;
+      this.callbacks.onReady?.(this.deviceLabel, this.sampleRate, this.channels);
 
       const source = ctx.createMediaStreamSource(stream);
 
@@ -404,17 +422,18 @@ export class AdaptiveAudioCapture {
         if (framePeak >= 0.985) this.clippedFrames += 1;
 
         const now = performance.now();
-        // Ultra-sensitive adaptive speech gate with 2-frame click rejection (~42ms onset)
-        const energyGate = Math.max(0.0055, this.noiseFloor * 2.15);
-        const zcrInSpeechBand = zcr >= 0.008 && zcr <= 0.46;
+        // Adaptive speech gate: cap noiseFloor drift so virtual-bus hum (e.g. Voicemeeter -39dB)
+        // never pushes the threshold above normal English speaking level.
+        const energyGate = Math.max(0.0045, Math.min(0.032, this.noiseFloor * 1.95));
+        const zcrInSpeechBand = zcr >= 0.005 && zcr <= 0.52;
         const frameAboveGate = rms > energyGate && zcrInSpeechBand;
 
         if (frameAboveGate) {
           this.consecutiveSpeechFrames += 1;
         } else {
           this.consecutiveSpeechFrames = 0;
-          // Track ambient noise floor smoothly during silence
-          this.noiseFloor = this.noiseFloor * 0.92 + rms * 0.08;
+          // Track ambient noise floor slowly during silence, bounded at 0.022
+          this.noiseFloor = Math.min(0.022, this.noiseFloor * 0.97 + Math.min(rms, 0.04) * 0.03);
         }
 
         const isSpeechFrame = this.speechStarted
@@ -470,7 +489,7 @@ export class AdaptiveAudioCapture {
             ? activeProfile.shortHangoverMs
             : activeProfile.longHangoverMs;
         const hangoverMs = baseHangover + (this.continuationExtend ? activeProfile.continuationBoostMs : 0);
-        if (this.speechStarted && this.speechMs >= 180 && now - this.lastSpeechAt >= hangoverMs) {
+        if (this.speechStarted && this.speechMs >= 160 && now - this.lastSpeechAt >= hangoverMs) {
           this.endpointDetectedAt = now;
           this.finishAndEmit();
         }
@@ -481,7 +500,7 @@ export class AdaptiveAudioCapture {
       }, this.profile.maxDurationMs);
     } catch (err) {
       this.stop(false);
-      this.callbacks.onError(`Microphone error: ${String(err)}`);
+      this.callbacks.onError(`Microphone unavailable: ${String(err)}`, "mic_unavailable");
     }
   }
 
@@ -504,11 +523,19 @@ export class AdaptiveAudioCapture {
     const noiseFloorDb = Math.round(20 * Math.log10(Math.max(this.noiseFloor, 1e-5)) * 10) / 10;
     const snrDb = Math.round(20 * Math.log10(Math.max(this.peak, 1e-5) / Math.max(this.noiseFloor, 1e-5)) * 10) / 10;
     const clipped = this.totalFrames > 5 && this.clippedFrames / this.totalFrames > 0.06;
+    let failureKind: LiveAudioDiagnostics["failureKind"] = "none";
     let warning: string | null = null;
     if (clipped) {
       warning = "Mic clipping — lower input gain slightly";
-    } else if (now - this.startedAt > 2200 && !this.speechStarted && this.peak < 0.012) {
-      warning = "Mic very quiet — check selected microphone in Settings";
+    } else if (now - this.startedAt > 1800 && this.peak < 0.0008) {
+      failureKind = "mic_silence";
+      warning = `No audio detected on ${this.deviceLabel} — check input device`;
+    } else if (now - this.startedAt > 2000 && !this.speechStarted && this.peak < 0.012) {
+      failureKind = "mic_too_quiet";
+      warning = `Input level too low on ${this.deviceLabel}`;
+    } else if (this.speechStarted && snrDb < 5.5 && this.noiseFloor > 0.012) {
+      failureKind = "mic_noisy";
+      warning = `High background noise on ${this.deviceLabel} (SNR ${snrDb}dB)`;
     }
     return {
       rmsDb,
@@ -519,6 +546,10 @@ export class AdaptiveAudioCapture {
       speechMs: Math.round(this.speechMs),
       durationMs: Math.round(now - this.startedAt),
       deviceLabel: this.deviceLabel,
+      sampleRate: this.sampleRate,
+      channels: this.channels,
+      droppedFrames: this.droppedFrames,
+      failureKind,
       warning,
     };
   }
@@ -526,15 +557,36 @@ export class AdaptiveAudioCapture {
   private finishAndEmit(): void {
     this.active = false;
     const chunks = this.speechChunks.length > 0 ? this.speechChunks : this.preRollChunks;
+    const hadSpeech = this.speechStarted;
     const sr = this.sampleRate;
     const diag = this.buildDiagnostics(this.peak * 0.5, performance.now());
     this.speechChunks = [];
     this.preRollChunks = [];
     this.cleanupHardware();
 
+    if (diag.peak < 0.0008) {
+      this.callbacks.onError(
+        `No audio detected on ${diag.deviceLabel}. Check your input device in Settings → Voice.`,
+        "mic_silence",
+        diag,
+      );
+      return;
+    }
+    if (!hadSpeech && diag.peak < 0.012) {
+      this.callbacks.onError(
+        `Input level is too low on ${diag.deviceLabel} (${diag.rmsDb} dB). Raise mic gain or select your USB mic.`,
+        "mic_too_quiet",
+        diag,
+      );
+      return;
+    }
     const totalSamples = chunks.reduce((acc, c) => acc + c.length, 0);
-    if (totalSamples < sr * 0.22) {
-      this.callbacks.onError("No speech detected — speak closer to the mic or check Settings → Voice.");
+    if (totalSamples < sr * 0.2) {
+      this.callbacks.onError(
+        "Audio clip too short — hold or speak clearly after the mic activates.",
+        "mic_too_quiet",
+        diag,
+      );
       return;
     }
     const wav = encodePcm16Wav(chunks, sr, 16000);

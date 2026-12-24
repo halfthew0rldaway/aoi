@@ -2,9 +2,10 @@
 //! and adaptive local-first + AOI cloud fallback router.
 
 use serde::{Deserialize, Serialize};
+use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 #[cfg(target_os = "windows")]
@@ -12,6 +13,30 @@ use std::os::windows::process::CommandExt;
 
 const STT_PORT: u16 = 18791;
 const STT_BASE: &str = "http://127.0.0.1:18791";
+
+fn is_port_open(port: u16) -> bool {
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
+}
+
+fn system_python_has_faster_whisper() -> bool {
+    static HAS_FW: OnceLock<bool> = OnceLock::new();
+    *HAS_FW.get_or_init(|| {
+        let mut cmd = Command::new("python");
+        cmd.args([
+            "-c",
+            "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('faster_whisper') else 1)",
+        ])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+        #[cfg(target_os = "windows")]
+        {
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        matches!(cmd.status(), Ok(s) if s.success())
+    })
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -119,7 +144,9 @@ impl LocalSttSupervisor {
             }
         }
         if let Ok(local_app) = std::env::var("LOCALAPPDATA") {
-            candidates.push(PathBuf::from(local_app).join("friday-desktop").join("stt-worker"));
+            let base = PathBuf::from(local_app);
+            candidates.push(base.join("friday-desktop").join("stt-worker"));
+            candidates.push(base.join("Friday Desktop").join("stt-worker"));
         }
 
         for dir in candidates {
@@ -131,7 +158,12 @@ impl LocalSttSupervisor {
             if venv_py.is_file() {
                 return Some((venv_py, script));
             }
-            return Some((PathBuf::from("python"), script));
+            // Only use system python if it actually has `faster_whisper` installed —
+            // otherwise spawning it leaves port 18791 stuck forever at `loading: true, device: "unloaded"`.
+            if system_python_has_faster_whisper() {
+                return Some((PathBuf::from("python"), script));
+            }
+            return None;
         }
         None
     }
@@ -145,6 +177,11 @@ impl LocalSttSupervisor {
             if let Ok(None) = ch.try_wait() {
                 return true;
             }
+        }
+        // Never spawn a duplicate worker when 127.0.0.1:18791 is already served
+        // (prevents Windows SO_REUSEADDR multi-bind zombies across app restarts).
+        if is_port_open(STT_PORT) {
+            return true;
         }
         let Some((py, script)) = Self::locate_worker() else {
             return false;
@@ -181,7 +218,25 @@ impl LocalSttSupervisor {
     pub fn shutdown(&self) {
         if let Ok(mut guard) = self.child.lock() {
             if let Some(mut ch) = guard.take() {
-                let _ = ch.kill();
+                #[cfg(target_os = "windows")]
+                {
+                    // Kill entire process tree so the venv trampoline's child python.exe is not orphaned.
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    let killed = Command::new("taskkill")
+                        .args(["/PID", &ch.id().to_string(), "/T", "/F"])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .creation_flags(CREATE_NO_WINDOW)
+                        .status();
+                    if !matches!(killed, Ok(s) if s.success()) {
+                        let _ = ch.kill();
+                    }
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    let _ = ch.kill();
+                }
                 let _ = ch.wait();
             }
         }

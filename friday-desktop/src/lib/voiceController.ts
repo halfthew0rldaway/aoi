@@ -38,6 +38,7 @@ export { encodePcm16Wav };
 
 export type VoiceState =
   | "idle"
+  | "initializing_mic"
   | "wake_detected"
   | "listening"
   | "speech_detected"
@@ -217,6 +218,7 @@ export function formatActionLabel(routed: ReturnType<typeof classifyIntent>): st
 
 export function voiceStateToExpression(state: VoiceState): FridayExpression {
   switch (state) {
+    case "initializing_mic":
     case "wake_detected":
       return "curious";
     case "listening":
@@ -722,10 +724,11 @@ export class FridayVoiceController {
     this.listenStartedAt = performance.now();
     this.firstPartialRecorded = false;
 
-    const provider = this.settings.voiceSttProvider || "cloud_first";
+    const provider = this.settings.voiceSttProvider || "auto";
     const localPartialsSupported = provider === "local";
+    // Show "Starting mic…" until getUserMedia + AudioContext actually succeed (never fake Listening!).
     this.emit({
-      state: "listening",
+      state: "initializing_mic",
       voiceMode: this.voiceMode,
       partialTranscript: "",
       stableTranscript: "",
@@ -760,13 +763,21 @@ export class FridayVoiceController {
     this.turnClock.mark("firstAudioFrame", this.listenStartedAt);
 
     const capture = new AdaptiveAudioCapture({
+      onReady: (deviceLabel) => {
+        if (myGen !== this.generation) return;
+        this.emit({
+          state: "listening",
+          deviceUsed: deviceLabel,
+          errorText: null,
+        });
+      },
       onLevel: (level, speechActive, diag) => {
         if (myGen !== this.generation) return;
-        if (speechActive && this.snapshot.state === "listening") {
+        if (speechActive && (this.snapshot.state === "listening" || this.snapshot.state === "initializing_mic")) {
           this.turnClock?.mark("firstSpeechDetected");
         }
         const nextState: VoiceState =
-          speechActive && this.snapshot.state === "listening"
+          speechActive && (this.snapshot.state === "listening" || this.snapshot.state === "initializing_mic")
             ? "speech_detected"
             : this.snapshot.state;
         this.emit({
@@ -891,12 +902,13 @@ export class FridayVoiceController {
 
       const speechEndToFinalMs = Math.round(performance.now() - speechEndAt);
       if (!res.ok || !res.text.trim()) {
+        const errDetail =
+          res.error ||
+          diag.warning ||
+          "Speech captured, but recognition returned an empty transcript.";
         this.emit({
           state: "error",
-          errorText:
-            res.error ||
-            diag.warning ||
-            "Didn't catch clear speech — click Speak again or check your microphone.",
+          errorText: errDetail,
           engineUsed: res.engine || null,
           deviceUsed: res.device || null,
           lastLatencyMs: res.latencyMs || null,

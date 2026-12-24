@@ -1436,34 +1436,44 @@ async fn voice_stt_transcribe(
             });
         }
         let t0 = Instant::now();
-        if let Ok((text, det_lang, conf, engine)) =
-            post_aoi_stt(&base, &token, audio_bytes.clone(), &eff_lang, &eff_hotwords).await
-        {
-            return Ok(SttTranscribeResult {
-                ok: !text.is_empty(),
-                text,
-                error: None,
-                language: det_lang,
-                confidence: conf,
-                engine,
-                device: "cloud".to_string(),
-                latency_ms: t0.elapsed().as_millis() as u64,
-                is_partial: false,
-                used_fallback: false,
-                audio_diagnostics: None,
-            });
-        }
-        // Cloud unreachable -> fall back to local CPU (RTX 2060 only if user explicitly enabled voice_allow_local_gpu)
+        let cloud_err = match post_aoi_stt(&base, &token, audio_bytes.clone(), &eff_lang, &eff_hotwords).await {
+            Ok((text, det_lang, conf, engine)) => {
+                if !text.trim().is_empty() {
+                    return Ok(SttTranscribeResult {
+                        ok: true,
+                        text,
+                        error: None,
+                        language: det_lang,
+                        confidence: conf,
+                        engine,
+                        device: "cloud".to_string(),
+                        latency_ms: t0.elapsed().as_millis() as u64,
+                        is_partial: false,
+                        used_fallback: false,
+                        audio_diagnostics: None,
+                    });
+                }
+                "Speech captured, but recognition returned an empty transcript.".to_string()
+            }
+            Err(err) => err,
+        };
+        // Cloud failed or returned empty -> try local CPU fallback ONLY if installed
         let fb_hint = if allow_local_gpu { None } else { Some("cpu") };
         if let Ok(mut local_fb) = state
             .local_stt
             .transcribe_local(audio_bytes, &eff_lang, &eff_hotwords, &eff_prompt, false, &profile, fb_hint)
             .await
         {
-            local_fb.used_fallback = true;
-            return Ok(local_fb);
+            if local_fb.ok && !local_fb.text.trim().is_empty() {
+                local_fb.used_fallback = true;
+                return Ok(local_fb);
+            }
         }
-        return Err("Cloud STT unreachable and local CPU fallback unavailable.".to_string());
+        return Err(if cloud_err.contains("empty transcript") {
+            cloud_err
+        } else {
+            format!("Voice provider unavailable ({cloud_err})")
+        });
     }
 
     // Local-only / Offline-only path: NEVER touch cloud; honor allow_local_gpu + GPU Resource Coordinator

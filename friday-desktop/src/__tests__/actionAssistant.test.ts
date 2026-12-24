@@ -235,8 +235,8 @@ describe("Product Direction: Voice-First Action Assistant Scenarios", () => {
     const chatProfile = resolveEndpointingProfile({ mode: "conversation" });
     expect(cmdProfile.shortHangoverMs).toBeLessThan(chatProfile.shortHangoverMs);
     expect(cmdProfile.longHangoverMs).toBeLessThan(chatProfile.longHangoverMs);
-    expect(VOICE_ENDPOINTING_PROFILES.command.shortHangoverMs).toBe(300);
-    expect(VOICE_ENDPOINTING_PROFILES.conversation.shortHangoverMs).toBe(520);
+    expect(VOICE_ENDPOINTING_PROFILES.command.shortHangoverMs).toBe(650);
+    expect(VOICE_ENDPOINTING_PROFILES.conversation.shortHangoverMs).toBe(900);
 
     const ctrl = new FridayVoiceController(TEST_SETTINGS);
     expect(ctrl.getVoiceMode()).toBe("command");
