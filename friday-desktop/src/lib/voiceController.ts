@@ -62,6 +62,7 @@ export { encodePcm16Wav };
 export type VoiceState =
   | "idle"
   | "initializing_mic"
+  | "connecting_provider"
   | "wake_detected"
   | "listening"
   | "speech_detected"
@@ -75,6 +76,7 @@ export type VoiceState =
   | "speaking"
   | "interrupted"
   | "cancelled"
+  | "provider_disconnected"
   | "error";
 
 export interface ActionStepFeedback {
@@ -128,8 +130,11 @@ export interface VoiceSnapshot {
   audioWarning: string | null;
   ttsError: string | null;
   canRetryTts: boolean;
-  voiceProvider: "gemini";
-  voiceName: "Aoede";
+  voiceProvider: "deepgram" | "gemini";
+  sttProvider: string;
+  ttsProvider: string;
+  geminiVoiceStatus: string;
+  voiceName: string;
   diagnostics: LiveAudioDiagnostics | null;
   activeTask: CoordinatorTaskPlan | null;
   slotState: CoordinatorSlotState | null;
@@ -182,8 +187,11 @@ export function createInitialVoiceSnapshot(): VoiceSnapshot {
     audioWarning: null,
     ttsError: null,
     canRetryTts: false,
-    voiceProvider: "gemini",
-    voiceName: "Aoede",
+    voiceProvider: "deepgram",
+    sttProvider: "deepgram_nova3",
+    ttsProvider: "deepgram_jess",
+    geminiVoiceStatus: "disabled_temporarily",
+    voiceName: "Jess",
     diagnostics: null,
     activeTask: null,
     slotState: null,
@@ -290,6 +298,7 @@ export function formatActionLabel(routed: ReturnType<typeof classifyIntent>): st
 export function voiceStateToExpression(state: VoiceState): FridayExpression {
   switch (state) {
     case "initializing_mic":
+    case "connecting_provider":
     case "wake_detected":
       return "curious";
     case "listening":
@@ -310,6 +319,7 @@ export function voiceStateToExpression(state: VoiceState): FridayExpression {
     case "interrupted":
     case "cancelled":
       return "surprised";
+    case "provider_disconnected":
     case "error":
       return "annoyed";
     default:
@@ -751,6 +761,17 @@ export class FridayVoiceController {
         .map((a) => a.displayName)
         .filter(Boolean);
       this.appsFetchedAt = Date.now();
+      if (this.daemonActive && this.cachedAppNames.length > 0) {
+        const aliases = apps
+          .slice(0, 20)
+          .flatMap((a) => a.aliases || [])
+          .filter(Boolean)
+          .slice(0, 20);
+        void desktopBridge.voiceDaemonCommand("/config", {
+          app_names: this.cachedAppNames.slice(0, 20),
+          aliases,
+        });
+      }
     } catch {
       // Non-fatal
     }
@@ -2702,13 +2723,13 @@ export class FridayVoiceController {
         break;
       }
 
-      // 2. If backend returned 404/405 for `/stream`, use canonical same-provider `/api/voice/tts` WAV (still strictly Gemini Aoede!)
+      // 2. If backend returned 404/405 for `/stream`, use canonical same-provider `/api/voice/tts` WAV (ZERO Gemini fallback when disabled!)
       if (outcome.fallbackToBatch) {
         try {
           const dataUrl = await desktopBridge.aoiVoiceTts(
             next.text,
-            "en-GB",
-            "gemini:Aoede",
+            "",
+            "",
             this.settings.voiceRate || 1.0,
             next.responseId,
             this.desktopClientId,
@@ -2724,15 +2745,15 @@ export class FridayVoiceController {
             const played = await this.playAudioDataUrl(dataUrl, next.gen, next.clock, prevChunkEndedAt);
             outcome = played
               ? { ok: true, fallbackToBatch: false }
-              : { ok: false, fallbackToBatch: false, error: "Gemini Aoede audio playback failed." };
+              : { ok: false, fallbackToBatch: false, error: "Friday voice audio playback failed." };
           } else {
-            outcome = { ok: false, fallbackToBatch: false, error: "Gemini Aoede voice service unavailable." };
+            outcome = { ok: false, fallbackToBatch: false, error: "Friday voice service unavailable." };
           }
         } catch (err) {
           outcome = {
             ok: false,
             fallbackToBatch: false,
-            error: err instanceof Error ? err.message : "Gemini Aoede voice service unavailable.",
+            error: err instanceof Error ? err.message : "Friday voice service unavailable.",
           };
         }
       }
@@ -2757,9 +2778,9 @@ export class FridayVoiceController {
         );
         prevChunkEndedAt = performance.now();
       } else {
-        // STRICT NO-FALLBACK RULE: never speak using browser speechSynthesis or Windows SAPI!
+        // STRICT NO-FALLBACK RULE: never speak using browser speechSynthesis, SAPI, or disabled Gemini!
         // Preserve the text response intact and offer an explicit Retry action.
-        const errMsg = outcome.error || "Friday's Gemini Aoede voice service is temporarily unavailable.";
+        const errMsg = outcome.error || "Friday's active voice service is temporarily unavailable.";
         this.lastFailedTtsText = next.text;
         this.reportDesktopPlaybackState(
           next.responseId,
@@ -2937,8 +2958,20 @@ export class FridayVoiceController {
                   if (prevChunkEndedAt !== null) {
                     clock?.recordChunkGap(performance.now() - prevChunkEndedAt);
                   }
-                  clock?.setMetadata({ ttsProvider: "gemini" });
+                  const activeProv = chunk.provider === "gemini" ? "gemini" : "deepgram";
+                  const vLabel =
+                    chunk.voiceId?.includes("sienna")
+                      ? "Sienna"
+                      : chunk.voiceId?.includes("Aoede")
+                        ? "Aoede"
+                        : "Jess";
+                  clock?.setMetadata({ ttsProvider: activeProv });
                   clock?.mark("firstSpokenResponse");
+                  this.emit({
+                    voiceProvider: activeProv,
+                    voiceName: vLabel,
+                    ttsProvider: activeProv === "deepgram" ? `deepgram_${vLabel.toLowerCase()}` : "gemini_aoede",
+                  });
                   this.reportDesktopPlaybackState(
                     responseId,
                     "started",
@@ -3181,6 +3214,9 @@ export class FridayVoiceController {
     }
 
     const operational = Boolean(health.wakeDetectionOperational && !shouldPause);
+    const vProv: "deepgram" | "gemini" = health.voiceProvider === "gemini" ? "gemini" : "deepgram";
+    const ttsProv = health.ttsProvider || (vProv === "deepgram" ? "deepgram_jess" : "gemini_aoede");
+    const vName = ttsProv.includes("sienna") ? "Sienna" : vProv === "gemini" ? "Aoede" : "Jess";
     this.emit({
       privacyPaused: shouldPause,
       privacyPauseReason: reason,
@@ -3189,6 +3225,11 @@ export class FridayVoiceController {
       wakeActive: operational,
       deviceUsed: health.deviceName || this.snapshot.deviceUsed,
       lastFailureReason: health.lastFailureReason || null,
+      voiceProvider: vProv,
+      sttProvider: health.sttProvider || (vProv === "deepgram" ? "deepgram_nova3" : "gemini_flash"),
+      ttsProvider: ttsProv,
+      geminiVoiceStatus: health.geminiVoiceStatus || (vProv === "deepgram" ? "disabled_temporarily" : "enabled"),
+      voiceName: vName,
     });
   }
 
@@ -3318,8 +3359,44 @@ export class FridayVoiceController {
       this.emit({ fullDuplexMode: fdMode, fullDuplexActive: listenActive });
       return;
     }
+    if (type === "connecting_provider") {
+      this.emit({
+        state: "connecting_provider",
+        errorText: null,
+        engineUsed: String(evt.provider || "deepgram_nova3"),
+      });
+      return;
+    }
+    if (type === "provider_connected") {
+      this.emit({
+        state: "listening",
+        errorText: null,
+        engineUsed: String(evt.provider || "deepgram_nova3"),
+      });
+      return;
+    }
+    if (type === "provider_disconnected") {
+      const errDetail = String(evt.error || "Deepgram provider disconnected");
+      this.emit({
+        state: "provider_disconnected",
+        errorText: errDetail,
+        lastFailureReason: errDetail,
+        micLevel: 0,
+      });
+      return;
+    }
+    if (type === "speech_started") {
+      if (this.snapshot.state === "listening" || this.snapshot.state === "connecting_provider") {
+        this.emit({ state: "speech_detected" });
+      }
+      return;
+    }
     if (type === "listening") {
-      this.emit({ state: "listening", errorText: null });
+      this.emit({
+        state: "listening",
+        errorText: null,
+        engineUsed: typeof evt.provider === "string" ? evt.provider : this.snapshot.engineUsed,
+      });
       return;
     }
     if (type === "partial_transcription") {
@@ -3329,10 +3406,11 @@ export class FridayVoiceController {
       // Contextual phonetic resolution on stable partial segments (high-confidence safe apps only!)
       let evalText = text;
       let partialCorrection = this.snapshot.correctionFeedback;
+      const asrConf = typeof evt.confidence === "number" ? evt.confidence : 0.9;
       if (stab.stableText || text.split(/\s+/).length >= 2) {
         const pRes = resolveContextualEntities({
           rawTranscript: text,
-          asrConfidence: 0.9,
+          asrConfidence: asrConf,
           installedApps: this.indexedAppCatalog,
           activeDomain: this.conversationClient.getSlotState()?.active_domain || "",
         });
@@ -3346,8 +3424,9 @@ export class FridayVoiceController {
         partialTranscript: text,
         stableTranscript: stab.stableText,
         provisionalTranscript: stab.provisionalText,
-        detectedLanguage: "en",
-        engineUsed: "sherpa_onnx_en",
+        confidence: asrConf,
+        detectedLanguage: "en-US",
+        engineUsed: typeof evt.provider === "string" ? evt.provider : "deepgram_nova3",
         preparedIntentLabel: previewSpeculativeIntent(evalText),
         correctionFeedback: partialCorrection,
       });
@@ -3491,7 +3570,8 @@ export class FridayVoiceController {
       silence_timeout_s: this.settings.voiceSilenceTimeoutSec ?? 6.5,
       barge_in_enabled: this.settings.voiceBargeInEnabled !== false,
       mic_device: this.settings.voiceMicDeviceId || null,
-      voice_id: "gemini:Aoede",
+      aoi_base_url: this.settings.aoiBaseUrl || "",
+      app_names: this.cachedAppNames.slice(0, 20),
     });
     if (!this.privacyPollTimer) {
       this.privacyPollTimer = setInterval(() => {

@@ -309,6 +309,11 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
   const [daemonHealth, setDaemonHealth] = React.useState<{
     reachable: boolean;
     daemonVersion?: string;
+    voiceProvider?: string;
+    sttProvider?: string;
+    ttsProvider?: string;
+    geminiVoiceStatus?: string;
+    deepgramConnected?: boolean;
     state: string;
     runtimeInitialized?: boolean;
     micConnected?: boolean;
@@ -351,6 +356,15 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
   } | null>(null);
   const [clockStats, setClockStats] = React.useState<SixClockAggregateStats>(() => voiceClockStore.getStats());
   const [voiceDiag, setVoiceDiag] = React.useState<{
+    voice_provider?: string;
+    stt_provider?: string;
+    tts_provider?: string;
+    gemini_voice_status?: string;
+    deepgram_voice?: string;
+    deepgram_tts_model?: string;
+    deepgram_stt_model?: string;
+    deepgram_endpointing_ms?: number;
+    deepgram_project_id?: string;
     active_resource_id?: string;
     active_resource_health?: string;
     last_success_at?: string | null;
@@ -361,7 +375,7 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
     error_rate_pct?: number;
     active_synthesis_sessions?: number;
     max_concurrent_synthesis?: number;
-    voice?: { model?: string; voice_id?: string; language?: string };
+    voice?: { model?: string; voice_id?: string; voice?: string; language?: string; provider?: string };
     resources?: Array<{
       resource_id: string;
       slot: string;
@@ -394,12 +408,25 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
         input_tokens?: number;
         input_text_tokens?: number;
         output_audio_tokens?: number;
+        billable_characters?: number;
         generated_audio_ms?: number;
         played_audio_ms?: number;
         discarded_audio_ms?: number;
         avg_spoken_duration_ms?: number | null;
         avg_generation_duration_ms?: number | null;
         avg_ttfa_ms?: number | null;
+        estimated_cost_usd?: number | null;
+        confirmed_cost_usd?: number | null;
+        cost_note?: string;
+      };
+      daily_stt?: {
+        sessions_total?: number;
+        cancelled_sessions?: number;
+        error_sessions?: number;
+        connection_duration_ms?: number;
+        audio_duration_ms?: number;
+        avg_first_partial_ms?: number | null;
+        avg_latency_ms?: number | null;
         estimated_cost_usd?: number | null;
         confirmed_cost_usd?: number | null;
         cost_note?: string;
@@ -1648,30 +1675,39 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
               </div>
               <div className="fd-sw-row">
                 <div>
-                  <div className="fd-sw-row-title">Canonical Voice Identity</div>
+                  <div className="fd-sw-row-title">Active Voice Provider</div>
                   <div className="fd-sw-row-sub">
-                    Centralized Google Gemini TTS · Aoede · British English (en-GB) · No silent fallback
+                    {(daemonHealth?.voiceProvider || voiceDiag?.voice_provider || "deepgram") === "deepgram"
+                      ? `Deepgram Nova-3 STT · ${voiceDiag?.deepgram_tts_model || "flux-jess-en"} TTS · Gemini voice: disabled_temporarily`
+                      : "Google Gemini TTS · Aoede (en-GB) · No silent fallback"}
                   </div>
                 </div>
-                <div
-                  className="fd-input"
-                  style={{
-                    width: 195,
-                    display: "flex",
-                    alignItems: "center",
-                    justifyContent: "space-between",
-                    fontSize: 11,
-                    opacity: 0.92,
+                <Segmented
+                  value={
+                    (daemonHealth?.ttsProvider || voiceDiag?.tts_provider || "deepgram_jess").includes("sienna")
+                      ? "sienna"
+                      : "jess"
+                  }
+                  options={[
+                    { value: "jess", label: "Jess (US)" },
+                    { value: "sienna", label: "Sienna (US)" },
+                  ]}
+                  onChange={(v) => {
+                    setVoiceDiagBusy(true);
+                    void Promise.allSettled([
+                      desktopBridge.voiceDaemonCommand("/config", { deepgram_voice: v, voice_provider: "deepgram" }),
+                      desktopBridge.aoiPost("/api/voice/provider", { deepgram_voice: v, voice_provider: "deepgram" }),
+                    ]).finally(() => {
+                      setVoiceDiagBusy(false);
+                      loadVoiceMeta();
+                    });
                   }}
-                >
-                  <span>Gemini · Aoede</span>
-                  <span style={{ opacity: 0.65, fontFamily: "var(--font-mono)", fontSize: 10 }}>en-GB</span>
-                </div>
+                />
               </div>
               <div className="fd-sw-row">
                 <div>
                   <div className="fd-sw-row-title">Recognition language</div>
-                  <div className="fd-sw-row-sub">Speech recognition hint (voice output stays locked to British English Aoede)</div>
+                  <div className="fd-sw-row-sub">Speech recognition locale (Deepgram Nova-3 streaming default: en-US)</div>
                 </div>
                 <Segmented
                   value={settings.voiceLang || "en-GB"}
@@ -1777,15 +1813,23 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
                   </div>
                   {(() => {
                     const d = voiceDiag.usage_ledger?.daily;
+                    const s = voiceDiag.usage_ledger?.daily_stt;
                     const genSec = ((d?.generated_audio_ms ?? 0) / 1000).toFixed(1);
                     const playSec = ((d?.played_audio_ms ?? 0) / 1000).toFixed(1);
                     const discSec = ((d?.discarded_audio_ms ?? 0) / 1000).toFixed(1);
+                    const sttConnSec = ((s?.connection_duration_ms ?? 0) / 1000).toFixed(1);
+                    const sttAudSec = ((s?.audio_duration_ms ?? 0) / 1000).toFixed(1);
                     const estStr =
                       d?.estimated_cost_usd != null ? `$${d.estimated_cost_usd.toFixed(4)}` : "Unpriced";
+                    const sttEstStr =
+                      s?.estimated_cost_usd != null ? `$${s.estimated_cost_usd.toFixed(4)}` : "Unpriced";
                     const confStr =
                       d?.confirmed_cost_usd != null ? `$${d.confirmed_cost_usd.toFixed(4)}` : "Unknown";
                     return (
                       <>
+                        <div style={{ fontSize: 10, fontFamily: "var(--font-mono)", opacity: 0.72 }}>
+                          Provider: {voiceDiag.voice_provider || "deepgram"} · STT: {voiceDiag.stt_provider || "deepgram_nova3"} · TTS: {voiceDiag.tts_provider || "deepgram_jess"} · Gemini: {voiceDiag.gemini_voice_status || "disabled_temporarily"}
+                        </div>
                         <div
                           style={{
                             display: "grid",
@@ -1796,9 +1840,8 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
                             opacity: 0.85,
                           }}
                         >
-                          <span>Req: {d?.requests_total ?? voiceDiag.requests_today_measured ?? 0}</span>
-                          <span>In Tok: {d?.input_tokens ?? 0}</span>
-                          <span>Audio Tok: {d?.output_audio_tokens ?? 0}</span>
+                          <span>TTS Req: {d?.requests_total ?? voiceDiag.requests_today_measured ?? 0}</span>
+                          <span>Chars: {d?.billable_characters ?? 0}</span>
                           <span>Cache: {d?.cache_hit_rate_pct ?? voiceDiag.cache?.hit_rate_pct ?? 0}%</span>
                           <span>Cancelled: {d?.cancelled_requests ?? 0}</span>
                           <span>Gen: {genSec}s</span>
@@ -1807,11 +1850,14 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
                           <span>
                             TTFA: {d?.avg_ttfa_ms != null ? `${Math.round(d.avg_ttfa_ms)}ms` : voiceDiag.metrics?.last_ttfa_ms != null ? `${voiceDiag.metrics.last_ttfa_ms}ms` : "—"}
                           </span>
-                          <span>
-                            Gen Avg: {d?.avg_generation_duration_ms != null ? `${Math.round(d.avg_generation_duration_ms)}ms` : "—"}
-                          </span>
-                          <span>Est: {estStr}</span>
+                          <span>STT Sess: {s?.sessions_total ?? 0}</span>
+                          <span>STT Conn: {sttConnSec}s</span>
+                          <span>STT Audio: {sttAudSec}s</span>
+                          <span>STT Est: {sttEstStr}</span>
+                          <span>TTS Est: {estStr}</span>
                           <span>Conf: {confStr}</span>
+                          <span>In Tok: {d?.input_tokens ?? 0}</span>
+                          <span>Aud Tok: {d?.output_audio_tokens ?? 0}</span>
                         </div>
                         {d?.cost_note && (
                           <div style={{ fontSize: 10, opacity: 0.68 }}>{d.cost_note}</div>

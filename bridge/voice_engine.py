@@ -21,6 +21,18 @@ from typing import Any, AsyncIterator
 
 import httpx
 
+from deepgram_voice import (
+    DEEPGRAM_TTS_SAMPLE_RATE,
+    DEEPGRAM_TTS_VOICES,
+    get_deepgram_api_key,
+    get_voice_provider_status,
+    is_deepgram_voice_active,
+    is_gemini_voice_disabled,
+    resolve_deepgram_tts_voice,
+    set_runtime_voice_provider,
+    stream_deepgram_flux_pcm,
+    transcribe_wav_deepgram_nova3,
+)
 from voice_policy import ResponseLengthPolicyEngine
 from voice_resource_manager import (
     CANONICAL_ACCENT as CANONICAL_TTS_ACCENT,
@@ -230,10 +242,62 @@ def _candidate_gemini_tts_models() -> list[str]:
     return models
 
 
+def get_active_voice_catalog() -> list[dict[str, str]]:
+    """Return active voice catalog (Deepgram Jess/Sienna while migrated; Gemini Aoede on rollback)."""
+    if is_deepgram_voice_active():
+        return [
+            {
+                "id": v["voice_id"],
+                "provider": "deepgram",
+                "voice_name": v["voice_name"],
+                "label": v["label"],
+                "lang": v["language"],
+                "accent": v["accent"],
+                "gender": v["gender"],
+                "characteristic": v["characteristic"],
+                "model": v["model"],
+            }
+            for v in DEEPGRAM_TTS_VOICES.values()
+        ]
+    return list(VOICE_CATALOG)
+
+
 def get_canonical_voice_config() -> dict[str, Any]:
-    """Return authoritative backend TTS voice identity & runtime status (zero secrets)."""
+    """Return authoritative backend voice identity & provider status (zero secrets)."""
     raw_enabled = _read_bridge_env_value("FRIDAY_TTS_ENABLED")
     enabled = raw_enabled.lower() not in {"0", "false", "no", "off"} if raw_enabled else True
+    pstat = get_voice_provider_status()
+
+    if pstat["voice_provider"] == "deepgram":
+        dg_voice = resolve_deepgram_tts_voice()
+        return {
+            "provider": "deepgram",
+            "voice_provider": "deepgram",
+            "stt_provider": pstat["stt_provider"],
+            "tts_provider": pstat["tts_provider"],
+            "gemini_voice_status": pstat["gemini_voice_status"],
+            "voice": dg_voice["voice_name"],
+            "voice_id": dg_voice["voice_id"],
+            "deepgram_voice": dg_voice["voice_key"],
+            "language": dg_voice["language"],
+            "accent": dg_voice["accent"],
+            "gender": dg_voice["gender"],
+            "characteristic": dg_voice["characteristic"],
+            "model": dg_voice["model"],
+            "stt_model": pstat["deepgram_stt_model"],
+            "stt_language": pstat["deepgram_stt_language"],
+            "endpointing_ms": pstat["deepgram_endpointing_ms"],
+            "streaming_supported": True,
+            "sample_rate_hz": DEEPGRAM_TTS_SAMPLE_RATE,
+            "channels": CANONICAL_TTS_CHANNELS,
+            "enabled": enabled,
+            "fallback_voice": pstat["tts_fallback_policy"],
+            "stt_fallback_policy": pstat["stt_fallback_policy"],
+            "api_configured": bool(pstat["deepgram_configured"]),
+            "available_deepgram_voices": pstat["available_deepgram_voices"],
+            "reversible": True,
+        }
+
     model = (
         _read_bridge_env_value("FRIDAY_TTS_MODEL")
         or _read_bridge_env_value("GEMINI_TTS_MODEL")
@@ -242,6 +306,10 @@ def get_canonical_voice_config() -> dict[str, Any]:
     has_key = VOICE_RESOURCE_MANAGER.has_any_credential()
     return {
         "provider": CANONICAL_TTS_PROVIDER,
+        "voice_provider": "gemini",
+        "stt_provider": pstat["stt_provider"],
+        "tts_provider": "gemini_aoede",
+        "gemini_voice_status": pstat["gemini_voice_status"],
         "voice": CANONICAL_TTS_VOICE_NAME,
         "voice_id": CANONICAL_TTS_VOICE_ID,
         "language": CANONICAL_TTS_LANGUAGE,
@@ -255,11 +323,14 @@ def get_canonical_voice_config() -> dict[str, Any]:
         "enabled": enabled,
         "fallback_voice": CANONICAL_TTS_FALLBACK_VOICE,
         "api_configured": has_key,
+        "reversible": True,
     }
 
 
-def normalize_voice_preset(_raw: str | None = None) -> str:
-    """Enforce Friday's single canonical voice identity regardless of legacy client presets."""
+def normalize_voice_preset(raw: str | None = None) -> str:
+    """Resolve active canonical voice ID (Deepgram Jess/Sienna during migration; Gemini Aoede on rollback)."""
+    if is_deepgram_voice_active():
+        return resolve_deepgram_tts_voice(raw)["voice_id"]
     return CANONICAL_TTS_VOICE_ID
 
 
@@ -268,7 +339,10 @@ def resolve_voice_and_lang(
     lang: str = CANONICAL_TTS_LANGUAGE,
     voice_id: str | None = None,
 ) -> tuple[str, str]:
-    """Deterministically resolve Friday's single locked voice (Gemini Aoede · en-GB)."""
+    """Deterministically resolve Friday's active canonical voice and language."""
+    if is_deepgram_voice_active():
+        dg = resolve_deepgram_tts_voice(voice_id)
+        return dg["voice_id"], dg["language"]
     if voice_id and voice_id.strip() not in {"", CANONICAL_TTS_VOICE_ID, CANONICAL_TTS_VOICE_NAME}:
         _VOICE_LOG.debug(
             "voice_identity_enforced requested=%s canonical=%s",
@@ -580,10 +654,31 @@ PLAYBACK_COORDINATOR = VoicePlaybackCoordinator()
 
 
 def get_voice_diagnostics() -> dict[str, Any]:
-    """Return full non-secret Voice Resource Manager analytics, cache metrics, and usage ledger rollup."""
+    """Return full non-secret Voice Resource Manager analytics, provider status, cache metrics, and usage ledger rollup."""
+    pstat = get_voice_provider_status()
     snap = VOICE_RESOURCE_MANAGER.diagnostics_snapshot(
         voice_config=get_canonical_voice_config(),
         metrics=PLAYBACK_COORDINATOR.metrics_dict(),
+    )
+    snap.update(
+        {
+            "voice_provider": pstat["voice_provider"],
+            "stt_provider": pstat["stt_provider"],
+            "tts_provider": pstat["tts_provider"],
+            "gemini_voice_status": pstat["gemini_voice_status"],
+            "deepgram_configured": pstat["deepgram_configured"],
+            "deepgram_project_id": pstat["deepgram_project_id"],
+            "deepgram_stt_model": pstat["deepgram_stt_model"],
+            "deepgram_stt_language": pstat["deepgram_stt_language"],
+            "deepgram_endpointing_ms": pstat["deepgram_endpointing_ms"],
+            "deepgram_voice": pstat["deepgram_voice"],
+            "deepgram_tts_model": pstat["deepgram_tts_model"],
+            "available_deepgram_voices": pstat["available_deepgram_voices"],
+            "stt_fallback_policy": pstat["stt_fallback_policy"],
+            "tts_fallback_policy": pstat["tts_fallback_policy"],
+            "allow_silent_gemini_fallback": False,
+            "reversible": True,
+        }
     )
     snap["usage_ledger"] = VOICE_USAGE_LEDGER.summary_and_recent(limit=15)
     snap["active_tts_streams"] = len(get_active_tts_request_ids())
@@ -644,6 +739,378 @@ async def warm_static_phrase_cache(
     }
 
 
+async def stream_active_tts_pcm(
+    raw_text: str,
+    *,
+    voice_id: str | None = None,
+    response_id: str = "",
+    conversation_id: str = "",
+    turn_id: str = "",
+    client_id: str = "",
+    surface: str = "",
+    intent_kind: str = "answer",
+    priority: str = "interactive",
+    user_text: str = "",
+    user_requested_detail: bool = False,
+) -> tuple[AsyncIterator[bytes], dict[str, str]]:
+    """Authoritative provider-switched TTS streaming entrypoint (Deepgram Flux Jess/Sienna OR Gemini Aoede).
+
+    Strictly enforces temporary Gemini shutdown when `voice_provider == 'deepgram'` (ZERO Gemini calls
+    and ZERO silent fallback to Gemini). Preserves full Gemini adapter for instant rollback.
+    """
+    if not is_deepgram_voice_active():
+        return await stream_gemini_tts_pcm(
+            raw_text,
+            response_id=response_id,
+            conversation_id=conversation_id,
+            turn_id=turn_id,
+            client_id=client_id,
+            surface=surface,
+            intent_kind=intent_kind,
+            priority=priority,
+            user_text=user_text,
+            user_requested_detail=user_requested_detail,
+        )
+
+    composed = ConversationSpeechComposer.compose(raw_text, intent_kind=intent_kind)
+    if not composed.speakable or not composed.spoken_text:
+        raise VoiceTtsUnavailableError(
+            f"No speakable text ({composed.skip_reason or 'empty'}).",
+            error_code="empty_text",
+            status_code=400,
+            retryable=False,
+        )
+
+    spoken = composed.spoken_text
+    if user_text or intent_kind in {"casual_conversation", "simple_command", "technical_question"}:
+        shaped = ResponseLengthPolicyEngine.shape_for_speech(
+            spoken,
+            user_text=user_text,
+            intent_kind=intent_kind,
+            user_requested_detail=user_requested_detail,
+        )
+        if shaped.spoken_text:
+            spoken = shaped.spoken_text
+            is_static_re, cache_policy_re, _ = ConversationSpeechComposer.classify_cacheability(spoken)
+            composed = type(composed)(
+                speakable=True,
+                spoken_text=spoken,
+                intent_kind=intent_kind,
+                is_static_phrase=is_static_re,
+                cache_policy=cache_policy_re,
+                privacy_reason=composed.privacy_reason,
+            )
+
+    cfg = get_canonical_voice_config()
+    if not cfg["enabled"]:
+        PLAYBACK_COORDINATOR.metrics.failed_requests += 1
+        PLAYBACK_COORDINATOR.metrics.last_error = "tts_disabled"
+        raise VoiceTtsUnavailableError(
+            "Friday's Deepgram voice service is disabled by configuration.",
+            error_code="tts_disabled",
+            status_code=503,
+            retryable=False,
+        )
+
+    dg_voice = resolve_deepgram_tts_voice(voice_id)
+    dg_model = dg_voice["model"]
+    dg_voice_id = dg_voice["voice_id"]
+    dg_proj_id = get_voice_provider_status()["deepgram_project_id"]
+    dg_cred_ref = f"deepgram:{dg_proj_id[:12]}"
+    request_id = VOICE_USAGE_LEDGER.new_request_id()
+    PLAYBACK_COORDINATOR.metrics.requests_total += 1
+    PLAYBACK_COORDINATOR.metrics.stream_requests += 1
+
+    cache_key = MultiLayerVoiceCache.build_cache_key(
+        spoken_text=spoken,
+        provider="deepgram",
+        voice_id=dg_voice_id,
+        model=dg_model,
+        language=dg_voice["language"],
+        style_tag=f"deepgram:{dg_voice['voice_key']}",
+        audio_format=CANONICAL_AUDIO_FORMAT,
+        sample_rate=DEEPGRAM_TTS_SAMPLE_RATE,
+    )
+    session_turn_id = f"{conversation_id}:{response_id}" if (conversation_id and response_id) else response_id
+
+    if os.getenv("PYTEST_CURRENT_TEST") and not os.getenv("FRIDAY_TTS_LIVE_TEST"):
+        if os.getenv("FRIDAY_TTS_TEST_FORCE_FAIL"):
+            PLAYBACK_COORDINATOR.metrics.failed_requests += 1
+            raise VoiceTtsUnavailableError(
+                f"Deepgram {dg_voice['voice_name']} voice service is temporarily unavailable.",
+                error_code="deepgram_tts_unavailable",
+                status_code=503,
+                retryable=True,
+            )
+        stub_pcm = b"\x01\x02" * 2400
+        VOICE_USAGE_LEDGER.record_start(
+            request_id=request_id,
+            provider="deepgram",
+            model_id=dg_model,
+            voice_id=dg_voice_id,
+            project_id=dg_proj_id,
+            credential_reference="deepgram_test_stub",
+            input_text=spoken,
+            conversation_id=conversation_id,
+            turn_id=turn_id,
+            response_id=response_id,
+            client_id=client_id,
+            surface=surface,
+        )
+        VOICE_USAGE_LEDGER.finalize_generation(
+            request_id=request_id,
+            provider="deepgram",
+            status="completed",
+            model_id=dg_model,
+            generated_audio_duration_ms=pcm_bytes_to_duration_ms(len(stub_pcm), DEEPGRAM_TTS_SAMPLE_RATE),
+            ttfa_ms=1.0,
+            generation_duration_ms=2.0,
+            billable_characters=len(spoken),
+            connection_duration_ms=2.0,
+        )
+        meta = {
+            "request_id": request_id,
+            "provider": "deepgram",
+            "engine": dg_voice["tts_provider"],
+            "voice_id": dg_voice_id,
+            "voice_name": dg_voice["voice_name"],
+            "language": dg_voice["language"],
+            "accent": dg_voice["accent"],
+            "model": dg_model,
+            "resource_id": "deepgram_test_stub",
+            "project_id": dg_proj_id,
+            "sample_rate": str(DEEPGRAM_TTS_SAMPLE_RATE),
+            "cached": "0",
+            "cache_layer": "miss",
+            "cache_policy": composed.cache_policy,
+            "ttfa_ms": "1",
+            "response_id": response_id,
+        }
+
+        async def _dg_stub() -> AsyncIterator[bytes]:
+            yield stub_pcm[:2400]
+            yield stub_pcm[2400:]
+
+        return _dg_stub(), meta
+
+    # Cache lookup strictly scoped to Deepgram provider + selected voice (NEVER collides with Gemini Aoede!)
+    cached = None
+    if composed.cache_policy != "no_cache":
+        ns_hint = "static" if composed.cache_policy == "static" else "turns"
+        cached = VOICE_RESOURCE_MANAGER.cache.lookup(
+            cache_key,
+            namespace_hint=ns_hint,
+            session_turn_id=session_turn_id,
+        )
+    if cached is not None:
+        pcm_all, cached_meta, hit_layer = cached
+        PLAYBACK_COORDINATOR.metrics.cache_hits += 1
+        sr_cached = int(cached_meta.get("sample_rate") or DEEPGRAM_TTS_SAMPLE_RATE)
+        dur_ms = pcm_bytes_to_duration_ms(len(pcm_all), sr_cached)
+        VOICE_USAGE_LEDGER.record_cache_hit(
+            request_id=request_id,
+            provider="deepgram",
+            model_id=cached_meta.get("model") or dg_model,
+            voice_id=dg_voice_id,
+            cache_layer=hit_layer,
+            generated_audio_duration_ms=dur_ms,
+            project_id=cached_meta.get("project_id", dg_proj_id),
+            credential_reference=cached_meta.get("resource_id", dg_cred_ref),
+            input_text=spoken,
+            conversation_id=conversation_id,
+            turn_id=turn_id,
+            response_id=response_id,
+            client_id=client_id,
+            surface=surface,
+        )
+        meta = dict(cached_meta)
+        meta["request_id"] = request_id
+        meta["cached"] = "1"
+        meta["cache_layer"] = hit_layer
+        meta["cache_policy"] = composed.cache_policy
+        meta["ttfa_ms"] = "0"
+        meta["response_id"] = response_id
+
+        async def _cached_dg() -> AsyncIterator[bytes]:
+            chunk_sz = 9600
+            for idx in range(0, len(pcm_all), chunk_sz):
+                yield pcm_all[idx : idx + chunk_sz]
+
+        return _cached_dg(), meta
+
+    if not get_deepgram_api_key():
+        PLAYBACK_COORDINATOR.metrics.failed_requests += 1
+        PLAYBACK_COORDINATOR.metrics.last_error = "deepgram_not_configured"
+        raise VoiceTtsUnavailableError(
+            "Deepgram API key is not configured. Gemini voice is disabled temporarily (no silent fallback).",
+            error_code="deepgram_not_configured",
+            status_code=503,
+            retryable=False,
+        )
+
+    VOICE_USAGE_LEDGER.record_start(
+        request_id=request_id,
+        provider="deepgram",
+        model_id=dg_model,
+        voice_id=dg_voice_id,
+        project_id=dg_proj_id,
+        credential_reference=dg_cred_ref,
+        input_text=spoken,
+        conversation_id=conversation_id,
+        turn_id=turn_id,
+        response_id=response_id,
+        client_id=client_id,
+        surface=surface,
+    )
+
+    active_handle = _ActiveTtsStreamHandle(
+        request_id=request_id,
+        response_id=response_id,
+        conversation_id=conversation_id,
+        client_id=client_id,
+        cancel_event=asyncio.Event(),
+    )
+    _register_active_stream(active_handle)
+    dg_final_stats: dict[str, Any] = {}
+
+    def _capture_dg_meta(info: dict[str, Any]) -> None:
+        dg_final_stats.update(info)
+
+    try:
+        raw_stream, dg_meta = await stream_deepgram_flux_pcm(
+            spoken,
+            voice_hint=dg_voice["voice_key"],
+            cancel_event=active_handle.cancel_event,
+            on_meta=_capture_dg_meta,
+        )
+    except asyncio.CancelledError:
+        VOICE_USAGE_LEDGER.finalize_generation(
+            request_id=request_id,
+            provider="deepgram",
+            status="cancelled",
+            model_id=dg_model,
+            cancel_reason=active_handle.cancel_reason or "cancelled_before_first_audio",
+        )
+        _unregister_active_stream(request_id)
+        raise VoiceTtsUnavailableError(
+            "Speech generation cancelled.",
+            error_code="tts_cancelled",
+            status_code=499,
+            retryable=False,
+        )
+    except Exception as exc:
+        PLAYBACK_COORDINATOR.metrics.failed_requests += 1
+        PLAYBACK_COORDINATOR.metrics.last_error = "deepgram_tts_unavailable"
+        VOICE_USAGE_LEDGER.finalize_generation(
+            request_id=request_id,
+            provider="deepgram",
+            status="failed",
+            model_id=dg_model,
+            cancel_reason=type(exc).__name__,
+        )
+        _unregister_active_stream(request_id)
+        raise VoiceTtsUnavailableError(
+            f"Deepgram {dg_voice['voice_name']} TTS failed ({exc}). Gemini fallback is disabled.",
+            error_code="deepgram_tts_unavailable",
+            status_code=503,
+            retryable=True,
+        ) from exc
+
+    meta = dict(dg_meta)
+    meta["request_id"] = request_id
+    meta["cached"] = "0"
+    meta["cache_layer"] = "miss"
+    meta["cache_policy"] = composed.cache_policy
+    meta["response_id"] = response_id
+    PLAYBACK_COORDINATOR.metrics.last_model = dg_model
+    PLAYBACK_COORDINATOR.metrics.last_resource_id = dg_cred_ref
+    PLAYBACK_COORDINATOR.metrics.last_error = None
+    try:
+        PLAYBACK_COORDINATOR.metrics.last_ttfa_ms = float(meta.get("ttfa_ms") or 0.0)
+    except ValueError:
+        pass
+
+    async def _dg_live_gen() -> AsyncIterator[bytes]:
+        collected = bytearray()
+        completed_cleanly = False
+        try:
+            async for ch in raw_stream:
+                if active_handle.cancel_event.is_set():
+                    break
+                collected.extend(ch)
+                yield ch
+            if not active_handle.cancel_event.is_set():
+                completed_cleanly = True
+        except asyncio.CancelledError:
+            active_handle.cancel_reason = active_handle.cancel_reason or "stream_cancelled"
+            active_handle.cancel_event.set()
+            raise
+        finally:
+            _unregister_active_stream(request_id)
+            gen_audio_ms = int(
+                dg_final_stats.get("generated_audio_ms")
+                or pcm_bytes_to_duration_ms(len(collected), DEEPGRAM_TTS_SAMPLE_RATE)
+            )
+            bill_chars = int(dg_final_stats.get("billable_characters") or len(spoken))
+            gen_dur_ms = dg_final_stats.get("generation_duration_ms")
+            conn_dur_ms = dg_final_stats.get("connection_duration_ms")
+            dg_req_id = str(dg_final_stats.get("provider_request_id") or meta.get("provider_request_id") or "")
+            ttfa_val = dg_final_stats.get("ttfa_ms")
+
+            if completed_cleanly and len(collected) >= 64:
+                if gen_dur_ms is not None:
+                    PLAYBACK_COORDINATOR.metrics.last_total_ms = float(gen_dur_ms)
+                VOICE_USAGE_LEDGER.finalize_generation(
+                    request_id=request_id,
+                    provider="deepgram",
+                    status="completed",
+                    model_id=dg_model,
+                    generated_audio_duration_ms=gen_audio_ms,
+                    ttfa_ms=ttfa_val,
+                    generation_duration_ms=gen_dur_ms,
+                    billable_characters=bill_chars,
+                    connection_duration_ms=conn_dur_ms,
+                    provider_request_id=dg_req_id,
+                )
+                if composed.cache_policy != "no_cache":
+                    VOICE_RESOURCE_MANAGER.cache.store(
+                        cache_key,
+                        bytes(collected),
+                        meta,
+                        cache_policy=composed.cache_policy,
+                        session_turn_id=session_turn_id,
+                    )
+            else:
+                c_reason = active_handle.cancel_reason or "stream_aborted"
+                c_status = (
+                    "interrupted"
+                    if ("barge" in c_reason or "interrupt" in c_reason)
+                    else "cancelled"
+                )
+                VOICE_USAGE_LEDGER.finalize_generation(
+                    request_id=request_id,
+                    provider="deepgram",
+                    status=c_status,
+                    model_id=dg_model,
+                    generated_audio_duration_ms=gen_audio_ms,
+                    ttfa_ms=ttfa_val,
+                    generation_duration_ms=gen_dur_ms,
+                    cancel_reason=c_reason,
+                    billable_characters=bill_chars,
+                    connection_duration_ms=conn_dur_ms,
+                    provider_request_id=dg_req_id,
+                )
+                if active_handle.played_audio_duration_ms is not None:
+                    VOICE_USAGE_LEDGER.update_playback_metrics(
+                        request_id=request_id,
+                        state=c_status,
+                        played_audio_duration_ms=active_handle.played_audio_duration_ms,
+                        cancel_reason=c_reason,
+                    )
+
+    return _dg_live_gen(), meta
+
+
 async def stream_gemini_tts_pcm(
     raw_text: str,
     *,
@@ -659,9 +1126,16 @@ async def stream_gemini_tts_pcm(
 ) -> tuple[AsyncIterator[bytes], dict[str, str]]:
     """
     Open a live, immediately cancellable Gemini TTS stream (24 kHz 16-bit mono PCM) using Aoede (en-GB).
-    Checks ConversationSpeechComposer -> ResponseLengthPolicyEngine -> MultiLayerVoiceCache (with strict
-    stale-data protection) -> VoiceResourceManager -> VoiceUsageLedger before opening Gemini SSE.
+    Preserved intact for rollback (`FRIDAY_VOICE_PROVIDER=gemini`); strictly refuses execution when
+    Gemini voice is temporarily disabled during Deepgram migration.
     """
+    if is_gemini_voice_disabled():
+        raise VoiceTtsUnavailableError(
+            "Gemini voice generation is temporarily disabled during Deepgram voice migration.",
+            error_code="gemini_voice_disabled_temporarily",
+            status_code=503,
+            retryable=False,
+        )
     composed = ConversationSpeechComposer.compose(raw_text, intent_kind=intent_kind)
     if not composed.speakable or not composed.spoken_text:
         raise VoiceTtsUnavailableError(
@@ -1363,13 +1837,17 @@ async def synthesize_speech_with_meta(
             )
 
     cfg = get_canonical_voice_config()
+    eff_provider = cfg.get("provider", CANONICAL_TTS_PROVIDER)
+    eff_voice_id = cfg.get("voice_id", CANONICAL_TTS_VOICE_ID)
+    eff_lang = cfg.get("language", CANONICAL_TTS_LANGUAGE)
+    eff_style = f"deepgram:{cfg.get('deepgram_voice', 'jess')}" if eff_provider == "deepgram" else CANONICAL_TTS_STYLE_TAG
     cache_key = MultiLayerVoiceCache.build_cache_key(
         spoken_text=spoken,
-        provider=CANONICAL_TTS_PROVIDER,
-        voice_id=CANONICAL_TTS_VOICE_ID,
+        provider=eff_provider,
+        voice_id=eff_voice_id,
         model=cfg["model"],
-        language=CANONICAL_TTS_LANGUAGE,
-        style_tag=CANONICAL_TTS_STYLE_TAG,
+        language=eff_lang,
+        style_tag=eff_style,
         audio_format=CANONICAL_AUDIO_FORMAT,
         sample_rate=CANONICAL_TTS_SAMPLE_RATE,
     )
@@ -1391,7 +1869,9 @@ async def synthesize_speech_with_meta(
             sr = int(meta_raw.get("sample_rate") or CANONICAL_TTS_SAMPLE_RATE)
             VOICE_USAGE_LEDGER.record_cache_hit(
                 request_id=req_id,
+                provider=eff_provider,
                 model_id=meta_raw.get("model") or cfg["model"],
+                voice_id=eff_voice_id,
                 cache_layer=hit_layer,
                 generated_audio_duration_ms=pcm_bytes_to_duration_ms(len(pcm), sr),
                 project_id=meta_raw.get("project_id", ""),
@@ -1413,7 +1893,7 @@ async def synthesize_speech_with_meta(
                 meta["response_id"] = response_id
             return _pcm_l16_to_wav(pcm, sample_rate=sr), "audio/wav", meta
 
-    # Layer D: In-flight single-flight deduplication (simultaneous Desktop + Web requests share 1 Gemini call!)
+    # Layer D: In-flight single-flight deduplication (simultaneous Desktop + Web requests share 1 provider call!)
     existing_fut = _INFLIGHT_SYNTH.get(cache_key) if composed.cache_policy != "no_cache" else None
     if existing_fut is not None and not existing_fut.done():
         VOICE_RESOURCE_MANAGER.cache.hits_inflight_dedup += 1
@@ -1423,7 +1903,9 @@ async def synthesize_speech_with_meta(
         sr = int(meta_raw.get("sample_rate") or CANONICAL_TTS_SAMPLE_RATE)
         VOICE_USAGE_LEDGER.record_cache_hit(
             request_id=req_id,
+            provider=eff_provider,
             model_id=meta_raw.get("model") or cfg["model"],
+            voice_id=eff_voice_id,
             cache_layer="inflight_dedup",
             generated_audio_duration_ms=pcm_bytes_to_duration_ms(len(pcm), sr),
             project_id=meta_raw.get("project_id", ""),
@@ -1449,8 +1931,9 @@ async def synthesize_speech_with_meta(
         _INFLIGHT_SYNTH[cache_key] = fut
     try:
         t0 = time.perf_counter()
-        pcm_stream, meta = await stream_gemini_tts_pcm(
+        pcm_stream, meta = await stream_active_tts_pcm(
             spoken,
+            voice_id=voice_id,
             response_id=response_id,
             conversation_id=conversation_id,
             turn_id=turn_id,
@@ -1465,7 +1948,7 @@ async def synthesize_speech_with_meta(
         pcm = bytes(buf)
         if len(pcm) < 64:
             raise VoiceTtsUnavailableError(
-                "Gemini Aoede voice service returned empty audio.",
+                f"{eff_provider.title()} voice service returned empty audio.",
                 error_code="tts_empty_audio",
                 status_code=503,
                 retryable=True,
@@ -1567,6 +2050,10 @@ async def _transcribe_with_gemini(
     wav_bytes: bytes, api_key: str, *, lang: str = "auto", hotwords: str = ""
 ) -> str | None:
     global _GEMINI_STT_COOLDOWN_UNTIL
+
+    # Hard shutdown guard: ZERO Gemini voice/STT requests while Deepgram voice migration is active!
+    if is_gemini_voice_disabled():
+        return None
 
     if time.monotonic() < _GEMINI_STT_COOLDOWN_UNTIL:
         return None
@@ -1709,8 +2196,31 @@ async def transcribe_audio(
             "latency_ms": int((time.perf_counter() - t0) * 1000),
         }
 
+    if is_deepgram_voice_active():
+        dg_res = await transcribe_wav_deepgram_nova3(
+            wav_bytes,
+            lang="en-US" if not lang.startswith("id") else lang,
+            hotwords=hotwords,
+        )
+        VOICE_USAGE_LEDGER.record_stt_session(
+            provider="deepgram_nova3",
+            model_id=str(dg_res.get("model") or "nova-3"),
+            project_id=str(dg_res.get("project_id") or ""),
+            language=str(dg_res.get("language") or "en-US"),
+            streaming=False,
+            connection_duration_ms=float(dg_res.get("latency_ms") or 0),
+            audio_duration_ms=int(dg_res.get("audio_duration_ms") or dur_ms),
+            transcript_chars=len(str(dg_res.get("text") or "")),
+            latency_ms=float(dg_res.get("latency_ms") or 0),
+            status="completed" if dg_res.get("ok") else "error",
+            error_code=dg_res.get("error_code"),
+            provider_request_id=str(dg_res.get("provider_request_id") or ""),
+            surface="bridge_stt_http",
+        )
+        return dg_res
+
     gemini_key = _read_bridge_env_value("GEMINI_API_KEY")
-    if gemini_key:
+    if gemini_key and not is_gemini_voice_disabled():
         gem_text = await _transcribe_with_gemini(wav_bytes, gemini_key, lang=lang, hotwords=hotwords)
         if gem_text:
             return {

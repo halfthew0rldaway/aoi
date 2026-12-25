@@ -800,8 +800,8 @@ pub async fn stream_aoi_tts_pcm(
     let url = format!("{}/api/voice/tts/stream", clean_base(&base_url));
     let mut req = client.post(&url).json(&json!({
         "text": text,
-        "lang": "en-GB",
-        "voice_id": "gemini:Aoede",
+        "lang": "",
+        "voice_id": "",
         "rate": rate.clamp(0.75, 1.5),
         "response_id": response_id,
         "conversation_id": conversation_id,
@@ -824,9 +824,9 @@ pub async fn stream_aoi_tts_pcm(
                 sample_rate: 24000,
                 done: true,
                 cancelled: false,
-                error: Some(format!("Gemini Aoede voice unreachable: {e}")),
-                voice_id: "gemini:Aoede".to_string(),
-                provider: "gemini".to_string(),
+                error: Some(format!("Friday voice service unreachable: {e}")),
+                voice_id: "deepgram:jess".to_string(),
+                provider: "deepgram".to_string(),
                 model: String::new(),
                 ttfa_ms: None,
                 http_status: None,
@@ -878,7 +878,7 @@ pub async fn stream_aoi_tts_pcm(
         let msg = serde_json::from_str::<Value>(&body)
             .ok()
             .and_then(|v| v.get("message").and_then(|m| m.as_str()).map(|s| s.to_string()))
-            .unwrap_or_else(|| format!("Gemini Aoede voice service unavailable (HTTP {code})"));
+            .unwrap_or_else(|| format!("Friday voice service unavailable (HTTP {code})"));
         emit_chunk(AoiTtsStreamChunk {
             stream_id,
             request_id,
@@ -887,8 +887,8 @@ pub async fn stream_aoi_tts_pcm(
             done: true,
             cancelled: false,
             error: Some(msg),
-            voice_id: "gemini:Aoede".to_string(),
-            provider: "gemini".to_string(),
+            voice_id: "deepgram:jess".to_string(),
+            provider: "deepgram".to_string(),
             model: String::new(),
             ttfa_ms: None,
             http_status: Some(code),
@@ -907,19 +907,19 @@ pub async fn stream_aoi_tts_pcm(
         .headers()
         .get("X-Friday-Voice-Id")
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("gemini:Aoede")
+        .unwrap_or("deepgram:jess")
         .to_string();
     let provider = resp
         .headers()
         .get("X-Friday-Voice-Provider")
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("gemini")
+        .unwrap_or("deepgram")
         .to_string();
     let model = resp
         .headers()
         .get("X-Friday-Voice-Model")
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("gemini-3.8-flash-lite-tts")
+        .unwrap_or("flux-jess-en")
         .to_string();
 
     let mut stream = resp.bytes_stream();

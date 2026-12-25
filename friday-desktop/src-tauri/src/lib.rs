@@ -1030,7 +1030,6 @@ async fn aoi_voice_tts(
     client_id: Option<String>,
     conversation_id: Option<String>,
 ) -> Result<String, String> {
-    let _ = (lang, voice_id);
     let (base, token, def_rate) = {
         let cfg = state.settings.lock().unwrap();
         (
@@ -1039,13 +1038,21 @@ async fn aoi_voice_tts(
             cfg.voice_rate,
         )
     };
+    let eff_rate = rate.unwrap_or(def_rate);
+    let health = state.voice_daemon.health().await;
+    if health.reachable && health.voice_provider == "deepgram" {
+        return state
+            .voice_daemon
+            .tts_data_url(&text, voice_id.as_deref(), Some(eff_rate))
+            .await;
+    }
     fetch_aoi_tts(
         &base,
         &token,
         &text,
-        "en-GB",
-        Some("gemini:Aoede"),
-        rate.unwrap_or(def_rate),
+        lang.as_deref().unwrap_or(""),
+        voice_id.as_deref(),
+        eff_rate,
         response_id.as_deref(),
         client_id.as_deref(),
         conversation_id.as_deref(),
@@ -1078,7 +1085,17 @@ async fn aoi_voice_tts_stream(
     let rid = response_id.unwrap_or_default();
     let cid = client_id.unwrap_or_else(|| "desktop-notch".to_string());
     let conv_id = conversation_id.unwrap_or_default();
+    let daemon = state.voice_daemon.clone();
     tauri::async_runtime::spawn(async move {
+        // When local daemon is actively running Deepgram voice migration, stream Deepgram Flux Jess/Sienna
+        // directly over loopback so ZERO Gemini requests occur even before remote VPS deployment.
+        let health = daemon.health().await;
+        if health.reachable && health.voice_provider == "deepgram" {
+            let _ = daemon
+                .stream_tts_pcm(app, stream_id, text, rid, cid, conv_id, cancel_gen, my_gen)
+                .await;
+            return;
+        }
         let _ = stream_aoi_tts_pcm(
             app,
             base,
@@ -1115,6 +1132,23 @@ fn aoi_voice_tts_cancel(
     let resp_id = response_id.unwrap_or_default();
     let cid = client_id.unwrap_or_else(|| "desktop-notch".to_string());
     let rsn = reason.unwrap_or_else(|| "user_stopped".to_string());
+    let daemon = state.voice_daemon.clone();
+    let d_req = req_id.clone();
+    let d_resp = resp_id.clone();
+    let d_rsn = rsn.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = daemon
+            .post_json(
+                "/control/cancel-tts",
+                serde_json::json!({
+                    "request_id": d_req,
+                    "response_id": d_resp,
+                    "reason": d_rsn,
+                    "played_audio_duration_ms": played_audio_duration_ms,
+                }),
+            )
+            .await;
+    });
     if !base.trim().is_empty() {
         tauri::async_runtime::spawn(async move {
             cancel_aoi_tts_remote(

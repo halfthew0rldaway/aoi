@@ -148,10 +148,13 @@ describe("voiceController helpers", () => {
     expect(b64).toBe("UklGRg==");
   });
 
-  it("initializes voice snapshot locked to Gemini Aoede with retry support and zero browser fallback", () => {
+  it("initializes voice snapshot for active Deepgram Jess migration with Gemini disabled and zero browser fallback", () => {
     const snap = createInitialVoiceSnapshot();
-    expect(snap.voiceProvider).toBe("gemini");
-    expect(snap.voiceName).toBe("Aoede");
+    expect(snap.voiceProvider).toBe("deepgram");
+    expect(snap.sttProvider).toBe("deepgram_nova3");
+    expect(snap.ttsProvider).toBe("deepgram_jess");
+    expect(snap.geminiVoiceStatus).toBe("disabled_temporarily");
+    expect(snap.voiceName).toBe("Jess");
     expect(snap.ttsError).toBeNull();
     expect(snap.canRetryTts).toBe(false);
   });

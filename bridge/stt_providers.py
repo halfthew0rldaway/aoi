@@ -25,12 +25,22 @@ from typing import Any, AsyncIterator
 
 import httpx
 
+from deepgram_voice import (
+    DeepgramNova3TranscriptAccumulator,
+    build_deepgram_keyterms,
+    build_deepgram_listen_params,
+    get_deepgram_api_key,
+    get_deepgram_project_id,
+    is_deepgram_voice_active,
+    is_gemini_voice_disabled,
+)
 from voice_engine import (
     _analyze_wav_energy,
     _clean_stt_transcript,
     _read_bridge_env_value,
     _transcribe_with_gemini,
 )
+from voice_usage_ledger import VOICE_USAGE_LEDGER
 
 
 @dataclass
@@ -198,19 +208,23 @@ class DeepgramNova3Provider(SttProvider):
     model = "nova-3"
 
     def __init__(self, api_key: str | None = None) -> None:
-        self._api_key = (api_key if api_key is not None else _read_bridge_env_value("DEEPGRAM_API_KEY")).strip()
+        self._api_key = (api_key if api_key is not None else get_deepgram_api_key()).strip()
         self._ws: Any = None
         self._state = "disconnected"
-        self._lang = "multi"
+        self._lang = "en-US"
         self._hotwords = ""
+        self._keyterms: list[str] = []
         self._buf = bytearray()
         self._connected_at = 0.0
         self._first_partial_ms: int | None = None
         self._last_partial = ""
         self._final_segments: list[str] = []
         self._last_confidence: float | None = None
-        self._last_language = "multi"
+        self._last_language = "en-US"
         self._last_words: list[dict[str, Any]] = []
+        self._acc = DeepgramNova3TranscriptAccumulator()
+        self._provider_request_id = ""
+        self._provider_duration_ms = 0
 
     def get_capabilities(self) -> SttCapabilities:
         return SttCapabilities(
@@ -236,13 +250,18 @@ class DeepgramNova3Provider(SttProvider):
             "state": self._state,
         }
 
-    async def connect(self, *, lang: str = "auto", hotwords: str = "") -> bool:
+    async def connect(self, *, lang: str = "en-US", hotwords: str = "") -> bool:
         self._buf.clear()
         self._final_segments.clear()
+        self._acc.reset_utterance()
         self._last_partial = ""
         self._first_partial_ms = None
+        self._provider_request_id = ""
+        self._provider_duration_ms = 0
         self._hotwords = hotwords
-        self._lang = "id" if lang.startswith("id") else ("en" if lang.startswith("en") else "multi")
+        self._keyterms = build_deepgram_keyterms(hotwords_csv=hotwords)
+        self._lang = "multi" if lang.startswith("id") else "en-US"
+        self._last_language = self._lang
         self._connected_at = time.perf_counter()
         if not self._api_key:
             self._state = "unconfigured"
@@ -251,17 +270,12 @@ class DeepgramNova3Provider(SttProvider):
             import websockets  # type: ignore
 
             params = urllib.parse.urlencode(
-                {
-                    "model": self.model,
-                    "language": self._lang,
-                    "encoding": "linear16",
-                    "sample_rate": "16000",
-                    "channels": "1",
-                    "interim_results": "true",
-                    "smart_format": "true",
-                    "endpointing": "300",
-                    "utterance_end_ms": "1000",
-                }
+                build_deepgram_listen_params(
+                    model=self.model,
+                    language=self._lang,
+                    streaming=True,
+                    keyterms=self._keyterms,
+                )
             )
             url = f"wss://api.deepgram.com/v1/listen?{params}"
             self._ws = await websockets.connect(
@@ -294,30 +308,35 @@ class DeepgramNova3Provider(SttProvider):
         try:
             raw = await asyncio.wait_for(self._ws.recv(), timeout=0.05)
             data = json.loads(raw) if isinstance(raw, (str, bytes)) else {}
-            if data.get("type") != "Results":
+            upd = self._acc.feed_message(data)
+            if upd is None:
                 return None
-            alt = (((data.get("channel") or {}).get("alternatives") or [{}])[0]) or {}
-            txt = str(alt.get("transcript") or "").strip()
-            is_final = bool(data.get("is_final"))
-            conf = alt.get("confidence")
-            if isinstance(conf, (int, float)):
-                self._last_confidence = float(conf)
-            if isinstance(alt.get("words"), list):
-                self._last_words = alt["words"]
-            if txt:
+            if upd.event_kind == "metadata":
+                self._provider_request_id = str(upd.provider_metadata.get("request_id") or self._provider_request_id)
+                dur_s = upd.provider_metadata.get("duration_sec")
+                if isinstance(dur_s, (int, float)) and dur_s > 0:
+                    self._provider_duration_ms = int(round(dur_s * 1000.0))
+                return None
+            if upd.event_kind == "vad_speech_started":
+                return None
+            if upd.confidence is not None:
+                self._last_confidence = upd.confidence
+            if upd.words:
+                self._last_words = upd.words
+            if upd.raw_transcript:
                 if self._first_partial_ms is None:
                     self._first_partial_ms = int((time.perf_counter() - self._connected_at) * 1000)
-                if is_final:
-                    self._final_segments.append(txt)
-                self._last_partial = " ".join(self._final_segments + ([] if is_final else [txt])).strip()
+                self._last_partial = upd.raw_transcript
+                if upd.event_kind == "utterance_final":
+                    self._final_segments.append(upd.full_utterance)
                 return SttTranscriptEvent(
                     ok=True,
                     provider=self.provider_id,
                     model=self.model,
-                    raw_transcript=self._last_partial,
-                    partial_transcript=self._last_partial,
-                    final_transcript=self._last_partial if is_final else "",
-                    is_final=is_final,
+                    raw_transcript=upd.raw_transcript,
+                    partial_transcript=upd.raw_transcript,
+                    final_transcript=upd.full_utterance if upd.speech_final else "",
+                    is_final=upd.speech_final,
                     language=self._last_language,
                     confidence=self._last_confidence,
                     words=self._last_words,
@@ -387,7 +406,14 @@ class DeepgramNova3Provider(SttProvider):
                 latency_ms=int((time.perf_counter() - t0) * 1000),
             )
 
-        params = urllib.parse.urlencode({"model": self.model, "language": self._lang, "smart_format": "true"})
+        params = urllib.parse.urlencode(
+            build_deepgram_listen_params(
+                model=self.model,
+                language=self._lang,
+                streaming=False,
+                keyterms=self._keyterms or build_deepgram_keyterms(hotwords_csv=self._hotwords),
+            )
+        )
         try:
             async with httpx.AsyncClient(timeout=12.0) as client:
                 resp = await client.post(
@@ -399,6 +425,19 @@ class DeepgramNova3Provider(SttProvider):
                     content=wav,
                 )
             if resp.status_code != 200:
+                VOICE_USAGE_LEDGER.record_stt_session(
+                    provider=self.provider_id,
+                    model_id=self.model,
+                    project_id=resp.headers.get("dg-project-id") or get_deepgram_project_id(),
+                    language=self._lang,
+                    streaming=False,
+                    connection_duration_ms=int((time.perf_counter() - t0) * 1000),
+                    audio_duration_ms=dur_ms,
+                    latency_ms=int((time.perf_counter() - t0) * 1000),
+                    status="error",
+                    error_code=f"http_{resp.status_code}",
+                    provider_request_id=resp.headers.get("dg-request-id") or "",
+                )
                 return SttTranscriptEvent(
                     ok=False,
                     provider=self.provider_id,
@@ -407,9 +446,25 @@ class DeepgramNova3Provider(SttProvider):
                     latency_ms=int((time.perf_counter() - t0) * 1000),
                 )
             data = resp.json()
+            meta = data.get("metadata") or {}
             alt = ((((data.get("results") or {}).get("channels") or [{}])[0]).get("alternatives") or [{}])[0]
             txt = _clean_stt_transcript(str(alt.get("transcript") or ""))
             conf = float(alt["confidence"]) if isinstance(alt.get("confidence"), (int, float)) else None
+            eff_dur_ms = int(round(float(meta.get("duration") or 0.0) * 1000.0)) or dur_ms
+            lat_ms = int((time.perf_counter() - t0) * 1000)
+            VOICE_USAGE_LEDGER.record_stt_session(
+                provider=self.provider_id,
+                model_id=self.model,
+                project_id=resp.headers.get("dg-project-id") or get_deepgram_project_id(),
+                language=self._lang,
+                streaming=False,
+                connection_duration_ms=lat_ms,
+                audio_duration_ms=eff_dur_ms,
+                transcript_chars=len(txt),
+                latency_ms=lat_ms,
+                status="completed" if txt else "empty",
+                provider_request_id=resp.headers.get("dg-request-id") or str(meta.get("request_id") or ""),
+            )
             return SttTranscriptEvent(
                 ok=bool(txt),
                 provider=self.provider_id,
@@ -423,8 +478,8 @@ class DeepgramNova3Provider(SttProvider):
                 words=alt.get("words") if isinstance(alt.get("words"), list) else [],
                 connection_state="closed",
                 error=None if txt else "Could not recognize clear speech.",
-                latency_ms=int((time.perf_counter() - t0) * 1000),
-                audio_duration_ms=dur_ms,
+                latency_ms=lat_ms,
+                audio_duration_ms=eff_dur_ms,
             )
         except Exception as exc:
             return SttTranscriptEvent(
@@ -730,20 +785,35 @@ class CloudSttRouter:
             "deepgram": "deepgram_nova3",
             "deepgram_nova3": "deepgram_nova3",
         }
-        # Free-tier-first default order (Groq Whisper Turbo -> Gemini Flash; promotional credit opt-in only!)
-        order = ["groq_whisper_turbo", "gemini_flash", "deepgram_nova3"]
+        dg_active = is_deepgram_voice_active()
+        gem_disabled = is_gemini_voice_disabled()
+
+        # When Deepgram migration is active: Deepgram Nova-3 is primary and Gemini STT is disabled!
+        if dg_active:
+            order = ["deepgram_nova3", "groq_whisper_turbo"]
+        else:
+            order = ["groq_whisper_turbo", "gemini_flash", "deepgram_nova3"]
         if pref in aliases:
             chosen = aliases[pref]
-            order = [chosen] + [k for k in order if k != chosen]
+            if not (chosen == "gemini_flash" and gem_disabled):
+                order = [chosen] + [k for k in order if k != chosen]
 
         selected: list[SttProvider] = []
         skipped_reasons: list[str] = []
+        if gem_disabled:
+            skipped_reasons.append("gemini_flash:disabled_temporarily")
         for key in order:
+            if key == "gemini_flash" and gem_disabled:
+                continue
             prov = self.providers[key]
             caps = prov.get_capabilities()
             if not caps.configured:
                 continue
-            if caps.tier_kind != "sustainable_free_tier" and not allow_promotional_credit:
+            if (
+                caps.tier_kind != "sustainable_free_tier"
+                and not allow_promotional_credit
+                and not (dg_active and key == "deepgram_nova3")
+            ):
                 skipped_reasons.append(f"{key}:requires_explicit_promotional_or_paid_approval")
                 continue
             usable, reason = self.quota.can_use(caps)

@@ -177,8 +177,9 @@ describe("Phase E: Streaming Playback Ordering, Fallback, Six-Clock & Cancellati
     (ctrl as unknown as { enqueueSpeak: (s: string, g: number) => void }).enqueueSpeak("Second sentence.", 0);
     await new Promise((r) => setTimeout(r, 15));
     expect(ttsSpy).toHaveBeenCalledTimes(1);
-    expect(ttsSpy.mock.calls[0]?.[1]).toBe("en-GB");
-    expect(ttsSpy.mock.calls[0]?.[2]).toBe("gemini:Aoede");
+    // Passes empty lang/voice_id so server enforces active canonical provider (Deepgram Jess or Gemini Aoede on rollback)
+    expect(ttsSpy.mock.calls[0]?.[1]).toBe("");
+    expect(ttsSpy.mock.calls[0]?.[2]).toBe("");
 
     // Before audio actually starts playing, firstSpokenResponse MUST still be null
     expect(clock.computeClocks().feedbackSpokenMs).toBeNull();

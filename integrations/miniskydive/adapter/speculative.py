@@ -63,6 +63,11 @@ _CORRECTION_INSTEAD_RE = re.compile(
     re.IGNORECASE,
 )
 
+_MID_UTTERANCE_CORRECTION_RE = re.compile(
+    rf"^\s*(.+?)[,.\s]+{_CORRECTION_PREAMBLE}(?:open|launch|use|switch\s+to|buka|pindah\s+ke|ganti\s+ke)\s+(.+?)(?:\s+instead)?\s*[.!?]*$",
+    re.IGNORECASE,
+)
+
 _WINDOWS_APP_RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\b(?:vs\s*code|visual\s*studio\s*code)\b", re.IGNORECASE), "Visual Studio Code"),
     (re.compile(r"\b(?:google\s+)?chrome\b", re.IGNORECASE), "Google Chrome"),
@@ -183,4 +188,15 @@ def detect_correction(utterance: str) -> CorrectionResult:
             cancelled_target=cancelled_raw,
             replacement=replacement,
         )
+    # Single-utterance self-correction with Nova-3 smart punctuation: "Open Chrome. Actually, no. Open Spotify instead."
+    m3 = _MID_UTTERANCE_CORRECTION_RE.match(text)
+    if m3:
+        prev_cmd = match_speculative_command(m3.group(1).strip())
+        replacement = match_speculative_command(f"open {m3.group(2).strip()}")
+        if replacement is not None:
+            return CorrectionResult(
+                is_correction=True,
+                cancelled_target=prev_cmd.target if prev_cmd else m3.group(1).strip(),
+                replacement=replacement,
+            )
     return CorrectionResult(is_correction=False, cancelled_target="", replacement=None)

@@ -749,6 +749,11 @@ export const desktopBridge = {
     invokeSafe<{
       reachable: boolean;
       daemonVersion: string;
+      voiceProvider?: string;
+      sttProvider?: string;
+      ttsProvider?: string;
+      geminiVoiceStatus?: string;
+      deepgramConnected?: boolean;
       state: string;
       runtimeInitialized: boolean;
       micConnected: boolean;

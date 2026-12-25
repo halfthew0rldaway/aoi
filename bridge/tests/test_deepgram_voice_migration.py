@@ -1,0 +1,323 @@
+"""Comprehensive verification suite for Temporary Gemini Voice Shutdown & Deepgram Voice Migration.
+
+Covers Phases 2, 3, 4, 5, 6, 9, and 11:
+- Reversible provider switch (`deepgram` <-> `gemini`, `jess` <-> `sienna`)
+- Hard Gemini voice disablement (`disabled_temporarily`, zero Gemini HTTP calls or silent fallback)
+- Deepgram Nova-3 transcript reconstruction across pauses (`is_final` + `speech_final` + `UtteranceEnd`)
+- Bounded plain-text Nova-3 keyterm generation
+- Separated STT vs TTS usage accounting in `VoiceUsageLedger`
+- Local wake-word standby guarantee (zero paid Deepgram WS open while idle)
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+from pathlib import Path
+
+import pytest
+
+BRIDGE_DIR = Path(__file__).resolve().parents[1]
+REPO_DIR = BRIDGE_DIR.parent
+for p in (str(BRIDGE_DIR), str(REPO_DIR)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+from deepgram_voice import (
+    DeepgramNova3TranscriptAccumulator,
+    build_deepgram_keyterms,
+    build_deepgram_listen_params,
+    clear_runtime_voice_overrides,
+    get_deepgram_endpointing_ms,
+    get_voice_provider_status,
+    is_deepgram_voice_active,
+    is_gemini_voice_disabled,
+    resolve_deepgram_tts_voice,
+    set_runtime_voice_provider,
+)
+from stt_providers import CloudSttRouter
+from voice_engine import (
+    VoiceTtsUnavailableError,
+    _transcribe_with_gemini,
+    get_canonical_voice_config,
+    stream_active_tts_pcm,
+    stream_gemini_tts_pcm,
+)
+from voice_usage_ledger import VoiceUsageLedger
+
+
+@pytest.fixture(autouse=True)
+def _clean_runtime_overrides():
+    clear_runtime_voice_overrides()
+    yield
+    clear_runtime_voice_overrides()
+
+
+def test_provider_status_switch_and_temporary_gemini_disablement(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FRIDAY_VOICE_PROVIDER", "deepgram")
+    monkeypatch.setenv("FRIDAY_DEEPGRAM_TTS_VOICE", "jess")
+    monkeypatch.setenv("FRIDAY_DEEPGRAM_ENDPOINTING_MS", "350")
+    monkeypatch.setenv("DEEPGRAM_API_KEY", "dg-test-key-never-logged-12345")
+
+    st = get_voice_provider_status()
+    assert st["voice_provider"] == "deepgram"
+    assert st["stt_provider"] == "deepgram_nova3"
+    assert st["tts_provider"] == "deepgram_jess"
+    assert st["gemini_voice_status"] == "disabled_temporarily"
+    assert st["deepgram_tts_model"] == "flux-jess-en"
+    assert st["deepgram_tts_endpoint"] == "/v2/speak"
+    assert st["deepgram_endpointing_ms"] == 350
+    assert st["allow_silent_gemini_fallback"] is False
+    assert is_deepgram_voice_active() is True
+    assert is_gemini_voice_disabled() is True
+
+    # Guardrail: never allow Playground's 10ms endpointing setting
+    monkeypatch.setenv("FRIDAY_DEEPGRAM_ENDPOINTING_MS", "10")
+    assert get_deepgram_endpointing_ms() >= 150
+
+    # Jess <-> Sienna comparison switch without touching dialogue architecture
+    st_sienna = set_runtime_voice_provider(deepgram_voice="sienna", endpointing_ms=420)
+    assert st_sienna["tts_provider"] == "deepgram_sienna"
+    assert st_sienna["deepgram_tts_model"] == "flux-sienna-en"
+    assert st_sienna["deepgram_endpointing_ms"] == 420
+
+    # Canonical config reflects Deepgram Jess/Sienna
+    cfg = get_canonical_voice_config()
+    assert cfg["provider"] == "deepgram"
+    assert cfg["voice_id"] == "deepgram:sienna"
+    assert cfg["gemini_voice_status"] == "disabled_temporarily"
+
+    # Hard Gemini shutdown: direct Gemini TTS & Gemini STT refuse execution immediately!
+    async def _check_blocked() -> None:
+        with pytest.raises(VoiceTtsUnavailableError) as exc_info:
+            await stream_gemini_tts_pcm("Hello from Gemini.")
+        assert exc_info.value.error_code == "gemini_voice_disabled_temporarily"
+
+        gem_stt = await _transcribe_with_gemini(b"RIFF\x00\x00\x00\x00WAVE", "AIzaSyFakeNeverCalled123456")
+        assert gem_stt is None
+
+        # Active TTS entrypoint dispatches cleanly to Deepgram (not Gemini!)
+        stream, meta = await stream_active_tts_pcm("Opening Spotify.", response_id="dg-test-1")
+        out = bytearray()
+        async for ch in stream:
+            out.extend(ch)
+        assert len(out) >= 64
+        assert meta["provider"] == "deepgram"
+        assert meta["voice_id"] == "deepgram:sienna"
+
+    asyncio.run(_check_blocked())
+
+    # CloudSttRouter prioritizes Deepgram Nova-3 and blocks Gemini Flash STT
+    router = CloudSttRouter()
+    chain, skipped = router._ordered_chain(preferred="auto")
+    assert len(chain) >= 1 and chain[0].provider_id == "deepgram_nova3"
+    assert any("gemini_flash:disabled_temporarily" in s for s in skipped)
+
+    # Phase 11 Reversibility: instant rollback to Gemini Aoede without deleting code or keys
+    st_rb = set_runtime_voice_provider(voice_provider="gemini")
+    assert st_rb["voice_provider"] == "gemini"
+    assert st_rb["tts_provider"] == "gemini_aoede"
+    assert st_rb["gemini_voice_status"] == "enabled"
+    assert get_canonical_voice_config()["voice_id"] == "gemini:Aoede"
+
+
+def test_nova3_transcript_accumulator_reconstructs_full_utterance_across_pauses() -> None:
+    acc = DeepgramNova3TranscriptAccumulator()
+
+    # 1. VAD speech started
+    ev0 = acc.feed_message({"type": "SpeechStarted", "timestamp": 0.12, "channel": [0, 1]})
+    assert ev0 is not None and ev0.event_kind == "vad_speech_started"
+
+    # 2. Interim transcript -> NEVER treated as final!
+    ev1 = acc.feed_message(
+        {
+            "type": "Results",
+            "is_final": False,
+            "speech_final": False,
+            "channel": {
+                "alternatives": [
+                    {
+                        "transcript": "open chrome",
+                        "confidence": 0.87,
+                        "words": [{"word": "open", "start": 0.1, "end": 0.3, "confidence": 0.9}],
+                    }
+                ]
+            },
+        }
+    )
+    assert ev1 is not None
+    assert ev1.event_kind == "interim"
+    assert ev1.is_final is False and ev1.speech_final is False
+    assert ev1.full_utterance == ""
+    assert ev1.interim_transcript == "open chrome"
+
+    # 3. First finalized segment while user pauses briefly (is_final=True, speech_final=False)
+    ev2 = acc.feed_message(
+        {
+            "type": "Results",
+            "is_final": True,
+            "speech_final": False,
+            "channel": {
+                "alternatives": [
+                    {
+                        "transcript": "Open Chrome and",
+                        "confidence": 0.96,
+                        "words": [
+                            {"word": "open", "punctuated_word": "Open", "start": 0.1, "end": 0.3, "confidence": 0.97},
+                            {"word": "chrome", "punctuated_word": "Chrome", "start": 0.31, "end": 0.6, "confidence": 0.96},
+                            {"word": "and", "punctuated_word": "and", "start": 0.61, "end": 0.75, "confidence": 0.95},
+                        ],
+                    }
+                ]
+            },
+        }
+    )
+    assert ev2 is not None
+    assert ev2.event_kind == "segment_final"
+    assert ev2.speech_final is False
+    assert ev2.finalized_segments == ["Open Chrome and"]
+
+    # 4. Second segment arrives with speech_final=True -> MUST combine ALL prior finalized segments!
+    ev3 = acc.feed_message(
+        {
+            "type": "Results",
+            "is_final": True,
+            "speech_final": True,
+            "channel": {
+                "alternatives": [
+                    {
+                        "transcript": "search for Alkaline Trio.",
+                        "confidence": 0.94,
+                        "words": [
+                            {"word": "search", "start": 1.1, "end": 1.3, "confidence": 0.94},
+                            {"word": "for", "start": 1.31, "end": 1.4, "confidence": 0.94},
+                            {"word": "alkaline", "start": 1.41, "end": 1.75, "confidence": 0.93},
+                            {"word": "trio", "start": 1.76, "end": 2.0, "confidence": 0.95},
+                        ],
+                    }
+                ]
+            },
+        }
+    )
+    assert ev3 is not None
+    assert ev3.event_kind == "utterance_final"
+    assert ev3.speech_final is True
+    assert ev3.full_utterance == "Open Chrome and search for Alkaline Trio."
+    assert ev3.finalized_segments == ["Open Chrome and", "search for Alkaline Trio."]
+    assert len(ev3.words) == 7
+    assert ev3.confidence is not None and 0.94 <= ev3.confidence <= 0.96
+
+
+def test_bounded_dynamic_keyterms_and_nova3_query_params() -> None:
+    huge_app_list = [f"AppNumber{i}.exe" for i in range(400)]
+    terms = build_deepgram_keyterms(
+        app_names=["Spotify.exe", "Google Chrome", "Visual Studio Code"] + huge_app_list,
+        aliases=["Alkaline Trio", "VS Code", "Deepgram"],
+        max_terms=40,
+    )
+    assert len(terms) <= 40
+    assert "Alkaline Trio" in terms
+    assert "Spotify" in terms
+    assert all(not t.lower().endswith(".exe") for t in terms)
+    assert all(":" not in t for t in terms)  # Nova-3 keyterm prohibits legacy Nova-2 `:weight`
+
+    params = build_deepgram_listen_params(language="en-US", endpointing_ms=350, streaming=True, keyterms=terms[:10])
+    param_dict = dict(params)
+    assert param_dict["model"] == "nova-3"
+    assert param_dict["language"] == "en-US"
+    assert param_dict["interim_results"] == "true"
+    assert param_dict["smart_format"] == "true"
+    assert param_dict["punctuate"] == "true"
+    assert param_dict["vad_events"] == "true"
+    assert param_dict["endpointing"] == "350"
+    assert "keywords" not in param_dict
+    assert sum(1 for k, _ in params if k == "keyterm") == 10
+
+
+def test_separated_stt_and_tts_usage_accounting_in_ledger(tmp_path: Path) -> None:
+    ledger = VoiceUsageLedger(db_path=tmp_path / "token_usage.db")
+
+    # Record Deepgram Flux TTS request (cancelled mid-playback)
+    rid = ledger.record_start(
+        request_id="vreq-dg-001",
+        provider="deepgram",
+        model_id="flux-jess-en",
+        voice_id="deepgram:jess",
+        project_id="02260ee1-9b04-48a3-8e6b-b06bbb4875fb",
+        credential_reference="deepgram:02260ee1-9b0",
+        input_text="Sure thing, opening Spotify right now.",
+        response_id="resp-dg-1",
+    )
+    fin = ledger.finalize_generation(
+        request_id=rid,
+        provider="deepgram",
+        status="interrupted",
+        model_id="flux-jess-en",
+        generated_audio_duration_ms=2400,
+        ttfa_ms=340.0,
+        generation_duration_ms=890.0,
+        billable_characters=38,
+        connection_duration_ms=910.0,
+        provider_request_id="dg-tts-req-1",
+        cancel_reason="user_barge_in",
+    )
+    assert fin["billable_characters"] == 38
+    assert fin["estimated_cost_usd"] is not None and fin["estimated_cost_usd"] > 0
+    ledger.update_playback_metrics(request_id=rid, state="barge_in", played_audio_duration_ms=900, cancel_reason="user_barge_in")
+
+    # Record separated Deepgram Nova-3 STT session
+    stt_res = ledger.record_stt_session(
+        provider="deepgram_nova3",
+        model_id="nova-3",
+        project_id="02260ee1-9b04-48a3-8e6b-b06bbb4875fb",
+        language="en-US",
+        streaming=True,
+        connection_duration_ms=4200.0,
+        audio_duration_ms=3600,
+        transcript_chars=42,
+        first_partial_ms=280.0,
+        latency_ms=4200.0,
+        status="completed",
+        provider_request_id="dg-stt-req-1",
+    )
+    assert stt_res["ok"] is True
+    assert stt_res["confirmed_cost_usd"] is None  # Never falsely marked confirmed invoice
+
+    summary = ledger.summary_and_recent(limit=10)
+    assert summary["daily"]["requests_total"] == 1
+    assert summary["daily"]["billable_characters"] == 38
+    assert summary["daily"]["played_audio_ms"] == 900
+    assert summary["daily"]["discarded_audio_ms"] == 1500
+    assert summary["daily"]["confirmed_cost_usd"] is None
+    assert summary["daily_stt"]["sessions_total"] == 1
+    assert summary["daily_stt"]["audio_duration_ms"] == 3600
+    assert summary["daily_stt"]["connection_duration_ms"] == 4200.0
+    assert summary["daily_stt"]["avg_first_partial_ms"] == 280.0
+    assert summary["daily_stt"]["confirmed_cost_usd"] is None
+
+
+def test_local_daemon_holds_zero_deepgram_connections_during_idle_standby(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FRIDAY_VOICE_PROVIDER", "deepgram")
+    monkeypatch.setenv("DEEPGRAM_API_KEY", "dg-fake-standby-test-key")
+    from integrations.miniskydive.voice.daemon import VoiceDaemonConfig, VoiceDaemonCore
+
+    core = VoiceDaemonCore(VoiceDaemonConfig(wake_enabled=True, mic_enabled=True))
+    h = core.health_dict()
+    assert h["voice_provider"] == "deepgram"
+    assert h["stt_provider"] == "deepgram_nova3"
+    assert h["tts_provider"] == "deepgram_jess"
+    assert h["gemini_voice_status"] == "disabled_temporarily"
+    # Idle standby MUST NOT open a paid Deepgram WebSocket!
+    assert core.deepgram_asr.is_session_active() is False
+    assert core.deepgram_asr.is_connected() is False
+    assert core.deepgram_asr.stats.sessions_opened == 0
+
+
+def test_punctuated_nova3_mid_utterance_correction_detected() -> None:
+    from integrations.miniskydive.adapter.speculative import detect_correction
+
+    res = detect_correction("Open Chrome. Actually, no. Open Spotify instead.")
+    assert res.is_correction is True
+    assert res.cancelled_target == "Google Chrome"
+    assert res.replacement is not None and res.replacement.target == "Spotify"
+

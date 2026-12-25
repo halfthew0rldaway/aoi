@@ -623,6 +623,32 @@ class WebSearchRequest(BaseModel):
     force_refresh: bool = False
 
 
+class VoiceProviderSwitchRequest(BaseModel):
+    voice_provider: str | None = Field(default=None, max_length=32)
+    deepgram_voice: str | None = Field(default=None, max_length=32)
+    endpointing_ms: int | None = Field(default=None, ge=150, le=2000)
+
+
+class VoiceSttUsageReportRequest(BaseModel):
+    provider: str = Field(default="deepgram_nova3", max_length=40)
+    model_id: str = Field(default="nova-3", max_length=60)
+    project_id: str = Field(default="", max_length=80)
+    language: str = Field(default="en-US", max_length=24)
+    streaming: bool = True
+    connection_duration_ms: float = Field(default=0.0, ge=0.0)
+    audio_duration_ms: int = Field(default=0, ge=0)
+    transcript_chars: int = Field(default=0, ge=0)
+    first_partial_ms: float | None = Field(default=None, ge=0.0)
+    latency_ms: float | None = Field(default=None, ge=0.0)
+    status: str = Field(default="completed", max_length=32)
+    error_code: str | None = Field(default=None, max_length=80)
+    provider_request_id: str = Field(default="", max_length=80)
+    session_id: str = Field(default="", max_length=100)
+    conversation_id: str = Field(default="", max_length=100)
+    client_id: str = Field(default="", max_length=100)
+    surface: str = Field(default="desktop_daemon", max_length=40)
+
+
 class WebFetchRequest(BaseModel):
     url: str = Field(min_length=8, max_length=2048)
     force_refresh: bool = False

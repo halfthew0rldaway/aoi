@@ -36,6 +36,7 @@ export const DEFAULT_MINISKYDIVE_FLAGS: MiniSkydiveDesktopFlags = {
 export type NotchInteractionState =
   | "idle"
   | "initializing_mic"
+  | "connecting_provider"
   | "wake_listening"
   | "wake_detected"
   | "listening"
@@ -52,6 +53,7 @@ export type NotchInteractionState =
   | "failed"
   | "mic_unavailable"
   | "asr_unavailable"
+  | "provider_disconnected"
   | "connection_unavailable"
   | "game_mode_paused"
   | "globally_muted";
@@ -113,6 +115,10 @@ export function mapVoiceSnapshotToNotchState(
   switch (st) {
     case "initializing_mic":
       return "initializing_mic";
+    case "connecting_provider":
+      return "connecting_provider";
+    case "provider_disconnected":
+      return "provider_disconnected";
     case "wake_detected":
       return "wake_detected";
     case "listening":

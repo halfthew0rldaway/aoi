@@ -1505,6 +1505,15 @@ class DialogueManager:
             intent_kind=intent_map.get(category, "answer"),
         )
         spoken = composed.spoken_text if composed.speakable else ""
+        try:
+            from voice_engine import get_canonical_voice_config
+
+            vcfg = get_canonical_voice_config()
+            v_provider = str(vcfg.get("provider") or "deepgram")
+            v_name = str(vcfg.get("voice") or "Jess")
+            v_lang = str(vcfg.get("language") or "en-US")
+        except Exception:
+            v_provider, v_name, v_lang = "deepgram", "Jess", "en-US"
         return {
             "response_id": rid,
             "category": category,
@@ -1512,9 +1521,9 @@ class DialogueManager:
             "display_text": display_text,
             "spoken_text": spoken,
             "speakable": bool(spoken),
-            "voice_provider": "gemini",
-            "voice_name": "Aoede",
-            "language": "en-GB",
+            "voice_provider": v_provider,
+            "voice_name": v_name,
+            "language": v_lang,
         }
 
     @classmethod

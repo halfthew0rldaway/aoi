@@ -27,7 +27,7 @@ use std::os::windows::process::CommandExt;
 
 const VOICE_DAEMON_PORT: u16 = 18792;
 const VOICE_DAEMON_BASE: &str = "http://127.0.0.1:18792";
-pub const EXPECTED_DAEMON_VERSION: &str = "2.2.0";
+pub const EXPECTED_DAEMON_VERSION: &str = "2.3.0";
 
 fn is_port_open(port: u16) -> bool {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
@@ -39,6 +39,16 @@ fn is_port_open(port: u16) -> bool {
 pub struct VoiceDaemonHealth {
     pub reachable: bool,
     pub daemon_version: String,
+    #[serde(default)]
+    pub voice_provider: String,
+    #[serde(default)]
+    pub stt_provider: String,
+    #[serde(default)]
+    pub tts_provider: String,
+    #[serde(default)]
+    pub gemini_voice_status: String,
+    #[serde(default)]
+    pub deepgram_connected: bool,
     pub state: String,
     pub runtime_initialized: bool,
     pub mic_connected: bool,
@@ -365,10 +375,11 @@ pub fn probe_windows_active_mic_sessions(game_mode_active: bool) -> VoicePrivacy
     }
 }
 
+#[derive(Clone)]
 pub struct VoiceDaemonBridge {
     client: reqwest::Client,
     sse_running: Arc<AtomicBool>,
-    child: Mutex<Option<Child>>,
+    child: Arc<Mutex<Option<Child>>>,
 }
 
 impl VoiceDaemonBridge {
@@ -381,7 +392,7 @@ impl VoiceDaemonBridge {
         Self {
             client,
             sse_running: Arc::new(AtomicBool::new(false)),
-            child: Mutex::new(None),
+            child: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -689,6 +700,30 @@ impl VoiceDaemonBridge {
                             .and_then(|x| x.as_str())
                             .unwrap_or("legacy")
                             .to_string(),
+                        voice_provider: v
+                            .get("voice_provider")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("deepgram")
+                            .to_string(),
+                        stt_provider: v
+                            .get("stt_provider")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("deepgram_nova3")
+                            .to_string(),
+                        tts_provider: v
+                            .get("tts_provider")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("deepgram_jess")
+                            .to_string(),
+                        gemini_voice_status: v
+                            .get("gemini_voice_status")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("disabled_temporarily")
+                            .to_string(),
+                        deepgram_connected: v
+                            .get("deepgram_connected")
+                            .and_then(|x| x.as_bool())
+                            .unwrap_or(false),
                         state: v.get("state").and_then(|x| x.as_str()).unwrap_or("idle").to_string(),
                         runtime_initialized: v
                             .get("runtime_initialized")
@@ -809,6 +844,7 @@ impl VoiceDaemonBridge {
             | "/control/privacy-pause"
             | "/control/mute"
             | "/control/emergency-stop"
+            | "/control/cancel-tts"
             | "/control/diagnostic-test"
             | "/control/shutdown" => path,
             _ => return Err("Unsupported voice daemon path".to_string()),
@@ -870,6 +906,240 @@ impl VoiceDaemonBridge {
         let bytes = resp.bytes().await.map_err(|e| format!("TTS body error: {e}"))?;
         let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
         Ok(format!("data:{mime};base64,{b64}"))
+    }
+
+    pub async fn stream_tts_pcm(
+        &self,
+        app: AppHandle,
+        stream_id: String,
+        text: String,
+        response_id: String,
+        client_id: String,
+        conversation_id: String,
+        cancel_gen: Arc<std::sync::atomic::AtomicU64>,
+        my_gen: u64,
+    ) -> Result<(), String> {
+        let emit_chunk = |chunk: crate::aoi_client::AoiTtsStreamChunk| {
+            let _ = app.emit("friday-tts-stream-chunk", chunk);
+        };
+        let Some(tok) = Self::load_token() else {
+            emit_chunk(crate::aoi_client::AoiTtsStreamChunk {
+                stream_id,
+                request_id: String::new(),
+                pcm_b64: String::new(),
+                sample_rate: 24000,
+                done: true,
+                cancelled: false,
+                error: Some("Local voice daemon token unavailable".to_string()),
+                voice_id: "deepgram:jess".to_string(),
+                provider: "deepgram".to_string(),
+                model: "flux-jess-en".to_string(),
+                ttfa_ms: None,
+                http_status: None,
+            });
+            return Ok(());
+        };
+        let t0 = std::time::Instant::now();
+        let resp = match self
+            .client
+            .post(format!("{VOICE_DAEMON_BASE}/tts/stream"))
+            .bearer_auth(&tok)
+            .json(&serde_json::json!({
+                "text": text,
+                "response_id": response_id,
+                "conversation_id": conversation_id,
+                "client_id": client_id,
+            }))
+            .timeout(Duration::from_secs(25))
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => {
+                emit_chunk(crate::aoi_client::AoiTtsStreamChunk {
+                    stream_id,
+                    request_id: String::new(),
+                    pcm_b64: String::new(),
+                    sample_rate: 24000,
+                    done: true,
+                    cancelled: false,
+                    error: Some(format!("Deepgram voice daemon unreachable: {e}")),
+                    voice_id: "deepgram:jess".to_string(),
+                    provider: "deepgram".to_string(),
+                    model: "flux-jess-en".to_string(),
+                    ttfa_ms: None,
+                    http_status: None,
+                });
+                return Ok(());
+            }
+        };
+
+        let request_id = resp
+            .headers()
+            .get("X-Friday-Voice-Request-Id")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+
+        if cancel_gen.load(Ordering::SeqCst) != my_gen {
+            drop(resp);
+            let _ = self
+                .post_json(
+                    "/control/cancel-tts",
+                    serde_json::json!({
+                        "request_id": request_id,
+                        "response_id": response_id,
+                        "reason": "cancelled_before_audio",
+                        "played_audio_duration_ms": 0,
+                    }),
+                )
+                .await;
+            emit_chunk(crate::aoi_client::AoiTtsStreamChunk {
+                stream_id,
+                request_id,
+                pcm_b64: String::new(),
+                sample_rate: 24000,
+                done: true,
+                cancelled: true,
+                error: None,
+                voice_id: "deepgram:jess".to_string(),
+                provider: "deepgram".to_string(),
+                model: "flux-jess-en".to_string(),
+                ttfa_ms: None,
+                http_status: None,
+            });
+            return Ok(());
+        }
+
+        let status = resp.status();
+        if !status.is_success() {
+            let code = status.as_u16();
+            let body = resp.text().await.unwrap_or_default();
+            emit_chunk(crate::aoi_client::AoiTtsStreamChunk {
+                stream_id,
+                request_id,
+                pcm_b64: String::new(),
+                sample_rate: 24000,
+                done: true,
+                cancelled: false,
+                error: Some(format!(
+                    "Deepgram TTS unavailable (HTTP {code}): {}",
+                    body.chars().take(140).collect::<String>()
+                )),
+                voice_id: "deepgram:jess".to_string(),
+                provider: "deepgram".to_string(),
+                model: "flux-jess-en".to_string(),
+                ttfa_ms: None,
+                http_status: Some(code),
+            });
+            return Ok(());
+        }
+
+        let sample_rate: u32 = resp
+            .headers()
+            .get("X-Friday-Voice-Sample-Rate")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u32>().ok())
+            .filter(|&sr| sr >= 8000)
+            .unwrap_or(24000);
+        let voice_id = resp
+            .headers()
+            .get("X-Friday-Voice-Id")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("deepgram:jess")
+            .to_string();
+        let provider = resp
+            .headers()
+            .get("X-Friday-Voice-Provider")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("deepgram")
+            .to_string();
+        let model = resp
+            .headers()
+            .get("X-Friday-Voice-Model")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("flux-jess-en")
+            .to_string();
+
+        let mut stream = resp.bytes_stream();
+        let mut first = true;
+        while let Some(item) = stream.next().await {
+            if cancel_gen.load(Ordering::SeqCst) != my_gen {
+                drop(stream);
+                emit_chunk(crate::aoi_client::AoiTtsStreamChunk {
+                    stream_id,
+                    request_id,
+                    pcm_b64: String::new(),
+                    sample_rate,
+                    done: true,
+                    cancelled: true,
+                    error: None,
+                    voice_id,
+                    provider,
+                    model,
+                    ttfa_ms: None,
+                    http_status: None,
+                });
+                return Ok(());
+            }
+            match item {
+                Ok(bytes) if !bytes.is_empty() => {
+                    let ttfa = if first {
+                        first = false;
+                        Some(t0.elapsed().as_millis() as u64)
+                    } else {
+                        None
+                    };
+                    emit_chunk(crate::aoi_client::AoiTtsStreamChunk {
+                        stream_id: stream_id.clone(),
+                        request_id: request_id.clone(),
+                        pcm_b64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                        sample_rate,
+                        done: false,
+                        cancelled: false,
+                        error: None,
+                        voice_id: voice_id.clone(),
+                        provider: provider.clone(),
+                        model: model.clone(),
+                        ttfa_ms: ttfa,
+                        http_status: None,
+                    });
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    emit_chunk(crate::aoi_client::AoiTtsStreamChunk {
+                        stream_id,
+                        request_id,
+                        pcm_b64: String::new(),
+                        sample_rate,
+                        done: true,
+                        cancelled: false,
+                        error: Some(format!("Deepgram audio stream interrupted: {e}")),
+                        voice_id,
+                        provider,
+                        model,
+                        ttfa_ms: None,
+                        http_status: None,
+                    });
+                    return Ok(());
+                }
+            }
+        }
+        emit_chunk(crate::aoi_client::AoiTtsStreamChunk {
+            stream_id,
+            request_id,
+            pcm_b64: String::new(),
+            sample_rate,
+            done: true,
+            cancelled: false,
+            error: None,
+            voice_id,
+            provider,
+            model,
+            ttfa_ms: None,
+            http_status: None,
+        });
+        Ok(())
     }
 
     pub fn start_event_stream(&self, app: AppHandle) {

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 import httpx
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
@@ -41,6 +41,17 @@ from intel_engine import check_resource_guard
 from live_telemetry import _now_wib_iso, _run_cli_path, probe_tailscale_nodes
 from pocketdock_repository import PocketDockRepository
 from runtime_resources import ResourceAdmissionDenied
+from deepgram_voice import (
+    DEEPGRAM_LISTEN_WS_URL,
+    DeepgramNova3TranscriptAccumulator,
+    build_deepgram_keyterms,
+    build_deepgram_listen_params,
+    get_deepgram_api_key,
+    get_deepgram_project_id,
+    get_voice_provider_status,
+    is_deepgram_voice_active,
+    set_runtime_voice_provider,
+)
 from voice_engine import (
     PLAYBACK_COORDINATOR,
     VOICE_CATALOG,
@@ -48,8 +59,10 @@ from voice_engine import (
     VOICE_USAGE_LEDGER,
     VoiceTtsUnavailableError,
     cancel_active_tts,
+    get_active_voice_catalog,
     get_canonical_voice_config,
     get_voice_diagnostics,
+    stream_active_tts_pcm,
     stream_gemini_tts_pcm,
     synthesize_speech_with_meta,
     transcribe_audio,
@@ -745,8 +758,9 @@ def build_router(ctx: AppContext) -> APIRouter:
     async def get_voice_catalog() -> dict[str, Any]:
         return {
             "ok": True,
-            "voices": VOICE_CATALOG,
+            "voices": get_active_voice_catalog(),
             "canonical": get_canonical_voice_config(),
+            "provider_status": get_voice_provider_status(),
         }
 
     @router.get("/api/voice/config")
@@ -754,8 +768,48 @@ def build_router(ctx: AppContext) -> APIRouter:
         return {
             "ok": True,
             "config": get_canonical_voice_config(),
-            "voices": VOICE_CATALOG,
+            "provider_status": get_voice_provider_status(),
+            "voices": get_active_voice_catalog(),
         }
+
+    @router.post("/api/voice/provider")
+    async def post_voice_provider_switch(body: VoiceProviderSwitchRequest) -> dict[str, Any]:
+        try:
+            st = set_runtime_voice_provider(
+                voice_provider=body.voice_provider,
+                deepgram_voice=body.deepgram_voice,
+                endpointing_ms=body.endpointing_ms,
+            )
+            return {
+                "ok": True,
+                "provider_status": st,
+                "config": get_canonical_voice_config(),
+                "voices": get_active_voice_catalog(),
+            }
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/api/voice/stt/usage")
+    async def post_voice_stt_usage(body: VoiceSttUsageReportRequest) -> dict[str, Any]:
+        return VOICE_USAGE_LEDGER.record_stt_session(
+            provider=body.provider,
+            model_id=body.model_id,
+            project_id=body.project_id or get_deepgram_project_id(),
+            language=body.language,
+            streaming=body.streaming,
+            connection_duration_ms=body.connection_duration_ms,
+            audio_duration_ms=body.audio_duration_ms,
+            transcript_chars=body.transcript_chars,
+            first_partial_ms=body.first_partial_ms,
+            latency_ms=body.latency_ms,
+            status=body.status,
+            error_code=body.error_code,
+            provider_request_id=body.provider_request_id,
+            session_id=body.session_id,
+            conversation_id=body.conversation_id,
+            client_id=body.client_id,
+            surface=body.surface,
+        )
 
     @router.get("/api/voice/diagnostics")
     async def get_voice_resource_diagnostics() -> dict[str, Any]:
@@ -1020,8 +1074,9 @@ def build_router(ctx: AppContext) -> APIRouter:
     @router.post("/api/voice/tts/stream")
     async def post_voice_tts_stream(request: Request, body: VoiceTtsRequest) -> Response:
         try:
-            pcm_stream, meta = await stream_gemini_tts_pcm(
+            pcm_stream, meta = await stream_active_tts_pcm(
                 body.text,
+                voice_id=body.voice_id,
                 response_id=body.response_id,
                 conversation_id=body.conversation_id,
                 turn_id=body.turn_id,
@@ -1072,6 +1127,210 @@ def build_router(ctx: AppContext) -> APIRouter:
 
         router_inst = CloudSttRouter()
         return {"ok": True, "providers": router_inst.list_capabilities()}
+
+    @router.websocket("/api/voice/stt/stream")
+    async def ws_voice_stt_stream(
+        websocket: WebSocket,
+        lang: str = Query(default="en-US"),
+        endpointing: int = Query(default=350, ge=150, le=2000),
+        hotwords: str = Query(default=""),
+        client_id: str = Query(default="web_app"),
+    ) -> None:
+        """Real-time Deepgram Nova-3 WebSocket proxy for Web/Desktop clients (keeps API key server-side)."""
+        await websocket.accept()
+        dg_key = get_deepgram_api_key()
+        if not dg_key:
+            await websocket.send_json({"type": "error", "code": "deepgram_not_configured", "message": "Deepgram API key not configured."})
+            await websocket.close(code=1011)
+            return
+
+        import urllib.parse as _up
+        import websockets as _ws_lib
+
+        terms = build_deepgram_keyterms(hotwords_csv=hotwords)
+        params = build_deepgram_listen_params(
+            language=lang,
+            endpointing_ms=endpointing,
+            streaming=True,
+            keyterms=terms,
+        )
+        dg_url = f"{DEEPGRAM_LISTEN_WS_URL}?{_up.urlencode(params)}"
+        await websocket.send_json(
+            {
+                "type": "connecting_provider",
+                "provider": "deepgram_nova3",
+                "model": "nova-3",
+                "endpointing_ms": endpointing,
+                "keyterms_count": len(terms),
+            }
+        )
+        t_start = time.perf_counter()
+        first_partial_ms: float | None = None
+        acc = DeepgramNova3TranscriptAccumulator()
+        dg_req_id = ""
+        audio_bytes_sent = 0
+        final_chars = 0
+        session_status = "completed"
+        err_code: str | None = None
+
+        try:
+            async with _ws_lib.connect(
+                dg_url,
+                additional_headers={"Authorization": f"Token {dg_key}"},
+                open_timeout=8.0,
+                ping_interval=10.0,
+            ) as dg_ws:
+                await websocket.send_json({"type": "listening", "provider": "deepgram_nova3", "model": "nova-3"})
+
+                async def _pump_client_to_dg() -> None:
+                    nonlocal audio_bytes_sent, session_status
+                    try:
+                        while True:
+                            msg = await websocket.receive()
+                            if msg["type"] == "websocket.disconnect":
+                                session_status = "cancelled"
+                                break
+                            if msg.get("bytes"):
+                                chunk = msg["bytes"]
+                                audio_bytes_sent += len(chunk)
+                                await dg_ws.send(chunk)
+                            elif msg.get("text"):
+                                try:
+                                    ctrl = json.loads(msg["text"])
+                                except json.JSONDecodeError:
+                                    ctrl = {}
+                                ctype = str(ctrl.get("type") or "").lower()
+                                if ctype in {"finalize", "stop", "close"}:
+                                    await dg_ws.send(json.dumps({"type": "CloseStream"}))
+                                    break
+                                if ctype == "keepalive":
+                                    await dg_ws.send(json.dumps({"type": "KeepAlive"}))
+                    except WebSocketDisconnect:
+                        session_status = "cancelled"
+                    except Exception:
+                        pass
+                    finally:
+                        try:
+                            await dg_ws.send(json.dumps({"type": "CloseStream"}))
+                        except Exception:
+                            pass
+
+                async def _pump_dg_to_client() -> None:
+                    nonlocal first_partial_ms, dg_req_id, final_chars
+                    try:
+                        async for raw in dg_ws:
+                            if not isinstance(raw, str):
+                                continue
+                            try:
+                                obj = json.loads(raw)
+                            except json.JSONDecodeError:
+                                continue
+                            upd = acc.feed_message(obj)
+                            if upd is None:
+                                continue
+                            if upd.event_kind == "metadata":
+                                dg_req_id = str(upd.provider_metadata.get("request_id") or dg_req_id)
+                                continue
+                            if upd.event_kind == "vad_speech_started":
+                                await websocket.send_json({"type": "speech_started", "provider": "deepgram_nova3"})
+                                continue
+                            if first_partial_ms is None and upd.raw_transcript:
+                                first_partial_ms = round((time.perf_counter() - t_start) * 1000.0, 1)
+                            if upd.event_kind == "utterance_final":
+                                final_chars += len(upd.full_utterance)
+                                await websocket.send_json(
+                                    {
+                                        "type": "final_transcription",
+                                        "provider": "deepgram_nova3",
+                                        "model": "nova-3",
+                                        "text": upd.full_utterance,
+                                        "raw_transcript": upd.raw_transcript,
+                                        "finalized_segments": upd.finalized_segments,
+                                        "speech_final": True,
+                                        "confidence": upd.confidence,
+                                        "words": upd.words,
+                                        "provider_metadata": upd.provider_metadata,
+                                    }
+                                )
+                            else:
+                                await websocket.send_json(
+                                    {
+                                        "type": "partial_transcription",
+                                        "provider": "deepgram_nova3",
+                                        "model": "nova-3",
+                                        "text": upd.raw_transcript,
+                                        "raw_transcript": upd.raw_transcript,
+                                        "interim_transcript": upd.interim_transcript,
+                                        "finalized_segments": upd.finalized_segments,
+                                        "is_final_segment": upd.is_final,
+                                        "speech_final": False,
+                                        "confidence": upd.confidence,
+                                        "words": upd.words,
+                                    }
+                                )
+                    except Exception:
+                        pass
+
+                t_in = asyncio.create_task(_pump_client_to_dg())
+                t_out = asyncio.create_task(_pump_dg_to_client())
+                await asyncio.wait({t_in, t_out}, return_when=asyncio.ALL_COMPLETED)
+                flushed = acc.flush_pending()
+                if flushed and flushed.full_utterance:
+                    final_chars += len(flushed.full_utterance)
+                    try:
+                        await websocket.send_json(
+                            {
+                                "type": "final_transcription",
+                                "provider": "deepgram_nova3",
+                                "model": "nova-3",
+                                "text": flushed.full_utterance,
+                                "raw_transcript": flushed.raw_transcript,
+                                "finalized_segments": flushed.finalized_segments,
+                                "speech_final": True,
+                                "confidence": flushed.confidence,
+                                "words": flushed.words,
+                                "provider_metadata": flushed.provider_metadata,
+                            }
+                        )
+                    except Exception:
+                        pass
+        except Exception as exc:
+            session_status = "error"
+            err_code = type(exc).__name__
+            try:
+                await websocket.send_json(
+                    {
+                        "type": "provider_disconnected",
+                        "provider": "deepgram_nova3",
+                        "error": f"Deepgram Nova-3 connection error ({type(exc).__name__})",
+                    }
+                )
+            except Exception:
+                pass
+        finally:
+            conn_ms = round((time.perf_counter() - t_start) * 1000.0, 1)
+            audio_ms = int(round((audio_bytes_sent / 32000.0) * 1000.0))
+            VOICE_USAGE_LEDGER.record_stt_session(
+                provider="deepgram_nova3",
+                model_id="nova-3",
+                project_id=get_deepgram_project_id(),
+                language=lang,
+                streaming=True,
+                connection_duration_ms=conn_ms,
+                audio_duration_ms=audio_ms,
+                transcript_chars=final_chars,
+                first_partial_ms=first_partial_ms,
+                latency_ms=conn_ms,
+                status=session_status,
+                error_code=err_code,
+                provider_request_id=dg_req_id,
+                client_id=client_id,
+                surface="web_ws_stt",
+            )
+            try:
+                await websocket.close()
+            except Exception:
+                pass
 
     @router.post("/api/voice/stt")
     async def post_voice_stt(

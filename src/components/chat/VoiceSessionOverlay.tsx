@@ -99,17 +99,21 @@ export function VoiceSessionOverlay({
         ? "speaking"
         : "idle";
 
-  const statusCopy = voice.isTranscribing
-    ? "Transcribing speech..."
-    : phase === "listening"
-      ? "Listening to you..."
-      : phase === "thinking"
-        ? "Friday is thinking..."
-        : phase === "speaking"
-          ? "Friday is speaking..."
-          : voice.sttSupported
-            ? "Tap the orb or microphone to talk"
-            : "Voice input unavailable — type below to hear Friday";
+  const statusCopy = voice.providerDisconnected
+    ? "Voice provider disconnected — tap to retry"
+    : voice.connectingProvider
+      ? "Connecting to Deepgram..."
+      : voice.isTranscribing
+        ? "Transcribing speech..."
+        : phase === "listening"
+          ? "Listening to you..."
+          : phase === "thinking"
+            ? "Friday is thinking..."
+            : phase === "speaking"
+              ? "Friday is speaking..."
+              : voice.sttSupported
+                ? "Tap the orb or microphone to talk"
+                : "Voice input unavailable — type below to hear Friday";
 
   const cycleLang = () => {
     const order: VoiceLanguage[] = ["en-GB", "en-US", "auto", "id-ID"];
@@ -201,10 +205,17 @@ export function VoiceSessionOverlay({
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           <div
-            aria-label="Locked Friday Voice"
+            aria-label="Active Friday Voice"
+            title={`Provider: ${voice.ttsBackend} · STT: ${voice.sttProvider} · Gemini voice: ${voice.geminiVoiceStatus}`}
             className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 text-xs font-medium text-[var(--text-secondary)]"
           >
-            <span className="font-mono text-[11px] text-[var(--accent-soft)]">Aoede · UK</span>
+            <span className="font-mono text-[11px] text-[var(--accent-soft)]">
+              {voice.ttsBackend === "deepgram"
+                ? voice.activeVoiceLabel.includes("Sienna")
+                  ? "Sienna · DG"
+                  : "Jess · DG"
+                : "Aoede · UK"}
+            </span>
           </div>
 
           <button

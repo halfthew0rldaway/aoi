@@ -156,13 +156,30 @@ def compute_voice_estimated_cost(
     output_audio_tokens: int | None,
     cache_hit: bool,
     pricing_override: dict[str, dict[str, float]] | None = None,
+    provider: str = "gemini",
+    billable_characters: int | None = None,
 ) -> tuple[float | None, str]:
-    """Compute estimated cost ONLY from explicitly configured rates or cache hits.
+    """Compute estimated cost ONLY from explicitly configured rates, published Deepgram rates, or cache hits.
 
     Never fabricates dollar figures when provider pricing is unknown/unconfigured.
+    Never treats estimated costs as provider-confirmed invoiced billing.
     """
     if cache_hit:
         return 0.0, "cached_zero_api"
+    prov = (provider or "gemini").strip().lower()
+    if prov == "deepgram":
+        chars = int(billable_characters or 0)
+        if chars <= 0:
+            return None, "unavailable"
+        # Deepgram Flux/Aura-2 Pay-As-You-Go published estimate ($0.030 per 1,000 characters), overridable via env
+        rate_per_1k = _float_or_none(os.getenv("FRIDAY_DEEPGRAM_TTS_USD_PER_1K_CHARS"))
+        if rate_per_1k is None:
+            rate_per_1k = 0.030
+            status = "estimated_from_published_deepgram_rates"
+        else:
+            status = "estimated_from_configured_rates"
+        return round((chars / 1000.0) * rate_per_1k, 6), status
+
     if input_tokens is None and output_audio_tokens is None:
         return None, "unavailable"
     rates_map = pricing_override if pricing_override is not None else _load_voice_pricing()
@@ -173,6 +190,28 @@ def compute_voice_estimated_cost(
     out_tok = output_audio_tokens or 0
     est = ((in_tok * rates["input_per_1m"]) + (out_tok * rates["output_audio_per_1m"])) / 1_000_000.0
     return round(est, 6), "estimated_from_configured_rates"
+
+
+def compute_deepgram_stt_estimated_cost(
+    *,
+    model_id: str,
+    audio_duration_ms: int,
+    streaming: bool = True,
+) -> tuple[float | None, str]:
+    """Estimate Deepgram Nova-3 STT cost from measured audio duration (strictly estimated, never invoiced)."""
+    if audio_duration_ms <= 0:
+        return 0.0, "zero_audio_duration"
+    env_rate = _float_or_none(os.getenv("FRIDAY_DEEPGRAM_STT_USD_PER_MIN"))
+    if env_rate is not None:
+        rate_per_min = env_rate
+        status = "estimated_from_configured_rates"
+    else:
+        # Deepgram Nova-3 published Pay-As-You-Go estimates: streaming ~$0.0077/min, batch ~$0.0043/min
+        low_m = (model_id or "nova-3").lower()
+        rate_per_min = 0.0077 if (streaming and "nova-3" in low_m) else 0.0043
+        status = "estimated_from_published_deepgram_rates"
+    minutes = audio_duration_ms / 60_000.0
+    return round(minutes * rate_per_min, 6), status
 
 
 def sanitize_input_preview(text: str, max_len: int = 200) -> str:
@@ -273,8 +312,51 @@ class VoiceUsageLedger:
                     CREATE INDEX IF NOT EXISTS idx_voice_usage_response ON voice_tts_usage_events(response_id);
                     CREATE INDEX IF NOT EXISTS idx_voice_usage_model ON voice_tts_usage_events(model_id);
                     CREATE INDEX IF NOT EXISTS idx_voice_usage_project ON voice_tts_usage_events(project_id);
+
+                    CREATE TABLE IF NOT EXISTS voice_stt_usage_events (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        request_id TEXT UNIQUE NOT NULL,
+                        session_id TEXT,
+                        conversation_id TEXT,
+                        client_id TEXT,
+                        surface TEXT,
+                        provider TEXT NOT NULL DEFAULT 'deepgram_nova3',
+                        project_id TEXT,
+                        model_id TEXT NOT NULL DEFAULT 'nova-3',
+                        language TEXT NOT NULL DEFAULT 'en-US',
+                        streaming INTEGER NOT NULL DEFAULT 1,
+                        connection_duration_ms REAL NOT NULL DEFAULT 0.0,
+                        audio_duration_ms INTEGER NOT NULL DEFAULT 0,
+                        transcript_chars INTEGER NOT NULL DEFAULT 0,
+                        first_partial_ms REAL,
+                        latency_ms REAL,
+                        request_status TEXT NOT NULL DEFAULT 'completed',
+                        error_code TEXT,
+                        provider_request_id TEXT,
+                        estimated_cost_usd REAL,
+                        confirmed_cost_usd REAL,
+                        cost_status TEXT NOT NULL DEFAULT 'unavailable',
+                        usage_source TEXT NOT NULL DEFAULT 'provider_reported',
+                        date_wib TEXT NOT NULL,
+                        created_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_voice_stt_date ON voice_stt_usage_events(date_wib);
+                    CREATE INDEX IF NOT EXISTS idx_voice_stt_provider ON voice_stt_usage_events(provider);
+                    CREATE INDEX IF NOT EXISTS idx_voice_stt_project ON voice_stt_usage_events(project_id);
                     """
                 )
+                # Safe additive columns on existing voice_tts_usage_events table
+                existing_cols = {
+                    str(r["name"])
+                    for r in conn.execute("PRAGMA table_info(voice_tts_usage_events)").fetchall()
+                }
+                for col_name, col_def in (
+                    ("billable_characters", "INTEGER NOT NULL DEFAULT 0"),
+                    ("connection_duration_ms", "REAL"),
+                    ("provider_request_id", "TEXT"),
+                ):
+                    if col_name not in existing_cols:
+                        conn.execute(f"ALTER TABLE voice_tts_usage_events ADD COLUMN {col_name} {col_def}")
                 conn.commit()
                 self._schema_ready = True
             finally:
@@ -418,8 +500,12 @@ class VoiceUsageLedger:
         usage_metadata: dict[str, Any] | None = None,
         cancel_reason: str | None = None,
         pricing_override: dict[str, dict[str, float]] | None = None,
+        billable_characters: int | None = None,
+        connection_duration_ms: float | None = None,
+        provider_request_id: str | None = None,
+        provider: str | None = None,
     ) -> dict[str, Any]:
-        """Finalize generation metrics while faithfully preserving provider usageMetadata even on cancel."""
+        """Finalize generation metrics while faithfully preserving provider usage metadata even on cancel."""
         self.ensure_schema()
         now_iso = _utc_iso_now()
         parsed = extract_gemini_tts_usage(usage_metadata)
@@ -429,32 +515,38 @@ class VoiceUsageLedger:
         )
         is_cancelled = status in {"interrupted", "cancelled"}
 
-        if has_provider_tokens:
-            usage_source = "provider_partial_before_cancel" if is_cancelled else "provider_reported"
-        elif generated_audio_duration_ms > 0:
-            # Conservative audio-token estimate (~25 audio tokens/sec = 1 token per 40ms PCM) ONLY marked as estimated!
-            parsed["output_audio_token_count"] = max(1, int(round(generated_audio_duration_ms / 40.0)))
-            usage_source = "estimated"
-        else:
-            usage_source = "unavailable"
-
         with self._lock:
             conn = self._connect()
             try:
                 row = conn.execute(
-                    "SELECT model_id, played_audio_duration_ms, input_char_count FROM voice_tts_usage_events WHERE request_id = ?",
+                    "SELECT provider, model_id, played_audio_duration_ms, input_char_count FROM voice_tts_usage_events WHERE request_id = ?",
                     (request_id,),
                 ).fetchone()
+                eff_provider = (provider or (str(row["provider"]) if row else "gemini")).strip().lower()
                 eff_model = model_id or (str(row["model_id"]) if row else "gemini-3.8-flash-lite-tts")
                 played_ms = int(row["played_audio_duration_ms"]) if row else 0
-                if not has_provider_tokens and usage_source == "estimated" and row:
-                    chars = int(row["input_char_count"] or 0)
-                    if chars > 0:
-                        parsed["input_text_token_count"] = max(1, int(round(chars / 4.0)))
+                raw_chars = int(row["input_char_count"] or 0) if row else 0
+                eff_billable_chars = (
+                    int(billable_characters)
+                    if billable_characters is not None
+                    else (raw_chars if eff_provider == "deepgram" else 0)
+                )
+
+                if eff_provider == "deepgram":
+                    usage_source = "provider_partial_before_cancel" if is_cancelled else "provider_reported"
+                elif has_provider_tokens:
+                    usage_source = "provider_partial_before_cancel" if is_cancelled else "provider_reported"
+                elif generated_audio_duration_ms > 0:
+                    parsed["output_audio_token_count"] = max(1, int(round(generated_audio_duration_ms / 40.0)))
+                    usage_source = "estimated"
+                    if raw_chars > 0:
+                        parsed["input_text_token_count"] = max(1, int(round(raw_chars / 4.0)))
                         parsed["input_token_count"] = parsed["input_text_token_count"]
                         parsed["total_token_count"] = (parsed["input_token_count"] or 0) + (
                             parsed["output_audio_token_count"] or 0
                         )
+                else:
+                    usage_source = "unavailable"
 
                 gen_ms = max(0, int(generated_audio_duration_ms))
                 discarded_ms = max(0, gen_ms - played_ms) if is_cancelled else 0
@@ -464,17 +556,23 @@ class VoiceUsageLedger:
                     output_audio_tokens=parsed["output_audio_token_count"],
                     cache_hit=False,
                     pricing_override=pricing_override,
+                    provider=eff_provider,
+                    billable_characters=eff_billable_chars,
                 )
                 meta_json = json.dumps(usage_metadata, ensure_ascii=False) if isinstance(usage_metadata, dict) else None
 
                 conn.execute(
                     """
                     UPDATE voice_tts_usage_events
-                    SET model_id = ?,
+                    SET provider = ?,
+                        model_id = ?,
                         input_token_count = COALESCE(?, input_token_count),
                         input_text_token_count = COALESCE(?, input_text_token_count),
                         output_audio_token_count = COALESCE(?, output_audio_token_count),
                         total_token_count = COALESCE(?, total_token_count),
+                        billable_characters = MAX(billable_characters, ?),
+                        connection_duration_ms = COALESCE(?, connection_duration_ms),
+                        provider_request_id = COALESCE(?, provider_request_id),
                         usage_source = ?,
                         usage_metadata_json = COALESCE(?, usage_metadata_json),
                         generation_finished_at = ?,
@@ -491,11 +589,15 @@ class VoiceUsageLedger:
                     WHERE request_id = ?
                     """,
                     (
+                        eff_provider,
                         eff_model,
                         parsed["input_token_count"],
                         parsed["input_text_token_count"],
                         parsed["output_audio_token_count"],
                         parsed["total_token_count"],
+                        eff_billable_chars,
+                        connection_duration_ms,
+                        provider_request_id,
                         usage_source,
                         meta_json,
                         now_iso,
@@ -518,13 +620,104 @@ class VoiceUsageLedger:
 
         return {
             "request_id": request_id,
+            "provider": eff_provider,
             "status": status,
             "usage_source": usage_source,
             "input_token_count": parsed["input_token_count"],
             "output_audio_token_count": parsed["output_audio_token_count"],
+            "billable_characters": eff_billable_chars,
             "generated_audio_duration_ms": generated_audio_duration_ms,
             "estimated_cost_usd": est_cost,
             "cost_status": cost_status,
+        }
+
+    def record_stt_session(
+        self,
+        *,
+        provider: str = "deepgram_nova3",
+        model_id: str = "nova-3",
+        project_id: str = "",
+        language: str = "en-US",
+        streaming: bool = True,
+        connection_duration_ms: float = 0.0,
+        audio_duration_ms: int = 0,
+        transcript_chars: int = 0,
+        first_partial_ms: float | None = None,
+        latency_ms: float | None = None,
+        status: str = "completed",
+        error_code: str | None = None,
+        provider_request_id: str = "",
+        session_id: str = "",
+        conversation_id: str = "",
+        client_id: str = "",
+        surface: str = "",
+    ) -> dict[str, Any]:
+        """Record a separated STT session/request (strictly separate from TTS consumption)."""
+        self.ensure_schema()
+        req_id = f"vstt-{uuid.uuid4().hex[:10]}"
+        now_iso = _utc_iso_now()
+        today = _today_wib()
+        aud_ms = max(0, int(audio_duration_ms))
+        conn_ms = max(0.0, float(connection_duration_ms))
+        est_cost, cost_status = (
+            compute_deepgram_stt_estimated_cost(model_id=model_id, audio_duration_ms=aud_ms, streaming=streaming)
+            if "deepgram" in (provider or "").lower()
+            else (None, "unpriced_provider")
+        )
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO voice_stt_usage_events (
+                        request_id, session_id, conversation_id, client_id, surface,
+                        provider, project_id, model_id, language, streaming,
+                        connection_duration_ms, audio_duration_ms, transcript_chars,
+                        first_partial_ms, latency_ms, request_status, error_code,
+                        provider_request_id, estimated_cost_usd, confirmed_cost_usd,
+                        cost_status, usage_source, date_wib, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)
+                    """,
+                    (
+                        req_id,
+                        session_id or None,
+                        conversation_id or None,
+                        client_id or None,
+                        surface or None,
+                        provider,
+                        project_id or None,
+                        model_id,
+                        language,
+                        1 if streaming else 0,
+                        round(conn_ms, 1),
+                        aud_ms,
+                        max(0, int(transcript_chars)),
+                        first_partial_ms,
+                        latency_ms,
+                        status,
+                        error_code or None,
+                        provider_request_id or None,
+                        est_cost,
+                        cost_status,
+                        "provider_reported" if provider_request_id else "client_measured",
+                        today,
+                        now_iso,
+                    ),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+        return {
+            "ok": True,
+            "request_id": req_id,
+            "provider": provider,
+            "model_id": model_id,
+            "audio_duration_ms": aud_ms,
+            "connection_duration_ms": round(conn_ms, 1),
+            "estimated_cost_usd": est_cost,
+            "confirmed_cost_usd": None,
+            "cost_status": cost_status,
+            "status": status,
         }
 
     def update_playback_metrics(
@@ -661,6 +854,9 @@ class VoiceUsageLedger:
             "credential_reference": row["credential_reference"],
             "input_text": row["input_text"],
             "input_char_count": int(row["input_char_count"] or 0),
+            "billable_characters": int(row["billable_characters"] or 0) if "billable_characters" in row.keys() else 0,
+            "connection_duration_ms": row["connection_duration_ms"] if "connection_duration_ms" in row.keys() else None,
+            "provider_request_id": row["provider_request_id"] if "provider_request_id" in row.keys() else None,
             "input_token_count": row["input_token_count"],
             "input_text_token_count": row["input_text_token_count"],
             "output_audio_token_count": row["output_audio_token_count"],
@@ -705,6 +901,14 @@ class VoiceUsageLedger:
                     "SELECT * FROM voice_tts_usage_events ORDER BY id DESC LIMIT ?",
                     (lim,),
                 ).fetchall()
+                stt_rows = conn.execute(
+                    "SELECT * FROM voice_stt_usage_events WHERE date_wib = ? ORDER BY id DESC",
+                    (day,),
+                ).fetchall()
+                recent_stt_rows = conn.execute(
+                    "SELECT * FROM voice_stt_usage_events ORDER BY id DESC LIMIT ?",
+                    (lim,),
+                ).fetchall()
             finally:
                 conn.close()
 
@@ -717,9 +921,22 @@ class VoiceUsageLedger:
         input_tokens = sum(int(r["input_token_count"] or 0) for r in rows)
         input_text_tokens = sum(int(r["input_text_token_count"] or 0) for r in rows)
         output_audio_tokens = sum(int(r["output_audio_token_count"] or 0) for r in rows)
+        billable_chars_sum = sum(
+            int(r["billable_characters"] or 0) if "billable_characters" in r.keys() else 0 for r in rows
+        )
         gen_ms_sum = sum(int(r["generated_audio_duration_ms"] or 0) for r in rows)
         played_ms_sum = sum(int(r["played_audio_duration_ms"] or 0) for r in rows)
         discarded_ms_sum = sum(int(r["discarded_audio_duration_ms"] or 0) for r in rows)
+
+        # Separated STT rollup
+        stt_total = len(stt_rows)
+        stt_cancelled = sum(1 for r in stt_rows if r["request_status"] in {"cancelled", "interrupted"})
+        stt_errors = sum(1 for r in stt_rows if r["request_status"] == "error")
+        stt_conn_ms = round(sum(float(r["connection_duration_ms"] or 0.0) for r in stt_rows), 1)
+        stt_audio_ms = sum(int(r["audio_duration_ms"] or 0) for r in stt_rows)
+        stt_first_partials = [float(r["first_partial_ms"]) for r in stt_rows if r["first_partial_ms"] is not None]
+        stt_latencies = [float(r["latency_ms"]) for r in stt_rows if r["latency_ms"] is not None]
+        stt_est_costs = [float(r["estimated_cost_usd"]) for r in stt_rows if r["estimated_cost_usd"] is not None]
 
         ttfa_vals = [float(r["ttfa_ms"]) for r in rows if r["ttfa_ms"] is not None and not r["cache_hit"]]
         gen_dur_vals = [
@@ -799,6 +1016,7 @@ class VoiceUsageLedger:
                 "input_tokens": input_tokens,
                 "input_text_tokens": input_text_tokens,
                 "output_audio_tokens": output_audio_tokens,
+                "billable_characters": billable_chars_sum,
                 "generated_audio_ms": gen_ms_sum,
                 "played_audio_ms": played_ms_sum,
                 "discarded_audio_ms": discarded_ms_sum,
@@ -811,15 +1029,28 @@ class VoiceUsageLedger:
                     "All requests served from local cache ($0 API)."
                     if total_reqs > 0 and api_reqs == 0
                     else (
-                        "Provider token counts recorded; configure FRIDAY_VOICE_PRICING_JSON for USD estimates."
+                        "Provider usage recorded; configure FRIDAY_VOICE_PRICING_JSON for USD estimates."
                         if unpriced_api > 0
-                        else "Estimated from configured rates (not provider-invoiced billing)."
+                        else "Estimated from published/configured rates (not provider-invoiced billing)."
                     )
                 ),
+            },
+            "daily_stt": {
+                "sessions_total": stt_total,
+                "cancelled_sessions": stt_cancelled,
+                "error_sessions": stt_errors,
+                "connection_duration_ms": stt_conn_ms,
+                "audio_duration_ms": stt_audio_ms,
+                "avg_first_partial_ms": round(sum(stt_first_partials) / len(stt_first_partials), 1) if stt_first_partials else None,
+                "avg_latency_ms": round(sum(stt_latencies) / len(stt_latencies), 1) if stt_latencies else None,
+                "estimated_cost_usd": round(sum(stt_est_costs), 6) if stt_est_costs else (0.0 if stt_total == 0 else None),
+                "confirmed_cost_usd": None,
+                "cost_note": "Estimated from measured audio duration (not provider-invoiced billing).",
             },
             "by_model": list(by_model.values()),
             "by_project": list(by_project.values()),
             "recent_requests": [self._format_row(r) for r in recent_rows],
+            "recent_stt_sessions": [dict(r) for r in recent_stt_rows],
         }
 
 

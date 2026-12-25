@@ -43,6 +43,7 @@ from ..adapter.speculative import (
     match_speculative_command,
 )
 from .asr_engine import SherpaOnnxStreamingEnglishASR
+from .deepgram_asr import DeepgramNova3DaemonASR
 from .kws_engine import DEFAULT_KWS_MODEL_DIR, SAMPLE_RATE, SherpaOnnxWakeWordEngine, default_wake_phrases
 from .tts_engine import LocalEnglishTTSEngine
 
@@ -51,7 +52,7 @@ _RUNTIME_DIR = Path(__file__).resolve().parents[1] / ".runtime"
 TOKEN_FILE = _RUNTIME_DIR / "voice_token"
 DEFAULT_PORT = 18792
 FRAME_SAMPLES = 512  # 32ms @ 16kHz
-DAEMON_PROTOCOL_VERSION = "2.2.0"
+DAEMON_PROTOCOL_VERSION = "2.3.0"
 
 
 def load_or_create_token() -> str:
@@ -235,8 +236,9 @@ class VoiceDaemonConfig:
     barge_in_enabled: bool = True
     silence_timeout_s: float = 6.5
     listen_timeout_s: float = 24.0
-    voice_id: str = "gemini:Aoede"
+    voice_id: str = "deepgram:jess"
     voice_rate: float = 1.0
+    endpointing_ms: int = 350
     kws_model_dir: str = str(DEFAULT_KWS_MODEL_DIR)
 
 
@@ -272,6 +274,12 @@ class VoiceDaemonCore:
             mic_enabled=self.cfg.mic_enabled,
         )
         self.asr = SherpaOnnxStreamingEnglishASR()
+        self.deepgram_asr = DeepgramNova3DaemonASR(
+            on_event=self._on_deepgram_asr_event,
+            endpointing_ms=self.cfg.endpointing_ms,
+        )
+        self._using_deepgram_session = False
+        self._dg_fallback_active = False
         self.tts = LocalEnglishTTSEngine(default_voice=self.cfg.voice_id)
 
         self._lock = threading.Lock()
@@ -732,8 +740,11 @@ class VoiceDaemonCore:
             elapsed_speak = now_perf - self._speaking_started_at
             # During brief wake or short task acknowledgements ("Hmm? Yeah?", "Sure!", "On it."),
             # keep ASR continuously hot after a 120ms onset settle while filtering self-echo text
-            # and suppressing KWS so Friday's Aoede voice never retriggers itself or blocks the user!
+            # and suppressing KWS so Friday's voice never retriggers itself or blocks the user!
             if self._speaking_mode in ("wake_ack", "short_ack") and elapsed_speak >= 0.12:
+                if self._using_deepgram_session and self.deepgram_asr.is_session_active():
+                    self.deepgram_asr.feed_float32(samples, sample_rate=SAMPLE_RATE)
+                    return events
                 asr_ev = self.asr.feed_float32(samples, sample_rate=SAMPLE_RATE)
                 if asr_ev is not None and asr_ev.text.strip():
                     if self._is_self_echo_transcript(asr_ev.text, now_perf):
@@ -805,10 +816,17 @@ class VoiceDaemonCore:
             if (not self._executing and not self._speaking and silent_for >= self.cfg.silence_timeout_s) or (
                 hard_elapsed >= self.cfg.listen_timeout_s and not self._executing
             ):
-                fin = self.asr.finalize()
-                if fin and fin.text:
-                    self._handle_final_asr(fin, events, keep_session=False)
+                if self._using_deepgram_session and self.deepgram_asr.is_session_active():
+                    self.deepgram_asr.close_session(reason="silence_timeout", cancel=False, wait=False)
+                else:
+                    fin = self.asr.finalize()
+                    if fin and fin.text:
+                        self._handle_final_asr(fin, events, keep_session=False)
                 self._end_session_unlocked(reason="silence_timeout", events=events)
+                return events
+
+            if self._using_deepgram_session and self.deepgram_asr.is_session_active():
+                self.deepgram_asr.feed_float32(samples, sample_rate=SAMPLE_RATE)
                 return events
 
             asr_ev = self.asr.feed_float32(samples, sample_rate=SAMPLE_RATE)
@@ -949,11 +967,121 @@ class VoiceDaemonCore:
         self._emit("final_transcription", payload)
         events.append({"type": "final_transcription", **payload})
 
+    def _on_deepgram_asr_event(self, evt: dict[str, Any]) -> None:
+        """Handle real-time callbacks from Deepgram Nova-3 streaming WS session."""
+        etype = str(evt.get("type") or "")
+        now_perf = time.perf_counter()
+
+        if etype == "connecting_provider":
+            self._emit("connecting_provider", evt)
+            return
+
+        if etype == "provider_connected":
+            self._emit("provider_connected", evt)
+            return
+
+        if etype == "vad_speech_started":
+            self._last_voice_activity_at = now_perf
+            self._emit("speech_started", {"provider": "deepgram_nova3", "session_id": evt.get("session_id")})
+            return
+
+        if etype == "provider_disconnected":
+            self._emit("provider_disconnected", evt)
+            fb = str(evt.get("fallback_policy") or "none").lower()
+            with self._lock:
+                self._using_deepgram_session = False
+                if fb == "local_sherpa" and self._state == "listening":
+                    self._dg_fallback_active = True
+                    self.asr.reset_stream()
+                    self._emit("stt_fallback_activated", {"fallback": "local_sherpa", "reason": evt.get("error")})
+            return
+
+        text = str(evt.get("text") or "").strip()
+        if not text:
+            return
+
+        if self._is_self_echo_transcript(text, now_perf):
+            self.metrics.echo_suppressed += 1
+            if etype == "deepgram_final":
+                self.deepgram_asr.reset_utterance()
+            return
+
+        if self._speaking and self._speaking_mode in ("wake_ack", "short_ack"):
+            self._speaking = False
+            self._speaking_mode = "normal"
+            self._recent_spoken_text = self._speaking_text
+            self._recent_spoken_until = now_perf + 1.4
+            self._speaking_text = ""
+            self._kws_suppress_until = now_perf + 0.4
+            self.tts.cancel()
+            self._state = "listening"
+
+        self._last_voice_activity_at = now_perf
+
+        if etype == "deepgram_partial":
+            self.metrics.partial_events += 1
+            if not self._first_partial_recorded:
+                self._first_partial_recorded = True
+                self.metrics.last_first_partial_ms = evt.get("elapsed_ms")
+            payload = {
+                "text": text,
+                "raw_text": evt.get("raw_text", text),
+                "interim_text": evt.get("interim_text", ""),
+                "finalized_segments": evt.get("finalized_segments", []),
+                "is_final_segment": bool(evt.get("is_final_segment", False)),
+                "speech_final": False,
+                "confidence": evt.get("confidence"),
+                "words": evt.get("words", []),
+                "provider": "deepgram_nova3",
+                "model": "nova-3",
+                "provider_metadata": evt.get("provider_metadata", {}),
+                "elapsed_ms": evt.get("elapsed_ms", 0.0),
+                "execution_class": classify_execution_class(text),
+                "speculative": self._classify_intent_dict(text),
+            }
+            self._emit("partial_transcription", payload)
+            return
+
+        if etype == "deepgram_final":
+            self.metrics.final_events += 1
+            self.metrics.last_final_ms = evt.get("elapsed_ms")
+            is_goodbye = detect_session_goodbye(text)
+            keep = (not self._ptt_active or not self._privacy_paused) and not is_goodbye
+            if not keep:
+                self._state = self._standby_state_unlocked()
+            else:
+                self._listen_started_at = now_perf
+                self._first_partial_recorded = False
+            payload = {
+                "text": text,
+                "raw_text": evt.get("raw_text", text),
+                "finalized_segments": evt.get("finalized_segments", [text]),
+                "speech_final": True,
+                "confidence": evt.get("confidence"),
+                "words": evt.get("words", []),
+                "provider": "deepgram_nova3",
+                "model": "nova-3",
+                "provider_metadata": evt.get("provider_metadata", {}),
+                "elapsed_ms": evt.get("elapsed_ms", 0.0),
+                "execution_class": classify_execution_class(text),
+                "is_cancellation": detect_cancellation(text),
+                "is_goodbye": is_goodbye,
+                "session_active": keep,
+                "intent": self._classify_intent_dict(text),
+            }
+            self._emit("final_transcription", payload)
+            if not keep:
+                with self._lock:
+                    self._end_session_unlocked(reason="user_goodbye" if is_goodbye else "ptt_complete")
+
     def _end_session_unlocked(self, *, reason: str, events: list[dict[str, Any]] | None = None) -> None:
         prev_sess = self._session_id
         self._session_id = None
         self._ptt_active = False
         self._executing = False
+        self._using_deepgram_session = False
+        self._dg_fallback_active = False
+        self.deepgram_asr.close_session(reason=reason, cancel=(reason in {"emergency_stop", "globally_muted"}), wait=False)
         self.asr.reset_stream()
         self.kws.reset()
         self._state = self._standby_state_unlocked()
@@ -969,11 +1097,37 @@ class VoiceDaemonCore:
         self._listen_started_at = now_perf
         self._last_voice_activity_at = now_perf
         self._first_partial_recorded = False
+        self._dg_fallback_active = False
+
+        if self.deepgram_asr.is_enabled_and_configured():
+            sid = self._session_id or f"sess-{self._active_turn_id}-{int(time.time())}"
+            if not self.deepgram_asr.is_session_active():
+                opened = self.deepgram_asr.open_session(session_id=sid, reason=reason)
+                self._using_deepgram_session = opened
+            else:
+                self._using_deepgram_session = True
+            if self._using_deepgram_session:
+                if include_pre_roll:
+                    for chunk in list(self._pre_roll):
+                        self.deepgram_asr.feed_float32(chunk, sample_rate=SAMPLE_RATE)
+                self._emit(
+                    "listening",
+                    {
+                        "reason": reason,
+                        "provider": "deepgram_nova3",
+                        "model": "nova-3",
+                        "endpointing_ms": self.cfg.endpointing_ms,
+                        "silence_timeout_s": self.cfg.silence_timeout_s,
+                    },
+                )
+                return
+
+        self._using_deepgram_session = False
         self.asr.reset_stream()
         if include_pre_roll:
             for chunk in list(self._pre_roll):
                 self.asr.feed_float32(chunk, sample_rate=SAMPLE_RATE)
-        self._emit("listening", {"reason": reason, "silence_timeout_s": self.cfg.silence_timeout_s})
+        self._emit("listening", {"reason": reason, "provider": "local_sherpa", "silence_timeout_s": self.cfg.silence_timeout_s})
 
     def start_listening(self, reason: str = "push_to_talk") -> dict[str, Any]:
         with self._lock:
@@ -991,7 +1145,12 @@ class VoiceDaemonCore:
 
     def stop_listening(self) -> dict[str, Any]:
         with self._lock:
-            fin = self.asr.finalize() if self._state == "listening" else None
+            was_dg = self._using_deepgram_session
+            fin = None
+            if was_dg:
+                self.deepgram_asr.close_session(reason="stopped", cancel=False, wait=True)
+            elif self._state == "listening":
+                fin = self.asr.finalize()
             events: list[dict[str, Any]] = []
             if fin and fin.text:
                 self._handle_final_asr(fin, events, keep_session=False)
@@ -1089,6 +1248,8 @@ class VoiceDaemonCore:
                 self._speaking = False
                 self._executing = False
                 self.tts.cancel()
+                self.deepgram_asr.close_session(reason="privacy_pause", cancel=True, wait=False)
+                self._using_deepgram_session = False
                 self.asr.reset_stream()
                 self.kws.reset()
                 self._pre_roll.clear()
@@ -1119,6 +1280,8 @@ class VoiceDaemonCore:
                 self._ptt_active = False
                 self._session_id = None
                 self.tts.cancel()
+                self.deepgram_asr.close_session(reason="globally_muted", cancel=True, wait=False)
+                self._using_deepgram_session = False
                 self.asr.reset_stream()
                 self.kws.reset()
                 self._pre_roll.clear()
@@ -1139,6 +1302,8 @@ class VoiceDaemonCore:
             self._ptt_active = False
             self._session_id = None
             self.tts.cancel()
+            self.deepgram_asr.close_session(reason="emergency_stop", cancel=True, wait=False)
+            self._using_deepgram_session = False
             self.asr.reset_stream()
             self.kws.reset()
             self._pre_roll.clear()
@@ -1180,6 +1345,36 @@ class VoiceDaemonCore:
                 self.tts.default_voice = self.cfg.voice_id
             if "voice_rate" in patch:
                 self.cfg.voice_rate = max(0.75, min(1.5, float(patch["voice_rate"])))
+            if "endpointing_ms" in patch and patch["endpointing_ms"] is not None:
+                self.cfg.endpointing_ms = max(150, min(2000, int(patch["endpointing_ms"])))
+                self.deepgram_asr.configure(endpointing_ms=self.cfg.endpointing_ms)
+            if any(k in patch for k in ("keyterms", "app_names", "aliases", "aoi_base_url", "aoi_token")):
+                self.deepgram_asr.configure(
+                    keyterms=patch.get("keyterms") if isinstance(patch.get("keyterms"), list) else None,
+                    app_names=patch.get("app_names") if isinstance(patch.get("app_names"), list) else None,
+                    aliases=patch.get("aliases") if isinstance(patch.get("aliases"), list) else None,
+                    aoi_base_url=str(patch["aoi_base_url"]) if "aoi_base_url" in patch else None,
+                    aoi_token=str(patch["aoi_token"]) if "aoi_token" in patch else None,
+                )
+            if "aoi_base_url" in patch or "aoi_token" in patch:
+                self.tts.configure_aoi(
+                    base_url=str(patch["aoi_base_url"]) if "aoi_base_url" in patch else None,
+                    token=str(patch["aoi_token"]) if "aoi_token" in patch else None,
+                )
+            if "deepgram_voice" in patch or "voice_provider" in patch:
+                try:
+                    from deepgram_voice import set_runtime_voice_provider
+
+                    st = set_runtime_voice_provider(
+                        voice_provider=str(patch["voice_provider"]) if patch.get("voice_provider") else None,
+                        deepgram_voice=str(patch["deepgram_voice"]) if patch.get("deepgram_voice") else None,
+                        endpointing_ms=self.cfg.endpointing_ms,
+                    )
+                    if st["voice_provider"] == "deepgram":
+                        self.cfg.voice_id = st["deepgram_tts_voice_id"]
+                        self.tts.default_voice = self.cfg.voice_id
+                except Exception:
+                    pass
 
             self.kws.reconfigure(
                 phrases=default_wake_phrases(self.cfg.wake_phrase),
@@ -1338,6 +1533,19 @@ class VoiceDaemonCore:
     def health_dict(self) -> dict[str, Any]:
         kws_st = self.kws.status().to_dict()
         asr_st = self.asr.status()
+        dg_st = self.deepgram_asr.status()
+        tts_st = self.tts.status()
+        try:
+            from deepgram_voice import get_voice_provider_status
+
+            pstat = get_voice_provider_status()
+        except Exception:
+            pstat = {
+                "voice_provider": "deepgram",
+                "stt_provider": "deepgram_nova3",
+                "tts_provider": "deepgram_jess",
+                "gemini_voice_status": "disabled_temporarily",
+            }
         now_mono = time.monotonic()
         frame_age_ms = round((now_mono - self._last_frame_mono) * 1000.0, 1) if self._last_frame_mono > 0 else None
         frames_arriving = bool(self._stream_open and self._frames_received > 0 and frame_age_ms is not None and frame_age_ms < 2500.0)
@@ -1357,6 +1565,12 @@ class VoiceDaemonCore:
         return {
             "ok": True,
             "daemon_version": DAEMON_PROTOCOL_VERSION,
+            "voice_provider": pstat["voice_provider"],
+            "stt_provider": pstat["stt_provider"],
+            "tts_provider": pstat["tts_provider"],
+            "gemini_voice_status": pstat["gemini_voice_status"],
+            "deepgram_connected": bool(dg_st.get("connected")),
+            "deepgram_connecting": bool(dg_st.get("connecting")),
             "state": self._state,
             "runtime_initialized": self._runtime_initialized,
             "mic_connected": self._stream_open,
@@ -1398,10 +1612,13 @@ class VoiceDaemonCore:
                 "barge_in_enabled": self.cfg.barge_in_enabled,
                 "voice_id": self.cfg.voice_id,
                 "voice_rate": self.cfg.voice_rate,
+                "endpointing_ms": self.cfg.endpointing_ms,
             },
             "kws": kws_st,
             "asr": asr_st,
-            "tts": self.tts.status(),
+            "deepgram_asr": dg_st,
+            "tts": tts_st,
+            "provider_status": pstat,
             "metrics": {
                 "uptime_s": round(time.time() - self.metrics.started_at, 1),
                 "wake_hits": self.metrics.wake_hits,
@@ -1447,6 +1664,11 @@ def build_voice_daemon_app(
             {
                 "ok": True,
                 "daemon_version": h["daemon_version"],
+                "voice_provider": h["voice_provider"],
+                "stt_provider": h["stt_provider"],
+                "tts_provider": h["tts_provider"],
+                "gemini_voice_status": h["gemini_voice_status"],
+                "deepgram_connected": h["deepgram_connected"],
                 "state": h["state"],
                 "runtime_initialized": h["runtime_initialized"],
                 "mic_connected": h["mic_connected"],
@@ -1459,7 +1681,7 @@ def build_voice_daemon_app(
                 "privacy_paused": h["privacy_paused"],
                 "privacy_pause_reason": h["privacy_pause_reason"],
                 "kws_ready": h["kws"]["model_ready"],
-                "asr_ready": h["asr"]["model_ready"],
+                "asr_ready": bool(h["deepgram_asr"]["configured"] or h["asr"]["model_ready"]),
                 "tts_primary": h["tts"]["primary"],
                 "wake_enabled": h["config"]["wake_enabled"],
                 "mic_enabled": h["config"]["mic_enabled"],
@@ -1563,16 +1785,18 @@ def build_voice_daemon_app(
         text = str(body.get("text", "")).strip()
         voice_id = str(body.get("voice_id") or daemon.cfg.voice_id)
         rate = float(body.get("rate", daemon.cfg.voice_rate))
-        res = await daemon.tts.synthesize(text, voice_id=voice_id, rate=rate)
+        response_id = str(body.get("response_id") or "")
+        res = await daemon.tts.synthesize(text, voice_id=voice_id, rate=rate, response_id=response_id)
         if not res.audio_bytes:
             return JSONResponse(
                 {
                     "ok": False,
                     "engine": res.engine,
-                    "provider": "gemini",
-                    "voice_id": "gemini:Aoede",
+                    "provider": res.provider,
+                    "voice_id": res.voice_id,
+                    "model": res.model,
                     "fallback_used": False,
-                    "error": res.error or "Gemini Aoede voice service unavailable.",
+                    "error": res.error or f"{res.provider} voice service unavailable.",
                 },
                 status_code=503,
             )
@@ -1581,13 +1805,88 @@ def build_voice_daemon_app(
             media_type=res.media_type,
             headers={
                 "X-TTS-Engine": res.engine,
-                "X-Friday-Voice-Provider": "gemini",
-                "X-Friday-Voice-Id": "gemini:Aoede",
+                "X-Friday-Voice-Provider": res.provider,
+                "X-Friday-Voice-Id": res.voice_id,
+                "X-Friday-Voice-Model": res.model,
+                "X-Friday-Voice-Request-Id": res.request_id,
                 "X-Friday-Voice-Fallback": "none",
                 "X-TTS-Elapsed-Ms": str(res.elapsed_ms),
                 "X-TTS-Cached": "1" if res.cached else "0",
             },
         )
+
+    async def tts_stream(req: Request) -> Response:
+        if not _authorized(req):
+            return _unauth()
+        body = await req.json()
+        text = str(body.get("text", "")).strip()
+        voice_id = str(body.get("voice_id") or daemon.cfg.voice_id)
+        response_id = str(body.get("response_id") or "")
+        conversation_id = str(body.get("conversation_id") or "")
+        client_id = str(body.get("client_id") or "desktop_daemon")
+        intent_kind = str(body.get("intent_kind") or "answer")
+        try:
+            pcm_stream, meta = await daemon.tts.stream_pcm(
+                text,
+                voice_id=voice_id,
+                response_id=response_id,
+                conversation_id=conversation_id,
+                client_id=client_id,
+                intent_kind=intent_kind,
+            )
+        except Exception as exc:
+            return JSONResponse({"ok": False, "error": str(exc)}, status_code=503)
+
+        sr = meta.get("sample_rate", "24000")
+        req_id = meta.get("request_id", "")
+
+        async def _gen() -> AsyncIterator[bytes]:
+            try:
+                async for ch in pcm_stream:
+                    if await req.is_disconnected():
+                        await daemon.tts.cancel_async(request_id=req_id, response_id=response_id, reason="client_disconnected")
+                        break
+                    yield ch
+            except asyncio.CancelledError:
+                await daemon.tts.cancel_async(request_id=req_id, response_id=response_id, reason="stream_cancelled")
+                raise
+
+        return StreamingResponse(
+            _gen(),
+            media_type=f"audio/L16; rate={sr}; channels=1",
+            headers={
+                "Cache-Control": "no-store",
+                "X-Friday-Voice-Provider": meta.get("provider", "deepgram"),
+                "X-Friday-Voice-Engine": meta.get("engine", "deepgram_jess"),
+                "X-Friday-Voice-Id": meta.get("voice_id", "deepgram:jess"),
+                "X-Friday-Voice-Name": meta.get("voice_name", "Jess"),
+                "X-Friday-Voice-Model": meta.get("model", "flux-jess-en"),
+                "X-Friday-Voice-Sample-Rate": sr,
+                "X-Friday-Voice-Cached": meta.get("cached", "0"),
+                "X-Friday-Voice-Request-Id": req_id,
+                "X-Friday-Voice-TTFA-Ms": meta.get("ttfa_ms", "0"),
+                "X-Friday-Voice-Fallback": "none",
+            },
+        )
+
+    async def cancel_tts(req: Request) -> JSONResponse:
+        if not _authorized(req):
+            return _unauth()
+        body = await req.json() if req.headers.get("content-length") not in (None, "0") else {}
+        res = await daemon.tts.cancel_async(
+            request_id=str(body.get("request_id") or "") if isinstance(body, dict) else "",
+            response_id=str(body.get("response_id") or "") if isinstance(body, dict) else "",
+            reason=str(body.get("reason") or "user_stopped") if isinstance(body, dict) else "user_stopped",
+            played_audio_duration_ms=body.get("played_audio_duration_ms") if isinstance(body, dict) else None,
+        )
+        return JSONResponse(res)
+
+    async def usage_summary(req: Request) -> JSONResponse:
+        if not _authorized(req):
+            return _unauth()
+        from voice_engine import get_voice_diagnostics
+
+        return JSONResponse(get_voice_diagnostics())
 
     async def eval_wav(req: Request) -> JSONResponse:
         if not _authorized(req):
@@ -1639,6 +1938,7 @@ def build_voice_daemon_app(
             yield
         finally:
             daemon.stop_mic_loop()
+            daemon.deepgram_asr.close_session(reason="shutdown", cancel=True, wait=False)
             daemon.tts.cancel()
             daemon.kws.close()
             daemon.asr.close()
@@ -1648,6 +1948,7 @@ def build_voice_daemon_app(
         routes=[
             Route("/health", health, methods=["GET"]),
             Route("/status", status, methods=["GET"]),
+            Route("/usage", usage_summary, methods=["GET"]),
             Route("/devices", devices, methods=["GET"]),
             Route("/config", config_update, methods=["POST"]),
             Route("/control/start-listening", start_listen, methods=["POST"]),
@@ -1657,9 +1958,11 @@ def build_voice_daemon_app(
             Route("/control/privacy-pause", privacy_pause, methods=["POST"]),
             Route("/control/mute", mute_toggle, methods=["POST"]),
             Route("/control/emergency-stop", emergency_stop, methods=["POST"]),
+            Route("/control/cancel-tts", cancel_tts, methods=["POST"]),
             Route("/control/diagnostic-test", diagnostic_test, methods=["POST"]),
             Route("/control/shutdown", control_shutdown, methods=["POST"]),
             Route("/tts", tts_synth, methods=["POST"]),
+            Route("/tts/stream", tts_stream, methods=["POST"]),
             Route("/eval/wav", eval_wav, methods=["POST"]),
             Route("/events", events_sse, methods=["GET"]),
         ],

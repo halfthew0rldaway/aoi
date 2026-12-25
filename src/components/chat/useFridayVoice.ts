@@ -11,11 +11,12 @@ import { nexusApi } from "@/lib/api";
 
 export type VoiceLanguage = "en-GB" | "auto" | "en-US" | "id-ID";
 
-export const CANONICAL_FRIDAY_VOICE_ID = "gemini:Aoede";
-export const CANONICAL_FRIDAY_VOICE_LABEL = "Friday · Gemini Aoede (British English)";
+export const CANONICAL_FRIDAY_VOICE_ID = "deepgram:jess";
+export const CANONICAL_FRIDAY_VOICE_LABEL = "Friday · Deepgram Jess (American English)";
 
 export const VOICE_PRESETS = [
-  { id: CANONICAL_FRIDAY_VOICE_ID, label: CANONICAL_FRIDAY_VOICE_LABEL },
+  { id: "deepgram:jess", label: "Friday · Deepgram Jess (American English)" },
+  { id: "deepgram:sienna", label: "Friday · Deepgram Sienna (American English)" },
 ] as const;
 
 const STORAGE_VOICE_PRESET_KEY = "nexus_friday_voice_v1";
@@ -126,7 +127,11 @@ export interface FridayVoiceControls {
   isTranscribing: boolean;
   isSpeaking: boolean;
   playbackState: PlaybackState;
-  ttsBackend: "gemini";
+  ttsBackend: "deepgram" | "gemini";
+  sttProvider: string;
+  geminiVoiceStatus: string;
+  connectingProvider: boolean;
+  providerDisconnected: boolean;
   activeVoiceLabel: string;
   voiceFallbackNotice: string | null;
   canRetrySpeech: boolean;
@@ -179,7 +184,11 @@ export function useFridayVoice(
   const [isTranscribing, setIsTranscribing] = React.useState(false);
   const [isSpeaking, setIsSpeaking] = React.useState(false);
   const [playbackState, setPlaybackState] = React.useState<PlaybackState>("IDLE");
-  const [ttsBackend] = React.useState<"gemini">("gemini");
+  const [ttsBackend, setTtsBackend] = React.useState<"deepgram" | "gemini">("deepgram");
+  const [sttProvider, setSttProvider] = React.useState<string>("deepgram_nova3");
+  const [geminiVoiceStatus, setGeminiVoiceStatus] = React.useState<string>("disabled_temporarily");
+  const [connectingProvider, setConnectingProvider] = React.useState(false);
+  const [providerDisconnected, setProviderDisconnected] = React.useState(false);
   const [activeVoiceLabel, setActiveVoiceLabel] = React.useState(CANONICAL_FRIDAY_VOICE_LABEL);
   const [voiceFallbackNotice] = React.useState<string | null>(null);
   const [canRetrySpeech, setCanRetrySpeech] = React.useState(false);
@@ -294,7 +303,7 @@ export function useFridayVoice(
         return {
           blob,
           requestId: enriched.requestId,
-          engine: "gemini",
+          engine: (enriched.voiceEngine === "gemini" ? "gemini" : "deepgram") as TtsProviderName,
           voiceId: enriched.voiceId || CANONICAL_FRIDAY_VOICE_ID,
           model: enriched.voiceModel,
         };
@@ -314,12 +323,21 @@ export function useFridayVoice(
         if (nextState === "PLAYING" || nextState === "COMPLETED") {
           setCanRetrySpeech(false);
           setVoiceError(null);
+          setProviderDisconnected(false);
         }
       },
-      onVoiceMeta: ({ voiceId }) => {
-        setActiveVoiceLabel(
-          voiceId === CANONICAL_FRIDAY_VOICE_ID ? CANONICAL_FRIDAY_VOICE_LABEL : CANONICAL_FRIDAY_VOICE_LABEL,
-        );
+      onVoiceMeta: ({ provider, voiceId }) => {
+        if (provider === "gemini") {
+          setTtsBackend("gemini");
+          setActiveVoiceLabel("Friday · Gemini Aoede (British English)");
+        } else {
+          setTtsBackend("deepgram");
+          setActiveVoiceLabel(
+            voiceId?.includes("sienna")
+              ? "Friday · Deepgram Sienna (American English)"
+              : "Friday · Deepgram Jess (American English)",
+          );
+        }
       },
       onError: (msg, canRetry) => {
         setVoiceError(msg);
@@ -566,21 +584,30 @@ export function useFridayVoice(
         const blob = new Blob(chunks, { type });
         if (blob.size < 128) return;
 
+        setConnectingProvider(true);
         setIsTranscribing(true);
         try {
           const res = await nexusApi.transcribeAudioBlob(blob, lang);
+          setConnectingProvider(false);
           if (res.ok && res.text) {
+            setProviderDisconnected(false);
             emitTranscript(res.text);
           } else {
+            if (/disconnect|unreachable|network|503|502/i.test(String(res.error || ""))) {
+              setProviderDisconnected(true);
+            }
             setVoiceError(
               res.error || "Could not transcribe speech. Try again or type below.",
             );
           }
         } catch {
+          setConnectingProvider(false);
+          setProviderDisconnected(true);
           setVoiceError(
             "Voice transcription request failed. Type below or try again.",
           );
         } finally {
+          setConnectingProvider(false);
           setIsTranscribing(false);
         }
       };
@@ -849,6 +876,32 @@ export function useFridayVoice(
         // ignore if offline/snapshot
       });
 
+    void nexusApi
+      .getVoiceConfig()
+      .then((res) => {
+        if (!active || !res?.ok || !res.config) return;
+        const cfg = res.config;
+        const isGem = cfg.voice_provider === "gemini" || cfg.provider === "gemini";
+        setTtsBackend(isGem ? "gemini" : "deepgram");
+        if (cfg.stt_provider) setSttProvider(cfg.stt_provider);
+        if (cfg.gemini_voice_status) setGeminiVoiceStatus(cfg.gemini_voice_status);
+        if (isGem) {
+          setVoicePresetState("gemini:Aoede");
+          setActiveVoiceLabel("Friday · Gemini Aoede (British English)");
+        } else {
+          const isSienna = String(cfg.voice_id || cfg.voice || "").toLowerCase().includes("sienna");
+          setVoicePresetState(isSienna ? "deepgram:sienna" : "deepgram:jess");
+          setActiveVoiceLabel(
+            isSienna
+              ? "Friday · Deepgram Sienna (American English)"
+              : "Friday · Deepgram Jess (American English)",
+          );
+        }
+      })
+      .catch(() => {
+        // offline fallback keeps default
+      });
+
     const onStorage = (e: StorageEvent) => {
       if (e.key === STORAGE_VOICE_PRESET_KEY) {
         controllerRef.current?.clearVoiceLock();
@@ -871,6 +924,10 @@ export function useFridayVoice(
     isSpeaking,
     playbackState,
     ttsBackend,
+    sttProvider,
+    geminiVoiceStatus,
+    connectingProvider,
+    providerDisconnected,
     activeVoiceLabel,
     voiceFallbackNotice,
     canRetrySpeech,

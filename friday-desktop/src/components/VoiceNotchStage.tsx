@@ -48,6 +48,8 @@ function statusLabelFor(mapped: NotchInteractionState, snap: VoiceSnapshot): str
   switch (mapped) {
     case "initializing_mic":
       return "Starting mic…";
+    case "connecting_provider":
+      return snap.voiceProvider === "deepgram" ? "Connecting to Deepgram…" : "Connecting voice…";
     case "wake_listening":
       return "Wake Ready";
     case "wake_detected":
@@ -78,6 +80,8 @@ function statusLabelFor(mapped: NotchInteractionState, snap: VoiceSnapshot): str
       return "Mic Unavailable";
     case "asr_unavailable":
       return "Speech Unavailable";
+    case "provider_disconnected":
+      return "Provider Disconnected";
     case "connection_unavailable":
       return "Offline Mode";
     case "game_mode_paused":
@@ -150,7 +154,9 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
     voiceSnap.state === "speech_detected" ||
     voiceSnap.state === "transcribing";
   const isSpeaking = voiceSnap.state === "speaking";
-  const showReactiveWave = isWake || isListening || isSpeaking;
+  // Never display fake listening waveforms if mic is not actually delivering live audio frames
+  const hasRealMicSignal = voiceSnap.framesArriving && voiceSnap.micLevel > 0.005;
+  const showReactiveWave = isWake || (isListening && hasRealMicSignal) || isSpeaking;
   const activeLevel = isListening
     ? Math.max(0.08, Math.min(1, voiceSnap.micLevel))
     : isWake
@@ -219,6 +225,15 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
           {voiceSnap.activeTask?.no_modify_constraint && (
             <span className="fd-voice-meta-pill">Read-only</span>
           )}
+
+          <span
+            className="fd-voice-meta-pill"
+            title={`Provider: ${voiceSnap.voiceProvider} · STT: ${voiceSnap.sttProvider} · TTS: ${voiceSnap.ttsProvider} · Gemini: ${voiceSnap.geminiVoiceStatus}`}
+          >
+            {voiceSnap.voiceProvider === "deepgram"
+              ? `DG · ${voiceSnap.voiceName || "Jess"}`
+              : `Gemini · ${voiceSnap.voiceName || "Aoede"}`}
+          </span>
 
           {voiceSnap.lastLatencyMs != null && !isListening && !isWake && (
             <span className="fd-muted" style={{ fontSize: 9.5 }}>

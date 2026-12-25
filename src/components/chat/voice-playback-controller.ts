@@ -20,7 +20,7 @@ export type PlaybackState =
   | "FAILED"
   | "CLEANING_UP";
 
-export type TtsProviderName = "gemini" | "none";
+export type TtsProviderName = "deepgram" | "gemini" | "none";
 
 export type VoiceDiagnosticEventType =
   | "session_created"

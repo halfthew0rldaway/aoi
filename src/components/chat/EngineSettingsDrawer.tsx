@@ -527,15 +527,17 @@ export function EngineSettingsDrawer({
 
                 <div>
                   <div className="mb-1 block text-xs text-[var(--text-secondary)]">
-                    Locked Canonical Voice (Desktop Notch &amp; Web App)
+                    Active Voice Provider (Desktop Notch &amp; Web App)
                   </div>
                   <div
                     id="friday-default-voice"
                     className="flex h-9 w-full items-center justify-between rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-2.5 text-xs text-[var(--text-primary)]"
                   >
-                    <span className="truncate font-medium">Friday · Gemini Aoede</span>
+                    <span className="truncate font-medium">{voice.activeVoiceLabel}</span>
                     <span className="shrink-0 font-mono text-[10px] text-[var(--accent-soft)]">
-                      en-GB · British · No fallback
+                      {voice.ttsBackend === "deepgram"
+                        ? "Nova-3 · Flux TTS · Gemini disabled"
+                        : "en-GB · British · No fallback"}
                     </span>
                   </div>
                 </div>

@@ -630,6 +630,10 @@ export const nexusApi = {
     ok: boolean;
     config: {
       provider: string;
+      voice_provider?: string;
+      stt_provider?: string;
+      tts_provider?: string;
+      gemini_voice_status?: string;
       voice: string;
       voice_id: string;
       language: string;
@@ -642,8 +646,9 @@ export const nexusApi = {
       enabled: boolean;
       fallback_voice: string;
       api_configured: boolean;
-      rate_limited: boolean;
+      rate_limited?: boolean;
     };
+    provider_status?: Record<string, unknown>;
   }> {
     return requestJson("/api/voice/config");
   },
@@ -871,8 +876,8 @@ export const nexusApi = {
       signal: opts?.signal,
       body: JSON.stringify({
         text,
-        lang: "en-GB",
-        voice_id: "gemini:Aoede",
+        lang: opts?.lang ?? "",
+        voice_id: opts?.voice_id ?? "",
         rate: opts?.rate ?? 1.0,
         response_id: opts?.response_id ?? "",
         conversation_id: opts?.conversation_id ?? "",
@@ -882,7 +887,7 @@ export const nexusApi = {
       }),
     });
     if (!response.ok) {
-      let detail = `Gemini Aoede voice service unavailable (HTTP ${response.status})`;
+      let detail = `Friday voice service unavailable (HTTP ${response.status})`;
       try {
         const errJson = (await response.json()) as { message?: string; detail?: string };
         if (errJson?.message) detail = errJson.message;
@@ -903,9 +908,9 @@ export const nexusApi = {
       reader: response.body.getReader(),
       sampleRate: Number.isFinite(srRaw) && srRaw >= 8000 ? srRaw : 24000,
       requestId: response.headers.get("X-Friday-Voice-Request-Id") ?? undefined,
-      voiceEngine: response.headers.get("X-Friday-Voice-Engine") ?? "gemini",
-      voiceId: response.headers.get("X-Friday-Voice-Id") ?? "gemini:Aoede",
-      model: response.headers.get("X-Friday-Voice-Model") ?? "gemini-3.8-flash-lite-tts",
+      voiceEngine: response.headers.get("X-Friday-Voice-Provider") ?? response.headers.get("X-Friday-Voice-Engine") ?? "deepgram",
+      voiceId: response.headers.get("X-Friday-Voice-Id") ?? "deepgram:jess",
+      model: response.headers.get("X-Friday-Voice-Model") ?? "flux-jess-en",
       ttfaMs: Number.isFinite(ttfaRaw) ? ttfaRaw : undefined,
       cached: response.headers.get("X-Friday-Voice-Cached") === "1",
     };
@@ -930,8 +935,8 @@ export const nexusApi = {
       signal: opts?.signal,
       body: JSON.stringify({
         text,
-        lang: "en-GB",
-        voice_id: "gemini:Aoede",
+        lang: opts?.lang ?? "",
+        voice_id: opts?.voice_id ?? "",
         rate: opts?.rate ?? 1.0,
         response_id: opts?.response_id ?? "",
         conversation_id: opts?.conversation_id ?? "",
@@ -941,7 +946,7 @@ export const nexusApi = {
       }),
     });
     if (!response.ok) {
-      let detail = `Gemini Aoede voice service unavailable (HTTP ${response.status})`;
+      let detail = `Friday voice service unavailable (HTTP ${response.status})`;
       try {
         const errJson = (await response.json()) as { message?: string; detail?: string };
         if (errJson?.message) detail = errJson.message;
@@ -962,11 +967,22 @@ export const nexusApi = {
       voiceLanguage?: string;
     };
     enriched.requestId = response.headers.get("X-Friday-Voice-Request-Id") ?? undefined;
-    enriched.voiceEngine = response.headers.get("X-Friday-Voice-Engine") ?? "gemini";
-    enriched.voiceId = response.headers.get("X-Friday-Voice-Id") ?? "gemini:Aoede";
+    enriched.voiceEngine = response.headers.get("X-Friday-Voice-Provider") ?? response.headers.get("X-Friday-Voice-Engine") ?? "deepgram";
+    enriched.voiceId = response.headers.get("X-Friday-Voice-Id") ?? "deepgram:jess";
     enriched.voiceModel = response.headers.get("X-Friday-Voice-Model") ?? undefined;
-    enriched.voiceLanguage = response.headers.get("X-Friday-Voice-Language") ?? "en-GB";
+    enriched.voiceLanguage = response.headers.get("X-Friday-Voice-Language") ?? "en-US";
     return blob;
+  },
+
+  async switchVoiceProvider(payload: {
+    voice_provider?: "deepgram" | "gemini";
+    deepgram_voice?: "jess" | "sienna";
+    endpointing_ms?: number;
+  }): Promise<{ ok: boolean; provider_status?: Record<string, unknown> }> {
+    return requestJson("/api/voice/provider", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
   },
 
   async fetchPreferences(): Promise<{
