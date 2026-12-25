@@ -4775,6 +4775,191 @@ textarea {
   color: #ffffff;
 }
 
+/* Redesigned Proactive Voice Notch Presentation (Restrained Dark, Reduced-Motion Safe) */
+@keyframes fdWakePulse {
+  0% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.55); }
+  70% { box-shadow: 0 0 0 6px rgba(220, 38, 38, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0); }
+}
+
+.fd-voice-wake-pulse {
+  animation: fdWakePulse 1.15s ease-out 2;
+}
+
+.fd-voice-wave {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 16px;
+}
+
+.fd-voice-wave span {
+  display: block;
+  width: 2.5px;
+  min-height: 3px;
+  max-height: 15px;
+  border-radius: 2px;
+  background: #e4e4e7;
+  transition: height 75ms ease-out, background-color 140ms ease;
+}
+
+.fd-voice-wave.wake span {
+  background: #f87171;
+}
+
+.fd-voice-wave.speaking span {
+  background: #93c5fd;
+}
+
+.fd-voice-meta-pill {
+  font-size: 9px;
+  font-weight: 600;
+  padding: 1.5px 6px;
+  border-radius: 999px;
+  background: #18181b;
+  border: 1px solid #27272a;
+  color: #a1a1aa;
+}
+
+.fd-voice-body-col {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 5px;
+}
+
+.fd-voice-entity-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.fd-voice-entity-chip {
+  font-size: 9.5px;
+  font-weight: 600;
+  padding: 1.5px 6px;
+  border-radius: 5px;
+  background: #18181b;
+  border: 1px solid #27272a;
+  color: #d4d4d8;
+}
+
+.fd-voice-plan-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px 7px;
+  border-radius: 7px;
+  background: #141417;
+  border: 1px solid #242429;
+}
+
+.fd-voice-plan-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: #a1a1aa;
+  min-width: 0;
+}
+
+.fd-voice-plan-row.verified {
+  color: #bbf7d0;
+}
+
+.fd-voice-plan-row.running {
+  color: #dbeafe;
+  font-weight: 600;
+}
+
+.fd-voice-plan-row.approval {
+  color: #fde68a;
+  font-weight: 600;
+}
+
+.fd-voice-plan-row.failed {
+  color: #fca5a5;
+}
+
+.fd-voice-plan-icon {
+  flex-shrink: 0;
+  width: 11px;
+  text-align: center;
+  font-size: 10px;
+}
+
+.fd-voice-plan-title {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.fd-voice-plan-detail {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 9.5px;
+  color: #71717a;
+  margin-left: auto;
+}
+
+.fd-voice-question {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: #fafafa;
+  line-height: 1.38;
+}
+
+.fd-voice-option-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 6px;
+  border: 1px solid #2e2e34;
+  background: #18181b;
+  color: #e4e4e7;
+  font-size: 10px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+.fd-voice-option-pill:hover {
+  background: #232329;
+  border-color: #3f3f46;
+}
+
+.fd-voice-option-pill.approve {
+  border-color: #166534;
+  background: #0f291c;
+  color: #bbf7d0;
+}
+
+.fd-voice-option-pill.reject {
+  border-color: #7f1d1d;
+  background: #291215;
+  color: #fecaca;
+}
+
+.fd-voice-error-box {
+  padding: 5px 7px;
+  border-radius: 7px;
+  background: #1c1214;
+  border: 1px solid #4c1d24;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fd-voice-wake-pulse {
+    animation: none;
+  }
+  .fd-voice-wave span {
+    transition: none;
+  }
+}
+
 /* Unified Live Notification Notch Card (6-tier severity, finite CSS visual shake only) */
 @keyframes fdNotifFade {
   from { opacity: 0; }

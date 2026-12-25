@@ -46,6 +46,7 @@ import {
 import {
   DesktopConversationClient,
   type CoordinatorDialogue,
+  type CoordinatorSlotState,
   type CoordinatorTaskPlan,
 } from "./conversationClient";
 import type { DesktopSettings, FridayExpression } from "../types";
@@ -122,6 +123,9 @@ export interface VoiceSnapshot {
   voiceName: "Aoede";
   diagnostics: LiveAudioDiagnostics | null;
   activeTask: CoordinatorTaskPlan | null;
+  slotState: CoordinatorSlotState | null;
+  pendingOptions: string[];
+  wakeAckText: string | null;
 }
 
 export function createInitialVoiceSnapshot(): VoiceSnapshot {
@@ -161,6 +165,9 @@ export function createInitialVoiceSnapshot(): VoiceSnapshot {
     voiceName: "Aoede",
     diagnostics: null,
     activeTask: null,
+    slotState: null,
+    pendingOptions: [],
+    wakeAckText: null,
   };
 }
 
@@ -352,6 +359,7 @@ export class FridayVoiceController {
     responseId: string;
     clock: VoiceTurnClock | null;
     priority?: "interactive" | "background";
+    mode?: "wake_ack" | "normal";
   }> = [];
   private ttsPlaying = false;
   private currentAudio: HTMLAudioElement | null = null;
@@ -473,6 +481,8 @@ export class FridayVoiceController {
       {
         onTaskUpdated: (task) => this.handleCoordinatorTaskUpdate(task),
         onDialogue: (dlg, task) => this.handleCoordinatorDialogue(dlg, task),
+        onContextUpdated: ({ slotState, pendingOptions }) =>
+          this.emit({ slotState, pendingOptions }),
       },
     );
     this.bindChatStream();
@@ -491,6 +501,13 @@ export class FridayVoiceController {
 
   public cancelCoordinatorTask(modificationsOnly = false): void {
     void this.conversationClient.cancelActiveTask(modificationsOnly);
+  }
+
+  public selectVoiceOption(optionText: string): void {
+    const clean = optionText.trim();
+    if (!clean) return;
+    this.emit({ pendingOptions: [], clarificationReason: null });
+    void this.handleTranscript(clean);
   }
 
   private mapCoordinatorSteps(task: CoordinatorTaskPlan): ActionStepFeedback[] {
@@ -560,6 +577,9 @@ export class FridayVoiceController {
       responseText: dlg.display_text,
       activeTask: task ?? this.snapshot.activeTask,
     };
+    if (dlg.mode === "wake_ack") {
+      patch.wakeAckText = dlg.display_text;
+    }
     if (dlg.category === "clarification_question") {
       patch.state = "clarifying";
       patch.clarificationReason = dlg.display_text;
@@ -571,7 +591,7 @@ export class FridayVoiceController {
     const ownedByUs =
       !dlg.playback_owner_client_id || dlg.playback_owner_client_id === this.desktopClientId;
     if (ownedByUs && this.settings.voiceAutoSpeak !== false && dlg.speakable && dlg.spoken_text) {
-      this.enqueueSpeak(dlg.spoken_text, this.generation, dlg.response_id, dlg.priority);
+      this.enqueueSpeak(dlg.spoken_text, this.generation, dlg.response_id, dlg.priority, dlg.mode);
     }
   }
 
@@ -2333,6 +2353,7 @@ export class FridayVoiceController {
     gen: number,
     responseIdOverride?: string,
     priority: "interactive" | "background" = "interactive",
+    mode: "wake_ack" | "normal" = "normal",
   ): void {
     const clean = normalizeForSpeech(sentence);
     if (!clean || gen !== this.generation) return;
@@ -2347,7 +2368,7 @@ export class FridayVoiceController {
       // Preempt queued low-priority background narration when an interactive answer arrives
       this.ttsQueue = this.ttsQueue.filter((item) => item.priority !== "background");
     }
-    this.ttsQueue.push({ gen, text: clean, responseId, clock, priority });
+    this.ttsQueue.push({ gen, text: clean, responseId, clock, priority, mode });
     if (!this.ttsPlaying) {
       void this.pumpTtsQueue();
     }
@@ -2406,9 +2427,6 @@ export class FridayVoiceController {
 
   private async pumpTtsQueue(): Promise<void> {
     this.ttsPlaying = true;
-    if (this.daemonActive) {
-      void desktopBridge.voiceDaemonCommand("/control/speaking", { speaking: true });
-    }
     let lastGen = this.generation;
     let prevChunkEndedAt: number | null = null;
     while (this.ttsQueue.length > 0) {
@@ -2417,6 +2435,12 @@ export class FridayVoiceController {
       if (next.gen !== this.generation) {
         this.ttsQueue = [];
         break;
+      }
+      if (this.daemonActive) {
+        void desktopBridge.voiceDaemonCommand("/control/speaking", {
+          speaking: true,
+          mode: next.mode || "normal",
+        });
       }
 
       // Cross-client ownership check so Desktop Notch and Web App never speak the same response twice
@@ -2518,6 +2542,7 @@ export class FridayVoiceController {
       const needsFollowUpListen =
         this.conversationClient.hasLiveTask() ||
         this.conversationClient.hasPendingApproval() ||
+        this.conversationClient.isAwaitingContinuation() ||
         this.snapshot.state === "clarifying" ||
         (this.voiceMode === "conversation" && this.lastTurnWasConversational);
 
@@ -2968,10 +2993,11 @@ export class FridayVoiceController {
     }
     if (type === "wake_detected") {
       this.clearIdleReturnTimer();
-      this.stopTtsPlayback();
+      this.stopTtsPlayback("barge_in");
       this.generation += 1;
       const nextSess = typeof evt.session_id === "string" ? evt.session_id : `sess-${Date.now()}`;
       this.speculativeCoord.startSession(nextSess);
+      const detectMs = typeof evt.detect_ms === "number" ? Math.round(evt.detect_ms) : null;
       this.emit({
         state: "wake_detected",
         activeSessionId: nextSess,
@@ -2980,12 +3006,17 @@ export class FridayVoiceController {
         provisionalTranscript: "",
         finalTranscript: "",
         responseText: "",
+        wakeAckText: null,
         errorText: null,
         detectedLanguage: "en",
         engineUsed: "sherpa_onnx_kws",
-        lastLatencyMs: typeof evt.detect_ms === "number" ? Math.round(evt.detect_ms) : null,
+        lastLatencyMs: detectMs,
       });
-      // Subtle visual feedback only — never force a spoken "Yes?"
+      // Immediate varied wake acknowledgement ("Hmm? Yeah? Need a hand?") while mic stays hot!
+      void this.conversationClient.triggerWakeAcknowledgement({
+        bridgeConfigured: Boolean(this.settings.aoiBaseUrl),
+        detectMs: detectMs ?? undefined,
+      });
       return;
     }
     if (type === "listening") {

@@ -22,6 +22,12 @@ class ConversationUtteranceRequest(BaseModel):
     recent_options: list[str] = Field(default_factory=list)
 
 
+class ConversationWakeRequest(BaseModel):
+    client_id: str = Field(default="", max_length=120)
+    surface: str = Field(default="desktop_notch", max_length=64)
+    detect_ms: float | None = Field(default=None, ge=0.0, le=30000.0)
+
+
 class ConversationPartialRequest(BaseModel):
     partial_text: str = Field(default="", max_length=600)
     client_id: str = Field(default="", max_length=120)
@@ -81,6 +87,23 @@ def build_router(ctx: AppContext) -> APIRouter:
     @router.get("/metrics")
     async def get_conversation_metrics() -> dict[str, Any]:
         return {"ok": True, "metrics": coord.metrics.to_dict()}
+
+    @router.get("/streams/health")
+    async def get_conversation_stream_health() -> dict[str, Any]:
+        return coord.get_stream_health()
+
+    @router.post("/{conversation_id}/wake")
+    async def post_conversation_wake(
+        conversation_id: str,
+        body: ConversationWakeRequest | None = None,
+    ) -> dict[str, Any]:
+        req = body or ConversationWakeRequest()
+        return coord.handle_wake_detected(
+            conversation_id=conversation_id,
+            client_id=req.client_id,
+            surface=req.surface,
+            detect_ms=req.detect_ms,
+        )
 
     @router.get("/events")
     async def stream_conversation_events(

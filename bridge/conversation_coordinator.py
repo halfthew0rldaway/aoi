@@ -31,6 +31,12 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Literal
 
+from dialogue_policy import ProactiveDialoguePolicy
+from slot_filling import (
+    ConversationSlotState,
+    SlotFillingEngine,
+    search_music_candidates,
+)
 from voice_engine import PLAYBACK_COORDINATOR
 from voice_resource_manager import ConversationSpeechComposer
 
@@ -394,6 +400,7 @@ class ConversationState:
     tasks: dict[str, TaskPlan] = field(default_factory=dict)
     task_order: list[str] = field(default_factory=list)
     pending_question: PendingQuestion | None = None
+    slot_state: ConversationSlotState = field(default_factory=ConversationSlotState)
     recent_entities: list[str] = field(default_factory=list)
     recent_options: list[str] = field(default_factory=list)
     turns: list[ConversationTurn] = field(default_factory=list)
@@ -422,6 +429,7 @@ class ConversationState:
             "active_task": active.to_dict() if active else None,
             "recent_tasks": recent_tasks,
             "pending_question": self.pending_question.to_dict() if self.pending_question else None,
+            "slot_state": self.slot_state.to_dict(),
             "recent_entities": list(self.recent_entities[-8:]),
             "recent_options": list(self.recent_options[-6:]),
             "turns": [t.to_dict() for t in self.turns[-16:]],
@@ -1636,7 +1644,103 @@ class ConversationCoordinator:
         self._exec_sem = asyncio.Semaphore(max(1, min(8, int(max_concurrent_steps))))
         self._running_futures: dict[tuple[str, str], asyncio.Task[None]] = {}
         self._custom_executors: dict[str, StepExecutorFn] = {}
+        self.dialogue_policy = ProactiveDialoguePolicy()
         self.metrics = CoordinatorMetrics()
+        self._stream_health: dict[str, dict[str, Any]] = {
+            name: {"stream": name, "status": "healthy", "last_event_ms": None, "error_count": 0, "last_error": None}
+            for name in (
+                "audio_perception",
+                "understanding",
+                "dialogue",
+                "planner",
+                "executor",
+                "observer",
+                "voice_output",
+                "notch_presentation",
+            )
+        }
+
+    def record_stream_health(self, stream: str, *, ok: bool = True, error: str | None = None) -> None:
+        with self._state_lock:
+            entry = self._stream_health.get(stream)
+            if entry is None:
+                return
+            entry["last_event_ms"] = _now_ms()
+            if ok:
+                entry["status"] = "healthy"
+            else:
+                entry["status"] = "degraded"
+                entry["error_count"] = int(entry.get("error_count") or 0) + 1
+                entry["last_error"] = (error or "unknown_error")[:160]
+
+    def get_stream_health(self) -> dict[str, Any]:
+        with self._state_lock:
+            return {
+                "ok": True,
+                "streams": {k: dict(v) for k, v in self._stream_health.items()},
+                "active_workers": self.metrics.active_workers,
+                "queue_depth": self.metrics.queue_depth,
+            }
+
+    def handle_wake_detected(
+        self,
+        *,
+        conversation_id: str,
+        client_id: str = "",
+        surface: str = "desktop_notch",
+        detect_ms: float | None = None,
+    ) -> dict[str, Any]:
+        """Immediate deterministic wake acknowledgement (< 2 ms, zero LLM, anti-repetition + dedup)."""
+        st = self.get_or_create_state(conversation_id)
+        if client_id:
+            self.register_client(conversation_id, client_id=client_id, surface=surface)
+            with self._state_lock:
+                st.playback_owner_client_id = client_id
+                st.playback_owner_surface = surface
+        self.record_stream_health("audio_perception", ok=True)
+        active = st.active_task()
+        running = active is not None and active.status not in TERMINAL_TASK_STATUSES
+        self._emit(
+            "wake.detected",
+            conversation_id,
+            source=surface,
+            task_id=active.task_id if active else None,
+            payload={"client_id": client_id, "detect_ms": detect_ms, "active_task_running": running},
+        )
+        ack = self.dialogue_policy.on_wake_detected(conversation_id, active_task_running=running)
+        self.record_stream_health("dialogue", ok=True)
+        if ack.get("deduplicated"):
+            return {
+                "ok": True,
+                "conversation_id": conversation_id,
+                "deduplicated": True,
+                "dialogue": None,
+                "keep_listening": True,
+                "mode": "wake_ack",
+            }
+        self._emit(
+            "wake.acknowledgement_requested",
+            conversation_id,
+            source="dialogue_policy",
+            payload={"phrase": ack["phrase"]},
+        )
+        dlg = self._emit_dialogue(
+            st,
+            category="short_ack",
+            display_text=ack["phrase"],
+            spoken_override=ack["phrase"],
+            priority="interactive",
+            preempt_progress=True,
+        )
+        dlg["mode"] = "wake_ack"
+        return {
+            "ok": True,
+            "conversation_id": conversation_id,
+            "deduplicated": False,
+            "dialogue": dlg,
+            "keep_listening": True,
+            "mode": "wake_ack",
+        }
 
     # ── Durable Checkpoint Store (Reuses personal_os.db, zero duplicate DBs) ─
 
@@ -2095,8 +2199,193 @@ class ConversationCoordinator:
             payload={"raw_transcript": raw_transcript, "client_id": client_id},
         )
 
+        # Stream B: Incremental Slot-Filling & Incomplete Utterance Understanding
+        self.record_stream_health("audio_perception", ok=True)
+        clean_for_slots = ConversationInterpreter.strip_wake_phrase(raw_transcript)
+        slot_res = SlotFillingEngine.evaluate(clean_for_slots, st.slot_state, is_partial=False)
+        desktop_connected = self._has_desktop_executor(st, client_capabilities)
+
+        if slot_res.handled:
+            self.record_stream_health("understanding", ok=True)
+            if slot_res.status == "incomplete_wait":
+                self._emit(
+                    "conversation.intent_updated",
+                    conversation_id,
+                    source=surface,
+                    turn_id=turn_id,
+                    payload={
+                        "status": "incomplete_wait",
+                        "domain": slot_res.domain,
+                        "missing_slot": slot_res.missing_slot,
+                        "slots": slot_res.slots,
+                    },
+                )
+                prompt_info = self.dialogue_policy.on_incomplete_utterance(
+                    conversation_id,
+                    domain=slot_res.domain,
+                    missing_slot=slot_res.missing_slot,
+                    is_partial=False,
+                )
+                dlg = self._emit_dialogue(
+                    st,
+                    category="clarification_question",
+                    display_text=prompt_info["display_text"],
+                    spoken_override=prompt_info["spoken_text"] or None,
+                    turn_id=turn_id,
+                    priority="interactive",
+                    preempt_progress=True,
+                )
+                self._record_ack_latency(t_start)
+                out = self._build_utterance_response(
+                    st,
+                    InterpretedUtterance(
+                        raw_transcript=raw_transcript,
+                        interpreted_intent=f"incomplete:{slot_res.domain}:{slot_res.missing_slot}",
+                        turn_kind="clarification_needed",
+                        domain=slot_res.domain,
+                        entities=slot_res.slots,
+                    ),
+                    dlg,
+                    turn_id,
+                )
+                out["keep_listening"] = True
+                return out
+
+            if slot_res.status == "ready_app_launch":
+                target_app = slot_res.resolved_entity
+                self._emit(
+                    "conversation.entity_resolved",
+                    conversation_id,
+                    source=surface,
+                    turn_id=turn_id,
+                    payload={"domain": "app_launch", "entity": target_app},
+                )
+                interpreted = InterpretedUtterance(
+                    raw_transcript=raw_transcript,
+                    interpreted_intent=f"open_app:{target_app}",
+                    turn_kind="new_request",
+                    domain="simple_action",
+                    entities={"action": "open_app", "target": target_app},
+                )
+                st.slot_state.clear()
+                return await self._start_new_plan(
+                    st=st,
+                    interpreted=interpreted,
+                    turn_id=turn_id,
+                    client_id=client_id,
+                    desktop_connected=desktop_connected,
+                    t_start=t_start,
+                )
+
+            if slot_res.status == "music_clarify":
+                artist = slot_res.resolved_entity
+                self._emit(
+                    "conversation.entity_resolved",
+                    conversation_id,
+                    source=surface,
+                    turn_id=turn_id,
+                    payload={"domain": "music", "artist": artist, "slots": slot_res.slots},
+                )
+                q_text = self.dialogue_policy.variation.choose_contextual_followup(
+                    conversation_id, "music_artist_only"
+                )
+                opts = [f"Pick a {artist} song", f"{artist} playlist"]
+                with self._state_lock:
+                    st.recent_options = opts
+                    st.pending_question = PendingQuestion(
+                        question_id=f"q-{uuid.uuid4().hex[:8]}",
+                        prompt=q_text,
+                        reason="music_track_or_playlist",
+                        original_utterance=raw_transcript,
+                        options=opts,
+                    )
+                self._emit(
+                    "conversation.question_required",
+                    conversation_id,
+                    turn_id=turn_id,
+                    payload=st.pending_question.to_dict(),
+                )
+                dlg = self._emit_dialogue(
+                    st,
+                    category="clarification_question",
+                    display_text=q_text,
+                    turn_id=turn_id,
+                    priority="interactive",
+                    preempt_progress=True,
+                )
+                self._record_ack_latency(t_start)
+                out = self._build_utterance_response(
+                    st,
+                    InterpretedUtterance(
+                        raw_transcript=raw_transcript,
+                        interpreted_intent=f"music_clarify:{artist}",
+                        turn_kind="clarification_needed",
+                        domain="music",
+                        entities=slot_res.slots,
+                    ),
+                    dlg,
+                    turn_id,
+                )
+                out["keep_listening"] = True
+                return out
+
+            if slot_res.status == "music_plan_updated":
+                active_task = st.active_task()
+                if active_task and active_task.domain == "music":
+                    with self._state_lock:
+                        active_task.plan_version += 1
+                        active_task.updated_at_ms = _now_ms()
+                        for s in active_task.steps:
+                            if s.capability in {"bridge.music.search", "local.music.verify"}:
+                                s.args["playback_preference"] = "playlist"
+                        self.metrics.replans_total += 1
+                    self._persist_task_checkpoint(active_task)
+                    self._emit(
+                        "plan.updated",
+                        conversation_id,
+                        task_id=active_task.task_id,
+                        turn_id=turn_id,
+                        plan_version=active_task.plan_version,
+                        payload={"reason": "music_preference_playlist", "task": active_task.to_dict()},
+                    )
+                ack = f"Got it — switching {slot_res.resolved_entity} to a playlist instead, without reopening Spotify."
+                dlg = self._emit_dialogue(
+                    st,
+                    category="short_ack",
+                    display_text=ack,
+                    turn_id=turn_id,
+                    task_id=active_task.task_id if active_task else None,
+                    priority="interactive",
+                    preempt_progress=True,
+                )
+                self._record_ack_latency(t_start)
+                return self._build_utterance_response(
+                    st,
+                    InterpretedUtterance(
+                        raw_transcript=raw_transcript,
+                        interpreted_intent="music_switch_to_playlist",
+                        turn_kind="addition_to_task",
+                        domain="music",
+                        entities=slot_res.slots,
+                    ),
+                    dlg,
+                    turn_id,
+                )
+
+            if slot_res.status == "ready_music_search":
+                return await self._start_music_plan(
+                    st=st,
+                    raw_transcript=raw_transcript,
+                    slots=slot_res.slots,
+                    turn_id=turn_id,
+                    client_id=client_id,
+                    desktop_connected=desktop_connected,
+                    t_start=t_start,
+                )
+
         # Stream B: Interpret utterance against current authoritative state
         interpreted = ConversationInterpreter.interpret(raw_transcript, st)
+        self.record_stream_health("understanding", ok=True)
         with self._state_lock:
             st.current_intent = interpreted.interpreted_intent
             st.turns.append(
@@ -2631,6 +2920,26 @@ class ConversationCoordinator:
             return self._build_utterance_response(st, interpreted, dlg, turn_id)
 
         # ── New Request -> Stream C Planning + Stream D Bounded Parallel Start ─
+        return await self._start_new_plan(
+            st=st,
+            interpreted=interpreted,
+            turn_id=turn_id,
+            client_id=client_id,
+            desktop_connected=desktop_connected,
+            t_start=t_start,
+        )
+
+    async def _start_new_plan(
+        self,
+        *,
+        st: ConversationState,
+        interpreted: InterpretedUtterance,
+        turn_id: str,
+        client_id: str,
+        desktop_connected: bool,
+        t_start: float,
+    ) -> dict[str, Any]:
+        conversation_id = st.conversation_id
         t_plan0 = time.perf_counter()
         plan = TaskPlanner.build_plan(
             conversation_id,
@@ -2640,6 +2949,7 @@ class ConversationCoordinator:
         )
         self.metrics.last_planning_ms = round((time.perf_counter() - t_plan0) * 1000.0, 2)
         self.metrics.plans_created += 1
+        self.record_stream_health("planner", ok=True)
 
         with self._state_lock:
             st.tasks[plan.task_id] = plan
@@ -2686,6 +2996,151 @@ class ConversationCoordinator:
         )
         await self._advance_task(plan)
         return self._build_utterance_response(st, interpreted, dlg, turn_id)
+
+    async def _start_music_plan(
+        self,
+        *,
+        st: ConversationState,
+        raw_transcript: str,
+        slots: dict[str, Any],
+        turn_id: str,
+        client_id: str,
+        desktop_connected: bool,
+        t_start: float,
+    ) -> dict[str, Any]:
+        """Build a parallel music resolution plan; reuses already-launched Spotify cleanly."""
+        conversation_id = st.conversation_id
+        artist = str(slots.get("artist") or "").strip()
+        track_hint = str(slots.get("track") or "").strip()
+        dur_min = slots.get("duration_min_sec")
+        dur_max = slots.get("duration_max_sec")
+        pref = str(slots.get("playback_preference") or "song")
+
+        spotify_already_open = any(
+            t.domain == "simple_action"
+            and any(
+                s.capability == "local.launch_app"
+                and s.status == "verified"
+                and "spotify" in str(s.args.get("target") or "").lower()
+                for s in t.steps
+            )
+            for t in st.tasks.values()
+        ) or str(slots.get("platform") or "").lower() == "spotify"
+
+        task_id = f"tsk-{uuid.uuid4().hex[:10]}"
+        steps: list[PlanStep] = []
+        if spotify_already_open:
+            steps.append(
+                PlanStep(
+                    step_id="s-spotify",
+                    title="Spotify ready",
+                    capability="local.launch_app",
+                    executor_target="desktop_local" if desktop_connected else "bridge",
+                    args={"target": "Spotify"},
+                    risk_class="reversible_local",
+                    status="verified",
+                    summary="Spotify already open (reused).",
+                    verification_evidence={"app": "Spotify", "reused": True},
+                    completed_at_ms=_now_ms(),
+                )
+            )
+        else:
+            steps.append(
+                PlanStep(
+                    step_id="s-spotify",
+                    title="Launch Spotify",
+                    capability="local.launch_app",
+                    executor_target="desktop_local" if desktop_connected else "bridge",
+                    args={"target": "Spotify"},
+                    risk_class="reversible_local",
+                    completion_criteria="app_launch_verified",
+                    timeout_s=10.0,
+                )
+            )
+        search_title = f"Search {artist or track_hint}" + (f" (> {int(dur_min // 60)}m)" if isinstance(dur_min, (int, float)) else "")
+        steps.append(
+            PlanStep(
+                step_id="s-music-search",
+                title=search_title,
+                capability="bridge.music.search",
+                executor_target="bridge",
+                args={
+                    "artist": artist,
+                    "track_hint": track_hint,
+                    "duration_min_sec": dur_min,
+                    "duration_max_sec": dur_max,
+                    "playback_preference": pref,
+                },
+                risk_class="read_only",
+                completion_criteria="music_candidates_resolved",
+                timeout_s=8.0,
+            )
+        )
+        steps.append(
+            PlanStep(
+                step_id="s-playback-verify",
+                title="Playback verification",
+                capability="local.music.verify",
+                executor_target="bridge",
+                depends_on=["s-spotify", "s-music-search"],
+                args={"platform": "Spotify", "playback_preference": pref},
+                risk_class="read_only",
+                completion_criteria="playback_status_reported",
+                timeout_s=6.0,
+            )
+        )
+
+        plan = TaskPlan(
+            task_id=task_id,
+            conversation_id=conversation_id,
+            goal=f"Music request · {artist or track_hint or 'Spotify'}",
+            required_outcome="Resolve matching music tracks and report honest playback status",
+            domain="music",
+            steps=steps,
+            owner_client_id=client_id,
+        )
+        self.metrics.plans_created += 1
+        self.record_stream_health("planner", ok=True)
+        with self._state_lock:
+            st.tasks[plan.task_id] = plan
+            st.task_order.append(plan.task_id)
+            st.active_task_id = plan.task_id
+            st.active_topic = plan.goal
+            st.pending_question = None
+        self._persist_task_checkpoint(plan)
+        self._emit(
+            "plan.created",
+            conversation_id,
+            task_id=plan.task_id,
+            turn_id=turn_id,
+            plan_version=plan.plan_version,
+            payload={"task": plan.to_dict()},
+            persist_to_fabric=True,
+        )
+        ack = f"Looking up {artist or track_hint} now."
+        dlg = self._emit_dialogue(
+            st,
+            category="short_ack",
+            display_text=ack,
+            turn_id=turn_id,
+            task_id=plan.task_id,
+            priority="interactive",
+        )
+        self._record_ack_latency(t_start)
+        plan.status = "started"
+        await self._advance_task(plan)
+        return self._build_utterance_response(
+            st,
+            InterpretedUtterance(
+                raw_transcript=raw_transcript,
+                interpreted_intent=f"music_search:{artist or track_hint}",
+                turn_kind="new_request",
+                domain="music",
+                entities=slots,
+            ),
+            dlg,
+            turn_id,
+        )
 
     # ── Stream D/E: DAG Scheduler, Parallel Executor & Observation Receiver ───
 
@@ -3114,8 +3569,50 @@ class ConversationCoordinator:
                 task.recommended_next_step = nxt
             elif task.domain == "simple_action":
                 s0 = task.steps[0]
-                disp = s0.summary or (f"{task.goal} is done." if task.status == "verified" else f"{task.goal} failed.")
-                spoken = disp
+                if s0.capability == "local.launch_app" and task.status == "verified":
+                    app_name = str(s0.args.get("target") or "the app")
+                    post_app = self.dialogue_policy.on_app_verified_open(task.conversation_id, app_name)
+                    if post_app.get("followup_domain"):
+                        with self._state_lock:
+                            st.slot_state.set_context(
+                                str(post_app["followup_domain"]),
+                                {"platform": post_app.get("platform")},
+                            )
+                            if post_app.get("options"):
+                                st.recent_options = list(post_app["options"])
+                    disp = post_app["display_text"]
+                    spoken = post_app["spoken_text"]
+                else:
+                    disp = s0.summary or (f"{task.goal} is done." if task.status == "verified" else f"{task.goal} failed.")
+                    spoken = disp
+                task.findings_summary = disp
+            elif task.domain == "music":
+                search_step = task.get_step("s-music-search")
+                verify_step = task.get_step("s-playback-verify")
+                ev = (search_step.verification_evidence if search_step else None) or {}
+                cands = ev.get("candidates") if isinstance(ev.get("candidates"), list) else []
+                if len(cands) > 1:
+                    top_labels = [f"{c['track_name']} ({c['duration_label']})" for c in cands[:3]]
+                    with self._state_lock:
+                        st.slot_state.candidate_tracks = cands[:5]
+                        st.recent_options = top_labels
+                        st.pending_question = PendingQuestion(
+                            question_id=f"q-{uuid.uuid4().hex[:8]}",
+                            prompt=f"I found a few matches: {', '.join(top_labels)}. Which one did you mean?",
+                            reason="multiple_music_candidates",
+                            original_utterance=task.goal,
+                            options=top_labels,
+                        )
+                    disp = st.pending_question.prompt
+                    spoken = disp
+                elif len(cands) == 1:
+                    c0 = cands[0]
+                    v_note = verify_step.summary if verify_step and verify_step.summary else ""
+                    disp = f"Found \"{c0['track_name']}\" by {c0['artist_name']} ({c0['duration_label']}). {v_note}".strip()
+                    spoken = f"I found {c0['track_name']} by {c0['artist_name']}. {v_note}".strip()
+                else:
+                    disp = (search_step.summary if search_step and search_step.summary else "I couldn't find a matching track in the catalog.")
+                    spoken = disp
                 task.findings_summary = disp
             else:
                 verified_summaries = [s.summary for s in task.steps if s.status == "verified" and s.summary]
@@ -3342,6 +3839,42 @@ class ConversationCoordinator:
                 "ok": True,
                 "summary": f"DNS {'resolved' if dns_ok else 'failed'} in {ms:.0f} ms",
                 "evidence": {"dns_ok": dns_ok, "avg_rtt_ms": ms, "packet_loss_pct": 0.0 if dns_ok else 100.0},
+            }
+
+        if cap == "bridge.music.search":
+            res = await search_music_candidates(
+                artist=str(step.args.get("artist") or ""),
+                track_hint=str(step.args.get("track_hint") or ""),
+                duration_min_sec=step.args.get("duration_min_sec"),
+                duration_max_sec=step.args.get("duration_max_sec"),
+            )
+            if not res.get("ok"):
+                self.record_stream_health("executor", ok=False, error=str(res.get("error") or "music_search_failed"))
+                return {
+                    "ok": False,
+                    "error": str(res.get("error") or "Music catalog search is unavailable right now."),
+                    "evidence": res,
+                }
+            cands = res.get("candidates") or []
+            if not cands:
+                return {
+                    "ok": True,
+                    "summary": f"No catalog tracks matched {res.get('query', 'that query')} with those constraints.",
+                    "evidence": res,
+                }
+            preview = ", ".join(f"{c['track_name']} ({c['duration_label']})" for c in cands[:3])
+            return {
+                "ok": True,
+                "summary": f"Found {len(cands)} match{'es' if len(cands) != 1 else ''}: {preview}",
+                "evidence": res,
+            }
+
+        if cap == "local.music.verify":
+            pref = str(step.args.get("playback_preference") or "song")
+            return {
+                "ok": True,
+                "summary": f"Spotify Web API track selection isn't linked yet, so I haven't started automated {pref} playback — you can pick it directly in Spotify.",
+                "evidence": {"playback_verified": False, "reason": "spotify_api_not_configured", "preference": pref},
             }
 
         if cap in {"bridge.aoi.respond", "bridge.aoi.subcheck"}:

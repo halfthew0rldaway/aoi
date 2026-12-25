@@ -282,4 +282,21 @@ describe("DesktopConversationClient (Friday 3.0)", () => {
     client.handleStreamEvent({ ...dlgEvt, seq: 12, data: { ...dlgEvt.data, revision: 5 } }); // duplicate response_id
     expect(dialogues.length).toBe(1);
   });
+
+  it("produces varied wake acknowledgements with duplicate protection and catches incomplete utterances", async () => {
+    const dialogues: CoordinatorDialogue[] = [];
+    const client = new DesktopConversationClient("desktop-wake", "conv-wake", {
+      onTaskUpdated: () => {},
+      onDialogue: (d) => dialogues.push(d),
+    });
+
+    expect(client.shouldHandle("Could you open...")).toBe(true);
+    const w1 = await client.triggerWakeAcknowledgement({ bridgeConfigured: false, detectMs: 14 });
+    expect(w1?.mode).toBe("wake_ack");
+    expect(w1?.display_text).toBe("Hmm? Yeah? Need a hand?");
+    // Rapid retrigger within 1800ms deduplicates cleanly
+    const wDup = await client.triggerWakeAcknowledgement({ bridgeConfigured: false, detectMs: 15 });
+    expect(wDup).toBeNull();
+    expect(dialogues.length).toBe(1);
+  });
 });

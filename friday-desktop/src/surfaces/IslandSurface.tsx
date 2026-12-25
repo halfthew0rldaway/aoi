@@ -8,7 +8,6 @@ import {
   Disc3,
   Droplets,
   Lock,
-  MessageSquare,
   Mic,
   MicOff,
   Moon,
@@ -16,7 +15,6 @@ import {
   PinOff,
   Plus,
   Settings,
-  Square,
   Upload,
   Volume2,
   VolumeX,
@@ -29,6 +27,7 @@ import { Friday2DRig } from "../components/Friday2DRig";
 import { MascotQuickPanel, MascotSpeechBubble } from "../components/MascotCompanion";
 import { MINI_APP_TABS, MiniApps } from "../components/MiniApps";
 import { QuickCapturePanel } from "../components/QuickCapturePanel";
+import { VoiceNotchStage } from "../components/VoiceNotchStage";
 import { matchGameProfile } from "../lib/gamingProfiles";
 import { computeNotchEdgeGlow } from "../lib/notchGlow";
 import { resolveSourceAppIcons } from "../lib/sourceAppIcon";
@@ -3563,399 +3562,47 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
             </div>
           )}
 
-          {/* Active Voice Command & Action Stage */}
+          {/* Active Voice Command & Proactive Conversational Notch Stage */}
           {showExpandedContent && !chatOpen && !fileDragActive && !fileDropUploading && voiceBusy && (
-            <div className="fd-voice-stage fade-in">
-              <div className="fd-voice-top">
-                <div className="fd-row-gap" style={{ gap: 6, minWidth: 0 }}>
-                  <span className={`fd-voice-badge ${voiceSnap.state}`}>
-                    {(() => {
-                      const mapped = voiceCtrlRef.current?.getNotchInteractionState({
-                        connectionUnavailable: voiceSnap.engineUsed === "daemon_unavailable",
-                      });
-                      switch (mapped) {
-                        case "initializing_mic":
-                          return "Starting mic…";
-                        case "wake_listening":
-                          return "Wake Ready";
-                        case "wake_detected":
-                          return "Hey Friday";
-                        case "listening":
-                          return "Listening…";
-                        case "speech_detected":
-                          return "Speech…";
-                        case "partial_transcription":
-                          return "Transcribing…";
-                        case "understanding_intent":
-                          return voiceSnap.state === "clarifying" ? "Needs Clarification" : "Understanding…";
-                        case "awaiting_confirmation":
-                          return "Approve Action?";
-                        case "thinking":
-                          return "Thinking…";
-                        case "executing_action":
-                          return "Executing…";
-                        case "observing_verifying":
-                          return "Observing…";
-                        case "speaking":
-                          return "Speaking";
-                        case "interrupted":
-                          return "Interrupted";
-                        case "completed":
-                          return "Completed";
-                        case "mic_unavailable":
-                          return "Mic Unavailable";
-                        case "asr_unavailable":
-                          return "ASR Unavailable";
-                        case "connection_unavailable":
-                          return "Provider Unavailable";
-                        case "game_mode_paused":
-                          return voiceSnap.privacyPauseReason === "discord_voice"
-                            ? "Discord Paused"
-                            : "Game Mode Paused";
-                        case "globally_muted":
-                          return "Mic Muted";
-                        case "failed":
-                          return "Failed";
-                        default:
-                          return "Idle";
-                      }
-                    })()}
-                  </span>
-                  {((voiceSnap.state === "listening" || voiceSnap.state === "speech_detected") &&
-                    voiceSnap.micLevel > 0.04) ||
-                    voiceSnap.state === "speaking" ? (
-                    <div className="fd-eq-bars fd-eq-mini" aria-hidden="true">
-                      <span style={{ height: `${Math.max(4, Math.round(4 + voiceSnap.micLevel * 10))}px` }} />
-                      <span style={{ height: `${Math.max(5, Math.round(6 + voiceSnap.micLevel * 12))}px` }} />
-                      <span style={{ height: `${Math.max(4, Math.round(4 + voiceSnap.micLevel * 9))}px` }} />
-                    </div>
-                  ) : null}
-                  {voiceSnap.detectedLanguage && (
-                    <span className="fd-muted" style={{ fontSize: 9, textTransform: "uppercase" }}>
-                      {voiceSnap.detectedLanguage === "mixed" ? "ID·EN" : voiceSnap.detectedLanguage}
-                    </span>
-                  )}
-                  {voiceSnap.lastLatencyMs != null &&
-                    voiceSnap.state !== "listening" &&
-                    voiceSnap.state !== "speech_detected" && (
-                      <span className="fd-muted" style={{ fontSize: 9.5 }}>
-                        {voiceSnap.lastLatencyMs}ms
-                      </span>
-                    )}
-                </div>
-                <div className="fd-row-gap" style={{ gap: 4 }}>
-                  <div
-                    className="fd-voice-mode-toggle"
-                    role="radiogroup"
-                    aria-label="Voice interaction mode"
-                    onClick={(e) => e.stopPropagation()}
-                    onKeyDown={(e) => {
-                      if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        const nextMode = voiceSnap.voiceMode === "command" ? "conversation" : "command";
-                        voiceCtrlRef.current?.setVoiceMode(nextMode);
-                        onUpdateSettings({ ...settings, voiceMode: nextMode });
-                      }
-                    }}
-                  >
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={voiceSnap.voiceMode === "command"}
-                      className={`fd-voice-mode-btn ${voiceSnap.voiceMode === "command" ? "active" : ""}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        voiceCtrlRef.current?.setVoiceMode("command");
-                        onUpdateSettings({ ...settings, voiceMode: "command" });
-                      }}
-                      title="Cmd: Fast voice commands and desktop actions."
-                    >
-                      Cmd
-                    </button>
-                    <button
-                      type="button"
-                      role="radio"
-                      aria-checked={voiceSnap.voiceMode === "conversation"}
-                      className={`fd-voice-mode-btn ${voiceSnap.voiceMode === "conversation" ? "active" : ""}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        voiceCtrlRef.current?.setVoiceMode("conversation");
-                        onUpdateSettings({ ...settings, voiceMode: "conversation" });
-                      }}
-                      title="Chat: Natural conversation and contextual reasoning."
-                    >
-                      Chat
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    className={`fd-icon-btn ${voiceSnap.globallyMuted ? "active" : ""}`}
-                    onClick={() => {
-                      const nextMuted = !settings.voiceGlobalMute;
-                      voiceCtrlRef.current?.setGlobalMute(nextMuted);
-                      onUpdateSettings({ ...settings, voiceGlobalMute: nextMuted });
-                    }}
-                    title={voiceSnap.globallyMuted ? "Unmute microphone" : "Global microphone mute"}
-                    aria-label={voiceSnap.globallyMuted ? "Unmute microphone" : "Global microphone mute"}
-                  >
-                    {voiceSnap.globallyMuted ? <MicOff size={12} /> : <Mic size={12} />}
-                  </button>
-                  <button
-                    type="button"
-                    className="fd-icon-btn"
-                    onClick={() => {
-                      voiceCtrlRef.current?.interrupt(false);
-                      setIslandState((s) => transitionIslandState(s, { type: "OPEN_CHAT" }));
-                    }}
-                    title="Open Full Chat History"
-                  >
-                    <MessageSquare size={12} />
-                  </button>
-                  <button
-                    type="button"
-                    className="fd-icon-btn fd-voice-stop-btn"
-                    onClick={() => voiceCtrlRef.current?.emergencyCancel("ui_stop")}
-                    title="Cancel Action (Esc×2)"
-                  >
-                    <Square size={10} fill="currentColor" />
-                  </button>
-                </div>
-              </div>
-
-              <div className="fd-voice-body">
-                {voiceSnap.action && (
-                  <div
-                    className={`fd-action-bar ${
-                      voiceSnap.action.verified
-                        ? "verified"
-                        : voiceSnap.action.pendingConfirmation
-                          ? "pending"
-                          : ""
-                    }`}
-                  >
-                    <span>
-                      {voiceSnap.action.verified
-                        ? "✓"
-                        : voiceSnap.action.pendingConfirmation
-                          ? "!"
-                          : "→"}
-                    </span>
-                    <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                      {voiceSnap.action.actionLabel}
-                    </span>
-                  </div>
-                )}
-
-                {voiceSnap.action?.steps && voiceSnap.action.steps.length > 0 && (
-                  <div className="fd-action-steps">
-                    {voiceSnap.action.steps.map((st, idx) => (
-                      <span key={`${st.label}-${idx}`} className={`fd-action-step-chip ${st.status}`} title={st.detail || st.label}>
-                        {st.status === "done"
-                          ? "✓ "
-                          : st.status === "running"
-                            ? "… "
-                            : st.status === "failed"
-                              ? "✕ "
-                              : ""}
-                        {st.label}
-                      </span>
-                    ))}
-                    {voiceSnap.activeTask?.no_modify_constraint && (
-                      <span className="fd-action-step-chip done" title="Read-only constraint active">
-                        Read-only
-                      </span>
-                    )}
-                  </div>
-                )}
-
-                {voiceSnap.activeTask?.steps.some((s) => s.status === "awaiting_approval") && (
-                  <div className="fd-action-steps" style={{ marginTop: 4 }}>
-                    {voiceSnap.activeTask.steps
-                      .filter((s) => s.status === "awaiting_approval")
-                      .map((step) => (
-                        <React.Fragment key={step.step_id}>
-                          <button
-                            type="button"
-                            className="fd-action-step-chip done"
-                            style={{ cursor: "pointer" }}
-                            onClick={() => voiceCtrlRef.current?.approveCoordinatorStep(step.step_id, true)}
-                          >
-                            Approve: {step.title}
-                          </button>
-                          <button
-                            type="button"
-                            className="fd-action-step-chip failed"
-                            style={{ cursor: "pointer" }}
-                            onClick={() => voiceCtrlRef.current?.approveCoordinatorStep(step.step_id, false)}
-                          >
-                            Skip
-                          </button>
-                        </React.Fragment>
-                      ))}
-                  </div>
-                )}
-
-                {voiceSnap.errorText ? (
-                  <div>
-                    <p className="fd-voice-err">{voiceSnap.errorText}</p>
-                    {voiceSnap.action?.candidates && voiceSnap.action.candidates.length > 0 && (
-                      <div className="fd-action-steps" style={{ marginTop: 6 }}>
-                        {voiceSnap.action.candidates.map((cand) => (
-                          <button
-                            key={cand.id}
-                            type="button"
-                            className="fd-action-step-chip pending"
-                            style={{ cursor: "pointer" }}
-                            onClick={() => void voiceCtrlRef.current?.launchCandidate(cand.displayName)}
-                          >
-                            → {cand.displayName}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                ) : voiceSnap.privacyPaused ? (
-                  <div className="fd-row-gap" style={{ justifyContent: "space-between", gap: 8 }}>
-                    <p className="fd-muted" style={{ fontSize: 11 }}>
-                      Wake listening paused during {voiceSnap.privacyPauseReason === "discord_voice" ? "Discord Voice" : "Game Mode"}. Push-to-Talk stays ready.
-                    </p>
-                    <button
-                      type="button"
-                      className="fd-action-step-chip pending"
-                      style={{ cursor: "pointer" }}
-                      onClick={() => {
-                        voiceCtrlRef.current?.setGameModeOverride(true);
-                        onUpdateSettings({ ...settings, voiceGameModeManualOverride: true });
-                      }}
-                    >
-                      Resume anyway
-                    </button>
-                  </div>
-                ) : voiceSnap.state === "awaiting_confirmation" ? (
-                  <div>
-                    <p className="fd-voice-reply">{voiceSnap.responseText}</p>
-                  </div>
-                ) : voiceSnap.state === "clarifying" ? (
-                  <div>
-                    <p className="fd-voice-transcript">“{voiceSnap.finalTranscript}”</p>
-                    <p className="fd-muted" style={{ fontSize: 10, marginTop: 3 }}>
-                      {voiceSnap.clarificationReason || "Confirm before running this command."}
-                    </p>
-                  </div>
-                ) : voiceSnap.responseText ? (
-                  <p className="fd-voice-reply">{voiceSnap.responseText}</p>
-                ) : voiceSnap.partialTranscript ? (
-                  <div>
-                    <p className="fd-voice-transcript">
-                      “{voiceSnap.stableTranscript}
-                      {voiceSnap.stableTranscript && voiceSnap.provisionalTranscript ? " " : ""}
-                      {voiceSnap.provisionalTranscript && (
-                        <span style={{ opacity: 0.58 }}>{voiceSnap.provisionalTranscript}</span>
-                      )}
-                      ”
-                    </p>
-                    {voiceSnap.preparedIntentLabel && (
-                      <p className="fd-muted" style={{ fontSize: 9.5, color: "#60a5fa", marginTop: 2 }}>
-                        {voiceSnap.preparedIntentLabel}
-                      </p>
-                    )}
-                  </div>
-                ) : (
-                  <p className="fd-muted" style={{ fontSize: 11 }}>
-                    Try: “Open Chrome”, “Increase the volume”, “Open Spotify”, or “Wait, open VS Code instead.”
-                  </p>
-                )}
-                {voiceSnap.audioWarning && (
-                  <p className="fd-muted" style={{ fontSize: 9.5, color: "#fbbf24", marginTop: 3 }}>
-                    {voiceSnap.audioWarning}
-                  </p>
-                )}
-                {voiceSnap.ttsError && (
-                  <div className="fd-row-gap" style={{ justifyContent: "space-between", gap: 6, marginTop: 4 }}>
-                    <p className="fd-muted" style={{ fontSize: 9.5, color: "#fbbf24" }}>
-                      {voiceSnap.ttsError}
-                    </p>
-                    {voiceSnap.canRetryTts && (
-                      <button
-                        type="button"
-                        className="fd-action-step-chip pending"
-                        style={{ cursor: "pointer", flexShrink: 0 }}
-                        onClick={() => voiceCtrlRef.current?.retryLastSpeech()}
-                      >
-                        Retry voice
-                      </button>
-                    )}
-                  </div>
-                )}
-                {settings.voiceDiagnostics && voiceSnap.diagnostics && (
-                  <p className="fd-muted" style={{ fontSize: 9, marginTop: 2 }}>
-                    {voiceSnap.diagnostics.deviceLabel.slice(0, 22)} · {voiceSnap.diagnostics.rmsDb}dB · SNR{" "}
-                    {voiceSnap.diagnostics.snrDb}dB
-                    {voiceSnap.firstPartialMs != null ? ` · 1st ${voiceSnap.firstPartialMs}ms` : ""}
-                    {voiceSnap.speechEndToFinalMs != null ? ` · End→Final ${voiceSnap.speechEndToFinalMs}ms` : ""}
-                    {voiceSnap.confidence != null ? ` · ${Math.round(voiceSnap.confidence * 100)}%` : ""}
-                  </p>
-                )}
-              </div>
-
-              <div className="fd-voice-foot">
-                {voiceSnap.state === "awaiting_confirmation" ? (
-                  <div className="fd-row-gap" style={{ gap: 6 }}>
-                    <button
-                      type="button"
-                      className="fd-pill-action active"
-                      onClick={() => voiceCtrlRef.current?.approvePendingConfirmation()}
-                    >
-                      Approve
-                    </button>
-                    <button
-                      type="button"
-                      className="fd-pill-action"
-                      onClick={() => voiceCtrlRef.current?.rejectPendingConfirmation()}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                ) : voiceSnap.state === "clarifying" ? (
-                  <div className="fd-row-gap" style={{ gap: 6 }}>
-                    <button
-                      type="button"
-                      className="fd-pill-action active"
-                      onClick={() => voiceCtrlRef.current?.confirmClarification()}
-                    >
-                      Run command
-                    </button>
-                    <button type="button" className="fd-pill-action" onClick={handleVoiceMicClick}>
-                      <Mic size={10} />
-                      Retry
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    className={`fd-pill-action ${
-                      voiceSnap.state === "listening" || voiceSnap.state === "speech_detected" ? "active" : ""
-                    }`}
-                    onClick={handleVoiceMicClick}
-                  >
-                    <Mic size={10} />
-                    {voiceSnap.state === "listening" || voiceSnap.state === "speech_detected"
-                      ? "Run now"
-                      : voiceSnap.state === "speaking"
-                        ? "Interrupt"
-                        : "New command"}
-                  </button>
-                )}
-                <span className="fd-muted" style={{ fontSize: 9.5 }}>
-                  {voiceSnap.finalTranscript
-                    ? `“${voiceSnap.finalTranscript.slice(0, 38)}”`
-                    : voiceSnap.state === "executing" || voiceSnap.state === "thinking"
-                      ? "Esc×2 to cancel"
-                      : "Voice Command Ready"}
-                </span>
-              </div>
-            </div>
+            <VoiceNotchStage
+              voiceSnap={voiceSnap}
+              mappedState={
+                voiceCtrlRef.current?.getNotchInteractionState({
+                  connectionUnavailable: voiceSnap.engineUsed === "daemon_unavailable",
+                }) ?? "idle"
+              }
+              settings={settings}
+              onChangeMode={(nextMode) => {
+                voiceCtrlRef.current?.setVoiceMode(nextMode);
+                onUpdateSettings({ ...settings, voiceMode: nextMode });
+              }}
+              onToggleGlobalMute={() => {
+                const nextMuted = !settings.voiceGlobalMute;
+                voiceCtrlRef.current?.setGlobalMute(nextMuted);
+                onUpdateSettings({ ...settings, voiceGlobalMute: nextMuted });
+              }}
+              onOpenChat={() => {
+                voiceCtrlRef.current?.interrupt(false);
+                setIslandState((s) => transitionIslandState(s, { type: "OPEN_CHAT" }));
+              }}
+              onEmergencyCancel={() => voiceCtrlRef.current?.emergencyCancel("ui_stop")}
+              onStartListening={handleVoiceMicClick}
+              onStopListening={() => voiceCtrlRef.current?.stopListening()}
+              onRetryTts={() => voiceCtrlRef.current?.retryLastSpeech()}
+              onResumePrivacy={() => {
+                voiceCtrlRef.current?.setGameModeOverride(true);
+                onUpdateSettings({ ...settings, voiceGameModeManualOverride: true });
+              }}
+              onLaunchCandidate={(name) => void voiceCtrlRef.current?.launchCandidate(name)}
+              onApproveCoordinatorStep={(stepId, approved) =>
+                voiceCtrlRef.current?.approveCoordinatorStep(stepId, approved)
+              }
+              onApproveConfirmation={() => voiceCtrlRef.current?.approvePendingConfirmation()}
+              onRejectConfirmation={() => voiceCtrlRef.current?.rejectPendingConfirmation()}
+              onConfirmClarification={() => voiceCtrlRef.current?.confirmClarification()}
+              onSelectOption={(opt) => voiceCtrlRef.current?.selectVoiceOption(opt)}
+              onOpenSettings={() => void desktopBridge.openSettingsWindow()}
+            />
           )}
 
           {/* Quick Capture Overlay Panel (Alt+Shift+C or topbar + button) */}

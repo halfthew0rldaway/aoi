@@ -144,7 +144,9 @@ class VoiceDaemonCore:
         self._lock = threading.Lock()
         self._state = "idle"  # idle | wake_listening | wake_detected | listening | speaking | interrupted | mic_unavailable | game_mode_paused | globally_muted
         self._speaking = False
+        self._speaking_mode = "normal"  # "normal" | "wake_ack"
         self._speaking_started_at = 0.0
+        self._kws_suppress_until = 0.0
         self._executing = False
         self._mic_muted = False
         self._privacy_paused = False
@@ -383,23 +385,49 @@ class VoiceDaemonCore:
         # Keep tiny RAM pre-roll so first syllable right after "Hey Friday" or barge-in isn't clipped
         self._pre_roll.append(samples.copy())
 
-        # 1) Full-duplex barge-in detection while Friday is speaking (with 260ms onset echo settle guard)
+        # 1) Full-duplex barge-in & concurrent listening while Friday is speaking
         if self._speaking and self.cfg.barge_in_enabled and self.cfg.mic_enabled and not self._mic_muted:
             self._last_voice_activity_at = now_perf
-            if (now_perf - self._speaking_started_at) >= 0.26:
+            elapsed_speak = now_perf - self._speaking_started_at
+            # During a brief wake acknowledgement ("Hmm? Yeah?"), keep ASR hot after a short 160ms onset settle
+            # so the user can speak immediately WITHOUT waiting or repeating "Hey Friday", while suppressing KWS self-echo!
+            if self._speaking_mode == "wake_ack" and elapsed_speak >= 0.16:
+                asr_ev = self.asr.feed_float32(samples, sample_rate=SAMPLE_RATE)
+                if asr_ev is not None and asr_ev.text.strip():
+                    self._speaking = False
+                    self._speaking_mode = "normal"
+                    self.tts.cancel()
+                    self._state = "listening"
+                    if asr_ev.is_final:
+                        keep = (not self._ptt_active or not self._privacy_paused) and not detect_session_goodbye(asr_ev.text)
+                        self._handle_final_asr(asr_ev, events, keep_session=keep)
+                    else:
+                        payload = {
+                            "text": asr_ev.text,
+                            "raw_text": asr_ev.raw_text,
+                            "elapsed_ms": asr_ev.elapsed_ms,
+                            "execution_class": classify_execution_class(asr_ev.text),
+                            "speculative": self._classify_intent_dict(asr_ev.text),
+                        }
+                        self._emit("partial_transcription", payload)
+                        events.append({"type": "partial_transcription", **payload})
+                    return events
+            if elapsed_speak >= 0.26:
                 barge_thresh = max(0.045, self._noise_floor_rms * 5.8)
+                # Suppress wake-word spotting during Friday's own voice to prevent Aoede self-retriggering!
                 kws_barge = False
-                if self.cfg.wake_enabled and rms >= 0.004:
+                if self.cfg.wake_enabled and rms >= 0.035 and now_perf >= self._kws_suppress_until:
                     hit = self.kws.process_float32(samples, sample_rate=SAMPLE_RATE, now_ms=now_ms)
                     kws_barge = bool(hit and hit.matched)
                 if rms >= barge_thresh:
                     self._barge_in_streak += 1
                 else:
                     self._barge_in_streak = max(0, self._barge_in_streak - 1)
-                if kws_barge or self._barge_in_streak >= 4:  # ~128ms sustained user speech or wake phrase
+                if kws_barge or self._barge_in_streak >= 4:  # ~128ms sustained user speech
                     self._barge_in_streak = 0
                     self.metrics.barge_ins += 1
                     self._speaking = False
+                    self._speaking_mode = "normal"
                     self.tts.cancel()
                     self._state = "interrupted"
                     self._emit("barge_in", {"rms_db": rms_db, "via": "wake_word" if kws_barge else "speech_energy"})
@@ -450,13 +478,14 @@ class VoiceDaemonCore:
                     events.append({"type": "partial_transcription", **payload})
             return events
 
-        # 3) Local-only acoustic wake-word spotting when idle/standby (energy-gated against pure silence)
+        # 3) Local-only acoustic wake-word spotting when idle/standby (energy-gated + post-TTS self-echo guard)
         if (
             self._state in ("idle", "wake_listening")
             and self.cfg.wake_enabled
             and self.cfg.mic_enabled
             and not self._mic_muted
             and not self._privacy_paused
+            and now_perf >= self._kws_suppress_until
         ):
             if rms >= 0.0025:
                 self._kws_energy_tail = 12  # ~384ms hangover so quiet trailing syllables still reach KWS
@@ -579,24 +608,32 @@ class VoiceDaemonCore:
             self._end_session_unlocked(reason="stopped", events=events)
             return {"ok": True, "final": fin.text if fin else "", "state": self._state}
 
-    def set_speaking(self, speaking: bool) -> dict[str, Any]:
+    def set_speaking(self, speaking: bool, mode: str = "normal") -> dict[str, Any]:
         with self._lock:
             self._speaking = bool(speaking)
+            self._speaking_mode = "wake_ack" if (speaking and mode == "wake_ack") else "normal"
             self._barge_in_streak = 0
             now_perf = time.perf_counter()
             self._last_voice_activity_at = now_perf
             if self._speaking:
                 self._speaking_started_at = now_perf
-                self._state = "speaking"
-                self._emit("speaking", {})
+                self._kws_suppress_until = now_perf + 8.0
+                if self._speaking_mode == "wake_ack":
+                    # Stay in listening state so mic & ASR remain hot during brief wake ack!
+                    self._state = "listening"
+                else:
+                    self._state = "speaking"
+                self._emit("speaking", {"mode": self._speaking_mode})
             else:
+                self._kws_suppress_until = now_perf + 0.4  # 400ms acoustic tail self-echo cooldown
+                self.kws.reset()
                 if self._state == "speaking":
                     if self._session_id and not self._mic_muted and not (self._privacy_paused and not self._ptt_active):
                         self._begin_listening_unlocked(reason="post_tts_followup", include_pre_roll=False)
                     else:
                         self._state = self._standby_state_unlocked()
                         self._emit("idle", {"reason": "speaking_done"})
-            return {"ok": True, "speaking": self._speaking, "state": self._state}
+            return {"ok": True, "speaking": self._speaking, "mode": self._speaking_mode, "state": self._state}
 
     def set_executing(self, executing: bool) -> dict[str, Any]:
         with self._lock:
@@ -926,7 +963,12 @@ def build_voice_daemon_app(
         if not _authorized(req):
             return _unauth()
         body = await req.json()
-        return JSONResponse(daemon.set_speaking(bool(body.get("speaking", False))))
+        return JSONResponse(
+            daemon.set_speaking(
+                bool(body.get("speaking", False)),
+                str(body.get("mode", "normal")),
+            )
+        )
 
     async def executing(req: Request) -> JSONResponse:
         if not _authorized(req):

@@ -72,6 +72,21 @@ export interface CoordinatorTaskPlan {
   updated_at_ms: number;
 }
 
+export interface CoordinatorSlotState {
+  active_domain: string;
+  slots: Record<string, unknown>;
+  missing_slots: string[];
+  awaiting_continuation: boolean;
+  candidate_tracks: Array<{
+    track_name: string;
+    artist_name: string;
+    album_name?: string;
+    duration_sec: number;
+    duration_label: string;
+  }>;
+  updated_at_ms: number;
+}
+
 export interface CoordinatorDialogue {
   response_id: string;
   category: string;
@@ -79,6 +94,7 @@ export interface CoordinatorDialogue {
   display_text: string;
   spoken_text: string;
   speakable: boolean;
+  mode?: "wake_ack" | "normal";
   playback_owner_client_id?: string;
   playback_owner_surface?: string;
   preempt_progress?: boolean;
@@ -89,6 +105,7 @@ export interface CoordinatorUtteranceResult {
   conversation_id: string;
   turn_id: string;
   revision: number;
+  keep_listening?: boolean;
   interpreted: {
     raw_transcript: string;
     interpreted_intent: string;
@@ -104,6 +121,7 @@ export interface CoordinatorUtteranceResult {
     prompt: string;
     options: string[];
   } | null;
+  slot_state?: CoordinatorSlotState | null;
   latest_seq: number;
 }
 
@@ -115,20 +133,36 @@ const TERMINAL_TASK_STATES = new Set<CoordinatorTaskStatus>([
 ]);
 
 const COORDINATOR_NEW_REQUEST_RE =
-  /\b(?:(?:pc|computer|laptop|system|machine|windows)\b.*\b(?:slow(?:ly|ing|down|ness)?|sluggish|lag|laggy|lagging|freezing|heavy|high\s+(?:cpu|ram|memory|disk))|why\s+is\s+my\s+(?:pc|computer|system)\s+(?:running\s+)?slow(?:ly)?|(?:check|inspect|diagnose)\s+(?:my\s+)?(?:cpu|ram|memory|disk|startup|background\s+process)|(?:dns|network|internet|wifi|wi-fi|router|gateway|packet\s+loss)\b.*\b(?:unstable|problem|issue|slow|dropping|check|diagnose|investigate|fix|responsible)|(?:continue|pick\s+up|resume)\s+(?:where\s+we\s+left\s+off|the\s+(?:previous|last)\s+(?:task|investigation|check)))\b/i;
+  /(?:\b(?:pc|computer|laptop|system|machine|windows)\b.*\b(?:slow(?:ly|ing|down|ness)?|sluggish|lag|laggy|lagging|freezing|heavy|high\s+(?:cpu|ram|memory|disk))\b|\bwhy\s+is\s+my\s+(?:pc|computer|system)\s+(?:running\s+)?slow(?:ly)?\b|\b(?:check|inspect|diagnose)\s+(?:my\s+)?(?:cpu|ram|memory|disk|startup|background\s+process)\b|\b(?:dns|network|internet|wifi|wi-fi|router|gateway|packet\s+loss)\b.*\b(?:unstable|problem|issue|slow|dropping|check|diagnose|investigate|fix|responsible)\b|\b(?:continue|pick\s+up|resume)\s+(?:where\s+we\s+left\s+off|the\s+(?:previous|last)\s+(?:task|investigation|check))\b|^(?:(?:could|can|would)\s+you\s+|please\s+)?(?:open|launch|start|play|put\s+on)\s*(?:\.\.\.|…|[?!,])?$|^\s*(?:could\s+you\s+|can\s+you\s+|please\s+)?(?:play|put\s+on)\s+.*\b(?:song|track|playlist|longer\s+than|shorter\s+than|minutes?)\b)/i;
 
 const ACTIVE_TASK_FOLLOWUP_RE =
   /\b(?:also|too\b|as\s+well\b|include|packet\s+loss|router|gateway|chrome|firefox|edge|startup|so\s+far|most\s+likely\s+cause|what\s+(?:have\s+you|did\s+you)\s+found|don'?t\s+(?:change|modify|fix|touch)|just\s+(?:show|tell)\s+me|cancel|stop|abort|never\s*mind|yes|no|approve|deny|skip|proceed|go\s+ahead|instead|second\s+option|first\s+option|previous\s+result)\b/i;
 
+const LOCAL_WAKE_ACKS = [
+  "Hmm? Yeah? Need a hand?",
+  "I'm here. What's up?",
+  "Yes? What are we doing?",
+  "I'm listening.",
+  "What's up?",
+  "Go ahead.",
+  "Need something?",
+  "Yeah, I'm here.",
+];
+
 export interface ConversationClientCallbacks {
   onTaskUpdated: (task: CoordinatorTaskPlan | null) => void;
   onDialogue: (dialogue: CoordinatorDialogue, task: CoordinatorTaskPlan | null) => void;
+  onContextUpdated?: (ctx: { slotState: CoordinatorSlotState | null; pendingOptions: string[] }) => void;
 }
 
 export class DesktopConversationClient {
   public readonly clientId: string;
   private conversationId: string;
   private activeTask: CoordinatorTaskPlan | null = null;
+  private slotState: CoordinatorSlotState | null = null;
+  private pendingOptions: string[] = [];
+  private localWakeIdx = 0;
+  private lastWakeAckAt = 0;
   private readonly callbacks: ConversationClientCallbacks;
   private readonly inFlightSteps = new Set<string>();
   private readonly cancelledTasks = new Set<string>();
@@ -165,6 +199,65 @@ export class DesktopConversationClient {
     );
   }
 
+  public getSlotState(): CoordinatorSlotState | null {
+    return this.slotState;
+  }
+
+  public isAwaitingContinuation(): boolean {
+    return Boolean(this.slotState?.awaiting_continuation || this.pendingOptions.length > 0);
+  }
+
+  /**
+   * Immediate deterministic wake acknowledgement with anti-repetition & duplicate guard.
+   */
+  public async triggerWakeAcknowledgement(opts?: {
+    bridgeConfigured?: boolean;
+    detectMs?: number;
+  }): Promise<CoordinatorDialogue | null> {
+    const now = Date.now();
+    if (now - this.lastWakeAckAt < 1800) return null;
+    this.lastWakeAckAt = now;
+
+    if (opts?.bridgeConfigured) {
+      try {
+        const res = await desktopBridge.aoiPost<{
+          ok?: boolean;
+          deduplicated?: boolean;
+          dialogue?: CoordinatorDialogue | null;
+        }>(`/api/conversation/${encodeURIComponent(this.conversationId)}/wake`, {
+          client_id: this.clientId,
+          surface: "desktop_notch",
+          detect_ms: opts.detectMs ?? null,
+        });
+        if (res?.ok && !res.deduplicated && res.dialogue) {
+          const dlg: CoordinatorDialogue = { ...res.dialogue, mode: "wake_ack" };
+          this.emitDialogueOnce(dlg, this.activeTask);
+          return dlg;
+        }
+        if (res?.deduplicated) return null;
+      } catch {
+        // Offline or VPS predates /wake -> use instant local curated variation below
+      }
+    }
+
+    const phrase = LOCAL_WAKE_ACKS[this.localWakeIdx % LOCAL_WAKE_ACKS.length];
+    this.localWakeIdx += 1;
+    const dlg: CoordinatorDialogue = {
+      response_id: `wake-${now.toString(36)}`,
+      category: "short_ack",
+      priority: "interactive",
+      mode: "wake_ack",
+      display_text: phrase,
+      spoken_text: phrase,
+      speakable: true,
+      playback_owner_client_id: this.clientId,
+      playback_owner_surface: "desktop_notch",
+      preempt_progress: true,
+    };
+    this.emitDialogueOnce(dlg, this.activeTask);
+    return dlg;
+  }
+
   /**
    * Decide whether this utterance belongs to the Friday 3.0 Coordinator
    * (active task follow-up/replan/interim-question/approval OR multi-step investigation).
@@ -172,6 +265,9 @@ export class DesktopConversationClient {
   public shouldHandle(text: string): boolean {
     const clean = (text || "").trim();
     if (!clean) return false;
+    if (this.slotState?.awaiting_continuation || this.slotState?.active_domain === "music") {
+      return true;
+    }
     if (this.hasLiveTask() || this.hasPendingApproval()) {
       if (ACTIVE_TASK_FOLLOWUP_RE.test(clean)) return true;
       // Short conversational questions while a task is active stay coordinated
@@ -203,6 +299,14 @@ export class DesktopConversationClient {
       if (res.revision >= this.lastRevision) {
         this.lastRevision = res.revision;
         this.activeTask = res.task ?? this.activeTask;
+        if (res.slot_state !== undefined) {
+          this.slotState = res.slot_state ?? null;
+        }
+        this.pendingOptions = res.pending_question?.options ?? [];
+        this.callbacks.onContextUpdated?.({
+          slotState: this.slotState,
+          pendingOptions: this.pendingOptions,
+        });
         this.callbacks.onTaskUpdated(this.activeTask);
       }
       if (res.dialogue) {
@@ -330,6 +434,16 @@ export class DesktopConversationClient {
           this.conversationId = data.conversation_id;
         }
         const task = (data.active_task as CoordinatorTaskPlan | null) ?? null;
+        const slotSt = (data.slot_state as CoordinatorSlotState | null | undefined) ?? undefined;
+        const pq = data.pending_question as { options?: string[] } | null | undefined;
+        if (slotSt !== undefined || pq !== undefined) {
+          if (slotSt !== undefined) this.slotState = slotSt;
+          this.pendingOptions = Array.isArray(pq?.options) ? pq.options : [];
+          this.callbacks.onContextUpdated?.({
+            slotState: this.slotState,
+            pendingOptions: this.pendingOptions,
+          });
+        }
         if (task) {
           this.activeTask = task;
           this.callbacks.onTaskUpdated(task);
@@ -475,6 +589,9 @@ export class DesktopConversationClient {
           ok?: boolean;
           revision?: number;
           active_task?: CoordinatorTaskPlan | null;
+          slot_state?: CoordinatorSlotState | null;
+          pending_question?: { options?: string[] } | null;
+          recent_options?: string[];
           turns?: Array<{
             role: string;
             response_category?: string;
@@ -485,6 +602,12 @@ export class DesktopConversationClient {
         }>(`/api/conversation/${encodeURIComponent(this.conversationId)}/state`);
         if (!snap?.active_task || snap.active_task.task_id !== taskId) return;
         this.activeTask = snap.active_task;
+        if (snap.slot_state !== undefined) this.slotState = snap.slot_state;
+        this.pendingOptions = snap.pending_question?.options ?? snap.recent_options ?? [];
+        this.callbacks.onContextUpdated?.({
+          slotState: this.slotState,
+          pendingOptions: this.pendingOptions,
+        });
         this.callbacks.onTaskUpdated(this.activeTask);
         if (
           TERMINAL_TASK_STATES.has(snap.active_task.status) ||
