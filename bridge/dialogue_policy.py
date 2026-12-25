@@ -61,6 +61,12 @@ DEFAULT_PHRASE_POOLS: dict[str, tuple[str, ...]] = {
         "That's done.",
         "It's ready.",
     ),
+    "casual_greeting": (
+        "Pretty good! What's up?",
+        "Doing well! What's up?",
+        "All good here — what's up?",
+        "Pretty good, thanks. Need a hand?",
+    ),
 }
 
 CONTEXTUAL_FOLLOWUP_POOLS: dict[str, tuple[str, ...]] = {
@@ -276,6 +282,15 @@ class ProactiveDialoguePolicy:
 
     def on_wake_detected(self, conversation_id: str, *, active_task_running: bool = False) -> dict[str, Any]:
         return self.variation.choose_wake_ack(conversation_id, active_task_running=active_task_running)
+
+    def on_casual_checkin(self, conversation_id: str) -> str:
+        """Select a short, natural, pre-cacheable casual reply without calling an LLM."""
+        return self.variation._pick_from_pool(
+            conversation_id,
+            "casual_greeting",
+            self.variation._pools["casual_greeting"],
+            prefer_first_if_unused=True,
+        )
 
     def on_incomplete_utterance(
         self,

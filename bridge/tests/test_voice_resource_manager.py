@@ -116,13 +116,13 @@ def test_duplicate_credentials_collapse_to_same_quota_bucket(tmp_path: Path, mon
 
 
 def test_conversation_speech_composer_natural_speech_and_privacy_classification() -> None:
-    # Compact telemetry line becomes natural spoken English & is marked memory-only (never stale disk replay)
+    # Compact live telemetry line becomes natural spoken English & is strictly no_cache (never stale replay!)
     tel = ConversationSpeechComposer.compose("CPU: 78% | RAM: 12.4 GB | GPU: 65%")
     assert tel.speakable is True
     assert "CPU is at 78 percent" in tel.spoken_text
     assert "12.4 gigabytes" in tel.spoken_text
     assert "GPU usage is at 65 percent" in tel.spoken_text
-    assert tel.cache_policy == "memory_only"
+    assert tel.cache_policy == "no_cache"
 
     # Internal reasoning & tool status are skipped
     assert ConversationSpeechComposer.compose("<think>internal plan</think>").speakable is False

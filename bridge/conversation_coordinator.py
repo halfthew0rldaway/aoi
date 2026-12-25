@@ -38,7 +38,8 @@ from slot_filling import (
     SlotFillingEngine,
     search_music_candidates,
 )
-from voice_engine import PLAYBACK_COORDINATOR
+from voice_engine import PLAYBACK_COORDINATOR, cancel_active_tts
+from voice_policy import ResponseLengthPolicyEngine, is_casual_checkin
 from voice_resource_manager import ConversationSpeechComposer
 
 _LOG = logging.getLogger("aoi.conversation")
@@ -413,6 +414,7 @@ class ConversationState:
     speaking_response_id: str | None = None
     speaking_active: bool = False
     last_progress_spoken_ms: int = 0
+    recent_interruptions: int = 0
     connected_clients: dict[str, dict[str, Any]] = field(default_factory=dict)
     updated_at_ms: int = field(default_factory=_now_ms)
 
@@ -2021,6 +2023,20 @@ class ConversationCoordinator:
             spoken_override=spoken_override,
             priority=priority,
         )
+        # Apply cost-aware response length shaping & sentence-level speech chunking (never trims warnings!)
+        if dlg["speakable"] and dlg["spoken_text"]:
+            last_user = next((t.raw_transcript for t in reversed(state.turns) if t.role == "user"), "")
+            shaped = ResponseLengthPolicyEngine.shape_for_speech(
+                dlg["spoken_text"],
+                user_text=last_user,
+                intent_kind=category,
+                recent_interruptions=state.recent_interruptions,
+            )
+            if shaped.spoken_text:
+                dlg["spoken_text"] = shaped.spoken_text
+                dlg["speech_chunks"] = list(shaped.chunks)
+                dlg["speech_category"] = shaped.category
+                dlg["truncated_for_speech"] = shaped.truncated_for_speech
         effective_mode = mode or ("short_ack" if category == "short_ack" and len(dlg["spoken_text"]) <= 48 else "normal")
         dlg["mode"] = effective_mode
         owner_cid = state.playback_owner_client_id
@@ -2103,9 +2119,22 @@ class ConversationCoordinator:
             interrupted_rid = st.speaking_response_id
             st.speaking_active = False
             st.speaking_response_id = None
+            st.recent_interruptions += 1
             self.metrics.interruptions_total += 1
             if barge_in_ms is not None:
                 self.metrics.last_barge_in_ms = round(float(barge_in_ms), 2)
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(
+                cancel_active_tts(
+                    response_id=interrupted_rid or "",
+                    conversation_id=conversation_id,
+                    client_id=client_id,
+                    reason=reason,
+                )
+            )
+        except RuntimeError:
+            pass
         if interrupted_rid and client_id:
             PLAYBACK_COORDINATOR.update_state(
                 response_id=interrupted_rid,
@@ -3042,10 +3071,10 @@ class ConversationCoordinator:
             low = raw_transcript.lower()
             if "thank" in low or "cheers" in low:
                 reply = "Anytime. Just let me know if you need anything else."
-            elif "how are you" in low:
-                reply = "Doing well and keeping an eye on things. What are we working on?"
+            elif is_casual_checkin(raw_transcript) or "how are you" in low or "how's it going" in low or "how is it going" in low:
+                reply = self.dialogue_policy.on_casual_checkin(st.conversation_id)
             else:
-                reply = "Hey! I'm here and listening. What would you like me to help with?"
+                reply = "I'm here. What's up?"
             dlg = self._emit_dialogue(
                 st,
                 category="conversational_answer",

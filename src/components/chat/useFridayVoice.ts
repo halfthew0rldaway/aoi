@@ -286,12 +286,14 @@ export function useFridayVoice(
         const blob = await nexusApi.synthesizeSpeechBlob(spoken, opts);
         if (!blob) return { blob: null };
         const enriched = blob as Blob & {
+          requestId?: string;
           voiceEngine?: TtsProviderName;
           voiceId?: string;
           voiceModel?: string;
         };
         return {
           blob,
+          requestId: enriched.requestId,
           engine: "gemini",
           voiceId: enriched.voiceId || CANONICAL_FRIDAY_VOICE_ID,
           model: enriched.voiceModel,
@@ -302,6 +304,9 @@ export function useFridayVoice(
       },
       reportPlaybackState: async (payload) => {
         return nexusApi.reportVoicePlaybackState(payload);
+      },
+      cancelGeneration: async (payload) => {
+        return nexusApi.cancelVoiceGeneration(payload);
       },
       onStateChange: (nextState, speaking) => {
         setPlaybackState(nextState);

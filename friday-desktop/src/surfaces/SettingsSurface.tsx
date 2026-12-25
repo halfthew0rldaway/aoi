@@ -375,12 +375,70 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
       hit_rate_pct?: number;
       hits_static?: number;
       hits_exact_turn?: number;
+      hits_dynamic_audio?: number;
       hits_inflight_dedup?: number;
       disk_kb?: number;
       disk_cap_mb?: number;
+      dynamic_text_cache?: { entries?: number; hits?: number; hit_rate_pct?: number };
     };
     metrics?: { last_ttfa_ms?: number | null; last_error?: string | null };
     recent_failures?: Array<{ failure_kind: string; status_code: number; model: string; timestamp: string }>;
+    usage_ledger?: {
+      date_wib?: string;
+      daily?: {
+        requests_total?: number;
+        api_requests?: number;
+        cache_hits?: number;
+        cache_hit_rate_pct?: number;
+        cancelled_requests?: number;
+        input_tokens?: number;
+        input_text_tokens?: number;
+        output_audio_tokens?: number;
+        generated_audio_ms?: number;
+        played_audio_ms?: number;
+        discarded_audio_ms?: number;
+        avg_spoken_duration_ms?: number | null;
+        avg_generation_duration_ms?: number | null;
+        avg_ttfa_ms?: number | null;
+        estimated_cost_usd?: number | null;
+        confirmed_cost_usd?: number | null;
+        cost_note?: string;
+      };
+      by_model?: Array<{
+        model_id: string;
+        requests: number;
+        api_requests: number;
+        cache_hits: number;
+        cancelled: number;
+        input_tokens: number;
+        output_audio_tokens: number;
+      }>;
+      by_project?: Array<{
+        project_id: string;
+        requests: number;
+        api_requests: number;
+        cache_hits: number;
+        input_tokens: number;
+        output_audio_tokens: number;
+      }>;
+      recent_requests?: Array<{
+        id: number;
+        request_id: string;
+        model_id: string;
+        voice_id: string;
+        project_id?: string | null;
+        input_token_count?: number | null;
+        output_audio_token_count?: number | null;
+        generated_audio_duration_ms: number;
+        played_audio_duration_ms: number;
+        discarded_audio_duration_ms: number;
+        request_status: string;
+        usage_source: string;
+        cache_hit: boolean;
+        cache_layer: string;
+        cancel_reason?: string | null;
+      }>;
+    };
   } | null>(null);
   const [voiceDiagBusy, setVoiceDiagBusy] = React.useState(false);
   const [overlayState, setOverlayState] = React.useState<OverlayPolicyState | null>(null);
@@ -1663,7 +1721,7 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
                         {voiceDiag.active_resource_id} ({voiceDiag.active_resource_health}) · {voiceDiag.voice?.model || "gemini-3.8-flash-lite-tts"} · Policy: {voiceDiag.selection_policy || "primary_only"}
                       </div>
                     </div>
-                    <div style={{ display: "flex", gap: 6 }}>
+                    <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                       <button
                         type="button"
                         className="fd-pill-action"
@@ -1688,6 +1746,23 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
                         onClick={() => {
                           setVoiceDiagBusy(true);
                           void desktopBridge
+                            .aoiPost("/api/voice/cache/warm-static", { max_phrases: 8 })
+                            .catch(() => {})
+                            .finally(() => {
+                              setVoiceDiagBusy(false);
+                              loadVoiceMeta();
+                            });
+                        }}
+                      >
+                        Warm Cache
+                      </button>
+                      <button
+                        type="button"
+                        className="fd-pill-action"
+                        disabled={voiceDiagBusy}
+                        onClick={() => {
+                          setVoiceDiagBusy(true);
+                          void desktopBridge
                             .aoiPost("/api/voice/cache/clear", { namespace: "all" })
                             .catch(() => {})
                             .finally(() => {
@@ -1700,29 +1775,59 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
                       </button>
                     </div>
                   </div>
-                  <div
-                    style={{
-                      display: "grid",
-                      gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
-                      gap: 6,
-                      fontSize: 10.5,
-                      fontFamily: "var(--font-mono)",
-                      opacity: 0.82,
-                    }}
-                  >
-                    <span>Req: {voiceDiag.requests_today_measured ?? 0}</span>
-                    <span>Tokens: {voiceDiag.tokens_today_measured ?? 0}</span>
-                    <span>Cache: {voiceDiag.cache?.hit_rate_pct ?? 0}%</span>
-                    <span>Disk: {voiceDiag.cache?.disk_kb ?? 0} KB</span>
-                    <span>Err: {voiceDiag.error_rate_pct ?? 0}%</span>
-                    <span>
-                      Active: {voiceDiag.active_synthesis_sessions ?? 0}/{voiceDiag.max_concurrent_synthesis ?? 2}
-                    </span>
-                    <span>
-                      TTFA: {voiceDiag.metrics?.last_ttfa_ms != null ? `${voiceDiag.metrics.last_ttfa_ms}ms` : "—"}
-                    </span>
-                    <span>Quota: Unknown</span>
-                  </div>
+                  {(() => {
+                    const d = voiceDiag.usage_ledger?.daily;
+                    const genSec = ((d?.generated_audio_ms ?? 0) / 1000).toFixed(1);
+                    const playSec = ((d?.played_audio_ms ?? 0) / 1000).toFixed(1);
+                    const discSec = ((d?.discarded_audio_ms ?? 0) / 1000).toFixed(1);
+                    const estStr =
+                      d?.estimated_cost_usd != null ? `$${d.estimated_cost_usd.toFixed(4)}` : "Unpriced";
+                    const confStr =
+                      d?.confirmed_cost_usd != null ? `$${d.confirmed_cost_usd.toFixed(4)}` : "Unknown";
+                    return (
+                      <>
+                        <div
+                          style={{
+                            display: "grid",
+                            gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+                            gap: 6,
+                            fontSize: 10.5,
+                            fontFamily: "var(--font-mono)",
+                            opacity: 0.85,
+                          }}
+                        >
+                          <span>Req: {d?.requests_total ?? voiceDiag.requests_today_measured ?? 0}</span>
+                          <span>In Tok: {d?.input_tokens ?? 0}</span>
+                          <span>Audio Tok: {d?.output_audio_tokens ?? 0}</span>
+                          <span>Cache: {d?.cache_hit_rate_pct ?? voiceDiag.cache?.hit_rate_pct ?? 0}%</span>
+                          <span>Cancelled: {d?.cancelled_requests ?? 0}</span>
+                          <span>Gen: {genSec}s</span>
+                          <span>Played: {playSec}s</span>
+                          <span>Discarded: {discSec}s</span>
+                          <span>
+                            TTFA: {d?.avg_ttfa_ms != null ? `${Math.round(d.avg_ttfa_ms)}ms` : voiceDiag.metrics?.last_ttfa_ms != null ? `${voiceDiag.metrics.last_ttfa_ms}ms` : "—"}
+                          </span>
+                          <span>
+                            Gen Avg: {d?.avg_generation_duration_ms != null ? `${Math.round(d.avg_generation_duration_ms)}ms` : "—"}
+                          </span>
+                          <span>Est: {estStr}</span>
+                          <span>Conf: {confStr}</span>
+                        </div>
+                        {d?.cost_note && (
+                          <div style={{ fontSize: 10, opacity: 0.68 }}>{d.cost_note}</div>
+                        )}
+                      </>
+                    );
+                  })()}
+                  {Array.isArray(voiceDiag.usage_ledger?.by_model) && voiceDiag.usage_ledger.by_model.length > 0 && (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6, fontSize: 10, fontFamily: "var(--font-mono)", opacity: 0.78 }}>
+                      {voiceDiag.usage_ledger.by_model.map((m) => (
+                        <span key={m.model_id}>
+                          {m.model_id}: {m.api_requests} api / {m.cache_hits} cache · {m.output_audio_tokens} aud tok
+                        </span>
+                      ))}
+                    </div>
+                  )}
                   {Array.isArray(voiceDiag.recent_failures) && voiceDiag.recent_failures.length > 0 && (
                     <div style={{ fontSize: 10, fontFamily: "var(--font-mono)", color: "#fbbf24" }}>
                       Last failure: {voiceDiag.recent_failures[0].failure_kind} ({voiceDiag.recent_failures[0].status_code}) · {voiceDiag.recent_failures[0].model}
@@ -1734,6 +1839,47 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
                         <span key={r.resource_id}>
                           [{r.slot}] {r.project_id} #{r.key_fingerprint} ({r.health})
                         </span>
+                      ))}
+                    </div>
+                  )}
+                  {Array.isArray(voiceDiag.usage_ledger?.recent_requests) && voiceDiag.usage_ledger.recent_requests.length > 0 && (
+                    <div
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 4,
+                        marginTop: 4,
+                        paddingTop: 6,
+                        borderTop: "1px solid rgba(255,255,255,0.06)",
+                      }}
+                    >
+                      <div style={{ fontSize: 10, fontWeight: 600, opacity: 0.75 }}>Recent Voice Requests</div>
+                      {voiceDiag.usage_ledger.recent_requests.slice(0, 5).map((req) => (
+                        <div
+                          key={req.request_id}
+                          style={{
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: 1,
+                            padding: "4px 6px",
+                            borderRadius: 5,
+                            background: "rgba(255,255,255,0.03)",
+                            fontSize: 10,
+                            fontFamily: "var(--font-mono)",
+                          }}
+                        >
+                          <div style={{ display: "flex", justifyContent: "space-between", gap: 6 }}>
+                            <span>
+                              #{req.id} · {req.model_id} · {req.voice_id}
+                            </span>
+                            <span style={{ opacity: 0.85 }}>
+                              {req.cache_hit ? `cached (${req.cache_layer})` : req.request_status}
+                            </span>
+                          </div>
+                          <div style={{ opacity: 0.72 }}>
+                            In {req.input_token_count ?? "—"} · Aud {req.output_audio_token_count ?? "—"} · Gen {(req.generated_audio_duration_ms / 1000).toFixed(1)}s · Played {(req.played_audio_duration_ms / 1000).toFixed(1)}s · Disc {(req.discarded_audio_duration_ms / 1000).toFixed(1)}s · {req.usage_source}
+                          </div>
+                        </div>
                       ))}
                     </div>
                   )}

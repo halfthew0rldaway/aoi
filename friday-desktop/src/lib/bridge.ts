@@ -472,10 +472,28 @@ export const desktopBridge = {
       },
       false,
     ),
-  aoiVoiceTtsCancel: () => invokeSafe<boolean>("aoi_voice_tts_cancel", undefined, false),
+  aoiVoiceTtsCancel: (params?: {
+    requestId?: string;
+    responseId?: string;
+    clientId?: string;
+    reason?: string;
+    playedAudioDurationMs?: number;
+  }) =>
+    invokeSafe<boolean>(
+      "aoi_voice_tts_cancel",
+      {
+        requestId: params?.requestId ?? null,
+        responseId: params?.responseId ?? null,
+        clientId: params?.clientId ?? null,
+        reason: params?.reason ?? null,
+        playedAudioDurationMs: params?.playedAudioDurationMs ?? null,
+      },
+      false,
+    ),
   listenTtsStreamChunk: (
     cb: (chunk: {
       streamId: string;
+      requestId?: string;
       pcmB64: string;
       sampleRate: number;
       done: boolean;

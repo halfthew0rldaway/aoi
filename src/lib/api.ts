@@ -673,14 +673,52 @@ export const nexusApi = {
   },
 
   async reportVoicePlaybackState(payload: {
+    request_id?: string;
     response_id: string;
     client_id: string;
     state: "started" | "completed" | "cancelled" | "failed" | "barge_in";
     reason?: string;
+    played_audio_duration_ms?: number;
   }): Promise<{ ok: boolean }> {
     return requestJson("/api/voice/playback/state", {
       method: "POST",
       body: JSON.stringify(payload),
+    });
+  },
+
+  async cancelVoiceGeneration(payload: {
+    request_id?: string;
+    response_id?: string;
+    conversation_id?: string;
+    client_id?: string;
+    reason?: string;
+    played_audio_duration_ms?: number;
+  }): Promise<{ ok: boolean; active_generation_aborted?: boolean }> {
+    return requestJson("/api/voice/cancel", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async getVoiceUsage(limit = 20): Promise<{
+    ok: boolean;
+    date_wib: string;
+    daily: Record<string, unknown>;
+    by_model: Array<Record<string, unknown>>;
+    by_project: Array<Record<string, unknown>>;
+    recent_requests: Array<Record<string, unknown>>;
+  }> {
+    return requestJson(`/api/voice/usage?limit=${Math.max(1, Math.min(100, limit))}`);
+  },
+
+  async warmVoiceStaticCache(phrases?: string[]): Promise<{
+    ok: boolean;
+    warmed: string[];
+    already_cached: string[];
+  }> {
+    return requestJson("/api/voice/cache/warm-static", {
+      method: "POST",
+      body: JSON.stringify({ phrases: phrases ?? null }),
     });
   },
 
@@ -820,6 +858,7 @@ export const nexusApi = {
   ): Promise<{
     reader: ReadableStreamDefaultReader<Uint8Array>;
     sampleRate: number;
+    requestId?: string;
     voiceEngine: string;
     voiceId: string;
     model: string;
@@ -863,6 +902,7 @@ export const nexusApi = {
     return {
       reader: response.body.getReader(),
       sampleRate: Number.isFinite(srRaw) && srRaw >= 8000 ? srRaw : 24000,
+      requestId: response.headers.get("X-Friday-Voice-Request-Id") ?? undefined,
       voiceEngine: response.headers.get("X-Friday-Voice-Engine") ?? "gemini",
       voiceId: response.headers.get("X-Friday-Voice-Id") ?? "gemini:Aoede",
       model: response.headers.get("X-Friday-Voice-Model") ?? "gemini-3.8-flash-lite-tts",
@@ -915,11 +955,13 @@ export const nexusApi = {
     }
     const blob = await response.blob();
     const enriched = blob as Blob & {
+      requestId?: string;
       voiceEngine?: string;
       voiceId?: string;
       voiceModel?: string;
       voiceLanguage?: string;
     };
+    enriched.requestId = response.headers.get("X-Friday-Voice-Request-Id") ?? undefined;
     enriched.voiceEngine = response.headers.get("X-Friday-Voice-Engine") ?? "gemini";
     enriched.voiceId = response.headers.get("X-Friday-Voice-Id") ?? "gemini:Aoede";
     enriched.voiceModel = response.headers.get("X-Friday-Voice-Model") ?? undefined;

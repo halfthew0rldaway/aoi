@@ -264,10 +264,27 @@ class VoiceTtsRequest(BaseModel):
     rate: float = Field(default=1.0, ge=0.75, le=1.5)
     response_id: str = Field(default="", max_length=128)
     conversation_id: str = Field(default="", max_length=128)
+    turn_id: str = Field(default="", max_length=128)
     client_id: str = Field(default="", max_length=96)
     surface: str = Field(default="", max_length=48)
     intent_kind: str = Field(default="answer", max_length=32)
     priority: str = Field(default="interactive", max_length=24)
+    user_text: str = Field(default="", max_length=400)
+    user_requested_detail: bool = False
+
+
+class VoiceCancelRequest(BaseModel):
+    request_id: str = Field(default="", max_length=128)
+    response_id: str = Field(default="", max_length=128)
+    conversation_id: str = Field(default="", max_length=128)
+    client_id: str = Field(default="", max_length=96)
+    reason: str = Field(default="user_stopped", max_length=160)
+    played_audio_duration_ms: int | None = Field(default=None, ge=0, le=3_600_000)
+
+
+class VoiceWarmStaticCacheRequest(BaseModel):
+    phrases: list[str] | None = Field(default=None, max_length=24)
+    max_phrases: int = Field(default=12, ge=1, le=24)
 
 
 class VoiceResourceSelectRequest(BaseModel):
@@ -290,10 +307,12 @@ class VoicePlaybackClaimRequest(BaseModel):
 
 
 class VoicePlaybackStateRequest(BaseModel):
+    request_id: str = Field(default="", max_length=128)
     response_id: str = Field(default="", max_length=128)
     client_id: str = Field(min_length=1, max_length=96)
     state: str = Field(min_length=1, max_length=32)
     reason: str = Field(default="", max_length=160)
+    played_audio_duration_ms: int | None = Field(default=None, ge=0, le=3_600_000)
 
 
 class ChatAttachmentItem(BaseModel):

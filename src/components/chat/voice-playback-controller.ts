@@ -56,6 +56,7 @@ export interface VoiceDiagnosticEvent {
 
 export interface SynthesizedAudioResult {
   blob: Blob | null;
+  requestId?: string;
   engine?: TtsProviderName;
   voiceId?: string;
   model?: string;
@@ -64,6 +65,7 @@ export interface SynthesizedAudioResult {
 export interface SynthesizedStreamResult {
   reader: ReadableStreamDefaultReader<Uint8Array>;
   sampleRate: number;
+  requestId?: string;
   voiceEngine?: string;
   voiceId?: string;
   model?: string;
@@ -116,10 +118,20 @@ export interface VoicePlaybackControllerDeps {
     multi_device?: boolean;
   }) => Promise<{ granted: boolean; reason?: string; owner_surface?: string }>;
   reportPlaybackState?: (payload: {
+    request_id?: string;
     response_id: string;
     client_id: string;
     state: "started" | "completed" | "cancelled" | "failed" | "barge_in";
     reason?: string;
+    played_audio_duration_ms?: number;
+  }) => Promise<unknown>;
+  cancelGeneration?: (payload: {
+    request_id?: string;
+    response_id?: string;
+    conversation_id?: string;
+    client_id?: string;
+    reason?: string;
+    played_audio_duration_ms?: number;
   }) => Promise<unknown>;
   onStateChange?: (state: PlaybackState, isSpeaking: boolean) => void;
   onVoiceMeta?: (meta: {
@@ -149,6 +161,8 @@ export class VoicePlaybackController {
   private generationToken = 0;
   private activeResponseId: string | null = null;
   private activeTtsRequestId: string | null = null;
+  private activeBackendRequestId: string | null = null;
+  private playbackStartedAtMs: number | null = null;
   private activeProvider: TtsProviderName = "gemini";
   private activeVoiceId = CANONICAL_VOICE_ID;
   private handledResponseIds = new Set<string>();
@@ -320,6 +334,11 @@ export class VoicePlaybackController {
       this.activeReader !== null;
 
     const prevResponseId = this.activeResponseId;
+    const prevBackendReqId = this.activeBackendRequestId;
+    const playedMs =
+      this.playbackStartedAtMs !== null
+        ? Math.max(0, Math.round(performance.now() - this.playbackStartedAtMs))
+        : 0;
     this.generationToken += 1;
 
     if (this.activeAbort) {
@@ -338,13 +357,27 @@ export class VoicePlaybackController {
         terminalState === "INTERRUPTED" ? "playback_interrupted" : "playback_stopped",
         { reason },
       );
+      if ((prevBackendReqId || prevResponseId) && this.deps.cancelGeneration) {
+        void this.deps
+          .cancelGeneration({
+            request_id: prevBackendReqId || undefined,
+            response_id: prevResponseId || undefined,
+            conversation_id: this.sessionId,
+            client_id: this.clientId,
+            reason,
+            played_audio_duration_ms: playedMs,
+          })
+          .catch(() => {});
+      }
       if (prevResponseId && this.deps.reportPlaybackState) {
         void this.deps
           .reportPlaybackState({
+            request_id: prevBackendReqId || undefined,
             response_id: prevResponseId,
             client_id: this.clientId,
             state: terminalState === "INTERRUPTED" ? "barge_in" : "cancelled",
             reason,
+            played_audio_duration_ms: playedMs,
           })
           .catch(() => {});
       }
@@ -354,6 +387,8 @@ export class VoicePlaybackController {
     this.releaseAudioResources();
     this.activeResponseId = null;
     this.activeTtsRequestId = null;
+    this.activeBackendRequestId = null;
+    this.playbackStartedAtMs = null;
 
     if (wasActive) {
       this.log("resource_cleanup_completed", { reason });
@@ -469,6 +504,104 @@ export class VoicePlaybackController {
       (typeof window.AudioContext !== "undefined" ||
         typeof (window as unknown as { webkitAudioContext?: unknown }).webkitAudioContext !== "undefined");
 
+    // Sentence-level incremental streaming for long responses (> 210 chars):
+    // streams chunk 1 immediately and NEVER requests chunks 2..N from Gemini if interrupted early!
+    if (spoken.length > 210 && canStreamWebAudio && this.deps.synthesizeStream) {
+      const sentences = spoken.match(/[^.!?]+(?:[.!?]+["')]*|$)/g)?.map((s) => s.trim()).filter(Boolean) ?? [spoken];
+      const chunks: string[] = [];
+      let buf = "";
+      for (const s of sentences) {
+        const cap = chunks.length === 0 ? 140 : 210;
+        if (!buf) buf = s;
+        else if (buf.length + 1 + s.length <= cap) buf = `${buf} ${s}`;
+        else {
+          chunks.push(buf);
+          buf = s;
+        }
+      }
+      if (buf) chunks.push(buf);
+
+      if (chunks.length > 1) {
+        for (let idx = 0; idx < chunks.length; idx += 1) {
+          if (this.isStale(token, ac)) return;
+          const chunkRespId = `${responseId}-c${idx + 1}`;
+          try {
+            const streamRes = await this.deps.synthesizeStream(chunks[idx], {
+              lang: CANONICAL_LANG,
+              voice_id: CANONICAL_VOICE_ID,
+              rate,
+              response_id: chunkRespId,
+              conversation_id: this.sessionId,
+              client_id: this.clientId,
+              priority: "interactive",
+              signal: ac.signal,
+            });
+            if (idx === 0 && this.activeTimeoutId !== null) {
+              window.clearTimeout(this.activeTimeoutId);
+              this.activeTimeoutId = null;
+            }
+            if (this.isStale(token, ac)) {
+              void streamRes.reader.cancel().catch(() => {});
+              return;
+            }
+            this.activeBackendRequestId = streamRes.requestId || null;
+            this.deps.onVoiceMeta?.({
+              provider: "gemini",
+              voiceId: streamRes.voiceId || CANONICAL_VOICE_ID,
+              model: streamRes.model,
+            });
+            if (idx === 0) {
+              this.log("tts_first_audio", {
+                ttfaMs: streamRes.ttfaMs ?? Math.round(performance.now() - t0),
+              });
+            }
+            this.setState("READY");
+            const outcome = await this.playPcmStream(streamRes.reader, streamRes.sampleRate, token);
+            if (this.isStale(token)) return;
+            if (outcome !== "ended") {
+              this.failWithoutFallback(
+                opts,
+                responseId,
+                outcome === "blocked"
+                  ? "Browser blocked audio autoplay — tap Retry Voice to hear Friday (Gemini Aoede)."
+                  : "Friday's Gemini Aoede audio stream was interrupted. Text response preserved — tap Retry Voice.",
+              );
+              return;
+            }
+            if (this.activeBackendRequestId && this.deps.reportPlaybackState) {
+              const chunkPlayed =
+                this.playbackStartedAtMs !== null
+                  ? Math.max(0, Math.round(performance.now() - this.playbackStartedAtMs))
+                  : undefined;
+              void this.deps
+                .reportPlaybackState({
+                  request_id: this.activeBackendRequestId,
+                  response_id: chunkRespId,
+                  client_id: this.clientId,
+                  state: "completed",
+                  played_audio_duration_ms: chunkPlayed,
+                })
+                .catch(() => {});
+            }
+            this.activeBackendRequestId = null;
+            this.playbackStartedAtMs = null;
+          } catch (err) {
+            if (this.isStale(token, ac)) return;
+            const msg =
+              err instanceof Error && err.message
+                ? err.message
+                : "Friday's Gemini Aoede voice service is temporarily unavailable.";
+            this.failWithoutFallback(opts, responseId, msg);
+            return;
+          }
+        }
+        if (this.activeAbort === ac) this.activeAbort = null;
+        this.lastFailedRequest = null;
+        this.completeCleanly(responseId, opts.onComplete);
+        return;
+      }
+    }
+
     if (canStreamWebAudio && this.deps.synthesizeStream) {
       try {
         const streamRes = await this.deps.synthesizeStream(spoken, {
@@ -490,6 +623,7 @@ export class VoicePlaybackController {
           this.log("stale_event_ignored", { reason: "late_stream_discarded" });
           return;
         }
+        this.activeBackendRequestId = streamRes.requestId || null;
         this.deps.onVoiceMeta?.({
           provider: "gemini",
           voiceId: streamRes.voiceId || CANONICAL_VOICE_ID,
@@ -583,6 +717,7 @@ export class VoicePlaybackController {
       return;
     }
 
+    this.activeBackendRequestId = synthResult.requestId || null;
     this.log("tts_generation_completed", { ttfaMs: Math.round(performance.now() - t0) });
     this.setState("READY");
 
@@ -627,14 +762,21 @@ export class VoicePlaybackController {
   }
 
   private completeCleanly(responseId: string, onComplete?: () => void): void {
+    const playedMs =
+      this.playbackStartedAtMs !== null
+        ? Math.max(0, Math.round(performance.now() - this.playbackStartedAtMs))
+        : undefined;
+    const reqId = this.activeBackendRequestId;
     this.setState("COMPLETED");
     this.log("playback_completed");
     if (this.deps.reportPlaybackState) {
       void this.deps
         .reportPlaybackState({
+          request_id: reqId || undefined,
           response_id: responseId,
           client_id: this.clientId,
           state: "completed",
+          played_audio_duration_ms: playedMs,
         })
         .catch(() => {});
     }
@@ -643,6 +785,8 @@ export class VoicePlaybackController {
     this.log("resource_cleanup_completed", { reason: "completed" });
     this.activeResponseId = null;
     this.activeTtsRequestId = null;
+    this.activeBackendRequestId = null;
+    this.playbackStartedAtMs = null;
     this.setState("IDLE");
     onComplete?.();
   }
@@ -731,11 +875,13 @@ export class VoicePlaybackController {
 
     this.assertSingleAudioSource();
     this.activeReader = reader;
+    this.playbackStartedAtMs = performance.now();
     this.setState("PLAYING");
     this.log("playback_started");
     if (this.activeResponseId && this.deps.reportPlaybackState) {
       void this.deps
         .reportPlaybackState({
+          request_id: this.activeBackendRequestId || undefined,
           response_id: this.activeResponseId,
           client_id: this.clientId,
           state: "started",

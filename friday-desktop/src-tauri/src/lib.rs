@@ -24,9 +24,10 @@ use activity_tracker::{
     WorkflowRecord,
 };
 use aoi_client::{
-    delete_aoi_json, download_aoi_file, fetch_aoi_json, fetch_aoi_tts, post_aoi_json, post_aoi_stt,
-    run_conversation_sync_stream, run_desktop_command_stream, run_reminder_sync_stream,
-    stream_aoi_chat, stream_aoi_tts_pcm, upload_aoi_bytes, AoiChatAttachment, AoiChatMessage,
+    cancel_aoi_tts_remote, delete_aoi_json, download_aoi_file, fetch_aoi_json, fetch_aoi_tts,
+    post_aoi_json, post_aoi_stt, run_conversation_sync_stream, run_desktop_command_stream,
+    run_reminder_sync_stream, stream_aoi_chat, stream_aoi_tts_pcm, upload_aoi_bytes,
+    AoiChatAttachment, AoiChatMessage,
 };
 use app_identity::AppIdentityMapping;
 use canonical_state::{
@@ -1097,8 +1098,37 @@ async fn aoi_voice_tts_stream(
 }
 
 #[tauri::command]
-fn aoi_voice_tts_cancel(state: State<'_, AppState>) {
+fn aoi_voice_tts_cancel(
+    state: State<'_, AppState>,
+    request_id: Option<String>,
+    response_id: Option<String>,
+    client_id: Option<String>,
+    reason: Option<String>,
+    played_audio_duration_ms: Option<u64>,
+) {
     state.tts_stream_gen.fetch_add(1, Ordering::SeqCst);
+    let (base, token) = {
+        let cfg = state.settings.lock().unwrap();
+        (cfg.aoi_base_url.clone(), cfg.aoi_bearer_token.clone())
+    };
+    let req_id = request_id.unwrap_or_default();
+    let resp_id = response_id.unwrap_or_default();
+    let cid = client_id.unwrap_or_else(|| "desktop-notch".to_string());
+    let rsn = reason.unwrap_or_else(|| "user_stopped".to_string());
+    if !base.trim().is_empty() {
+        tauri::async_runtime::spawn(async move {
+            cancel_aoi_tts_remote(
+                &base,
+                &token,
+                &req_id,
+                &resp_id,
+                &cid,
+                &rsn,
+                played_audio_duration_ms,
+            )
+            .await;
+        });
+    }
 }
 
 #[tauri::command]

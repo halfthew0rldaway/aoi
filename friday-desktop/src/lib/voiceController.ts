@@ -393,6 +393,8 @@ export class FridayVoiceController {
   private currentAudio: HTMLAudioElement | null = null;
   private ttsAudioCtx: AudioContext | null = null;
   private ttsStreamNodes: AudioBufferSourceNode[] = [];
+  private activeTtsRequestId: string | null = null;
+  private activeTtsPlaybackStartedAt: number | null = null;
   private activeTtsStreamId: string | null = null;
   private activeTtsResponseId: string | null = null;
   private lastFailedTtsText: string | null = null;
@@ -880,19 +882,36 @@ export class FridayVoiceController {
 
   private stopTtsPlayback(reason = "barge_in"): void {
     const prevResp = this.activeTtsResponseId;
+    const prevReq = this.activeTtsRequestId;
+    const playedMs =
+      this.activeTtsPlaybackStartedAt !== null
+        ? Math.max(0, Math.round(performance.now() - this.activeTtsPlaybackStartedAt))
+        : 0;
     this.activeTtsResponseId = null;
+    this.activeTtsRequestId = null;
+    this.activeTtsPlaybackStartedAt = null;
     this.activeTtsStreamId = null;
     this.streamChunker.reset();
     this.ttsQueue = [];
     this.ttsPlaying = false;
-    void desktopBridge.aoiVoiceTtsCancel().catch(() => {});
-    if (prevResp && this.settings.aoiBaseUrl) {
+    void desktopBridge
+      .aoiVoiceTtsCancel({
+        requestId: prevReq || undefined,
+        responseId: prevResp || undefined,
+        clientId: this.desktopClientId,
+        reason,
+        playedAudioDurationMs: playedMs,
+      })
+      .catch(() => {});
+    if ((prevResp || prevReq) && this.settings.aoiBaseUrl) {
       void desktopBridge
         .aoiPost("/api/voice/playback/state", {
-          response_id: prevResp,
+          request_id: prevReq || "",
+          response_id: prevResp || "",
           client_id: this.desktopClientId,
           state: reason === "barge_in" ? "barge_in" : "cancelled",
           reason,
+          played_audio_duration_ms: playedMs,
         })
         .catch(() => {});
     }
@@ -934,6 +953,18 @@ export class FridayVoiceController {
     this.lastFailedTtsText = null;
     this.emit({ ttsError: null, canRetryTts: false });
     this.enqueueSpeak(text, this.generation, `retry-${Date.now()}`);
+  }
+
+  /**
+   * Stop ONLY speech output and cancel backend TTS generation while preserving the
+   * active conversation, background tasks, and standby/listening microphone state.
+   */
+  public stopSpeakingOnly(reason = "user_stopped_speaking"): void {
+    this.generation += 1;
+    this.stopTtsPlayback(reason);
+    if (this.snapshot.state === "speaking") {
+      this.emit({ state: "idle", fullDuplexActive: false });
+    }
   }
 
   /**
@@ -2517,7 +2548,32 @@ export class FridayVoiceController {
       // Preempt queued low-priority background narration when an interactive answer arrives
       this.ttsQueue = this.ttsQueue.filter((item) => item.priority !== "background");
     }
-    this.ttsQueue.push({ gen, text: clean, responseId, clock, priority, mode });
+    // Sentence-level incremental chunking: queue multi-sentence replies as coherent chunks so
+    // interrupting during chunk 1 prevents chunks 2..N from EVER being dispatched to Gemini!
+    const parts: string[] = [];
+    if (clean.length > 180 && mode === "normal") {
+      const split = extractSpeakableSentences(clean, 0, {
+        firstChunkMinChars: 35,
+        subsequentChunkMinChars: 45,
+      });
+      for (const s of split.sentences) {
+        if (s.trim()) parts.push(s.trim());
+      }
+      if (split.remainder.trim()) {
+        if (parts.length > 0 && split.remainder.trim().length < 28) {
+          parts[parts.length - 1] = `${parts[parts.length - 1]} ${split.remainder.trim()}`;
+        } else {
+          parts.push(split.remainder.trim());
+        }
+      }
+    }
+    if (parts.length === 0) {
+      parts.push(clean);
+    }
+    parts.forEach((chunkText, idx) => {
+      const chunkRespId = parts.length === 1 ? responseId : `${responseId}-c${idx + 1}`;
+      this.ttsQueue.push({ gen, text: chunkText, responseId: chunkRespId, clock, priority, mode });
+    });
     if (!this.ttsPlaying) {
       void this.pumpTtsQueue();
     }
@@ -2555,9 +2611,11 @@ export class FridayVoiceController {
     responseId: string,
     state: "started" | "completed" | "cancelled" | "failed" | "barge_in",
     reason = "",
+    requestId = "",
+    playedAudioDurationMs?: number,
   ): void {
-    if (!responseId || !this.settings.aoiBaseUrl) return;
-    if (state === "started" || state === "completed" || state === "barge_in") {
+    if ((!responseId && !requestId) || !this.settings.aoiBaseUrl) return;
+    if (responseId && (state === "started" || state === "completed" || state === "barge_in")) {
       this.conversationClient.reportPlaybackLifecycle(
         responseId,
         state === "barge_in" ? "interrupted" : state,
@@ -2566,10 +2624,14 @@ export class FridayVoiceController {
     }
     void desktopBridge
       .aoiPost("/api/voice/playback/state", {
+        request_id: requestId || this.activeTtsRequestId || "",
         response_id: responseId,
         client_id: this.desktopClientId,
         state,
         reason,
+        ...(playedAudioDurationMs !== undefined
+          ? { played_audio_duration_ms: Math.max(0, Math.round(playedAudioDurationMs)) }
+          : {}),
       })
       .catch(() => {});
   }
@@ -2681,15 +2743,30 @@ export class FridayVoiceController {
       }
 
       if (outcome.ok) {
+        const playedMs =
+          this.activeTtsPlaybackStartedAt !== null
+            ? Math.max(0, Math.round(performance.now() - this.activeTtsPlaybackStartedAt))
+            : undefined;
         this.lastFailedTtsText = null;
-        this.reportDesktopPlaybackState(next.responseId, "completed");
+        this.reportDesktopPlaybackState(
+          next.responseId,
+          "completed",
+          "",
+          this.activeTtsRequestId || "",
+          playedMs,
+        );
         prevChunkEndedAt = performance.now();
       } else {
         // STRICT NO-FALLBACK RULE: never speak using browser speechSynthesis or Windows SAPI!
         // Preserve the text response intact and offer an explicit Retry action.
         const errMsg = outcome.error || "Friday's Gemini Aoede voice service is temporarily unavailable.";
         this.lastFailedTtsText = next.text;
-        this.reportDesktopPlaybackState(next.responseId, "failed", errMsg.slice(0, 120));
+        this.reportDesktopPlaybackState(
+          next.responseId,
+          "failed",
+          errMsg.slice(0, 120),
+          this.activeTtsRequestId || "",
+        );
         this.emit({
           ttsError: errMsg,
           canRetryTts: true,
@@ -2698,8 +2775,12 @@ export class FridayVoiceController {
         break;
       }
       this.activeTtsResponseId = null;
+      this.activeTtsRequestId = null;
+      this.activeTtsPlaybackStartedAt = null;
     }
     this.activeTtsResponseId = null;
+    this.activeTtsRequestId = null;
+    this.activeTtsPlaybackStartedAt = null;
     this.ttsPlaying = false;
     this.emit({ fullDuplexActive: false });
     if (this.daemonActive) {
@@ -2846,15 +2927,24 @@ export class FridayVoiceController {
                     src.disconnect();
                   } catch {}
                 };
+                if (chunk.requestId && !this.activeTtsRequestId) {
+                  this.activeTtsRequestId = chunk.requestId;
+                }
                 if (!startedAudible) {
                   startedAudible = true;
+                  this.activeTtsPlaybackStartedAt = performance.now();
                   clock?.mark("firstAudioChunk");
                   if (prevChunkEndedAt !== null) {
                     clock?.recordChunkGap(performance.now() - prevChunkEndedAt);
                   }
                   clock?.setMetadata({ ttsProvider: "gemini" });
                   clock?.mark("firstSpokenResponse");
-                  this.reportDesktopPlaybackState(responseId, "started");
+                  this.reportDesktopPlaybackState(
+                    responseId,
+                    "started",
+                    "",
+                    chunk.requestId || this.activeTtsRequestId || "",
+                  );
                 }
               }
             } catch {

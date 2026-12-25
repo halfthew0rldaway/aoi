@@ -667,6 +667,7 @@ pub async fn run_conversation_sync_stream(
 #[serde(rename_all = "camelCase")]
 pub struct AoiTtsStreamChunk {
     pub stream_id: String,
+    pub request_id: String,
     pub pcm_b64: String,
     pub sample_rate: u32,
     pub done: bool,
@@ -677,6 +678,39 @@ pub struct AoiTtsStreamChunk {
     pub model: String,
     pub ttfa_ms: Option<u64>,
     pub http_status: Option<u16>,
+}
+
+/// Propagate real-time TTS cancellation & measured playback duration directly to AOI Bridge `/api/voice/cancel`.
+pub async fn cancel_aoi_tts_remote(
+    base_url: &str,
+    bearer_token: &str,
+    request_id: &str,
+    response_id: &str,
+    client_id: &str,
+    reason: &str,
+    played_audio_duration_ms: Option<u64>,
+) {
+    if base_url.trim().is_empty() {
+        return;
+    }
+    let Ok(client) = build_client() else {
+        return;
+    };
+    let url = format!("{}/api/voice/cancel", clean_base(base_url));
+    let mut payload = json!({
+        "request_id": request_id,
+        "response_id": response_id,
+        "client_id": client_id,
+        "reason": if reason.is_empty() { "user_stopped" } else { reason },
+    });
+    if let Some(ms) = played_audio_duration_ms {
+        payload["played_audio_duration_ms"] = json!(ms);
+    }
+    let mut req = client.post(&url).json(&payload).timeout(Duration::from_secs(3));
+    if !bearer_token.trim().is_empty() {
+        req = req.bearer_auth(bearer_token.trim());
+    }
+    let _ = req.send().await;
 }
 
 /// Synthesize speech via centralized AOI Bridge `/api/voice/tts` (strictly Gemini Aoede · en-GB).
@@ -785,6 +819,7 @@ pub async fn stream_aoi_tts_pcm(
         Err(e) => {
             emit_chunk(AoiTtsStreamChunk {
                 stream_id,
+                request_id: String::new(),
                 pcm_b64: String::new(),
                 sample_rate: 24000,
                 done: true,
@@ -800,9 +835,28 @@ pub async fn stream_aoi_tts_pcm(
         }
     };
 
+    let request_id = resp
+        .headers()
+        .get("X-Friday-Voice-Request-Id")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+
     if cancel_gen.load(Ordering::SeqCst) != my_gen {
+        drop(resp);
+        cancel_aoi_tts_remote(
+            &base_url,
+            &bearer_token,
+            &request_id,
+            &response_id,
+            &client_id,
+            "cancelled_before_audio",
+            Some(0),
+        )
+        .await;
         emit_chunk(AoiTtsStreamChunk {
             stream_id,
+            request_id,
             pcm_b64: String::new(),
             sample_rate: 24000,
             done: true,
@@ -827,6 +881,7 @@ pub async fn stream_aoi_tts_pcm(
             .unwrap_or_else(|| format!("Gemini Aoede voice service unavailable (HTTP {code})"));
         emit_chunk(AoiTtsStreamChunk {
             stream_id,
+            request_id,
             pcm_b64: String::new(),
             sample_rate: 24000,
             done: true,
@@ -871,8 +926,10 @@ pub async fn stream_aoi_tts_pcm(
     let mut first = true;
     while let Some(item) = stream.next().await {
         if cancel_gen.load(Ordering::SeqCst) != my_gen {
+            drop(stream);
             emit_chunk(AoiTtsStreamChunk {
                 stream_id,
+                request_id,
                 pcm_b64: String::new(),
                 sample_rate,
                 done: true,
@@ -896,6 +953,7 @@ pub async fn stream_aoi_tts_pcm(
                 };
                 emit_chunk(AoiTtsStreamChunk {
                     stream_id: stream_id.clone(),
+                    request_id: request_id.clone(),
                     pcm_b64: B64.encode(&bytes),
                     sample_rate,
                     done: false,
@@ -912,6 +970,7 @@ pub async fn stream_aoi_tts_pcm(
             Err(e) => {
                 emit_chunk(AoiTtsStreamChunk {
                     stream_id,
+                    request_id,
                     pcm_b64: String::new(),
                     sample_rate,
                     done: true,
@@ -930,6 +989,7 @@ pub async fn stream_aoi_tts_pcm(
 
     emit_chunk(AoiTtsStreamChunk {
         stream_id,
+        request_id,
         pcm_b64: String::new(),
         sample_rate,
         done: true,

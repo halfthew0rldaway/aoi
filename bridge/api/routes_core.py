@@ -45,12 +45,15 @@ from voice_engine import (
     PLAYBACK_COORDINATOR,
     VOICE_CATALOG,
     VOICE_RESOURCE_MANAGER,
+    VOICE_USAGE_LEDGER,
     VoiceTtsUnavailableError,
+    cancel_active_tts,
     get_canonical_voice_config,
     get_voice_diagnostics,
     stream_gemini_tts_pcm,
     synthesize_speech_with_meta,
     transcribe_audio,
+    warm_static_phrase_cache,
 )
 from web_intelligence import route_research_mode
 
@@ -758,6 +761,39 @@ def build_router(ctx: AppContext) -> APIRouter:
     async def get_voice_resource_diagnostics() -> dict[str, Any]:
         return get_voice_diagnostics()
 
+    @router.get("/api/voice/usage")
+    async def get_voice_usage_ledger(
+        date: str | None = Query(default=None),
+        limit: int = Query(default=20, ge=1, le=100),
+    ) -> dict[str, Any]:
+        return VOICE_USAGE_LEDGER.summary_and_recent(date_wib=date, limit=limit)
+
+    @router.get("/api/voice/usage/{request_id}")
+    async def get_voice_usage_request(request_id: str) -> dict[str, Any]:
+        rec = VOICE_USAGE_LEDGER.get_request(request_id)
+        if rec is None:
+            raise HTTPException(status_code=404, detail="Voice usage request not found")
+        return {"ok": True, "request": rec}
+
+    @router.post("/api/voice/cancel")
+    async def post_voice_cancel(body: VoiceCancelRequest | None = None) -> dict[str, Any]:
+        req = body or VoiceCancelRequest()
+        return await cancel_active_tts(
+            request_id=req.request_id,
+            response_id=req.response_id,
+            conversation_id=req.conversation_id,
+            client_id=req.client_id,
+            reason=req.reason,
+            played_audio_duration_ms=req.played_audio_duration_ms,
+        )
+
+    @router.post("/api/voice/cache/warm-static", dependencies=[Depends(require_auth)])
+    async def post_voice_cache_warm_static(
+        body: VoiceWarmStaticCacheRequest | None = None,
+    ) -> dict[str, Any]:
+        req = body or VoiceWarmStaticCacheRequest()
+        return await warm_static_phrase_cache(phrases=req.phrases, max_phrases=req.max_phrases)
+
     @router.post("/api/voice/resources/validate", dependencies=[Depends(require_auth)])
     async def post_voice_resources_validate(
         body: VoiceResourceValidateRequest | None = None,
@@ -777,7 +813,7 @@ def build_router(ctx: AppContext) -> APIRouter:
     @router.post("/api/voice/cache/clear", dependencies=[Depends(require_auth)])
     async def post_voice_cache_clear(body: VoiceCacheClearRequest | None = None) -> dict[str, Any]:
         ns = (body.namespace if body else "all").strip().lower()
-        if ns not in {"all", "static", "turns", "session"}:
+        if ns not in {"all", "static", "turns", "session", "dynamic_text"}:
             raise HTTPException(status_code=400, detail="Invalid cache namespace")
         cleared = VOICE_RESOURCE_MANAGER.cache.clear(ns)
         return {"ok": True, "namespace": ns, **cleared, "cache": VOICE_RESOURCE_MANAGER.cache.stats()}
@@ -793,12 +829,32 @@ def build_router(ctx: AppContext) -> APIRouter:
 
     @router.post("/api/voice/playback/state")
     async def post_voice_playback_state(body: VoicePlaybackStateRequest) -> dict[str, Any]:
-        return PLAYBACK_COORDINATOR.update_state(
+        res = PLAYBACK_COORDINATOR.update_state(
             response_id=body.response_id,
             client_id=body.client_id,
             state=body.state,
             reason=body.reason,
         )
+        st_norm = (body.state or "").strip().lower()
+        if st_norm in {"cancelled", "barge_in", "interrupted"}:
+            cancel_res = await cancel_active_tts(
+                request_id=body.request_id,
+                response_id=body.response_id,
+                client_id=body.client_id,
+                reason=body.reason or st_norm,
+                played_audio_duration_ms=body.played_audio_duration_ms,
+            )
+            res["generation_cancelled"] = cancel_res.get("active_generation_aborted", False)
+            res["ledger_update"] = cancel_res.get("ledger_update")
+        else:
+            res["ledger_update"] = VOICE_USAGE_LEDGER.update_playback_metrics(
+                request_id=body.request_id,
+                response_id=body.response_id,
+                state=st_norm,
+                played_audio_duration_ms=body.played_audio_duration_ms,
+                cancel_reason=body.reason or None,
+            )
+        return res
 
     @router.get("/api/voice/playback/state")
     async def get_voice_playback_state() -> dict[str, Any]:
@@ -922,6 +978,8 @@ def build_router(ctx: AppContext) -> APIRouter:
         }
         if meta.get("ttfa_ms"):
             headers["X-Friday-Voice-TTFA-Ms"] = meta["ttfa_ms"]
+        if meta.get("request_id"):
+            headers["X-Friday-Voice-Request-Id"] = meta["request_id"]
         if meta.get("response_id"):
             headers["X-Friday-Response-Id"] = meta["response_id"]
         return headers
@@ -936,8 +994,13 @@ def build_router(ctx: AppContext) -> APIRouter:
                 rate=body.rate,
                 response_id=body.response_id,
                 conversation_id=body.conversation_id,
+                turn_id=body.turn_id,
+                client_id=body.client_id,
+                surface=body.surface,
                 intent_kind=body.intent_kind,
                 priority=body.priority,
+                user_text=body.user_text,
+                user_requested_detail=body.user_requested_detail,
             )
         except VoiceTtsUnavailableError as exc:
             return JSONResponse(status_code=exc.status_code, content=exc.to_payload())
@@ -955,20 +1018,50 @@ def build_router(ctx: AppContext) -> APIRouter:
         )
 
     @router.post("/api/voice/tts/stream")
-    async def post_voice_tts_stream(body: VoiceTtsRequest) -> Response:
+    async def post_voice_tts_stream(request: Request, body: VoiceTtsRequest) -> Response:
         try:
             pcm_stream, meta = await stream_gemini_tts_pcm(
                 body.text,
                 response_id=body.response_id,
                 conversation_id=body.conversation_id,
+                turn_id=body.turn_id,
+                client_id=body.client_id,
+                surface=body.surface,
                 intent_kind=body.intent_kind,
                 priority=body.priority,
+                user_text=body.user_text,
+                user_requested_detail=body.user_requested_detail,
             )
         except VoiceTtsUnavailableError as exc:
             return JSONResponse(status_code=exc.status_code, content=exc.to_payload())
         sr = meta.get("sample_rate", "24000")
+        req_id = meta.get("request_id", "")
+
+        async def _disconnect_aware_stream() -> AsyncIterator[bytes]:
+            try:
+                async for chunk in pcm_stream:
+                    if await request.is_disconnected():
+                        if req_id:
+                            await cancel_active_tts(
+                                request_id=req_id,
+                                response_id=body.response_id,
+                                client_id=body.client_id,
+                                reason="client_disconnected",
+                            )
+                        break
+                    yield chunk
+            except asyncio.CancelledError:
+                if req_id:
+                    await cancel_active_tts(
+                        request_id=req_id,
+                        response_id=body.response_id,
+                        client_id=body.client_id,
+                        reason="stream_cancelled",
+                    )
+                raise
+
         return StreamingResponse(
-            pcm_stream,
+            _disconnect_aware_stream(),
             media_type=f"audio/L16; rate={sr}; channels=1",
             headers=_build_voice_headers(meta),
         )

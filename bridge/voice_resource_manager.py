@@ -40,9 +40,15 @@ CANONICAL_VOICE_NAME = "Aoede"
 CANONICAL_VOICE_ID = "gemini:Aoede"
 CANONICAL_LANGUAGE = "en-GB"
 CANONICAL_ACCENT = "British English"
-CANONICAL_STYLE_TAG = "[British English accent, warm and conversational]"
+CANONICAL_STYLE_TAG = "en-GB:aoede:natural"
 CANONICAL_PRIMARY_MODEL = "gemini-3.8-flash-lite-tts"
 CANONICAL_SECONDARY_MODEL = "gemini-3.8-flash-tts"
+CANONICAL_COMPATIBLE_MODELS: tuple[str, ...] = (
+    "gemini-3.8-flash-lite-tts",
+    "gemini-3.8-flash-tts",
+    "gemini-3.1-flash-tts-preview",
+    "gemini-2.5-flash-preview-tts",
+)
 CANONICAL_SAMPLE_RATE = 24000
 CANONICAL_AUDIO_FORMAT = "pcm_s16le"
 CACHE_SCHEMA_VERSION = "v2"
@@ -50,7 +56,11 @@ CACHE_SCHEMA_VERSION = "v2"
 # Layer A: Curated genuinely reusable static phrases (normalized lowercase keys)
 STATIC_REUSABLE_PHRASES: frozenset[str] = frozenset(
     {
+        "hmm?",
+        "yeah?",
         "yes?",
+        "i'm here.",
+        "need a hand?",
         "one moment.",
         "done.",
         "standing by.",
@@ -70,12 +80,21 @@ STATIC_REUSABLE_PHRASES: frozenset[str] = frozenset(
         "yeah, i'm here.",
         "right here. what do you need?",
         "mhm? go ahead.",
+        "pretty good! what's up?",
+        "doing well! what's up?",
+        "all good here — what's up?",
+        "all good here, what's up?",
+        "pretty good, thanks. need a hand?",
+        "anytime. just let me know if you need anything else.",
         "sure.",
         "on it.",
         "absolutely.",
         "got it.",
         "opening it now.",
         "right away.",
+        "sure. any particular artist?",
+        "sure. opening chrome.",
+        "sure. opening spotify.",
         "i'm listening — go ahead.",
         "yeah, i'm here. what's up?",
         "sure, what are we opening?",
@@ -107,10 +126,30 @@ _SENSITIVE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(?:\$|rp\.?|idr|usd|eur|gbp)\s*\d[\d.,]*\b", re.I),
 )
 
-# Dynamic / ephemeral live telemetry or time-bound responses (memory-only short TTL, never disk-persisted)
-_DYNAMIC_EPHEMERAL_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"\b\d+(?:\.\d+)?\s*(?:percent|%|gigabytes?|megabytes?|milliseconds?|degrees?\s+celsius|°c|rpm|fps)\b", re.I),
-    re.compile(r"\b(?:currently|right\s+now|at\s+the\s+moment|today|tomorrow|yesterday)\b", re.I),
+# Strict non-cacheable live/time-sensitive/stateful responses (NEVER reuse stale audio!)
+_STALE_LIVE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\b(weather|forecast|rain|raining|thunderstorm|drizzle|humidity|uv\s+index|sunrise|sunset|wind\s+speed|degrees?\s+celsius|°c|°f)\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(price|prices|stock|stocks|bitcoin|btc|eth|crypto|exchange\s+rate|market\s+cap|costs?\s+around)\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(packet\s+loss|ping|latency|outage|disconnect(?:ed|ing)?|offline|reachable|unreachable|dns\s+failed|network\s+(?:health|status|is|state|dropping)|wi-?fi\s+signal)\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(cpu\s+(?:is|usage)|gpu\s+(?:is|usage|temp)|memory\s+usage|ram\s+(?:is|usage)|disk\s+usage|battery\s+(?:is|at|level)|processes?\s+using|uptime)\b",
+        re.I,
+    ),
+    re.compile(
+        r"\b(news|headline|breaking|calendar|schedule|meeting|reminder|prayer\s+time|maghrib|fajr|dhuhr|asr|isha|water\s+intake|hydration)\b",
+        re.I,
+    ),
+    re.compile(r"\b\d+(?:\.\d+)?\s*(?:percent|%|gigabytes?|megabytes?|milliseconds?|rpm|fps|mbps|gbps)\b", re.I),
+    re.compile(r"\b(?:currently|right\s+now|at\s+the\s+moment|today|tomorrow|yesterday|tonight|this\s+morning|this\s+evening|just\s+now)\b", re.I),
     re.compile(r"\b\d{1,2}:\d{2}\b"),
     re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b"),  # IPv4 addresses
 )
@@ -246,17 +285,25 @@ class ConversationSpeechComposer:
 
     @classmethod
     def classify_cacheability(cls, spoken_text: str) -> tuple[bool, str, str | None]:
-        """Return (is_static_phrase, cache_policy, privacy_reason)."""
+        """Return (is_static_phrase, cache_policy, privacy_reason).
+
+        Separated cache policies:
+        - `static`: curated reusable short phrases (static phrase audio cache, 30d TTL).
+        - `no_cache`: sensitive content OR live/time-sensitive info (weather, prices, network,
+          system diagnostics, schedules) — strictly NEVER cached or reused stale.
+        - `dynamic_audio`: stable, non-time-sensitive, non-personalized explanations/help
+          (dynamic response audio cache, bounded TTL).
+        """
         norm = spoken_text.strip().lower()
         if norm in STATIC_REUSABLE_PHRASES:
             return True, "static", None
         for pat in _SENSITIVE_PATTERNS:
             if pat.search(spoken_text):
                 return False, "no_cache", "sensitive_content_excluded"
-        for pat in _DYNAMIC_EPHEMERAL_PATTERNS:
+        for pat in _STALE_LIVE_PATTERNS:
             if pat.search(spoken_text):
-                return False, "memory_only", "dynamic_ephemeral_values"
-        return False, "exact_turn", None
+                return False, "no_cache", "live_or_time_sensitive_excluded"
+        return False, "dynamic_audio", None
 
     @classmethod
     def compose(
@@ -504,6 +551,82 @@ class _MemCacheEntry:
     sha256: str
 
 
+class DynamicResponseTextCache:
+    """Separate bounded TTL cache for stable, non-time-sensitive dynamic text responses.
+
+    Strictly separated from static phrase audio cache and dynamic response audio cache.
+    Never caches live, time-sensitive, or private/sensitive content.
+    """
+
+    def __init__(self, *, max_entries: int = 64, default_ttl_sec: float = 900.0) -> None:
+        self._lock = threading.Lock()
+        self.max_entries = max(8, max_entries)
+        self.default_ttl_sec = default_ttl_sec
+        self._store: OrderedDict[str, tuple[str, float]] = OrderedDict()
+        self.hits = 0
+        self.misses = 0
+        self.rejected_stale_or_private = 0
+
+    @staticmethod
+    def _norm_key(prompt: str) -> str:
+        return hashlib.sha256(re.sub(r"\s+", " ", (prompt or "").strip().lower()).encode("utf-8")).hexdigest()
+
+    def get(self, prompt: str) -> str | None:
+        _, policy, _ = ConversationSpeechComposer.classify_cacheability(prompt)
+        if policy == "no_cache":
+            with self._lock:
+                self.rejected_stale_or_private += 1
+            return None
+        key = self._norm_key(prompt)
+        now = time.time()
+        with self._lock:
+            entry = self._store.get(key)
+            if entry is None:
+                self.misses += 1
+                return None
+            val, exp = entry
+            if exp <= now:
+                self._store.pop(key, None)
+                self.misses += 1
+                return None
+            self._store.move_to_end(key)
+            self.hits += 1
+            return val
+
+    def put(self, prompt: str, response_text: str, *, ttl_sec: float | None = None) -> bool:
+        _, p_pol, _ = ConversationSpeechComposer.classify_cacheability(prompt)
+        _, r_pol, _ = ConversationSpeechComposer.classify_cacheability(response_text)
+        if p_pol == "no_cache" or r_pol == "no_cache":
+            with self._lock:
+                self.rejected_stale_or_private += 1
+            return False
+        key = self._norm_key(prompt)
+        exp = time.time() + (ttl_sec if ttl_sec is not None else self.default_ttl_sec)
+        with self._lock:
+            self._store[key] = (response_text, exp)
+            self._store.move_to_end(key)
+            while len(self._store) > self.max_entries:
+                self._store.popitem(last=False)
+        return True
+
+    def clear(self) -> int:
+        with self._lock:
+            n = len(self._store)
+            self._store.clear()
+            return n
+
+    def stats(self) -> dict[str, Any]:
+        with self._lock:
+            total = self.hits + self.misses
+            return {
+                "entries": len(self._store),
+                "hits": self.hits,
+                "misses": self.misses,
+                "hit_rate_pct": round((self.hits / total) * 100.0, 1) if total > 0 else 0.0,
+                "rejected_stale_or_private": self.rejected_stale_or_private,
+            }
+
+
 class MultiLayerVoiceCache:
     """
     Four-layer audio caching & request deduplication system:
@@ -547,6 +670,7 @@ class MultiLayerVoiceCache:
         self.misses = 0
         self.privacy_skipped_disk = 0
         self.corrupt_rejected = 0
+        self.dynamic_text_cache = DynamicResponseTextCache()
 
         self._ensure_dirs()
 
@@ -848,6 +972,8 @@ class MultiLayerVoiceCache:
                             removed_disk += 1
                     except OSError:
                         pass
+        if namespace in {"all", "dynamic_text"}:
+            removed_mem += self.dynamic_text_cache.clear()
         return {"removed_mem": removed_mem, "removed_disk": removed_disk}
 
     def stats(self) -> dict[str, Any]:
@@ -879,6 +1005,7 @@ class MultiLayerVoiceCache:
                 "hits_total": total_hits,
                 "hits_static": self.hits_static,
                 "hits_exact_turn": self.hits_exact_turn,
+                "hits_dynamic_audio": self.hits_exact_turn,
                 "hits_session": self.hits_session,
                 "hits_inflight_dedup": self.hits_inflight_dedup,
                 "misses": self.misses,
@@ -889,8 +1016,10 @@ class MultiLayerVoiceCache:
                 "session_entries": len(self._session_map),
                 "disk_static_entries": static_files,
                 "disk_turn_entries": turn_files,
+                "disk_dynamic_audio_entries": turn_files,
                 "disk_kb": round(disk_bytes / 1024.0, 1),
                 "disk_cap_mb": round(self.max_disk_bytes / (1024 * 1024), 1),
+                "dynamic_text_cache": self.dynamic_text_cache.stats(),
             }
 
 
