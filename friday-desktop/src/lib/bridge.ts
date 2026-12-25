@@ -730,7 +730,14 @@ export const desktopBridge = {
   voiceDaemonHealth: () =>
     invokeSafe<{
       reachable: boolean;
+      daemonVersion: string;
       state: string;
+      runtimeInitialized: boolean;
+      micConnected: boolean;
+      audioFramesArriving: boolean;
+      wakeModelInitialized: boolean;
+      wakeDetectionOperational: boolean;
+      policyReason: string;
       micOpen: boolean;
       micMuted: boolean;
       privacyPaused: boolean;
@@ -742,9 +749,23 @@ export const desktopBridge = {
       micEnabled: boolean;
       deviceName: string;
       sampleRate: number;
+      captureChannels: number;
+      activeChannels: number[];
+      rmsDb: number;
+      peakDb: number;
+      clippingCount: number;
+      fullDuplexMode: string;
+      lastFailureReason: string | null;
     }>("voice_daemon_health", undefined, {
       reachable: false,
+      daemonVersion: "",
       state: "unavailable",
+      runtimeInitialized: false,
+      micConnected: false,
+      audioFramesArriving: false,
+      wakeModelInitialized: false,
+      wakeDetectionOperational: false,
+      policyReason: "offline",
       micOpen: false,
       micMuted: false,
       privacyPaused: false,
@@ -756,7 +777,39 @@ export const desktopBridge = {
       micEnabled: false,
       deviceName: "",
       sampleRate: 16000,
+      captureChannels: 1,
+      activeChannels: [],
+      rmsDb: -96,
+      peakDb: -96,
+      clippingCount: 0,
+      fullDuplexMode: "degraded_half_duplex",
+      lastFailureReason: null,
     }),
+  voiceDaemonStatus: () =>
+    invokeSafe<Record<string, unknown> | null>("voice_daemon_status", undefined, null),
+  voiceDaemonDiagnosticTest: (durationS = 2.5) =>
+    invokeSafe<{
+      ok: boolean;
+      duration_s: number;
+      runtime_initialized: boolean;
+      mic_connected: boolean;
+      audio_frames_arriving: boolean;
+      frames_observed: number;
+      wake_model_initialized: boolean;
+      wake_detection_operational: boolean;
+      wake_detected_during_test: boolean;
+      wake_phrase: string;
+      device_name: string;
+      sample_rate: number;
+      capture_channels: number;
+      active_channels: number[];
+      avg_rms_db: number;
+      peak_db: number;
+      clipping_delta: number;
+      verdict: string;
+      guidance: string;
+      audio_retained: boolean;
+    } | null>("voice_daemon_diagnostic_test", { durationS }, null),
   voiceDaemonEnsureStarted: () =>
     invokeSafe<boolean>("voice_daemon_ensure_started", undefined, false),
   voiceDaemonStop: () =>

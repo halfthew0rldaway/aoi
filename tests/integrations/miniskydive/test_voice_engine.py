@@ -37,7 +37,9 @@ def test_format_english_transcript_normalizes_commands_and_questions() -> None:
 
 
 def test_default_wake_phrases_strict_hey_friday() -> None:
-    assert default_wake_phrases("Hey Friday") == ("hey friday",)
+    phrases = default_wake_phrases("Hey Friday")
+    assert phrases == ("hey friday", "hei friday", "hay friday")
+    assert "friday" not in phrases
     assert default_wake_phrases("friday") == ("friday",)
 
 

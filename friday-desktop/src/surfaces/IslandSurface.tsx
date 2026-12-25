@@ -860,10 +860,17 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
     };
   }, [emitMascotReaction]);
 
+  const voiceBusyRef = React.useRef(false);
+  voiceBusyRef.current = voiceSnap.state !== "idle";
+
   React.useEffect(() => {
     if (canonicalOverlay) {
       setOverlayPolicy(canonicalOverlay);
-      if (!canonicalOverlay.allowHoverExpand && !canonicalOverlay.explicitlySummoned) {
+      if (
+        !canonicalOverlay.allowHoverExpand &&
+        !canonicalOverlay.explicitlySummoned &&
+        !voiceBusyRef.current
+      ) {
         setIslandState("collapsed");
       }
     }
@@ -876,20 +883,34 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
   React.useEffect(() => {
     const ctrl = new FridayVoiceController(latestSettingsRef.current);
     voiceCtrlRef.current = ctrl;
+    let prevBusy = false;
     const unsub = ctrl.subscribe((snap) => {
       setVoiceSnap(snap);
-      if (snap.state !== "idle") {
+      const isBusy = snap.state !== "idle";
+      if (isBusy !== prevBusy) {
+        prevBusy = isBusy;
+        void desktopBridge.setOverlayTransientActivity(isBusy);
+      }
+      if (isBusy) {
         setExpression(voiceStateToExpression(snap.state));
-        if (
-          (snap.state === "wake_detected" || snap.state === "listening") &&
-          !(overlayPolicyRef.current.gameModeActive && !overlayPolicyRef.current.explicitlySummoned)
-        ) {
+        const pol = overlayPolicyRef.current;
+        const cfg = latestSettingsRef.current;
+        const blockedByGamePolicy =
+          pol.gameModeActive &&
+          !pol.explicitlySummoned &&
+          cfg.gameModeVoiceEnabled === false &&
+          !cfg.voiceGameModeManualOverride;
+        if ((snap.state === "wake_detected" || snap.state === "listening") && !blockedByGamePolicy) {
+          // Expand Notch visually WITHOUT calling setIslandFocusable(true) so user keeps keyboard focus!
           setIslandState("expanded");
         }
       }
     });
     ctrl.syncWakeListener();
     return () => {
+      if (prevBusy) {
+        void desktopBridge.setOverlayTransientActivity(false);
+      }
       unsub();
       ctrl.dispose();
       if (voiceCtrlRef.current === ctrl) {
@@ -3189,6 +3210,20 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                   <span className="fd-floating-pill-label">
                     {effectiveMode === "idle" ? "Friday" : modeTheme.shortLabel}
                   </span>
+                  {voiceSnap.wakeOperational && !voiceSnap.privacyPaused && !voiceSnap.globallyMuted && (
+                    <span
+                      title={`"${settings.wakePhrase || "Hey Friday"}" wake ready (local)`}
+                      aria-label="Wake word ready"
+                      style={{
+                        width: 5,
+                        height: 5,
+                        borderRadius: "50%",
+                        background: "#22c55e",
+                        opacity: 0.85,
+                        flexShrink: 0,
+                      }}
+                    />
+                  )}
                 </div>
                 <strong className="fd-notch-time">{clock.time}</strong>
               </div>
@@ -3214,6 +3249,20 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                       aria-hidden="true"
                     />
                   )
+                )}
+                {voiceSnap.wakeOperational && !voiceSnap.privacyPaused && !voiceSnap.globallyMuted && (
+                  <span
+                    title={`"${settings.wakePhrase || "Hey Friday"}" wake ready (local)`}
+                    aria-label="Wake word ready"
+                    style={{
+                      width: 5,
+                      height: 5,
+                      borderRadius: "50%",
+                      background: "#22c55e",
+                      opacity: 0.85,
+                      flexShrink: 0,
+                    }}
+                  />
                 )}
                 <span className="fd-notch-date">{clock.date.split(",")[0]}</span>
                 <strong className="fd-notch-time">{clock.time}</strong>

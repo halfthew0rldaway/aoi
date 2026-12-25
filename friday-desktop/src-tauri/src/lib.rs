@@ -58,8 +58,8 @@ use serde::Serialize;
 use serde_json::Value;
 use settings::{load_settings, save_settings, DesktopSettings};
 use voice_daemon::{
-    probe_windows_active_mic_sessions, VoiceDaemonBridge, VoiceDaemonDevice, VoiceDaemonHealth,
-    VoicePrivacySignal,
+    is_daemon_health_current, probe_windows_active_mic_sessions, resolve_wake_policy,
+    VoiceDaemonBridge, VoiceDaemonDevice, VoiceDaemonHealth, VoicePrivacySignal,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -1464,12 +1464,35 @@ async fn voice_daemon_health(state: State<'_, AppState>) -> Result<VoiceDaemonHe
 }
 
 #[tauri::command]
-fn voice_daemon_ensure_started(state: State<'_, AppState>) -> bool {
+async fn voice_daemon_status(state: State<'_, AppState>) -> Result<Value, String> {
+    state.voice_daemon.status().await
+}
+
+#[tauri::command]
+async fn voice_daemon_diagnostic_test(
+    state: State<'_, AppState>,
+    duration_s: Option<f32>,
+) -> Result<Value, String> {
+    let dur = duration_s.unwrap_or(2.5).clamp(0.5, 5.0);
+    state
+        .voice_daemon
+        .post_json(
+            "/control/diagnostic-test",
+            serde_json::json!({ "duration_s": dur }),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn voice_daemon_ensure_started(state: State<'_, AppState>) -> Result<bool, String> {
     let (phrase, timeout_s) = {
         let cfg = state.settings.lock().unwrap();
         (cfg.wake_phrase.clone(), cfg.voice_silence_timeout_sec)
     };
-    state.voice_daemon.ensure_started(&phrase, timeout_s)
+    Ok(state
+        .voice_daemon
+        .ensure_started_and_fresh(&phrase, timeout_s)
+        .await)
 }
 
 #[tauri::command]
@@ -3097,22 +3120,166 @@ pub fn run() {
             if initial_settings.start_with_windows {
                 apply_start_with_windows(true);
             }
+            // Background Always-Available Wake-Word Supervisor (runs independently of Notch visibility/focus):
+            // - Starts or upgrades stale voice daemon cleanly at boot when wake/voice is enabled.
+            // - Keeps Rust SSE stream subscribed from boot so wake works even when Notch is collapsed/hidden.
+            // - Pushes saved DesktopSettings (/config) and enforces centralized wake policy (mute, Lock Screen,
+            //   Game Mode, Discord voice) with bounded-backoff watchdog restarts.
+            {
+                let sup_handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let mut last_cfg_fp = String::new();
+                    let mut last_pause: Option<(bool, String)> = None;
+                    let mut last_mute: Option<bool> = None;
+                    let mut consecutive_failures: u32 = 0;
+                    let mut restart_backoff_s: u64 = 2;
+                    let mut next_restart_allowed = tokio::time::Instant::now();
+                    let mut first_cycle = true;
+
+                    loop {
+                        let (cfg, overlay) = match sup_handle.try_state::<AppState>() {
+                            Some(st) => (
+                                st.settings.lock().unwrap().clone(),
+                                st.overlay.get_state(),
+                            ),
+                            None => break,
+                        };
+                        let game_active =
+                            overlay.game_mode_active || overlay.active_mode == "gaming";
+                        let probe_needed = cfg.voice_enabled
+                            && cfg.permissions.microphone
+                            && (cfg.wake_word_enabled
+                                || cfg.voice_miniskydive_enabled
+                                || cfg.voice_streaming_enabled);
+                        let privacy_sig = if probe_needed {
+                            probe_windows_active_mic_sessions(game_active)
+                        } else {
+                            VoicePrivacySignal::default()
+                        };
+                        let policy =
+                            resolve_wake_policy(&cfg, &overlay.mode, game_active, &privacy_sig);
+
+                        if policy.wants_daemon {
+                            if let Some(st) = sup_handle.try_state::<AppState>() {
+                                st.voice_daemon.start_event_stream(sup_handle.clone());
+                                let h = st.voice_daemon.health().await;
+                                let healthy = is_daemon_health_current(&h);
+                                if !healthy {
+                                    consecutive_failures = consecutive_failures.saturating_add(1);
+                                    let should_spawn = first_cycle
+                                        || (h.reachable && !healthy)
+                                        || consecutive_failures >= 2;
+                                    if should_spawn && tokio::time::Instant::now() >= next_restart_allowed {
+                                        let started = st
+                                            .voice_daemon
+                                            .ensure_started_and_fresh(
+                                                &cfg.wake_phrase,
+                                                cfg.voice_silence_timeout_sec,
+                                            )
+                                            .await;
+                                        if started {
+                                            // Wait briefly for HTTP listener to bind before pushing /config
+                                            for _ in 0..15 {
+                                                let h2 = st.voice_daemon.health().await;
+                                                if is_daemon_health_current(&h2) {
+                                                    consecutive_failures = 0;
+                                                    restart_backoff_s = 2;
+                                                    last_cfg_fp.clear();
+                                                    last_pause = None;
+                                                    last_mute = None;
+                                                    break;
+                                                }
+                                                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                                            }
+                                        } else {
+                                            next_restart_allowed = tokio::time::Instant::now()
+                                                + std::time::Duration::from_secs(restart_backoff_s);
+                                            restart_backoff_s = (restart_backoff_s * 2).min(15);
+                                        }
+                                    }
+                                } else {
+                                    consecutive_failures = 0;
+                                    restart_backoff_s = 2;
+                                }
+
+                                // Sync saved settings & centralized privacy/mute policy whenever changed
+                                let h_now = st.voice_daemon.health().await;
+                                if is_daemon_health_current(&h_now) {
+                                    let cfg_fp = format!(
+                                        "{}|{}|{}|{}|{:.2}|{:.1}|{}|{}",
+                                        cfg.wake_word_enabled,
+                                        cfg.permissions.microphone,
+                                        cfg.voice_global_mute,
+                                        cfg.wake_phrase,
+                                        cfg.wake_sensitivity,
+                                        cfg.voice_silence_timeout_sec,
+                                        cfg.voice_barge_in_enabled,
+                                        cfg.voice_mic_device_id
+                                    );
+                                    if cfg_fp != last_cfg_fp {
+                                        let mic_dev = if cfg.voice_mic_device_id.trim().is_empty() {
+                                            serde_json::Value::Null
+                                        } else {
+                                            serde_json::json!(cfg.voice_mic_device_id)
+                                        };
+                                        let cfg_body = serde_json::json!({
+                                            "wake_enabled": cfg.wake_word_enabled,
+                                            "mic_enabled": cfg.permissions.microphone,
+                                            "mic_muted": cfg.voice_global_mute,
+                                            "wake_phrase": if cfg.wake_phrase.trim().is_empty() { "Hey Friday" } else { cfg.wake_phrase.trim() },
+                                            "sensitivity": cfg.wake_sensitivity,
+                                            "silence_timeout_s": cfg.voice_silence_timeout_sec,
+                                            "barge_in_enabled": cfg.voice_barge_in_enabled,
+                                            "mic_device": mic_dev,
+                                            "voice_id": "gemini:Aoede"
+                                        });
+                                        if st.voice_daemon.post_json("/config", cfg_body).await.is_ok() {
+                                            last_cfg_fp = cfg_fp;
+                                        }
+                                    }
+
+                                    let target_pause =
+                                        (policy.should_pause, policy.pause_reason.clone());
+                                    if last_pause.as_ref() != Some(&target_pause) {
+                                        let body = serde_json::json!({
+                                            "paused": policy.should_pause,
+                                            "reason": policy.pause_reason,
+                                        });
+                                        if st
+                                            .voice_daemon
+                                            .post_json("/control/privacy-pause", body)
+                                            .await
+                                            .is_ok()
+                                        {
+                                            last_pause = Some(target_pause);
+                                        }
+                                    }
+
+                                    if last_mute != Some(policy.should_mute) {
+                                        let body = serde_json::json!({ "muted": policy.should_mute });
+                                        if st.voice_daemon.post_json("/control/mute", body).await.is_ok() {
+                                            last_mute = Some(policy.should_mute);
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            last_cfg_fp.clear();
+                            last_pause = None;
+                            last_mute = None;
+                        }
+
+                        first_cycle = false;
+                        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+                    }
+                });
+            }
             let wants_voice_daemon_boot = initial_settings.voice_enabled
                 && initial_settings.permissions.microphone
                 && !initial_settings.voice_global_mute
                 && (initial_settings.voice_miniskydive_enabled
                     || initial_settings.voice_streaming_enabled
                     || initial_settings.wake_word_enabled);
-            if wants_voice_daemon_boot {
-                let vd_handle = app.handle().clone();
-                let vd_phrase = initial_settings.wake_phrase.clone();
-                let vd_timeout = initial_settings.voice_silence_timeout_sec;
-                tauri::async_runtime::spawn(async move {
-                    if let Some(st) = vd_handle.try_state::<AppState>() {
-                        st.voice_daemon.ensure_started(&vd_phrase, vd_timeout);
-                    }
-                });
-            }
             let wants_local_boot = initial_settings.voice_privacy_mode == "local_only"
                 || initial_settings.voice_privacy_mode == "offline_only"
                 || initial_settings.voice_allow_local_gpu;
@@ -3207,6 +3374,8 @@ pub fn run() {
             voice_stt_transcribe,
             voice_stt_set_profile,
             voice_daemon_health,
+            voice_daemon_status,
+            voice_daemon_diagnostic_test,
             voice_daemon_ensure_started,
             voice_daemon_stop,
             voice_privacy_probe,

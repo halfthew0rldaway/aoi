@@ -335,7 +335,8 @@ class SherpaOnnxStreamingEnglishASR:
             while self._recognizer.is_ready(self._stream):
                 self._recognizer.decode_stream(self._stream)
             raw = str(self._recognizer.get_result(self._stream) or "").strip()
-            self._recognizer.reset(self._stream)
+            # Recreate stream after input_finished() because sherpa-onnx reset() keeps EOF latched!
+            self._stream = self._recognizer.create_stream()
             self._last_partial = ""
             self._turn_started_at = time.perf_counter()
             if not raw:

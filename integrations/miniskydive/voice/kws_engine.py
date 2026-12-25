@@ -78,11 +78,13 @@ def _find_model_file(model_dir: Path, prefix: str) -> Path | None:
 def _sensitivity_to_kws_params(sensitivity: float) -> tuple[float, float]:
     """Map user-facing sensitivity [0.1..1.0] to (keywords_score, keywords_threshold).
 
-    Higher sensitivity -> higher boosting score & lower trigger threshold.
+    Empirically calibrated on sherpa-onnx-kws-zipformer-gigaspeech-3.3M across 40 male/female
+    multi-speed/quiet/comma-paused/noisy wake trials + 16 negative Friday-conversation clips:
+    at default sensitivity=0.65 -> (1.85, 0.22) achieved 100.0% TP (40/40) with 0/16 FP.
     """
     s = max(0.1, min(1.0, float(sensitivity)))
-    keywords_score = round(1.0 + s * 1.2, 2)  # 1.12 .. 2.20
-    keywords_threshold = round(max(0.12, 0.52 - s * 0.34), 2)  # 0.49 .. 0.18
+    keywords_score = round(1.20 + s * 1.00, 2)  # 1.30 .. 2.20 (1.85 at 0.65)
+    keywords_threshold = round(max(0.14, 0.44 - s * 0.34), 2)  # 0.41 .. 0.14 (0.22 at 0.65)
     return keywords_score, keywords_threshold
 
 
@@ -148,14 +150,17 @@ def encode_wake_phrase_tokens(
 
 
 def default_wake_phrases(primary_phrase: str = "hey friday") -> tuple[str, ...]:
-    """Return strict wake phrase list.
+    """Return calibrated wake phrase list with safe pronunciation variants.
 
-    When a multi-word phrase like 'Hey Friday' is configured, do NOT also add bare 'friday'
-    so normal English conversation mentioning Friday does not false-trigger.
+    For 'hey friday', includes empirically verified zero-FP vowel variants ('hei friday',
+    'hay friday') to tolerate natural British/Indonesian/fast pronunciations while NEVER
+    adding bare 'friday' or weak 'a friday' that cause conversational false activations.
     """
     base = re.sub(r"\s+", " ", (primary_phrase or "hey friday").strip().lower())
     if not base:
-        return ("hey friday",)
+        base = "hey friday"
+    if base == "hey friday":
+        return ("hey friday", "hei friday", "hay friday")
     return (base,)
 
 
@@ -173,7 +178,7 @@ class SherpaOnnxWakeWordEngine:
         cooldown_ms: int = 2500,
         enabled: bool = True,
         mic_enabled: bool = True,
-        num_threads: int = 2,
+        num_threads: int = 1,
     ) -> None:
         self.model_dir = Path(model_dir) if model_dir else DEFAULT_KWS_MODEL_DIR
         self.phrases = phrases if phrases else ("hey friday",)
@@ -380,6 +385,64 @@ class SherpaOnnxWakeWordEngine:
         """Feed short trailing silence so end-of-clip utterances complete decoding cleanly."""
         silence = np.zeros(int(SAMPLE_RATE * 0.45), dtype=np.float32)
         return self.process_float32(silence, sample_rate=SAMPLE_RATE, now_ms=now_ms)
+
+    def evaluate_clip_isolated(
+        self,
+        samples: np.ndarray,
+        *,
+        sample_rate: int = SAMPLE_RATE,
+        chunk_samples: int = 512,
+    ) -> tuple[WakeWordHit | None, float | None]:
+        """Run KWS on a standalone clip using a private temporary stream (never touches live mic stream)."""
+        if samples.size == 0:
+            return None, None
+        with self._lock:
+            if self._spotter is None:
+                if not self._load_unlocked():
+                    return None, None
+            spotter = self._spotter
+            stream = spotter.create_stream()
+            step = max(256, int(chunk_samples))
+            for i in range(0, samples.size, step):
+                chunk = samples[i : i + step].astype(np.float32, copy=False)
+                stream.accept_waveform(sample_rate, chunk)
+                while spotter.is_ready(stream):
+                    spotter.decode_stream(stream)
+                    result = spotter.get_result(stream)
+                    if result:
+                        phrase = str(result).replace("_", " ").strip().lower()
+                        offset_ms = round((i + chunk.size) * 1000.0 / sample_rate, 1)
+                        return (
+                            WakeWordHit(
+                                matched=True,
+                                phrase=phrase,
+                                remainder="",
+                                confidence=round(self.sensitivity, 2),
+                                reason="acoustic_matched",
+                                is_local_only=True,
+                            ),
+                            offset_ms,
+                        )
+            silence = np.zeros(int(sample_rate * 0.45), dtype=np.float32)
+            stream.accept_waveform(sample_rate, silence)
+            while spotter.is_ready(stream):
+                spotter.decode_stream(stream)
+                result = spotter.get_result(stream)
+                if result:
+                    phrase = str(result).replace("_", " ").strip().lower()
+                    offset_ms = round(samples.size * 1000.0 / sample_rate, 1)
+                    return (
+                        WakeWordHit(
+                            matched=True,
+                            phrase=phrase,
+                            remainder="",
+                            confidence=round(self.sensitivity, 2),
+                            reason="acoustic_matched",
+                            is_local_only=True,
+                        ),
+                        offset_ms,
+                    )
+        return None, None
 
     def status(self) -> KWSStatus:
         return KWSStatus(

@@ -19,12 +19,13 @@ import logging
 import os
 import re
 import secrets
+import signal
 import threading
 import time
 import wave
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, AsyncIterator
+from typing import Any, AsyncIterator, Callable
 
 import numpy as np
 from starlette.applications import Starlette
@@ -50,6 +51,7 @@ _RUNTIME_DIR = Path(__file__).resolve().parents[1] / ".runtime"
 TOKEN_FILE = _RUNTIME_DIR / "voice_token"
 DEFAULT_PORT = 18792
 FRAME_SAMPLES = 512  # 32ms @ 16kHz
+DAEMON_PROTOCOL_VERSION = "2.2.0"
 
 
 def load_or_create_token() -> str:
@@ -71,15 +73,144 @@ def load_or_create_token() -> str:
 
 
 def resample_to_16k_mono(pcm16: bytes, src_rate: int, channels: int = 1) -> np.ndarray:
+    samples, _ = downmix_active_channels(pcm16, src_rate, channels)
+    return samples
+
+
+def downmix_active_channels(pcm16: bytes, src_rate: int, channels: int = 1) -> tuple[np.ndarray, list[int]]:
+    """Convert PCM16 (1..8 channels) to 16kHz float32 mono using active non-silent channels.
+
+    On virtual mixers like Voicemeeter (often 8ch WASAPI where ch 0-1 carry speech and ch 2-7 are silent),
+    averaging all 8 channels dilutes speech amplitude by 4x. Selecting active channels preserves full SNR.
+    """
     arr = np.frombuffer(pcm16, dtype=np.int16).astype(np.float32) / 32768.0
+    if arr.size == 0:
+        return arr, []
+    active_channels: list[int] = [0]
     if channels > 1:
-        arr = arr.reshape(-1, channels).mean(axis=1)
+        usable = (arr.size // channels) * channels
+        if usable == 0:
+            return np.zeros(0, dtype=np.float32), []
+        mat = arr[:usable].reshape(-1, channels)
+        ch_rms = np.sqrt(np.mean(mat * mat, axis=0))
+        max_rms = float(ch_rms.max()) if ch_rms.size else 0.0
+        if max_rms >= 1e-4:
+            thresh = max(1e-4, max_rms * 0.25)
+            active_channels = [int(i) for i, val in enumerate(ch_rms) if float(val) >= thresh]
+            if not active_channels:
+                active_channels = [int(np.argmax(ch_rms))]
+            arr = mat[:, active_channels].mean(axis=1)
+        else:
+            active_channels = []
+            arr = mat.mean(axis=1)
+    else:
+        rms_1 = float(np.sqrt(np.mean(arr * arr)))
+        active_channels = [0] if rms_1 >= 1e-5 else []
+
     if src_rate == SAMPLE_RATE or arr.size == 0:
-        return arr
+        return arr.astype(np.float32), active_channels
     new_len = max(1, int(round(arr.size * SAMPLE_RATE / src_rate)))
     x_old = np.linspace(0.0, 1.0, num=arr.size, endpoint=False)
     x_new = np.linspace(0.0, 1.0, num=new_len, endpoint=False)
-    return np.interp(x_new, x_old, arr).astype(np.float32)
+    return np.interp(x_new, x_old, arr).astype(np.float32), active_channels
+
+
+def select_capture_format(sd_mod: Any, device: int | str | None) -> tuple[int, int, str, int | None]:
+    """Negotiate a reliable (samplerate, channels, device_name, resolved_index) tuple.
+
+    Tries 16kHz mono -> native mono -> stereo -> native multi-channel (up to 8ch for WASAPI Voicemeeter).
+    """
+    dev_info = sd_mod.query_devices(device, "input")
+    dev_name = str(dev_info.get("name", ""))
+    dev_idx = dev_info.get("index")
+    resolved_idx = int(dev_idx) if isinstance(dev_idx, int) else (device if isinstance(device, int) else None)
+    max_ch = max(1, min(8, int(dev_info.get("max_input_channels", 1) or 1)))
+    native_sr = int(float(dev_info.get("default_samplerate", SAMPLE_RATE) or SAMPLE_RATE)) or SAMPLE_RATE
+
+    candidates: list[tuple[int, int]] = []
+    for pair in (
+        (SAMPLE_RATE, 1),
+        (native_sr, 1),
+        (native_sr, min(2, max_ch)),
+        (native_sr, max_ch),
+        (48000, min(2, max_ch)),
+        (44100, min(2, max_ch)),
+    ):
+        if pair[1] <= max_ch and pair not in candidates:
+            candidates.append(pair)
+
+    for sr, ch in candidates:
+        try:
+            sd_mod.check_input_settings(device=device, samplerate=sr, channels=ch, dtype="int16")
+            return sr, ch, dev_name, resolved_idx
+        except Exception:
+            continue
+    return native_sr, max_ch, dev_name, resolved_idx
+
+
+def get_windows_default_wavein_name() -> str | None:
+    """Fast, lock-free Win32 query for the live default Windows capture device name (<0.1ms).
+
+    Does not touch PortAudio so it can safely detect Windows default-mic switches while streaming.
+    """
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+
+        class WAVEINCAPSW(ctypes.Structure):
+            _fields_ = [
+                ("wMid", ctypes.c_ushort),
+                ("wPid", ctypes.c_ushort),
+                ("vDriverVersion", ctypes.c_uint),
+                ("szPname", ctypes.c_wchar * 32),
+                ("dwFormats", ctypes.c_uint),
+                ("wChannels", ctypes.c_ushort),
+                ("wReserved1", ctypes.c_ushort),
+            ]
+
+        caps = WAVEINCAPSW()
+        res = ctypes.windll.winmm.waveInGetDevCapsW(0, ctypes.byref(caps), ctypes.sizeof(caps))
+        if res == 0:
+            name = caps.szPname.strip()
+            return name or None
+    except Exception:
+        pass
+    return None
+
+
+def _refresh_portaudio(sd_mod: Any) -> None:
+    """Refresh PortAudio device enumeration ONLY when no streams are open."""
+    try:
+        term = getattr(sd_mod, "_terminate", None)
+        init = getattr(sd_mod, "_initialize", None)
+        if callable(term) and callable(init):
+            term()
+            init()
+    except Exception:
+        pass
+
+
+def _rms_to_db(val: float) -> float:
+    return round(20.0 * float(np.log10(max(val, 1e-5))), 1)
+
+
+def preprocess_frame_for_kws(samples: np.ndarray) -> np.ndarray:
+    """Envelope-preserving standby conditioning: AC DC-offset removal + soft clipping guard.
+
+    Avoids per-frame AGC jumps that distort phoneme amplitude contrast between 'Hey' and 'Friday'.
+    """
+    if samples.size == 0:
+        return samples
+    work = samples.astype(np.float32, copy=False)
+    ac = work - float(np.mean(work))
+    ac_rms = float(np.sqrt(np.mean(ac * ac)))
+    if ac_rms >= 1e-4:
+        work = ac
+    peak = float(np.max(np.abs(work)))
+    if peak >= 0.90:
+        work = (np.tanh(work * 1.15) / np.tanh(1.15)).astype(np.float32)
+    return work
 
 
 def wav_bytes_to_16k_float32(wav_bytes: bytes) -> np.ndarray:
@@ -163,12 +294,32 @@ class VoiceDaemonCore:
         self._first_partial_recorded = False
         self._active_turn_id = 0
         self._noise_floor_rms = 0.004
+        self._steady_above_floor_frames = 0
         self._barge_in_streak = 0
         self._kws_energy_tail = 0
+        self._kws_was_gated = True
+        self._kws_idle_since = time.monotonic()
+        self._kws_needs_reset = False
+        self._kws_frames_decoded = 0
+        self._kws_frames_skipped = 0
         self._last_emitted_mic_level_at = 0.0
         self._last_mic_error: str | None = None
+        self._last_failure_reason: str | None = None
         self._device_name = ""
         self._capture_rate = SAMPLE_RATE
+        self._capture_channels = 1
+        self._active_channels: list[int] = []
+        self._last_peak_db = -96.0
+        self._clipping_count = 0
+        self._frames_received = 0
+        self._last_frame_mono = 0.0
+        self._runtime_initialized = False
+        self._last_wake_event: dict[str, Any] | None = None
+        self._recovery_events: collections.deque[dict[str, Any]] = collections.deque(maxlen=12)
+        self._recovery_seq = 0
+        self._diag_samples: collections.deque[tuple[float, float]] = collections.deque(maxlen=160)
+        self._shutdown_requested = False
+        self._shutdown_cb: Callable[[], None] | None = None
         self._device_reopen_requested = False
         self._stream_open = False
         self._stop_event = threading.Event()
@@ -273,7 +424,54 @@ class VoiceDaemonCore:
         except Exception as exc:
             return [{"index": -1, "name": f"Unavailable: {exc}", "channels": 0, "sample_rate": 0, "is_default": False}]
 
+    def _policy_reason_unlocked(self) -> str:
+        if not self.cfg.mic_enabled:
+            return "mic_disabled"
+        if self._mic_muted:
+            return "globally_muted"
+        if self._privacy_paused:
+            return f"paused:{self._privacy_pause_reason or 'privacy'}"
+        if not self.cfg.wake_enabled:
+            return "wake_disabled"
+        return "active"
+
+    def record_recovery_event(
+        self,
+        trigger: str,
+        outcome: str,
+        detail: str = "",
+        recovery_ms: float | None = None,
+    ) -> dict[str, Any]:
+        self._recovery_seq += 1
+        rec: dict[str, Any] = {
+            "id": f"rec-{self._recovery_seq}",
+            "ts_ms": int(time.time() * 1000),
+            "trigger": trigger,
+            "outcome": outcome,
+            "detail": detail[:180],
+            "recovery_ms": round(recovery_ms, 1) if recovery_ms is not None else None,
+        }
+        self._recovery_events.append(rec)
+        if outcome == "failed" and detail:
+            self._last_failure_reason = f"{trigger}: {detail[:140]}"
+        elif outcome == "recovered":
+            self._last_failure_reason = None
+        return rec
+
+    def request_shutdown(self) -> dict[str, Any]:
+        self._shutdown_requested = True
+        self._stop_event.set()
+        cb = self._shutdown_cb
+        if cb is not None:
+            threading.Timer(0.12, cb).start()
+        return {
+            "ok": True,
+            "stopping": True,
+            "daemon_version": DAEMON_PROTOCOL_VERSION,
+        }
+
     def start_mic_loop(self) -> None:
+        self._runtime_initialized = True
         if self._mic_thread and self._mic_thread.is_alive():
             return
         self._stop_event.clear()
@@ -298,6 +496,11 @@ class VoiceDaemonCore:
         import sounddevice as sd  # type: ignore[import-not-found]
 
         backoff_s = 1.0
+        needs_pa_refresh = False
+        pending_recovery_trigger: str | None = None
+        pending_recovery_started: float | None = None
+        last_stall_reopen_mono = 0.0
+
         while not self._stop_event.is_set():
             if not self._need_mic_open():
                 if self._stream_open:
@@ -311,59 +514,171 @@ class VoiceDaemonCore:
                 time.sleep(0.12)
                 continue
 
+            if needs_pa_refresh:
+                _refresh_portaudio(sd)
+                needs_pa_refresh = False
+
             self._device_reopen_requested = False
             device = self._resolve_mic_device()
-            capture_rate = SAMPLE_RATE
+            using_default_device = device is None
             try:
-                dev_info = sd.query_devices(device, "input")
-                self._device_name = str(dev_info.get("name", ""))
-                capture_rate = int(float(dev_info.get("default_samplerate", SAMPLE_RATE))) or SAMPLE_RATE
-                # Prefer 16kHz mono directly if accepted; otherwise capture native rate and resample in memory.
-                try:
-                    sd.check_input_settings(device=device, samplerate=SAMPLE_RATE, channels=1, dtype="int16")
-                    capture_rate = SAMPLE_RATE
-                except Exception:
-                    pass
+                capture_rate, capture_channels, dev_name, _resolved_idx = select_capture_format(sd, device)
+                self._device_name = dev_name
                 self._capture_rate = capture_rate
+                self._capture_channels = capture_channels
                 blocksize = max(256, int(round(capture_rate * 0.032)))
+                default_wavein_baseline = get_windows_default_wavein_name() if using_default_device else None
+
                 with sd.RawInputStream(
                     samplerate=capture_rate,
                     blocksize=blocksize,
                     device=device,
-                    channels=1,
+                    channels=capture_channels,
                     dtype="int16",
                 ) as stream:
                     self._stream_open = True
                     if self._state in ("idle", "mic_unavailable") and self.cfg.wake_enabled and not self._privacy_paused:
                         self._state = "wake_listening"
-                    if self._last_mic_error is not None:
+                    if self._last_mic_error is not None or pending_recovery_trigger is not None:
+                        rec_ms = (
+                            (time.perf_counter() - pending_recovery_started) * 1000.0
+                            if pending_recovery_started is not None
+                            else None
+                        )
+                        trig = pending_recovery_trigger or "stream_error"
                         self._last_mic_error = None
+                        self._last_failure_reason = None
                         self.metrics.mic_reconnects += 1
-                        self._emit("mic_recovered", {"sample_rate": capture_rate, "device": self._device_name})
+                        self.record_recovery_event(
+                            trig,
+                            "recovered",
+                            detail=f"{self._device_name} ({capture_channels}ch @ {capture_rate}Hz)",
+                            recovery_ms=rec_ms,
+                        )
+                        pending_recovery_trigger = None
+                        pending_recovery_started = None
+                        self._emit(
+                            "mic_recovered",
+                            {
+                                "sample_rate": capture_rate,
+                                "channels": capture_channels,
+                                "device": self._device_name,
+                                "recovery_ms": round(rec_ms, 1) if rec_ms is not None else None,
+                            },
+                        )
                     else:
-                        self._emit("mic_ready", {"sample_rate": capture_rate, "device": self._device_name})
+                        self._emit(
+                            "mic_ready",
+                            {
+                                "sample_rate": capture_rate,
+                                "channels": capture_channels,
+                                "device": self._device_name,
+                            },
+                        )
                     backoff_s = 1.0
+
+                    prev_wall = time.time()
+                    prev_mono = time.monotonic()
+                    last_dev_poll_mono = prev_mono
+                    saw_nonzero_on_stream = False
+                    zero_since_mono: float | None = None
 
                     while not self._stop_event.is_set() and self._need_mic_open() and not self._device_reopen_requested:
                         raw, overflowed = stream.read(blocksize)
+                        now_wall = time.time()
+                        now_mono = time.monotonic()
+
+                        # 1) Detect OS sleep/resume via wall-clock vs monotonic drift (>8s)
+                        drift_s = (now_wall - prev_wall) - (now_mono - prev_mono)
+                        prev_wall = now_wall
+                        prev_mono = now_mono
+                        if abs(drift_s) > 8.0:
+                            pending_recovery_trigger = "sleep_resume"
+                            pending_recovery_started = time.perf_counter()
+                            self.record_recovery_event("sleep_resume", "reopening", f"clock drift {drift_s:+.1f}s")
+                            needs_pa_refresh = True
+                            backoff_s = 0.5
+                            break
+
                         if overflowed:
                             self.metrics.dropped_frames += 1
                             continue
-                        samples = resample_to_16k_mono(bytes(raw), capture_rate, 1)
+
+                        samples, active_ch = downmix_active_channels(bytes(raw), capture_rate, capture_channels)
+                        self._active_channels = active_ch
                         self.process_audio_frame(samples)
+
+                        # 2) Detect stalled virtual audio stream (e.g. Voicemeeter restart -> sudden all-zeros)
+                        peak = float(np.max(np.abs(samples))) if samples.size else 0.0
+                        if peak >= 1e-5:
+                            saw_nonzero_on_stream = True
+                            zero_since_mono = None
+                        elif saw_nonzero_on_stream:
+                            if zero_since_mono is None:
+                                zero_since_mono = now_mono
+                            elif (now_mono - zero_since_mono) >= 8.0 and (now_mono - last_stall_reopen_mono) >= 30.0:
+                                last_stall_reopen_mono = now_mono
+                                pending_recovery_trigger = "stream_stalled_zeros"
+                                pending_recovery_started = time.perf_counter()
+                                self.record_recovery_event(
+                                    "stream_stalled_zeros",
+                                    "reopening",
+                                    f"all-zero frames for {now_mono - zero_since_mono:.1f}s on {self._device_name}",
+                                )
+                                needs_pa_refresh = True
+                                backoff_s = 0.5
+                                break
+
+                        # 3) Detect live Windows default capture device switch while in standby
+                        if (
+                            using_default_device
+                            and self._state in ("idle", "wake_listening")
+                            and not self._speaking
+                            and (now_mono - last_dev_poll_mono) >= 4.0
+                        ):
+                            last_dev_poll_mono = now_mono
+                            cur_wavein = get_windows_default_wavein_name()
+                            if (
+                                default_wavein_baseline
+                                and cur_wavein
+                                and cur_wavein != default_wavein_baseline
+                            ):
+                                pending_recovery_trigger = "default_device_changed"
+                                pending_recovery_started = time.perf_counter()
+                                self.record_recovery_event(
+                                    "default_device_changed",
+                                    "reopening",
+                                    f"{default_wavein_baseline} -> {cur_wavein}",
+                                )
+                                needs_pa_refresh = True
+                                backoff_s = 0.4
+                                break
+                    self._stream_open = False
+                    if self._device_reopen_requested and pending_recovery_trigger is None:
+                        pending_recovery_trigger = "config_reopen"
+                        pending_recovery_started = time.perf_counter()
+                        self.record_recovery_event("config_reopen", "reopening", "microphone device updated")
+                        needs_pa_refresh = True
+                        backoff_s = 0.25
             except Exception as exc:
                 self._stream_open = False
+                needs_pa_refresh = True
                 err_msg = f"{type(exc).__name__}: {exc}"
                 if err_msg != self._last_mic_error:
                     self._last_mic_error = err_msg
+                    self._last_failure_reason = err_msg
+                    if pending_recovery_trigger is None:
+                        pending_recovery_trigger = "stream_error"
+                        pending_recovery_started = time.perf_counter()
+                    self.record_recovery_event(pending_recovery_trigger, "failed", err_msg)
                     self._state = "mic_unavailable"
                     self._emit("mic_unavailable", {"error": err_msg})
-                # Bounded reconnect backoff
+                # Bounded reconnect backoff (1s -> 2s -> 4s -> 8s)
                 waited = 0.0
                 while waited < backoff_s and not self._stop_event.is_set() and not self._device_reopen_requested:
                     time.sleep(0.15)
                     waited += 0.15
-                backoff_s = min(8.0, backoff_s * 2.0)
+                backoff_s = min(8.0, max(1.0, backoff_s * 2.0))
 
         self._stream_open = False
 
@@ -373,16 +688,37 @@ class VoiceDaemonCore:
         if samples.size == 0:
             return events
 
-        rms = float(np.sqrt(np.mean(samples * samples)))
-        rms_db = round(20.0 * np.log10(max(rms, 1e-5)), 1)
-        self.metrics.last_rms_db = rms_db
-
-        # Adaptive noise floor only when idle/standby & not speaking
-        if self._state in ("idle", "wake_listening") and not self._speaking and rms < max(0.03, self._noise_floor_rms * 3.0):
-            self._noise_floor_rms = 0.985 * self._noise_floor_rms + 0.015 * max(0.001, rms)
-
         now_s = time.monotonic()
         now_perf = time.perf_counter()
+        self._frames_received += 1
+        self._last_frame_mono = now_s
+
+        rms = float(np.sqrt(np.mean(samples * samples)))
+        peak = float(np.max(np.abs(samples)))
+        rms_db = _rms_to_db(rms)
+        peak_db = _rms_to_db(peak)
+        self.metrics.last_rms_db = rms_db
+        self._last_peak_db = peak_db
+        if peak >= 0.985:
+            self._clipping_count += 1
+        self._diag_samples.append((rms_db, peak_db))
+
+        # Asymmetric adaptive standby noise floor: adapts smoothly to both quiet mics (-43 dB)
+        # AND constant-floor virtual mixers like Voicemeeter (-26 dB) without freezing!
+        if self._state in ("idle", "wake_listening") and not self._speaking:
+            if rms < self._noise_floor_rms:
+                self._noise_floor_rms = 0.92 * self._noise_floor_rms + 0.08 * max(0.0005, rms)
+                self._steady_above_floor_frames = 0
+            elif rms < max(0.012, self._noise_floor_rms * 2.2):
+                self._noise_floor_rms = 0.975 * self._noise_floor_rms + 0.025 * rms
+                self._steady_above_floor_frames = 0
+            else:
+                self._steady_above_floor_frames += 1
+                # If a steady signal bed (e.g., Voicemeeter -26 dB baseline) persists > 2.4s (75 frames),
+                # let the noise floor catch up so standby KWS does not burn 40% CPU forever!
+                if self._steady_above_floor_frames >= 75:
+                    self._noise_floor_rms = 0.94 * self._noise_floor_rms + 0.06 * rms
+
         if (now_s - self._last_emitted_mic_level_at) >= 0.12 and (self._state == "listening" or self._speaking):
             self._last_emitted_mic_level_at = now_s
             self._emit("mic_level", {"level": round(min(1.0, rms * 10.0), 3), "rms_db": rms_db})
@@ -505,7 +841,7 @@ class VoiceDaemonCore:
                     events.append({"type": "partial_transcription", **payload})
             return events
 
-        # 3) Local-only acoustic wake-word spotting when idle/standby (energy-gated + post-TTS self-echo guard)
+        # 3) Local-only acoustic wake-word spotting when idle/standby (adaptive VAD + post-TTS self-echo guard)
         if (
             self._state in ("idle", "wake_listening")
             and self.cfg.wake_enabled
@@ -514,15 +850,40 @@ class VoiceDaemonCore:
             and not self._privacy_paused
             and now_perf >= self._kws_suppress_until
         ):
-            if rms >= 0.0025:
-                self._kws_energy_tail = 12  # ~384ms hangover so quiet trailing syllables still reach KWS
+            # Pure RMS-above-adaptive-floor gating (no peak crest-factor false triggers!)
+            speech_delta = max(0.0035, self._noise_floor_rms * 0.45)
+            speech_trigger = rms >= max(0.0030, self._noise_floor_rms + speech_delta)
+            if speech_trigger:
+                self._kws_energy_tail = 16  # ~512ms hangover so quiet trailing syllables still reach KWS
+                self._kws_idle_since = now_s
             elif self._kws_energy_tail > 0:
                 self._kws_energy_tail -= 1
             else:
+                self._kws_frames_skipped += 1
+                self._kws_was_gated = True
+                if self._kws_needs_reset and (now_s - self._kws_idle_since) >= 2.0:
+                    self.kws.reset()
+                    self._kws_needs_reset = False
                 return events
 
             t0 = time.perf_counter()
-            hit = self.kws.process_float32(samples, sample_rate=SAMPLE_RATE, now_ms=now_ms)
+            hit = None
+            if self._kws_was_gated:
+                self._kws_was_gated = False
+                # Prime up to 3 pre-roll frames (~96ms) preceding current frame so onset of "Hey" is intact
+                pre_frames = list(self._pre_roll)[:-1][-3:]
+                for pf in pre_frames:
+                    cond_pf = preprocess_frame_for_kws(pf)
+                    self._kws_frames_decoded += 1
+                    hit = self.kws.process_float32(cond_pf, sample_rate=SAMPLE_RATE, now_ms=now_ms)
+                    if hit and hit.matched:
+                        break
+            if not (hit and hit.matched):
+                cond_samples = preprocess_frame_for_kws(samples)
+                self._kws_frames_decoded += 1
+                hit = self.kws.process_float32(cond_samples, sample_rate=SAMPLE_RATE, now_ms=now_ms)
+            self._kws_needs_reset = True
+
             if hit and hit.matched:
                 det_ms = round((time.perf_counter() - t0) * 1000.0, 2)
                 self.metrics.wake_hits += 1
@@ -537,7 +898,9 @@ class VoiceDaemonCore:
                     "detect_ms": det_ms,
                     "is_local_only": True,
                     "session_id": self._session_id,
+                    "ts_ms": int(time.time() * 1000),
                 }
+                self._last_wake_event = dict(payload)
                 self._emit("wake_detected", payload)
                 events.append({"type": "wake_detected", **payload})
                 self._emit("session_started", {"reason": "wake_word", "silence_timeout_s": self.cfg.silence_timeout_s})
@@ -867,25 +1230,18 @@ class VoiceDaemonCore:
                 "intent": self._classify_intent_dict(finals[-1]["text"]) if finals else None,
             }
 
-        # KWS (+ optional ASR on remainder)
-        self.kws.reset()
-        self.kws.clear_cooldown()
-        base_ms = int(time.time() * 1000)
-        for idx, i in enumerate(range(0, samples.size, step)):
-            chunk = samples[i : i + step]
-            hit = self.kws.process_float32(chunk, sample_rate=SAMPLE_RATE, now_ms=base_ms + idx * chunk_ms)
-            if hit and hit.matched:
-                wake_hit = {
-                    "phrase": hit.phrase,
-                    "confidence": hit.confidence,
-                    "audio_offset_ms": round((i + chunk.size) * 1000.0 / SAMPLE_RATE, 1),
-                    "proc_elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
-                }
-                if mode == "wake_only":
-                    break
-                # Feed remainder through streaming ASR
+        # KWS (+ optional ASR on remainder) using an isolated stream so live mic frames never collide!
+        hit, hit_offset_ms = self.kws.evaluate_clip_isolated(samples, sample_rate=SAMPLE_RATE, chunk_samples=step)
+        if hit and hit.matched:
+            wake_hit = {
+                "phrase": hit.phrase,
+                "confidence": hit.confidence,
+                "audio_offset_ms": hit_offset_ms,
+                "proc_elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+            }
+            if mode != "wake_only":
                 self.asr.reset_stream()
-                rem_start = i + chunk.size
+                rem_start = int(round((hit_offset_ms or 0.0) * SAMPLE_RATE / 1000.0))
                 for j in range(rem_start, samples.size, step):
                     ev = self.asr.feed_float32(samples[j : j + step], sample_rate=SAMPLE_RATE)
                     if ev:
@@ -896,16 +1252,6 @@ class VoiceDaemonCore:
                 fin = self.asr.finalize()
                 if fin:
                     finals.append(fin.to_dict())
-                break
-        if wake_hit is None:
-            flush_hit = self.kws.flush_and_detect(now_ms=base_ms + int(samples.size * 1000 / SAMPLE_RATE) + 500)
-            if flush_hit and flush_hit.matched:
-                wake_hit = {
-                    "phrase": flush_hit.phrase,
-                    "confidence": flush_hit.confidence,
-                    "audio_offset_ms": round(samples.size * 1000.0 / SAMPLE_RATE, 1),
-                    "proc_elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 1),
-                }
 
         self._state = prev_state
         return {
@@ -919,10 +1265,107 @@ class VoiceDaemonCore:
             "intent": self._classify_intent_dict(finals[-1]["text"]) if finals else None,
         }
 
-    def health_dict(self) -> dict[str, Any]:
+    def run_local_wake_diagnostic_test(self, duration_s: float = 2.5) -> dict[str, Any]:
+        """User-triggered, RAM-only local wake runtime test observing live mic frames without disk retention."""
+        dur = max(0.3, min(5.0, float(duration_s)))
+        start_frames = self._frames_received
+        start_wakes = self.metrics.wake_hits
+        start_clips = self._clipping_count
+        start_diag_len = len(self._diag_samples)
+        t0 = time.perf_counter()
+        while (time.perf_counter() - t0) < dur and not self._stop_event.is_set():
+            time.sleep(0.05)
+
+        elapsed_s = round(time.perf_counter() - t0, 2)
+        frames_observed = max(0, self._frames_received - start_frames)
+        wakes_observed = max(0, self.metrics.wake_hits - start_wakes)
+        clipping_delta = max(0, self._clipping_count - start_clips)
+        recent = list(self._diag_samples)
+        if frames_observed > 0 and recent:
+            tail = recent[-min(len(recent), max(1, frames_observed)) :]
+            avg_rms_db = round(sum(x[0] for x in tail) / len(tail), 1)
+            peak_db = round(max(x[1] for x in tail), 1)
+        elif start_diag_len > 0 and recent:
+            avg_rms_db = recent[-1][0]
+            peak_db = recent[-1][1]
+        else:
+            avg_rms_db = -96.0
+            peak_db = -96.0
+
+        h = self.health_dict()
+        if not h["mic_connected"]:
+            verdict = "mic_disconnected"
+            guidance = "Microphone stream is closed. Check policy pause, mute, or selected device."
+        elif frames_observed == 0:
+            verdict = "no_audio_frames"
+            guidance = "Stream is open but zero audio frames arrived. Check Windows mic privacy or virtual mixer."
+        elif not h["wake_model_initialized"]:
+            verdict = "kws_model_missing"
+            guidance = "Sherpa-ONNX KWS model is not loaded."
+        elif wakes_observed > 0:
+            verdict = "wake_triggered"
+            guidance = f"Heard '{self.cfg.wake_phrase}' clearly and triggered wake activation."
+        elif peak_db < -48.0:
+            verdict = "signal_too_quiet"
+            guidance = "Frames arrived, but signal stayed very quiet (<-48 dB). Check mic gain or input routing."
+        else:
+            verdict = "operational_no_wake_spoken"
+            guidance = "Audio frames and wake model are healthy; say 'Hey Friday' during the test window to verify spotting."
+
         return {
             "ok": True,
+            "duration_s": elapsed_s,
+            "runtime_initialized": h["runtime_initialized"],
+            "mic_connected": h["mic_connected"],
+            "audio_frames_arriving": frames_observed > 0 or h["audio_frames_arriving"],
+            "frames_observed": frames_observed,
+            "wake_model_initialized": h["wake_model_initialized"],
+            "wake_detection_operational": h["wake_detection_operational"],
+            "wake_detected_during_test": wakes_observed > 0,
+            "wake_phrase": self.cfg.wake_phrase,
+            "device_name": self._device_name,
+            "sample_rate": self._capture_rate,
+            "capture_channels": self._capture_channels,
+            "active_channels": list(self._active_channels),
+            "avg_rms_db": avg_rms_db,
+            "peak_db": peak_db,
+            "clipping_delta": clipping_delta,
+            "verdict": verdict,
+            "guidance": guidance,
+            "audio_retained": False,
+        }
+
+    def health_dict(self) -> dict[str, Any]:
+        kws_st = self.kws.status().to_dict()
+        asr_st = self.asr.status()
+        now_mono = time.monotonic()
+        frame_age_ms = round((now_mono - self._last_frame_mono) * 1000.0, 1) if self._last_frame_mono > 0 else None
+        frames_arriving = bool(self._stream_open and self._frames_received > 0 and frame_age_ms is not None and frame_age_ms < 2500.0)
+        wake_model_init = bool(kws_st.get("model_ready"))
+        policy_reason = self._policy_reason_unlocked()
+        wake_operational = bool(
+            self._runtime_initialized
+            and self._stream_open
+            and frames_arriving
+            and wake_model_init
+            and self.cfg.wake_enabled
+            and self.cfg.mic_enabled
+            and not self._mic_muted
+            and not self._privacy_paused
+            and self._state in ("wake_listening", "listening", "wake_detected", "speaking")
+        )
+        return {
+            "ok": True,
+            "daemon_version": DAEMON_PROTOCOL_VERSION,
             "state": self._state,
+            "runtime_initialized": self._runtime_initialized,
+            "mic_connected": self._stream_open,
+            "audio_frames_arriving": frames_arriving,
+            "frames_received": self._frames_received,
+            "last_frame_age_ms": frame_age_ms,
+            "wake_model_initialized": wake_model_init,
+            "wake_detection_operational": wake_operational,
+            "policy_reason": policy_reason,
             "speaking": self._speaking,
             "speaking_mode": self._speaking_mode,
             "full_duplex_mode": self._full_duplex_mode(),
@@ -934,7 +1377,16 @@ class VoiceDaemonCore:
             "session_id": self._session_id,
             "device_name": self._device_name,
             "sample_rate": self._capture_rate,
+            "capture_channels": self._capture_channels,
+            "active_channels": list(self._active_channels),
+            "rms_db": self.metrics.last_rms_db,
+            "peak_db": self._last_peak_db,
+            "noise_floor_db": _rms_to_db(self._noise_floor_rms),
+            "clipping_count": self._clipping_count,
             "mic_error": self._last_mic_error,
+            "last_failure_reason": self._last_failure_reason or self._last_mic_error,
+            "last_wake_event": self._last_wake_event,
+            "recovery_events": list(self._recovery_events),
             "config": {
                 "wake_enabled": self.cfg.wake_enabled,
                 "mic_enabled": self.cfg.mic_enabled,
@@ -947,8 +1399,8 @@ class VoiceDaemonCore:
                 "voice_id": self.cfg.voice_id,
                 "voice_rate": self.cfg.voice_rate,
             },
-            "kws": self.kws.status().to_dict(),
-            "asr": self.asr.status(),
+            "kws": kws_st,
+            "asr": asr_st,
             "tts": self.tts.status(),
             "metrics": {
                 "uptime_s": round(time.time() - self.metrics.started_at, 1),
@@ -964,6 +1416,8 @@ class VoiceDaemonCore:
                 "last_first_partial_ms": self.metrics.last_first_partial_ms,
                 "last_final_ms": self.metrics.last_final_ms,
                 "last_rms_db": self.metrics.last_rms_db,
+                "kws_frames_decoded": self._kws_frames_decoded,
+                "kws_frames_skipped": self._kws_frames_skipped,
             },
         }
 
@@ -992,7 +1446,14 @@ def build_voice_daemon_app(
         return JSONResponse(
             {
                 "ok": True,
+                "daemon_version": h["daemon_version"],
                 "state": h["state"],
+                "runtime_initialized": h["runtime_initialized"],
+                "mic_connected": h["mic_connected"],
+                "audio_frames_arriving": h["audio_frames_arriving"],
+                "wake_model_initialized": h["wake_model_initialized"],
+                "wake_detection_operational": h["wake_detection_operational"],
+                "policy_reason": h["policy_reason"],
                 "mic_open": h["mic_open"],
                 "mic_muted": h["mic_muted"],
                 "privacy_paused": h["privacy_paused"],
@@ -1004,7 +1465,13 @@ def build_voice_daemon_app(
                 "mic_enabled": h["config"]["mic_enabled"],
                 "device_name": h["device_name"],
                 "sample_rate": h["sample_rate"],
+                "capture_channels": h["capture_channels"],
+                "active_channels": h["active_channels"],
+                "rms_db": h["rms_db"],
+                "peak_db": h["peak_db"],
+                "clipping_count": h["clipping_count"],
                 "full_duplex_mode": h["full_duplex_mode"],
+                "last_failure_reason": h["last_failure_reason"],
             }
         )
 
@@ -1076,6 +1543,19 @@ def build_voice_daemon_app(
             return _unauth()
         return JSONResponse(daemon.emergency_stop())
 
+    async def diagnostic_test(req: Request) -> JSONResponse:
+        if not _authorized(req):
+            return _unauth()
+        body = await req.json() if req.headers.get("content-length") not in (None, "0") else {}
+        dur = float(body.get("duration_s", 2.5)) if isinstance(body, dict) else 2.5
+        out = await asyncio.to_thread(daemon.run_local_wake_diagnostic_test, dur)
+        return JSONResponse(out)
+
+    async def control_shutdown(req: Request) -> JSONResponse:
+        if not _authorized(req):
+            return _unauth()
+        return JSONResponse(daemon.request_shutdown())
+
     async def tts_synth(req: Request) -> Response:
         if not _authorized(req):
             return _unauth()
@@ -1145,6 +1625,7 @@ def build_voice_daemon_app(
     @asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
         daemon.attach_loop(asyncio.get_running_loop())
+        daemon._runtime_initialized = True
         if os.environ.get("FRIDAY_VOICE_DAEMON_NO_MIC", "").lower() not in ("1", "true", "yes"):
             # Preload KWS + ASR in background so first wake utterance has minimal latency
             def _preload() -> None:
@@ -1176,6 +1657,8 @@ def build_voice_daemon_app(
             Route("/control/privacy-pause", privacy_pause, methods=["POST"]),
             Route("/control/mute", mute_toggle, methods=["POST"]),
             Route("/control/emergency-stop", emergency_stop, methods=["POST"]),
+            Route("/control/diagnostic-test", diagnostic_test, methods=["POST"]),
+            Route("/control/shutdown", control_shutdown, methods=["POST"]),
             Route("/tts", tts_synth, methods=["POST"]),
             Route("/eval/wav", eval_wav, methods=["POST"]),
             Route("/events", events_sse, methods=["GET"]),
@@ -1228,6 +1711,7 @@ def main() -> None:
         silence_timeout_s=args.silence_timeout_s,
     )
     core = VoiceDaemonCore(cfg)
+    core._shutdown_cb = lambda: os.kill(os.getpid(), signal.SIGTERM)
     app = build_voice_daemon_app(core)
     uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
 

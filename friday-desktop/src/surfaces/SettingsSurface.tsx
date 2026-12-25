@@ -308,13 +308,46 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
   const [sttHealth, setSttHealth] = React.useState<SttHealthStatus | null>(null);
   const [daemonHealth, setDaemonHealth] = React.useState<{
     reachable: boolean;
+    daemonVersion?: string;
     state: string;
+    runtimeInitialized?: boolean;
+    micConnected?: boolean;
+    audioFramesArriving?: boolean;
+    wakeModelInitialized?: boolean;
+    wakeDetectionOperational?: boolean;
+    policyReason?: string;
     micOpen: boolean;
     kwsReady: boolean;
     asrReady: boolean;
     ttsPrimary: string;
     wakeEnabled: boolean;
     micEnabled: boolean;
+    deviceName?: string;
+    sampleRate?: number;
+    captureChannels?: number;
+    activeChannels?: number[];
+    rmsDb?: number;
+    peakDb?: number;
+    clippingCount?: number;
+    fullDuplexMode?: string;
+    lastFailureReason?: string | null;
+  } | null>(null);
+  const [daemonStatus, setDaemonStatus] = React.useState<{
+    last_wake_event?: { phrase?: string; confidence?: number; detect_ms?: number; ts_ms?: number } | null;
+    recovery_events?: Array<{ id: string; ts_ms: number; trigger: string; outcome: string; detail: string; recovery_ms?: number | null }>;
+    noise_floor_db?: number;
+    frames_received?: number;
+    metrics?: { kws_frames_decoded?: number; kws_frames_skipped?: number; mic_reconnects?: number; wake_hits?: number };
+  } | null>(null);
+  const [wakeTestBusy, setWakeTestBusy] = React.useState(false);
+  const [wakeTestResult, setWakeTestResult] = React.useState<{
+    verdict: string;
+    guidance: string;
+    frames_observed: number;
+    avg_rms_db: number;
+    peak_db: number;
+    wake_detected_during_test: boolean;
+    duration_s: number;
   } | null>(null);
   const [clockStats, setClockStats] = React.useState<SixClockAggregateStats>(() => voiceClockStore.getStats());
   const [voiceDiag, setVoiceDiag] = React.useState<{
@@ -363,6 +396,12 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
     void listAudioInputDevices().then(setMicDevices).catch(() => {});
     void desktopBridge.voiceSttHealth().then(setSttHealth).catch(() => {});
     void desktopBridge.voiceDaemonHealth().then(setDaemonHealth).catch(() => {});
+    void desktopBridge
+      .voiceDaemonStatus()
+      .then((s) => {
+        if (s && s.ok) setDaemonStatus(s as typeof daemonStatus);
+      })
+      .catch(() => {});
     void desktopBridge
       .aoiGet<Record<string, unknown>>("/api/voice/diagnostics")
       .then((d) => {
@@ -1363,6 +1402,176 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
                   onChange={(v) => patch({ voiceMiniskydiveComputerUse: v })}
                   ariaLabel="MiniSkydive computer-use"
                 />
+              </div>
+            </div>
+
+            <div className="fd-sw-section-label">Wake-Word Runtime Diagnostics (Local · RAM-Only)</div>
+            <div className="fd-sw-card">
+              <div className="fd-sw-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <div>
+                    <div className="fd-sw-row-title">
+                      {daemonHealth?.wakeDetectionOperational
+                        ? "Wake Runtime Operational"
+                        : daemonHealth?.reachable
+                          ? `Wake Runtime Standby (${daemonHealth.policyReason || daemonHealth.state})`
+                          : "Wake Runtime Offline"}
+                    </div>
+                    <div className="fd-sw-row-sub">
+                      {daemonHealth?.reachable
+                        ? `Daemon v${daemonHealth.daemonVersion || "legacy"} · ${daemonHealth.deviceName || "Default mic"} · ${daemonHealth.sampleRate || 16000} Hz · ${daemonHealth.captureChannels || 1}ch (active: ${(daemonHealth.activeChannels || []).join(",") || "none"})`
+                        : "Local Sherpa-ONNX wake supervisor is not currently running."}
+                    </div>
+                  </div>
+                  <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                    <button
+                      type="button"
+                      className="fd-pill-action"
+                      onClick={loadVoiceMeta}
+                    >
+                      <RefreshCw size={11} />
+                      Refresh
+                    </button>
+                    <button
+                      type="button"
+                      className="fd-pill-action active"
+                      disabled={wakeTestBusy || !daemonHealth?.reachable}
+                      onClick={() => {
+                        setWakeTestBusy(true);
+                        setWakeTestResult(null);
+                        void desktopBridge
+                          .voiceDaemonDiagnosticTest(2.5)
+                          .then((res) => {
+                            if (res) setWakeTestResult(res);
+                          })
+                          .finally(() => {
+                            setWakeTestBusy(false);
+                            loadVoiceMeta();
+                          });
+                      }}
+                    >
+                      {wakeTestBusy ? "Listening (2.5s)…" : `Test "${settings.wakePhrase || "Hey Friday"}"`}
+                    </button>
+                  </div>
+                </div>
+
+                {/* 6 distinct health stages */}
+                <div
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
+                    gap: 6,
+                    fontSize: 10.5,
+                    fontFamily: "var(--font-mono)",
+                  }}
+                >
+                  {[
+                    { label: "1. Runtime Init", ok: Boolean(daemonHealth?.runtimeInitialized) },
+                    { label: "2. Mic Connected", ok: Boolean(daemonHealth?.micConnected) },
+                    { label: "3. Frames Arriving", ok: Boolean(daemonHealth?.audioFramesArriving) },
+                    { label: "4. Wake Model", ok: Boolean(daemonHealth?.wakeModelInitialized) },
+                    { label: "5. Wake Operational", ok: Boolean(daemonHealth?.wakeDetectionOperational) },
+                    {
+                      label: daemonStatus?.last_wake_event?.detect_ms != null
+                        ? `6. Last Wake (${daemonStatus.last_wake_event.detect_ms}ms)`
+                        : "6. Last Wake (none)",
+                      ok: Boolean(daemonStatus?.last_wake_event),
+                    },
+                  ].map((st) => (
+                    <div
+                      key={st.label}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        gap: 6,
+                        padding: "4px 7px",
+                        borderRadius: 6,
+                        background: "rgba(255,255,255,0.03)",
+                        border: "1px solid rgba(255,255,255,0.06)",
+                      }}
+                    >
+                      <span
+                        style={{
+                          width: 6,
+                          height: 6,
+                          borderRadius: "50%",
+                          background: st.ok ? "#22c55e" : daemonHealth?.reachable ? "#f59e0b" : "#ef4444",
+                          flexShrink: 0,
+                        }}
+                      />
+                      <span className="fd-truncate">{st.label}</span>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Live acoustic telemetry */}
+                {daemonHealth?.reachable && (
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+                      gap: 6,
+                      fontSize: 10,
+                      fontFamily: "var(--font-mono)",
+                      opacity: 0.8,
+                    }}
+                  >
+                    <span>RMS: {daemonHealth.rmsDb?.toFixed(1) ?? "—"} dB</span>
+                    <span>Peak: {daemonHealth.peakDb?.toFixed(1) ?? "—"} dB</span>
+                    <span>Floor: {daemonStatus?.noise_floor_db?.toFixed(1) ?? "—"} dB</span>
+                    <span>Clips: {daemonHealth.clippingCount ?? 0}</span>
+                    <span>Policy: {daemonHealth.policyReason || "—"}</span>
+                    <span>Frames: {daemonStatus?.frames_received ?? 0}</span>
+                    <span>Wakes: {daemonStatus?.metrics?.wake_hits ?? 0}</span>
+                    <span>Reconnects: {daemonStatus?.metrics?.mic_reconnects ?? 0}</span>
+                  </div>
+                )}
+
+                {daemonHealth?.lastFailureReason && (
+                  <div style={{ fontSize: 10.5, fontFamily: "var(--font-mono)", color: "#fbbf24" }}>
+                    Last issue: {daemonHealth.lastFailureReason}
+                  </div>
+                )}
+
+                {wakeTestResult && (
+                  <div
+                    style={{
+                      padding: "6px 8px",
+                      borderRadius: 6,
+                      fontSize: 11,
+                      background: wakeTestResult.wake_detected_during_test
+                        ? "rgba(34, 197, 94, 0.12)"
+                        : "rgba(255, 255, 255, 0.04)",
+                      border: `1px solid ${
+                        wakeTestResult.wake_detected_during_test
+                          ? "rgba(34, 197, 94, 0.35)"
+                          : "rgba(255, 255, 255, 0.08)"
+                      }`,
+                    }}
+                  >
+                    <div style={{ fontWeight: 600 }}>
+                      Test ({wakeTestResult.duration_s}s · RAM-only): {wakeTestResult.verdict}
+                    </div>
+                    <div style={{ opacity: 0.82, marginTop: 2 }}>{wakeTestResult.guidance}</div>
+                    <div style={{ opacity: 0.7, fontSize: 10, fontFamily: "var(--font-mono)", marginTop: 2 }}>
+                      Frames: {wakeTestResult.frames_observed} · Avg {wakeTestResult.avg_rms_db} dB · Peak {wakeTestResult.peak_db} dB
+                    </div>
+                  </div>
+                )}
+
+                {Array.isArray(daemonStatus?.recovery_events) && daemonStatus.recovery_events.length > 0 && (
+                  <div style={{ fontSize: 10, fontFamily: "var(--font-mono)", opacity: 0.72 }}>
+                    Recent recovery:{" "}
+                    {daemonStatus.recovery_events
+                      .slice(-3)
+                      .reverse()
+                      .map(
+                        (r) =>
+                          `${r.trigger} (${r.outcome}${r.recovery_ms != null ? ` ${r.recovery_ms}ms` : ""})`,
+                      )
+                      .join(" · ")}
+                  </div>
+                )}
               </div>
             </div>
 

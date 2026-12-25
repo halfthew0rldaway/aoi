@@ -107,6 +107,9 @@ export interface VoiceSnapshot {
   action: ActionFeedback | null;
   micLevel: number;
   wakeActive: boolean;
+  wakeOperational: boolean;
+  framesArriving: boolean;
+  lastFailureReason: string | null;
   privacyPaused: boolean;
   privacyPauseReason: string;
   globallyMuted: boolean;
@@ -158,6 +161,9 @@ export function createInitialVoiceSnapshot(): VoiceSnapshot {
     action: null,
     micLevel: 0,
     wakeActive: false,
+    wakeOperational: false,
+    framesArriving: false,
+    lastFailureReason: null,
     privacyPaused: false,
     privacyPauseReason: "",
     globallyMuted: false,
@@ -629,20 +635,24 @@ export class FridayVoiceController {
       next.voiceSilenceTimeoutSec !== this.settings.voiceSilenceTimeoutSec ||
       next.voiceGameModeAutoPause !== this.settings.voiceGameModeAutoPause ||
       next.voiceGameModeManualOverride !== this.settings.voiceGameModeManualOverride ||
+      next.gameModeVoiceEnabled !== this.settings.gameModeVoiceEnabled ||
       next.voiceGlobalMute !== this.settings.voiceGlobalMute ||
       next.voiceMicDeviceId !== this.settings.voiceMicDeviceId ||
       next.voiceBargeInEnabled !== this.settings.voiceBargeInEnabled ||
       next.permissions.microphone !== this.settings.permissions.microphone;
     this.settings = next;
     const streamingOn = Boolean(next.voiceMiniskydiveEnabled || next.voiceStreamingEnabled);
+    const wakeOn = Boolean(
+      next.wakeWordEnabled && next.permissions.microphone && !next.voiceGlobalMute,
+    );
     this.setMiniSkydiveFlags({
-      enabled: streamingOn,
-      voiceEnabled: streamingOn,
-      wakewordEnabled: Boolean(streamingOn && next.wakeWordEnabled),
-      streamingEnabled: streamingOn,
+      enabled: streamingOn || wakeOn,
+      voiceEnabled: streamingOn || wakeOn,
+      wakewordEnabled: wakeOn,
+      streamingEnabled: streamingOn || wakeOn,
       earlyExecutionEnabled: Boolean(next.voiceEarlyExecutionEnabled ?? next.voiceMiniskydiveEnabled),
       computerUseEnabled: Boolean(next.voiceMiniskydiveEnabled && next.voiceMiniskydiveComputerUse),
-      notchEnabled: streamingOn,
+      notchEnabled: streamingOn || wakeOn,
     });
     if (Boolean(next.voiceGlobalMute) !== this.snapshot.globallyMuted) {
       this.emit({ globallyMuted: Boolean(next.voiceGlobalMute) });
@@ -3035,29 +3045,61 @@ export class FridayVoiceController {
   }
 
   private async pollPrivacyPolicy(): Promise<void> {
-    if (!this.daemonActive || !this.daemonReachable) return;
-    if (this.settings.voiceGameModeAutoPause === false || this.settings.voiceGameModeManualOverride) {
-      if (this.lastPrivacyPausedSent !== false) {
-        this.lastPrivacyPausedSent = false;
-        this.lastPrivacyReasonSent = "";
-        await desktopBridge.voiceDaemonCommand("/control/privacy-pause", { paused: false, reason: "" });
-        this.emit({ privacyPaused: false, privacyPauseReason: "" });
+    if (!this.daemonActive) return;
+    const health = await desktopBridge.voiceDaemonHealth();
+    this.daemonReachable = Boolean(health.reachable);
+    if (!health.reachable) {
+      if (this.snapshot.wakeActive || this.snapshot.wakeOperational || this.snapshot.framesArriving) {
+        this.emit({
+          wakeActive: false,
+          wakeOperational: false,
+          framesArriving: false,
+          lastFailureReason: "Voice daemon unreachable",
+        });
       }
       return;
     }
-    const sig = await desktopBridge.voicePrivacyProbe();
-    const shouldPause = Boolean(sig.shouldPause);
-    const reason = sig.reason || "";
+
+    // Respect Rust Lock Screen pause unconditionally; otherwise align with centralized gaming/Discord policy
+    let shouldPause = false;
+    let reason = "";
+    if (health.privacyPaused && health.privacyPauseReason === "lock_screen") {
+      shouldPause = true;
+      reason = "lock_screen";
+    } else {
+      const sig = await desktopBridge.voicePrivacyProbe();
+      const autoPause = this.settings.voiceGameModeAutoPause !== false;
+      const manualOverride = Boolean(this.settings.voiceGameModeManualOverride);
+      const gameVoiceAllowed = this.settings.gameModeVoiceEnabled !== false;
+      if (sig.discordVoiceActive && autoPause && !manualOverride) {
+        shouldPause = true;
+        reason = "discord_voice";
+      } else if (sig.gameModeActive || sig.gameMicActive) {
+        if (!gameVoiceAllowed || (autoPause && !manualOverride)) {
+          shouldPause = true;
+          reason = sig.gameMicActive ? "game_voice" : "gaming";
+        }
+      }
+    }
+
     if (shouldPause !== this.lastPrivacyPausedSent || reason !== this.lastPrivacyReasonSent) {
       this.lastPrivacyPausedSent = shouldPause;
       this.lastPrivacyReasonSent = reason;
-      await desktopBridge.voiceDaemonCommand("/control/privacy-pause", { paused: shouldPause, reason });
-      this.emit({
-        privacyPaused: shouldPause,
-        privacyPauseReason: reason,
-        wakeActive: shouldPause ? false : Boolean(this.settings.wakeWordEnabled && !this.settings.voiceGlobalMute),
-      });
+      if (reason !== "lock_screen") {
+        await desktopBridge.voiceDaemonCommand("/control/privacy-pause", { paused: shouldPause, reason });
+      }
     }
+
+    const operational = Boolean(health.wakeDetectionOperational && !shouldPause);
+    this.emit({
+      privacyPaused: shouldPause,
+      privacyPauseReason: reason,
+      wakeOperational: operational,
+      framesArriving: Boolean(health.audioFramesArriving),
+      wakeActive: operational,
+      deviceUsed: health.deviceName || this.snapshot.deviceUsed,
+      lastFailureReason: health.lastFailureReason || null,
+    });
   }
 
   private handleDaemonEvent(evt: Record<string, unknown>): void {
@@ -3068,14 +3110,9 @@ export class FridayVoiceController {
     if (type === "connected" || type === "mic_ready" || type === "mic_recovered") {
       this.daemonReachable = true;
       this.emit({
-        wakeActive: Boolean(
-          this.settings.wakeWordEnabled &&
-            this.settings.permissions.microphone &&
-            !this.settings.voiceGlobalMute &&
-            !this.snapshot.privacyPaused,
-        ),
         deviceUsed: typeof evt.device === "string" && evt.device ? evt.device : this.snapshot.deviceUsed,
         errorText: this.snapshot.state === "error" ? null : this.snapshot.errorText,
+        lastFailureReason: null,
         state: this.snapshot.state === "error" ? "idle" : this.snapshot.state,
       });
       void this.pollPrivacyPolicy();
@@ -3083,17 +3120,21 @@ export class FridayVoiceController {
     }
     if (type === "daemon_unavailable") {
       this.daemonReachable = false;
-      if ((this.settings.voiceMiniskydiveEnabled || this.settings.voiceStreamingEnabled) && this.settings.wakeWordEnabled) {
-        this.emit({
-          wakeActive: false,
-          engineUsed: "daemon_unavailable",
-        });
-      }
+      this.emit({
+        wakeActive: false,
+        wakeOperational: false,
+        framesArriving: false,
+        lastFailureReason: String(evt.reason || "daemon_unavailable"),
+        engineUsed: "daemon_unavailable",
+      });
       return;
     }
     if (type === "mic_unavailable") {
       this.emit({
         wakeActive: false,
+        wakeOperational: false,
+        framesArriving: false,
+        lastFailureReason: String(evt.error || "mic_unavailable"),
         state: "error",
         errorText: "Microphone unavailable — reconnect device or check Settings.",
         micLevel: 0,

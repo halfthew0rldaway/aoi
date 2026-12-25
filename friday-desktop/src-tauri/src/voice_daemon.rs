@@ -10,6 +10,7 @@
 //! - Native Windows `ConsentStore\microphone\NonPackaged` privacy signal detects active Discord
 //!   voice capture without UI scraping or reading private Discord data.
 
+use crate::settings::DesktopSettings;
 use base64::Engine as _;
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -19,13 +20,14 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 
 const VOICE_DAEMON_PORT: u16 = 18792;
 const VOICE_DAEMON_BASE: &str = "http://127.0.0.1:18792";
+pub const EXPECTED_DAEMON_VERSION: &str = "2.2.0";
 
 fn is_port_open(port: u16) -> bool {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
@@ -36,7 +38,14 @@ fn is_port_open(port: u16) -> bool {
 #[serde(rename_all = "camelCase")]
 pub struct VoiceDaemonHealth {
     pub reachable: bool,
+    pub daemon_version: String,
     pub state: String,
+    pub runtime_initialized: bool,
+    pub mic_connected: bool,
+    pub audio_frames_arriving: bool,
+    pub wake_model_initialized: bool,
+    pub wake_detection_operational: bool,
+    pub policy_reason: String,
     pub mic_open: bool,
     pub mic_muted: bool,
     pub privacy_paused: bool,
@@ -48,6 +57,114 @@ pub struct VoiceDaemonHealth {
     pub mic_enabled: bool,
     pub device_name: String,
     pub sample_rate: u32,
+    pub capture_channels: u32,
+    pub active_channels: Vec<u32>,
+    pub rms_db: f64,
+    pub peak_db: f64,
+    pub clipping_count: u64,
+    pub full_duplex_mode: String,
+    pub last_failure_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WakePolicyDecision {
+    pub wants_daemon: bool,
+    pub should_pause: bool,
+    pub pause_reason: String,
+    pub should_mute: bool,
+    pub policy_state: String,
+}
+
+/// Centralized wake-word & background-listening policy resolver.
+/// Single source of truth for normal desktop, muted, lock screen, gaming, and Discord voice.
+pub fn resolve_wake_policy(
+    settings: &DesktopSettings,
+    overlay_mode: &str,
+    game_mode_active: bool,
+    privacy_sig: &VoicePrivacySignal,
+) -> WakePolicyDecision {
+    let wants_daemon = settings.voice_enabled
+        && settings.permissions.microphone
+        && (settings.wake_word_enabled
+            || settings.voice_miniskydive_enabled
+            || settings.voice_streaming_enabled);
+
+    if !settings.voice_enabled || !settings.permissions.microphone {
+        return WakePolicyDecision {
+            wants_daemon: false,
+            should_pause: false,
+            pause_reason: String::new(),
+            should_mute: true,
+            policy_state: "mic_disabled".to_string(),
+        };
+    }
+
+    if settings.voice_global_mute {
+        return WakePolicyDecision {
+            wants_daemon,
+            should_pause: false,
+            pause_reason: String::new(),
+            should_mute: true,
+            policy_state: "globally_muted".to_string(),
+        };
+    }
+
+    if overlay_mode == "suppressed_lock_screen" {
+        return WakePolicyDecision {
+            wants_daemon,
+            should_pause: true,
+            pause_reason: "lock_screen".to_string(),
+            should_mute: false,
+            policy_state: "paused_lock_screen".to_string(),
+        };
+    }
+
+    let auto_pause = settings.voice_game_mode_auto_pause;
+    let manual_override = settings.voice_game_mode_manual_override;
+
+    if privacy_sig.discord_voice_active && auto_pause && !manual_override {
+        return WakePolicyDecision {
+            wants_daemon,
+            should_pause: true,
+            pause_reason: "discord_voice".to_string(),
+            should_mute: false,
+            policy_state: "paused_discord_voice".to_string(),
+        };
+    }
+
+    if game_mode_active || privacy_sig.game_mic_active {
+        let pause_for_game = (!settings.game_mode_voice_enabled) || (auto_pause && !manual_override);
+        if pause_for_game {
+            let reason = if privacy_sig.game_mic_active {
+                "game_voice"
+            } else {
+                "gaming"
+            };
+            return WakePolicyDecision {
+                wants_daemon,
+                should_pause: true,
+                pause_reason: reason.to_string(),
+                should_mute: false,
+                policy_state: format!("paused_{reason}"),
+            };
+        }
+    }
+
+    WakePolicyDecision {
+        wants_daemon,
+        should_pause: false,
+        pause_reason: String::new(),
+        should_mute: false,
+        policy_state: if settings.wake_word_enabled {
+            "active".to_string()
+        } else {
+            "wake_disabled".to_string()
+        },
+    }
+}
+
+pub fn is_daemon_health_current(health: &VoiceDaemonHealth) -> bool {
+    health.reachable && health.daemon_version == EXPECTED_DAEMON_VERSION
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -416,8 +533,65 @@ impl VoiceDaemonBridge {
         }
     }
 
-    pub fn shutdown(&self) {
-        self.stop_event_stream();
+    /// Terminate any stale python listener still holding loopback port 18792 (e.g. across reinstalls).
+    #[cfg(target_os = "windows")]
+    fn terminate_stale_loopback_python_listener() {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let ps_cmd = format!(
+            "$c = Get-NetTCPConnection -LocalPort {} -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1; \
+             if ($c) {{ \
+               $p = Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue; \
+               if ($p -and $p.ProcessName -match '^python') {{ \
+                 Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue \
+               }} \
+             }}",
+            VOICE_DAEMON_PORT
+        );
+        let _ = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &ps_cmd])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    fn terminate_stale_loopback_python_listener() {}
+
+    /// Ensure the local voice daemon is running AND matches `EXPECTED_DAEMON_VERSION`.
+    /// Replaces stale/orphan listeners cleanly so upgrades take effect immediately.
+    pub async fn ensure_started_and_fresh(&self, wake_phrase: &str, silence_timeout_s: f32) -> bool {
+        if is_port_open(VOICE_DAEMON_PORT) {
+            let h = self.health().await;
+            if is_daemon_health_current(&h) {
+                return true;
+            }
+            // Stale or unhealthy listener on 18792 -> graceful authenticated shutdown first
+            let _ = self
+                .post_json("/control/shutdown", serde_json::json!({}))
+                .await;
+            for _ in 0..8 {
+                if !is_port_open(VOICE_DAEMON_PORT) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(80)).await;
+            }
+            if is_port_open(VOICE_DAEMON_PORT) {
+                self.kill_owned_child_only();
+                Self::terminate_stale_loopback_python_listener();
+                for _ in 0..18 {
+                    if !is_port_open(VOICE_DAEMON_PORT) {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
+        }
+        self.ensure_started(wake_phrase, silence_timeout_s)
+    }
+
+    fn kill_owned_child_only(&self) {
         if let Ok(mut guard) = self.child.lock() {
             if let Some(mut ch) = guard.take() {
                 #[cfg(target_os = "windows")]
@@ -441,6 +615,11 @@ impl VoiceDaemonBridge {
                 let _ = ch.wait();
             }
         }
+    }
+
+    pub fn shutdown(&self) {
+        self.stop_event_stream();
+        self.kill_owned_child_only();
     }
 
     fn load_token() -> Option<String> {
@@ -491,12 +670,51 @@ impl VoiceDaemonBridge {
 
     pub async fn health(&self) -> VoiceDaemonHealth {
         let url = format!("{VOICE_DAEMON_BASE}/health");
-        match self.client.get(&url).timeout(Duration::from_millis(800)).send().await {
+        match self.client.get(&url).timeout(Duration::from_millis(900)).send().await {
             Ok(resp) if resp.status().is_success() => {
                 if let Ok(v) = resp.json::<serde_json::Value>().await {
+                    let active_channels = v
+                        .get("active_channels")
+                        .and_then(|x| x.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|n| n.as_u64().map(|u| u as u32))
+                                .collect::<Vec<u32>>()
+                        })
+                        .unwrap_or_default();
                     return VoiceDaemonHealth {
                         reachable: true,
+                        daemon_version: v
+                            .get("daemon_version")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("legacy")
+                            .to_string(),
                         state: v.get("state").and_then(|x| x.as_str()).unwrap_or("idle").to_string(),
+                        runtime_initialized: v
+                            .get("runtime_initialized")
+                            .and_then(|x| x.as_bool())
+                            .unwrap_or(false),
+                        mic_connected: v
+                            .get("mic_connected")
+                            .and_then(|x| x.as_bool())
+                            .unwrap_or_else(|| v.get("mic_open").and_then(|x| x.as_bool()).unwrap_or(false)),
+                        audio_frames_arriving: v
+                            .get("audio_frames_arriving")
+                            .and_then(|x| x.as_bool())
+                            .unwrap_or(false),
+                        wake_model_initialized: v
+                            .get("wake_model_initialized")
+                            .and_then(|x| x.as_bool())
+                            .unwrap_or_else(|| v.get("kws_ready").and_then(|x| x.as_bool()).unwrap_or(false)),
+                        wake_detection_operational: v
+                            .get("wake_detection_operational")
+                            .and_then(|x| x.as_bool())
+                            .unwrap_or(false),
+                        policy_reason: v
+                            .get("policy_reason")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("")
+                            .to_string(),
                         mic_open: v.get("mic_open").and_then(|x| x.as_bool()).unwrap_or(false),
                         mic_muted: v.get("mic_muted").and_then(|x| x.as_bool()).unwrap_or(false),
                         privacy_paused: v.get("privacy_paused").and_then(|x| x.as_bool()).unwrap_or(false),
@@ -516,6 +734,20 @@ impl VoiceDaemonBridge {
                             .unwrap_or("")
                             .to_string(),
                         sample_rate: v.get("sample_rate").and_then(|x| x.as_u64()).unwrap_or(16000) as u32,
+                        capture_channels: v.get("capture_channels").and_then(|x| x.as_u64()).unwrap_or(1) as u32,
+                        active_channels,
+                        rms_db: v.get("rms_db").and_then(|x| x.as_f64()).unwrap_or(-96.0),
+                        peak_db: v.get("peak_db").and_then(|x| x.as_f64()).unwrap_or(-96.0),
+                        clipping_count: v.get("clipping_count").and_then(|x| x.as_u64()).unwrap_or(0),
+                        full_duplex_mode: v
+                            .get("full_duplex_mode")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("degraded_half_duplex")
+                            .to_string(),
+                        last_failure_reason: v
+                            .get("last_failure_reason")
+                            .and_then(|x| x.as_str())
+                            .map(|s| s.to_string()),
                     };
                 }
             }
@@ -526,6 +758,24 @@ impl VoiceDaemonBridge {
             state: "unavailable".to_string(),
             ..Default::default()
         }
+    }
+
+    pub async fn status(&self) -> Result<serde_json::Value, String> {
+        let tok = Self::load_token().ok_or_else(|| "Voice daemon token unavailable".to_string())?;
+        let resp = self
+            .client
+            .get(format!("{VOICE_DAEMON_BASE}/status"))
+            .bearer_auth(tok)
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await
+            .map_err(|e| format!("Voice daemon unreachable: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("Voice daemon HTTP {}", resp.status()));
+        }
+        resp.json::<serde_json::Value>()
+            .await
+            .map_err(|e| format!("Invalid JSON: {e}"))
     }
 
     pub async fn devices(&self) -> Result<Vec<VoiceDaemonDevice>, String> {
@@ -558,16 +808,19 @@ impl VoiceDaemonBridge {
             | "/control/executing"
             | "/control/privacy-pause"
             | "/control/mute"
-            | "/control/emergency-stop" => path,
+            | "/control/emergency-stop"
+            | "/control/diagnostic-test"
+            | "/control/shutdown" => path,
             _ => return Err("Unsupported voice daemon path".to_string()),
         };
+        let timeout_secs = if safe_path == "/control/diagnostic-test" { 10 } else { 4 };
         let tok = Self::load_token().ok_or_else(|| "Voice daemon token unavailable".to_string())?;
         let resp = self
             .client
             .post(format!("{VOICE_DAEMON_BASE}{safe_path}"))
             .bearer_auth(tok)
             .json(&body)
-            .timeout(Duration::from_secs(4))
+            .timeout(Duration::from_secs(timeout_secs))
             .send()
             .await
             .map_err(|e| format!("Voice daemon unreachable: {e}"))?;
@@ -665,6 +918,28 @@ impl VoiceDaemonBridge {
                                         for line in frame.lines() {
                                             if let Some(json_str) = line.strip_prefix("data:") {
                                                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str.trim()) {
+                                                    // Keep Notch visible on wake/listening even from hidden/fullscreen standby WITHOUT stealing focus!
+                                                    if let Some(evt_type) = val.get("type").and_then(|t| t.as_str()) {
+                                                        if evt_type == "wake_detected" || evt_type == "listening" {
+                                                            if let Some(st) = app.try_state::<crate::AppState>() {
+                                                                let ov = st.overlay.get_state();
+                                                                if ov.mode != "suppressed_lock_screen" {
+                                                                    st.overlay.set_transient_activity(true);
+                                                                    if let Some(island) = app.get_webview_window("island") {
+                                                                        let _ = island.show();
+                                                                        crate::win_native::ensure_topmost_no_activate(&island);
+                                                                    }
+                                                                }
+                                                            }
+                                                        } else if matches!(
+                                                            evt_type,
+                                                            "session_ended" | "idle" | "globally_muted" | "privacy_paused"
+                                                        ) {
+                                                            if let Some(st) = app.try_state::<crate::AppState>() {
+                                                                st.overlay.set_transient_activity(false);
+                                                            }
+                                                        }
+                                                    }
                                                     let _ = app.emit("voice-daemon-event", val);
                                                 }
                                             }
@@ -724,5 +999,72 @@ mod tests {
             classify_active_mic_key(r"C:#Users#bleu#AppData#Local#Friday Desktop#friday-desktop.exe"),
             None
         );
+    }
+
+    #[test]
+    fn resolves_centralized_wake_policy_for_all_desktop_modes() {
+        let mut cfg = DesktopSettings::default();
+        cfg.voice_enabled = true;
+        cfg.permissions.microphone = true;
+        cfg.wake_word_enabled = true;
+        cfg.voice_global_mute = false;
+        cfg.voice_game_mode_auto_pause = true;
+        cfg.voice_game_mode_manual_override = false;
+        cfg.game_mode_voice_enabled = true;
+
+        let clean_sig = VoicePrivacySignal::default();
+
+        // Normal desktop -> active wake
+        let d_normal = resolve_wake_policy(&cfg, "desktop", false, &clean_sig);
+        assert!(d_normal.wants_daemon);
+        assert!(!d_normal.should_pause);
+        assert!(!d_normal.should_mute);
+        assert_eq!(d_normal.policy_state, "active");
+
+        // Windows Lock Screen -> ALWAYS paused even if manual override is true
+        cfg.voice_game_mode_manual_override = true;
+        let d_lock = resolve_wake_policy(&cfg, "suppressed_lock_screen", false, &clean_sig);
+        assert!(d_lock.should_pause);
+        assert_eq!(d_lock.pause_reason, "lock_screen");
+
+        // Game Mode with manual override + game_mode_voice_enabled -> active
+        let d_game_ok = resolve_wake_policy(&cfg, "game_mode", true, &clean_sig);
+        assert!(!d_game_ok.should_pause);
+        assert_eq!(d_game_ok.policy_state, "active");
+
+        // Game Mode with auto_pause and no manual override -> paused
+        cfg.voice_game_mode_manual_override = false;
+        let d_game_pause = resolve_wake_policy(&cfg, "game_mode", true, &clean_sig);
+        assert!(d_game_pause.should_pause);
+        assert_eq!(d_game_pause.pause_reason, "gaming");
+
+        // Active Discord voice call -> paused
+        let discord_sig = VoicePrivacySignal {
+            discord_voice_active: true,
+            should_pause: true,
+            reason: "discord_voice".to_string(),
+            ..Default::default()
+        };
+        let d_discord = resolve_wake_policy(&cfg, "desktop", false, &discord_sig);
+        assert!(d_discord.should_pause);
+        assert_eq!(d_discord.pause_reason, "discord_voice");
+
+        // Global mute -> muted
+        cfg.voice_global_mute = true;
+        let d_muted = resolve_wake_policy(&cfg, "desktop", false, &clean_sig);
+        assert!(d_muted.should_mute);
+        assert_eq!(d_muted.policy_state, "globally_muted");
+    }
+
+    #[test]
+    fn detects_stale_daemon_versions() {
+        let mut h = VoiceDaemonHealth {
+            reachable: true,
+            daemon_version: "legacy".to_string(),
+            ..Default::default()
+        };
+        assert!(!is_daemon_health_current(&h));
+        h.daemon_version = EXPECTED_DAEMON_VERSION.to_string();
+        assert!(is_daemon_health_current(&h));
     }
 }
