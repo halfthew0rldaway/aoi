@@ -17,6 +17,7 @@ import io
 import json
 import logging
 import os
+import re
 import secrets
 import threading
 import time
@@ -115,6 +116,7 @@ class DaemonMetrics:
     partial_events: int = 0
     final_events: int = 0
     barge_ins: int = 0
+    echo_suppressed: int = 0
     mic_reconnects: int = 0
     dropped_frames: int = 0
     sessions_completed: int = 0
@@ -144,7 +146,10 @@ class VoiceDaemonCore:
         self._lock = threading.Lock()
         self._state = "idle"  # idle | wake_listening | wake_detected | listening | speaking | interrupted | mic_unavailable | game_mode_paused | globally_muted
         self._speaking = False
-        self._speaking_mode = "normal"  # "normal" | "wake_ack"
+        self._speaking_mode = "normal"  # "normal" | "wake_ack" | "short_ack"
+        self._speaking_text = ""
+        self._recent_spoken_text = ""
+        self._recent_spoken_until = 0.0
         self._speaking_started_at = 0.0
         self._kws_suppress_until = 0.0
         self._executing = False
@@ -389,13 +394,25 @@ class VoiceDaemonCore:
         if self._speaking and self.cfg.barge_in_enabled and self.cfg.mic_enabled and not self._mic_muted:
             self._last_voice_activity_at = now_perf
             elapsed_speak = now_perf - self._speaking_started_at
-            # During a brief wake acknowledgement ("Hmm? Yeah?"), keep ASR hot after a short 160ms onset settle
-            # so the user can speak immediately WITHOUT waiting or repeating "Hey Friday", while suppressing KWS self-echo!
-            if self._speaking_mode == "wake_ack" and elapsed_speak >= 0.16:
+            # During brief wake or short task acknowledgements ("Hmm? Yeah?", "Sure!", "On it."),
+            # keep ASR continuously hot after a 120ms onset settle while filtering self-echo text
+            # and suppressing KWS so Friday's Aoede voice never retriggers itself or blocks the user!
+            if self._speaking_mode in ("wake_ack", "short_ack") and elapsed_speak >= 0.12:
                 asr_ev = self.asr.feed_float32(samples, sample_rate=SAMPLE_RATE)
                 if asr_ev is not None and asr_ev.text.strip():
+                    if self._is_self_echo_transcript(asr_ev.text, now_perf):
+                        self.metrics.echo_suppressed += 1
+                        if asr_ev.is_final:
+                            self.asr.reset_stream()
+                        return events
+                    # Genuine incoming user speech while acknowledgement is playing:
+                    # preserve the user's transcript and cancel/duck the ack cleanly!
                     self._speaking = False
                     self._speaking_mode = "normal"
+                    self._recent_spoken_text = self._speaking_text
+                    self._recent_spoken_until = now_perf + 1.4
+                    self._speaking_text = ""
+                    self._kws_suppress_until = now_perf + 0.4
                     self.tts.cancel()
                     self._state = "listening"
                     if asr_ev.is_final:
@@ -408,6 +425,7 @@ class VoiceDaemonCore:
                             "elapsed_ms": asr_ev.elapsed_ms,
                             "execution_class": classify_execution_class(asr_ev.text),
                             "speculative": self._classify_intent_dict(asr_ev.text),
+                            "during_ack": True,
                         }
                         self._emit("partial_transcription", payload)
                         events.append({"type": "partial_transcription", **payload})
@@ -428,6 +446,10 @@ class VoiceDaemonCore:
                     self.metrics.barge_ins += 1
                     self._speaking = False
                     self._speaking_mode = "normal"
+                    self._recent_spoken_text = self._speaking_text
+                    self._recent_spoken_until = now_perf + 1.4
+                    self._speaking_text = ""
+                    self._kws_suppress_until = now_perf + 0.4
                     self.tts.cancel()
                     self._state = "interrupted"
                     self._emit("barge_in", {"rms_db": rms_db, "via": "wake_word" if kws_barge else "speech_energy"})
@@ -455,6 +477,11 @@ class VoiceDaemonCore:
 
             asr_ev = self.asr.feed_float32(samples, sample_rate=SAMPLE_RATE)
             if asr_ev is not None:
+                if self._is_self_echo_transcript(asr_ev.text, now_perf):
+                    self.metrics.echo_suppressed += 1
+                    if asr_ev.is_final:
+                        self.asr.reset_stream()
+                    return events
                 self._last_voice_activity_at = now_perf
                 if asr_ev.is_final:
                     keep = (not self._ptt_active or not self._privacy_paused) and not detect_session_goodbye(asr_ev.text)
@@ -608,23 +635,63 @@ class VoiceDaemonCore:
             self._end_session_unlocked(reason="stopped", events=events)
             return {"ok": True, "final": fin.text if fin else "", "state": self._state}
 
-    def set_speaking(self, speaking: bool, mode: str = "normal") -> dict[str, Any]:
+    @staticmethod
+    def _norm_echo_words(text: str) -> list[str]:
+        return [w for w in re.findall(r"[a-z0-9]+", (text or "").lower()) if w]
+
+    def _is_self_echo_transcript(self, text: str, now_perf: float) -> bool:
+        """Detect speaker-to-mic acoustic echo of Friday's own Aoede output without suppressing genuine user commands."""
+        ref = self._speaking_text if self._speaking else (
+            self._recent_spoken_text if now_perf <= self._recent_spoken_until else ""
+        )
+        if not ref:
+            return False
+        cand_words = self._norm_echo_words(text)
+        ref_words = self._norm_echo_words(ref)
+        if not cand_words or not ref_words:
+            return False
+        if len(cand_words) > len(ref_words) + 1:
+            return False
+        ref_set = set(ref_words)
+        overlap = sum(1 for w in cand_words if w in ref_set) / len(cand_words)
+        # Require high lexical overlap (>= 0.70) so genuine commands like "Open Spotify" are NEVER discarded!
+        return overlap >= 0.70
+
+    def _full_duplex_mode(self) -> str:
+        if self.cfg.barge_in_enabled and self.cfg.mic_enabled and not self._mic_muted:
+            return "full_duplex"
+        return "degraded_half_duplex"
+
+    def set_speaking(self, speaking: bool, mode: str = "normal", spoken_text: str = "") -> dict[str, Any]:
         with self._lock:
             self._speaking = bool(speaking)
-            self._speaking_mode = "wake_ack" if (speaking and mode == "wake_ack") else "normal"
+            norm_mode = mode if (speaking and mode in ("wake_ack", "short_ack")) else "normal"
+            self._speaking_mode = norm_mode
             self._barge_in_streak = 0
             now_perf = time.perf_counter()
             self._last_voice_activity_at = now_perf
             if self._speaking:
                 self._speaking_started_at = now_perf
+                self._speaking_text = (spoken_text or "").strip()
                 self._kws_suppress_until = now_perf + 8.0
-                if self._speaking_mode == "wake_ack":
-                    # Stay in listening state so mic & ASR remain hot during brief wake ack!
+                if self._speaking_mode in ("wake_ack", "short_ack"):
+                    # Keep mic & streaming ASR hot throughout brief wake/task acknowledgements!
                     self._state = "listening"
                 else:
                     self._state = "speaking"
-                self._emit("speaking", {"mode": self._speaking_mode})
+                self._emit(
+                    "speaking",
+                    {
+                        "mode": self._speaking_mode,
+                        "full_duplex_mode": self._full_duplex_mode(),
+                        "listening_active": self._speaking_mode in ("wake_ack", "short_ack"),
+                    },
+                )
             else:
+                if self._speaking_text:
+                    self._recent_spoken_text = self._speaking_text
+                    self._recent_spoken_until = now_perf + 1.4
+                self._speaking_text = ""
                 self._kws_suppress_until = now_perf + 0.4  # 400ms acoustic tail self-echo cooldown
                 self.kws.reset()
                 if self._state == "speaking":
@@ -633,7 +700,13 @@ class VoiceDaemonCore:
                     else:
                         self._state = self._standby_state_unlocked()
                         self._emit("idle", {"reason": "speaking_done"})
-            return {"ok": True, "speaking": self._speaking, "mode": self._speaking_mode, "state": self._state}
+            return {
+                "ok": True,
+                "speaking": self._speaking,
+                "mode": self._speaking_mode,
+                "state": self._state,
+                "full_duplex_mode": self._full_duplex_mode(),
+            }
 
     def set_executing(self, executing: bool) -> dict[str, Any]:
         with self._lock:
@@ -851,6 +924,8 @@ class VoiceDaemonCore:
             "ok": True,
             "state": self._state,
             "speaking": self._speaking,
+            "speaking_mode": self._speaking_mode,
+            "full_duplex_mode": self._full_duplex_mode(),
             "executing": self._executing,
             "mic_open": self._stream_open,
             "mic_muted": self._mic_muted,
@@ -881,6 +956,7 @@ class VoiceDaemonCore:
                 "partial_events": self.metrics.partial_events,
                 "final_events": self.metrics.final_events,
                 "barge_ins": self.metrics.barge_ins,
+                "echo_suppressed": self.metrics.echo_suppressed,
                 "mic_reconnects": self.metrics.mic_reconnects,
                 "dropped_frames": self.metrics.dropped_frames,
                 "sessions_completed": self.metrics.sessions_completed,
@@ -928,6 +1004,7 @@ def build_voice_daemon_app(
                 "mic_enabled": h["config"]["mic_enabled"],
                 "device_name": h["device_name"],
                 "sample_rate": h["sample_rate"],
+                "full_duplex_mode": h["full_duplex_mode"],
             }
         )
 
@@ -967,6 +1044,7 @@ def build_voice_daemon_app(
             daemon.set_speaking(
                 bool(body.get("speaking", False)),
                 str(body.get("mode", "normal")),
+                str(body.get("spoken_text", "")),
             )
         )
 

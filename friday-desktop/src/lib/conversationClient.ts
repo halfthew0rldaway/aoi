@@ -94,7 +94,7 @@ export interface CoordinatorDialogue {
   display_text: string;
   spoken_text: string;
   speakable: boolean;
-  mode?: "wake_ack" | "normal";
+  mode?: "wake_ack" | "short_ack" | "normal";
   playback_owner_client_id?: string;
   playback_owner_surface?: string;
   preempt_progress?: boolean;
@@ -278,7 +278,13 @@ export class DesktopConversationClient {
 
   public async submitUtterance(
     rawTranscript: string,
-    opts?: { bridgeConfigured?: boolean; recentOptions?: string[] },
+    opts?: {
+      bridgeConfigured?: boolean;
+      recentOptions?: string[];
+      asrConfidence?: number;
+      asrAlternatives?: string[];
+      installedApps?: string[];
+    },
   ): Promise<CoordinatorUtteranceResult | null> {
     if (!opts?.bridgeConfigured) {
       return this.runOfflineFallback(rawTranscript);
@@ -293,6 +299,9 @@ export class DesktopConversationClient {
           surface: "desktop_notch",
           client_capabilities: ["desktop_local"],
           recent_options: opts?.recentOptions ?? [],
+          asr_confidence: opts?.asrConfidence ?? 0.92,
+          asr_alternatives: opts?.asrAlternatives ?? [],
+          installed_apps: (opts?.installedApps ?? []).slice(0, 120),
         },
       );
       if (!res || !res.ok) return null;

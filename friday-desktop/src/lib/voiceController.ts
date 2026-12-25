@@ -28,6 +28,12 @@ import { VoiceTurnClock, voiceClockStore, type VoiceTurnSummary } from "./voiceC
 import { evaluateVoiceDecision } from "./voiceDecisionGate";
 import { buildContextualVocabulary, interpretTranscript } from "./voiceContext";
 import {
+  resolveContextualEntities,
+  saveConfirmedPronunciationAlias,
+  type AppCatalogCandidate,
+  type ContextualResolutionResult,
+} from "./phoneticResolver";
+import {
   SpeechSentenceChunker,
   extractSpeakableSentences,
   normalizeForSpeech,
@@ -126,6 +132,15 @@ export interface VoiceSnapshot {
   slotState: CoordinatorSlotState | null;
   pendingOptions: string[];
   wakeAckText: string | null;
+  correctionFeedback: {
+    raw: string;
+    resolved: string;
+    confidence: number;
+    reason: string;
+  } | null;
+  fullDuplexActive: boolean;
+  fullDuplexMode: "full_duplex" | "degraded_half_duplex";
+  resolutionDetail: ContextualResolutionResult | null;
 }
 
 export function createInitialVoiceSnapshot(): VoiceSnapshot {
@@ -168,6 +183,10 @@ export function createInitialVoiceSnapshot(): VoiceSnapshot {
     slotState: null,
     pendingOptions: [],
     wakeAckText: null,
+    correctionFeedback: null,
+    fullDuplexActive: false,
+    fullDuplexMode: "full_duplex",
+    resolutionDetail: null,
   };
 }
 
@@ -347,9 +366,12 @@ export class FridayVoiceController {
   private lastTurnWasConversational = false;
   private idleReturnTimer: number | null = null;
 
-  // Dynamic contextual vocabulary cache (top indexed app names)
+  // Dynamic contextual vocabulary & full installed app catalog for phonetic entity resolution
   private cachedAppNames: string[] = [];
+  private indexedAppCatalog: AppCatalogCandidate[] = [];
   private appsFetchedAt = 0;
+  private lastRawEntitySpan = "";
+  private lastEntityCategory: "application" | "music" | "entity" = "application";
 
   // Streaming Gemini Aoede TTS playback queue (single authoritative audio path — ZERO browser/SAPI fallback!)
   private readonly desktopClientId = `desktop-notch-${Math.random().toString(36).slice(2, 8)}`;
@@ -359,7 +381,7 @@ export class FridayVoiceController {
     responseId: string;
     clock: VoiceTurnClock | null;
     priority?: "interactive" | "background";
-    mode?: "wake_ack" | "normal";
+    mode?: "wake_ack" | "short_ack" | "normal";
   }> = [];
   private ttsPlaying = false;
   private currentAudio: HTMLAudioElement | null = null;
@@ -707,6 +729,11 @@ export class FridayVoiceController {
     if (Date.now() - this.appsFetchedAt < 120_000 && this.cachedAppNames.length > 0) return;
     try {
       const apps = await desktopBridge.localListApps();
+      this.indexedAppCatalog = apps.map((a) => ({
+        id: a.id,
+        displayName: a.displayName,
+        aliases: a.aliases || [],
+      }));
       this.cachedAppNames = apps
         .slice(0, 40)
         .map((a) => a.displayName)
@@ -1304,10 +1331,11 @@ export class FridayVoiceController {
         return;
       }
 
-      // Phase 5: Two-Layer Separation (rawTranscript verbatim + conservative interpretedTranscript)
+      // Phase 1–3: Two-Layer + Contextual Phonetic Entity Resolution (preserves rawTranscript verbatim!)
       const tIntent = performance.now();
+      const resolved = this.applyContextualPhoneticResolution(res.text, res.confidence);
       const interpreted = interpretTranscript(
-        res.text,
+        resolved.normalizedTranscript || res.text,
         res.confidence,
         this.settings.voiceCustomVocab || "",
       );
@@ -1315,7 +1343,7 @@ export class FridayVoiceController {
       const intentResolveMs = Math.max(1, Math.round(performance.now() - tIntent));
 
       this.emit({
-        rawTranscript: interpreted.rawTranscript,
+        rawTranscript: res.text.trim(),
         finalTranscript: interpreted.interpretedTranscript,
         partialTranscript: interpreted.interpretedTranscript,
         stableTranscript: interpreted.interpretedTranscript,
@@ -1329,7 +1357,30 @@ export class FridayVoiceController {
         lastLatencyMs: res.latencyMs,
         speechEndToFinalMs,
         intentResolveMs,
+        correctionFeedback: resolved.correctionFeedback,
+        resolutionDetail: resolved,
       });
+
+      if (resolved.explicitCorrection) {
+        await this.handleConfirmedCorrection(resolved.explicitCorrection, myGen);
+        return;
+      }
+
+      if (
+        (resolved.actionTier === "clarify" || resolved.actionTier === "ambiguous") &&
+        resolved.clarificationPrompt
+      ) {
+        this.emit({
+          state: "clarifying",
+          responseText: resolved.clarificationPrompt,
+          clarificationReason: resolved.clarificationPrompt,
+          pendingOptions: resolved.clarificationOptions,
+        });
+        if (this.settings.voiceAutoSpeak !== false) {
+          this.enqueueSpeak(resolved.clarificationPrompt, myGen, undefined, "interactive", "short_ack");
+        }
+        return;
+      }
 
       if (interpreted.needsClarification) {
         this.emit({
@@ -1362,19 +1413,105 @@ export class FridayVoiceController {
     }
   }
 
+  private applyContextualPhoneticResolution(
+    rawText: string,
+    confidence: number,
+  ): ContextualResolutionResult {
+    const res = resolveContextualEntities({
+      rawTranscript: rawText,
+      asrConfidence: confidence,
+      installedApps: this.indexedAppCatalog,
+      activeDomain: this.conversationClient.getSlotState()?.active_domain || "",
+    });
+    if (res.resolvedEntities.length > 0 && !res.explicitCorrection) {
+      this.lastRawEntitySpan = res.resolvedEntities[0].rawSpan;
+      this.lastEntityCategory = res.resolvedEntities[0].category;
+    } else if (res.phoneticCandidates.length > 0 && !res.explicitCorrection) {
+      this.lastRawEntitySpan = res.phoneticCandidates[0].rawSpan;
+      this.lastEntityCategory = res.phoneticCandidates[0].category;
+    }
+    return res;
+  }
+
+  private async handleConfirmedCorrection(
+    corr: { canonical: string; category: "application" | "entity" },
+    myGen: number,
+  ): Promise<void> {
+    const prevSpan = this.lastRawEntitySpan;
+    this.lastRawEntitySpan = "";
+    const matchedApp = this.indexedAppCatalog.find(
+      (a) => a.displayName.toLowerCase() === corr.canonical.toLowerCase(),
+    );
+    if (prevSpan && prevSpan.toLowerCase() !== corr.canonical.toLowerCase()) {
+      saveConfirmedPronunciationAlias({
+        variant: prevSpan,
+        canonical: corr.canonical,
+        appId: matchedApp?.id,
+        category: this.lastEntityCategory || corr.category,
+      });
+      if (matchedApp?.id) {
+        void desktopBridge.localAddAlias(matchedApp.id, prevSpan).catch(() => {});
+      }
+      if (this.settings.aoiBaseUrl) {
+        void desktopBridge
+          .aoiPost("/api/conversation/aliases", {
+            variant: prevSpan,
+            canonical: corr.canonical,
+            category: this.lastEntityCategory || corr.category,
+          })
+          .catch(() => {});
+      }
+      this.emit({
+        correctionFeedback: {
+          raw: prevSpan,
+          resolved: corr.canonical,
+          confidence: 0.98,
+          reason: "user_confirmed_alias",
+        },
+      });
+    }
+    await this.executeInterpretedUtterance(`Open ${corr.canonical}`, myGen, 0.98);
+  }
+
   /**
    * Public entrypoint for direct transcript execution (used by tests & wake-word triggers).
    */
   public async handleTranscript(rawText: string): Promise<void> {
-    const interpreted = interpretTranscript(rawText, 0.95, this.settings.voiceCustomVocab || "");
+    const resolved = this.applyContextualPhoneticResolution(rawText, 0.95);
+    const interpreted = interpretTranscript(
+      resolved.normalizedTranscript || rawText,
+      0.95,
+      this.settings.voiceCustomVocab || "",
+    );
     if (!interpreted.interpretedTranscript) return;
     this.emit({
-      rawTranscript: interpreted.rawTranscript,
+      rawTranscript: rawText.trim(),
       finalTranscript: interpreted.interpretedTranscript,
       partialTranscript: interpreted.interpretedTranscript,
       errorText: null,
       micLevel: 0,
+      correctionFeedback: resolved.correctionFeedback,
+      resolutionDetail: resolved,
     });
+    if (resolved.explicitCorrection) {
+      await this.handleConfirmedCorrection(resolved.explicitCorrection, this.generation);
+      return;
+    }
+    if (
+      (resolved.actionTier === "clarify" || resolved.actionTier === "ambiguous") &&
+      resolved.clarificationPrompt
+    ) {
+      this.emit({
+        state: "clarifying",
+        responseText: resolved.clarificationPrompt,
+        clarificationReason: resolved.clarificationPrompt,
+        pendingOptions: resolved.clarificationOptions,
+      });
+      if (this.settings.voiceAutoSpeak !== false) {
+        this.enqueueSpeak(resolved.clarificationPrompt, this.generation, undefined, "interactive", "short_ack");
+      }
+      return;
+    }
     await this.executeInterpretedUtterance(interpreted.interpretedTranscript, this.generation, 0.95);
   }
 
@@ -1475,6 +1612,8 @@ export class FridayVoiceController {
       }
       const coordRes = await this.conversationClient.submitUtterance(text, {
         bridgeConfigured: Boolean(this.settings.aoiBaseUrl),
+        asrConfidence: confidence ?? 0.92,
+        installedApps: this.cachedAppNames,
       });
       if (coordRes && myGen === this.generation) {
         this.lastTurnWasConversational = true;
@@ -2353,7 +2492,7 @@ export class FridayVoiceController {
     gen: number,
     responseIdOverride?: string,
     priority: "interactive" | "background" = "interactive",
-    mode: "wake_ack" | "normal" = "normal",
+    mode: "wake_ack" | "short_ack" | "normal" = "normal",
   ): void {
     const clean = normalizeForSpeech(sentence);
     if (!clean || gen !== this.generation) return;
@@ -2436,10 +2575,13 @@ export class FridayVoiceController {
         this.ttsQueue = [];
         break;
       }
+      const effectiveMode = next.mode || "normal";
+      const nonBlockingAck = effectiveMode === "wake_ack" || effectiveMode === "short_ack";
       if (this.daemonActive) {
         void desktopBridge.voiceDaemonCommand("/control/speaking", {
           speaking: true,
-          mode: next.mode || "normal",
+          mode: effectiveMode,
+          spoken_text: next.text,
         });
       }
 
@@ -2454,13 +2596,31 @@ export class FridayVoiceController {
       }
 
       this.activeTtsResponseId = next.responseId;
-      if (
+      const keepHotListening =
+        nonBlockingAck &&
+        this.daemonActive &&
+        this.daemonReachable &&
+        this.settings.voiceBargeInEnabled !== false &&
+        !this.settings.voiceGlobalMute;
+      if (keepHotListening) {
+        this.emit({
+          fullDuplexActive: true,
+          fullDuplexMode: "full_duplex",
+        });
+      } else if (
         this.snapshot.state !== "awaiting_confirmation" &&
         this.snapshot.state !== "completed" &&
         this.snapshot.state !== "error" &&
         this.snapshot.state !== "cancelled"
       ) {
-        this.emit({ state: "speaking" });
+        this.emit({
+          state: "speaking",
+          fullDuplexActive: false,
+          fullDuplexMode:
+            this.settings.voiceBargeInEnabled === false || !this.daemonActive
+              ? "degraded_half_duplex"
+              : "full_duplex",
+        });
       }
 
       // 1. Prefer low-latency incremental 24 kHz PCM streaming from Gemini Aoede (`/api/voice/tts/stream`)
@@ -2531,6 +2691,7 @@ export class FridayVoiceController {
     }
     this.activeTtsResponseId = null;
     this.ttsPlaying = false;
+    this.emit({ fullDuplexActive: false });
     if (this.daemonActive) {
       void desktopBridge.voiceDaemonCommand("/control/speaking", { speaking: false });
     }
@@ -3019,6 +3180,13 @@ export class FridayVoiceController {
       });
       return;
     }
+    if (type === "speaking") {
+      const fdMode =
+        evt.full_duplex_mode === "degraded_half_duplex" ? "degraded_half_duplex" : "full_duplex";
+      const listenActive = Boolean(evt.listening_active);
+      this.emit({ fullDuplexMode: fdMode, fullDuplexActive: listenActive });
+      return;
+    }
     if (type === "listening") {
       this.emit({ state: "listening", errorText: null });
       return;
@@ -3027,6 +3195,21 @@ export class FridayVoiceController {
       const text = String(evt.text || "");
       if (!text) return;
       const stab = stabilizePartialTranscript(this.snapshot.partialTranscript, text);
+      // Contextual phonetic resolution on stable partial segments (high-confidence safe apps only!)
+      let evalText = text;
+      let partialCorrection = this.snapshot.correctionFeedback;
+      if (stab.stableText || text.split(/\s+/).length >= 2) {
+        const pRes = resolveContextualEntities({
+          rawTranscript: text,
+          asrConfidence: 0.9,
+          installedApps: this.indexedAppCatalog,
+          activeDomain: this.conversationClient.getSlotState()?.active_domain || "",
+        });
+        if (pRes.actionTier === "auto_resolve" && pRes.normalizedTranscript) {
+          evalText = pRes.normalizedTranscript;
+          if (pRes.correctionFeedback) partialCorrection = pRes.correctionFeedback;
+        }
+      }
       this.emit({
         state: "speech_detected",
         partialTranscript: text,
@@ -3034,13 +3217,14 @@ export class FridayVoiceController {
         provisionalTranscript: stab.provisionalText,
         detectedLanguage: "en",
         engineUsed: "sherpa_onnx_en",
-        preparedIntentLabel: previewSpeculativeIntent(text),
+        preparedIntentLabel: previewSpeculativeIntent(evalText),
+        correctionFeedback: partialCorrection,
       });
       if (this.settings.aoiBaseUrl && (stab.stableText || text.length >= 10)) {
-        this.conversationClient.reportPartialTranscript(stab.stableText || text);
+        this.conversationClient.reportPartialTranscript(stab.stableText || evalText);
       }
       // Skydive-style mid-speech execution: ONLY stable Class A safe reversible actions!
-      const decision = this.speculativeCoord.handleUtterance(text, {
+      const decision = this.speculativeCoord.handleUtterance(evalText, {
         flags: this.miniSkydiveFlags,
         isPartial: true,
         sessionId: sessId ?? undefined,

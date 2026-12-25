@@ -32,6 +32,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Literal
 
 from dialogue_policy import ProactiveDialoguePolicy
+from phonetic_resolver import ContextualPhoneticResolver, UserAliasStore
 from slot_filling import (
     ConversationSlotState,
     SlotFillingEngine,
@@ -403,6 +404,9 @@ class ConversationState:
     slot_state: ConversationSlotState = field(default_factory=ConversationSlotState)
     recent_entities: list[str] = field(default_factory=list)
     recent_options: list[str] = field(default_factory=list)
+    last_raw_entity_span: str = ""
+    last_entity_category: str = ""
+    last_recognition: dict[str, Any] | None = None
     turns: list[ConversationTurn] = field(default_factory=list)
     playback_owner_client_id: str = ""
     playback_owner_surface: str = ""
@@ -520,7 +524,7 @@ _NET_DIAG_RE = re.compile(
     re.IGNORECASE,
 )
 _SIMPLE_OPEN_RE = re.compile(
-    r"^\s*(?:open|launch|start|switch\s+to)\s+([a-zA-Z0-9 ._-]{2,40})\s*[.!?]*$",
+    r"^\s*(?:(?:could|can|would)\s+you\s+|please\s+)?(?:open|launch|start|switch\s+to|focus)\s+(?:up\s+)?([a-zA-Z0-9 ._-]{2,40}?)(?:\s+(?:please|now|for\s+me))?\s*[.!?]*$",
     re.IGNORECASE,
 )
 _SIMPLE_VOLUME_RE = re.compile(
@@ -1645,6 +1649,9 @@ class ConversationCoordinator:
         self._running_futures: dict[tuple[str, str], asyncio.Task[None]] = {}
         self._custom_executors: dict[str, StepExecutorFn] = {}
         self.dialogue_policy = ProactiveDialoguePolicy()
+        alias_path = os.environ.get("FRIDAY_VOICE_ALIASES_PATH")
+        self.alias_store = UserAliasStore(alias_path if alias_path else None)
+        self.phonetic_resolver = ContextualPhoneticResolver(self.alias_store)
         self.metrics = CoordinatorMetrics()
         self._stream_health: dict[str, dict[str, Any]] = {
             name: {"stream": name, "status": "healthy", "last_event_ms": None, "error_count": 0, "last_error": None}
@@ -2006,6 +2013,7 @@ class ConversationCoordinator:
         turn_id: str | None = None,
         task_id: str | None = None,
         preempt_progress: bool = False,
+        mode: Literal["normal", "wake_ack", "short_ack"] | None = None,
     ) -> dict[str, Any]:
         dlg = DialogueManager.compose_dialogue(
             category=category,
@@ -2013,6 +2021,8 @@ class ConversationCoordinator:
             spoken_override=spoken_override,
             priority=priority,
         )
+        effective_mode = mode or ("short_ack" if category == "short_ack" and len(dlg["spoken_text"]) <= 48 else "normal")
+        dlg["mode"] = effective_mode
         owner_cid = state.playback_owner_client_id
         owner_surface = state.playback_owner_surface or "desktop_notch"
         if owner_cid:
@@ -2170,6 +2180,9 @@ class ConversationCoordinator:
         surface: str = "desktop_notch",
         client_capabilities: list[str] | None = None,
         recent_options: list[str] | None = None,
+        asr_confidence: float = 0.92,
+        asr_alternatives: list[str] | None = None,
+        installed_apps: list[str] | None = None,
     ) -> dict[str, Any]:
         t_start = time.perf_counter()
         st = self.get_or_create_state(conversation_id)
@@ -2199,11 +2212,134 @@ class ConversationCoordinator:
             payload={"raw_transcript": raw_transcript, "client_id": client_id},
         )
 
-        # Stream B: Incremental Slot-Filling & Incomplete Utterance Understanding
+        # Stream B (Phase 1–3): Contextual Phonetic Entity Resolution & Controlled Learning
         self.record_stream_health("audio_perception", ok=True)
         clean_for_slots = ConversationInterpreter.strip_wake_phrase(raw_transcript)
-        slot_res = SlotFillingEngine.evaluate(clean_for_slots, st.slot_state, is_partial=False)
         desktop_connected = self._has_desktop_executor(st, client_capabilities)
+
+        resolution = self.phonetic_resolver.resolve(
+            clean_for_slots,
+            asr_confidence=asr_confidence,
+            asr_alternatives=asr_alternatives,
+            active_domain=st.slot_state.active_domain,
+            installed_apps=installed_apps,
+            recent_music_entities=[
+                str(st.slot_state.slots.get("artist") or "")
+                for _ in (0,)
+                if st.slot_state.slots.get("artist")
+            ],
+        )
+        with self._state_lock:
+            st.last_recognition = resolution.to_dict()
+
+        # Phase 3: Controlled user correction learning ("Actually, I meant Spotify." / "No, Spotify.")
+        if resolution.correction_detected is not None:
+            canonical = resolution.correction_detected["canonical"]
+            cat = resolution.correction_detected["category"]
+            learned_rec = None
+            if st.last_raw_entity_span and st.last_raw_entity_span.lower() != canonical.lower():
+                learned_rec = self.alias_store.confirm_alias(
+                    variant=st.last_raw_entity_span,
+                    canonical=canonical,
+                    category=st.last_entity_category or cat,
+                )
+            with self._state_lock:
+                st.pending_question = None
+                st.last_raw_entity_span = ""
+            self._emit(
+                "conversation.entity_resolved",
+                conversation_id,
+                source=surface,
+                turn_id=turn_id,
+                payload={
+                    "canonical": canonical,
+                    "learned_alias": learned_rec.to_dict() if learned_rec else None,
+                    "reason": "explicit_user_correction",
+                },
+            )
+            if cat == "application":
+                interpreted_corr = InterpretedUtterance(
+                    raw_transcript=raw_transcript,
+                    interpreted_intent=f"open_app:{canonical}",
+                    turn_kind="new_request",
+                    domain="simple_action",
+                    entities={"action": "open_app", "target": canonical},
+                )
+                out = await self._start_new_plan(
+                    st=st,
+                    interpreted=interpreted_corr,
+                    turn_id=turn_id,
+                    client_id=client_id,
+                    desktop_connected=desktop_connected,
+                    t_start=t_start,
+                )
+                if learned_rec:
+                    out["learned_alias"] = learned_rec.to_dict()
+                return out
+
+        # Track the observed raw entity span for future explicit user corrections
+        if resolution.resolved_entities:
+            re0 = resolution.resolved_entities[0]
+            with self._state_lock:
+                st.last_raw_entity_span = re0.raw_span
+                st.last_entity_category = re0.category
+            if re0.changed:
+                self._emit(
+                    "conversation.entity_resolved",
+                    conversation_id,
+                    source=surface,
+                    turn_id=turn_id,
+                    payload=re0.to_dict(),
+                )
+        elif resolution.phonetic_candidates:
+            with self._state_lock:
+                st.last_raw_entity_span = resolution.phonetic_candidates[0].raw_span
+                st.last_entity_category = resolution.phonetic_candidates[0].category
+
+        # Medium-confidence or ambiguous phonetic resolution -> ask concise clarification (never force!)
+        if resolution.action_tier in ("clarify", "ambiguous") and resolution.clarification_prompt:
+            pq = PendingQuestion(
+                question_id=f"q-{uuid.uuid4().hex[:8]}",
+                prompt=resolution.clarification_prompt,
+                reason=resolution.resolution_reason,
+                original_utterance=raw_transcript,
+                options=list(resolution.clarification_options),
+            )
+            with self._state_lock:
+                st.pending_question = pq
+                st.recent_options = list(resolution.clarification_options)
+            self._emit(
+                "conversation.question_required",
+                conversation_id,
+                turn_id=turn_id,
+                payload=pq.to_dict(),
+            )
+            dlg = self._emit_dialogue(
+                st,
+                category="clarification_question",
+                display_text=pq.prompt,
+                turn_id=turn_id,
+                priority="interactive",
+                preempt_progress=True,
+            )
+            self._record_ack_latency(t_start)
+            out = self._build_utterance_response(
+                st,
+                InterpretedUtterance(
+                    raw_transcript=raw_transcript,
+                    interpreted_intent=resolution.interpreted_intent,
+                    turn_kind="clarification_needed",
+                    domain="simple_action",
+                    confidence=resolution.resolution_confidence,
+                ),
+                dlg,
+                turn_id,
+            )
+            out["keep_listening"] = True
+            return out
+
+        effective_text = resolution.normalized_transcript or clean_for_slots
+        slot_res = SlotFillingEngine.evaluate(effective_text, st.slot_state, is_partial=False)
 
         if slot_res.handled:
             self.record_stream_health("understanding", ok=True)
@@ -2383,8 +2519,9 @@ class ConversationCoordinator:
                     t_start=t_start,
                 )
 
-        # Stream B: Interpret utterance against current authoritative state
-        interpreted = ConversationInterpreter.interpret(raw_transcript, st)
+        # Stream B: Interpret utterance against current authoritative state (using resolved text while preserving raw!)
+        interpreted = ConversationInterpreter.interpret(effective_text, st)
+        interpreted.raw_transcript = raw_transcript
         self.record_stream_health("understanding", ok=True)
         with self._state_lock:
             st.current_intent = interpreted.interpreted_intent
@@ -3153,8 +3290,7 @@ class ConversationCoordinator:
                 return True
         return False
 
-    @staticmethod
-    def _build_start_acknowledgement(plan: TaskPlan) -> str:
+    def _build_start_acknowledgement(self, plan: TaskPlan) -> str:
         if plan.domain == "pc_diagnostics":
             labels = []
             for s in plan.steps:
@@ -3175,7 +3311,7 @@ class ConversationCoordinator:
         if plan.domain == "simple_action":
             s0 = plan.steps[0]
             if s0.capability == "local.launch_app":
-                return f"Opening {s0.args.get('target', 'it')}."
+                return self.dialogue_policy.variation.choose_task_ack(plan.conversation_id)
             return "On it."
         return "I'm checking that now."
 
@@ -3213,6 +3349,8 @@ class ConversationCoordinator:
             "task": active.to_dict() if active else None,
             "dispatch_to_client": pending_client_steps,
             "pending_question": st.pending_question.to_dict() if st.pending_question else None,
+            "slot_state": st.slot_state.to_dict(),
+            "recognition": st.last_recognition,
             "latest_seq": self._seq,
         }
 

@@ -76,6 +76,18 @@ _DEFAULT_HOTWORDS: tuple[str, ...] = (
     "MUTE",
     "UNMUTE",
     "INSTEAD",
+    "ALKALINE",
+    "TRIO",
+    "PLAYLIST",
+    "TELEGRAM",
+    "NOTEPAD",
+    "CALCULATOR",
+    "TERMINAL",
+    "LONGER",
+    "SHORTER",
+    "MINUTES",
+    "ACTUALLY",
+    "MEANT",
 )
 
 _QUESTION_START_RE = re.compile(

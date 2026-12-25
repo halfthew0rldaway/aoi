@@ -197,6 +197,25 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
             </div>
           )}
 
+          {voiceSnap.fullDuplexActive && (
+            <span
+              className="fd-voice-duplex-pill"
+              title="Full-duplex active — microphone stays hot while Friday acknowledges"
+            >
+              <span className="fd-voice-duplex-dot" aria-hidden="true" />
+              Mic live
+            </span>
+          )}
+
+          {isSpeaking && !voiceSnap.fullDuplexActive && voiceSnap.fullDuplexMode === "degraded_half_duplex" && (
+            <span
+              className="fd-voice-meta-pill"
+              title="Half-duplex mode — listening resumes right after playback"
+            >
+              Half-duplex
+            </span>
+          )}
+
           {voiceSnap.activeTask?.no_modify_constraint && (
             <span className="fd-voice-meta-pill">Read-only</span>
           )}
@@ -275,9 +294,19 @@ export const VoiceNotchStage: React.FC<VoiceNotchStageProps> = ({
 
       {/* Main Coherent State Body */}
       <div className="fd-voice-body fd-voice-body-col">
-        {/* C. Operational Understanding / Resolved Entity Chips */}
-        {slotChips.length > 0 && (
+        {/* C. Operational Understanding / Resolved Entity Chips + Subtle Phonetic Correction Feedback */}
+        {(slotChips.length > 0 || voiceSnap.correctionFeedback) && (
           <div className="fd-voice-entity-chips">
+            {voiceSnap.correctionFeedback && (
+              <span
+                className="fd-voice-correction-chip"
+                title={`Contextual resolution (${Math.round(voiceSnap.correctionFeedback.confidence * 100)}%): ${voiceSnap.correctionFeedback.reason}`}
+              >
+                <span className="fd-voice-corr-raw">{voiceSnap.correctionFeedback.raw}</span>
+                <span className="fd-voice-corr-arrow" aria-hidden="true">→</span>
+                <span className="fd-voice-corr-resolved">{voiceSnap.correctionFeedback.resolved}</span>
+              </span>
+            )}
             {slotChips.map((chip, idx) => (
               <span key={`${chip}-${idx}`} className="fd-voice-entity-chip">
                 {chip}

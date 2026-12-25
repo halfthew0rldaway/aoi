@@ -32,20 +32,22 @@ DEFAULT_PHRASE_POOLS: dict[str, tuple[str, ...]] = {
         "Yeah, I'm here.",
         "Right here. What do you need?",
         "Mhm? Go ahead.",
+        "What's happening?",
     ),
     "task_acknowledgement": (
         "Sure.",
         "On it.",
+        "Absolutely.",
         "Got it.",
+        "Opening it now.",
         "Right away.",
         "Let me take a look.",
-        "Give me a second.",
     ),
     "progress_update": (
-        "I'm checking that now.",
-        "I've got the first result.",
-        "One part is done. I'm checking the rest.",
-        "Still working through the rest.",
+        "Okay, I'm checking that.",
+        "Got it. I'll take care of the first part.",
+        "I've found something. Let me check one more thing.",
+        "That part worked. I'm moving on to the next step.",
     ),
     "clarification": (
         "Which one did you mean?",
@@ -72,8 +74,17 @@ CONTEXTUAL_FOLLOWUP_POOLS: dict[str, tuple[str, ...]] = {
         "It's open. Anything you'd like me to pull up?",
     ),
     "music_artist_only": (
-        "Sure. Any particular song, or would you like me to put together a playlist?",
-        "Got it. Did you have a specific track in mind, or should we look at a playlist?",
+        "Sure. Any particular song, or should I find one for you?",
+        "Got it. Any particular song, or would you like me to put together a playlist?",
+        "Did you have a specific track in mind, or should I look one up for you?",
+    ),
+    "file_folder_needed": (
+        "Which folder should I use?",
+        "Where would you like me to put that?",
+    ),
+    "diagnostics_fix_offer": (
+        "I found the likely issue. Would you like me to apply the fix?",
+        "Would you like me to dig into the top cause or leave things as they are?",
     ),
     "incomplete_open": (
         "Sure, what are we opening?",
@@ -99,6 +110,7 @@ class ConversationVariationMemory:
     recent_by_category: dict[str, deque[str]] = field(default_factory=dict)
     last_wake_ack_ms: int = 0
     last_wake_phrase: str = ""
+    last_short_ack_ms: int = 0
     turn_counter: int = 0
 
 
@@ -215,6 +227,25 @@ class ResponseVariationManager:
 
     def choose_task_ack(self, conversation_id: str) -> str:
         return self._pick_from_pool(conversation_id, "task_acknowledgement", self._pools["task_acknowledgement"])
+
+    def should_speak_short_ack(
+        self,
+        conversation_id: str,
+        *,
+        is_partial: bool = False,
+        min_gap_ms: int = 1400,
+        now_ms: int | None = None,
+    ) -> bool:
+        """Prevent excessive chatter: never speak acks on unstable partials or back-to-back < 1.4s."""
+        if is_partial:
+            return False
+        ts = now_ms if now_ms is not None else int(time.time() * 1000)
+        with self._lock:
+            mem = self._get_mem(conversation_id)
+            if ts - mem.last_short_ack_ms < min_gap_ms:
+                return False
+            mem.last_short_ack_ms = ts
+            return True
 
     def choose_contextual_followup(self, conversation_id: str, context_key: str) -> str:
         pool = self._followups.get(context_key)

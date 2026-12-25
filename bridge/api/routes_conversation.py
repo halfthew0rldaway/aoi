@@ -20,6 +20,16 @@ class ConversationUtteranceRequest(BaseModel):
     surface: str = Field(default="desktop_notch", max_length=64)
     client_capabilities: list[str] = Field(default_factory=list)
     recent_options: list[str] = Field(default_factory=list)
+    asr_confidence: float = Field(default=0.92, ge=0.0, le=1.0)
+    asr_alternatives: list[str] = Field(default_factory=list)
+    installed_apps: list[str] = Field(default_factory=list)
+
+
+class PronunciationAliasRequest(BaseModel):
+    variant: str = Field(..., min_length=2, max_length=64)
+    canonical: str = Field(..., min_length=1, max_length=64)
+    category: Literal["application", "music", "entity"] = "application"
+    accent_context: str = Field(default="", max_length=48)
 
 
 class ConversationWakeRequest(BaseModel):
@@ -165,7 +175,31 @@ def build_router(ctx: AppContext) -> APIRouter:
             surface=body.surface,
             client_capabilities=body.client_capabilities,
             recent_options=body.recent_options,
+            asr_confidence=body.asr_confidence,
+            asr_alternatives=body.asr_alternatives,
+            installed_apps=body.installed_apps,
         )
+
+    @router.get("/aliases")
+    async def list_pronunciation_aliases() -> dict[str, Any]:
+        return {"ok": True, "aliases": coord.alias_store.list_aliases()}
+
+    @router.post("/aliases")
+    async def upsert_pronunciation_alias(body: PronunciationAliasRequest) -> dict[str, Any]:
+        rec = coord.alias_store.confirm_alias(
+            variant=body.variant,
+            canonical=body.canonical,
+            category=body.category,
+            accent_context=body.accent_context,
+        )
+        if rec is None:
+            raise HTTPException(status_code=400, detail="invalid_alias")
+        return {"ok": True, "alias": rec.to_dict()}
+
+    @router.delete("/aliases/{variant}")
+    async def delete_pronunciation_alias(variant: str) -> dict[str, Any]:
+        removed = coord.alias_store.remove_alias(variant)
+        return {"ok": True, "removed": removed}
 
     @router.post("/{conversation_id}/partial")
     async def post_conversation_partial(
