@@ -20,7 +20,8 @@ mod workspace_monitor;
 
 use activity_tracker::{
     ActivityLiveStatus, ActivitySession, ActivityTracker, DailyActivitySummary, DailyJournalEntry,
-    JournalAnnotation, ProactiveSuggestion, RangeActivitySummary, WorkflowRecord,
+    JournalAnnotation, LauncherIntelligenceSnapshot, ProactiveSuggestion, RangeActivitySummary,
+    WorkflowRecord,
 };
 use aoi_client::{
     delete_aoi_json, download_aoi_file, fetch_aoi_json, fetch_aoi_tts, post_aoi_json, post_aoi_stt,
@@ -1361,6 +1362,11 @@ fn get_activity_proactive_suggestion(state: State<'_, AppState>) -> Option<Proac
 }
 
 #[tauri::command]
+fn get_launcher_intelligence(state: State<'_, AppState>) -> LauncherIntelligenceSnapshot {
+    state.activity.get_launcher_intelligence()
+}
+
+#[tauri::command]
 fn set_island_focusable(app: AppHandle, focusable: bool) {
     if let Some(island) = app.get_webview_window("island") {
         set_window_no_activate(&island, !focusable);
@@ -1782,6 +1788,21 @@ fn local_launch_app(
     state
         .local_actions
         .launch_app(&query, folder_arg.as_deref())
+}
+
+#[tauri::command]
+fn local_launch_app_by_id(state: State<'_, AppState>, app_id: String) -> ActionExecutionResult {
+    state.local_actions.launch_app_by_id(&app_id)
+}
+
+#[tauri::command]
+fn local_list_pinned_apps(state: State<'_, AppState>) -> Vec<String> {
+    state.local_actions.list_pinned_apps()
+}
+
+#[tauri::command]
+fn local_toggle_pin_app(state: State<'_, AppState>, app_id: String) -> Result<Vec<String>, String> {
+    state.local_actions.toggle_pin_app(&app_id)
 }
 
 #[tauri::command]
@@ -3176,6 +3197,7 @@ pub fn run() {
             get_activity_journal,
             save_activity_journal_note,
             get_activity_proactive_suggestion,
+            get_launcher_intelligence,
             set_island_focusable,
             set_overlay_transient_activity,
             clear_explicit_summon,
@@ -3204,6 +3226,9 @@ pub fn run() {
             get_system_health_diagnostics,
             run_network_probe_now,
             local_launch_app,
+            local_launch_app_by_id,
+            local_list_pinned_apps,
+            local_toggle_pin_app,
             local_open_url,
             local_open_folder,
             local_list_apps,

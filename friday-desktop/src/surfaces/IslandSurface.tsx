@@ -1132,7 +1132,10 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
       (matchedGameProfile ? matchedGameProfile.hudVisible : true),
   );
   const showMascotBubble = Boolean(mascotMsg && mascotVisibility !== "hidden");
-  const showSuggestionBar = Boolean(!showMascotBubble && (activeSuggestionVisible || proactiveVisible));
+  const showSuggestionBar = Boolean(
+    !showMascotBubble &&
+      (activeSuggestionVisible || (proactiveVisible && activeTab !== "launcher")),
+  );
   const contextStripRows = (showGamingHud ? 1 : 0) + (showSuggestionBar ? 1 : 0);
   const showFocusLiveActivity = Boolean(
     settings.liveActivityPill &&
@@ -3797,6 +3800,12 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                       aria-label="Dismiss proactive tip"
                       onClick={() => {
                         suggestionThrottleRef.current.dismiss(proactiveSug.id);
+                        if (proactiveSug.kind === "confirm_workflow" && proactiveSug.targetId) {
+                          void desktopBridge
+                            .updateActivityWorkflow(proactiveSug.targetId, "rejected")
+                            .catch(() => {});
+                          setProactiveSug(null);
+                        }
                         setSuggestionTick((t) => t + 1);
                       }}
                     >

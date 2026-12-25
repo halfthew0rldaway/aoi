@@ -804,6 +804,35 @@ export interface ProactiveSuggestion {
   targetId: string;
 }
 
+export interface LauncherAppSignal {
+  appId: string;
+  displayName: string;
+  exeName: string;
+  exePath: string;
+  category: string;
+  activeMs: number;
+  recentActiveMs7d: number;
+  sessionBlocks: number;
+  distinctDays: number;
+  lastActiveMs: number;
+  lastSeenMs: number;
+  trackerLaunchCount: number;
+}
+
+export interface LauncherIntelligenceSnapshot {
+  hasSufficientHistory: boolean;
+  totalSessions: number;
+  totalActiveMs: number;
+  currentAppId?: string | null;
+  currentCategory: string;
+  activeMode: string;
+  apps: LauncherAppSignal[];
+  workflows: WorkflowRecord[];
+  computedAtMs: number;
+  computeMs: number;
+  cacheHit: boolean;
+}
+
 export interface AoiChatMessage {
   role: "user" | "assistant";
   content: string;

@@ -16,6 +16,7 @@ import type {
   GamingSessionSummary,
   GpuResourceStatus,
   JournalAnnotation,
+  LauncherIntelligenceSnapshot,
   LocalDeviceMetrics,
   LyricsResult,
   MonitorInfo,
@@ -699,6 +700,20 @@ export const desktopBridge = {
     ),
   getActivityProactiveSuggestion: () =>
     invokeSafe<ProactiveSuggestion | null>("get_activity_proactive_suggestion", undefined, null),
+  getLauncherIntelligence: () =>
+    invokeSafe<LauncherIntelligenceSnapshot>("get_launcher_intelligence", undefined, {
+      hasSufficientHistory: false,
+      totalSessions: 0,
+      totalActiveMs: 0,
+      currentAppId: null,
+      currentCategory: "unknown",
+      activeMode: "idle",
+      apps: [],
+      workflows: [],
+      computedAtMs: 0,
+      computeMs: 0,
+      cacheHit: false,
+    }),
   voiceSttHealth: () =>
     invokeSafe<SttHealthStatus>("voice_stt_health", undefined, {
       available: false,
@@ -900,6 +915,23 @@ export const desktopBridge = {
       execMs: number;
       totalMs: number;
     }>("local_launch_app", { query, folderArg: folderArg ?? null }),
+  localLaunchAppById: (appId: string) =>
+    invokeSafe<{
+      ok: boolean;
+      status: string;
+      message: string;
+      capabilityId: string;
+      provider: string;
+      resolvedTarget?: string | null;
+      candidates: Array<{ id: string; displayName: string; targetPath: string }>;
+      resolveMs: number;
+      execMs: number;
+      totalMs: number;
+    }>("local_launch_app_by_id", { appId }),
+  localListPinnedApps: () =>
+    invokeSafe<string[]>("local_list_pinned_apps", undefined, []),
+  localTogglePinApp: (appId: string) =>
+    invokeSafe<string[]>("local_toggle_pin_app", { appId }, []),
   localOpenUrl: (url: string) =>
     invokeSafe<{
       ok: boolean;

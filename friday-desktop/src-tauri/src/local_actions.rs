@@ -66,6 +66,8 @@ pub struct CustomAppConfig {
     pub custom_dirs: Vec<String>,
     #[serde(default)]
     pub custom_aliases: HashMap<String, Vec<String>>, // app_id -> extra aliases
+    #[serde(default)]
+    pub pinned_app_ids: Vec<String>, // explicit user-pinned launcher apps (preserves pin order)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1495,6 +1497,28 @@ impl LocalActionEngine {
         res
     }
 
+    pub fn list_pinned_apps(&self) -> Vec<String> {
+        self.custom_cfg.lock().unwrap().pinned_app_ids.clone()
+    }
+
+    pub fn toggle_pin_app(&self, app_id: &str) -> Result<Vec<String>, String> {
+        let id = app_id.trim();
+        if id.is_empty() {
+            return Err("App id cannot be empty.".to_string());
+        }
+        let mut cfg = self.custom_cfg.lock().unwrap();
+        if let Some(pos) = cfg.pinned_app_ids.iter().position(|p| p == id) {
+            cfg.pinned_app_ids.remove(pos);
+        } else {
+            if cfg.pinned_app_ids.len() >= 16 {
+                return Err("Maximum 16 pinned applications supported.".to_string());
+            }
+            cfg.pinned_app_ids.push(id.to_string());
+        }
+        save_custom_config(&cfg)?;
+        Ok(cfg.pinned_app_ids.clone())
+    }
+
     pub fn list_apps(&self, query: Option<&str>) -> Vec<AppEntry> {
         let guard = self.registry.lock().unwrap();
         let q = query.unwrap_or("").trim().to_lowercase();
@@ -1505,14 +1529,55 @@ impl LocalActionEngine {
                     .cmp(&a.launch_count)
                     .then_with(|| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()))
             });
-            return all.into_iter().take(120).collect();
+            return all.into_iter().take(600).collect();
         }
         let mut scored: Vec<(i32, AppEntry)> = guard
             .iter()
             .filter_map(|e| score_app_match(e, &q).map(|sc| (sc, e.clone())))
             .collect();
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.display_name.cmp(&b.1.display_name)));
-        scored.into_iter().take(25).map(|(_, e)| e).collect()
+        scored.into_iter().take(40).map(|(_, e)| e).collect()
+    }
+
+    /// Launch or focus a specific verified registry entry directly by stable `app_id` (zero ambiguity).
+    pub fn launch_app_by_id(&self, app_id: &str) -> ActionExecutionResult {
+        let t0 = Instant::now();
+        let trimmed = app_id.trim();
+        if trimmed.is_empty() {
+            return ActionExecutionResult {
+                ok: false,
+                status: "not_found".to_string(),
+                message: "Application identifier is empty.".to_string(),
+                capability_id: "local.launch_app".to_string(),
+                provider: "native_local".to_string(),
+                resolved_target: None,
+                candidates: vec![],
+                resolve_ms: 0,
+                exec_ms: 0,
+                total_ms: 0,
+            };
+        }
+        let found = {
+            let guard = self.registry.lock().unwrap();
+            guard.iter().find(|e| e.id == trimmed).cloned()
+        };
+        let resolve_ms = t0.elapsed().as_millis() as u64;
+        let Some(chosen) = found else {
+            return ActionExecutionResult {
+                ok: false,
+                status: "not_found".to_string(),
+                message: format!("Application '{trimmed}' is not in the current registry."),
+                capability_id: "local.launch_app".to_string(),
+                provider: "native_local".to_string(),
+                resolved_target: None,
+                candidates: vec![],
+                resolve_ms,
+                exec_ms: 0,
+                total_ms: t0.elapsed().as_millis() as u64,
+            };
+        };
+        let label = chosen.display_name.clone();
+        self.execute_verified_entry(chosen, None, &label, t0, resolve_ms)
     }
 
     /// Resolve and launch an installed application deterministically (zero LLM round trip!).
@@ -1646,6 +1711,17 @@ impl LocalActionEngine {
             };
         };
 
+        self.execute_verified_entry(chosen, validated_arg, query, t0, resolve_ms)
+    }
+
+    fn execute_verified_entry(
+        &self,
+        chosen: AppEntry,
+        validated_arg: Option<String>,
+        query: &str,
+        t0: Instant,
+        resolve_ms: u64,
+    ) -> ActionExecutionResult {
         // Validate shortcut/executable still exists on disk (skip builtins & packaged shell:AppsFolder)
         let is_fs_target = chosen.source != "system_builtin"
             && chosen.launch_mechanism != "apps_folder"

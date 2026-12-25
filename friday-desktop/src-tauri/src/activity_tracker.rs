@@ -265,6 +265,39 @@ pub struct ProactiveSuggestion {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct LauncherAppSignal {
+    pub app_id: String,
+    pub display_name: String,
+    pub exe_name: String,
+    pub exe_path: String,
+    pub category: String,
+    pub active_ms: i64,
+    pub recent_active_ms_7d: i64,
+    pub session_blocks: u32,
+    pub distinct_days: u32,
+    pub last_active_ms: i64,
+    pub last_seen_ms: i64,
+    pub tracker_launch_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LauncherIntelligenceSnapshot {
+    pub has_sufficient_history: bool,
+    pub total_sessions: u64,
+    pub total_active_ms: i64,
+    pub current_app_id: Option<String>,
+    pub current_category: String,
+    pub active_mode: String,
+    pub apps: Vec<LauncherAppSignal>,
+    pub workflows: Vec<WorkflowRecord>,
+    pub computed_at_ms: i64,
+    pub compute_ms: f64,
+    pub cache_hit: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ActivitySyncBatch {
     pub device_id: String,
     pub tz_offset_min: i32,
@@ -796,6 +829,8 @@ struct TrackerInner {
     sync_state: ActivitySyncState,
     dirty_meta: bool,
     resolver: AppIdentityResolver,
+    last_pid_by_app: HashMap<String, u32>,
+    launcher_cache: Option<(i64, LauncherIntelligenceSnapshot)>,
 }
 
 impl TrackerInner {
@@ -830,6 +865,8 @@ impl TrackerInner {
             sync_state,
             dirty_meta: false,
             resolver: AppIdentityResolver::new(),
+            last_pid_by_app: HashMap::new(),
+            launcher_cache: None,
         };
 
         // Crash / restart reconciliation: close any interrupted active session safely at its last heartbeat.
@@ -1086,7 +1123,8 @@ impl TrackerInner {
 
         // Foreground app switched -> close previous session first (single-active-session invariant!)
         self.close_active(now_ms, "foreground_exit");
-        self.register_app_identity(&identity, now_ms);
+        self.register_app_identity(&identity, snap.pid, now_ms);
+        self.launcher_cache = None;
 
         let enter_id = format!("{}:foreground_enter:{now_ms}", identity.app_id);
         self.push_event(ActivityEvent {
@@ -1126,7 +1164,9 @@ impl TrackerInner {
         let _ = self.flush(now_ms, false);
     }
 
-    fn register_app_identity(&mut self, id: &ResolvedAppIdentity, now_ms: i64) {
+    fn register_app_identity(&mut self, id: &ResolvedAppIdentity, pid: u32, now_ms: i64) {
+        let is_new_entry = !self.apps.contains_key(&id.app_id);
+        let prev_pid = self.last_pid_by_app.get(&id.app_id).copied();
         let entry = self
             .apps
             .entry(id.app_id.clone())
@@ -1146,13 +1186,23 @@ impl TrackerInner {
                 last_seen_ms: now_ms,
                 launch_count: 0,
             });
+        // Do NOT count Alt+Tab window focus switches to an already-running process as a new app launch.
+        // Only increment when first seen, when a new process PID starts, or after a >= 20 min absence if PID is 0.
+        let is_genuine_launch = is_new_entry
+            || (pid != 0 && prev_pid.map(|p| p != pid).unwrap_or(true))
+            || (pid == 0 && now_ms.saturating_sub(entry.last_seen_ms) >= 20 * 60_000);
+        if pid != 0 {
+            self.last_pid_by_app.insert(id.app_id.clone(), pid);
+        }
         entry.display_name = id.display_name.clone();
         entry.category = id.category.as_str().to_string();
         entry.role = id.role.as_str().to_string();
         entry.identity_source = id.identity_source.clone();
         entry.confidence = id.confidence.as_str().to_string();
         entry.last_seen_ms = now_ms;
-        entry.launch_count += 1;
+        if is_genuine_launch {
+            entry.launch_count += 1;
+        }
         self.dirty_meta = true;
     }
 
@@ -1432,7 +1482,191 @@ impl ActivityTracker {
             return Err(format!("Workflow '{workflow_id}' not found"));
         }
         atomic_write_json(&guard.base_dir.join("workflows.json"), &guard.workflows)?;
+        guard.launcher_cache = None;
         Ok(guard.workflows.clone())
+    }
+
+    /// Cached, privacy-preserving launcher intelligence derived strictly from recorded activity sessions
+    /// and evidence-backed workflow co-occurrences (15s TTL; invalidated immediately on updates).
+    pub fn get_launcher_intelligence(&self) -> LauncherIntelligenceSnapshot {
+        self.get_launcher_intelligence_at(now_epoch_ms())
+    }
+
+    pub fn get_launcher_intelligence_at(&self, now_ms: i64) -> LauncherIntelligenceSnapshot {
+        const CACHE_TTL_MS: i64 = 15_000;
+        const SEVEN_DAYS_MS: i64 = 7 * 86_400_000;
+        const BLOCK_MERGE_GAP_MS: i64 = 5 * 60_000;
+        const MIN_MEANINGFUL_MS: i64 = 15_000;
+
+        let mut guard = self.inner.lock().unwrap();
+        if let Some((cached_at, ref snap)) = guard.launcher_cache {
+            if now_ms >= cached_at && now_ms.saturating_sub(cached_at) < CACHE_TTL_MS {
+                let mut hit = snap.clone();
+                hit.cache_hit = true;
+                return hit;
+            }
+        }
+
+        let t0 = std::time::Instant::now();
+        let all_sessions = deoverlap_sessions(&guard.load_all_sessions());
+        let cutoff_7d = now_ms.saturating_sub(SEVEN_DAYS_MS);
+
+        struct AppAcc {
+            display_name: String,
+            exe_name: String,
+            exe_path: String,
+            category: String,
+            active_ms: i64,
+            recent_active_ms_7d: i64,
+            session_blocks: u32,
+            last_block_end_ms: i64,
+            days: HashSet<String>,
+            last_active_ms: i64,
+            last_seen_ms: i64,
+            tracker_launch_count: u64,
+        }
+
+        let mut by_app: HashMap<String, AppAcc> = HashMap::new();
+        for (aid, meta) in &guard.apps {
+            by_app.insert(
+                aid.clone(),
+                AppAcc {
+                    display_name: meta.display_name.clone(),
+                    exe_name: meta.exe_name.clone(),
+                    exe_path: meta.exe_path.clone(),
+                    category: meta.category.clone(),
+                    active_ms: 0,
+                    recent_active_ms_7d: 0,
+                    session_blocks: 0,
+                    last_block_end_ms: 0,
+                    days: HashSet::new(),
+                    last_active_ms: 0,
+                    last_seen_ms: meta.last_seen_ms,
+                    tracker_launch_count: meta.launch_count,
+                },
+            );
+        }
+
+        let mut total_sessions: u64 = 0;
+        let mut total_active_ms: i64 = 0;
+        for s in &all_sessions {
+            let act = s.active_duration_ms.max(0);
+            if act == 0 {
+                continue;
+            }
+            total_sessions += 1;
+            total_active_ms += act;
+
+            let acc = by_app.entry(s.app_id.clone()).or_insert_with(|| AppAcc {
+                display_name: s.display_name.clone(),
+                exe_name: s.exe_name.clone(),
+                exe_path: String::new(),
+                category: s.category.clone(),
+                active_ms: 0,
+                recent_active_ms_7d: 0,
+                session_blocks: 0,
+                last_block_end_ms: 0,
+                days: HashSet::new(),
+                last_active_ms: 0,
+                last_seen_ms: s.end_ts_ms,
+                tracker_launch_count: 0,
+            });
+            acc.active_ms += act;
+            if s.end_ts_ms >= cutoff_7d {
+                acc.recent_active_ms_7d += act;
+            }
+            acc.last_active_ms = acc.last_active_ms.max(s.end_ts_ms);
+            acc.last_seen_ms = acc.last_seen_ms.max(s.end_ts_ms);
+            if act >= MIN_MEANINGFUL_MS {
+                let day = epoch_ms_to_local_date(s.start_ts_ms, guard.tz_offset_min);
+                acc.days.insert(day);
+                // Collapse rapid Alt+Tab switches within 5 min into one logical usage block
+                if acc.last_block_end_ms == 0 || s.start_ts_ms.saturating_sub(acc.last_block_end_ms) >= BLOCK_MERGE_GAP_MS {
+                    acc.session_blocks += 1;
+                }
+                acc.last_block_end_ms = acc.last_block_end_ms.max(s.end_ts_ms);
+            }
+        }
+
+        let mut apps: Vec<LauncherAppSignal> = by_app
+            .into_iter()
+            .filter(|(_, a)| a.active_ms > 0 || a.tracker_launch_count > 0)
+            .map(|(app_id, a)| LauncherAppSignal {
+                app_id,
+                display_name: a.display_name,
+                exe_name: a.exe_name,
+                exe_path: a.exe_path,
+                category: a.category,
+                active_ms: a.active_ms,
+                recent_active_ms_7d: a.recent_active_ms_7d,
+                session_blocks: a.session_blocks,
+                distinct_days: a.days.len() as u32,
+                last_active_ms: a.last_active_ms,
+                last_seen_ms: a.last_seen_ms,
+                tracker_launch_count: a.tracker_launch_count,
+            })
+            .collect();
+        apps.sort_by(|a, b| {
+            b.recent_active_ms_7d
+                .cmp(&a.recent_active_ms_7d)
+                .then_with(|| b.active_ms.cmp(&a.active_ms))
+                .then_with(|| b.last_active_ms.cmp(&a.last_active_ms))
+        });
+
+        // Refresh workflows from recorded sessions without overriding user dismissals/confirmations
+        let detected = detect_workflows(&all_sessions, &guard.workflows);
+        if detected.len() != guard.workflows.len() {
+            guard.workflows = detected.clone();
+            let _ = atomic_write_json(&guard.base_dir.join("workflows.json"), &guard.workflows);
+        } else {
+            guard.workflows = detected;
+        }
+
+        // Only expose evidence-backed, non-dismissed workflows (confirmed or >= 4 real occurrences)
+        let mut workflows: Vec<WorkflowRecord> = guard
+            .workflows
+            .iter()
+            .filter(|w| {
+                w.status != "rejected"
+                    && w.app_names.len() == 2
+                    && (w.status == "confirmed" || w.occurrences >= 4)
+            })
+            .cloned()
+            .collect();
+        workflows.sort_by(|a, b| {
+            let a_conf = u8::from(a.status == "confirmed");
+            let b_conf = u8::from(b.status == "confirmed");
+            b_conf
+                .cmp(&a_conf)
+                .then_with(|| b.occurrences.cmp(&a.occurrences))
+                .then_with(|| b.last_seen_ms.cmp(&a.last_seen_ms))
+        });
+        workflows.truncate(6);
+
+        let (current_app_id, current_category, active_mode) = match &guard.active {
+            Some(c) => (
+                Some(c.app_id.clone()),
+                c.category.clone(),
+                c.mode.clone(),
+            ),
+            None => (None, "unknown".to_string(), "idle".to_string()),
+        };
+
+        let snap = LauncherIntelligenceSnapshot {
+            has_sufficient_history: total_sessions >= 5 && total_active_ms >= 5 * 60_000,
+            total_sessions,
+            total_active_ms,
+            current_app_id,
+            current_category,
+            active_mode,
+            apps,
+            workflows,
+            computed_at_ms: now_ms,
+            compute_ms: (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0,
+            cache_hit: false,
+        };
+        guard.launcher_cache = Some((now_ms, snap.clone()));
+        snap
     }
 
     pub fn get_journal_entry(&self, date: Option<String>) -> DailyJournalEntry {
@@ -1625,6 +1859,8 @@ impl ActivityTracker {
         guard.pending_events.clear();
         guard.pending_sessions.clear();
         guard.apps.clear();
+        guard.last_pid_by_app.clear();
+        guard.launcher_cache = None;
         guard.seen_event_ids.clear();
         guard.seen_event_order.clear();
         if let Ok(entries) = fs::read_dir(&guard.base_dir) {
@@ -1996,6 +2232,68 @@ mod tests {
             g.ingest_tick(&friday_snap, &cfg, "idle", t0 + 9_100);
             assert!(g.active.is_none(), "Session should close after grace window expires");
         }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn focus_switches_same_pid_do_not_inflate_launch_count_and_launcher_intelligence_caches() {
+        let dir = temp_dir("launcher_intel");
+        let tracker = ActivityTracker::with_dir(dir.clone(), 420);
+        let cfg = DesktopSettings::default();
+        let day1 = 1_766_460_000_000_i64;
+        let day2 = day1 + 86_400_000;
+
+        let chrome = mk_snap("chrome.exe", r"C:\Chrome\chrome.exe", ForegroundKind::NormalApp, 0, false);
+        let mut vscode = mk_snap("Code.exe", r"C:\VSCode\Code.exe", ForegroundKind::NormalApp, 0, false);
+        vscode.pid = 7777;
+
+        {
+            let mut g = tracker.inner.lock().unwrap();
+            // Switch back and forth between the SAME Chrome PID and VS Code PID 3 times within 3 min
+            for i in 0..3_i64 {
+                let base = day1 + i * 45_000;
+                g.ingest_tick(&chrome, &cfg, "focus", base);
+                g.ingest_tick(&chrome, &cfg, "focus", base + 9_000);
+                g.ingest_tick(&chrome, &cfg, "focus", base + 18_000);
+                g.ingest_tick(&vscode, &cfg, "focus", base + 20_000);
+                g.ingest_tick(&vscode, &cfg, "focus", base + 29_000);
+                g.ingest_tick(&vscode, &cfg, "focus", base + 38_000);
+            }
+            // Day 2: new Chrome PID + long session so history crosses cold-start threshold
+            let mut chrome_new_pid = chrome.clone();
+            chrome_new_pid.pid = 9999;
+            g.ingest_tick(&chrome_new_pid, &cfg, "focus", day2);
+            for step in 1..=35_i64 {
+                g.ingest_tick(&chrome_new_pid, &cfg, "focus", day2 + step * 9_000);
+            }
+            g.close_active(day2 + 320_000, "foreground_exit");
+            let _ = g.flush(day2 + 320_000, true);
+        }
+
+        let snap1 = tracker.get_launcher_intelligence_at(day2 + 330_000);
+        assert!(!snap1.cache_hit);
+        assert!(snap1.has_sufficient_history);
+        let chrome_sig = snap1.apps.iter().find(|a| a.exe_name == "chrome.exe").expect("chrome signal");
+        // Must count 2 genuine process launches (PID 4242 on day 1 + PID 9999 on day 2), NOT 4 focus switches!
+        assert_eq!(chrome_sig.tracker_launch_count, 2);
+        assert_eq!(chrome_sig.distinct_days, 2);
+        // Rapid <5min Alt+Tab bounces on day 1 collapse into 1 block + 1 block on day 2 = 2 blocks
+        assert_eq!(chrome_sig.session_blocks, 2);
+
+        // Immediate second call within 15s TTL must be a warm cache hit
+        let snap2 = tracker.get_launcher_intelligence_at(day2 + 332_000);
+        assert!(snap2.cache_hit);
+
+        // Rejecting a workflow must persist & exclude it from launcher intelligence
+        if let Some(wf) = snap1.workflows.first() {
+            tracker
+                .update_workflow(&wf.workflow_id, "rejected", None, None)
+                .unwrap();
+            let snap3 = tracker.get_launcher_intelligence_at(day2 + 333_000);
+            assert!(!snap3.cache_hit);
+            assert!(snap3.workflows.iter().all(|w| w.workflow_id != wf.workflow_id));
+        }
+
         let _ = fs::remove_dir_all(&dir);
     }
 }
