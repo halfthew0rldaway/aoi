@@ -15,24 +15,30 @@ import threading
 import time
 import wave
 from collections import OrderedDict
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, AsyncIterator
 
 import httpx
 
-# ── Canonical Friday Voice Identity (Single Authoritative Definition) ─────────
-CANONICAL_TTS_PROVIDER = "gemini"
-CANONICAL_TTS_VOICE_NAME = "Aoede"
-CANONICAL_TTS_VOICE_ID = "gemini:Aoede"
-CANONICAL_TTS_LANGUAGE = "en-GB"
-CANONICAL_TTS_ACCENT = "British English"
+from voice_resource_manager import (
+    CANONICAL_ACCENT as CANONICAL_TTS_ACCENT,
+    CANONICAL_AUDIO_FORMAT,
+    CANONICAL_LANGUAGE as CANONICAL_TTS_LANGUAGE,
+    CANONICAL_PRIMARY_MODEL as CANONICAL_TTS_PRIMARY_MODEL,
+    CANONICAL_PROVIDER as CANONICAL_TTS_PROVIDER,
+    CANONICAL_SAMPLE_RATE as CANONICAL_TTS_SAMPLE_RATE,
+    CANONICAL_SECONDARY_MODEL as CANONICAL_TTS_SECONDARY_MODEL,
+    CANONICAL_STYLE_TAG as CANONICAL_TTS_STYLE_TAG,
+    CANONICAL_VOICE_ID as CANONICAL_TTS_VOICE_ID,
+    CANONICAL_VOICE_NAME as CANONICAL_TTS_VOICE_NAME,
+    VOICE_RESOURCE_MANAGER,
+    ConversationSpeechComposer,
+    MultiLayerVoiceCache,
+)
+
 CANONICAL_TTS_FALLBACK_VOICE = "none"
-CANONICAL_TTS_PRIMARY_MODEL = "gemini-3.8-flash-lite-tts"
-CANONICAL_TTS_SECONDARY_MODEL = "gemini-3.8-flash-tts"
-CANONICAL_TTS_SAMPLE_RATE = 24000
 CANONICAL_TTS_CHANNELS = 1
-CANONICAL_TTS_STYLE_TAG = "[British English accent, warm and conversational]"
 
 # Single locked voice catalog — no alternate voices, no Edge/browser/SAPI fallbacks.
 VOICE_CATALOG: list[dict[str, str]] = [
@@ -49,14 +55,8 @@ VOICE_CATALOG: list[dict[str, str]] = [
 ]
 
 _VOICE_LOG = logging.getLogger("aoi.voice")
-_GEMINI_MODEL_COOLDOWNS: dict[str, float] = {}
 _GEMINI_STT_COOLDOWN_UNTIL = 0.0
-_GEMINI_TTS_LOCK = asyncio.Lock()
-
-# Bounded LRU cache storing raw 24kHz 16-bit mono PCM + metadata (0ms repeat acknowledgements, 0 quota)
-_TTS_PCM_CACHE: OrderedDict[tuple[str, str], tuple[bytes, dict[str, str]]] = OrderedDict()
-_TTS_CACHE_MAX = 64
-_INFLIGHT_SYNTH: dict[tuple[str, str], asyncio.Future[tuple[bytes, dict[str, str]]]] = {}
+_INFLIGHT_SYNTH: dict[str, asyncio.Future[tuple[bytes, dict[str, str]]]] = {}
 
 
 class VoiceTtsUnavailableError(RuntimeError):
@@ -70,8 +70,9 @@ class VoiceTtsUnavailableError(RuntimeError):
         status_code: int = 503,
         retryable: bool = True,
     ) -> None:
-        super().__init__(message)
-        self.message = message
+        safe_msg = VOICE_RESOURCE_MANAGER.redact_secrets(message)
+        super().__init__(safe_msg)
+        self.message = safe_msg
         self.error_code = error_code
         self.status_code = status_code
         self.retryable = retryable
@@ -115,6 +116,19 @@ def _read_bridge_env_value(key: str) -> str:
     return ""
 
 
+def _candidate_gemini_tts_models() -> list[str]:
+    primary = (
+        _read_bridge_env_value("FRIDAY_TTS_MODEL")
+        or _read_bridge_env_value("GEMINI_TTS_MODEL")
+        or CANONICAL_TTS_PRIMARY_MODEL
+    )
+    models = [primary]
+    for m in (CANONICAL_TTS_PRIMARY_MODEL, CANONICAL_TTS_SECONDARY_MODEL):
+        if m not in models:
+            models.append(m)
+    return models
+
+
 def get_canonical_voice_config() -> dict[str, Any]:
     """Return authoritative backend TTS voice identity & runtime status (zero secrets)."""
     raw_enabled = _read_bridge_env_value("FRIDAY_TTS_ENABLED")
@@ -124,15 +138,7 @@ def get_canonical_voice_config() -> dict[str, Any]:
         or _read_bridge_env_value("GEMINI_TTS_MODEL")
         or CANONICAL_TTS_PRIMARY_MODEL
     )
-    has_key = bool(_read_bridge_env_value("GEMINI_API_KEY"))
-    now_m = time.monotonic()
-    cands = _candidate_gemini_tts_models()
-    all_cooled = all(_GEMINI_MODEL_COOLDOWNS.get(m, 0.0) > now_m for m in cands)
-    cooldown_rem = (
-        max(0.0, round(min(_GEMINI_MODEL_COOLDOWNS.get(m, 0.0) for m in cands) - now_m, 1))
-        if all_cooled
-        else 0.0
-    )
+    has_key = VOICE_RESOURCE_MANAGER.has_any_credential()
     return {
         "provider": CANONICAL_TTS_PROVIDER,
         "voice": CANONICAL_TTS_VOICE_NAME,
@@ -148,8 +154,6 @@ def get_canonical_voice_config() -> dict[str, Any]:
         "enabled": enabled,
         "fallback_voice": CANONICAL_TTS_FALLBACK_VOICE,
         "api_configured": has_key,
-        "rate_limited": cooldown_rem > 0.0,
-        "cooldown_remaining_sec": cooldown_rem,
     }
 
 
@@ -174,30 +178,14 @@ def resolve_voice_and_lang(
 
 
 def _strip_markdown_for_speech(raw: str) -> str:
-    """Shared speech text normalizer: natural spoken prose without markdown, URLs, or UI chrome."""
-    txt = re.sub(r"```[\s\S]*?```", " Code snippet shown on screen. ", raw or "")
-    txt = re.sub(r"`([^`]+)`", r"\1", txt)
-    txt = re.sub(r"\[([^\]]+)\]\((?:https?://|file://)[^)]+\)", r"\1", txt)
-    txt = re.sub(r"https?://\S+", "", txt)
-    txt = re.sub(r"^\s*[-*•]\s+", "", txt, flags=re.M)
-    txt = re.sub(r"\s*[—–]\s*", ", ", txt)
-    txt = txt.replace("|", ", ")
-    txt = re.sub(r"[#>*_~]+", " ", txt)
-    # Natural technical speech expansions
-    txt = re.sub(r"\b(\d+(?:\.\d+)?)\s*ms\b", r"\1 milliseconds", txt)
-    txt = re.sub(r"\b(\d+(?:\.\d+)?)\s*°C\b", r"\1 degrees Celsius", txt)
-    txt = re.sub(r"\b(\d+(?:\.\d+)?)\s*%", r"\1 percent", txt)
-    txt = re.sub(r"\bWIB\b", "W.I.B.", txt)
-    # Strip leading/trailing bracket directives from user content so we control style cleanly
-    txt = re.sub(r"\[\s*[^\]]{1,80}\s*\]", " ", txt)
-    txt = re.sub(r"\n+", ". ", txt)
-    txt = re.sub(r"\s+", " ", txt).strip()
-    return txt[:2400]
+    composed = ConversationSpeechComposer.compose(raw)
+    return composed.spoken_text if composed.speakable else ""
 
 
-def prepare_speech_text(raw: str) -> str:
-    """Public speech-normalization entrypoint shared across conversational replies & notifications."""
-    return _strip_markdown_for_speech(raw)
+def prepare_speech_text(raw: str, *, intent_kind: str = "answer") -> str:
+    """Public speech-composition entrypoint shared across conversational replies & notifications."""
+    composed = ConversationSpeechComposer.compose(raw, intent_kind=intent_kind)
+    return composed.spoken_text if composed.speakable else ""
 
 
 def _pcm_l16_to_wav(pcm_bytes: bytes, sample_rate: int = CANONICAL_TTS_SAMPLE_RATE) -> bytes:
@@ -241,28 +229,6 @@ def _build_gemini_tts_payload(spoken: str) -> dict[str, Any]:
     }
 
 
-def _candidate_gemini_tts_models() -> list[str]:
-    primary = (
-        _read_bridge_env_value("FRIDAY_TTS_MODEL")
-        or _read_bridge_env_value("GEMINI_TTS_MODEL")
-        or CANONICAL_TTS_PRIMARY_MODEL
-    )
-    models = [primary]
-    for m in (CANONICAL_TTS_PRIMARY_MODEL, CANONICAL_TTS_SECONDARY_MODEL):
-        if m not in models:
-            models.append(m)
-    return models
-
-
-def _cache_put(key: tuple[str, str], pcm: bytes, meta: dict[str, str]) -> None:
-    if len(pcm) < 64:
-        return
-    _TTS_PCM_CACHE[key] = (pcm, dict(meta))
-    _TTS_PCM_CACHE.move_to_end(key)
-    while len(_TTS_PCM_CACHE) > _TTS_CACHE_MAX:
-        _TTS_PCM_CACHE.popitem(last=False)
-
-
 # ── Metrics & Cross-Client Playback Ownership Coordinator ─────────────────────
 
 @dataclass
@@ -282,11 +248,13 @@ class VoiceMetricsSnapshot:
     requests_total: int = 0
     stream_requests: int = 0
     cache_hits: int = 0
+    inflight_dedup_hits: int = 0
     failed_requests: int = 0
     rate_limited_requests: int = 0
     last_ttfa_ms: float | None = None
     last_total_ms: float | None = None
     last_model: str = CANONICAL_TTS_PRIMARY_MODEL
+    last_resource_id: str = ""
     last_error: str | None = None
 
 
@@ -294,11 +262,6 @@ class VoicePlaybackCoordinator:
     """
     Authoritative single-source playback ownership & speaking-state coordinator
     shared by Desktop Notch and Web App.
-
-    Guarantees:
-    - At most one device speaks a given `response_id` unless `multi_device=True`.
-    - Newer response IDs automatically supersede older in-flight playback.
-    - Reconnecting clients can query active speaking state and superseded IDs.
     """
 
     def __init__(self, ttl_sec: float = 120.0, max_records: int = 256) -> None:
@@ -449,6 +412,21 @@ class VoicePlaybackCoordinator:
                 "active_response_id": self._active_response_id,
             }
 
+    def metrics_dict(self) -> dict[str, Any]:
+        return {
+            "requests_total": self.metrics.requests_total,
+            "stream_requests": self.metrics.stream_requests,
+            "cache_hits": self.metrics.cache_hits,
+            "inflight_dedup_hits": self.metrics.inflight_dedup_hits,
+            "failed_requests": self.metrics.failed_requests,
+            "rate_limited_requests": self.metrics.rate_limited_requests,
+            "last_ttfa_ms": self.metrics.last_ttfa_ms,
+            "last_total_ms": self.metrics.last_total_ms,
+            "last_model": self.metrics.last_model,
+            "last_resource_id": self.metrics.last_resource_id,
+            "last_error": self.metrics.last_error,
+        }
+
     def snapshot(self) -> dict[str, Any]:
         now = time.time()
         with self._lock:
@@ -475,17 +453,7 @@ class VoicePlaybackCoordinator:
                 ),
                 "superseded_ids": superseded_ids,
                 "voice": get_canonical_voice_config(),
-                "metrics": {
-                    "requests_total": self.metrics.requests_total,
-                    "stream_requests": self.metrics.stream_requests,
-                    "cache_hits": self.metrics.cache_hits,
-                    "failed_requests": self.metrics.failed_requests,
-                    "rate_limited_requests": self.metrics.rate_limited_requests,
-                    "last_ttfa_ms": self.metrics.last_ttfa_ms,
-                    "last_total_ms": self.metrics.last_total_ms,
-                    "last_model": self.metrics.last_model,
-                    "last_error": self.metrics.last_error,
-                },
+                "metrics": self.metrics_dict(),
             }
 
     def reset(self) -> None:
@@ -497,7 +465,39 @@ class VoicePlaybackCoordinator:
 PLAYBACK_COORDINATOR = VoicePlaybackCoordinator()
 
 
-def _check_tts_preconditions() -> tuple[str, list[str]]:
+def get_voice_diagnostics() -> dict[str, Any]:
+    """Return full non-secret Voice Resource Manager analytics & cache metrics."""
+    return VOICE_RESOURCE_MANAGER.diagnostics_snapshot(
+        voice_config=get_canonical_voice_config(),
+        metrics=PLAYBACK_COORDINATOR.metrics_dict(),
+    )
+
+
+async def stream_gemini_tts_pcm(
+    raw_text: str,
+    *,
+    response_id: str = "",
+    conversation_id: str = "",
+    intent_kind: str = "answer",
+) -> tuple[AsyncIterator[bytes], dict[str, str]]:
+    """
+    Open a live incremental Gemini TTS stream (24 kHz 16-bit mono PCM) using Aoede (en-GB).
+    Checks ConversationSpeechComposer -> MultiLayerVoiceCache (Layers C/A/B) -> VoiceResourceManager
+    (credential policy + project quota + concurrency semaphore) before opening Gemini SSE.
+    """
+    composed = ConversationSpeechComposer.compose(raw_text, intent_kind=intent_kind)
+    if not composed.speakable or not composed.spoken_text:
+        raise VoiceTtsUnavailableError(
+            f"No speakable text ({composed.skip_reason or 'empty'}).",
+            error_code="empty_text",
+            status_code=400,
+            retryable=False,
+        )
+
+    spoken = composed.spoken_text
+    PLAYBACK_COORDINATOR.metrics.requests_total += 1
+    PLAYBACK_COORDINATOR.metrics.stream_requests += 1
+
     cfg = get_canonical_voice_config()
     if not cfg["enabled"]:
         PLAYBACK_COORDINATOR.metrics.failed_requests += 1
@@ -508,55 +508,21 @@ def _check_tts_preconditions() -> tuple[str, list[str]]:
             status_code=503,
             retryable=False,
         )
-    api_key = _read_bridge_env_value("GEMINI_API_KEY")
-    if not api_key:
-        PLAYBACK_COORDINATOR.metrics.failed_requests += 1
-        PLAYBACK_COORDINATOR.metrics.last_error = "missing_api_key"
-        raise VoiceTtsUnavailableError(
-            "Friday's Gemini Aoede voice service is not configured (GEMINI_API_KEY missing).",
-            error_code="tts_not_configured",
-            status_code=503,
-            retryable=False,
-        )
-    now_mono = time.monotonic()
-    candidates = _candidate_gemini_tts_models()
-    ready_models = [m for m in candidates if _GEMINI_MODEL_COOLDOWNS.get(m, 0.0) <= now_mono]
-    if not ready_models:
-        rem = max(1, int(round(min(_GEMINI_MODEL_COOLDOWNS.get(m, now_mono) for m in candidates) - now_mono)))
-        PLAYBACK_COORDINATOR.metrics.rate_limited_requests += 1
-        PLAYBACK_COORDINATOR.metrics.last_error = f"rate_limited_{rem}s"
-        raise VoiceTtsUnavailableError(
-            f"Friday's Gemini Aoede voice service is temporarily rate-limited. Retry in {rem}s.",
-            error_code="tts_rate_limited",
-            status_code=429,
-            retryable=True,
-        )
-    return api_key, ready_models
 
+    primary_model = cfg["model"]
+    cache_key = MultiLayerVoiceCache.build_cache_key(
+        spoken_text=spoken,
+        provider=CANONICAL_TTS_PROVIDER,
+        voice_id=CANONICAL_TTS_VOICE_ID,
+        model=primary_model,
+        language=CANONICAL_TTS_LANGUAGE,
+        style_tag=CANONICAL_TTS_STYLE_TAG,
+        audio_format=CANONICAL_AUDIO_FORMAT,
+        sample_rate=CANONICAL_TTS_SAMPLE_RATE,
+    )
+    session_turn_id = f"{conversation_id}:{response_id}" if (conversation_id and response_id) else response_id
 
-async def stream_gemini_tts_pcm(
-    raw_text: str,
-    *,
-    response_id: str = "",
-) -> tuple[AsyncIterator[bytes], dict[str, str]]:
-    """
-    Open a live incremental Gemini TTS stream (24 kHz 16-bit mono PCM) using Aoede (en-GB).
-    Validates availability and receives the first audio chunk BEFORE returning headers so
-    errors surface cleanly as HTTP 429/503 JSON instead of broken mid-stream 200 responses.
-    """
-    spoken = prepare_speech_text(raw_text)
-    if not spoken:
-        raise VoiceTtsUnavailableError(
-            "No speakable text provided.",
-            error_code="empty_text",
-            status_code=400,
-            retryable=False,
-        )
-
-    PLAYBACK_COORDINATOR.metrics.requests_total += 1
-    PLAYBACK_COORDINATOR.metrics.stream_requests += 1
-
-    # Pytest deterministic stub (unless a test explicitly forces failure or live mode)
+    # Pytest deterministic stub (unless live test or forced failure)
     if os.getenv("PYTEST_CURRENT_TEST") and not os.getenv("FRIDAY_TTS_LIVE_TEST"):
         if os.getenv("FRIDAY_TTS_TEST_FORCE_FAIL"):
             PLAYBACK_COORDINATOR.metrics.failed_requests += 1
@@ -574,9 +540,12 @@ async def stream_gemini_tts_pcm(
             "voice_name": CANONICAL_TTS_VOICE_NAME,
             "language": CANONICAL_TTS_LANGUAGE,
             "accent": CANONICAL_TTS_ACCENT,
-            "model": CANONICAL_TTS_PRIMARY_MODEL,
+            "model": primary_model,
+            "resource_id": "test_stub",
             "sample_rate": str(CANONICAL_TTS_SAMPLE_RATE),
             "cached": "0",
+            "cache_layer": "miss",
+            "cache_policy": composed.cache_policy,
             "ttfa_ms": "1",
             "response_id": response_id,
         }
@@ -587,14 +556,20 @@ async def stream_gemini_tts_pcm(
 
         return _stub_gen(), meta
 
-    cache_key = (CANONICAL_TTS_VOICE_ID, spoken)
-    cached = _TTS_PCM_CACHE.get(cache_key)
+    # Layers A / B / C Cache lookup (zero Gemini quota when exact cache matches!)
+    ns_hint = "static" if composed.cache_policy == "static" else "turns"
+    cached = VOICE_RESOURCE_MANAGER.cache.lookup(
+        cache_key,
+        namespace_hint=ns_hint,
+        session_turn_id=session_turn_id,
+    )
     if cached is not None:
-        _TTS_PCM_CACHE.move_to_end(cache_key)
+        pcm_all, cached_meta, hit_layer = cached
         PLAYBACK_COORDINATOR.metrics.cache_hits += 1
-        pcm_all, cached_meta = cached
         meta = dict(cached_meta)
         meta["cached"] = "1"
+        meta["cache_layer"] = hit_layer
+        meta["cache_policy"] = composed.cache_policy
         meta["ttfa_ms"] = "0"
         meta["response_id"] = response_id
 
@@ -605,199 +580,269 @@ async def stream_gemini_tts_pcm(
 
         return _cached_gen(), meta
 
-    api_key, models_to_try = _check_tts_preconditions()
+    # Select authorized voice resource according to non-circumvention quota policy
+    candidates = _candidate_gemini_tts_models()
+    resource, ready_models, block_err = VOICE_RESOURCE_MANAGER.select_resource_and_models(candidates)
+    if resource is None or not ready_models:
+        err_code, http_status, err_msg = block_err or (
+            "tts_unavailable",
+            503,
+            "Friday's Gemini Aoede voice service is temporarily unavailable.",
+        )
+        if http_status == 429:
+            PLAYBACK_COORDINATOR.metrics.rate_limited_requests += 1
+        else:
+            PLAYBACK_COORDINATOR.metrics.failed_requests += 1
+        PLAYBACK_COORDINATOR.metrics.last_error = err_code
+        raise VoiceTtsUnavailableError(
+            err_msg,
+            error_code=err_code,
+            status_code=http_status,
+            retryable=(err_code not in {"tts_not_configured", "tts_disabled", "tts_auth_error"}),
+        )
+
     payload = _build_gemini_tts_payload(spoken)
     t0 = time.perf_counter()
+    sem = VOICE_RESOURCE_MANAGER.get_concurrency_semaphore()
+    await sem.acquire()
+    VOICE_RESOURCE_MANAGER.mark_dispatch_start(resource.resource_id)
+    sem_released = False
+
+    def _release_slot() -> None:
+        nonlocal sem_released
+        if not sem_released:
+            sem_released = True
+            VOICE_RESOURCE_MANAGER.mark_dispatch_end(resource.resource_id)
+            sem.release()
 
     last_err: VoiceTtsUnavailableError | None = None
-    for model_name in models_to_try:
-        client = httpx.AsyncClient(timeout=httpx.Timeout(connect=10.0, read=25.0, write=10.0, pool=10.0))
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:streamGenerateContent?alt=sse"
-        headers = {
-            "Content-Type": "application/json",
-            "x-goog-api-key": api_key,
-        }
-        try:
-            stream_cm = client.stream("POST", url, json=payload, headers=headers)
-            resp = await stream_cm.__aenter__()
-        except Exception as exc:
-            await client.aclose()
-            _VOICE_LOG.warning("voice_tts_gemini_connect_err model=%s err=%s", model_name, type(exc).__name__)
-            last_err = VoiceTtsUnavailableError(
-                "Could not connect to Friday's Gemini Aoede voice service.",
-                error_code="tts_network_error",
-                status_code=503,
-                retryable=True,
-            )
-            continue
-
-        if resp.status_code == 429:
-            retry_after_hdr = resp.headers.get("retry-after", "")
+    try:
+        for model_name in ready_models:
+            client = httpx.AsyncClient(timeout=httpx.Timeout(connect=10.0, read=25.0, write=10.0, pool=10.0))
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:streamGenerateContent?alt=sse"
+            headers = {
+                "Content-Type": "application/json",
+                "x-goog-api-key": resource._secret_key,
+            }
             try:
-                cooldown = max(10.0, min(90.0, float(retry_after_hdr)))
-            except ValueError:
-                cooldown = 30.0
-            await stream_cm.__aexit__(None, None, None)
-            await client.aclose()
-            _GEMINI_MODEL_COOLDOWNS[model_name] = time.monotonic() + cooldown
-            PLAYBACK_COORDINATOR.metrics.rate_limited_requests += 1
-            PLAYBACK_COORDINATOR.metrics.last_error = f"{model_name}:http_429"
-            _VOICE_LOG.warning("voice_tts_gemini_429 model=%s cooldown_s=%s", model_name, cooldown)
-            last_err = VoiceTtsUnavailableError(
-                f"Friday's Gemini Aoede voice service is temporarily rate-limited. Retry in {int(cooldown)}s.",
-                error_code="tts_rate_limited",
-                status_code=429,
-                retryable=True,
-            )
-            # Continue to next same-provider Gemini Aoede model if another model pool has quota
-            continue
+                stream_cm = client.stream("POST", url, json=payload, headers=headers)
+                resp = await stream_cm.__aenter__()
+            except Exception as exc:
+                await client.aclose()
+                VOICE_RESOURCE_MANAGER.record_failure(
+                    resource.resource_id,
+                    model_name,
+                    status_code=0,
+                    body_text=type(exc).__name__,
+                    explicit_kind="network_timeout",
+                )
+                last_err = VoiceTtsUnavailableError(
+                    "Could not connect to Friday's Gemini Aoede voice service.",
+                    error_code="tts_network_error",
+                    status_code=503,
+                    retryable=True,
+                )
+                continue
 
-        if resp.status_code in (401, 403):
-            await stream_cm.__aexit__(None, None, None)
-            await client.aclose()
-            for m in models_to_try:
-                _GEMINI_MODEL_COOLDOWNS[m] = time.monotonic() + 60.0
-            PLAYBACK_COORDINATOR.metrics.failed_requests += 1
-            PLAYBACK_COORDINATOR.metrics.last_error = f"http_{resp.status_code}"
-            _VOICE_LOG.error("voice_tts_gemini_auth_err status=%s model=%s", resp.status_code, model_name)
-            raise VoiceTtsUnavailableError(
-                "Friday's Gemini Aoede voice service authentication failed.",
-                error_code="tts_auth_error",
-                status_code=503,
-                retryable=False,
-            )
-
-        if resp.status_code != 200:
-            err_body = (await resp.aread()).decode("utf-8", errors="ignore")[:220]
-            await stream_cm.__aexit__(None, None, None)
-            await client.aclose()
-            _VOICE_LOG.warning(
-                "voice_tts_gemini_http_err status=%s model=%s detail=%s",
-                resp.status_code,
-                model_name,
-                err_body,
-            )
-            last_err = VoiceTtsUnavailableError(
-                f"Gemini Aoede voice service returned HTTP {resp.status_code}.",
-                error_code="tts_upstream_error",
-                status_code=503,
-                retryable=True,
-            )
-            continue
-
-        # Pull lines until the very first audio PCM chunk arrives so TTFA and validity are proven
-        line_iter = resp.aiter_lines()
-        first_chunk: bytes | None = None
-        detected_rate = CANONICAL_TTS_SAMPLE_RATE
-
-        async def _next_audio_chunk() -> bytes | None:
-            nonlocal detected_rate
-            async for raw_line in line_iter:
-                line = raw_line.strip()
-                if not line.startswith("data:"):
+            if resp.status_code != 200:
+                err_body = (await resp.aread()).decode("utf-8", errors="ignore")[:320]
+                retry_hdr = resp.headers.get("retry-after", "")
+                await stream_cm.__aexit__(None, None, None)
+                await client.aclose()
+                kind, cooldown, retryable = VOICE_RESOURCE_MANAGER.record_failure(
+                    resource.resource_id,
+                    model_name,
+                    status_code=resp.status_code,
+                    body_text=err_body,
+                    retry_after_header=retry_hdr,
+                )
+                if kind in {"auth_error", "permission_error"}:
+                    PLAYBACK_COORDINATOR.metrics.failed_requests += 1
+                    PLAYBACK_COORDINATOR.metrics.last_error = kind
+                    _release_slot()
+                    raise VoiceTtsUnavailableError(
+                        f"Friday's Gemini Aoede voice resource ({resource.resource_id}) failed authentication.",
+                        error_code="tts_auth_error",
+                        status_code=503,
+                        retryable=False,
+                    )
+                if kind in {"rate_limit_rpm", "daily_quota_exhausted", "concurrency_limit"}:
+                    PLAYBACK_COORDINATOR.metrics.rate_limited_requests += 1
+                    PLAYBACK_COORDINATOR.metrics.last_error = f"{model_name}:{kind}"
+                    last_err = VoiceTtsUnavailableError(
+                        f"Friday's Gemini Aoede voice service is temporarily quota-limited ({kind}). Retry in {int(cooldown)}s.",
+                        error_code="tts_rate_limited",
+                        status_code=429,
+                        retryable=True,
+                    )
+                    # Try next compatible Gemini Aoede model on the SAME authorized resource (never switches free accounts!)
                     continue
-                data_str = line[5:].strip()
-                if not data_str or data_str == "[DONE]":
-                    continue
-                try:
-                    obj = json.loads(data_str)
-                except json.JSONDecodeError:
-                    continue
-                for cand in obj.get("candidates") or []:
-                    for part in (cand.get("content") or {}).get("parts") or []:
-                        inline = part.get("inlineData")
-                        if not inline or not inline.get("data"):
-                            continue
-                        raw_bytes = base64.b64decode(inline["data"])
-                        if not raw_bytes:
-                            continue
-                        mime = str(inline.get("mimeType") or "").lower()
-                        m_rate = re.search(r"rate=(\d+)", mime)
-                        if m_rate:
-                            detected_rate = int(m_rate.group(1))
-                        if raw_bytes[:4] == b"RIFF":
-                            raw_bytes, detected_rate = _wav_to_pcm_l16(raw_bytes)
-                        if raw_bytes:
-                            return raw_bytes
-            return None
+                last_err = VoiceTtsUnavailableError(
+                    f"Gemini Aoede voice service returned HTTP {resp.status_code} ({kind}).",
+                    error_code=kind,
+                    status_code=503,
+                    retryable=retryable,
+                )
+                continue
 
-        try:
-            first_chunk = await _next_audio_chunk()
-        except Exception as exc:
-            await stream_cm.__aexit__(None, None, None)
-            await client.aclose()
-            _VOICE_LOG.warning("voice_tts_gemini_first_chunk_err model=%s err=%s", model_name, type(exc).__name__)
-            last_err = VoiceTtsUnavailableError(
-                "Gemini Aoede voice stream failed before audio started.",
-                error_code="tts_stream_error",
-                status_code=503,
-                retryable=True,
-            )
-            continue
+            line_iter = resp.aiter_lines()
+            detected_rate = CANONICAL_TTS_SAMPLE_RATE
 
-        if not first_chunk:
-            await stream_cm.__aexit__(None, None, None)
-            await client.aclose()
-            last_err = VoiceTtsUnavailableError(
-                "Gemini Aoede voice service returned empty audio.",
-                error_code="tts_empty_audio",
-                status_code=503,
-                retryable=True,
-            )
-            continue
+            async def _next_audio_chunk() -> bytes | None:
+                nonlocal detected_rate
+                async for raw_line in line_iter:
+                    line = raw_line.strip()
+                    if not line.startswith("data:"):
+                        continue
+                    data_str = line[5:].strip()
+                    if not data_str or data_str == "[DONE]":
+                        continue
+                    try:
+                        obj = json.loads(data_str)
+                    except json.JSONDecodeError:
+                        continue
+                    for cand in obj.get("candidates") or []:
+                        for part in (cand.get("content") or {}).get("parts") or []:
+                            inline = part.get("inlineData")
+                            if not inline or not inline.get("data"):
+                                continue
+                            raw_bytes = base64.b64decode(inline["data"])
+                            if not raw_bytes:
+                                continue
+                            mime = str(inline.get("mimeType") or "").lower()
+                            m_rate = re.search(r"rate=(\d+)", mime)
+                            if m_rate:
+                                detected_rate = int(m_rate.group(1))
+                            if raw_bytes[:4] == b"RIFF":
+                                raw_bytes, detected_rate = _wav_to_pcm_l16(raw_bytes)
+                            if raw_bytes:
+                                return raw_bytes
+                return None
 
-        ttfa_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-        PLAYBACK_COORDINATOR.metrics.last_ttfa_ms = ttfa_ms
-        PLAYBACK_COORDINATOR.metrics.last_model = model_name
-        PLAYBACK_COORDINATOR.metrics.last_error = None
-        meta = {
-            "provider": CANONICAL_TTS_PROVIDER,
-            "engine": CANONICAL_TTS_PROVIDER,
-            "voice_id": CANONICAL_TTS_VOICE_ID,
-            "voice_name": CANONICAL_TTS_VOICE_NAME,
-            "language": CANONICAL_TTS_LANGUAGE,
-            "accent": CANONICAL_TTS_ACCENT,
-            "model": model_name,
-            "sample_rate": str(detected_rate),
-            "cached": "0",
-            "ttfa_ms": str(ttfa_ms),
-            "response_id": response_id,
-        }
-
-        async def _live_gen(
-            initial: bytes = first_chunk,
-            _cm: Any = stream_cm,
-            _client: httpx.AsyncClient = client,
-            _meta: dict[str, str] = meta,
-        ) -> AsyncIterator[bytes]:
-            collected = bytearray()
-            completed_cleanly = False
             try:
-                collected.extend(initial)
-                yield initial
-                while True:
-                    nxt = await _next_audio_chunk()
-                    if nxt is None:
-                        break
-                    collected.extend(nxt)
-                    yield nxt
-                completed_cleanly = True
-            finally:
-                try:
-                    await _cm.__aexit__(None, None, None)
-                except Exception:
-                    pass
-                try:
-                    await _client.aclose()
-                except Exception:
-                    pass
-                if completed_cleanly and len(collected) >= 64:
-                    total_ms = round((time.perf_counter() - t0) * 1000.0, 1)
-                    PLAYBACK_COORDINATOR.metrics.last_total_ms = total_ms
-                    _cache_put(cache_key, bytes(collected), _meta)
+                first_chunk = await _next_audio_chunk()
+            except Exception as exc:
+                await stream_cm.__aexit__(None, None, None)
+                await client.aclose()
+                VOICE_RESOURCE_MANAGER.record_failure(
+                    resource.resource_id,
+                    model_name,
+                    status_code=0,
+                    body_text=type(exc).__name__,
+                    explicit_kind="stream_interrupted",
+                )
+                last_err = VoiceTtsUnavailableError(
+                    "Gemini Aoede voice stream failed before audio started.",
+                    error_code="tts_stream_error",
+                    status_code=503,
+                    retryable=True,
+                )
+                continue
 
-        return _live_gen(), meta
+            if not first_chunk:
+                await stream_cm.__aexit__(None, None, None)
+                await client.aclose()
+                last_err = VoiceTtsUnavailableError(
+                    "Gemini Aoede voice service returned empty audio.",
+                    error_code="tts_empty_audio",
+                    status_code=503,
+                    retryable=True,
+                )
+                continue
 
+            ttfa_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            VOICE_RESOURCE_MANAGER.record_success(resource.resource_id, model_name)
+            PLAYBACK_COORDINATOR.metrics.last_ttfa_ms = ttfa_ms
+            PLAYBACK_COORDINATOR.metrics.last_model = model_name
+            PLAYBACK_COORDINATOR.metrics.last_resource_id = resource.resource_id
+            PLAYBACK_COORDINATOR.metrics.last_error = None
+
+            actual_cache_key = MultiLayerVoiceCache.build_cache_key(
+                spoken_text=spoken,
+                provider=CANONICAL_TTS_PROVIDER,
+                voice_id=CANONICAL_TTS_VOICE_ID,
+                model=model_name,
+                language=CANONICAL_TTS_LANGUAGE,
+                style_tag=CANONICAL_TTS_STYLE_TAG,
+                audio_format=CANONICAL_AUDIO_FORMAT,
+                sample_rate=detected_rate,
+            )
+            meta = {
+                "provider": CANONICAL_TTS_PROVIDER,
+                "engine": CANONICAL_TTS_PROVIDER,
+                "voice_id": CANONICAL_TTS_VOICE_ID,
+                "voice_name": CANONICAL_TTS_VOICE_NAME,
+                "language": CANONICAL_TTS_LANGUAGE,
+                "accent": CANONICAL_TTS_ACCENT,
+                "model": model_name,
+                "resource_id": resource.resource_id,
+                "sample_rate": str(detected_rate),
+                "cached": "0",
+                "cache_layer": "miss",
+                "cache_policy": composed.cache_policy,
+                "ttfa_ms": str(ttfa_ms),
+                "response_id": response_id,
+            }
+
+            async def _live_gen(
+                initial: bytes = first_chunk,
+                _cm: Any = stream_cm,
+                _client: httpx.AsyncClient = client,
+                _meta: dict[str, str] = meta,
+                _ck: str = actual_cache_key,
+                _primary_ck: str = cache_key,
+            ) -> AsyncIterator[bytes]:
+                collected = bytearray()
+                completed_cleanly = False
+                try:
+                    collected.extend(initial)
+                    yield initial
+                    while True:
+                        nxt = await _next_audio_chunk()
+                        if nxt is None:
+                            break
+                        collected.extend(nxt)
+                        yield nxt
+                    completed_cleanly = True
+                finally:
+                    try:
+                        await _cm.__aexit__(None, None, None)
+                    except Exception:
+                        pass
+                    try:
+                        await _client.aclose()
+                    except Exception:
+                        pass
+                    _release_slot()
+                    if completed_cleanly and len(collected) >= 64:
+                        total_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                        PLAYBACK_COORDINATOR.metrics.last_total_ms = total_ms
+                        pcm_bytes = bytes(collected)
+                        VOICE_RESOURCE_MANAGER.cache.store(
+                            _ck,
+                            pcm_bytes,
+                            _meta,
+                            cache_policy=composed.cache_policy,
+                            session_turn_id=session_turn_id,
+                        )
+                        if _primary_ck != _ck and composed.cache_policy == "static":
+                            VOICE_RESOURCE_MANAGER.cache.store(
+                                _primary_ck,
+                                pcm_bytes,
+                                _meta,
+                                cache_policy="static",
+                                session_turn_id=session_turn_id,
+                            )
+
+            return _live_gen(), meta
+    except VoiceTtsUnavailableError:
+        _release_slot()
+        raise
+    except Exception:
+        _release_slot()
+        raise
+
+    _release_slot()
     PLAYBACK_COORDINATOR.metrics.failed_requests += 1
     if last_err is not None:
         PLAYBACK_COORDINATOR.metrics.last_error = last_err.error_code
@@ -817,15 +862,18 @@ async def synthesize_speech_with_meta(
     voice_id: str | None = None,
     rate: float = 1.0,
     response_id: str = "",
+    conversation_id: str = "",
+    intent_kind: str = "answer",
 ) -> tuple[bytes, str, dict[str, str]]:
     """
     Centralized Gemini Aoede TTS synthesis (returns RIFF/WAVE bytes + authoritative metadata).
-    Uses single-flight deduplication + bounded LRU cache and NEVER falls back to another voice.
+    Uses ConversationSpeechComposer + 4-layer cache + Layer D in-flight deduplication and
+    NEVER falls back to another voice.
     """
     _ = (lang, rate)
     resolve_voice_and_lang(raw_text, lang=lang, voice_id=voice_id)
-    spoken = prepare_speech_text(raw_text)
-    if not spoken:
+    composed = ConversationSpeechComposer.compose(raw_text, intent_kind=intent_kind)
+    if not composed.speakable or not composed.spoken_text:
         return b"", "audio/wav", {
             "provider": CANONICAL_TTS_PROVIDER,
             "engine": "none",
@@ -833,28 +881,54 @@ async def synthesize_speech_with_meta(
             "voice_name": CANONICAL_TTS_VOICE_NAME,
             "language": CANONICAL_TTS_LANGUAGE,
             "accent": CANONICAL_TTS_ACCENT,
+            "cache_layer": "skipped",
         }
 
-    cache_key = (CANONICAL_TTS_VOICE_ID, spoken)
-    cached = _TTS_PCM_CACHE.get(cache_key)
-    if cached is not None and not os.getenv("PYTEST_CURRENT_TEST"):
-        _TTS_PCM_CACHE.move_to_end(cache_key)
-        PLAYBACK_COORDINATOR.metrics.requests_total += 1
-        PLAYBACK_COORDINATOR.metrics.cache_hits += 1
-        pcm, meta_raw = cached
-        meta = dict(meta_raw)
-        meta["cached"] = "1"
-        meta["ttfa_ms"] = "0"
-        if response_id:
-            meta["response_id"] = response_id
-        sr = int(meta.get("sample_rate") or CANONICAL_TTS_SAMPLE_RATE)
-        return _pcm_l16_to_wav(pcm, sample_rate=sr), "audio/wav", meta
+    spoken = composed.spoken_text
+    cfg = get_canonical_voice_config()
+    cache_key = MultiLayerVoiceCache.build_cache_key(
+        spoken_text=spoken,
+        provider=CANONICAL_TTS_PROVIDER,
+        voice_id=CANONICAL_TTS_VOICE_ID,
+        model=cfg["model"],
+        language=CANONICAL_TTS_LANGUAGE,
+        style_tag=CANONICAL_TTS_STYLE_TAG,
+        audio_format=CANONICAL_AUDIO_FORMAT,
+        sample_rate=CANONICAL_TTS_SAMPLE_RATE,
+    )
+    session_turn_id = f"{conversation_id}:{response_id}" if (conversation_id and response_id) else response_id
 
-    # Single-flight deduplication for concurrent Desktop + Web requests on identical text
+    # Fast cache check for non-pytest runtime
+    if not os.getenv("PYTEST_CURRENT_TEST") or os.getenv("FRIDAY_TTS_LIVE_TEST"):
+        ns_hint = "static" if composed.cache_policy == "static" else "turns"
+        cached = VOICE_RESOURCE_MANAGER.cache.lookup(
+            cache_key,
+            namespace_hint=ns_hint,
+            session_turn_id=session_turn_id,
+        )
+        if cached is not None:
+            pcm, meta_raw, hit_layer = cached
+            PLAYBACK_COORDINATOR.metrics.requests_total += 1
+            PLAYBACK_COORDINATOR.metrics.cache_hits += 1
+            meta = dict(meta_raw)
+            meta["cached"] = "1"
+            meta["cache_layer"] = hit_layer
+            meta["cache_policy"] = composed.cache_policy
+            meta["ttfa_ms"] = "0"
+            if response_id:
+                meta["response_id"] = response_id
+            sr = int(meta.get("sample_rate") or CANONICAL_TTS_SAMPLE_RATE)
+            return _pcm_l16_to_wav(pcm, sample_rate=sr), "audio/wav", meta
+
+    # Layer D: In-flight single-flight deduplication (simultaneous Desktop + Web requests share 1 Gemini call!)
     existing_fut = _INFLIGHT_SYNTH.get(cache_key)
     if existing_fut is not None and not existing_fut.done():
+        VOICE_RESOURCE_MANAGER.cache.hits_inflight_dedup += 1
+        PLAYBACK_COORDINATOR.metrics.inflight_dedup_hits += 1
         pcm, meta_raw = await asyncio.shield(existing_fut)
         meta = dict(meta_raw)
+        meta["cached"] = "1"
+        meta["cache_layer"] = "inflight_dedup"
         if response_id:
             meta["response_id"] = response_id
         sr = int(meta.get("sample_rate") or CANONICAL_TTS_SAMPLE_RATE)
@@ -865,7 +939,12 @@ async def synthesize_speech_with_meta(
     _INFLIGHT_SYNTH[cache_key] = fut
     try:
         t0 = time.perf_counter()
-        pcm_stream, meta = await stream_gemini_tts_pcm(spoken, response_id=response_id)
+        pcm_stream, meta = await stream_gemini_tts_pcm(
+            spoken,
+            response_id=response_id,
+            conversation_id=conversation_id,
+            intent_kind=intent_kind,
+        )
         buf = bytearray()
         async for chunk in pcm_stream:
             buf.extend(chunk)

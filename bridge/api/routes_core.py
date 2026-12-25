@@ -44,8 +44,10 @@ from runtime_resources import ResourceAdmissionDenied
 from voice_engine import (
     PLAYBACK_COORDINATOR,
     VOICE_CATALOG,
+    VOICE_RESOURCE_MANAGER,
     VoiceTtsUnavailableError,
     get_canonical_voice_config,
+    get_voice_diagnostics,
     stream_gemini_tts_pcm,
     synthesize_speech_with_meta,
     transcribe_audio,
@@ -752,6 +754,34 @@ def build_router(ctx: AppContext) -> APIRouter:
             "voices": VOICE_CATALOG,
         }
 
+    @router.get("/api/voice/diagnostics")
+    async def get_voice_resource_diagnostics() -> dict[str, Any]:
+        return get_voice_diagnostics()
+
+    @router.post("/api/voice/resources/validate", dependencies=[Depends(require_auth)])
+    async def post_voice_resources_validate(
+        body: VoiceResourceValidateRequest | None = None,
+    ) -> dict[str, Any]:
+        rid = body.resource_id if body else None
+        return await VOICE_RESOURCE_MANAGER.validate_resource(rid)
+
+    @router.post("/api/voice/resources/select", dependencies=[Depends(require_auth)])
+    async def post_voice_resources_select(body: VoiceResourceSelectRequest) -> dict[str, Any]:
+        try:
+            return VOICE_RESOURCE_MANAGER.set_active_resource(body.resource_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/api/voice/cache/clear", dependencies=[Depends(require_auth)])
+    async def post_voice_cache_clear(body: VoiceCacheClearRequest | None = None) -> dict[str, Any]:
+        ns = (body.namespace if body else "all").strip().lower()
+        if ns not in {"all", "static", "turns", "session"}:
+            raise HTTPException(status_code=400, detail="Invalid cache namespace")
+        cleared = VOICE_RESOURCE_MANAGER.cache.clear(ns)
+        return {"ok": True, "namespace": ns, **cleared, "cache": VOICE_RESOURCE_MANAGER.cache.stats()}
+
     @router.post("/api/voice/playback/claim")
     async def post_voice_playback_claim(body: VoicePlaybackClaimRequest) -> dict[str, Any]:
         return PLAYBACK_COORDINATOR.claim_playback(
@@ -883,8 +913,11 @@ def build_router(ctx: AppContext) -> APIRouter:
             "X-Friday-Voice-Language": meta.get("language", "en-GB"),
             "X-Friday-Voice-Accent": meta.get("accent", "British English"),
             "X-Friday-Voice-Model": meta.get("model", "gemini-3.8-flash-lite-tts"),
+            "X-Friday-Voice-Resource": meta.get("resource_id", ""),
             "X-Friday-Voice-Sample-Rate": meta.get("sample_rate", "24000"),
             "X-Friday-Voice-Cached": meta.get("cached", "0"),
+            "X-Friday-Voice-Cache-Layer": meta.get("cache_layer", "miss"),
+            "X-Friday-Voice-Cache-Policy": meta.get("cache_policy", "exact_turn"),
             "X-Friday-Voice-Fallback": "none",
         }
         if meta.get("ttfa_ms"):
@@ -902,6 +935,8 @@ def build_router(ctx: AppContext) -> APIRouter:
                 voice_id=body.voice_id,
                 rate=body.rate,
                 response_id=body.response_id,
+                conversation_id=body.conversation_id,
+                intent_kind=body.intent_kind,
             )
         except VoiceTtsUnavailableError as exc:
             return JSONResponse(status_code=exc.status_code, content=exc.to_payload())
@@ -924,6 +959,8 @@ def build_router(ctx: AppContext) -> APIRouter:
             pcm_stream, meta = await stream_gemini_tts_pcm(
                 body.text,
                 response_id=body.response_id,
+                conversation_id=body.conversation_id,
+                intent_kind=body.intent_kind,
             )
         except VoiceTtsUnavailableError as exc:
             return JSONResponse(status_code=exc.status_code, content=exc.to_payload())

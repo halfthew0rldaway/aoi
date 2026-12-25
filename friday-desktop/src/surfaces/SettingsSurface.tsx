@@ -317,6 +317,34 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
     micEnabled: boolean;
   } | null>(null);
   const [clockStats, setClockStats] = React.useState<SixClockAggregateStats>(() => voiceClockStore.getStats());
+  const [voiceDiag, setVoiceDiag] = React.useState<{
+    active_resource_id?: string;
+    active_resource_health?: string;
+    selection_policy?: string;
+    requests_today_measured?: number;
+    quota_errors_today_measured?: number;
+    active_synthesis_sessions?: number;
+    voice?: { model?: string; voice_id?: string; language?: string };
+    resources?: Array<{
+      resource_id: string;
+      slot: string;
+      project_id: string;
+      key_fingerprint: string;
+      health: string;
+      enabled: boolean;
+      requests_today_measured: number;
+    }>;
+    cache?: {
+      hit_rate_pct?: number;
+      hits_static?: number;
+      hits_exact_turn?: number;
+      hits_inflight_dedup?: number;
+      disk_kb?: number;
+      disk_cap_mb?: number;
+    };
+    metrics?: { last_ttfa_ms?: number | null; last_error?: string | null };
+  } | null>(null);
+  const [voiceDiagBusy, setVoiceDiagBusy] = React.useState(false);
   const [overlayState, setOverlayState] = React.useState<OverlayPolicyState | null>(null);
   const [gpuStatus, setGpuStatus] = React.useState<GpuResourceStatus | null>(null);
 
@@ -330,6 +358,12 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
     void listAudioInputDevices().then(setMicDevices).catch(() => {});
     void desktopBridge.voiceSttHealth().then(setSttHealth).catch(() => {});
     void desktopBridge.voiceDaemonHealth().then(setDaemonHealth).catch(() => {});
+    void desktopBridge
+      .aoiGet<Record<string, unknown>>("/api/voice/diagnostics")
+      .then((d) => {
+        if (d && d.ok) setVoiceDiag(d as typeof voiceDiag);
+      })
+      .catch(() => {});
     setClockStats(voiceClockStore.getStats());
   }, []);
 
@@ -1406,6 +1440,80 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
                   onChange={(v) => patch({ voiceVolume: Number((v / 100).toFixed(2)) })}
                 />
               </div>
+              {voiceDiag && (
+                <div className="fd-sw-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 6 }}>
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                    <div>
+                      <div className="fd-sw-row-title">Voice Resource Manager</div>
+                      <div className="fd-sw-row-sub">
+                        {voiceDiag.active_resource_id} ({voiceDiag.active_resource_health}) · {voiceDiag.voice?.model || "gemini-3.8-flash-lite-tts"} · Policy: {voiceDiag.selection_policy || "primary_only"}
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", gap: 6 }}>
+                      <button
+                        type="button"
+                        className="fd-pill-action"
+                        disabled={voiceDiagBusy}
+                        onClick={() => {
+                          setVoiceDiagBusy(true);
+                          void desktopBridge
+                            .aoiPost("/api/voice/resources/validate", {})
+                            .catch(() => {})
+                            .finally(() => {
+                              setVoiceDiagBusy(false);
+                              loadVoiceMeta();
+                            });
+                        }}
+                      >
+                        Validate
+                      </button>
+                      <button
+                        type="button"
+                        className="fd-pill-action"
+                        disabled={voiceDiagBusy}
+                        onClick={() => {
+                          setVoiceDiagBusy(true);
+                          void desktopBridge
+                            .aoiPost("/api/voice/cache/clear", { namespace: "all" })
+                            .catch(() => {})
+                            .finally(() => {
+                              setVoiceDiagBusy(false);
+                              loadVoiceMeta();
+                            });
+                        }}
+                      >
+                        Clear Cache
+                      </button>
+                    </div>
+                  </div>
+                  <div
+                    style={{
+                      display: "grid",
+                      gridTemplateColumns: "repeat(4, minmax(0, 1fr))",
+                      gap: 6,
+                      fontSize: 10.5,
+                      fontFamily: "var(--font-mono)",
+                      opacity: 0.82,
+                    }}
+                  >
+                    <span>Req today: {voiceDiag.requests_today_measured ?? 0}</span>
+                    <span>Cache hit: {voiceDiag.cache?.hit_rate_pct ?? 0}%</span>
+                    <span>Disk: {voiceDiag.cache?.disk_kb ?? 0} KB</span>
+                    <span>
+                      TTFA: {voiceDiag.metrics?.last_ttfa_ms != null ? `${voiceDiag.metrics.last_ttfa_ms}ms` : "—"}
+                    </span>
+                  </div>
+                  {Array.isArray(voiceDiag.resources) && voiceDiag.resources.length > 0 && (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6, fontSize: 10, fontFamily: "var(--font-mono)", opacity: 0.78 }}>
+                      {voiceDiag.resources.map((r) => (
+                        <span key={r.resource_id}>
+                          [{r.slot}] {r.project_id} #{r.key_fingerprint} ({r.health})
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="fd-sw-section-label">Speech Recognition Engine (STT)</div>

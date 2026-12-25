@@ -693,6 +693,115 @@ export const nexusApi = {
     return requestJson("/api/voice/playback/state");
   },
 
+  async getVoiceDiagnostics(): Promise<{
+    ok: boolean;
+    voice: {
+      provider: string;
+      voice: string;
+      voice_id: string;
+      language: string;
+      accent: string;
+      model: string;
+      enabled: boolean;
+      fallback_voice: string;
+      api_configured: boolean;
+    };
+    active_resource_id: string;
+    active_resource_health: string;
+    selection_policy: string;
+    quota_bypass_rotation_allowed: boolean;
+    active_synthesis_sessions: number;
+    max_concurrent_synthesis: number;
+    requests_today_measured: number;
+    quota_errors_today_measured: number;
+    remaining_quota: number | null;
+    remaining_quota_status: string;
+    resources: Array<{
+      resource_id: string;
+      slot: string;
+      project_id: string;
+      tier: string;
+      enabled: boolean;
+      key_kind: string;
+      key_fingerprint: string;
+      duplicate_of: string | null;
+      health: string;
+      model_access: string[];
+      last_success_at: string | null;
+      last_failure_at: string | null;
+      last_failure_kind: string | null;
+      requests_today_measured: number;
+      quota_errors_today_measured: number;
+      remaining_quota_status: string;
+      project_cooldown_remaining_sec: number;
+      project_quota_state: string;
+    }>;
+    cache: {
+      hit_rate_pct: number;
+      hits_total: number;
+      hits_static: number;
+      hits_exact_turn: number;
+      hits_session: number;
+      hits_inflight_dedup: number;
+      misses: number;
+      privacy_skipped_disk: number;
+      corrupt_rejected: number;
+      mem_entries: number;
+      mem_kb: number;
+      disk_static_entries: number;
+      disk_turn_entries: number;
+      disk_kb: number;
+      disk_cap_mb: number;
+    };
+    metrics: {
+      requests_total: number;
+      cache_hits: number;
+      inflight_dedup_hits: number;
+      failed_requests: number;
+      rate_limited_requests: number;
+      last_ttfa_ms: number | null;
+      last_total_ms: number | null;
+      last_model: string;
+      last_resource_id: string;
+      last_error: string | null;
+    };
+    recent_failures: Array<{
+      timestamp: string;
+      resource_id: string;
+      model: string;
+      status_code: number;
+      failure_kind: string;
+      cooldown_sec: number;
+    }>;
+  }> {
+    return requestJson("/api/voice/diagnostics");
+  },
+
+  async validateVoiceResources(resourceId?: string): Promise<{ ok: boolean }> {
+    return requestJson("/api/voice/resources/validate", {
+      method: "POST",
+      body: JSON.stringify({ resource_id: resourceId ?? null }),
+    });
+  },
+
+  async selectVoiceResource(resourceId: string): Promise<{ ok: boolean; active_resource_id: string }> {
+    return requestJson("/api/voice/resources/select", {
+      method: "POST",
+      body: JSON.stringify({ resource_id: resourceId }),
+    });
+  },
+
+  async clearVoiceCache(namespace: "all" | "static" | "turns" | "session" = "all"): Promise<{
+    ok: boolean;
+    removed_mem: number;
+    removed_disk: number;
+  }> {
+    return requestJson("/api/voice/cache/clear", {
+      method: "POST",
+      body: JSON.stringify({ namespace }),
+    });
+  },
+
   async synthesizeSpeechStream(
     text: string,
     opts?: {

@@ -20,6 +20,7 @@ import type {
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { usePrefersReducedMotion } from "@/components/ui/tree-nav-utils/use-typewriter";
+import { nexusApi } from "@/lib/api";
 import type {
   ChatExecutionLimits,
   ChatProviderOverride,
@@ -83,6 +84,18 @@ export function EngineSettingsDrawer({
   const [saving, setSaving] = React.useState(false);
   const [savedNotice, setSavedNotice] = React.useState<string | null>(null);
   const [limitsNotice, setLimitsNotice] = React.useState<string | null>(null);
+  const [voiceDiag, setVoiceDiag] = React.useState<Awaited<ReturnType<typeof nexusApi.getVoiceDiagnostics>> | null>(null);
+  const [voiceDiagBusy, setVoiceDiagBusy] = React.useState(false);
+
+  const loadVoiceDiag = React.useCallback(() => {
+    if (typeof nexusApi.getVoiceDiagnostics !== "function") return;
+    void nexusApi
+      .getVoiceDiagnostics()
+      .then((d) => {
+        if (d?.ok) setVoiceDiag(d);
+      })
+      .catch(() => {});
+  }, []);
 
   React.useEffect(() => {
     if (open) {
@@ -91,8 +104,9 @@ export function EngineSettingsDrawer({
       setModel(providerOverride.model);
       setSavedNotice(null);
       setLimitsNotice(null);
+      loadVoiceDiag();
     }
-  }, [open, providerOverride]);
+  }, [open, providerOverride, loadVoiceDiag]);
 
   React.useEffect(() => {
     if (open) setLimitsDraft(executionLimits);
@@ -566,6 +580,101 @@ export function EngineSettingsDrawer({
                     </select>
                   </div>
                 </div>
+
+                {/* Voice Resource Manager Diagnostics (zero secrets exposed) */}
+                {voiceDiag && (
+                  <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-base)] p-2.5 text-[11px]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-[var(--text-primary)]">
+                        Voice Resource Manager
+                      </span>
+                      <Badge
+                        variant={
+                          voiceDiag.active_resource_health === "healthy"
+                            ? "success"
+                            : voiceDiag.active_resource_health === "unverified"
+                              ? "neutral"
+                              : "warning"
+                        }
+                      >
+                        {voiceDiag.active_resource_id} · {voiceDiag.active_resource_health}
+                      </Badge>
+                    </div>
+                    <div className="grid grid-cols-2 gap-x-3 gap-y-1 font-mono text-[10px] text-[var(--text-secondary)]">
+                      <span>Model: {voiceDiag.voice.model}</span>
+                      <span>Policy: {voiceDiag.selection_policy}</span>
+                      <span>Req today: {voiceDiag.requests_today_measured}</span>
+                      <span>Quota errs: {voiceDiag.quota_errors_today_measured}</span>
+                      <span>Cache hit: {voiceDiag.cache.hit_rate_pct}%</span>
+                      <span>
+                        Cache: {voiceDiag.cache.disk_kb} KB / {voiceDiag.cache.disk_cap_mb} MB
+                      </span>
+                      <span>
+                        TTFA: {voiceDiag.metrics.last_ttfa_ms != null ? `${voiceDiag.metrics.last_ttfa_ms} ms` : "—"}
+                      </span>
+                      <span>Quota left: Unknown</span>
+                    </div>
+                    {voiceDiag.resources.length > 0 && (
+                      <div className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
+                        {voiceDiag.resources.map((r) => (
+                          <div key={r.resource_id} className="flex items-center justify-between gap-2 text-[10px]">
+                            <span className="truncate font-mono text-[var(--text-secondary)]">
+                              [{r.slot}] {r.project_id} · #{r.key_fingerprint} ({r.health})
+                            </span>
+                            {r.resource_id !== voiceDiag.active_resource_id && r.enabled && (
+                              <button
+                                type="button"
+                                disabled={voiceDiagBusy}
+                                onClick={() => {
+                                  setVoiceDiagBusy(true);
+                                  void nexusApi
+                                    .selectVoiceResource(r.resource_id)
+                                    .finally(() => {
+                                      setVoiceDiagBusy(false);
+                                      loadVoiceDiag();
+                                    });
+                                }}
+                                className="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-primary)] hover:border-[var(--accent-signal)]"
+                              >
+                                Use
+                              </button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <div className="flex items-center gap-1.5 pt-0.5">
+                      <button
+                        type="button"
+                        disabled={voiceDiagBusy}
+                        onClick={() => {
+                          setVoiceDiagBusy(true);
+                          void nexusApi.validateVoiceResources().finally(() => {
+                            setVoiceDiagBusy(false);
+                            loadVoiceDiag();
+                          });
+                        }}
+                        className="rounded border border-[var(--border-subtle)] px-2 py-1 text-[10px] text-[var(--text-primary)] hover:border-[var(--border-default)]"
+                      >
+                        {voiceDiagBusy ? "Checking..." : "Validate"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={voiceDiagBusy}
+                        onClick={() => {
+                          setVoiceDiagBusy(true);
+                          void nexusApi.clearVoiceCache("all").finally(() => {
+                            setVoiceDiagBusy(false);
+                            loadVoiceDiag();
+                          });
+                        }}
+                        className="rounded border border-[var(--border-subtle)] px-2 py-1 text-[10px] text-[var(--text-secondary)] hover:border-[var(--status-danger)] hover:text-[#f87171]"
+                      >
+                        Clear Audio Cache
+                      </button>
+                    </div>
+                  </div>
+                )}
               </section>
             )}
 

@@ -263,8 +263,22 @@ class VoiceTtsRequest(BaseModel):
     voice_id: str | None = None
     rate: float = Field(default=1.0, ge=0.75, le=1.5)
     response_id: str = Field(default="", max_length=128)
+    conversation_id: str = Field(default="", max_length=128)
     client_id: str = Field(default="", max_length=96)
     surface: str = Field(default="", max_length=48)
+    intent_kind: str = Field(default="answer", max_length=32)
+
+
+class VoiceResourceSelectRequest(BaseModel):
+    resource_id: str = Field(min_length=1, max_length=64)
+
+
+class VoiceResourceValidateRequest(BaseModel):
+    resource_id: str | None = Field(default=None, max_length=64)
+
+
+class VoiceCacheClearRequest(BaseModel):
+    namespace: str = Field(default="all", max_length=24)
 
 
 class VoicePlaybackClaimRequest(BaseModel):
