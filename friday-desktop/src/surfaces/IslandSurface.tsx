@@ -3750,7 +3750,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                 {voiceSnap.action?.steps && voiceSnap.action.steps.length > 0 && (
                   <div className="fd-action-steps">
                     {voiceSnap.action.steps.map((st, idx) => (
-                      <span key={`${st.label}-${idx}`} className={`fd-action-step-chip ${st.status}`}>
+                      <span key={`${st.label}-${idx}`} className={`fd-action-step-chip ${st.status}`} title={st.detail || st.label}>
                         {st.status === "done"
                           ? "✓ "
                           : st.status === "running"
@@ -3761,6 +3761,38 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                         {st.label}
                       </span>
                     ))}
+                    {voiceSnap.activeTask?.no_modify_constraint && (
+                      <span className="fd-action-step-chip done" title="Read-only constraint active">
+                        Read-only
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {voiceSnap.activeTask?.steps.some((s) => s.status === "awaiting_approval") && (
+                  <div className="fd-action-steps" style={{ marginTop: 4 }}>
+                    {voiceSnap.activeTask.steps
+                      .filter((s) => s.status === "awaiting_approval")
+                      .map((step) => (
+                        <React.Fragment key={step.step_id}>
+                          <button
+                            type="button"
+                            className="fd-action-step-chip done"
+                            style={{ cursor: "pointer" }}
+                            onClick={() => voiceCtrlRef.current?.approveCoordinatorStep(step.step_id, true)}
+                          >
+                            Approve: {step.title}
+                          </button>
+                          <button
+                            type="button"
+                            className="fd-action-step-chip failed"
+                            style={{ cursor: "pointer" }}
+                            onClick={() => voiceCtrlRef.current?.approveCoordinatorStep(step.step_id, false)}
+                          >
+                            Skip
+                          </button>
+                        </React.Fragment>
+                      ))}
                   </div>
                 )}
 

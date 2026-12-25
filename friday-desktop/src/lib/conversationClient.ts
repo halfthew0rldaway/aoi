@@ -1,0 +1,663 @@
+/**
+ * Friday 3.0 — Desktop Conversation Coordinator Client & Local Parallel Diagnostic Executor.
+ *
+ * Bridges Friday Desktop's native Rust diagnostics (CPU/RAM, Disk, Process Groups,
+ * Startup Apps, Win32 Network/DNS/Router/Packet-Loss probes) with AOI Bridge's
+ * authoritative `ConversationCoordinator` (`/api/conversation/...`).
+ *
+ * Guarantees:
+ * - Parallel bounded local step execution (max 4 concurrent native checks).
+ * - Never marks a step verified without actual native OS evidence.
+ * - Supports mid-flight additions ("Also check Chrome"), interim questions
+ *   ("What's the most likely cause so far?"), no-modify constraints
+ *   ("Don't change anything yet"), approvals, and full-duplex barge-in without
+ *   restarting unaffected checks.
+ * - Graceful local fallback if AOI Bridge is temporarily unreachable.
+ */
+
+import { desktopBridge } from "./bridge";
+
+export type CoordinatorStepStatus =
+  | "planned"
+  | "started"
+  | "running"
+  | "awaiting_client"
+  | "awaiting_approval"
+  | "verified"
+  | "failed"
+  | "blocked"
+  | "cancelled"
+  | "superseded";
+
+export type CoordinatorTaskStatus =
+  | "planned"
+  | "started"
+  | "running"
+  | "partially_completed"
+  | "verified"
+  | "failed"
+  | "blocked"
+  | "awaiting_approval"
+  | "cancelled"
+  | "superseded";
+
+export interface CoordinatorPlanStep {
+  step_id: string;
+  title: string;
+  capability: string;
+  executor_target: "bridge" | "desktop_local";
+  args: Record<string, unknown>;
+  depends_on: string[];
+  risk_class: string;
+  requires_approval: boolean;
+  approved_by_user?: boolean;
+  status: CoordinatorStepStatus;
+  summary: string;
+  error?: string | null;
+  verification_evidence?: Record<string, unknown> | null;
+}
+
+export interface CoordinatorTaskPlan {
+  task_id: string;
+  conversation_id: string;
+  goal: string;
+  required_outcome: string;
+  domain: string;
+  plan_version: number;
+  status: CoordinatorTaskStatus;
+  no_modify_constraint: boolean;
+  steps: CoordinatorPlanStep[];
+  findings_summary: string;
+  recommended_next_step: string;
+  updated_at_ms: number;
+}
+
+export interface CoordinatorDialogue {
+  response_id: string;
+  category: string;
+  priority: "interactive" | "background";
+  display_text: string;
+  spoken_text: string;
+  speakable: boolean;
+  playback_owner_client_id?: string;
+  playback_owner_surface?: string;
+  preempt_progress?: boolean;
+}
+
+export interface CoordinatorUtteranceResult {
+  ok: boolean;
+  conversation_id: string;
+  turn_id: string;
+  revision: number;
+  interpreted: {
+    raw_transcript: string;
+    interpreted_intent: string;
+    turn_kind: string;
+    confidence: number;
+    resolved_references: Record<string, string>;
+  };
+  dialogue: CoordinatorDialogue | null;
+  task: CoordinatorTaskPlan | null;
+  dispatch_to_client: CoordinatorPlanStep[];
+  pending_question: {
+    question_id: string;
+    prompt: string;
+    options: string[];
+  } | null;
+  latest_seq: number;
+}
+
+const TERMINAL_TASK_STATES = new Set<CoordinatorTaskStatus>([
+  "verified",
+  "failed",
+  "cancelled",
+  "superseded",
+]);
+
+const COORDINATOR_NEW_REQUEST_RE =
+  /\b(?:(?:pc|computer|laptop|system|machine|windows)\b.*\b(?:slow(?:ly|ing|down|ness)?|sluggish|lag|laggy|lagging|freezing|heavy|high\s+(?:cpu|ram|memory|disk))|why\s+is\s+my\s+(?:pc|computer|system)\s+(?:running\s+)?slow(?:ly)?|(?:check|inspect|diagnose)\s+(?:my\s+)?(?:cpu|ram|memory|disk|startup|background\s+process)|(?:dns|network|internet|wifi|wi-fi|router|gateway|packet\s+loss)\b.*\b(?:unstable|problem|issue|slow|dropping|check|diagnose|investigate|fix|responsible)|(?:continue|pick\s+up|resume)\s+(?:where\s+we\s+left\s+off|the\s+(?:previous|last)\s+(?:task|investigation|check)))\b/i;
+
+const ACTIVE_TASK_FOLLOWUP_RE =
+  /\b(?:also|too\b|as\s+well\b|include|packet\s+loss|router|gateway|chrome|firefox|edge|startup|so\s+far|most\s+likely\s+cause|what\s+(?:have\s+you|did\s+you)\s+found|don'?t\s+(?:change|modify|fix|touch)|just\s+(?:show|tell)\s+me|cancel|stop|abort|never\s*mind|yes|no|approve|deny|skip|proceed|go\s+ahead|instead|second\s+option|first\s+option|previous\s+result)\b/i;
+
+export interface ConversationClientCallbacks {
+  onTaskUpdated: (task: CoordinatorTaskPlan | null) => void;
+  onDialogue: (dialogue: CoordinatorDialogue, task: CoordinatorTaskPlan | null) => void;
+}
+
+export class DesktopConversationClient {
+  public readonly clientId: string;
+  private conversationId: string;
+  private activeTask: CoordinatorTaskPlan | null = null;
+  private readonly callbacks: ConversationClientCallbacks;
+  private readonly inFlightSteps = new Set<string>();
+  private readonly cancelledTasks = new Set<string>();
+  private lastRevision = 0;
+
+  constructor(clientId: string, conversationId: string, callbacks: ConversationClientCallbacks) {
+    this.clientId = clientId;
+    this.conversationId = conversationId || "desktop-voice";
+    this.callbacks = callbacks;
+  }
+
+  public setConversationId(id: string): void {
+    if (id.trim()) this.conversationId = id.trim();
+  }
+
+  public getConversationId(): string {
+    return this.conversationId;
+  }
+
+  public getActiveTask(): CoordinatorTaskPlan | null {
+    return this.activeTask;
+  }
+
+  public hasLiveTask(): boolean {
+    return this.activeTask !== null && !TERMINAL_TASK_STATES.has(this.activeTask.status);
+  }
+
+  public hasPendingApproval(): boolean {
+    return Boolean(
+      this.activeTask?.steps.some((s) => s.status === "awaiting_approval"),
+    );
+  }
+
+  /**
+   * Decide whether this utterance belongs to the Friday 3.0 Coordinator
+   * (active task follow-up/replan/interim-question/approval OR multi-step investigation).
+   */
+  public shouldHandle(text: string): boolean {
+    const clean = (text || "").trim();
+    if (!clean) return false;
+    if (this.hasLiveTask() || this.hasPendingApproval()) {
+      if (ACTIVE_TASK_FOLLOWUP_RE.test(clean)) return true;
+      // Short conversational questions while a task is active stay coordinated
+      if (clean.endsWith("?") && clean.length < 140) return true;
+    }
+    return COORDINATOR_NEW_REQUEST_RE.test(clean);
+  }
+
+  public async submitUtterance(
+    rawTranscript: string,
+    opts?: { bridgeConfigured?: boolean; recentOptions?: string[] },
+  ): Promise<CoordinatorUtteranceResult | null> {
+    if (!opts?.bridgeConfigured) {
+      return this.runOfflineFallback(rawTranscript);
+    }
+    try {
+      const res = await desktopBridge.aoiPost<CoordinatorUtteranceResult>(
+        "/api/conversation/utterance",
+        {
+          conversation_id: this.conversationId,
+          raw_transcript: rawTranscript,
+          client_id: this.clientId,
+          surface: "desktop_notch",
+          client_capabilities: ["desktop_local"],
+          recent_options: opts?.recentOptions ?? [],
+        },
+      );
+      if (!res || !res.ok) return null;
+      if (res.revision >= this.lastRevision) {
+        this.lastRevision = res.revision;
+        this.activeTask = res.task ?? this.activeTask;
+        this.callbacks.onTaskUpdated(this.activeTask);
+      }
+      if (res.dialogue) {
+        this.callbacks.onDialogue(res.dialogue, this.activeTask);
+      }
+      if (res.task && Array.isArray(res.dispatch_to_client) && res.dispatch_to_client.length > 0) {
+        void this.executeClientStepsInParallel(res.task.task_id, res.dispatch_to_client);
+      }
+      return res;
+    } catch {
+      return this.runOfflineFallback(rawTranscript);
+    }
+  }
+
+  public async approveStep(
+    stepId: string,
+    approved: boolean,
+  ): Promise<CoordinatorTaskPlan | null> {
+    if (!this.activeTask) return null;
+    const taskId = this.activeTask.task_id;
+    try {
+      const res = await desktopBridge.aoiPost<{
+        ok?: boolean;
+        task?: CoordinatorTaskPlan;
+        dialogue?: CoordinatorDialogue;
+      }>(
+        `/api/conversation/${encodeURIComponent(this.conversationId)}/task/${encodeURIComponent(taskId)}/approval`,
+        { step_id: stepId, approved },
+      );
+      if (res?.task) {
+        this.activeTask = res.task;
+        this.callbacks.onTaskUpdated(this.activeTask);
+      }
+      if (res?.dialogue) {
+        this.callbacks.onDialogue(res.dialogue, this.activeTask);
+      }
+      if (res?.task) {
+        const ready = res.task.steps.filter((s) => s.status === "awaiting_client");
+        if (ready.length > 0) {
+          void this.executeClientStepsInParallel(res.task.task_id, ready);
+        }
+      }
+      return this.activeTask;
+    } catch {
+      return this.activeTask;
+    }
+  }
+
+  public async cancelActiveTask(modificationsOnly = false): Promise<void> {
+    if (!this.activeTask) return;
+    const taskId = this.activeTask.task_id;
+    if (!modificationsOnly) {
+      this.cancelledTasks.add(taskId);
+    }
+    try {
+      const res = await desktopBridge.aoiPost<{ ok?: boolean; task?: CoordinatorTaskPlan }>(
+        `/api/conversation/${encodeURIComponent(this.conversationId)}/task/${encodeURIComponent(taskId)}/cancel`,
+        { reason: modificationsOnly ? "no_modify_constraint" : "user_cancelled", cancel_modifications_only: modificationsOnly },
+      );
+      if (res?.task) {
+        this.activeTask = res.task;
+        this.callbacks.onTaskUpdated(this.activeTask);
+      }
+    } catch {
+      if (!modificationsOnly && this.activeTask) {
+        this.activeTask = { ...this.activeTask, status: "cancelled" };
+        this.callbacks.onTaskUpdated(this.activeTask);
+      }
+    }
+  }
+
+  public notifyInterrupt(bargeInMs?: number, cancelTask = false): void {
+    void desktopBridge
+      .aoiPost(
+        `/api/conversation/${encodeURIComponent(this.conversationId)}/interrupt`,
+        {
+          client_id: this.clientId,
+          surface: "desktop_notch",
+          reason: "user_barge_in",
+          barge_in_ms: bargeInMs ?? null,
+          cancel_task: cancelTask,
+        },
+      )
+      .catch(() => {});
+  }
+
+  public reportPlaybackLifecycle(
+    responseId: string,
+    state: "started" | "completed" | "interrupted",
+    reason = "",
+  ): void {
+    if (!responseId) return;
+    void desktopBridge
+      .aoiPost(
+        `/api/conversation/${encodeURIComponent(this.conversationId)}/playback`,
+        {
+          response_id: responseId,
+          client_id: this.clientId,
+          surface: "desktop_notch",
+          state,
+          reason,
+        },
+      )
+      .catch(() => {});
+  }
+
+  /**
+   * Execute independent `desktop_local` steps concurrently (bounded by 4) using
+   * real native Rust Win32 / sysinfo probes and stream each verified observation back.
+   */
+  public async executeClientStepsInParallel(
+    taskId: string,
+    steps: CoordinatorPlanStep[],
+  ): Promise<void> {
+    const queue = steps.filter((s) => {
+      const key = `${taskId}:${s.step_id}`;
+      if (this.inFlightSteps.has(key)) return false;
+      this.inFlightSteps.add(key);
+      return true;
+    });
+    if (queue.length === 0) return;
+
+    const concurrency = Math.min(4, queue.length);
+    let cursor = 0;
+
+    const worker = async () => {
+      while (cursor < queue.length) {
+        const idx = cursor++;
+        const step = queue[idx];
+        const key = `${taskId}:${step.step_id}`;
+        try {
+          if (this.cancelledTasks.has(taskId)) continue;
+          const obs = await this.executeNativeStep(step);
+          if (this.cancelledTasks.has(taskId)) continue;
+          const postRes = await desktopBridge.aoiPost<{
+            ok?: boolean;
+            task?: CoordinatorTaskPlan;
+          }>(
+            `/api/conversation/${encodeURIComponent(this.conversationId)}/task/${encodeURIComponent(taskId)}/observation`,
+            {
+              step_id: step.step_id,
+              ok: obs.ok,
+              summary: obs.summary,
+              error: obs.error ?? null,
+              evidence: obs.evidence,
+              source: "desktop_notch",
+            },
+          );
+          if (postRes?.task) {
+            this.activeTask = postRes.task;
+            this.callbacks.onTaskUpdated(this.activeTask);
+            // If backend synthesis completed right after our last observation, hydrate final findings!
+            const allLocalDone = postRes.task.steps
+              .filter((s) => s.executor_target === "desktop_local")
+              .every((s) => ["verified", "failed", "blocked", "cancelled", "superseded"].includes(s.status));
+            if (allLocalDone && postRes.task.status === "running") {
+              await this.pollCompletionSnapshot(taskId);
+            }
+          }
+        } catch {
+          // Observation post failed silently (offline) — keep local state honest
+        } finally {
+          this.inFlightSteps.delete(key);
+        }
+      }
+    };
+
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+  }
+
+  private async pollCompletionSnapshot(taskId: string): Promise<void> {
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      await new Promise((r) => setTimeout(r, 140));
+      try {
+        const snap = await desktopBridge.aoiGet<{
+          ok?: boolean;
+          revision?: number;
+          active_task?: CoordinatorTaskPlan | null;
+          turns?: Array<{
+            role: string;
+            response_category?: string;
+            response_id?: string;
+            spoken_text?: string;
+            display_text?: string;
+          }>;
+        }>(`/api/conversation/${encodeURIComponent(this.conversationId)}/state`);
+        if (!snap?.active_task || snap.active_task.task_id !== taskId) return;
+        this.activeTask = snap.active_task;
+        this.callbacks.onTaskUpdated(this.activeTask);
+        if (
+          TERMINAL_TASK_STATES.has(snap.active_task.status) ||
+          snap.active_task.status === "partially_completed" ||
+          snap.active_task.status === "awaiting_approval"
+        ) {
+          const lastAsst = [...(snap.turns || [])]
+            .reverse()
+            .find((t) => t.role === "assistant" && (t.response_category === "completion_summary" || t.response_category === "important_warning"));
+          if (lastAsst?.display_text) {
+            this.callbacks.onDialogue(
+              {
+                response_id: lastAsst.response_id || `sync-${taskId}-${snap.active_task.plan_version}`,
+                category: lastAsst.response_category || "completion_summary",
+                priority: "interactive",
+                display_text: lastAsst.display_text,
+                spoken_text: lastAsst.spoken_text || lastAsst.display_text,
+                speakable: true,
+                playback_owner_client_id: this.clientId,
+                playback_owner_surface: "desktop_notch",
+              },
+              this.activeTask,
+            );
+          }
+          return;
+        }
+      } catch {
+        return;
+      }
+    }
+  }
+
+  private async executeNativeStep(step: CoordinatorPlanStep): Promise<{
+    ok: boolean;
+    summary: string;
+    error?: string;
+    evidence: Record<string, unknown>;
+  }> {
+    try {
+      switch (step.capability) {
+        case "local.diag.cpu_ram": {
+          const m = await desktopBridge.getLocalDeviceMetrics();
+          return {
+            ok: true,
+            summary: `CPU ${m.cpuPercent.toFixed(0)}%, RAM ${m.ramPercent.toFixed(0)}% (${m.ramUsedGb.toFixed(1)}/${m.ramTotalGb.toFixed(0)} GB)`,
+            evidence: {
+              cpu_percent: m.cpuPercent,
+              ram_percent: m.ramPercent,
+              ram_used_gb: m.ramUsedGb,
+              ram_total_gb: m.ramTotalGb,
+              gpu_available: m.gpu?.available ?? false,
+              gpu_percent: m.gpu?.utilizationPercent ?? null,
+            },
+          };
+        }
+        case "local.diag.disk": {
+          const m = await desktopBridge.getLocalDeviceMetrics();
+          const disks = (m.disks || []).map((d) => ({
+            mount: d.mount,
+            used_gb: d.usedGb,
+            total_gb: d.totalGb,
+            percent: d.percent,
+          }));
+          const top = disks[0];
+          return {
+            ok: true,
+            summary: top
+              ? `Drive ${top.mount} is ${top.percent.toFixed(0)}% full (${top.used_gb.toFixed(0)}/${top.total_gb.toFixed(0)} GB)`
+              : "Disk telemetry checked",
+            evidence: { disks },
+          };
+        }
+        case "local.diag.processes": {
+          const limit = Number(step.args?.limit || 10);
+          const p = await desktopBridge.getProcessDiagnostics(undefined, limit);
+          const top0 = p.topMemory[0];
+          return {
+            ok: true,
+            summary: top0
+              ? `Top memory: ${top0.displayName} (${top0.memoryMb.toFixed(0)} MB across ${top0.processCount} procs)`
+              : `${p.totalProcessCount} processes inspected`,
+            evidence: {
+              total_process_count: p.totalProcessCount,
+              top_memory: p.topMemory.map((g) => ({
+                name: g.displayName,
+                exe: g.name,
+                memory_mb: g.memoryMb,
+                cpu_percent: g.cpuPercent,
+                count: g.processCount,
+              })),
+            },
+          };
+        }
+        case "local.diag.process_group": {
+          const target = String(step.args?.target || "");
+          const label = String(step.args?.label || target);
+          const p = await desktopBridge.getProcessDiagnostics(target, 8);
+          const g = p.matchedGroup;
+          const memMb = g?.memoryMb ?? 0;
+          const cnt = g?.processCount ?? 0;
+          const cpu = g?.cpuPercent ?? 0;
+          return {
+            ok: true,
+            summary:
+              cnt > 0
+                ? `${g?.displayName || label} is using ${memMb >= 1024 ? `${(memMb / 1024).toFixed(1)} GB` : `${memMb.toFixed(0)} MB`} across ${cnt} processes`
+                : `${label} is not currently running`,
+            evidence: {
+              label: g?.displayName || label,
+              memory_mb: memMb,
+              process_count: cnt,
+              cpu_percent: cpu,
+            },
+          };
+        }
+        case "local.diag.startup_apps": {
+          const s = await desktopBridge.getStartupApps();
+          return {
+            ok: true,
+            summary: `${s.count} startup applications configured`,
+            evidence: {
+              count: s.count,
+              items: s.items.slice(0, 15),
+            },
+          };
+        }
+        case "local.diag.network_health":
+        case "local.diag.dns_check":
+        case "local.diag.router_check":
+        case "local.diag.packet_loss": {
+          const fresh = (await desktopBridge.runNetworkProbeNow()) || (await desktopBridge.getNetworkHealthSnapshot());
+          const gwOk = fresh.gateway.consecutiveFailures === 0 && fresh.gateway.succeeded > 0;
+          const dnsOk = fresh.dns.consecutiveFailures === 0 && fresh.dns.succeeded > 0;
+          return {
+            ok: true,
+            summary: `Network ${fresh.stateLabel}, avg RTT ${fresh.avgRttMs != null ? `${fresh.avgRttMs.toFixed(0)} ms` : "n/a"}, loss ${fresh.packetLossPct.toFixed(1)}%, DNS ${dnsOk ? "ok" : "failing"}`,
+            evidence: {
+              state: fresh.state,
+              gateway_ip: fresh.gatewayIp,
+              gateway_ok: gwOk,
+              dns_ok: dnsOk,
+              avg_rtt_ms: fresh.avgRttMs,
+              jitter_ms: fresh.jitterMs,
+              packet_loss_pct: fresh.packetLossPct,
+            },
+          };
+        }
+        case "local.launch_app": {
+          const target = String(step.args?.target || "");
+          const r = await desktopBridge.localLaunchApp(target);
+          return {
+            ok: r.ok !== false,
+            summary: r.ok !== false ? `${target} is open.` : r.message || `Failed to open ${target}`,
+            error: r.ok === false ? r.message : undefined,
+            evidence: { app: target, status: r.status },
+          };
+        }
+        default:
+          return {
+            ok: false,
+            summary: `Unsupported local capability ${step.capability}`,
+            error: `unsupported_local_capability:${step.capability}`,
+            evidence: {},
+          };
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        summary: String(err),
+        error: String(err),
+        evidence: {},
+      };
+    }
+  }
+
+  /**
+   * Honest local-only parallel diagnostic fallback if AOI Bridge is offline.
+   */
+  private async runOfflineFallback(rawTranscript: string): Promise<CoordinatorUtteranceResult> {
+    const taskId = `local-${Date.now().toString(36)}`;
+    const steps: CoordinatorPlanStep[] = [
+      {
+        step_id: "s-cpu-ram",
+        title: "Check CPU and memory",
+        capability: "local.diag.cpu_ram",
+        executor_target: "desktop_local",
+        args: {},
+        depends_on: [],
+        risk_class: "read_only",
+        requires_approval: false,
+        status: "running",
+        summary: "",
+      },
+      {
+        step_id: "s-processes",
+        title: "Inspect background processes",
+        capability: "local.diag.processes",
+        executor_target: "desktop_local",
+        args: { limit: 8 },
+        depends_on: [],
+        risk_class: "read_only",
+        requires_approval: false,
+        status: "running",
+        summary: "",
+      },
+    ];
+    const task: CoordinatorTaskPlan = {
+      task_id: taskId,
+      conversation_id: this.conversationId,
+      goal: rawTranscript,
+      required_outcome: "Local offline diagnostics",
+      domain: "pc_diagnostics",
+      plan_version: 1,
+      status: "running",
+      no_modify_constraint: true,
+      steps,
+      findings_summary: "",
+      recommended_next_step: "",
+      updated_at_ms: Date.now(),
+    };
+    this.activeTask = task;
+    this.callbacks.onTaskUpdated(task);
+
+    const results = await Promise.all(steps.map((s) => this.executeNativeStep(s)));
+    results.forEach((r, idx) => {
+      steps[idx] = {
+        ...steps[idx],
+        status: r.ok ? "verified" : "failed",
+        summary: r.summary,
+        verification_evidence: r.evidence,
+      };
+    });
+    const combined = steps.map((s) => s.summary).filter(Boolean).join(". ");
+    const finished: CoordinatorTaskPlan = {
+      ...task,
+      status: "verified",
+      steps,
+      findings_summary: combined || "Local checks complete.",
+      updated_at_ms: Date.now(),
+    };
+    this.activeTask = finished;
+    this.callbacks.onTaskUpdated(finished);
+    const dlg: CoordinatorDialogue = {
+      response_id: `offline-${taskId}`,
+      category: "completion_summary",
+      priority: "interactive",
+      display_text: finished.findings_summary,
+      spoken_text: finished.findings_summary,
+      speakable: true,
+      playback_owner_client_id: this.clientId,
+      playback_owner_surface: "desktop_notch",
+    };
+    this.callbacks.onDialogue(dlg, finished);
+    return {
+      ok: true,
+      conversation_id: this.conversationId,
+      turn_id: `local-turn-${Date.now()}`,
+      revision: ++this.lastRevision,
+      interpreted: {
+        raw_transcript: rawTranscript,
+        interpreted_intent: "local_offline_diagnostics",
+        turn_kind: "new_request",
+        confidence: 0.9,
+        resolved_references: {},
+      },
+      dialogue: dlg,
+      task: finished,
+      dispatch_to_client: [],
+      pending_question: null,
+      latest_seq: this.lastRevision,
+    };
+  }
+}

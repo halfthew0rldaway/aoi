@@ -17,6 +17,7 @@ import type {
   FridayVoiceControls,
   VoiceLanguage,
 } from "@/components/chat/useFridayVoice";
+import { useConversationSync } from "@/components/chat/useConversationSync";
 import { Badge } from "@/components/ui/badge";
 import {
   OrbComposing,
@@ -59,6 +60,19 @@ export function VoiceSessionOverlay({
 }: VoiceSessionOverlayProps) {
   const reducedMotion = usePrefersReducedMotion();
   const [fallbackDraft, setFallbackDraft] = React.useState("");
+  const convSync = useConversationSync({
+    enabled: open,
+    onSpokenDialogue: (dlg) => {
+      if (voice.autoSpeak && dlg.spoken_text) {
+        if (dlg.preempt_progress) {
+          voice.stopSpeaking("preempted");
+        }
+        voice.speak(dlg.spoken_text, undefined, {
+          responseId: dlg.response_id,
+        });
+      }
+    },
+  });
 
   React.useEffect(() => {
     if (!open) return;
@@ -118,7 +132,9 @@ export function VoiceSessionOverlay({
       return;
     }
     if (phase === "speaking") {
-      voice.stopSpeaking();
+      const t0 = performance.now();
+      voice.stopSpeaking("barge_in");
+      convSync.notifyInterrupt(Math.round((performance.now() - t0) * 100) / 100);
       if (voice.sttSupported) {
         void voice.startListening();
       }
@@ -357,6 +373,95 @@ export function VoiceSessionOverlay({
             <p className="text-xs text-[var(--text-muted)]">
               You: {lastUserText}
             </p>
+          )}
+
+          {convSync.activeTask && (
+            <div className="mx-auto mt-3 max-w-lg rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)]/90 p-3 text-left">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="truncate font-medium text-[var(--text-primary)]">
+                  {convSync.activeTask.goal}
+                </span>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <span className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                    v{convSync.activeTask.plan_version} · {convSync.activeTask.status}
+                  </span>
+                  {convSync.activeTask.no_modify_constraint && (
+                    <span className="rounded bg-[var(--accent-muted)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--accent-soft)]">
+                      Read-only
+                    </span>
+                  )}
+                  {!convSync.playbackOwnedByWeb && (
+                    <button
+                      type="button"
+                      onClick={() => void convSync.claimWebPlayback()}
+                      className="rounded border border-[var(--border-default)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                    >
+                      Speak on Web
+                    </button>
+                  )}
+                </div>
+              </div>
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {convSync.activeTask.steps.map((step) => (
+                  <span
+                    key={step.step_id}
+                    title={step.summary || step.error || step.title}
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px]",
+                      step.status === "verified"
+                        ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
+                        : step.status === "running" || step.status === "awaiting_client"
+                          ? "border-[var(--accent-signal)]/40 bg-[var(--accent-muted)] text-[var(--accent-soft)]"
+                          : step.status === "awaiting_approval"
+                            ? "border-amber-400/50 bg-amber-500/10 text-amber-200"
+                            : step.status === "failed" || step.status === "blocked"
+                              ? "border-rose-500/40 bg-rose-500/10 text-rose-300"
+                              : "border-[var(--border-subtle)] bg-[var(--surface-2)] text-[var(--text-muted)]",
+                    )}
+                  >
+                    {step.status === "verified"
+                      ? "✓"
+                      : step.status === "running" || step.status === "awaiting_client"
+                        ? "…"
+                        : step.status === "awaiting_approval"
+                          ? "!"
+                          : step.status === "failed"
+                            ? "✕"
+                            : "·"}{" "}
+                    {step.title}
+                  </span>
+                ))}
+              </div>
+              {convSync.activeTask.findings_summary && (
+                <p className="mt-2 text-xs leading-relaxed text-[var(--text-secondary)]">
+                  {convSync.activeTask.findings_summary}
+                </p>
+              )}
+              {convSync.activeTask.steps.some((s) => s.status === "awaiting_approval") && (
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {convSync.activeTask.steps
+                    .filter((s) => s.status === "awaiting_approval")
+                    .map((step) => (
+                      <React.Fragment key={step.step_id}>
+                        <button
+                          type="button"
+                          onClick={() => void convSync.approveStep(step.step_id, true)}
+                          className="rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/25"
+                        >
+                          Approve: {step.title}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void convSync.approveStep(step.step_id, false)}
+                          className="rounded-md border border-rose-500/40 bg-rose-500/15 px-2.5 py-1 text-[11px] font-medium text-rose-200 hover:bg-rose-500/25"
+                        >
+                          Skip
+                        </button>
+                      </React.Fragment>
+                    ))}
+                </div>
+              )}
+            </div>
           )}
 
           {voice.voiceError && (

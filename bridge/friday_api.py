@@ -16,7 +16,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from api import (
-    routes_artifacts, routes_awareness, routes_beam, routes_bugbounty, routes_chat, routes_control, routes_core, routes_google,
+    routes_artifacts, routes_awareness, routes_beam, routes_bugbounty, routes_chat, routes_control, routes_conversation, routes_core, routes_google,
     routes_hub, routes_intel, routes_learning, routes_living_os, routes_mesh, routes_miniskydive, routes_ops,
     routes_personal_os, routes_reminders, routes_telegram_intel, routes_vault, routes_web,
 )
@@ -216,7 +216,7 @@ def create_app(
         )
 
     for module in (
-        routes_artifacts, routes_awareness, routes_beam, routes_bugbounty, routes_chat, routes_control, routes_core, routes_google,
+        routes_artifacts, routes_awareness, routes_beam, routes_bugbounty, routes_chat, routes_control, routes_conversation, routes_core, routes_google,
         routes_hub, routes_intel, routes_ops, routes_learning, routes_living_os, routes_mesh, routes_miniskydive,
         routes_reminders, routes_telegram_intel, routes_vault, routes_web, routes_personal_os,
     ):

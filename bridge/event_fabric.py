@@ -62,6 +62,25 @@ ALLOWED_EVENT_TYPES = frozenset(
         "notification.missed_acknowledged",
         "digest.weekly.generated",
         "system.health.changed",
+        # Friday 3.0 — Real-Time Conversational Intelligence, Planning & Execution
+        "audio.partial_transcript",
+        "audio.final_transcript",
+        "conversation.intent_detected",
+        "conversation.correction_received",
+        "conversation.followup_received",
+        "conversation.question_required",
+        "plan.created",
+        "plan.updated",
+        "task.started",
+        "task.progress",
+        "task.failed",
+        "task.cancelled",
+        "task.superseded",
+        "observation.received",
+        "dialogue.response_ready",
+        "voice.playback_started",
+        "voice.playback_interrupted",
+        "voice.playback_completed",
     }
 )
 

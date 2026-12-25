@@ -43,6 +43,11 @@ import {
   type NotchInteractionState,
   type SpeculativeAction,
 } from "./miniskydiveAdapter";
+import {
+  DesktopConversationClient,
+  type CoordinatorDialogue,
+  type CoordinatorTaskPlan,
+} from "./conversationClient";
 import type { DesktopSettings, FridayExpression } from "../types";
 
 export { encodePcm16Wav };
@@ -116,6 +121,7 @@ export interface VoiceSnapshot {
   voiceProvider: "gemini";
   voiceName: "Aoede";
   diagnostics: LiveAudioDiagnostics | null;
+  activeTask: CoordinatorTaskPlan | null;
 }
 
 export function createInitialVoiceSnapshot(): VoiceSnapshot {
@@ -154,6 +160,7 @@ export function createInitialVoiceSnapshot(): VoiceSnapshot {
     voiceProvider: "gemini",
     voiceName: "Aoede",
     diagnostics: null,
+    activeTask: null,
   };
 }
 
@@ -344,6 +351,7 @@ export class FridayVoiceController {
     text: string;
     responseId: string;
     clock: VoiceTurnClock | null;
+    priority?: "interactive" | "background";
   }> = [];
   private ttsPlaying = false;
   private currentAudio: HTMLAudioElement | null = null;
@@ -372,6 +380,7 @@ export class FridayVoiceController {
   private lastPrivacyReasonSent = "";
   private miniSkydiveFlags: MiniSkydiveDesktopFlags = { ...DEFAULT_MINISKYDIVE_FLAGS };
   private speculativeCoord = new SpeculativeTurnCoordinator();
+  private conversationClient!: DesktopConversationClient;
 
   public setMiniSkydiveFlags(patch: Partial<MiniSkydiveDesktopFlags>): void {
     this.miniSkydiveFlags = { ...this.miniSkydiveFlags, ...patch };
@@ -457,8 +466,106 @@ export class FridayVoiceController {
     this.settings = settings;
     this.voiceMode = normalizeVoiceMode(settings.voiceMode);
     this.snapshot = { ...this.snapshot, voiceMode: this.voiceMode };
+    this.conversationClient = new DesktopConversationClient(
+      this.desktopClientId,
+      this.activeThreadId || "desktop-voice",
+      {
+        onTaskUpdated: (task) => this.handleCoordinatorTaskUpdate(task),
+        onDialogue: (dlg, task) => this.handleCoordinatorDialogue(dlg, task),
+      },
+    );
     this.bindChatStream();
     void this.refreshContextualApps();
+  }
+
+  public approveCoordinatorStep(stepId: string, approved: boolean): void {
+    void this.conversationClient.approveStep(stepId, approved);
+  }
+
+  public cancelCoordinatorTask(modificationsOnly = false): void {
+    void this.conversationClient.cancelActiveTask(modificationsOnly);
+  }
+
+  private mapCoordinatorSteps(task: CoordinatorTaskPlan): ActionStepFeedback[] {
+    return task.steps.map((s) => ({
+      label: s.title,
+      status:
+        s.status === "verified"
+          ? "done"
+          : s.status === "running" || s.status === "started" || s.status === "awaiting_client"
+            ? "running"
+            : s.status === "failed" || s.status === "blocked"
+              ? "failed"
+              : s.status === "cancelled" || s.status === "superseded"
+                ? "skipped"
+                : "pending",
+      detail: s.summary || s.error || undefined,
+    }));
+  }
+
+  private handleCoordinatorTaskUpdate(task: CoordinatorTaskPlan | null): void {
+    if (!task) {
+      this.emit({ activeTask: null });
+      return;
+    }
+    const awaiting = task.steps.some((s) => s.status === "awaiting_approval");
+    const verified = task.status === "verified";
+    const running = task.status === "running" || task.status === "started" || task.status === "planned";
+    const nextState: VoiceState = awaiting
+      ? "awaiting_confirmation"
+      : verified
+        ? "completed"
+        : task.status === "failed"
+          ? "error"
+          : task.status === "cancelled"
+            ? "cancelled"
+            : running
+              ? this.snapshot.state === "listening" || this.snapshot.state === "speech_detected" || this.snapshot.state === "speaking"
+                ? this.snapshot.state
+                : "executing"
+              : this.snapshot.state;
+    this.emit({
+      state: nextState,
+      activeTask: task,
+      action: {
+        intent: `coordinator.${task.domain}`,
+        actionLabel: awaiting
+          ? `Approval needed (v${task.plan_version})`
+          : verified
+            ? `Verified · ${task.goal.slice(0, 44)}`
+            : `${task.goal.slice(0, 40)} · v${task.plan_version}`,
+        capability: `coordinator.${task.domain}`,
+        verified,
+        pendingConfirmation: awaiting,
+        steps: this.mapCoordinatorSteps(task),
+      },
+    });
+  }
+
+  private handleCoordinatorDialogue(
+    dlg: CoordinatorDialogue,
+    task: CoordinatorTaskPlan | null,
+  ): void {
+    if (dlg.preempt_progress) {
+      this.ttsQueue = this.ttsQueue.filter((item) => item.priority !== "background");
+    }
+    const patch: Partial<VoiceSnapshot> = {
+      responseText: dlg.display_text,
+      activeTask: task ?? this.snapshot.activeTask,
+    };
+    if (dlg.category === "clarification_question") {
+      patch.state = "clarifying";
+      patch.clarificationReason = dlg.display_text;
+    } else if (dlg.category === "completion_summary") {
+      patch.state = "completed";
+    }
+    this.emit(patch);
+
+    const ownedByUs =
+      !dlg.playback_owner_client_id || dlg.playback_owner_client_id === this.desktopClientId;
+    if (ownedByUs && this.settings.voiceAutoSpeak !== false && dlg.speakable && dlg.spoken_text) {
+      this.enqueueSpeak(dlg.spoken_text, this.generation, dlg.response_id, dlg.priority);
+    }
   }
 
   public updateSettings(next: DesktopSettings): void {
@@ -767,8 +874,11 @@ export class FridayVoiceController {
 
   /**
    * Instant barge-in / interruption: stops TTS, active LLM stream & mic cleanly in < 50ms.
+   * Preserves active Friday 3.0 background diagnostic/planning tasks so the user can add
+   * requirements, ask interim questions, or redirect without restarting completed checks!
    */
   public interrupt(relisten = false): void {
+    const t0 = performance.now();
     this.generation += 1;
     this.clearIdleReturnTimer();
     this.streamGuard?.cancel("interrupted");
@@ -782,7 +892,11 @@ export class FridayVoiceController {
     }
     this.activeReqId = null;
     this.partialInFlight = false;
-    this.stopTtsPlayback();
+    this.stopTtsPlayback("barge_in");
+    const bargeInMs = Math.round((performance.now() - t0) * 100) / 100;
+    if (this.settings.aoiBaseUrl && this.conversationClient.hasLiveTask()) {
+      this.conversationClient.notifyInterrupt(bargeInMs, false);
+    }
     this.finalizeTurnClock("cancelled");
     this.stopCaptureHardware();
     if (relisten) {
@@ -834,6 +948,9 @@ export class FridayVoiceController {
     this.streamGuard?.cancel(_source);
     this.streamGuard = null;
     this.speculativeCoord.interrupt();
+    if (this.conversationClient.hasLiveTask() || this.conversationClient.hasPendingApproval()) {
+      void this.conversationClient.cancelActiveTask(false);
+    }
     if (this.miniSkydiveFlags.enabled && this.settings.aoiBaseUrl) {
       void desktopBridge.aoiPost("/api/integrations/miniskydive/emergency-stop", {}).catch(() => {});
     }
@@ -1323,6 +1440,26 @@ export class FridayVoiceController {
     const t0 = performance.now();
     this.turnAbort = new AbortController();
     this.emit({ state: "understanding", errorText: null, clarificationReason: null });
+
+    // ── Friday 3.0 Coordinated Multi-Step Planning, Parallel Diagnostics & Live Follow-ups ─
+    if (!this.pendingConfirmationToken && this.conversationClient.shouldHandle(text)) {
+      if (this.activeThreadId) {
+        this.conversationClient.setConversationId(this.activeThreadId);
+      }
+      const coordRes = await this.conversationClient.submitUtterance(text, {
+        bridgeConfigured: Boolean(this.settings.aoiBaseUrl),
+      });
+      if (coordRes && myGen === this.generation) {
+        this.lastTurnWasConversational = true;
+        if (this.turnClock) {
+          this.turnClock.mark("intentDecision");
+          this.turnClock.mark("firstVisibleResponse");
+        }
+        this.emit({ lastLatencyMs: Math.round(performance.now() - t0) });
+        return;
+      }
+    }
+
     const decision = evaluateVoiceDecision({
       text,
       voiceMode: this.voiceMode,
@@ -2184,7 +2321,12 @@ export class FridayVoiceController {
     }
   }
 
-  private enqueueSpeak(sentence: string, gen: number, responseIdOverride?: string): void {
+  private enqueueSpeak(
+    sentence: string,
+    gen: number,
+    responseIdOverride?: string,
+    priority: "interactive" | "background" = "interactive",
+  ): void {
     const clean = normalizeForSpeech(sentence);
     if (!clean || gen !== this.generation) return;
     const clock = this.turnClock;
@@ -2194,7 +2336,11 @@ export class FridayVoiceController {
       responseIdOverride ||
       `${this.activeReqId || `desktop-${gen}`}-s${this.ttsQueue.length + 1}`;
     this.emit({ ttsError: null, canRetryTts: false });
-    this.ttsQueue.push({ gen, text: clean, responseId, clock });
+    if (priority === "interactive") {
+      // Preempt queued low-priority background narration when an interactive answer arrives
+      this.ttsQueue = this.ttsQueue.filter((item) => item.priority !== "background");
+    }
+    this.ttsQueue.push({ gen, text: clean, responseId, clock, priority });
     if (!this.ttsPlaying) {
       void this.pumpTtsQueue();
     }

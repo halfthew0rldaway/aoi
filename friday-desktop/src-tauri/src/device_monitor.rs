@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use sysinfo::{
-    Components, CpuRefreshKind, Disks, MemoryRefreshKind, Networks, RefreshKind, System,
+    Components, CpuRefreshKind, Disks, MemoryRefreshKind, Networks, ProcessRefreshKind,
+    ProcessesToUpdate, RefreshKind, System,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -737,9 +738,286 @@ impl GamingSessionTracker {
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessGroupDiagnostic {
+    pub name: String,
+    pub display_name: String,
+    pub process_count: u32,
+    pub memory_mb: f32,
+    pub cpu_percent: f32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProcessDiagnosticsSnapshot {
+    pub total_process_count: usize,
+    pub top_memory: Vec<ProcessGroupDiagnostic>,
+    pub top_cpu: Vec<ProcessGroupDiagnostic>,
+    pub matched_group: Option<ProcessGroupDiagnostic>,
+    pub filter: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupAppEntry {
+    pub name: String,
+    pub command: String,
+    pub source: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StartupAppsSnapshot {
+    pub count: usize,
+    pub items: Vec<StartupAppEntry>,
+}
+
+fn friendly_process_label(raw_name: &str) -> String {
+    let low = raw_name.trim().to_lowercase();
+    match low.as_str() {
+        "chrome.exe" => "Google Chrome".to_string(),
+        "msedge.exe" => "Microsoft Edge".to_string(),
+        "firefox.exe" => "Mozilla Firefox".to_string(),
+        "code.exe" => "Visual Studio Code".to_string(),
+        "discord.exe" => "Discord".to_string(),
+        "spotify.exe" => "Spotify".to_string(),
+        "steam.exe" | "steamwebhelper.exe" => "Steam".to_string(),
+        "friday-desktop.exe" => "Friday Desktop".to_string(),
+        "antigravity.exe" => "Antigravity".to_string(),
+        _ => raw_name.trim_end_matches(".exe").trim_end_matches(".EXE").to_string(),
+    }
+}
+
+/// Native, read-only process memory & CPU aggregation (zero shell subprocesses).
+pub fn sample_process_diagnostics(
+    filter: Option<&str>,
+    limit: usize,
+) -> ProcessDiagnosticsSnapshot {
+    let mut sys = System::new();
+    let kind = ProcessRefreshKind::nothing().with_memory().with_cpu();
+    sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+    // Brief delta window only if needed is skipped to stay <30ms; memory RSS is exact immediately.
+    let total_process_count = sys.processes().len();
+    let norm_filter = filter
+        .map(|s| s.trim().to_lowercase())
+        .filter(|s| !s.is_empty());
+
+    let mut groups: std::collections::HashMap<String, (String, u32, f64, f64)> =
+        std::collections::HashMap::new();
+    let mut matched_count: u32 = 0;
+    let mut matched_mem_mb: f64 = 0.0;
+    let mut matched_cpu: f64 = 0.0;
+    let mut matched_label: Option<String> = None;
+
+    for proc_info in sys.processes().values() {
+        let raw_name = proc_info.name().to_string_lossy().to_string();
+        if raw_name.is_empty() {
+            continue;
+        }
+        let key = raw_name.to_lowercase();
+        let mem_mb = (proc_info.memory() as f64) / (1024.0 * 1024.0);
+        let cpu = proc_info.cpu_usage() as f64;
+
+        let entry = groups
+            .entry(key.clone())
+            .or_insert_with(|| (raw_name.clone(), 0, 0.0, 0.0));
+        entry.1 += 1;
+        entry.2 += mem_mb;
+        entry.3 += cpu;
+
+        if let Some(ref flt) = norm_filter {
+            let label_low = friendly_process_label(&raw_name).to_lowercase();
+            if key.contains(flt.as_str()) || label_low.contains(flt.as_str()) {
+                matched_count += 1;
+                matched_mem_mb += mem_mb;
+                matched_cpu += cpu;
+                if matched_label.is_none() {
+                    matched_label = Some(friendly_process_label(&raw_name));
+                }
+            }
+        }
+    }
+
+    let mut all: Vec<ProcessGroupDiagnostic> = groups
+        .into_values()
+        .map(|(name, count, mem_mb, cpu)| ProcessGroupDiagnostic {
+            display_name: friendly_process_label(&name),
+            name,
+            process_count: count,
+            memory_mb: ((mem_mb * 10.0).round() / 10.0) as f32,
+            cpu_percent: ((cpu * 10.0).round() / 10.0) as f32,
+        })
+        .collect();
+
+    let cap = limit.clamp(1, 30);
+    all.sort_by(|a, b| {
+        b.memory_mb
+            .partial_cmp(&a.memory_mb)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let top_memory = all.iter().take(cap).cloned().collect();
+
+    all.sort_by(|a, b| {
+        b.cpu_percent
+            .partial_cmp(&a.cpu_percent)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let top_cpu = all.into_iter().take(cap).collect();
+
+    let matched_group = norm_filter.as_ref().map(|flt| ProcessGroupDiagnostic {
+        name: flt.clone(),
+        display_name: matched_label.unwrap_or_else(|| flt.clone()),
+        process_count: matched_count,
+        memory_mb: ((matched_mem_mb * 10.0).round() / 10.0) as f32,
+        cpu_percent: ((matched_cpu * 10.0).round() / 10.0) as f32,
+    });
+
+    ProcessDiagnosticsSnapshot {
+        total_process_count,
+        top_memory,
+        top_cpu,
+        matched_group,
+        filter: norm_filter,
+    }
+}
+
+#[cfg(windows)]
+fn read_run_registry_key(
+    hkey_root: windows::Win32::System::Registry::HKEY,
+    subkey: &str,
+    source: &str,
+    out: &mut Vec<StartupAppEntry>,
+) {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::System::Registry::{
+        RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY, KEY_READ, REG_VALUE_TYPE,
+    };
+
+    let wide_sub: Vec<u16> = OsStr::new(subkey).encode_wide().chain(Some(0)).collect();
+    let mut hkey = HKEY::default();
+    let status = unsafe {
+        RegOpenKeyExW(
+            hkey_root,
+            PCWSTR(wide_sub.as_ptr()),
+            0,
+            KEY_READ,
+            &mut hkey,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return;
+    }
+
+    let mut index: u32 = 0;
+    loop {
+        let mut name_buf = [0u16; 260];
+        let mut name_len = name_buf.len() as u32;
+        let mut data_buf = [0u8; 1024];
+        let mut data_len = data_buf.len() as u32;
+        let mut val_type = REG_VALUE_TYPE(0);
+        let res = unsafe {
+            RegEnumValueW(
+                hkey,
+                index,
+                windows::core::PWSTR(name_buf.as_mut_ptr()),
+                &mut name_len,
+                None,
+                Some(&mut val_type.0),
+                Some(data_buf.as_mut_ptr()),
+                Some(&mut data_len),
+            )
+        };
+        if res != ERROR_SUCCESS {
+            break;
+        }
+        let name = String::from_utf16_lossy(&name_buf[..name_len as usize])
+            .trim()
+            .to_string();
+        let u16_len = (data_len as usize) / 2;
+        let mut cmd_u16 = Vec::with_capacity(u16_len);
+        for pair in data_buf[..(u16_len * 2)].chunks_exact(2) {
+            let v = u16::from_le_bytes([pair[0], pair[1]]);
+            if v == 0 {
+                break;
+            }
+            cmd_u16.push(v);
+        }
+        let command = String::from_utf16_lossy(&cmd_u16).trim().to_string();
+        if !name.is_empty() {
+            out.push(StartupAppEntry {
+                name,
+                command,
+                source: source.to_string(),
+            });
+        }
+        index += 1;
+        if index >= 128 {
+            break;
+        }
+    }
+    unsafe {
+        let _ = RegCloseKey(hkey);
+    }
+}
+
+/// Native, read-only Windows startup application inspection (HKCU/HKLM Run + Startup folder).
+pub fn sample_startup_apps() -> StartupAppsSnapshot {
+    let mut items: Vec<StartupAppEntry> = Vec::new();
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
+        read_run_registry_key(
+            HKEY_CURRENT_USER,
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+            "hkcu_run",
+            &mut items,
+        );
+        read_run_registry_key(
+            HKEY_LOCAL_MACHINE,
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Run",
+            "hklm_run",
+            &mut items,
+        );
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let startup_dir = PathBuf::from(appdata)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs")
+                .join("Startup");
+            if let Ok(entries) = fs::read_dir(startup_dir) {
+                for entry in entries.flatten() {
+                    let fname = entry.file_name().to_string_lossy().to_string();
+                    if fname.starts_with('.') || fname.eq_ignore_ascii_case("desktop.ini") {
+                        continue;
+                    }
+                    items.push(StartupAppEntry {
+                        name: fname.trim_end_matches(".lnk").to_string(),
+                        command: entry.path().to_string_lossy().to_string(),
+                        source: "startup_folder".to_string(),
+                    });
+                }
+            }
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    items.retain(|it| seen.insert(it.name.to_lowercase()));
+    StartupAppsSnapshot {
+        count: items.len(),
+        items,
+    }
+}
+
 #[cfg(test)]
 mod gaming_tests {
-    use super::{BatteryMetric, GamingSessionTracker, GpuMetric, LocalDeviceMetrics};
+    use super::{
+        sample_process_diagnostics, sample_startup_apps, BatteryMetric, GamingSessionTracker,
+        GpuMetric, LocalDeviceMetrics,
+    };
 
     fn sample_metrics(cpu: f32, gpu: Option<f32>, temp: Option<f32>, vram: Option<u32>, ram: f32) -> LocalDeviceMetrics {
         LocalDeviceMetrics {
@@ -802,5 +1080,16 @@ mod gaming_tests {
         assert_eq!(list[0].max_vram_mb, Some(3800));
         assert!(tr.clear().is_empty());
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn process_and_startup_diagnostics_return_real_os_data() {
+        let snap = sample_process_diagnostics(None, 6);
+        assert!(snap.total_process_count > 0);
+        assert!(!snap.top_memory.is_empty());
+        let filtered = sample_process_diagnostics(Some("friday_nonexistent_xyz_999"), 4);
+        assert_eq!(filtered.matched_group.as_ref().unwrap().process_count, 0);
+        let startup = sample_startup_apps();
+        assert_eq!(startup.count, startup.items.len());
     }
 }

@@ -3702,4 +3702,152 @@ export const nexusApi = {
   deleteSavedReminderView(viewId: string): Promise<{ ok: boolean; deleted: boolean }> {
     return requestJson(`/api/reminders/saved-views/${encodeURIComponent(viewId)}`, { method: "DELETE" }, true);
   },
+
+  // ── Friday 3.0 Authoritative Conversation Coordinator & Multi-Client Sync ─
+  fetchActiveConversation(signal?: AbortSignal): Promise<{ ok: boolean } & ConversationSnapshot> {
+    return requestJson("/api/conversation/active", { signal }, true);
+  },
+
+  fetchConversationState(
+    conversationId: string,
+    signal?: AbortSignal,
+  ): Promise<{ ok: boolean } & ConversationSnapshot> {
+    return requestJson(`/api/conversation/${encodeURIComponent(conversationId)}/state`, { signal }, true);
+  },
+
+  submitConversationUtterance(payload: {
+    conversation_id: string;
+    raw_transcript: string;
+    client_id: string;
+    surface?: string;
+    recent_options?: string[];
+  }): Promise<Record<string, unknown>> {
+    return requestJson("/api/conversation/utterance", {
+      method: "POST",
+      body: JSON.stringify({ surface: "aoi_web", ...payload }),
+    });
+  },
+
+  approveConversationStep(
+    conversationId: string,
+    taskId: string,
+    stepId: string,
+    approved: boolean,
+  ): Promise<{ ok: boolean; task?: ConversationTaskPlan }> {
+    return requestJson(
+      `/api/conversation/${encodeURIComponent(conversationId)}/task/${encodeURIComponent(taskId)}/approval`,
+      { method: "POST", body: JSON.stringify({ step_id: stepId, approved }) },
+    );
+  },
+
+  cancelConversationTask(
+    conversationId: string,
+    taskId: string,
+    modificationsOnly = false,
+  ): Promise<{ ok: boolean; task?: ConversationTaskPlan }> {
+    return requestJson(
+      `/api/conversation/${encodeURIComponent(conversationId)}/task/${encodeURIComponent(taskId)}/cancel`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          reason: modificationsOnly ? "no_modify_constraint" : "user_cancelled",
+          cancel_modifications_only: modificationsOnly,
+        }),
+      },
+    );
+  },
+
+  interruptConversation(
+    conversationId: string,
+    payload: { client_id: string; surface?: string; barge_in_ms?: number; cancel_task?: boolean },
+  ): Promise<{ ok: boolean; task_preserved: boolean }> {
+    return requestJson(`/api/conversation/${encodeURIComponent(conversationId)}/interrupt`, {
+      method: "POST",
+      body: JSON.stringify({ surface: "aoi_web", ...payload }),
+    });
+  },
+
+  switchConversationPlaybackOwner(
+    conversationId: string,
+    clientId: string,
+    surface = "aoi_web",
+  ): Promise<{ ok: boolean; playback_owner_client_id: string; playback_owner_surface: string }> {
+    return requestJson(`/api/conversation/${encodeURIComponent(conversationId)}/playback-owner`, {
+      method: "POST",
+      body: JSON.stringify({ client_id: clientId, surface }),
+    });
+  },
+
+  fetchConversationMetrics(signal?: AbortSignal): Promise<{ ok: boolean; metrics: Record<string, unknown> }> {
+    return requestJson("/api/conversation/metrics", { signal }, true);
+  },
+
+  conversationEventsUrl(opts?: {
+    conversationId?: string;
+    sinceSeq?: number;
+    clientId?: string;
+    surface?: string;
+  }): string {
+    const params = new URLSearchParams();
+    if (opts?.conversationId) params.set("conversation_id", opts.conversationId);
+    if (opts?.sinceSeq && opts.sinceSeq > 0) params.set("since_seq", String(opts.sinceSeq));
+    if (opts?.clientId) params.set("client_id", opts.clientId);
+    params.set("surface", opts?.surface || "aoi_web");
+    const qs = params.toString();
+    return qs ? `/api/conversation/events?${qs}` : "/api/conversation/events";
+  },
 };
+
+export interface ConversationPlanStep {
+  step_id: string;
+  title: string;
+  capability: string;
+  executor_target: "bridge" | "desktop_local";
+  args: Record<string, unknown>;
+  depends_on: string[];
+  risk_class: string;
+  requires_approval: boolean;
+  approved_by_user?: boolean;
+  status:
+    | "planned"
+    | "started"
+    | "running"
+    | "awaiting_client"
+    | "awaiting_approval"
+    | "verified"
+    | "failed"
+    | "blocked"
+    | "cancelled"
+    | "superseded";
+  summary: string;
+  error?: string | null;
+}
+
+export interface ConversationTaskPlan {
+  task_id: string;
+  conversation_id: string;
+  goal: string;
+  required_outcome: string;
+  domain: string;
+  plan_version: number;
+  status: string;
+  no_modify_constraint: boolean;
+  steps: ConversationPlanStep[];
+  findings_summary: string;
+  recommended_next_step: string;
+  updated_at_ms: number;
+}
+
+export interface ConversationSnapshot {
+  conversation_id: string;
+  revision: number;
+  active_topic: string;
+  current_intent: string;
+  active_task_id: string | null;
+  active_task: ConversationTaskPlan | null;
+  playback_owner_client_id: string;
+  playback_owner_surface: string;
+  speaking_response_id: string | null;
+  speaking_active: boolean;
+  latest_seq: number;
+}

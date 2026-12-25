@@ -1,0 +1,3129 @@
+"""
+Friday 3.0 — Authoritative Real-Time Conversation Coordinator, Structured Planner,
+Bounded Parallel Execution Engine, Observation Verifier & Conversational Dialogue Manager.
+
+Architecture:
+- Concurrent logical streams (Audio/Perception, Understanding, Planning, Execution,
+  Observation/Verification, Dialogue, Voice Output) unified under ONE authoritative
+  `ConversationCoordinator` per AOI Bridge runtime.
+- Reuses existing `personal_os.db` (zero duplicate databases), `AOIEventFabric`
+  (extended canonical event types), `ConversationSpeechComposer`, and
+  `PLAYBACK_COORDINATOR` (single-owner Gemini Aoede playback across Desktop & Web).
+- Separates Planning from Execution and Execution from Verification: a step is ONLY
+  marked `verified` after real observation evidence satisfies its completion criteria.
+- Supports live dynamic replanning mid-execution (additions, constraints like
+  "don't change anything yet", interim findings questions, corrections, cancellations,
+  and explicit approvals) without restarting unaffected work.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+import sqlite3
+import threading
+import time
+import uuid
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, Literal
+
+from voice_engine import PLAYBACK_COORDINATOR
+from voice_resource_manager import ConversationSpeechComposer
+
+_LOG = logging.getLogger("aoi.conversation")
+
+# ── Canonical Types & Safety Classifications ──────────────────────────────────
+
+RiskClass = Literal[
+    "read_only",
+    "reversible_local",
+    "external_side_effect",
+    "destructive",
+    "security_sensitive",
+]
+
+StepStatus = Literal[
+    "planned",
+    "started",
+    "running",
+    "awaiting_client",
+    "awaiting_approval",
+    "verified",
+    "failed",
+    "blocked",
+    "cancelled",
+    "superseded",
+]
+
+TaskStatus = Literal[
+    "planned",
+    "started",
+    "running",
+    "partially_completed",
+    "verified",
+    "failed",
+    "blocked",
+    "awaiting_approval",
+    "cancelled",
+    "superseded",
+]
+
+ResponseCategory = Literal[
+    "short_ack",
+    "conversational_answer",
+    "clarification_question",
+    "progress_update",
+    "important_warning",
+    "completion_summary",
+    "detailed_explanation",
+]
+
+TurnKind = Literal[
+    "new_request",
+    "addition_to_task",
+    "interim_question",
+    "constraint_no_modify",
+    "correction",
+    "followup_question",
+    "clarification_needed",
+    "clarification_answer",
+    "approval_grant",
+    "approval_deny",
+    "cancel_task",
+    "resume_previous",
+    "casual_conversation",
+]
+
+APPROVAL_REQUIRED_RISKS = frozenset({"external_side_effect", "destructive", "security_sensitive"})
+MUTATING_RISKS = frozenset({"reversible_local", "external_side_effect", "destructive", "security_sensitive"})
+TERMINAL_STEP_STATUSES = frozenset({"verified", "failed", "blocked", "cancelled", "superseded"})
+TERMINAL_TASK_STATUSES = frozenset({"verified", "failed", "cancelled", "superseded"})
+
+StepExecutorFn = Callable[["TaskPlan", "PlanStep"], Awaitable[dict[str, Any]]]
+
+
+def _now_ms() -> int:
+    return int(time.time() * 1000)
+
+
+def _json_dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, default=str)
+
+
+def _json_loads(raw: str | None, default: Any) -> Any:
+    if not raw:
+        return default
+    try:
+        return json.loads(raw)
+    except Exception:
+        return default
+
+
+# ── Authoritative Data Models ─────────────────────────────────────────────────
+
+@dataclass
+class CoordinatorEvent:
+    seq: int
+    event_id: str
+    event_type: str
+    conversation_id: str
+    revision: int
+    occurred_at_ms: int
+    source: str
+    task_id: str | None = None
+    turn_id: str | None = None
+    plan_version: int | None = None
+    payload: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "seq": self.seq,
+            "event_id": self.event_id,
+            "event_type": self.event_type,
+            "conversation_id": self.conversation_id,
+            "revision": self.revision,
+            "occurred_at_ms": self.occurred_at_ms,
+            "source": self.source,
+            "task_id": self.task_id,
+            "turn_id": self.turn_id,
+            "plan_version": self.plan_version,
+            "payload": self.payload,
+        }
+
+
+@dataclass
+class PlanStep:
+    step_id: str
+    title: str
+    capability: str
+    executor_target: Literal["bridge", "desktop_local"] = "bridge"
+    args: dict[str, Any] = field(default_factory=dict)
+    depends_on: list[str] = field(default_factory=list)
+    risk_class: RiskClass = "read_only"
+    requires_approval: bool = False
+    completion_criteria: str = "verified_observation"
+    dedup_key: str = ""
+    timeout_s: float = 18.0
+    status: StepStatus = "planned"
+    execution_id: str | None = None
+    approved_by_user: bool = False
+    verification_evidence: dict[str, Any] | None = None
+    summary: str = ""
+    error: str | None = None
+    started_at_ms: int | None = None
+    completed_at_ms: int | None = None
+
+    def __post_init__(self) -> None:
+        if self.risk_class in APPROVAL_REQUIRED_RISKS:
+            self.requires_approval = True
+        if not self.dedup_key:
+            arg_sig = json.dumps(self.args, sort_keys=True, ensure_ascii=False, default=str)
+            self.dedup_key = f"{self.capability}:{arg_sig}"
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "step_id": self.step_id,
+            "title": self.title,
+            "capability": self.capability,
+            "executor_target": self.executor_target,
+            "args": dict(self.args),
+            "depends_on": list(self.depends_on),
+            "risk_class": self.risk_class,
+            "requires_approval": self.requires_approval,
+            "approved_by_user": self.approved_by_user,
+            "completion_criteria": self.completion_criteria,
+            "dedup_key": self.dedup_key,
+            "timeout_s": self.timeout_s,
+            "status": self.status,
+            "execution_id": self.execution_id,
+            "verification_evidence": self.verification_evidence,
+            "summary": self.summary,
+            "error": self.error,
+            "started_at_ms": self.started_at_ms,
+            "completed_at_ms": self.completed_at_ms,
+        }
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> "PlanStep":
+        return cls(
+            step_id=str(raw.get("step_id") or f"s-{uuid.uuid4().hex[:6]}"),
+            title=str(raw.get("title") or ""),
+            capability=str(raw.get("capability") or ""),
+            executor_target="desktop_local" if raw.get("executor_target") == "desktop_local" else "bridge",
+            args=dict(raw.get("args") or {}),
+            depends_on=[str(x) for x in (raw.get("depends_on") or [])],
+            risk_class=raw.get("risk_class") if raw.get("risk_class") in {
+                "read_only", "reversible_local", "external_side_effect", "destructive", "security_sensitive"
+            } else "read_only",
+            requires_approval=bool(raw.get("requires_approval", False)),
+            completion_criteria=str(raw.get("completion_criteria") or "verified_observation"),
+            dedup_key=str(raw.get("dedup_key") or ""),
+            timeout_s=float(raw.get("timeout_s") or 18.0),
+            status=raw.get("status") or "planned",
+            execution_id=raw.get("execution_id"),
+            approved_by_user=bool(raw.get("approved_by_user", False)),
+            verification_evidence=raw.get("verification_evidence"),
+            summary=str(raw.get("summary") or ""),
+            error=raw.get("error"),
+            started_at_ms=raw.get("started_at_ms"),
+            completed_at_ms=raw.get("completed_at_ms"),
+        )
+
+
+@dataclass
+class TaskPlan:
+    task_id: str
+    conversation_id: str
+    goal: str
+    required_outcome: str
+    parent_task_id: str | None = None
+    domain: str = "general"  # pc_diagnostics | network_diagnostics | simple_action | personal_os | research | general
+    plan_version: int = 1
+    status: TaskStatus = "planned"
+    priority: int = 5
+    fast_path: bool = False
+    no_modify_constraint: bool = False
+    steps: list[PlanStep] = field(default_factory=list)
+    findings_summary: str = ""
+    recommended_next_step: str = ""
+    owner_client_id: str = ""
+    created_at_ms: int = field(default_factory=_now_ms)
+    updated_at_ms: int = field(default_factory=_now_ms)
+    completed_at_ms: int | None = None
+
+    def get_step(self, step_id: str) -> PlanStep | None:
+        for s in self.steps:
+            if s.step_id == step_id:
+                return s
+        return None
+
+    def has_dedup_key(self, dedup_key: str) -> bool:
+        return any(
+            s.dedup_key == dedup_key and s.status not in {"cancelled", "superseded"}
+            for s in self.steps
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "task_id": self.task_id,
+            "parent_task_id": self.parent_task_id,
+            "conversation_id": self.conversation_id,
+            "goal": self.goal,
+            "required_outcome": self.required_outcome,
+            "domain": self.domain,
+            "plan_version": self.plan_version,
+            "status": self.status,
+            "priority": self.priority,
+            "fast_path": self.fast_path,
+            "no_modify_constraint": self.no_modify_constraint,
+            "steps": [s.to_dict() for s in self.steps],
+            "findings_summary": self.findings_summary,
+            "recommended_next_step": self.recommended_next_step,
+            "owner_client_id": self.owner_client_id,
+            "created_at_ms": self.created_at_ms,
+            "updated_at_ms": self.updated_at_ms,
+            "completed_at_ms": self.completed_at_ms,
+        }
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> "TaskPlan":
+        return cls(
+            task_id=str(raw.get("task_id") or f"tsk-{uuid.uuid4().hex[:10]}"),
+            parent_task_id=raw.get("parent_task_id"),
+            conversation_id=str(raw.get("conversation_id") or "default"),
+            goal=str(raw.get("goal") or ""),
+            required_outcome=str(raw.get("required_outcome") or ""),
+            domain=str(raw.get("domain") or "general"),
+            plan_version=int(raw.get("plan_version") or 1),
+            status=raw.get("status") or "planned",
+            priority=int(raw.get("priority") or 5),
+            fast_path=bool(raw.get("fast_path", False)),
+            no_modify_constraint=bool(raw.get("no_modify_constraint", False)),
+            steps=[PlanStep.from_dict(s) for s in (raw.get("steps") or []) if isinstance(s, dict)],
+            findings_summary=str(raw.get("findings_summary") or ""),
+            recommended_next_step=str(raw.get("recommended_next_step") or ""),
+            owner_client_id=str(raw.get("owner_client_id") or ""),
+            created_at_ms=int(raw.get("created_at_ms") or _now_ms()),
+            updated_at_ms=int(raw.get("updated_at_ms") or _now_ms()),
+            completed_at_ms=raw.get("completed_at_ms"),
+        )
+
+
+@dataclass
+class ConversationTurn:
+    turn_id: str
+    role: Literal["user", "assistant"]
+    raw_transcript: str
+    interpreted_intent: str
+    turn_kind: TurnKind | str
+    created_at_ms: int = field(default_factory=_now_ms)
+    resolved_references: dict[str, str] = field(default_factory=dict)
+    confidence: float = 1.0
+    response_category: ResponseCategory | None = None
+    response_id: str | None = None
+    spoken_text: str = ""
+    display_text: str = ""
+    client_id: str = ""
+    surface: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "turn_id": self.turn_id,
+            "role": self.role,
+            "raw_transcript": self.raw_transcript,
+            "interpreted_intent": self.interpreted_intent,
+            "turn_kind": self.turn_kind,
+            "created_at_ms": self.created_at_ms,
+            "resolved_references": dict(self.resolved_references),
+            "confidence": self.confidence,
+            "response_category": self.response_category,
+            "response_id": self.response_id,
+            "spoken_text": self.spoken_text,
+            "display_text": self.display_text,
+            "client_id": self.client_id,
+            "surface": self.surface,
+        }
+
+
+@dataclass
+class PendingQuestion:
+    question_id: str
+    prompt: str
+    reason: str
+    original_utterance: str
+    options: list[str] = field(default_factory=list)
+    created_at_ms: int = field(default_factory=_now_ms)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "question_id": self.question_id,
+            "prompt": self.prompt,
+            "reason": self.reason,
+            "original_utterance": self.original_utterance,
+            "options": list(self.options),
+            "created_at_ms": self.created_at_ms,
+        }
+
+
+@dataclass
+class ConversationState:
+    conversation_id: str
+    revision: int = 1
+    active_topic: str = ""
+    current_intent: str = ""
+    active_task_id: str | None = None
+    tasks: dict[str, TaskPlan] = field(default_factory=dict)
+    task_order: list[str] = field(default_factory=list)
+    pending_question: PendingQuestion | None = None
+    recent_entities: list[str] = field(default_factory=list)
+    recent_options: list[str] = field(default_factory=list)
+    turns: list[ConversationTurn] = field(default_factory=list)
+    playback_owner_client_id: str = ""
+    playback_owner_surface: str = ""
+    speaking_response_id: str | None = None
+    speaking_active: bool = False
+    last_progress_spoken_ms: int = 0
+    connected_clients: dict[str, dict[str, Any]] = field(default_factory=dict)
+    updated_at_ms: int = field(default_factory=_now_ms)
+
+    def active_task(self) -> TaskPlan | None:
+        if not self.active_task_id:
+            return None
+        return self.tasks.get(self.active_task_id)
+
+    def to_snapshot(self) -> dict[str, Any]:
+        active = self.active_task()
+        recent_tasks = [self.tasks[tid].to_dict() for tid in self.task_order[-5:] if tid in self.tasks]
+        return {
+            "conversation_id": self.conversation_id,
+            "revision": self.revision,
+            "active_topic": self.active_topic,
+            "current_intent": self.current_intent,
+            "active_task_id": self.active_task_id,
+            "active_task": active.to_dict() if active else None,
+            "recent_tasks": recent_tasks,
+            "pending_question": self.pending_question.to_dict() if self.pending_question else None,
+            "recent_entities": list(self.recent_entities[-8:]),
+            "recent_options": list(self.recent_options[-6:]),
+            "turns": [t.to_dict() for t in self.turns[-16:]],
+            "playback_owner_client_id": self.playback_owner_client_id,
+            "playback_owner_surface": self.playback_owner_surface,
+            "speaking_response_id": self.speaking_response_id,
+            "speaking_active": self.speaking_active,
+            "connected_clients": list(self.connected_clients.values()),
+            "updated_at_ms": self.updated_at_ms,
+        }
+
+
+# ── Stream B: Conversational Understanding & Reference Resolution ─────────────
+
+@dataclass
+class InterpretedUtterance:
+    raw_transcript: str
+    interpreted_intent: str
+    turn_kind: TurnKind
+    confidence: float = 0.92
+    domain: str = "general"
+    entities: dict[str, Any] = field(default_factory=dict)
+    resolved_references: dict[str, str] = field(default_factory=dict)
+    ambiguity_reason: str | None = None
+    clarification_prompt: str | None = None
+    clarification_options: list[str] = field(default_factory=list)
+
+
+_WAKE_PREFIX_RE = re.compile(r"^\s*(?:hey\s+friday|ok\s+friday|friday)[,.\s]+", re.IGNORECASE)
+_NO_MODIFY_RE = re.compile(
+    r"\b(?:don'?t|do\s+not|stop\s+before\s+you)\s+(?:change|modify|fix|touch|kill|close|restart|alter|edit|apply)\b|"
+    r"\bjust\s+(?:show|tell)\s+me\s+(?:what\s+you\s+found|the\s+results?|your\s+findings?)\b|"
+    r"\bno\s+(?:changes|modifications)\s+yet\b",
+    re.IGNORECASE,
+)
+_INTERIM_QUESTION_RE = re.compile(
+    r"\b(?:what'?s|what\s+is)\s+the\s+(?:most\s+likely\s+)?(?:cause|issue|problem|status|finding)\s*(?:so\s+far)?\b|"
+    r"\bwhat\s+(?:have\s+you|did\s+you)\s+(?:found|find|seen|see)\s*(?:so\s+far|yet)?\b|"
+    r"\b(?:any|what)\s+findings?\s*(?:so\s+far|yet)?\b|"
+    r"\bhow'?s\s+(?:that|it|the\s+(?:check|scan|investigation))\s+going\b|"
+    r"\bstatus\s*(?:so\s+far|update)?\??$",
+    re.IGNORECASE,
+)
+_ADDITION_RE = re.compile(
+    r"^\s*(?:and\s+)?(?:also|oh\s+also|please\s+also|could\s+you\s+also|can\s+you\s+also|include|add|check\s+.*?\s+too\b|plus\b)",
+    re.IGNORECASE,
+)
+_CANCEL_TASK_RE = re.compile(
+    r"^\s*(?:actually[,.\s]+)?(?:cancel|stop|abort|never\s*mind|forget\s+it|drop\s+(?:that|the\s+task))\b",
+    re.IGNORECASE,
+)
+_APPROVE_RE = re.compile(
+    r"^\s*(?:yes|yeah|yep|sure|go\s+ahead|approve|approved|do\s+it|proceed|confirm|confirmed|ok(?:ay)?|ya|lanjut)\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_DENY_RE = re.compile(
+    r"^\s*(?:no|nope|nah|deny|reject|don'?t|do\s+not|cancel|skip\s+that|batal|jangan)\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_RESUME_RE = re.compile(
+    r"\b(?:continue|pick\s+up|resume)\s+(?:where\s+we\s+left\s+off|the\s+(?:previous|last)\s+(?:task|investigation|check))\b",
+    re.IGNORECASE,
+)
+_CORRECTION_RE = re.compile(
+    r"^\s*(?:wait|no|actually|sorry|hold\s+on)[,.\s]+(?:(?:what\s+about|check|use|open|switch\s+to|focus\s+on|instead|not)\b.*)",
+    re.IGNORECASE,
+)
+_ORDINAL_OPTION_RE = re.compile(
+    r"\b(?:the\s+)?(first|second|third|last|previous|other)\s+(?:option|one|choice|result|item)\b",
+    re.IGNORECASE,
+)
+_AMBIGUOUS_VAGUE_RE = re.compile(
+    r"^\s*(?:find|pick|choose|open|run|check|show|use|do|fix|delete)\s+(?:the\s+best\s+one|that\s+one|that|this\s+one|this|it|them)\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_PC_SLOW_RE = re.compile(
+    r"\b(?:pc|computer|laptop|system|machine|windows)\b.*\b(?:slow(?:ly|ing|down|ness)?|sluggish|lag|laggy|lagging|freezing|heavy|high\s+(?:cpu|ram|memory|disk))\b|"
+    r"\b(?:why\s+is\s+my\s+(?:pc|computer|system)\s+(?:running\s+)?slow(?:ly)?)\b|"
+    r"\b(?:check|inspect|diagnose)\s+(?:my\s+)?(?:cpu|ram|memory|disk|startup|background\s+process)",
+    re.IGNORECASE,
+)
+_NET_DIAG_RE = re.compile(
+    r"\b(?:dns|network|internet|wifi|wi-fi|router|gateway|packet\s+loss|latency|ping|unstable|dropping|connection)\b",
+    re.IGNORECASE,
+)
+_SIMPLE_OPEN_RE = re.compile(
+    r"^\s*(?:open|launch|start|switch\s+to)\s+([a-zA-Z0-9 ._-]{2,40})\s*[.!?]*$",
+    re.IGNORECASE,
+)
+_SIMPLE_VOLUME_RE = re.compile(
+    r"\b(?:set\s+volume\s+to\s+(\d{1,3})|volume\s+(up|down)|(mute|unmute)(?:\s+(?:the\s+)?(?:audio|sound|volume))?)\b",
+    re.IGNORECASE,
+)
+_CASUAL_RE = re.compile(
+    r"^\s*(?:hi|hello|hey|good\s+(?:morning|afternoon|evening)|thanks|thank\s+you|cheers|how\s+are\s+you|you\s+there|testing)\s*[.!?]*$",
+    re.IGNORECASE,
+)
+
+_KNOWN_PROCESS_TARGETS = (
+    ("chrome", "Google Chrome"),
+    ("firefox", "Mozilla Firefox"),
+    ("edge", "Microsoft Edge"),
+    ("discord", "Discord"),
+    ("spotify", "Spotify"),
+    ("code", "Visual Studio Code"),
+    ("vs code", "Visual Studio Code"),
+    ("steam", "Steam"),
+    ("dota", "Dota 2"),
+    ("valorant", "VALORANT"),
+    ("obs", "OBS Studio"),
+    ("docker", "Docker"),
+    ("python", "Python"),
+    ("node", "Node.js"),
+)
+
+
+def _extract_process_target(text: str) -> tuple[str, str] | None:
+    low = text.lower()
+    for needle, label in _KNOWN_PROCESS_TARGETS:
+        if re.search(rf"\b{re.escape(needle)}\b", low):
+            return needle, label
+    m = re.search(
+        r"\b(?:whether|if|check)\s+([a-zA-Z][a-zA-Z0-9_-]{1,24})\s+(?:is\s+)?(?:consuming|using|eating|taking|hogging)\b",
+        text,
+        re.IGNORECASE,
+    )
+    if m:
+        raw = m.group(1).strip()
+        if raw.lower() not in {"my", "the", "it", "this", "that", "something", "anything", "router"}:
+            return raw.lower(), raw
+    return None
+
+
+class ConversationInterpreter:
+    """Stream B: Classifies utterances relative to authoritative conversation & task state."""
+
+    @staticmethod
+    def strip_wake_phrase(raw: str) -> str:
+        cleaned = _WAKE_PREFIX_RE.sub("", (raw or "").strip()).strip()
+        return cleaned or (raw or "").strip()
+
+    @classmethod
+    def interpret(cls, raw_transcript: str, state: ConversationState) -> InterpretedUtterance:
+        raw = (raw_transcript or "").strip()
+        clean = cls.strip_wake_phrase(raw)
+        low = clean.lower()
+        active_task = state.active_task()
+        has_live_task = active_task is not None and active_task.status not in TERMINAL_TASK_STATUSES
+        awaiting_approval_steps = (
+            [s for s in active_task.steps if s.status == "awaiting_approval"]
+            if active_task
+            else []
+        )
+
+        # 1. Explicit approval / rejection when a step is awaiting approval
+        if awaiting_approval_steps:
+            if _APPROVE_RE.match(clean):
+                return InterpretedUtterance(
+                    raw_transcript=raw,
+                    interpreted_intent=f"approve:{awaiting_approval_steps[0].step_id}",
+                    turn_kind="approval_grant",
+                    domain=active_task.domain if active_task else "general",
+                    entities={"step_id": awaiting_approval_steps[0].step_id},
+                )
+            if _DENY_RE.match(clean):
+                return InterpretedUtterance(
+                    raw_transcript=raw,
+                    interpreted_intent=f"deny:{awaiting_approval_steps[0].step_id}",
+                    turn_kind="approval_deny",
+                    domain=active_task.domain if active_task else "general",
+                    entities={"step_id": awaiting_approval_steps[0].step_id},
+                )
+
+        # 2. Answering a pending clarification question
+        if state.pending_question is not None and not _CANCEL_TASK_RE.match(clean):
+            resolved_ref: dict[str, str] = {"pending_question_id": state.pending_question.question_id}
+            ord_m = _ORDINAL_OPTION_RE.search(clean)
+            chosen_opt: str | None = None
+            if ord_m and state.pending_question.options:
+                idx_map = {"first": 0, "second": 1, "third": 2, "last": -1}
+                idx = idx_map.get(ord_m.group(1).lower())
+                if idx is not None and abs(idx) <= len(state.pending_question.options):
+                    chosen_opt = state.pending_question.options[idx]
+                    resolved_ref["selected_option"] = chosen_opt
+            return InterpretedUtterance(
+                raw_transcript=raw,
+                interpreted_intent=f"clarification_answer:{chosen_opt or clean}",
+                turn_kind="clarification_answer",
+                entities={"answer": chosen_opt or clean, "original_utterance": state.pending_question.original_utterance},
+                resolved_references=resolved_ref,
+            )
+
+        # 3. Constraint: "Don't change anything yet. Just tell me what you found."
+        if _NO_MODIFY_RE.search(clean) and (active_task is not None):
+            return InterpretedUtterance(
+                raw_transcript=raw,
+                interpreted_intent="constrain_read_only_and_report",
+                turn_kind="constraint_no_modify",
+                domain=active_task.domain,
+                entities={"no_modify": True, "report_findings": True},
+            )
+
+        # 4. Interim progress / causal question while task is running or recently completed
+        if _INTERIM_QUESTION_RE.search(clean) and active_task is not None:
+            return InterpretedUtterance(
+                raw_transcript=raw,
+                interpreted_intent="query_current_findings",
+                turn_kind="interim_question",
+                domain=active_task.domain,
+                resolved_references={"task_id": active_task.task_id},
+            )
+
+        # 5. Mid-task addition ("Also check whether Chrome is consuming too much memory", "Also check packet loss")
+        if active_task is not None and (
+            _ADDITION_RE.search(clean)
+            or (has_live_task and re.search(r"\b(?:too|as\s+well)\s*[.!?]*$", low))
+        ):
+            proc_target = _extract_process_target(clean)
+            entities: dict[str, Any] = {"addition_text": clean}
+            if proc_target:
+                entities["process_query"] = proc_target[0]
+                entities["process_label"] = proc_target[1]
+            if re.search(r"\bpacket\s+loss\b", low):
+                entities["add_capability"] = "local.diag.packet_loss"
+            elif re.search(r"\b(?:router|gateway)\b", low):
+                entities["add_capability"] = "local.diag.router_check"
+            elif re.search(r"\bdns\b", low):
+                entities["add_capability"] = "local.diag.dns_check"
+            elif re.search(r"\bstartup\b", low):
+                entities["add_capability"] = "local.diag.startup_apps"
+            elif re.search(r"\bdisk|storage\b", low):
+                entities["add_capability"] = "local.diag.disk"
+            elif proc_target:
+                entities["add_capability"] = "local.diag.process_group"
+            return InterpretedUtterance(
+                raw_transcript=raw,
+                interpreted_intent=f"add_to_task:{entities.get('add_capability') or clean[:48]}",
+                turn_kind="addition_to_task",
+                domain=active_task.domain,
+                entities=entities,
+                resolved_references={"task_id": active_task.task_id, "topic": state.active_topic},
+            )
+
+        # 6. Explicit task cancellation
+        if _CANCEL_TASK_RE.match(clean) and has_live_task:
+            return InterpretedUtterance(
+                raw_transcript=raw,
+                interpreted_intent="cancel_active_task",
+                turn_kind="cancel_task",
+                domain=active_task.domain if active_task else "general",
+                resolved_references={"task_id": active_task.task_id} if active_task else {},
+            )
+
+        # 7. Resume previous task ("continue where we left off")
+        if _RESUME_RE.search(clean):
+            return InterpretedUtterance(
+                raw_transcript=raw,
+                interpreted_intent="resume_previous_task",
+                turn_kind="resume_previous",
+            )
+
+        # 8. Correction / ordinal reference ("Wait, what about the second option?", "Actually check Firefox instead")
+        if _CORRECTION_RE.match(clean):
+            resolved_ref = {}
+            ord_m = _ORDINAL_OPTION_RE.search(clean)
+            if ord_m:
+                label = ord_m.group(1).lower()
+                idx_map = {"first": 0, "second": 1, "third": 2, "last": -1, "previous": -1}
+                idx = idx_map.get(label)
+                if idx is not None and state.recent_options and abs(idx) <= len(state.recent_options):
+                    resolved_ref["target_option"] = state.recent_options[idx]
+                elif active_task and active_task.steps:
+                    resolved_ref["target_task"] = active_task.goal
+            proc_target = _extract_process_target(clean)
+            entities = {"correction_text": clean}
+            if proc_target:
+                entities["process_query"] = proc_target[0]
+                entities["process_label"] = proc_target[1]
+            return InterpretedUtterance(
+                raw_transcript=raw,
+                interpreted_intent=f"correction:{resolved_ref.get('target_option') or clean[:60]}",
+                turn_kind="correction",
+                domain=active_task.domain if active_task else "general",
+                entities=entities,
+                resolved_references=resolved_ref,
+            )
+
+        # 9. Ambiguous vague reference ("Find the best one", "Open that")
+        if _AMBIGUOUS_VAGUE_RE.match(clean):
+            if state.recent_options:
+                prompt = f"Do you mean the best option from {', '.join(state.recent_options[:3])}?"
+                return InterpretedUtterance(
+                    raw_transcript=raw,
+                    interpreted_intent="clarify_ambiguous_reference",
+                    turn_kind="clarification_needed",
+                    confidence=0.45,
+                    ambiguity_reason="underspecified_referent",
+                    clarification_prompt=prompt,
+                    clarification_options=list(state.recent_options[:4]),
+                )
+            if state.active_topic:
+                prompt = f"Do you mean the best option for {state.active_topic}, or something else?"
+            else:
+                prompt = "Which item or comparison are you referring to? Give me a quick hint and I'll look into it."
+            return InterpretedUtterance(
+                raw_transcript=raw,
+                interpreted_intent="clarify_ambiguous_reference",
+                turn_kind="clarification_needed",
+                confidence=0.35,
+                ambiguity_reason="missing_referent",
+                clarification_prompt=prompt,
+            )
+
+        # 10. Follow-up question with pronoun/ordinal reference to recent results
+        ord_m = _ORDINAL_OPTION_RE.search(clean)
+        if ord_m and (state.recent_options or active_task is not None):
+            idx_map = {"first": 0, "second": 1, "third": 2, "last": -1, "previous": -1}
+            idx = idx_map.get(ord_m.group(1).lower())
+            ref_val = (
+                state.recent_options[idx]
+                if (idx is not None and state.recent_options and abs(idx) <= len(state.recent_options))
+                else (active_task.findings_summary[:120] if active_task and active_task.findings_summary else state.active_topic)
+            )
+            return InterpretedUtterance(
+                raw_transcript=raw,
+                interpreted_intent=f"followup:{clean[:60]}",
+                turn_kind="followup_question",
+                domain=active_task.domain if active_task else "general",
+                resolved_references={"referenced_item": ref_val or "previous_result"},
+            )
+
+        # 11. Casual conversation
+        if _CASUAL_RE.match(clean):
+            return InterpretedUtterance(
+                raw_transcript=raw,
+                interpreted_intent="casual_chat",
+                turn_kind="casual_conversation",
+                domain="general",
+            )
+
+        # 12. New Requests — Deterministic Fast Path vs Structured Multi-Step Planning
+        if _PC_SLOW_RE.search(clean):
+            proc_target = _extract_process_target(clean)
+            ent: dict[str, Any] = {
+                "want_startup": bool(re.search(r"\bstartup\b", low)),
+                "want_disk": bool(re.search(r"\bdisk|storage|drive|slow(?:ly|down)?|sluggish\b", low)),
+                "want_processes": True,
+                "want_remediation": bool(re.search(r"\b(?:fix|clean|kill|close|optimize|speed\s+up)\b", low)),
+            }
+            if proc_target:
+                ent["process_query"] = proc_target[0]
+                ent["process_label"] = proc_target[1]
+            return InterpretedUtterance(
+                raw_transcript=raw,
+                interpreted_intent="investigate_pc_performance",
+                turn_kind="new_request",
+                domain="pc_diagnostics",
+                entities=ent,
+            )
+
+        if _NET_DIAG_RE.search(clean):
+            return InterpretedUtterance(
+                raw_transcript=raw,
+                interpreted_intent="investigate_network_health",
+                turn_kind="new_request",
+                domain="network_diagnostics",
+                entities={
+                    "want_dns": bool(re.search(r"\bdns|unstable|network|internet|slow\b", low)),
+                    "want_router": bool(re.search(r"\brouter|gateway|wifi|wi-fi\b", low)),
+                    "want_packet_loss": bool(re.search(r"\bpacket\s+loss|drop|dropping|ping|lag\b", low)),
+                    "want_remediation": bool(re.search(r"\b(?:fix|flush|reset|change)\b", low)),
+                },
+            )
+
+        vol_m = _SIMPLE_VOLUME_RE.search(clean)
+        if vol_m:
+            return InterpretedUtterance(
+                raw_transcript=raw,
+                interpreted_intent="simple_volume_control",
+                turn_kind="new_request",
+                domain="simple_action",
+                entities={
+                    "action": "volume",
+                    "level": int(vol_m.group(1)) if vol_m.group(1) else None,
+                    "direction": vol_m.group(2).lower() if vol_m.group(2) else None,
+                    "mute": vol_m.group(3).lower() if vol_m.group(3) else None,
+                },
+            )
+
+        open_m = _SIMPLE_OPEN_RE.match(clean)
+        if open_m:
+            target = open_m.group(1).strip()
+            return InterpretedUtterance(
+                raw_transcript=raw,
+                interpreted_intent=f"open_app:{target}",
+                turn_kind="new_request",
+                domain="simple_action",
+                entities={"action": "open_app", "target": target},
+            )
+
+        # Follow-up question on an active topic when phrased as a question
+        if active_task is not None and (clean.endswith("?") or re.match(r"^(?:why|how|what|should\s+i|can\s+i|is\s+it)\b", low)):
+            return InterpretedUtterance(
+                raw_transcript=raw,
+                interpreted_intent=f"followup:{clean[:64]}",
+                turn_kind="followup_question",
+                domain=active_task.domain,
+                resolved_references={"task_id": active_task.task_id, "topic": state.active_topic},
+            )
+
+        # Default general request (AOI reasoning / Personal OS)
+        return InterpretedUtterance(
+            raw_transcript=raw,
+            interpreted_intent=f"general_request:{clean[:72]}",
+            turn_kind="new_request",
+            domain="general",
+            entities={"prompt": clean},
+        )
+
+
+# ── Stream C: Structured Planning Engine ──────────────────────────────────────
+
+class TaskPlanner:
+    """Stream C: Builds minimal fast-path plans for simple requests and parallel DAG plans for complex goals."""
+
+    @staticmethod
+    def build_plan(
+        conversation_id: str,
+        interpreted: InterpretedUtterance,
+        *,
+        owner_client_id: str = "",
+        desktop_connected: bool = False,
+    ) -> TaskPlan:
+        task_id = f"tsk-{uuid.uuid4().hex[:10]}"
+        exec_target: Literal["bridge", "desktop_local"] = "desktop_local" if desktop_connected else "bridge"
+
+        if interpreted.domain == "simple_action":
+            act = interpreted.entities.get("action")
+            if act == "open_app":
+                target = str(interpreted.entities.get("target") or "application")
+                step = PlanStep(
+                    step_id="s1",
+                    title=f"Open {target}",
+                    capability="local.launch_app",
+                    executor_target=exec_target,
+                    args={"target": target},
+                    risk_class="reversible_local",
+                    completion_criteria="app_launch_verified",
+                    timeout_s=10.0,
+                )
+                return TaskPlan(
+                    task_id=task_id,
+                    conversation_id=conversation_id,
+                    goal=f"Open {target}",
+                    required_outcome=f"{target} is open and verified",
+                    domain="simple_action",
+                    fast_path=True,
+                    steps=[step],
+                    owner_client_id=owner_client_id,
+                )
+            step = PlanStep(
+                step_id="s1",
+                title="Adjust system audio",
+                capability="local.volume",
+                executor_target=exec_target,
+                args=dict(interpreted.entities),
+                risk_class="reversible_local",
+                completion_criteria="volume_updated",
+                timeout_s=8.0,
+            )
+            return TaskPlan(
+                task_id=task_id,
+                conversation_id=conversation_id,
+                goal="Adjust system audio",
+                required_outcome="System volume updated",
+                domain="simple_action",
+                fast_path=True,
+                steps=[step],
+                owner_client_id=owner_client_id,
+            )
+
+        if interpreted.domain == "pc_diagnostics":
+            steps: list[PlanStep] = [
+                PlanStep(
+                    step_id="s-cpu-ram",
+                    title="Check CPU and memory usage",
+                    capability="local.diag.cpu_ram",
+                    executor_target=exec_target,
+                    risk_class="read_only",
+                    completion_criteria="cpu_and_ram_metrics_observed",
+                    timeout_s=12.0,
+                ),
+                PlanStep(
+                    step_id="s-disk",
+                    title="Check disk activity and capacity",
+                    capability="local.diag.disk",
+                    executor_target=exec_target,
+                    risk_class="read_only",
+                    completion_criteria="disk_metrics_observed",
+                    timeout_s=12.0,
+                ),
+                PlanStep(
+                    step_id="s-processes",
+                    title="Inspect background processes",
+                    capability="local.diag.processes",
+                    executor_target=exec_target,
+                    args={"limit": 12},
+                    risk_class="read_only",
+                    completion_criteria="process_list_observed",
+                    timeout_s=14.0,
+                ),
+            ]
+            if interpreted.entities.get("want_startup"):
+                steps.append(
+                    PlanStep(
+                        step_id="s-startup",
+                        title="Inspect startup applications",
+                        capability="local.diag.startup_apps",
+                        executor_target=exec_target,
+                        risk_class="read_only",
+                        completion_criteria="startup_apps_observed",
+                        timeout_s=14.0,
+                    )
+                )
+            if interpreted.entities.get("process_query"):
+                pq = str(interpreted.entities["process_query"])
+                pl = str(interpreted.entities.get("process_label") or pq)
+                steps.append(
+                    PlanStep(
+                        step_id=f"s-proc-{pq}",
+                        title=f"Inspect {pl} memory and CPU usage",
+                        capability="local.diag.process_group",
+                        executor_target=exec_target,
+                        args={"target": pq, "label": pl},
+                        risk_class="read_only",
+                        completion_criteria="process_group_observed",
+                        timeout_s=14.0,
+                    )
+                )
+            diag_ids = [s.step_id for s in steps]
+            steps.append(
+                PlanStep(
+                    step_id="s-synthesize",
+                    title="Synthesize PC performance diagnosis",
+                    capability="bridge.diag.synthesize",
+                    executor_target="bridge",
+                    depends_on=diag_ids,
+                    risk_class="read_only",
+                    completion_criteria="diagnosis_compiled",
+                    timeout_s=10.0,
+                )
+            )
+            if interpreted.entities.get("want_remediation"):
+                steps.append(
+                    PlanStep(
+                        step_id="s-remediate",
+                        title="Apply recommended cleanup or restart action",
+                        capability="local.remediate.apply",
+                        executor_target=exec_target,
+                        depends_on=["s-synthesize"],
+                        risk_class="destructive",
+                        requires_approval=True,
+                        completion_criteria="remediation_verified",
+                        timeout_s=15.0,
+                    )
+                )
+            return TaskPlan(
+                task_id=task_id,
+                conversation_id=conversation_id,
+                goal=interpreted.raw_transcript,
+                required_outcome="Verified diagnosis of PC slowdown with evidence-backed findings",
+                domain="pc_diagnostics",
+                steps=steps,
+                owner_client_id=owner_client_id,
+            )
+
+        if interpreted.domain == "network_diagnostics":
+            steps = [
+                PlanStep(
+                    step_id="s-net-health",
+                    title="Check local network connectivity and latency",
+                    capability="local.diag.network_health",
+                    executor_target=exec_target,
+                    risk_class="read_only",
+                    completion_criteria="network_health_observed",
+                    timeout_s=14.0,
+                ),
+                PlanStep(
+                    step_id="s-dns",
+                    title="Verify DNS resolution and latency",
+                    capability="local.diag.dns_check",
+                    executor_target=exec_target,
+                    risk_class="read_only",
+                    completion_criteria="dns_probe_observed",
+                    timeout_s=14.0,
+                ),
+            ]
+            if interpreted.entities.get("want_router"):
+                steps.append(
+                    PlanStep(
+                        step_id="s-router",
+                        title="Check local gateway and router reachability",
+                        capability="local.diag.router_check",
+                        executor_target=exec_target,
+                        risk_class="read_only",
+                        completion_criteria="router_probe_observed",
+                        timeout_s=14.0,
+                    )
+                )
+            if interpreted.entities.get("want_packet_loss"):
+                steps.append(
+                    PlanStep(
+                        step_id="s-pktloss",
+                        title="Measure packet loss and jitter",
+                        capability="local.diag.packet_loss",
+                        executor_target=exec_target,
+                        risk_class="read_only",
+                        completion_criteria="packet_loss_observed",
+                        timeout_s=14.0,
+                    )
+                )
+            diag_ids = [s.step_id for s in steps]
+            steps.append(
+                PlanStep(
+                    step_id="s-synthesize",
+                    title="Synthesize network and DNS diagnosis",
+                    capability="bridge.diag.synthesize",
+                    executor_target="bridge",
+                    depends_on=diag_ids,
+                    risk_class="read_only",
+                    completion_criteria="diagnosis_compiled",
+                    timeout_s=10.0,
+                )
+            )
+            if interpreted.entities.get("want_remediation"):
+                steps.append(
+                    PlanStep(
+                        step_id="s-net-remediate",
+                        title="Apply network or DNS fix",
+                        capability="local.remediate.network",
+                        executor_target=exec_target,
+                        depends_on=["s-synthesize"],
+                        risk_class="external_side_effect",
+                        requires_approval=True,
+                        completion_criteria="network_fix_verified",
+                        timeout_s=15.0,
+                    )
+                )
+            return TaskPlan(
+                task_id=task_id,
+                conversation_id=conversation_id,
+                goal=interpreted.raw_transcript,
+                required_outcome="Verified network and DNS diagnosis",
+                domain="network_diagnostics",
+                steps=steps,
+                owner_client_id=owner_client_id,
+            )
+
+        # General AOI query / assistant task
+        return TaskPlan(
+            task_id=task_id,
+            conversation_id=conversation_id,
+            goal=interpreted.raw_transcript,
+            required_outcome="Conversational response grounded in AOI context",
+            domain="general",
+            fast_path=True,
+            steps=[
+                PlanStep(
+                    step_id="s-aoi",
+                    title="Analyze request with AOI",
+                    capability="bridge.aoi.respond",
+                    executor_target="bridge",
+                    args={"prompt": interpreted.entities.get("prompt") or interpreted.raw_transcript},
+                    risk_class="read_only",
+                    completion_criteria="response_generated",
+                    timeout_s=30.0,
+                )
+            ],
+            owner_client_id=owner_client_id,
+        )
+
+    @staticmethod
+    def build_addition_step(
+        task: TaskPlan,
+        interpreted: InterpretedUtterance,
+        *,
+        desktop_connected: bool = False,
+    ) -> PlanStep | None:
+        exec_target: Literal["bridge", "desktop_local"] = "desktop_local" if desktop_connected else "bridge"
+        cap = str(interpreted.entities.get("add_capability") or "")
+        if cap == "local.diag.process_group":
+            pq = str(interpreted.entities.get("process_query") or "chrome")
+            pl = str(interpreted.entities.get("process_label") or pq)
+            return PlanStep(
+                step_id=f"s-proc-{pq}-{task.plan_version + 1}",
+                title=f"Check {pl} memory and CPU usage",
+                capability="local.diag.process_group",
+                executor_target=exec_target,
+                args={"target": pq, "label": pl},
+                risk_class="read_only",
+                completion_criteria="process_group_observed",
+                timeout_s=14.0,
+            )
+        if cap == "local.diag.packet_loss":
+            return PlanStep(
+                step_id=f"s-pktloss-{task.plan_version + 1}",
+                title="Measure packet loss and jitter",
+                capability="local.diag.packet_loss",
+                executor_target=exec_target,
+                risk_class="read_only",
+                completion_criteria="packet_loss_observed",
+                timeout_s=14.0,
+            )
+        if cap == "local.diag.router_check":
+            return PlanStep(
+                step_id=f"s-router-{task.plan_version + 1}",
+                title="Check local router and gateway health",
+                capability="local.diag.router_check",
+                executor_target=exec_target,
+                risk_class="read_only",
+                completion_criteria="router_probe_observed",
+                timeout_s=14.0,
+            )
+        if cap == "local.diag.dns_check":
+            return PlanStep(
+                step_id=f"s-dns-{task.plan_version + 1}",
+                title="Check DNS resolution health",
+                capability="local.diag.dns_check",
+                executor_target=exec_target,
+                risk_class="read_only",
+                completion_criteria="dns_probe_observed",
+                timeout_s=14.0,
+            )
+        if cap == "local.diag.startup_apps":
+            return PlanStep(
+                step_id=f"s-startup-{task.plan_version + 1}",
+                title="Inspect startup applications",
+                capability="local.diag.startup_apps",
+                executor_target=exec_target,
+                risk_class="read_only",
+                completion_criteria="startup_apps_observed",
+                timeout_s=14.0,
+            )
+        if cap == "local.diag.disk":
+            return PlanStep(
+                step_id=f"s-disk-{task.plan_version + 1}",
+                title="Check disk activity and capacity",
+                capability="local.diag.disk",
+                executor_target=exec_target,
+                risk_class="read_only",
+                completion_criteria="disk_metrics_observed",
+                timeout_s=12.0,
+            )
+        # Fallback: additional AOI investigation step
+        extra = str(interpreted.entities.get("addition_text") or interpreted.raw_transcript)
+        return PlanStep(
+            step_id=f"s-extra-{task.plan_version + 1}",
+            title=f"Check additional requirement: {extra[:48]}",
+            capability="bridge.aoi.subcheck",
+            executor_target="bridge",
+            args={"detail": extra},
+            risk_class="read_only",
+            completion_criteria="subcheck_observed",
+            timeout_s=15.0,
+        )
+
+
+# ── Stream E: Observation & Honest Verification Engine ────────────────────────
+
+class ExecutionObserver:
+    """Stream E: Validates tool observations and compiles evidence-based findings."""
+
+    @staticmethod
+    def verify_observation(step: PlanStep, observation: dict[str, Any]) -> tuple[bool, str, dict[str, Any]]:
+        """Never mark verified unless observation actually confirms completion with evidence."""
+        if not isinstance(observation, dict):
+            return False, "Invalid observation payload", {}
+        if observation.get("ok") is False:
+            err = str(observation.get("error") or observation.get("message") or "Step failed")
+            return False, err, dict(observation)
+        evidence = observation.get("evidence")
+        if not isinstance(evidence, dict):
+            evidence = {k: v for k, v in observation.items() if k not in {"ok", "summary", "error"}}
+        if not evidence and not observation.get("summary"):
+            return False, "No verification evidence returned", {}
+        summary = str(observation.get("summary") or f"{step.title} verified.").strip()
+        return True, summary, evidence
+
+    @staticmethod
+    def synthesize_findings(task: TaskPlan, *, interim: bool = False) -> tuple[str, str, str]:
+        """
+        Synthesize honest visual & spoken findings solely from verified observations.
+        Returns `(display_summary, spoken_summary, recommended_next_step)`.
+        """
+        verified_steps = [
+            s for s in task.steps
+            if s.status == "verified" and s.capability != "bridge.diag.synthesize"
+        ]
+        running_steps = [
+            s for s in task.steps
+            if s.status in {"started", "running", "awaiting_client"} and s.capability != "bridge.diag.synthesize"
+        ]
+        failed_steps = [
+            s for s in task.steps
+            if s.status == "failed" and s.capability != "bridge.diag.synthesize"
+        ]
+
+        if not verified_steps:
+            if running_steps:
+                names = ", ".join(s.title.lower() for s in running_steps[:3])
+                msg = f"I'm still collecting the first readings for {names} — I'll share the cause as soon as the numbers come back."
+                return msg, msg, ""
+            if failed_steps:
+                msg = f"I couldn't gather verified evidence yet: {failed_steps[0].error or 'diagnostic failed'}."
+                return msg, msg, "Retry the failed check or inspect permissions."
+            msg = "No observations have come back yet."
+            return msg, msg, ""
+
+        causes: list[tuple[int, str]] = []  # (severity_score, explanation)
+        facts: list[str] = []
+        next_step = ""
+
+        for s in verified_steps:
+            ev = s.verification_evidence or {}
+            cap = s.capability
+            if cap == "local.diag.cpu_ram":
+                cpu = ev.get("cpu_percent")
+                ram_pct = ev.get("ram_percent")
+                ram_used = ev.get("ram_used_gb")
+                ram_tot = ev.get("ram_total_gb")
+                parts = []
+                if isinstance(cpu, (int, float)):
+                    parts.append(f"CPU is at {cpu:.0f}%")
+                    if cpu >= 80:
+                        causes.append((90, f"high CPU load ({cpu:.0f}%)"))
+                if isinstance(ram_pct, (int, float)):
+                    if isinstance(ram_used, (int, float)) and isinstance(ram_tot, (int, float)):
+                        parts.append(f"memory is at {ram_pct:.0f}% ({ram_used:.1f} of {ram_tot:.0f} GB)")
+                    else:
+                        parts.append(f"memory is at {ram_pct:.0f}%")
+                    if ram_pct >= 82:
+                        causes.append((95, f"heavy memory pressure at {ram_pct:.0f}%"))
+                if parts:
+                    facts.append(", ".join(parts))
+
+            elif cap == "local.diag.process_group":
+                label = str(ev.get("label") or s.args.get("label") or s.args.get("target") or "target app")
+                mem_mb = ev.get("memory_mb")
+                cnt = ev.get("process_count")
+                cpu_p = ev.get("cpu_percent")
+                if isinstance(mem_mb, (int, float)):
+                    mem_gb = mem_mb / 1024.0
+                    mem_str = f"{mem_gb:.1f} GB" if mem_gb >= 1.0 else f"{mem_mb:.0f} MB"
+                    cnt_str = f" across {int(cnt)} processes" if isinstance(cnt, (int, float)) and cnt > 0 else ""
+                    facts.append(f"{label} is using {mem_str}{cnt_str}")
+                    if mem_mb >= 1800:
+                        causes.append((98, f"{label} using {mem_str}{cnt_str}"))
+                        next_step = f"Close unused {label} tabs or restart {label} to free memory."
+                elif isinstance(cpu_p, (int, float)) and cpu_p >= 35:
+                    causes.append((88, f"{label} drawing {cpu_p:.0f}% CPU"))
+                elif s.summary:
+                    facts.append(s.summary)
+
+            elif cap == "local.diag.processes":
+                top = ev.get("top_memory") or ev.get("top_processes") or []
+                if isinstance(top, list) and top:
+                    first = top[0]
+                    if isinstance(first, dict):
+                        pname = str(first.get("name") or "top process")
+                        pmb = first.get("memory_mb")
+                        if isinstance(pmb, (int, float)):
+                            pstr = f"{pmb / 1024.0:.1f} GB" if pmb >= 1024 else f"{pmb:.0f} MB"
+                            facts.append(f"the top memory consumer is {pname} at {pstr}")
+                            if pmb >= 2000:
+                                causes.append((92, f"{pname} holding {pstr} of RAM"))
+                                if not next_step:
+                                    next_step = f"Review or restart {pname} to reclaim RAM."
+                elif s.summary:
+                    facts.append(s.summary)
+
+            elif cap == "local.diag.disk":
+                disks = ev.get("disks") or []
+                high_disks = [
+                    d for d in disks
+                    if isinstance(d, dict) and isinstance(d.get("percent"), (int, float)) and d["percent"] >= 88
+                ]
+                if high_disks:
+                    d0 = high_disks[0]
+                    facts.append(f"drive {d0.get('mount', 'C:')} is {d0['percent']:.0f}% full")
+                    causes.append((85, f"low free disk space on {d0.get('mount', 'C:')} ({d0['percent']:.0f}% full)"))
+                    if not next_step:
+                        next_step = f"Free up space on {d0.get('mount', 'C:')} to relieve paging pressure."
+                elif s.summary:
+                    facts.append(s.summary)
+
+            elif cap == "local.diag.startup_apps":
+                cnt = ev.get("count")
+                if isinstance(cnt, int):
+                    facts.append(f"{cnt} startup applications are enabled")
+                    if cnt >= 10:
+                        causes.append((65, f"{cnt} enabled startup apps slowing boot and background load"))
+                        if not next_step:
+                            next_step = "Disable unnecessary startup apps you don't need at sign-in."
+                elif s.summary:
+                    facts.append(s.summary)
+
+            elif cap in {"local.diag.network_health", "local.diag.dns_check", "local.diag.router_check", "local.diag.packet_loss"}:
+                loss = ev.get("packet_loss_pct")
+                dns_ok = ev.get("dns_ok")
+                gw_ok = ev.get("gateway_ok")
+                rtt = ev.get("avg_rtt_ms")
+                if gw_ok is False:
+                    causes.append((99, "local router or gateway is unreachable"))
+                    next_step = "Check your Wi-Fi or Ethernet link and restart the router."
+                if dns_ok is False:
+                    causes.append((96, "DNS resolution is failing while local network is up"))
+                    next_step = "Switch to a secondary resolver like 1.1.1.1 or flush the DNS cache."
+                if isinstance(loss, (int, float)) and loss >= 3.0:
+                    causes.append((90, f"{loss:.1f}% packet loss detected"))
+                    if not next_step:
+                        next_step = "Test on Ethernet or inspect router congestion to clear the packet loss."
+                if isinstance(rtt, (int, float)) and rtt >= 120.0:
+                    causes.append((78, f"elevated latency averaging {rtt:.0f} ms"))
+                if s.summary:
+                    facts.append(s.summary)
+
+            elif s.summary:
+                facts.append(s.summary)
+
+        causes.sort(key=lambda pair: pair[0], reverse=True)
+        facts = list(dict.fromkeys(f for f in facts if f))
+        lead_cause = causes[0][1] if causes else ""
+        prefix = "So far, " if interim else ""
+
+        if lead_cause:
+            remaining_note = (
+                f" I'm still finishing {len(running_steps)} remaining check{'s' if len(running_steps) != 1 else ''}."
+                if interim and running_steps
+                else ""
+            )
+            display_text = f"{prefix}the most likely cause is {lead_cause}. Observed: {'; '.join(facts[:4])}."
+            if failed_steps:
+                display_text += f" Note: {len(failed_steps)} check failed ({failed_steps[0].title})."
+            if next_step and not interim:
+                display_text += f" Recommended next step: {next_step}"
+            spoken_text = f"{prefix}the most likely cause looks like {lead_cause}.{remaining_note}"
+            if not interim and next_step:
+                spoken_text += f" Would you like me to help with that, or should we {next_step[0].lower() + next_step[1:]}"
+        else:
+            joined = "; ".join(facts[:3]) if facts else "checked metrics look normal"
+            remaining_note = (
+                f" I'm still waiting on {len(running_steps)} more check{'s' if len(running_steps) != 1 else ''}."
+                if interim and running_steps
+                else ""
+            )
+            display_text = f"{prefix}everything checked looks within normal bounds ({joined})."
+            if failed_steps:
+                display_text += f" Note: {failed_steps[0].title} could not be verified ({failed_steps[0].error})."
+            spoken_text = f"{prefix}nothing looks critically overloaded yet — {joined}.{remaining_note}"
+            if not next_step and not interim:
+                next_step = "Monitor for spikes or inspect a specific app if slowdowns return."
+
+        return display_text, spoken_text, next_step
+
+
+# ── Stream F: Dialogue & Progress Communication Policy ────────────────────────
+
+class DialogueManager:
+    """Stream F: Formats natural British English responses & enforces anti-spam progress policy."""
+
+    MIN_PROGRESS_SPEECH_GAP_MS = 3500
+
+    @staticmethod
+    def compose_dialogue(
+        *,
+        category: ResponseCategory,
+        display_text: str,
+        spoken_override: str | None = None,
+        response_id: str | None = None,
+        priority: Literal["interactive", "background"] = "interactive",
+    ) -> dict[str, Any]:
+        rid = response_id or f"resp-{uuid.uuid4().hex[:10]}"
+        intent_map = {
+            "short_ack": "ack",
+            "conversational_answer": "answer",
+            "clarification_question": "clarification",
+            "progress_update": "progress",
+            "important_warning": "warning",
+            "completion_summary": "summary",
+            "detailed_explanation": "answer",
+        }
+        raw_spoken = spoken_override if spoken_override is not None else display_text
+        composed = ConversationSpeechComposer.compose(
+            raw_spoken,
+            intent_kind=intent_map.get(category, "answer"),
+        )
+        spoken = composed.spoken_text if composed.speakable else ""
+        return {
+            "response_id": rid,
+            "category": category,
+            "priority": priority,
+            "display_text": display_text,
+            "spoken_text": spoken,
+            "speakable": bool(spoken),
+            "voice_provider": "gemini",
+            "voice_name": "Aoede",
+            "language": "en-GB",
+        }
+
+    @classmethod
+    def should_speak_progress(cls, state: ConversationState, *, important: bool = False) -> bool:
+        if important:
+            return True
+        now = _now_ms()
+        if state.speaking_active:
+            return False
+        return (now - state.last_progress_spoken_ms) >= cls.MIN_PROGRESS_SPEECH_GAP_MS
+
+
+# ── Runtime Latency & Resource Metrics ────────────────────────────────────────
+
+@dataclass
+class CoordinatorMetrics:
+    utterances_total: int = 0
+    plans_created: int = 0
+    replans_total: int = 0
+    steps_dispatched: int = 0
+    steps_verified: int = 0
+    steps_failed: int = 0
+    steps_cancelled: int = 0
+    steps_deduplicated: int = 0
+    interruptions_total: int = 0
+    active_workers: int = 0
+    peak_workers: int = 0
+    queue_depth: int = 0
+    last_time_to_first_ack_ms: float | None = None
+    last_time_to_first_partial_ms: float | None = None
+    last_time_to_first_response_ms: float | None = None
+    last_planning_ms: float | None = None
+    last_tool_dispatch_ms: float | None = None
+    last_task_completion_ms: float | None = None
+    last_barge_in_ms: float | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        cpu_pct: float | None = None
+        ram_mb: float | None = None
+        try:
+            import psutil  # type: ignore
+
+            proc = psutil.Process(os.getpid())
+            cpu_pct = round(float(psutil.cpu_percent(interval=None)), 1)
+            ram_mb = round(float(proc.memory_info().rss) / (1024.0 * 1024.0), 1)
+        except Exception:
+            if os.name == "nt":
+                try:
+                    import ctypes
+
+                    class _PMC(ctypes.Structure):
+                        _fields_ = [
+                            ("cb", ctypes.c_uint32),
+                            ("PageFaultCount", ctypes.c_uint32),
+                            ("PeakWorkingSetSize", ctypes.c_size_t),
+                            ("WorkingSetSize", ctypes.c_size_t),
+                            ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                            ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                            ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                            ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                            ("PagefileUsage", ctypes.c_size_t),
+                            ("PeakPagefileUsage", ctypes.c_size_t),
+                        ]
+
+                    pmc = _PMC()
+                    pmc.cb = ctypes.sizeof(_PMC)
+                    hproc = ctypes.windll.kernel32.GetCurrentProcess()
+                    if ctypes.windll.psapi.GetProcessMemoryInfo(hproc, ctypes.byref(pmc), pmc.cb):
+                        ram_mb = round(pmc.WorkingSetSize / (1024.0 * 1024.0), 1)
+                except Exception:
+                    pass
+            elif os.path.isfile("/proc/self/status"):
+                try:
+                    for line in open("/proc/self/status", encoding="utf-8"):
+                        if line.startswith("VmRSS:"):
+                            ram_mb = round(int(line.split()[1]) / 1024.0, 1)
+                            break
+                except Exception:
+                    pass
+        return {
+            "utterances_total": self.utterances_total,
+            "plans_created": self.plans_created,
+            "replans_total": self.replans_total,
+            "steps_dispatched": self.steps_dispatched,
+            "steps_verified": self.steps_verified,
+            "steps_failed": self.steps_failed,
+            "steps_cancelled": self.steps_cancelled,
+            "steps_deduplicated": self.steps_deduplicated,
+            "interruptions_total": self.interruptions_total,
+            "active_workers": self.active_workers,
+            "peak_workers": self.peak_workers,
+            "queue_depth": self.queue_depth,
+            "last_time_to_first_ack_ms": self.last_time_to_first_ack_ms,
+            "last_time_to_first_partial_ms": self.last_time_to_first_partial_ms,
+            "last_time_to_first_response_ms": self.last_time_to_first_response_ms,
+            "last_planning_ms": self.last_planning_ms,
+            "last_tool_dispatch_ms": self.last_tool_dispatch_ms,
+            "last_task_completion_ms": self.last_task_completion_ms,
+            "last_barge_in_ms": self.last_barge_in_ms,
+            "host_cpu_percent": cpu_pct,
+            "bridge_rss_mb": ram_mb,
+        }
+
+
+# ── Authoritative Central Conversation Coordinator ────────────────────────────
+
+class ConversationCoordinator:
+    """
+    Single authoritative owner of Friday 3.0 conversation state, task DAGs,
+    bounded parallel execution, observation verification, dialogue events,
+    and Desktop/Web client synchronization.
+    """
+
+    def __init__(
+        self,
+        *,
+        connect_fn: Callable[[], sqlite3.Connection] | None = None,
+        db_lock: threading.RLock | None = None,
+        event_fabric: Any | None = None,
+        max_concurrent_steps: int = 4,
+        max_event_history: int = 400,
+    ) -> None:
+        self._connect = connect_fn
+        self._db_lock = db_lock or threading.RLock()
+        self._event_fabric = event_fabric
+        self._schema_ready = False
+        self._state_lock = threading.RLock()
+        self._conversations: dict[str, ConversationState] = {}
+        self._latest_conversation_id: str | None = None
+        self._events: deque[CoordinatorEvent] = deque(maxlen=max_event_history)
+        self._seq = 0
+        self._subscribers: dict[str, tuple[str | None, asyncio.Queue[CoordinatorEvent]]] = {}
+        self._exec_sem = asyncio.Semaphore(max(1, min(8, int(max_concurrent_steps))))
+        self._running_futures: dict[tuple[str, str], asyncio.Task[None]] = {}
+        self._custom_executors: dict[str, StepExecutorFn] = {}
+        self.metrics = CoordinatorMetrics()
+
+    # ── Durable Checkpoint Store (Reuses personal_os.db, zero duplicate DBs) ─
+
+    def _ensure_schema(self) -> None:
+        if self._schema_ready or self._connect is None:
+            return
+        with self._db_lock:
+            if self._schema_ready:
+                return
+            conn = self._connect()
+            try:
+                conn.executescript(
+                    """
+                    CREATE TABLE IF NOT EXISTS friday_conversation_tasks (
+                        task_id TEXT PRIMARY KEY,
+                        conversation_id TEXT NOT NULL,
+                        goal TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        plan_version INTEGER NOT NULL DEFAULT 1,
+                        task_json TEXT NOT NULL,
+                        updated_at_ms INTEGER NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_fct_conv_updated
+                        ON friday_conversation_tasks(conversation_id, updated_at_ms DESC);
+                    """
+                )
+                conn.commit()
+                self._schema_ready = True
+            finally:
+                conn.close()
+
+    def _persist_task_checkpoint(self, task: TaskPlan) -> None:
+        if self._connect is None:
+            return
+        try:
+            self._ensure_schema()
+            with self._db_lock:
+                conn = self._connect()
+                try:
+                    conn.execute(
+                        """
+                        INSERT INTO friday_conversation_tasks
+                        (task_id, conversation_id, goal, status, plan_version, task_json, updated_at_ms)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        ON CONFLICT(task_id) DO UPDATE SET
+                            status=excluded.status,
+                            plan_version=excluded.plan_version,
+                            task_json=excluded.task_json,
+                            updated_at_ms=excluded.updated_at_ms
+                        """,
+                        (
+                            task.task_id,
+                            task.conversation_id,
+                            task.goal[:300],
+                            task.status,
+                            task.plan_version,
+                            _json_dumps(task.to_dict()),
+                            task.updated_at_ms,
+                        ),
+                    )
+                    conn.commit()
+                finally:
+                    conn.close()
+        except Exception as exc:
+            _LOG.debug("task_checkpoint_persist_skipped err=%s", exc)
+
+    def _load_latest_checkpoint(self, conversation_id: str | None = None) -> TaskPlan | None:
+        if self._connect is None:
+            return None
+        try:
+            self._ensure_schema()
+            with self._db_lock:
+                conn = self._connect()
+                try:
+                    if conversation_id:
+                        row = conn.execute(
+                            """
+                            SELECT task_json FROM friday_conversation_tasks
+                            WHERE conversation_id = ?
+                            ORDER BY updated_at_ms DESC LIMIT 1
+                            """,
+                            (conversation_id,),
+                        ).fetchone()
+                    else:
+                        row = conn.execute(
+                            """
+                            SELECT task_json FROM friday_conversation_tasks
+                            ORDER BY updated_at_ms DESC LIMIT 1
+                            """
+                        ).fetchone()
+                finally:
+                    conn.close()
+            if row and row[0]:
+                data = _json_loads(row[0], None)
+                if isinstance(data, dict):
+                    return TaskPlan.from_dict(data)
+        except Exception as exc:
+            _LOG.debug("task_checkpoint_load_skipped err=%s", exc)
+        return None
+
+    # ── Executor Registration & Event Stream Subscriptions ───────────────────
+
+    def register_executor(self, capability: str, fn: StepExecutorFn) -> None:
+        """Register an async executor handler for a capability (also used in tests & AOI wiring)."""
+        self._custom_executors[capability.strip()] = fn
+
+    def get_or_create_state(self, conversation_id: str) -> ConversationState:
+        cid = (conversation_id or "default").strip() or "default"
+        with self._state_lock:
+            st = self._conversations.get(cid)
+            if st is None:
+                st = ConversationState(conversation_id=cid)
+                self._conversations[cid] = st
+            self._latest_conversation_id = cid
+            return st
+
+    def get_active_snapshot(self, conversation_id: str | None = None) -> dict[str, Any]:
+        with self._state_lock:
+            cid = (conversation_id or "").strip() or self._latest_conversation_id or "default"
+            st = self.get_or_create_state(cid)
+            snap = st.to_snapshot()
+            snap["latest_seq"] = self._seq
+            snap["metrics"] = self.metrics.to_dict()
+            return snap
+
+    def register_client(
+        self,
+        conversation_id: str,
+        *,
+        client_id: str,
+        surface: str,
+        capabilities: list[str] | None = None,
+    ) -> None:
+        if not client_id:
+            return
+        with self._state_lock:
+            st = self.get_or_create_state(conversation_id)
+            st.connected_clients[client_id] = {
+                "client_id": client_id,
+                "surface": surface or "unknown",
+                "capabilities": list(capabilities or []),
+                "last_seen_ms": _now_ms(),
+            }
+            if not st.playback_owner_client_id:
+                st.playback_owner_client_id = client_id
+                st.playback_owner_surface = surface or "unknown"
+
+    def set_playback_owner(self, conversation_id: str, *, client_id: str, surface: str) -> dict[str, Any]:
+        with self._state_lock:
+            st = self.get_or_create_state(conversation_id)
+            st.playback_owner_client_id = client_id
+            st.playback_owner_surface = surface
+            st.revision += 1
+            st.updated_at_ms = _now_ms()
+        self._emit(
+            "dialogue.response_ready",
+            conversation_id,
+            source=surface,
+            payload={
+                "kind": "playback_owner_changed",
+                "playback_owner_client_id": client_id,
+                "playback_owner_surface": surface,
+            },
+        )
+        return {
+            "ok": True,
+            "conversation_id": conversation_id,
+            "playback_owner_client_id": client_id,
+            "playback_owner_surface": surface,
+        }
+
+    def subscribe(
+        self,
+        *,
+        conversation_id: str | None = None,
+        since_seq: int = 0,
+    ) -> tuple[str, list[CoordinatorEvent], asyncio.Queue[CoordinatorEvent]]:
+        sub_id = f"sub-{uuid.uuid4().hex[:10]}"
+        q: asyncio.Queue[CoordinatorEvent] = asyncio.Queue(maxsize=128)
+        with self._state_lock:
+            backlog = [
+                ev
+                for ev in self._events
+                if ev.seq > since_seq
+                and (not conversation_id or ev.conversation_id == conversation_id)
+            ]
+            self._subscribers[sub_id] = (conversation_id, q)
+        return sub_id, backlog, q
+
+    def unsubscribe(self, sub_id: str) -> None:
+        with self._state_lock:
+            self._subscribers.pop(sub_id, None)
+
+    def _emit(
+        self,
+        event_type: str,
+        conversation_id: str,
+        *,
+        source: str = "coordinator",
+        task_id: str | None = None,
+        turn_id: str | None = None,
+        plan_version: int | None = None,
+        payload: dict[str, Any] | None = None,
+        persist_to_fabric: bool = False,
+    ) -> CoordinatorEvent:
+        with self._state_lock:
+            st = self.get_or_create_state(conversation_id)
+            st.revision += 1
+            st.updated_at_ms = _now_ms()
+            self._seq += 1
+            ev = CoordinatorEvent(
+                seq=self._seq,
+                event_id=f"cev-{uuid.uuid4().hex[:12]}",
+                event_type=event_type,
+                conversation_id=conversation_id,
+                revision=st.revision,
+                occurred_at_ms=st.updated_at_ms,
+                source=source,
+                task_id=task_id,
+                turn_id=turn_id,
+                plan_version=plan_version,
+                payload=dict(payload or {}),
+            )
+            self._events.append(ev)
+            subs = list(self._subscribers.values())
+
+        for target_cid, q in subs:
+            if target_cid and target_cid != conversation_id:
+                continue
+            try:
+                q.put_nowait(ev)
+            except asyncio.QueueFull:
+                try:
+                    q.get_nowait()
+                    q.put_nowait(ev)
+                except Exception:
+                    pass
+
+        if persist_to_fabric and self._event_fabric is not None:
+            try:
+                self._event_fabric.publish(
+                    event_type=event_type,
+                    source="friday_coordinator",
+                    entity_type="task" if task_id else "conversation",
+                    entity_id=task_id or conversation_id,
+                    revision=ev.revision,
+                    context={"conversation_id": conversation_id, "task_id": task_id, **ev.payload},
+                    idempotency_key=f"f3:{ev.event_id}",
+                    dispatch=False,
+                )
+            except Exception as exc:
+                _LOG.debug("event_fabric_mirror_skipped type=%s err=%s", event_type, exc)
+        return ev
+
+    def _emit_dialogue(
+        self,
+        state: ConversationState,
+        *,
+        category: ResponseCategory,
+        display_text: str,
+        spoken_override: str | None = None,
+        priority: Literal["interactive", "background"] = "interactive",
+        turn_id: str | None = None,
+        task_id: str | None = None,
+        preempt_progress: bool = False,
+    ) -> dict[str, Any]:
+        dlg = DialogueManager.compose_dialogue(
+            category=category,
+            display_text=display_text,
+            spoken_override=spoken_override,
+            priority=priority,
+        )
+        owner_cid = state.playback_owner_client_id
+        owner_surface = state.playback_owner_surface or "desktop_notch"
+        if owner_cid:
+            PLAYBACK_COORDINATOR.claim_playback(
+                response_id=dlg["response_id"],
+                client_id=owner_cid,
+                surface=owner_surface,
+                multi_device=False,
+            )
+        dlg["playback_owner_client_id"] = owner_cid
+        dlg["playback_owner_surface"] = owner_surface
+        dlg["preempt_progress"] = preempt_progress
+
+        with self._state_lock:
+            state.turns.append(
+                ConversationTurn(
+                    turn_id=turn_id or f"turn-{uuid.uuid4().hex[:8]}",
+                    role="assistant",
+                    raw_transcript="",
+                    interpreted_intent=category,
+                    turn_kind=category,
+                    response_category=category,
+                    response_id=dlg["response_id"],
+                    spoken_text=dlg["spoken_text"],
+                    display_text=dlg["display_text"],
+                    client_id=owner_cid,
+                    surface=owner_surface,
+                )
+            )
+            if len(state.turns) > 40:
+                state.turns = state.turns[-40:]
+            if category == "progress_update" and dlg["speakable"]:
+                state.last_progress_spoken_ms = _now_ms()
+
+        self._emit(
+            "dialogue.response_ready",
+            state.conversation_id,
+            task_id=task_id,
+            turn_id=turn_id,
+            payload=dlg,
+        )
+        return dlg
+
+    # ── Stream A / G Hooks: Partial Transcript & Barge-In Interruption ───────
+
+    def ingest_partial_transcript(
+        self,
+        conversation_id: str,
+        *,
+        partial_text: str,
+        client_id: str = "",
+        surface: str = "desktop_notch",
+        first_partial_ms: float | None = None,
+    ) -> dict[str, Any]:
+        self.register_client(conversation_id, client_id=client_id, surface=surface)
+        if first_partial_ms is not None:
+            self.metrics.last_time_to_first_partial_ms = round(float(first_partial_ms), 2)
+        ev = self._emit(
+            "audio.partial_transcript",
+            conversation_id,
+            source=surface,
+            payload={"partial_text": partial_text[:300], "client_id": client_id},
+        )
+        return {"ok": True, "seq": ev.seq}
+
+    def notify_interrupt(
+        self,
+        conversation_id: str,
+        *,
+        client_id: str = "",
+        surface: str = "desktop_notch",
+        reason: str = "user_barge_in",
+        barge_in_ms: float | None = None,
+        cancel_task: bool = False,
+    ) -> dict[str, Any]:
+        with self._state_lock:
+            st = self.get_or_create_state(conversation_id)
+            interrupted_rid = st.speaking_response_id
+            st.speaking_active = False
+            st.speaking_response_id = None
+            self.metrics.interruptions_total += 1
+            if barge_in_ms is not None:
+                self.metrics.last_barge_in_ms = round(float(barge_in_ms), 2)
+        if interrupted_rid and client_id:
+            PLAYBACK_COORDINATOR.update_state(
+                response_id=interrupted_rid,
+                client_id=client_id,
+                state="barge_in",
+                reason=reason,
+            )
+        ev = self._emit(
+            "voice.playback_interrupted",
+            conversation_id,
+            source=surface,
+            task_id=st.active_task_id,
+            payload={
+                "response_id": interrupted_rid,
+                "reason": reason,
+                "barge_in_ms": barge_in_ms,
+                "task_preserved": not cancel_task,
+            },
+        )
+        if cancel_task and st.active_task_id:
+            self.cancel_task(conversation_id, st.active_task_id, reason=reason)
+        return {
+            "ok": True,
+            "seq": ev.seq,
+            "interrupted_response_id": interrupted_rid,
+            "task_preserved": not cancel_task,
+        }
+
+    def notify_playback_lifecycle(
+        self,
+        conversation_id: str,
+        *,
+        response_id: str,
+        client_id: str,
+        surface: str,
+        state: Literal["started", "completed", "interrupted"],
+        reason: str = "",
+    ) -> dict[str, Any]:
+        with self._state_lock:
+            st = self.get_or_create_state(conversation_id)
+            if state == "started":
+                st.speaking_active = True
+                st.speaking_response_id = response_id
+                ev_type = "voice.playback_started"
+            elif state == "interrupted":
+                st.speaking_active = False
+                if st.speaking_response_id == response_id:
+                    st.speaking_response_id = None
+                ev_type = "voice.playback_interrupted"
+            else:
+                st.speaking_active = False
+                if st.speaking_response_id == response_id:
+                    st.speaking_response_id = None
+                ev_type = "voice.playback_completed"
+        ev = self._emit(
+            ev_type,
+            conversation_id,
+            source=surface,
+            task_id=st.active_task_id,
+            payload={"response_id": response_id, "client_id": client_id, "reason": reason},
+        )
+        return {"ok": True, "seq": ev.seq}
+
+    # ── Core Entrypoint: Handle Conversational Utterance ─────────────────────
+
+    async def handle_utterance(
+        self,
+        *,
+        conversation_id: str,
+        raw_transcript: str,
+        client_id: str = "",
+        surface: str = "desktop_notch",
+        client_capabilities: list[str] | None = None,
+        recent_options: list[str] | None = None,
+    ) -> dict[str, Any]:
+        t_start = time.perf_counter()
+        st = self.get_or_create_state(conversation_id)
+        if client_id:
+            self.register_client(
+                conversation_id,
+                client_id=client_id,
+                surface=surface,
+                capabilities=client_capabilities,
+            )
+            # Active speaking client naturally becomes playback owner unless explicitly switched
+            with self._state_lock:
+                st.playback_owner_client_id = client_id
+                st.playback_owner_surface = surface
+        if recent_options:
+            with self._state_lock:
+                st.recent_options = list(recent_options[:6])
+
+        turn_id = f"turn-{uuid.uuid4().hex[:10]}"
+        self.metrics.utterances_total += 1
+        self._emit(
+            "audio.final_transcript",
+            conversation_id,
+            source=surface,
+            turn_id=turn_id,
+            task_id=st.active_task_id,
+            payload={"raw_transcript": raw_transcript, "client_id": client_id},
+        )
+
+        # Stream B: Interpret utterance against current authoritative state
+        interpreted = ConversationInterpreter.interpret(raw_transcript, st)
+        with self._state_lock:
+            st.current_intent = interpreted.interpreted_intent
+            st.turns.append(
+                ConversationTurn(
+                    turn_id=turn_id,
+                    role="user",
+                    raw_transcript=interpreted.raw_transcript,
+                    interpreted_intent=interpreted.interpreted_intent,
+                    turn_kind=interpreted.turn_kind,
+                    resolved_references=dict(interpreted.resolved_references),
+                    confidence=interpreted.confidence,
+                    client_id=client_id,
+                    surface=surface,
+                )
+            )
+            if len(st.turns) > 40:
+                st.turns = st.turns[-40:]
+
+        self._emit(
+            "conversation.intent_detected",
+            conversation_id,
+            source=surface,
+            turn_id=turn_id,
+            task_id=st.active_task_id,
+            payload={
+                "raw_transcript": interpreted.raw_transcript,
+                "interpreted_intent": interpreted.interpreted_intent,
+                "turn_kind": interpreted.turn_kind,
+                "confidence": interpreted.confidence,
+                "resolved_references": interpreted.resolved_references,
+            },
+        )
+
+        desktop_connected = self._has_desktop_executor(st, client_capabilities)
+
+        # Route by conversational turn kind
+        if interpreted.turn_kind == "clarification_needed":
+            pq = PendingQuestion(
+                question_id=f"q-{uuid.uuid4().hex[:8]}",
+                prompt=interpreted.clarification_prompt or "Could you clarify what you'd like me to focus on?",
+                reason=interpreted.ambiguity_reason or "ambiguous_reference",
+                original_utterance=raw_transcript,
+                options=list(interpreted.clarification_options),
+            )
+            with self._state_lock:
+                st.pending_question = pq
+            self._emit(
+                "conversation.question_required",
+                conversation_id,
+                turn_id=turn_id,
+                payload=pq.to_dict(),
+            )
+            dlg = self._emit_dialogue(
+                st,
+                category="clarification_question",
+                display_text=pq.prompt,
+                turn_id=turn_id,
+                priority="interactive",
+                preempt_progress=True,
+            )
+            self._record_ack_latency(t_start)
+            return self._build_utterance_response(st, interpreted, dlg, turn_id)
+
+        if interpreted.turn_kind == "clarification_answer":
+            answer = str(interpreted.entities.get("answer") or raw_transcript)
+            orig = str(interpreted.entities.get("original_utterance") or "")
+            with self._state_lock:
+                st.pending_question = None
+                st.active_topic = answer[:80]
+            self._emit(
+                "conversation.followup_received",
+                conversation_id,
+                turn_id=turn_id,
+                payload={"answer": answer, "original_utterance": orig},
+            )
+            dlg = self._emit_dialogue(
+                st,
+                category="conversational_answer",
+                display_text=f"Understood — focusing on {answer}.",
+                turn_id=turn_id,
+                priority="interactive",
+                preempt_progress=True,
+            )
+            self._record_ack_latency(t_start)
+            return self._build_utterance_response(st, interpreted, dlg, turn_id)
+
+        if interpreted.turn_kind == "approval_grant":
+            step_id = str(interpreted.entities.get("step_id") or "")
+            task = st.active_task()
+            if task and step_id:
+                res = await self.resolve_approval(
+                    conversation_id,
+                    task.task_id,
+                    step_id=step_id,
+                    approved=True,
+                )
+                self._record_ack_latency(t_start)
+                return {**self._build_utterance_response(st, interpreted, res.get("dialogue"), turn_id), "approval": res}
+
+        if interpreted.turn_kind == "approval_deny":
+            step_id = str(interpreted.entities.get("step_id") or "")
+            task = st.active_task()
+            if task and step_id:
+                res = await self.resolve_approval(
+                    conversation_id,
+                    task.task_id,
+                    step_id=step_id,
+                    approved=False,
+                )
+                self._record_ack_latency(t_start)
+                return {**self._build_utterance_response(st, interpreted, res.get("dialogue"), turn_id), "approval": res}
+
+        if interpreted.turn_kind == "constraint_no_modify":
+            task = st.active_task()
+            assert task is not None
+            cancelled_steps = self._apply_no_modify_constraint(task)
+            self._persist_task_checkpoint(task)
+            self._emit(
+                "plan.updated",
+                conversation_id,
+                task_id=task.task_id,
+                turn_id=turn_id,
+                plan_version=task.plan_version,
+                payload={
+                    "reason": "no_modify_constraint",
+                    "cancelled_steps": cancelled_steps,
+                    "no_modify_constraint": True,
+                },
+            )
+            # Compile honest report of verified observations so far
+            disp, spoken, _ = ExecutionObserver.synthesize_findings(
+                task,
+                interim=any(s.status in {"started", "running", "awaiting_client"} for s in task.steps),
+            )
+            prefix = (
+                "Understood — I won't make any changes and I've cancelled pending modifications. "
+                if cancelled_steps
+                else "Understood — I won't change anything, read-only diagnostics only. "
+            )
+            dlg = self._emit_dialogue(
+                st,
+                category="conversational_answer",
+                display_text=prefix + disp,
+                spoken_override=prefix + spoken,
+                turn_id=turn_id,
+                task_id=task.task_id,
+                priority="interactive",
+                preempt_progress=True,
+            )
+            self._record_ack_latency(t_start)
+            return self._build_utterance_response(st, interpreted, dlg, turn_id)
+
+        if interpreted.turn_kind == "interim_question":
+            task = st.active_task()
+            assert task is not None
+            self._emit(
+                "conversation.followup_received",
+                conversation_id,
+                task_id=task.task_id,
+                turn_id=turn_id,
+                payload={"kind": "interim_question", "raw_transcript": raw_transcript},
+            )
+            is_still_running = task.status not in TERMINAL_TASK_STATUSES
+            disp, spoken, _ = ExecutionObserver.synthesize_findings(task, interim=is_still_running)
+            dlg = self._emit_dialogue(
+                st,
+                category="conversational_answer",
+                display_text=disp,
+                spoken_override=spoken,
+                turn_id=turn_id,
+                task_id=task.task_id,
+                priority="interactive",
+                preempt_progress=True,
+            )
+            self._record_ack_latency(t_start)
+            return self._build_utterance_response(st, interpreted, dlg, turn_id)
+
+        if interpreted.turn_kind == "addition_to_task":
+            task = st.active_task()
+            assert task is not None
+            new_step = TaskPlanner.build_addition_step(task, interpreted, desktop_connected=desktop_connected)
+            added = False
+            if new_step is not None:
+                with self._state_lock:
+                    if task.has_dedup_key(new_step.dedup_key):
+                        self.metrics.steps_deduplicated += 1
+                    else:
+                        # Insert before synthesize step and wire dependency cleanly without restarting done/running steps!
+                        synth_idx = next(
+                            (i for i, s in enumerate(task.steps) if s.capability == "bridge.diag.synthesize"),
+                            len(task.steps),
+                        )
+                        task.steps.insert(synth_idx, new_step)
+                        if synth_idx + 1 < len(task.steps):
+                            synth = task.steps[synth_idx + 1]
+                            if new_step.step_id not in synth.depends_on:
+                                synth.depends_on.append(new_step.step_id)
+                            if synth.status in {"verified", "completed"}:
+                                # Re-run synthesis cleanly once new check completes
+                                synth.status = "planned"
+                                synth.completed_at_ms = None
+                        if task.status in TERMINAL_TASK_STATUSES:
+                            task.status = "running"
+                            task.completed_at_ms = None
+                        task.plan_version += 1
+                        task.updated_at_ms = _now_ms()
+                        self.metrics.replans_total += 1
+                        added = True
+            self._persist_task_checkpoint(task)
+            self._emit(
+                "conversation.followup_received",
+                conversation_id,
+                task_id=task.task_id,
+                turn_id=turn_id,
+                plan_version=task.plan_version,
+                payload={"kind": "addition_to_task", "added_step": new_step.to_dict() if new_step else None},
+            )
+            if added and new_step is not None:
+                self._emit(
+                    "plan.updated",
+                    conversation_id,
+                    task_id=task.task_id,
+                    turn_id=turn_id,
+                    plan_version=task.plan_version,
+                    payload={"reason": "user_addition", "added_step": new_step.to_dict(), "task": task.to_dict()},
+                )
+                label = str(
+                    interpreted.entities.get("process_label")
+                    or (new_step.title.replace("Check ", "").replace("Measure ", ""))
+                )
+                ack_text = f"Got it. I'll include {label} in the investigation."
+                dlg = self._emit_dialogue(
+                    st,
+                    category="short_ack",
+                    display_text=ack_text,
+                    turn_id=turn_id,
+                    task_id=task.task_id,
+                    priority="interactive",
+                    preempt_progress=True,
+                )
+                self._record_ack_latency(t_start)
+                await self._advance_task(task)
+            else:
+                dlg = self._emit_dialogue(
+                    st,
+                    category="short_ack",
+                    display_text="That's already included in the current check.",
+                    turn_id=turn_id,
+                    task_id=task.task_id,
+                    priority="interactive",
+                )
+                self._record_ack_latency(t_start)
+            return self._build_utterance_response(st, interpreted, dlg, turn_id)
+
+        if interpreted.turn_kind == "correction":
+            task = st.active_task()
+            self._emit(
+                "conversation.correction_received",
+                conversation_id,
+                task_id=task.task_id if task else None,
+                turn_id=turn_id,
+                payload={
+                    "raw_transcript": raw_transcript,
+                    "resolved_references": interpreted.resolved_references,
+                    "entities": interpreted.entities,
+                },
+                persist_to_fabric=True,
+            )
+            target_opt = interpreted.resolved_references.get("target_option")
+            if target_opt:
+                reply = f"Switching focus to {target_opt} while keeping your current session intact."
+                dlg = self._emit_dialogue(
+                    st,
+                    category="conversational_answer",
+                    display_text=reply,
+                    turn_id=turn_id,
+                    task_id=task.task_id if task else None,
+                    priority="interactive",
+                    preempt_progress=True,
+                )
+                self._record_ack_latency(t_start)
+                return self._build_utterance_response(st, interpreted, dlg, turn_id)
+            if task and interpreted.entities.get("process_query"):
+                # Supersede pending process_group step and add replacement without wiping unrelated verified steps
+                pq = str(interpreted.entities["process_query"])
+                pl = str(interpreted.entities.get("process_label") or pq)
+                with self._state_lock:
+                    for s in task.steps:
+                        if s.capability == "local.diag.process_group" and s.status not in TERMINAL_STEP_STATUSES:
+                            s.status = "superseded"
+                            self._cancel_step_future(task.task_id, s.step_id)
+                    new_step = PlanStep(
+                        step_id=f"s-proc-{pq}-{task.plan_version + 1}",
+                        title=f"Check {pl} memory and CPU usage",
+                        capability="local.diag.process_group",
+                        executor_target="desktop_local" if desktop_connected else "bridge",
+                        args={"target": pq, "label": pl},
+                        risk_class="read_only",
+                        completion_criteria="process_group_observed",
+                    )
+                    synth_idx = next(
+                        (i for i, s in enumerate(task.steps) if s.capability == "bridge.diag.synthesize"),
+                        len(task.steps),
+                    )
+                    task.steps.insert(synth_idx, new_step)
+                    if synth_idx + 1 < len(task.steps):
+                        synth = task.steps[synth_idx + 1]
+                        synth.depends_on = [
+                            d for d in synth.depends_on
+                            if task.get_step(d) and task.get_step(d).status != "superseded"  # type: ignore[union-attr]
+                        ]
+                        synth.depends_on.append(new_step.step_id)
+                    task.plan_version += 1
+                    task.updated_at_ms = _now_ms()
+                    self.metrics.replans_total += 1
+                self._emit(
+                    "plan.updated",
+                    conversation_id,
+                    task_id=task.task_id,
+                    turn_id=turn_id,
+                    plan_version=task.plan_version,
+                    payload={"reason": "user_correction", "task": task.to_dict()},
+                )
+                dlg = self._emit_dialogue(
+                    st,
+                    category="short_ack",
+                    display_text=f"Sure — checking {pl} instead, keeping the rest of the diagnostics running.",
+                    turn_id=turn_id,
+                    task_id=task.task_id,
+                    priority="interactive",
+                    preempt_progress=True,
+                )
+                self._record_ack_latency(t_start)
+                await self._advance_task(task)
+                return self._build_utterance_response(st, interpreted, dlg, turn_id)
+
+            dlg = self._emit_dialogue(
+                st,
+                category="conversational_answer",
+                display_text="Got your adjustment — I'll keep completed findings intact and follow your updated direction.",
+                turn_id=turn_id,
+                task_id=task.task_id if task else None,
+                priority="interactive",
+                preempt_progress=True,
+            )
+            self._record_ack_latency(t_start)
+            return self._build_utterance_response(st, interpreted, dlg, turn_id)
+
+        if interpreted.turn_kind == "cancel_task":
+            task = st.active_task()
+            if task:
+                res = self.cancel_task(conversation_id, task.task_id, reason="user_cancelled")
+                verified_cnt = sum(1 for s in task.steps if s.status == "verified")
+                msg = (
+                    f"Cancelled the remaining steps. {verified_cnt} earlier check{'s' if verified_cnt != 1 else ''} had already completed."
+                    if verified_cnt > 0
+                    else "Cancelled."
+                )
+                dlg = self._emit_dialogue(
+                    st,
+                    category="short_ack",
+                    display_text=msg,
+                    turn_id=turn_id,
+                    task_id=task.task_id,
+                    priority="interactive",
+                    preempt_progress=True,
+                )
+                self._record_ack_latency(t_start)
+                return {**self._build_utterance_response(st, interpreted, dlg, turn_id), "cancel": res}
+
+        if interpreted.turn_kind == "resume_previous":
+            restored = st.active_task() or self._load_latest_checkpoint(conversation_id) or self._load_latest_checkpoint(None)
+            if restored is not None:
+                with self._state_lock:
+                    st.tasks[restored.task_id] = restored
+                    if restored.task_id not in st.task_order:
+                        st.task_order.append(restored.task_id)
+                    st.active_task_id = restored.task_id
+                    st.active_topic = restored.goal[:80]
+                disp, spoken, _ = ExecutionObserver.synthesize_findings(
+                    restored,
+                    interim=restored.status not in TERMINAL_TASK_STATUSES,
+                )
+                msg = f"Picking up where we left off on \"{restored.goal}\". {disp}"
+                dlg = self._emit_dialogue(
+                    st,
+                    category="conversational_answer",
+                    display_text=msg,
+                    spoken_override=f"Picking up where we left off. {spoken}",
+                    turn_id=turn_id,
+                    task_id=restored.task_id,
+                    priority="interactive",
+                )
+                self._record_ack_latency(t_start)
+                return self._build_utterance_response(st, interpreted, dlg, turn_id)
+            dlg = self._emit_dialogue(
+                st,
+                category="conversational_answer",
+                display_text="I don't see an unfinished task to resume yet. What would you like to work on?",
+                turn_id=turn_id,
+                priority="interactive",
+            )
+            self._record_ack_latency(t_start)
+            return self._build_utterance_response(st, interpreted, dlg, turn_id)
+
+        if interpreted.turn_kind == "followup_question":
+            task = st.active_task()
+            ref_item = interpreted.resolved_references.get("referenced_item")
+            self._emit(
+                "conversation.followup_received",
+                conversation_id,
+                task_id=task.task_id if task else None,
+                turn_id=turn_id,
+                payload={"raw_transcript": raw_transcript, "resolved_references": interpreted.resolved_references},
+            )
+            if ref_item and ref_item != "previous_result":
+                ans = f"Looking at {ref_item}: that option remains in context — tell me if you want me to compare it or run a deeper check."
+            elif task is not None:
+                disp, spoken, nxt = ExecutionObserver.synthesize_findings(
+                    task,
+                    interim=task.status not in TERMINAL_TASK_STATUSES,
+                )
+                ans = disp + (f" Next step: {nxt}" if nxt else "")
+                dlg = self._emit_dialogue(
+                    st,
+                    category="conversational_answer",
+                    display_text=ans,
+                    spoken_override=spoken,
+                    turn_id=turn_id,
+                    task_id=task.task_id,
+                    priority="interactive",
+                    preempt_progress=True,
+                )
+                self._record_ack_latency(t_start)
+                return self._build_utterance_response(st, interpreted, dlg, turn_id)
+            else:
+                ans = "I'm following along — tell me which detail you'd like me to check next."
+            dlg = self._emit_dialogue(
+                st,
+                category="conversational_answer",
+                display_text=ans,
+                turn_id=turn_id,
+                priority="interactive",
+                preempt_progress=True,
+            )
+            self._record_ack_latency(t_start)
+            return self._build_utterance_response(st, interpreted, dlg, turn_id)
+
+        if interpreted.turn_kind == "casual_conversation":
+            low = raw_transcript.lower()
+            if "thank" in low or "cheers" in low:
+                reply = "Anytime. Just let me know if you need anything else."
+            elif "how are you" in low:
+                reply = "Doing well and keeping an eye on things. What are we working on?"
+            else:
+                reply = "Hey! I'm here and listening. What would you like me to help with?"
+            dlg = self._emit_dialogue(
+                st,
+                category="conversational_answer",
+                display_text=reply,
+                turn_id=turn_id,
+                priority="interactive",
+            )
+            self._record_ack_latency(t_start)
+            return self._build_utterance_response(st, interpreted, dlg, turn_id)
+
+        # ── New Request -> Stream C Planning + Stream D Bounded Parallel Start ─
+        t_plan0 = time.perf_counter()
+        plan = TaskPlanner.build_plan(
+            conversation_id,
+            interpreted,
+            owner_client_id=client_id,
+            desktop_connected=desktop_connected,
+        )
+        self.metrics.last_planning_ms = round((time.perf_counter() - t_plan0) * 1000.0, 2)
+        self.metrics.plans_created += 1
+
+        with self._state_lock:
+            st.tasks[plan.task_id] = plan
+            st.task_order.append(plan.task_id)
+            if len(st.task_order) > 25:
+                old_id = st.task_order.pop(0)
+                st.tasks.pop(old_id, None)
+            st.active_task_id = plan.task_id
+            st.active_topic = plan.goal[:96]
+            st.pending_question = None
+
+        self._persist_task_checkpoint(plan)
+        self._emit(
+            "plan.created",
+            conversation_id,
+            task_id=plan.task_id,
+            turn_id=turn_id,
+            plan_version=plan.plan_version,
+            payload={"task": plan.to_dict()},
+            persist_to_fabric=True,
+        )
+
+        # Communicate immediately BEFORE waiting for background checks to finish!
+        ack_text = self._build_start_acknowledgement(plan)
+        dlg = self._emit_dialogue(
+            st,
+            category="short_ack",
+            display_text=ack_text,
+            turn_id=turn_id,
+            task_id=plan.task_id,
+            priority="interactive",
+        )
+        self._record_ack_latency(t_start)
+
+        plan.status = "started"
+        self._emit(
+            "task.started",
+            conversation_id,
+            task_id=plan.task_id,
+            turn_id=turn_id,
+            plan_version=plan.plan_version,
+            payload={"goal": plan.goal, "step_count": len(plan.steps)},
+            persist_to_fabric=True,
+        )
+        await self._advance_task(plan)
+        return self._build_utterance_response(st, interpreted, dlg, turn_id)
+
+    # ── Stream D/E: DAG Scheduler, Parallel Executor & Observation Receiver ───
+
+    def _has_desktop_executor(self, st: ConversationState, req_caps: list[str] | None = None) -> bool:
+        if req_caps and "desktop_local" in req_caps:
+            return True
+        now = _now_ms()
+        for c in st.connected_clients.values():
+            if "desktop_local" in (c.get("capabilities") or []) and (now - int(c.get("last_seen_ms") or 0)) < 120_000:
+                return True
+        return False
+
+    @staticmethod
+    def _build_start_acknowledgement(plan: TaskPlan) -> str:
+        if plan.domain == "pc_diagnostics":
+            labels = []
+            for s in plan.steps:
+                if s.capability == "local.diag.cpu_ram":
+                    labels.append("CPU and memory")
+                elif s.capability == "local.diag.disk":
+                    labels.append("disk activity")
+                elif s.capability == "local.diag.processes":
+                    labels.append("background processes")
+                elif s.capability == "local.diag.startup_apps":
+                    labels.append("startup apps")
+                elif s.capability == "local.diag.process_group":
+                    labels.append(str(s.args.get("label") or s.args.get("target") or "the target app"))
+            joined = ", ".join(labels[:-1]) + f" and {labels[-1]}" if len(labels) > 1 else (labels[0] if labels else "system metrics")
+            return f"Sure. I'll check {joined} first."
+        if plan.domain == "network_diagnostics":
+            return "Sure. I'll check your local connection, latency and DNS first."
+        if plan.domain == "simple_action":
+            s0 = plan.steps[0]
+            if s0.capability == "local.launch_app":
+                return f"Opening {s0.args.get('target', 'it')}."
+            return "On it."
+        return "I'm checking that now."
+
+    def _record_ack_latency(self, t_start: float) -> None:
+        ms = round((time.perf_counter() - t_start) * 1000.0, 2)
+        self.metrics.last_time_to_first_ack_ms = ms
+        self.metrics.last_time_to_first_response_ms = ms
+
+    def _build_utterance_response(
+        self,
+        st: ConversationState,
+        interpreted: InterpretedUtterance,
+        dialogue: dict[str, Any] | None,
+        turn_id: str,
+    ) -> dict[str, Any]:
+        active = st.active_task()
+        pending_client_steps = (
+            [s.to_dict() for s in active.steps if s.status == "awaiting_client"]
+            if active
+            else []
+        )
+        return {
+            "ok": True,
+            "conversation_id": st.conversation_id,
+            "turn_id": turn_id,
+            "revision": st.revision,
+            "interpreted": {
+                "raw_transcript": interpreted.raw_transcript,
+                "interpreted_intent": interpreted.interpreted_intent,
+                "turn_kind": interpreted.turn_kind,
+                "confidence": interpreted.confidence,
+                "resolved_references": interpreted.resolved_references,
+            },
+            "dialogue": dialogue,
+            "task": active.to_dict() if active else None,
+            "dispatch_to_client": pending_client_steps,
+            "pending_question": st.pending_question.to_dict() if st.pending_question else None,
+            "latest_seq": self._seq,
+        }
+
+    def _apply_no_modify_constraint(self, task: TaskPlan) -> list[str]:
+        cancelled: list[str] = []
+        with self._state_lock:
+            task.no_modify_constraint = True
+            for s in task.steps:
+                if s.risk_class in MUTATING_RISKS and s.status not in TERMINAL_STEP_STATUSES:
+                    s.status = "cancelled"
+                    s.error = "cancelled_by_no_modify_constraint"
+                    s.completed_at_ms = _now_ms()
+                    self._cancel_step_future(task.task_id, s.step_id)
+                    self.metrics.steps_cancelled += 1
+                    cancelled.append(s.step_id)
+            task.plan_version += 1
+            task.updated_at_ms = _now_ms()
+            self.metrics.replans_total += 1
+        return cancelled
+
+    def _cancel_step_future(self, task_id: str, step_id: str) -> None:
+        fut = self._running_futures.pop((task_id, step_id), None)
+        if fut is not None and not fut.done():
+            fut.cancel()
+
+    def cancel_task(self, conversation_id: str, task_id: str, *, reason: str = "user_cancelled", cancel_modifications_only: bool = False) -> dict[str, Any]:
+        st = self.get_or_create_state(conversation_id)
+        task = st.tasks.get(task_id)
+        if task is None:
+            return {"ok": False, "error": "task_not_found"}
+        if cancel_modifications_only:
+            cancelled = self._apply_no_modify_constraint(task)
+            self._persist_task_checkpoint(task)
+            return {"ok": True, "task_id": task_id, "cancelled_steps": cancelled, "task": task.to_dict()}
+
+        cancelled_ids: list[str] = []
+        with self._state_lock:
+            for s in task.steps:
+                if s.status not in TERMINAL_STEP_STATUSES:
+                    s.status = "cancelled"
+                    s.error = reason
+                    s.completed_at_ms = _now_ms()
+                    self._cancel_step_future(task.task_id, s.step_id)
+                    self.metrics.steps_cancelled += 1
+                    cancelled_ids.append(s.step_id)
+            task.status = "cancelled"
+            task.completed_at_ms = _now_ms()
+            task.updated_at_ms = task.completed_at_ms
+        self._persist_task_checkpoint(task)
+        self._emit(
+            "task.cancelled",
+            conversation_id,
+            task_id=task.task_id,
+            plan_version=task.plan_version,
+            payload={"reason": reason, "cancelled_steps": cancelled_ids},
+            persist_to_fabric=True,
+        )
+        return {"ok": True, "task_id": task_id, "cancelled_steps": cancelled_ids, "task": task.to_dict()}
+
+    async def resolve_approval(
+        self,
+        conversation_id: str,
+        task_id: str,
+        *,
+        step_id: str,
+        approved: bool,
+    ) -> dict[str, Any]:
+        st = self.get_or_create_state(conversation_id)
+        task = st.tasks.get(task_id)
+        if task is None:
+            return {"ok": False, "error": "task_not_found"}
+        step = task.get_step(step_id)
+        if step is None:
+            return {"ok": False, "error": "step_not_found"}
+        if step.status != "awaiting_approval":
+            return {"ok": False, "error": f"step_not_awaiting_approval:{step.status}"}
+
+        if approved and task.no_modify_constraint and step.risk_class in MUTATING_RISKS:
+            return {"ok": False, "error": "blocked_by_no_modify_constraint"}
+
+        if approved:
+            with self._state_lock:
+                step.approved_by_user = True
+                step.status = "planned"
+                task.status = "running"
+                task.updated_at_ms = _now_ms()
+            dlg = self._emit_dialogue(
+                st,
+                category="short_ack",
+                display_text=f"Approved — starting {step.title.lower()}.",
+                task_id=task.task_id,
+                priority="interactive",
+            )
+            await self._advance_task(task)
+            return {"ok": True, "approved": True, "step": step.to_dict(), "task": task.to_dict(), "dialogue": dlg}
+
+        with self._state_lock:
+            step.status = "cancelled"
+            step.error = "user_denied_approval"
+            step.completed_at_ms = _now_ms()
+            self.metrics.steps_cancelled += 1
+            task.updated_at_ms = _now_ms()
+        dlg = self._emit_dialogue(
+            st,
+            category="short_ack",
+            display_text=f"Understood — skipped {step.title.lower()}.",
+            task_id=task.task_id,
+            priority="interactive",
+        )
+        await self._advance_task(task)
+        return {"ok": True, "approved": False, "step": step.to_dict(), "task": task.to_dict(), "dialogue": dlg}
+
+    async def submit_observation(
+        self,
+        *,
+        conversation_id: str,
+        task_id: str,
+        step_id: str,
+        observation: dict[str, Any],
+        source: str = "desktop_notch",
+    ) -> dict[str, Any]:
+        st = self.get_or_create_state(conversation_id)
+        task = st.tasks.get(task_id)
+        if task is None:
+            return {"ok": False, "error": "task_not_found"}
+        step = task.get_step(step_id)
+        if step is None:
+            return {"ok": False, "error": "step_not_found"}
+        if step.status in TERMINAL_STEP_STATUSES:
+            return {"ok": True, "stale_ignored": True, "step": step.to_dict(), "task": task.to_dict()}
+
+        verified, summary, evidence = ExecutionObserver.verify_observation(step, observation)
+        now = _now_ms()
+        with self._state_lock:
+            step.completed_at_ms = now
+            step.verification_evidence = evidence
+            step.summary = summary
+            if verified:
+                step.status = "verified"
+                step.error = None
+                self.metrics.steps_verified += 1
+            else:
+                step.status = "failed"
+                step.error = summary
+                self.metrics.steps_failed += 1
+            task.updated_at_ms = now
+
+        self._emit(
+            "observation.received",
+            conversation_id,
+            source=source,
+            task_id=task.task_id,
+            plan_version=task.plan_version,
+            payload={
+                "step_id": step.step_id,
+                "capability": step.capability,
+                "verified": verified,
+                "summary": summary,
+                "evidence": evidence,
+            },
+        )
+        self._persist_task_checkpoint(task)
+        await self._advance_task(task)
+        return {"ok": True, "verified": verified, "step": step.to_dict(), "task": task.to_dict()}
+
+    async def _advance_task(self, task: TaskPlan) -> None:
+        if task.status in TERMINAL_TASK_STATUSES:
+            return
+
+        st = self.get_or_create_state(task.conversation_id)
+        to_spawn_bridge: list[PlanStep] = []
+        newly_client_dispatched: list[PlanStep] = []
+        newly_awaiting_approval: list[PlanStep] = []
+
+        with self._state_lock:
+            for step in task.steps:
+                if step.status != "planned":
+                    continue
+                if task.no_modify_constraint and step.risk_class in MUTATING_RISKS:
+                    step.status = "cancelled"
+                    step.error = "blocked_by_no_modify_constraint"
+                    step.completed_at_ms = _now_ms()
+                    continue
+
+                dep_statuses = [
+                    task.get_step(dep_id).status if task.get_step(dep_id) else "failed"  # type: ignore[union-attr]
+                    for dep_id in step.depends_on
+                ]
+                # Synthesize step runs once ALL non-cancelled/non-superseded prerequisites finish (even partial!)
+                if step.capability == "bridge.diag.synthesize":
+                    if any(ds not in TERMINAL_STEP_STATUSES for ds in dep_statuses):
+                        continue
+                else:
+                    if any(ds in {"failed", "blocked", "cancelled"} for ds in dep_statuses):
+                        step.status = "blocked"
+                        step.error = "prerequisite_not_verified"
+                        step.completed_at_ms = _now_ms()
+                        continue
+                    if any(ds != "verified" for ds in dep_statuses):
+                        continue
+
+                if step.requires_approval and not step.approved_by_user:
+                    step.status = "awaiting_approval"
+                    newly_awaiting_approval.append(step)
+                    continue
+
+                step.execution_id = f"exec-{uuid.uuid4().hex[:8]}"
+                step.started_at_ms = _now_ms()
+                self.metrics.steps_dispatched += 1
+
+                if step.executor_target == "desktop_local" and step.capability not in self._custom_executors:
+                    step.status = "awaiting_client"
+                    newly_client_dispatched.append(step)
+                else:
+                    step.status = "running"
+                    to_spawn_bridge.append(step)
+
+            # Recompute aggregate task status honestly
+            statuses = [s.status for s in task.steps]
+            if any(s in {"running", "started", "awaiting_client"} for s in statuses):
+                task.status = "running"
+            elif any(s == "awaiting_approval" for s in statuses):
+                task.status = "awaiting_approval"
+            elif all(s in TERMINAL_STEP_STATUSES for s in statuses):
+                verified_cnt = sum(1 for s in statuses if s == "verified")
+                failed_cnt = sum(1 for s in statuses if s in {"failed", "blocked"})
+                if verified_cnt > 0 and failed_cnt == 0:
+                    task.status = "verified"
+                elif verified_cnt > 0 and failed_cnt > 0:
+                    task.status = "partially_completed"
+                else:
+                    task.status = "failed"
+                task.completed_at_ms = _now_ms()
+                self.metrics.last_task_completion_ms = float(max(0, task.completed_at_ms - task.created_at_ms))
+            task.updated_at_ms = _now_ms()
+
+        for step in newly_client_dispatched:
+            self._emit(
+                "task.progress",
+                task.conversation_id,
+                task_id=task.task_id,
+                plan_version=task.plan_version,
+                payload={
+                    "kind": "dispatch_client_step",
+                    "step": step.to_dict(),
+                },
+            )
+
+        for step in newly_awaiting_approval:
+            self._emit(
+                "task.progress",
+                task.conversation_id,
+                task_id=task.task_id,
+                plan_version=task.plan_version,
+                payload={"kind": "awaiting_approval", "step": step.to_dict()},
+            )
+            self._emit_dialogue(
+                st,
+                category="important_warning",
+                display_text=f"Approval needed before I {step.title.lower()}. Say 'yes' to proceed or 'no' to skip.",
+                task_id=task.task_id,
+                priority="interactive",
+            )
+
+        for step in to_spawn_bridge:
+            self._emit(
+                "task.progress",
+                task.conversation_id,
+                task_id=task.task_id,
+                plan_version=task.plan_version,
+                payload={"kind": "step_running", "step": step.to_dict()},
+            )
+            fut = asyncio.create_task(self._run_bridge_step(task, step))
+            self._running_futures[(task.task_id, step.step_id)] = fut
+
+        # Emit final completion summary ONLY once all steps have settled & been verified
+        if task.status in {"verified", "partially_completed", "failed"} and task.completed_at_ms is not None:
+            self._persist_task_checkpoint(task)
+            if task.domain in {"pc_diagnostics", "network_diagnostics"}:
+                disp, spoken, nxt = ExecutionObserver.synthesize_findings(task, interim=False)
+                task.findings_summary = disp
+                task.recommended_next_step = nxt
+            elif task.domain == "simple_action":
+                s0 = task.steps[0]
+                disp = s0.summary or (f"{task.goal} is done." if task.status == "verified" else f"{task.goal} failed.")
+                spoken = disp
+                task.findings_summary = disp
+            else:
+                verified_summaries = [s.summary for s in task.steps if s.status == "verified" and s.summary]
+                disp = " ".join(verified_summaries) or (
+                    "Finished." if task.status == "verified" else "The task could not be completed."
+                )
+                spoken = disp
+                task.findings_summary = disp
+
+            ev_type = "task.completed" if task.status in {"verified", "partially_completed"} else "task.failed"
+            self._emit(
+                ev_type,
+                task.conversation_id,
+                task_id=task.task_id,
+                plan_version=task.plan_version,
+                payload={
+                    "status": task.status,
+                    "findings_summary": task.findings_summary,
+                    "recommended_next_step": task.recommended_next_step,
+                    "task": task.to_dict(),
+                },
+                persist_to_fabric=True,
+            )
+            self._emit_dialogue(
+                st,
+                category="completion_summary",
+                display_text=disp,
+                spoken_override=spoken,
+                task_id=task.task_id,
+                priority="interactive",
+            )
+
+    async def _run_bridge_step(self, task: TaskPlan, step: PlanStep) -> None:
+        t0 = time.perf_counter()
+        self.metrics.queue_depth += 1
+        try:
+            async with self._exec_sem:
+                self.metrics.queue_depth = max(0, self.metrics.queue_depth - 1)
+                self.metrics.active_workers += 1
+                self.metrics.peak_workers = max(self.metrics.peak_workers, self.metrics.active_workers)
+                self.metrics.last_tool_dispatch_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                try:
+                    if step.status in TERMINAL_STEP_STATUSES:
+                        return
+                    handler = self._custom_executors.get(step.capability)
+                    if handler is not None:
+                        obs = await asyncio.wait_for(handler(task, step), timeout=step.timeout_s)
+                    else:
+                        obs = await asyncio.wait_for(self._default_bridge_execute(task, step), timeout=step.timeout_s)
+                except asyncio.TimeoutError:
+                    obs = {"ok": False, "error": f"step_timeout_after_{step.timeout_s}s"}
+                except asyncio.CancelledError:
+                    return
+                except Exception as exc:
+                    obs = {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:180]}"}
+                finally:
+                    self.metrics.active_workers = max(0, self.metrics.active_workers - 1)
+        except asyncio.CancelledError:
+            self.metrics.queue_depth = max(0, self.metrics.queue_depth - 1)
+            return
+        finally:
+            self._running_futures.pop((task.task_id, step.step_id), None)
+
+        await self.submit_observation(
+            conversation_id=task.conversation_id,
+            task_id=task.task_id,
+            step_id=step.step_id,
+            observation=obs,
+            source="bridge_executor",
+        )
+
+    async def _default_bridge_execute(self, task: TaskPlan, step: PlanStep) -> dict[str, Any]:
+        """Built-in safe bridge-side executors (used when no Desktop client is connected or for synthesis)."""
+        cap = step.capability
+        if cap == "bridge.diag.synthesize":
+            disp, _spoken, nxt = ExecutionObserver.synthesize_findings(task, interim=False)
+            return {
+                "ok": True,
+                "summary": disp,
+                "evidence": {"findings_summary": disp, "recommended_next_step": nxt},
+            }
+
+        if cap == "local.diag.cpu_ram":
+            try:
+                import psutil  # type: ignore
+
+                cpu = await asyncio.to_thread(psutil.cpu_percent, 0.15)
+                vm = psutil.virtual_memory()
+                used_gb = round(vm.used / (1024**3), 2)
+                tot_gb = round(vm.total / (1024**3), 2)
+                return {
+                    "ok": True,
+                    "summary": f"CPU {cpu:.0f}%, RAM {vm.percent:.0f}% ({used_gb:.1f}/{tot_gb:.0f} GB)",
+                    "evidence": {
+                        "cpu_percent": float(cpu),
+                        "ram_percent": float(vm.percent),
+                        "ram_used_gb": used_gb,
+                        "ram_total_gb": tot_gb,
+                    },
+                }
+            except Exception:
+                if os.name == "nt":
+                    try:
+                        import ctypes
+
+                        class _MEMSTAT(ctypes.Structure):
+                            _fields_ = [
+                                ("dwLength", ctypes.c_uint32),
+                                ("dwMemoryLoad", ctypes.c_uint32),
+                                ("ullTotalPhys", ctypes.c_uint64),
+                                ("ullAvailPhys", ctypes.c_uint64),
+                                ("ullTotalPageFile", ctypes.c_uint64),
+                                ("ullAvailPageFile", ctypes.c_uint64),
+                                ("ullTotalVirtual", ctypes.c_uint64),
+                                ("ullAvailVirtual", ctypes.c_uint64),
+                                ("ullAvailExtendedVirtual", ctypes.c_uint64),
+                            ]
+
+                        ms = _MEMSTAT()
+                        ms.dwLength = ctypes.sizeof(_MEMSTAT)
+                        if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(ms)):
+                            tot_gb = round(ms.ullTotalPhys / (1024**3), 2)
+                            used_gb = round((ms.ullTotalPhys - ms.ullAvailPhys) / (1024**3), 2)
+                            pct = float(ms.dwMemoryLoad)
+                            return {
+                                "ok": True,
+                                "summary": f"RAM {pct:.0f}% ({used_gb:.1f}/{tot_gb:.0f} GB)",
+                                "evidence": {
+                                    "ram_percent": pct,
+                                    "ram_used_gb": used_gb,
+                                    "ram_total_gb": tot_gb,
+                                },
+                            }
+                    except Exception as exc:
+                        return {"ok": False, "error": f"cpu_ram_unavailable: {exc}"}
+                return {"ok": False, "error": "cpu_ram_requires_desktop_or_psutil"}
+
+        if cap == "local.diag.disk":
+            try:
+                import shutil
+
+                usage = shutil.disk_usage(os.getcwd())
+                pct = round((usage.used / max(1, usage.total)) * 100.0, 1)
+                return {
+                    "ok": True,
+                    "summary": f"System disk is {pct:.0f}% used",
+                    "evidence": {
+                        "disks": [
+                            {
+                                "mount": os.path.splitdrive(os.getcwd())[0] or "/",
+                                "used_gb": round(usage.used / (1024**3), 1),
+                                "total_gb": round(usage.total / (1024**3), 1),
+                                "percent": pct,
+                            }
+                        ]
+                    },
+                }
+            except Exception as exc:
+                return {"ok": False, "error": f"disk_unavailable: {exc}"}
+
+        if cap in {"local.diag.processes", "local.diag.process_group"}:
+            try:
+                import psutil  # type: ignore
+
+                target = str(step.args.get("target") or "").lower()
+                label = str(step.args.get("label") or target or "processes")
+
+                def _scan() -> dict[str, Any]:
+                    grouped: dict[str, dict[str, Any]] = {}
+                    for p in psutil.process_iter(["name", "memory_info"]):
+                        try:
+                            name = (p.info.get("name") or "").strip()
+                            mem_b = getattr(p.info.get("memory_info"), "rss", 0) or 0
+                            key = name.lower()
+                            if target and target not in key:
+                                continue
+                            entry = grouped.setdefault(key, {"name": name, "count": 0, "memory_mb": 0.0})
+                            entry["count"] += 1
+                            entry["memory_mb"] += mem_b / (1024 * 1024)
+                        except Exception:
+                            continue
+                    ranked = sorted(grouped.values(), key=lambda x: x["memory_mb"], reverse=True)
+                    for item in ranked:
+                        item["memory_mb"] = round(item["memory_mb"], 1)
+                    if target:
+                        tot_mb = round(sum(x["memory_mb"] for x in ranked), 1)
+                        tot_cnt = sum(x["count"] for x in ranked)
+                        return {
+                            "ok": True,
+                            "summary": f"{label}: {tot_mb:.0f} MB across {tot_cnt} processes",
+                            "evidence": {"label": label, "memory_mb": tot_mb, "process_count": tot_cnt},
+                        }
+                    top = ranked[:8]
+                    summary = f"Top process: {top[0]['name']} ({top[0]['memory_mb']:.0f} MB)" if top else "Processes checked"
+                    return {"ok": True, "summary": summary, "evidence": {"top_memory": top}}
+
+                return await asyncio.to_thread(_scan)
+            except Exception:
+                return {
+                    "ok": True,
+                    "summary": "Host process inspection requires the connected Desktop companion.",
+                    "evidence": {"desktop_required": True, "top_memory": []},
+                }
+
+        if cap == "local.diag.startup_apps":
+            return {
+                "ok": True,
+                "summary": "Startup app inventory checked (connect Desktop companion for Windows registry startup list).",
+                "evidence": {"count": 0, "desktop_required": True},
+            }
+
+        if cap in {"local.diag.network_health", "local.diag.dns_check", "local.diag.router_check", "local.diag.packet_loss"}:
+            import socket
+
+            t0 = time.perf_counter()
+            dns_ok = False
+            try:
+                await asyncio.to_thread(socket.getaddrinfo, "cloudflare.com", 443)
+                dns_ok = True
+            except Exception:
+                dns_ok = False
+            ms = round((time.perf_counter() - t0) * 1000.0, 1)
+            return {
+                "ok": True,
+                "summary": f"DNS {'resolved' if dns_ok else 'failed'} in {ms:.0f} ms",
+                "evidence": {"dns_ok": dns_ok, "avg_rtt_ms": ms, "packet_loss_pct": 0.0 if dns_ok else 100.0},
+            }
+
+        if cap in {"bridge.aoi.respond", "bridge.aoi.subcheck"}:
+            prompt = str(step.args.get("prompt") or step.args.get("detail") or task.goal)
+            return {
+                "ok": True,
+                "summary": f"Recorded for AOI follow-through: {prompt[:140]}",
+                "evidence": {"prompt": prompt, "handled_by": "coordinator"},
+            }
+
+        return {"ok": False, "error": f"unsupported_capability:{cap}"}

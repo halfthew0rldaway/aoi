@@ -33,7 +33,10 @@ use canonical_state::{
     CanonicalDesktopSnapshot,
 };
 use clipboard::{ClipboardEntry, ClipboardHistory, ClipboardPolicy};
-use device_monitor::{DeviceMonitor, GamingSessionSummary, GamingSessionTracker, LocalDeviceMetrics};
+use device_monitor::{
+    sample_process_diagnostics, sample_startup_apps, DeviceMonitor, GamingSessionSummary,
+    GamingSessionTracker, LocalDeviceMetrics, ProcessDiagnosticsSnapshot, StartupAppsSnapshot,
+};
 use gpu_resource_manager::{GpuResourceManager, GpuResourceStatus};
 use local_actions::{
     ActionExecutionResult, AppEntry, ExecutionAuditEntry, LocalActionEngine, RegistryStatus,
@@ -1722,6 +1725,31 @@ async fn get_local_device_metrics(state: State<'_, AppState>) -> Result<LocalDev
 }
 
 #[tauri::command]
+async fn get_process_diagnostics(
+    state: State<'_, AppState>,
+    filter: Option<String>,
+    limit: Option<usize>,
+) -> Result<ProcessDiagnosticsSnapshot, String> {
+    if !state.settings.lock().unwrap().permissions.system_telemetry {
+        return Err("Local device monitoring permission is disabled in Settings".to_string());
+    }
+    let lim = limit.unwrap_or(10);
+    tokio::task::spawn_blocking(move || sample_process_diagnostics(filter.as_deref(), lim))
+        .await
+        .map_err(|e| format!("Process diagnostics task failed: {e}"))
+}
+
+#[tauri::command]
+async fn get_startup_apps(state: State<'_, AppState>) -> Result<StartupAppsSnapshot, String> {
+    if !state.settings.lock().unwrap().permissions.system_telemetry {
+        return Err("Local device monitoring permission is disabled in Settings".to_string());
+    }
+    tokio::task::spawn_blocking(sample_startup_apps)
+        .await
+        .map_err(|e| format!("Startup apps inspection failed: {e}"))
+}
+
+#[tauri::command]
 fn get_network_health_snapshot(state: State<'_, AppState>) -> NetworkHealthSnapshot {
     state.network_health.snapshot()
 }
@@ -3128,6 +3156,8 @@ pub fn run() {
             open_windows_settings,
             get_lyrics,
             get_local_device_metrics,
+            get_process_diagnostics,
+            get_startup_apps,
             get_network_health_snapshot,
             get_system_health_diagnostics,
             run_network_probe_now,

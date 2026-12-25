@@ -850,6 +850,43 @@ export const desktopBridge = {
       netTxKbps: 0,
       fullscreenActive: false,
     }),
+  getProcessDiagnostics: (filter?: string, limit = 10) =>
+    invokeSafe<{
+      totalProcessCount: number;
+      topMemory: Array<{
+        name: string;
+        displayName: string;
+        processCount: number;
+        memoryMb: number;
+        cpuPercent: number;
+      }>;
+      topCpu: Array<{
+        name: string;
+        displayName: string;
+        processCount: number;
+        memoryMb: number;
+        cpuPercent: number;
+      }>;
+      matchedGroup: {
+        name: string;
+        displayName: string;
+        processCount: number;
+        memoryMb: number;
+        cpuPercent: number;
+      } | null;
+      filter: string | null;
+    }>("get_process_diagnostics", { filter: filter ?? null, limit }, {
+      totalProcessCount: 0,
+      topMemory: [],
+      topCpu: [],
+      matchedGroup: null,
+      filter: filter ?? null,
+    }),
+  getStartupApps: () =>
+    invokeSafe<{
+      count: number;
+      items: Array<{ name: string; command: string; source: string }>;
+    }>("get_startup_apps", undefined, { count: 0, items: [] }),
   localLaunchApp: (query: string, folderArg?: string) =>
     invokeSafe<{
       ok: boolean;

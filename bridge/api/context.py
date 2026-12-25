@@ -76,6 +76,8 @@ from ops_engine import OpsEngine
 from personal_os import PersonalOSEngine
 from proactive_engine import ProactiveEngine
 from reminder_service import ReminderService
+from event_fabric import AOIEventFabric
+from conversation_coordinator import ConversationCoordinator
 from runtime_resources import ResourceAdmissionDenied, ResourceCoordinator
 from snapshot_store import SnapshotStore
 from system_awareness import SystemAwarenessEngine
@@ -187,6 +189,7 @@ class AppContext:
     system_awareness: SystemAwarenessEngine | None = None
     hybrid_intelligence: HybridIntelligenceOrchestrator | None = None
     reminder_service: ReminderService | None = None
+    conversation_coordinator: ConversationCoordinator | None = None
     device_tokens: DeviceTokenStore | None = None
     resource_coordinator: ResourceCoordinator = field(default_factory=ResourceCoordinator)
     artifact_service: ArtifactService | None = None
@@ -256,6 +259,16 @@ class AppContext:
                 connect_fn=self.personal_os._connect,
                 lock=self.personal_os._lock,
                 auto_init=False,
+            )
+        if self.conversation_coordinator is None:
+            self.conversation_coordinator = ConversationCoordinator(
+                connect_fn=self.personal_os._connect,
+                db_lock=self.personal_os._lock,
+                event_fabric=AOIEventFabric(
+                    connect_fn=self.personal_os._connect,
+                    lock=self.personal_os._lock,
+                    auto_init=False,
+                ),
             )
         if self.device_tokens is None:
             self.device_tokens = DeviceTokenStore(
