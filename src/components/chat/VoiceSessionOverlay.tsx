@@ -152,6 +152,12 @@ export function VoiceSessionOverlay({
     const trimmed = fallbackDraft.trim();
     if (!trimmed || isStreaming) return;
     setFallbackDraft("");
+    if (convSync.shouldRouteUtterance(trimmed)) {
+      void convSync.submitUtterance(trimmed).then((res) => {
+        if (!res.ok) onSendMessage(trimmed);
+      });
+      return;
+    }
     onSendMessage(trimmed);
   };
 

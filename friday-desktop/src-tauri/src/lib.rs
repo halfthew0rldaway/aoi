@@ -24,8 +24,8 @@ use activity_tracker::{
 };
 use aoi_client::{
     delete_aoi_json, download_aoi_file, fetch_aoi_json, fetch_aoi_tts, post_aoi_json, post_aoi_stt,
-    run_desktop_command_stream, run_reminder_sync_stream, stream_aoi_chat, stream_aoi_tts_pcm,
-    upload_aoi_bytes, AoiChatAttachment, AoiChatMessage,
+    run_conversation_sync_stream, run_desktop_command_stream, run_reminder_sync_stream,
+    stream_aoi_chat, stream_aoi_tts_pcm, upload_aoi_bytes, AoiChatAttachment, AoiChatMessage,
 };
 use app_identity::AppIdentityMapping;
 use canonical_state::{
@@ -2789,6 +2789,48 @@ pub fn run() {
                             } else {
                                 backoff_sec = (backoff_sec * 2).min(30);
                             }
+                        }
+                        Err(err) if err.contains("HTTP_401_UNAUTHORIZED") => {
+                            backoff_sec = 60;
+                        }
+                        Err(_) => {
+                            backoff_sec = (backoff_sec * 2).min(30);
+                        }
+                    }
+                    tokio::time::sleep(std::time::Duration::from_secs(backoff_sec)).await;
+                }
+            });
+
+            // 7c-2. Friday 3.0: Persistent SSE stream for real-time Desktop <-> Web Conversation Coordinator sync
+            let conv_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut backoff_sec: u64 = 2;
+                let mut last_seq: u64 = 0;
+                loop {
+                    let (base, token) = match conv_handle.try_state::<AppState>() {
+                        Some(st) => {
+                            let cfg = st.settings.lock().unwrap();
+                            (cfg.aoi_base_url.clone(), cfg.aoi_bearer_token.clone())
+                        }
+                        None => {
+                            tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                            continue;
+                        }
+                    };
+                    if base.trim().is_empty() {
+                        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                        continue;
+                    }
+                    let started = Instant::now();
+                    let res =
+                        run_conversation_sync_stream(conv_handle.clone(), base, token, &mut last_seq).await;
+                    match res {
+                        Ok(()) => {
+                            backoff_sec = if started.elapsed() >= std::time::Duration::from_secs(10) {
+                                2
+                            } else {
+                                (backoff_sec * 2).min(30)
+                            };
                         }
                         Err(err) if err.contains("HTTP_401_UNAUTHORIZED") => {
                             backoff_sec = 60;

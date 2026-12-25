@@ -85,6 +85,7 @@ ResponseCategory = Literal[
 TurnKind = Literal[
     "new_request",
     "addition_to_task",
+    "priority_change",
     "interim_question",
     "constraint_no_modify",
     "correction",
@@ -167,6 +168,8 @@ class PlanStep:
     requires_approval: bool = False
     completion_criteria: str = "verified_observation"
     dedup_key: str = ""
+    priority: int = 5
+    resource_lock_key: str | None = None
     timeout_s: float = 18.0
     status: StepStatus = "planned"
     execution_id: str | None = None
@@ -180,6 +183,11 @@ class PlanStep:
     def __post_init__(self) -> None:
         if self.risk_class in APPROVAL_REQUIRED_RISKS:
             self.requires_approval = True
+        if self.resource_lock_key is None:
+            if self.capability in {"local.launch_app", "local.volume", "local.remediate.apply"}:
+                self.resource_lock_key = "gui"
+            elif self.capability == "local.remediate.network":
+                self.resource_lock_key = "network_config"
         if not self.dedup_key:
             arg_sig = json.dumps(self.args, sort_keys=True, ensure_ascii=False, default=str)
             self.dedup_key = f"{self.capability}:{arg_sig}"
@@ -197,6 +205,8 @@ class PlanStep:
             "approved_by_user": self.approved_by_user,
             "completion_criteria": self.completion_criteria,
             "dedup_key": self.dedup_key,
+            "priority": self.priority,
+            "resource_lock_key": self.resource_lock_key,
             "timeout_s": self.timeout_s,
             "status": self.status,
             "execution_id": self.execution_id,
@@ -222,6 +232,8 @@ class PlanStep:
             requires_approval=bool(raw.get("requires_approval", False)),
             completion_criteria=str(raw.get("completion_criteria") or "verified_observation"),
             dedup_key=str(raw.get("dedup_key") or ""),
+            priority=int(raw.get("priority") or 5),
+            resource_lock_key=raw.get("resource_lock_key"),
             timeout_s=float(raw.get("timeout_s") or 18.0),
             status=raw.get("status") or "planned",
             execution_id=raw.get("execution_id"),
@@ -248,6 +260,7 @@ class TaskPlan:
     fast_path: bool = False
     no_modify_constraint: bool = False
     steps: list[PlanStep] = field(default_factory=list)
+    execution_ledger: list[dict[str, Any]] = field(default_factory=list)
     findings_summary: str = ""
     recommended_next_step: str = ""
     owner_client_id: str = ""
@@ -281,6 +294,7 @@ class TaskPlan:
             "fast_path": self.fast_path,
             "no_modify_constraint": self.no_modify_constraint,
             "steps": [s.to_dict() for s in self.steps],
+            "execution_ledger": list(self.execution_ledger[-40:]),
             "findings_summary": self.findings_summary,
             "recommended_next_step": self.recommended_next_step,
             "owner_client_id": self.owner_client_id,
@@ -304,6 +318,7 @@ class TaskPlan:
             fast_path=bool(raw.get("fast_path", False)),
             no_modify_constraint=bool(raw.get("no_modify_constraint", False)),
             steps=[PlanStep.from_dict(s) for s in (raw.get("steps") or []) if isinstance(s, dict)],
+            execution_ledger=[dict(e) for e in (raw.get("execution_ledger") or []) if isinstance(e, dict)],
             findings_summary=str(raw.get("findings_summary") or ""),
             recommended_next_step=str(raw.get("recommended_next_step") or ""),
             owner_client_id=str(raw.get("owner_client_id") or ""),
@@ -452,6 +467,10 @@ _INTERIM_QUESTION_RE = re.compile(
 )
 _ADDITION_RE = re.compile(
     r"^\s*(?:and\s+)?(?:also|oh\s+also|please\s+also|could\s+you\s+also|can\s+you\s+also|include|add|check\s+.*?\s+too\b|plus\b)",
+    re.IGNORECASE,
+)
+_PRIORITY_CHANGE_RE = re.compile(
+    r"\b(?:prioriti[sz]e|put\s+.*\s+first|focus\s+on\s+.*\s+first|(?:check|do|run)\s+.{2,40}\s+first)\b",
     re.IGNORECASE,
 )
 _CANCEL_TASK_RE = re.compile(
@@ -619,6 +638,33 @@ class ConversationInterpreter:
                 resolved_references={"task_id": active_task.task_id},
             )
 
+        # 4b. Priority change mid-task ("Check Chrome first", "Prioritize DNS first")
+        if has_live_task and active_task is not None and _PRIORITY_CHANGE_RE.search(clean):
+            proc_target = _extract_process_target(clean)
+            entities_p: dict[str, Any] = {"priority_text": clean}
+            if proc_target:
+                entities_p["process_query"] = proc_target[0]
+                entities_p["process_label"] = proc_target[1]
+                entities_p["target_capability"] = "local.diag.process_group"
+            elif re.search(r"\bdns\b", low):
+                entities_p["target_capability"] = "local.diag.dns_check"
+            elif re.search(r"\bpacket\s+loss\b", low):
+                entities_p["target_capability"] = "local.diag.packet_loss"
+            elif re.search(r"\b(?:router|gateway)\b", low):
+                entities_p["target_capability"] = "local.diag.router_check"
+            elif re.search(r"\bdisk\b", low):
+                entities_p["target_capability"] = "local.diag.disk"
+            elif re.search(r"\bstartup\b", low):
+                entities_p["target_capability"] = "local.diag.startup_apps"
+            return InterpretedUtterance(
+                raw_transcript=raw,
+                interpreted_intent=f"change_priority:{entities_p.get('target_capability') or clean[:48]}",
+                turn_kind="priority_change",
+                domain=active_task.domain,
+                entities=entities_p,
+                resolved_references={"task_id": active_task.task_id},
+            )
+
         # 5. Mid-task addition ("Also check whether Chrome is consuming too much memory", "Also check packet loss")
         if active_task is not None and (
             _ADDITION_RE.search(clean)
@@ -755,6 +801,11 @@ class ConversationInterpreter:
                 "want_disk": bool(re.search(r"\bdisk|storage|drive|slow(?:ly|down)?|sluggish\b", low)),
                 "want_processes": True,
                 "want_remediation": bool(re.search(r"\b(?:fix|clean|kill|close|optimize|speed\s+up)\b", low)),
+                # Support multi-instruction single utterance (e.g., slow PC + router/packet loss/DNS!)
+                "want_network": bool(_NET_DIAG_RE.search(clean)),
+                "want_router": bool(re.search(r"\brouter|gateway\b", low)),
+                "want_packet_loss": bool(re.search(r"\bpacket\s+loss|drop|dropping\b", low)),
+                "want_dns": bool(re.search(r"\bdns\b", low)),
             }
             if proc_target:
                 ent["process_query"] = proc_target[0]
@@ -943,6 +994,42 @@ class TaskPlanner:
                         args={"target": pq, "label": pl},
                         risk_class="read_only",
                         completion_criteria="process_group_observed",
+                        timeout_s=14.0,
+                    )
+                )
+            if interpreted.entities.get("want_router"):
+                steps.append(
+                    PlanStep(
+                        step_id="s-router",
+                        title="Check local gateway and router reachability",
+                        capability="local.diag.router_check",
+                        executor_target=exec_target,
+                        risk_class="read_only",
+                        completion_criteria="router_probe_observed",
+                        timeout_s=14.0,
+                    )
+                )
+            if interpreted.entities.get("want_packet_loss"):
+                steps.append(
+                    PlanStep(
+                        step_id="s-pktloss",
+                        title="Measure packet loss and jitter",
+                        capability="local.diag.packet_loss",
+                        executor_target=exec_target,
+                        risk_class="read_only",
+                        completion_criteria="packet_loss_observed",
+                        timeout_s=14.0,
+                    )
+                )
+            if interpreted.entities.get("want_dns"):
+                steps.append(
+                    PlanStep(
+                        step_id="s-dns",
+                        title="Verify DNS resolution and latency",
+                        capability="local.diag.dns_check",
+                        executor_target=exec_target,
+                        risk_class="read_only",
+                        completion_criteria="dns_probe_observed",
                         timeout_s=14.0,
                     )
                 )
@@ -2187,6 +2274,73 @@ class ConversationCoordinator:
             self._record_ack_latency(t_start)
             return self._build_utterance_response(st, interpreted, dlg, turn_id)
 
+        if interpreted.turn_kind == "priority_change":
+            task = st.active_task()
+            assert task is not None
+            tcap = str(interpreted.entities.get("target_capability") or "")
+            boosted_title = ""
+            with self._state_lock:
+                matched = [
+                    s for s in task.steps
+                    if s.status not in TERMINAL_STEP_STATUSES
+                    and (s.capability == tcap or (tcap == "" and interpreted.entities.get("priority_text", "").lower() in s.title.lower()))
+                ]
+                if matched:
+                    matched[0].priority = 10
+                    boosted_title = matched[0].title
+                    task.plan_version += 1
+                    task.updated_at_ms = _now_ms()
+                    self.metrics.replans_total += 1
+                elif tcap:
+                    # Not yet in plan -> add immediately at top priority 10!
+                    add_interp = InterpretedUtterance(
+                        raw_transcript=raw_transcript,
+                        interpreted_intent=interpreted.interpreted_intent,
+                        turn_kind="addition_to_task",
+                        domain=task.domain,
+                        entities={**interpreted.entities, "add_capability": tcap},
+                    )
+                    new_s = TaskPlanner.build_addition_step(task, add_interp, desktop_connected=desktop_connected)
+                    if new_s is not None and not task.has_dedup_key(new_s.dedup_key):
+                        new_s.priority = 10
+                        synth_idx = next(
+                            (i for i, s in enumerate(task.steps) if s.capability == "bridge.diag.synthesize"),
+                            len(task.steps),
+                        )
+                        task.steps.insert(synth_idx, new_s)
+                        if synth_idx + 1 < len(task.steps):
+                            task.steps[synth_idx + 1].depends_on.append(new_s.step_id)
+                        boosted_title = new_s.title
+                        task.plan_version += 1
+                        task.updated_at_ms = _now_ms()
+                        self.metrics.replans_total += 1
+            self._persist_task_checkpoint(task)
+            self._emit(
+                "plan.updated",
+                conversation_id,
+                task_id=task.task_id,
+                turn_id=turn_id,
+                plan_version=task.plan_version,
+                payload={"reason": "priority_change", "boosted": boosted_title, "task": task.to_dict()},
+            )
+            ack = (
+                f"Prioritising {boosted_title.lower()} first while keeping the other checks going."
+                if boosted_title
+                else "Understood — adjusting priority without restarting completed checks."
+            )
+            dlg = self._emit_dialogue(
+                st,
+                category="short_ack",
+                display_text=ack,
+                turn_id=turn_id,
+                task_id=task.task_id,
+                priority="interactive",
+                preempt_progress=True,
+            )
+            self._record_ack_latency(t_start)
+            await self._advance_task(task)
+            return self._build_utterance_response(st, interpreted, dlg, turn_id)
+
         if interpreted.turn_kind == "addition_to_task":
             task = st.active_task()
             assert task is not None
@@ -2749,6 +2903,21 @@ class ConversationCoordinator:
                 step.status = "failed"
                 step.error = summary
                 self.metrics.steps_failed += 1
+            task.execution_ledger.append(
+                {
+                    "execution_id": step.execution_id or f"obs-{step.step_id}",
+                    "step_id": step.step_id,
+                    "capability": step.capability,
+                    "plan_version": task.plan_version,
+                    "status": step.status,
+                    "verified": verified,
+                    "source": source,
+                    "started_at_ms": step.started_at_ms,
+                    "completed_at_ms": now,
+                }
+            )
+            if len(task.execution_ledger) > 40:
+                task.execution_ledger = task.execution_ledger[-40:]
             task.updated_at_ms = now
 
         self._emit(
@@ -2765,9 +2934,51 @@ class ConversationCoordinator:
                 "evidence": evidence,
             },
         )
+        # Stream F — Meaningful milestone progress communication while other checks still run
+        other_active = any(
+            s.step_id != step.step_id
+            and s.capability != "bridge.diag.synthesize"
+            and s.status in {"planned", "started", "running", "awaiting_client"}
+            for s in task.steps
+        )
+        if other_active and step.capability != "bridge.diag.synthesize":
+            if not verified:
+                self._emit_dialogue(
+                    st,
+                    category="important_warning",
+                    display_text=f"{step.title} failed ({summary}), but I'm continuing the remaining checks.",
+                    task_id=task.task_id,
+                    priority="background",
+                )
+            elif self._is_high_severity_evidence(evidence) and DialogueManager.should_speak_progress(st):
+                self._emit_dialogue(
+                    st,
+                    category="progress_update",
+                    display_text=f"I've found something interesting — {summary}. I'm finishing the remaining checks.",
+                    task_id=task.task_id,
+                    priority="background",
+                )
+
         self._persist_task_checkpoint(task)
         await self._advance_task(task)
         return {"ok": True, "verified": verified, "step": step.to_dict(), "task": task.to_dict()}
+
+    @staticmethod
+    def _is_high_severity_evidence(ev: dict[str, Any]) -> bool:
+        if not isinstance(ev, dict):
+            return False
+        if ev.get("gateway_ok") is False or ev.get("dns_ok") is False:
+            return True
+        for key, thresh in (
+            ("cpu_percent", 80.0),
+            ("ram_percent", 82.0),
+            ("memory_mb", 1800.0),
+            ("packet_loss_pct", 3.0),
+        ):
+            val = ev.get(key)
+            if isinstance(val, (int, float)) and val >= thresh:
+                return True
+        return False
 
     async def _advance_task(self, task: TaskPlan) -> None:
         if task.status in TERMINAL_TASK_STATUSES:
@@ -2779,7 +2990,16 @@ class ConversationCoordinator:
         newly_awaiting_approval: list[PlanStep] = []
 
         with self._state_lock:
-            for step in task.steps:
+            active_locks = {
+                s.resource_lock_key
+                for s in task.steps
+                if s.resource_lock_key and s.status in {"started", "running", "awaiting_client"}
+            }
+            ordered_steps = sorted(
+                enumerate(task.steps),
+                key=lambda pair: (-pair[1].priority, pair[0]),
+            )
+            for _idx, step in ordered_steps:
                 if step.status != "planned":
                     continue
                 if task.no_modify_constraint and step.risk_class in MUTATING_RISKS:
@@ -2805,6 +3025,10 @@ class ConversationCoordinator:
                     if any(ds != "verified" for ds in dep_statuses):
                         continue
 
+                # Serialize conflicting operations sharing a resource_lock_key (e.g. GUI / network_config)
+                if step.resource_lock_key and step.resource_lock_key in active_locks:
+                    continue
+
                 if step.requires_approval and not step.approved_by_user:
                     step.status = "awaiting_approval"
                     newly_awaiting_approval.append(step)
@@ -2813,6 +3037,8 @@ class ConversationCoordinator:
                 step.execution_id = f"exec-{uuid.uuid4().hex[:8]}"
                 step.started_at_ms = _now_ms()
                 self.metrics.steps_dispatched += 1
+                if step.resource_lock_key:
+                    active_locks.add(step.resource_lock_key)
 
                 if step.executor_target == "desktop_local" and step.capability not in self._custom_executors:
                     step.status = "awaiting_client"

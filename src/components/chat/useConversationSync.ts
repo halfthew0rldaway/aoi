@@ -77,11 +77,21 @@ export interface ConversationSyncHandle {
   activeTask: ConversationTaskPlan | null;
   playbackOwnerSurface: string;
   playbackOwnedByWeb: boolean;
+  shouldRouteUtterance: (text: string) => boolean;
+  submitUtterance: (text: string) => Promise<{ ok: boolean; replyText?: string }>;
   claimWebPlayback: () => Promise<void>;
   approveStep: (stepId: string, approved: boolean) => Promise<void>;
   cancelTask: (modificationsOnly?: boolean) => Promise<void>;
   notifyInterrupt: (bargeInMs?: number) => void;
 }
+
+const WEB_COORD_START_RE =
+  /\b(?:(?:pc|computer|laptop|system|machine|windows)\b.*\b(?:slow(?:ly|ing|down|ness)?|sluggish|lag|laggy|lagging|freezing|heavy|high\s+(?:cpu|ram|memory|disk))|why\s+is\s+my\s+(?:pc|computer|system)\s+(?:running\s+)?slow(?:ly)?|(?:check|inspect|diagnose)\s+(?:my\s+)?(?:cpu|ram|memory|disk|startup|background\s+process)|(?:dns|network|internet|wifi|wi-fi|router|gateway|packet\s+loss)\b.*\b(?:unstable|problem|issue|slow|dropping|check|diagnose|investigate|fix|responsible)|(?:continue|pick\s+up|resume)\s+(?:where\s+we\s+left\s+off|the\s+(?:previous|last)\s+(?:task|investigation|check)))\b/i;
+
+const WEB_COORD_FOLLOWUP_RE =
+  /\b(?:also|too\b|as\s+well\b|include|prioriti[sz]e|first\b|packet\s+loss|router|gateway|chrome|firefox|edge|startup|so\s+far|most\s+likely\s+cause|what\s+(?:have\s+you|did\s+you)\s+found|don'?t\s+(?:change|modify|fix|touch)|just\s+(?:show|tell)\s+me|cancel|stop|abort|never\s*mind|yes|no|approve|deny|skip|proceed|go\s+ahead|instead|second\s+option|first\s+option|previous\s+result)\b/i;
+
+const TERMINAL_STATUSES = new Set(["verified", "failed", "cancelled", "superseded"]);
 
 export function useConversationSync(
   options: UseConversationSyncOptions,
@@ -334,6 +344,73 @@ export function useConversationSync(
     [activeConvId, webClientId],
   );
 
+  const shouldRouteUtterance = React.useCallback(
+    (text: string): boolean => {
+      const clean = (text || "").trim();
+      if (!clean) return false;
+      const isLive = Boolean(activeTask && !TERMINAL_STATUSES.has(activeTask.status));
+      if (isLive && (WEB_COORD_FOLLOWUP_RE.test(clean) || (clean.endsWith("?") && clean.length < 140))) {
+        return true;
+      }
+      return WEB_COORD_START_RE.test(clean);
+    },
+    [activeTask],
+  );
+
+  const submitUtterance = React.useCallback(
+    async (text: string): Promise<{ ok: boolean; replyText?: string }> => {
+      try {
+        const res = (await nexusApi.submitConversationUtterance({
+          conversation_id: activeConvId,
+          raw_transcript: text,
+          client_id: webClientId,
+          surface: "aoi_web",
+        })) as {
+          ok?: boolean;
+          revision?: number;
+          task?: ConversationTaskPlan | null;
+          dialogue?: CoordinatorDialogueEvent | null;
+        };
+        if (res?.ok) {
+          if (res.task) {
+            setSnapshot((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    revision: res.revision ?? prev.revision,
+                    active_task_id: res.task?.task_id ?? prev.active_task_id,
+                    active_task: res.task ?? prev.active_task,
+                    playback_owner_client_id: webClientId,
+                    playback_owner_surface: "aoi_web",
+                  }
+                : {
+                    conversation_id: activeConvId,
+                    revision: res.revision ?? 1,
+                    active_topic: res.task?.goal ?? "",
+                    current_intent: "",
+                    active_task_id: res.task?.task_id ?? null,
+                    active_task: res.task ?? null,
+                    playback_owner_client_id: webClientId,
+                    playback_owner_surface: "aoi_web",
+                    speaking_response_id: null,
+                    speaking_active: false,
+                    latest_seq: guardRef.current.lastSeq,
+                  },
+            );
+          }
+          if (res.dialogue && shouldWebClientSpeakDialogue(res.dialogue, webClientId, guardRef.current)) {
+            onSpokenRef.current?.(res.dialogue);
+          }
+          return { ok: true, replyText: res.dialogue?.display_text };
+        }
+      } catch {
+        // Fallback to standard chat path
+      }
+      return { ok: false };
+    },
+    [activeConvId, webClientId],
+  );
+
   return {
     webClientId,
     connected,
@@ -341,6 +418,8 @@ export function useConversationSync(
     activeTask,
     playbackOwnerSurface,
     playbackOwnedByWeb,
+    shouldRouteUtterance,
+    submitUtterance,
     claimWebPlayback,
     approveStep,
     cancelTask,

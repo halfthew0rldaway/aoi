@@ -413,3 +413,111 @@ def test_conversation_api_multiclient_playback_ownership_and_reconnect_replay(tm
     assert m["ok"] is True
     assert m["metrics"]["utterances_total"] >= 1
     assert m["metrics"]["last_time_to_first_ack_ms"] is not None
+
+
+def test_multi_instruction_priority_conflict_lock_and_milestone_progress(tmp_path: Path) -> None:
+    """Verify multi-instruction planning, priority changes, conflicting-op serialization, ledger, and milestone progress."""
+    coord, _ = _make_sqlite_coord(tmp_path, max_concurrent=4)
+    gui_active = 0
+    gui_peak = 0
+
+    async def _gui_op(task: TaskPlan, step: PlanStep) -> dict[str, Any]:
+        nonlocal gui_active, gui_peak
+        gui_active += 1
+        gui_peak = max(gui_peak, gui_active)
+        try:
+            await asyncio.sleep(0.04)
+            return {"ok": True, "summary": f"{step.step_id} ok", "evidence": {"done": True}}
+        finally:
+            gui_active -= 1
+
+    coord.register_executor("local.launch_app", _gui_op)
+
+    async def _run() -> None:
+        # 1. Multi-instruction single utterance (PC slowness + router + packet loss!)
+        r1 = await coord.handle_utterance(
+            conversation_id="conv-multi",
+            raw_transcript="Check why my PC is slow and also check whether my router is dropping packets.",
+            client_id="desktop-1",
+            surface="desktop_notch",
+            client_capabilities=["desktop_local"],
+        )
+        caps = {s["capability"] for s in r1["task"]["steps"]}
+        assert {"local.diag.cpu_ram", "local.diag.disk", "local.diag.processes", "local.diag.router_check", "local.diag.packet_loss"}.issubset(caps)
+
+        # 2. Priority change mid-flight ("Prioritize DNS first") adds DNS at priority 10 without restarting existing checks
+        r_prio = await coord.handle_utterance(
+            conversation_id="conv-multi",
+            raw_transcript="Prioritize DNS first.",
+            client_id="desktop-1",
+            surface="desktop_notch",
+            client_capabilities=["desktop_local"],
+        )
+        assert r_prio["interpreted"]["turn_kind"] == "priority_change"
+        dns_step = next(s for s in r_prio["task"]["steps"] if s["capability"] == "local.diag.dns_check")
+        assert dns_step["priority"] == 10
+
+        # 3. High-severity observation emits a milestone progress_update while other checks still run + records execution_ledger
+        sub_id, _, q = coord.subscribe(conversation_id="conv-multi", since_seq=coord._seq)
+        try:
+            await coord.submit_observation(
+                conversation_id="conv-multi",
+                task_id=r1["task"]["task_id"],
+                step_id="s-cpu-ram",
+                observation={
+                    "ok": True,
+                    "summary": "RAM is at 92% (14.7/16 GB)",
+                    "evidence": {"cpu_percent": 30.0, "ram_percent": 92.0},
+                },
+            )
+            emitted = []
+            while not q.empty():
+                emitted.append(q.get_nowait())
+            prog_dialogues = [
+                e for e in emitted
+                if e.event_type == "dialogue.response_ready" and e.payload.get("category") == "progress_update"
+            ]
+            assert len(prog_dialogues) == 1
+            assert prog_dialogues[0].payload.get("priority") == "background"
+
+            # Partial failure while others still run emits important_warning
+            await coord.submit_observation(
+                conversation_id="conv-multi",
+                task_id=r1["task"]["task_id"],
+                step_id="s-disk",
+                observation={"ok": False, "error": "disk_probe_denied"},
+            )
+            emitted2 = []
+            while not q.empty():
+                emitted2.append(q.get_nowait())
+            warn_dialogues = [
+                e for e in emitted2
+                if e.event_type == "dialogue.response_ready" and e.payload.get("category") == "important_warning"
+            ]
+            assert len(warn_dialogues) == 1
+            snap = coord.get_active_snapshot("conv-multi")
+            assert len(snap["active_task"]["execution_ledger"]) >= 2
+        finally:
+            coord.unsubscribe(sub_id)
+
+        # 4. Conflicting GUI steps sharing resource_lock_key="gui" are strictly serialized (gui_peak == 1)!
+        t_gui = TaskPlan(
+            task_id="tsk-gui-lock",
+            conversation_id="conv-multi",
+            goal="Launch two apps cleanly",
+            required_outcome="Serialized GUI launches",
+            steps=[
+                PlanStep(step_id="g1", title="Open Spotify", capability="local.launch_app", args={"target": "Spotify"}),
+                PlanStep(step_id="g2", title="Open Discord", capability="local.launch_app", args={"target": "Discord"}),
+            ],
+        )
+        st = coord.get_or_create_state("conv-multi")
+        st.tasks[t_gui.task_id] = t_gui
+        st.active_task_id = t_gui.task_id
+        await coord._advance_task(t_gui)
+        await asyncio.sleep(0.18)
+        assert gui_peak == 1
+        assert t_gui.status == "verified"
+
+    asyncio.run(_run())
+

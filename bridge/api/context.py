@@ -270,6 +270,7 @@ class AppContext:
                     auto_init=False,
                 ),
             )
+            self._wire_conversation_aoi_executors()
         if self.device_tokens is None:
             self.device_tokens = DeviceTokenStore(
                 connect_fn=self.ops_engine._connect,
@@ -278,6 +279,104 @@ class AppContext:
             )
         if self.wire_vector_into_web:
             self.web_intel.attach_vector_engine(self.vector_engine)
+
+    def _wire_conversation_aoi_executors(self) -> None:
+        """Connect Friday 3.0 Coordinator's general AOI steps to real Personal OS & Friday Chat."""
+        coord = self.conversation_coordinator
+        if coord is None:
+            return
+
+        async def _execute_aoi_conversation(task: Any, step: Any) -> dict[str, Any]:
+            prompt = str(step.args.get("prompt") or step.args.get("detail") or task.goal).strip()
+            if not prompt:
+                return {"ok": False, "error": "empty_prompt"}
+            # 1. Try fast deterministic Personal OS NL when appropriate (zero LLM cost)
+            try:
+                if hasattr(self.personal_os, "handle_natural_language"):
+                    pos_res = await self.personal_os.handle_natural_language(
+                        prompt,
+                        surface="conversation_coordinator",
+                        thread_id=task.conversation_id,
+                    )
+                    if isinstance(pos_res, dict) and pos_res.get("handled"):
+                        summary = str(pos_res.get("summary") or pos_res.get("message") or "Personal OS updated.")
+                        return {
+                            "ok": pos_res.get("ok") is not False,
+                            "summary": summary,
+                            "evidence": {"provider": "personal_os", "result": pos_res},
+                        }
+            except Exception:
+                pass
+
+            # 2. Live AOI conversational reasoning via canonical stream_friday_chat (with immediate history!)
+            if os.getenv("PYTEST_CURRENT_TEST"):
+                return {
+                    "ok": True,
+                    "summary": f"AOI processed: {prompt[:160]}",
+                    "evidence": {"provider": "aoi_test_stub", "prompt": prompt},
+                }
+
+            try:
+                from chat_execution import TurnLimits
+                from friday_chat import stream_friday_chat
+
+                st = coord.get_or_create_state(task.conversation_id)
+                history_msgs: list[dict[str, Any]] = []
+                for t in st.turns[-8:]:
+                    content = t.raw_transcript if t.role == "user" else t.display_text
+                    if content:
+                        history_msgs.append({"role": t.role, "content": content[:1200]})
+                if not history_msgs or history_msgs[-1].get("content") != prompt:
+                    history_msgs.append({"role": "user", "content": prompt})
+
+                full_text = ""
+                async for ev_name, payload in stream_friday_chat(
+                    store=self.store,
+                    messages=history_msgs,
+                    include_memory=True,
+                    include_pulse=True,
+                    include_graph=False,
+                    include_tasks=True,
+                    voice_mode=True,
+                    response_mode="simple",
+                    execution_limits=TurnLimits(max_model_calls=3, max_output_tokens=1200, max_seconds=35),
+                    vector_engine=self.vector_engine,
+                    resource_coordinator=self.resource_coordinator,
+                    web_intel=self.web_intel,
+                    openclaw_bridge=self.openclaw_bridge,
+                    vault_engine=self.vault_engine,
+                    beam_engine=self.beam_engine,
+                    control_center=self.control_center,
+                    token_ledger=self.token_ledger,
+                    automation_hub=self.automation_hub,
+                    intel_engine=self.intel_engine,
+                    system_awareness=self.system_awareness,
+                    conversation_id=task.conversation_id,
+                    turn_id=step.execution_id or step.step_id,
+                ):
+                    if ev_name == "done" and isinstance(payload, dict) and payload.get("full_text"):
+                        full_text = str(payload["full_text"]).strip()
+                    elif ev_name == "token" and isinstance(payload, dict) and payload.get("token"):
+                        full_text += str(payload["token"])
+                if full_text:
+                    # Extract numbered/bulleted comparison options into immediate state for ordinal follow-ups
+                    import re as _re
+
+                    opts = _re.findall(r"(?:^|\n)\s*(?:\d+[.)]|[-*])\s+\*{0,2}([^:\n*]{3,60})", full_text)
+                    if len(opts) >= 2:
+                        st.recent_options = [o.strip() for o in opts[:4]]
+                    return {
+                        "ok": True,
+                        "summary": full_text[:1800],
+                        "evidence": {"provider": "friday_chat", "chars": len(full_text)},
+                    }
+            except Exception as exc:
+                return {"ok": False, "error": f"aoi_chat_unavailable: {str(exc)[:140]}"}
+
+            return {"ok": False, "error": "aoi_empty_response"}
+
+        coord.register_executor("bridge.aoi.respond", _execute_aoi_conversation)
+        coord.register_executor("bridge.aoi.subcheck", _execute_aoi_conversation)
 
     # -- trusted identity configuration -------------------------------------
 

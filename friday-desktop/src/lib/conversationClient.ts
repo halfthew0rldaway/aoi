@@ -132,7 +132,10 @@ export class DesktopConversationClient {
   private readonly callbacks: ConversationClientCallbacks;
   private readonly inFlightSteps = new Set<string>();
   private readonly cancelledTasks = new Set<string>();
+  private readonly seenResponseIds = new Set<string>();
   private lastRevision = 0;
+  private lastSeq = 0;
+  private lastPartialSentAt = 0;
 
   constructor(clientId: string, conversationId: string, callbacks: ConversationClientCallbacks) {
     this.clientId = clientId;
@@ -203,7 +206,7 @@ export class DesktopConversationClient {
         this.callbacks.onTaskUpdated(this.activeTask);
       }
       if (res.dialogue) {
-        this.callbacks.onDialogue(res.dialogue, this.activeTask);
+        this.emitDialogueOnce(res.dialogue, this.activeTask);
       }
       if (res.task && Array.isArray(res.dispatch_to_client) && res.dispatch_to_client.length > 0) {
         void this.executeClientStepsInParallel(res.task.task_id, res.dispatch_to_client);
@@ -234,7 +237,7 @@ export class DesktopConversationClient {
         this.callbacks.onTaskUpdated(this.activeTask);
       }
       if (res?.dialogue) {
-        this.callbacks.onDialogue(res.dialogue, this.activeTask);
+        this.emitDialogueOnce(res.dialogue, this.activeTask);
       }
       if (res?.task) {
         const ready = res.task.steps.filter((s) => s.status === "awaiting_client");
@@ -284,6 +287,100 @@ export class DesktopConversationClient {
         },
       )
       .catch(() => {});
+  }
+
+  public reportPartialTranscript(partialText: string, firstPartialMs?: number): void {
+    const clean = (partialText || "").trim();
+    if (!clean) return;
+    const now = Date.now();
+    if (now - this.lastPartialSentAt < 600) return;
+    this.lastPartialSentAt = now;
+    void desktopBridge
+      .aoiPost(
+        `/api/conversation/${encodeURIComponent(this.conversationId)}/partial`,
+        {
+          partial_text: clean.slice(0, 300),
+          client_id: this.clientId,
+          surface: "desktop_notch",
+          first_partial_ms: firstPartialMs ?? null,
+        },
+      )
+      .catch(() => {});
+  }
+
+  /**
+   * Process live SSE events from Rust `aoi-conversation-event` so Web-initiated tasks,
+   * approvals, cancellations, playback-owner transfers, and milestone progress sync live.
+   */
+  public handleStreamEvent(ev: {
+    event: string;
+    seq: number;
+    data: Record<string, unknown>;
+  }): void {
+    const { event, seq, data } = ev;
+    if (!data || typeof data !== "object") return;
+
+    if (event === "conversation.snapshot") {
+      const rev = Number(data.revision ?? 0);
+      const latestSeq = Number(data.latest_seq ?? 0);
+      if (latestSeq > this.lastSeq) this.lastSeq = latestSeq;
+      if (rev >= this.lastRevision) {
+        this.lastRevision = rev;
+        if (typeof data.conversation_id === "string" && data.conversation_id) {
+          this.conversationId = data.conversation_id;
+        }
+        const task = (data.active_task as CoordinatorTaskPlan | null) ?? null;
+        if (task) {
+          this.activeTask = task;
+          this.callbacks.onTaskUpdated(task);
+        }
+      }
+      return;
+    }
+
+    if (seq > 0 && seq <= this.lastSeq) return;
+    const rev = Number(data.revision ?? 0);
+    if (rev > 0 && rev < this.lastRevision) return;
+    if (seq > this.lastSeq) this.lastSeq = seq;
+    if (rev > this.lastRevision) this.lastRevision = rev;
+
+    const payload = (data.payload as Record<string, unknown> | undefined) ?? {};
+    const cid = typeof data.conversation_id === "string" ? data.conversation_id : "";
+    if (cid) this.conversationId = cid;
+
+    if (event === "task.progress" && payload.kind === "dispatch_client_step") {
+      const step = payload.step as CoordinatorPlanStep | undefined;
+      const taskId = typeof data.task_id === "string" ? data.task_id : this.activeTask?.task_id;
+      if (step && taskId && step.executor_target === "desktop_local") {
+        void this.executeClientStepsInParallel(taskId, [step]);
+      }
+      return;
+    }
+
+    if (payload.task && typeof payload.task === "object") {
+      this.activeTask = payload.task as CoordinatorTaskPlan;
+      this.callbacks.onTaskUpdated(this.activeTask);
+    }
+
+    if (event === "dialogue.response_ready") {
+      if (payload.kind === "playback_owner_changed") return;
+      const dlg = payload as unknown as CoordinatorDialogue;
+      if (dlg && dlg.response_id && dlg.display_text) {
+        this.emitDialogueOnce(dlg, this.activeTask);
+      }
+    }
+  }
+
+  private emitDialogueOnce(dlg: CoordinatorDialogue, task: CoordinatorTaskPlan | null): void {
+    if (dlg.response_id) {
+      if (this.seenResponseIds.has(dlg.response_id)) return;
+      this.seenResponseIds.add(dlg.response_id);
+      if (this.seenResponseIds.size > 100) {
+        const oldest = this.seenResponseIds.values().next().value;
+        if (oldest) this.seenResponseIds.delete(oldest);
+      }
+    }
+    this.callbacks.onDialogue(dlg, task);
   }
 
   public reportPlaybackLifecycle(
@@ -398,7 +495,7 @@ export class DesktopConversationClient {
             .reverse()
             .find((t) => t.role === "assistant" && (t.response_category === "completion_summary" || t.response_category === "important_warning"));
           if (lastAsst?.display_text) {
-            this.callbacks.onDialogue(
+            this.emitDialogueOnce(
               {
                 response_id: lastAsst.response_id || `sync-${taskId}-${snap.active_task.plan_version}`,
                 category: lastAsst.response_category || "completion_summary",

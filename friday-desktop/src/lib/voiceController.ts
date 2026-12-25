@@ -373,6 +373,7 @@ export class FridayVoiceController {
   private streamGuard: ActionStreamGuard | null = null;
   private unlistenChat: (() => void) | null = null;
   private unlistenDaemon: (() => void) | null = null;
+  private unlistenConversation: (() => void) | null = null;
   private daemonActive = false;
   private daemonReachable = false;
   private privacyPollTimer: ReturnType<typeof setInterval> | null = null;
@@ -475,6 +476,12 @@ export class FridayVoiceController {
       },
     );
     this.bindChatStream();
+    void desktopBridge
+      .listenConversationEvents((ev) => this.conversationClient.handleStreamEvent(ev))
+      .then((fn) => {
+        this.unlistenConversation = fn;
+      })
+      .catch(() => {});
     void this.refreshContextualApps();
   }
 
@@ -2380,6 +2387,13 @@ export class FridayVoiceController {
     reason = "",
   ): void {
     if (!responseId || !this.settings.aoiBaseUrl) return;
+    if (state === "started" || state === "completed" || state === "barge_in") {
+      this.conversationClient.reportPlaybackLifecycle(
+        responseId,
+        state === "barge_in" ? "interrupted" : state,
+        reason,
+      );
+    }
     void desktopBridge
       .aoiPost("/api/voice/playback/state", {
         response_id: responseId,
@@ -2501,19 +2515,30 @@ export class FridayVoiceController {
         this.turnClock.mark("speechComplete");
         this.finalizeTurnClock(this.pendingClockRoute);
       }
+      const needsFollowUpListen =
+        this.conversationClient.hasLiveTask() ||
+        this.conversationClient.hasPendingApproval() ||
+        this.snapshot.state === "clarifying" ||
+        (this.voiceMode === "conversation" && this.lastTurnWasConversational);
+
       if (
         this.snapshot.state === "speaking" ||
         this.snapshot.state === "completed" ||
-        this.snapshot.state === "cancelled"
+        this.snapshot.state === "cancelled" ||
+        this.snapshot.state === "executing" ||
+        this.snapshot.state === "awaiting_confirmation" ||
+        this.snapshot.state === "clarifying"
       ) {
         if (
-          this.voiceMode === "conversation" &&
-          this.lastTurnWasConversational &&
-          this.settings.permissions.microphone
+          needsFollowUpListen &&
+          this.settings.permissions.microphone &&
+          !this.settings.voiceGlobalMute &&
+          !(this.daemonActive && this.daemonReachable)
         ) {
           this.lastTurnWasConversational = false;
-          void this.startListening(4500);
-        } else {
+          const timeoutMs = Math.max(4000, Math.round((this.settings.voiceSilenceTimeoutSec ?? 6.5) * 1000));
+          void this.startListening(timeoutMs);
+        } else if (!this.conversationClient.hasLiveTask() && !this.conversationClient.hasPendingApproval()) {
           this.scheduleReturnToIdle(1800, lastGen);
         }
       }
@@ -2980,6 +3005,9 @@ export class FridayVoiceController {
         engineUsed: "sherpa_onnx_en",
         preparedIntentLabel: previewSpeculativeIntent(text),
       });
+      if (this.settings.aoiBaseUrl && (stab.stableText || text.length >= 10)) {
+        this.conversationClient.reportPartialTranscript(stab.stableText || text);
+      }
       // Skydive-style mid-speech execution: ONLY stable Class A safe reversible actions!
       const decision = this.speculativeCoord.handleUtterance(text, {
         flags: this.miniSkydiveFlags,
@@ -3046,13 +3074,17 @@ export class FridayVoiceController {
       return;
     }
     if (type === "barge_in") {
+      const t0 = performance.now();
       this.generation += 1;
-      this.stopTtsPlayback();
+      this.stopTtsPlayback("barge_in");
       this.speculativeCoord.interrupt("barge_in");
+      const bargeInMs = Math.round((performance.now() - t0) * 100) / 100;
+      if (this.settings.aoiBaseUrl && this.conversationClient.hasLiveTask()) {
+        this.conversationClient.notifyInterrupt(bargeInMs, false);
+      }
       this.emit({
         state: "interrupted",
         partialTranscript: "",
-        responseText: "",
         errorText: null,
         micLevel: 0,
       });
@@ -3137,5 +3169,7 @@ export class FridayVoiceController {
     }
     this.interrupt(false);
     this.unlistenChat?.();
+    this.unlistenConversation?.();
+    this.unlistenConversation = null;
   }
 }

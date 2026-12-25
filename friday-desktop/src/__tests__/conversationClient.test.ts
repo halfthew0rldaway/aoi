@@ -213,4 +213,73 @@ describe("DesktopConversationClient (Friday 3.0)", () => {
     expect(res?.task?.status).toBe("verified");
     expect(dialogues[0]?.display_text).toContain("CPU 18%");
   });
+
+  it("handles Web-initiated SSE client dispatches and deduplicates replayed dialogues", async () => {
+    vi.spyOn(desktopBridge, "getStartupApps").mockResolvedValue({
+      count: 4,
+      items: [{ name: "Discord", command: "discord.exe", source: "hkcu_run" }],
+    });
+    const posted: Array<Record<string, unknown>> = [];
+    vi.spyOn(desktopBridge, "aoiPost").mockImplementation(async (_path, payload) => {
+      posted.push(payload);
+      return { ok: true, verified: true } as Record<string, unknown>;
+    });
+
+    const dialogues: CoordinatorDialogue[] = [];
+    const client = new DesktopConversationClient("desktop-sse", "conv-web", {
+      onTaskUpdated: () => {},
+      onDialogue: (d) => dialogues.push(d),
+    });
+
+    // Simulate Web-initiated SSE step dispatch arriving from Rust aoi-conversation-event
+    client.handleStreamEvent({
+      event: "task.progress",
+      seq: 10,
+      data: {
+        revision: 3,
+        conversation_id: "conv-web",
+        task_id: "tsk-web-1",
+        payload: {
+          kind: "dispatch_client_step",
+          step: {
+            step_id: "s-startup",
+            title: "Inspect startup apps",
+            capability: "local.diag.startup_apps",
+            executor_target: "desktop_local",
+            args: {},
+            depends_on: [],
+            risk_class: "read_only",
+            requires_approval: false,
+            status: "awaiting_client",
+            summary: "",
+          },
+        },
+      },
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(posted.length).toBe(1);
+    expect(posted[0].step_id).toBe("s-startup");
+
+    // Duplicate or stale dialogue event must NEVER fire twice
+    const dlgEvt = {
+      event: "dialogue.response_ready",
+      seq: 11,
+      data: {
+        revision: 4,
+        conversation_id: "conv-web",
+        payload: {
+          response_id: "resp-dedup-1",
+          category: "progress_update",
+          priority: "background",
+          display_text: "Found 4 startup apps.",
+          spoken_text: "Found 4 startup apps.",
+          speakable: true,
+        },
+      },
+    };
+    client.handleStreamEvent(dlgEvt);
+    client.handleStreamEvent({ ...dlgEvt, seq: 11 }); // stale seq
+    client.handleStreamEvent({ ...dlgEvt, seq: 12, data: { ...dlgEvt.data, revision: 5 } }); // duplicate response_id
+    expect(dialogues.length).toBe(1);
+  });
 });

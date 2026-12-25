@@ -1073,6 +1073,14 @@ export const desktopBridge = {
       handler,
     );
   },
+  listenConversationEvents: async (
+    handler: (ev: { event: string; seq: number; data: Record<string, unknown> }) => void,
+  ): Promise<() => void> => {
+    return desktopBridge.listen<{ event: string; seq: number; data: Record<string, unknown> }>(
+      "aoi-conversation-event",
+      handler,
+    );
+  },
   listenNativeDragDrop: async (
     handler: (ev: { type: "enter" | "over" | "drop" | "leave"; paths?: string[] }) => void,
   ): Promise<() => void> => {

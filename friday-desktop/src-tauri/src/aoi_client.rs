@@ -561,6 +561,108 @@ pub async fn run_reminder_sync_stream(
     Ok(())
 }
 
+/// Friday 3.0: Persistent SSE listener for authoritative Conversation Coordinator sync (`/api/conversation/events`).
+/// Enables bidirectional Desktop <-> Web real-time task progress, Web-initiated native PC diagnostics,
+/// approval sync, playback-owner transfers, and reconnect replay via `since_seq` / `Last-Event-ID`.
+pub async fn run_conversation_sync_stream(
+    app: AppHandle,
+    base_url: String,
+    bearer_token: String,
+    last_seq: &mut u64,
+) -> Result<(), String> {
+    let client = Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .tcp_keepalive(Some(Duration::from_secs(30)))
+        .user_agent("FridayDesktop/0.3.0")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let clean = clean_base(&base_url);
+    let stream_url = format!(
+        "{clean}/api/conversation/events?since_seq={}&surface=desktop_notch",
+        *last_seq
+    );
+    let mut req = client.get(&stream_url).header("Accept", "text/event-stream");
+    if *last_seq > 0 {
+        req = req.header("Last-Event-ID", last_seq.to_string());
+    }
+    if !bearer_token.trim().is_empty() {
+        req = req.bearer_auth(bearer_token.trim());
+    }
+    let resp = req.send().await.map_err(|e| e.to_string())?;
+    let status_code = resp.status().as_u16();
+    if status_code == 401 || status_code == 403 {
+        return Err(format!("HTTP_401_UNAUTHORIZED: {status_code}"));
+    }
+    if !resp.status().is_success() {
+        return Err(format!("Conversation stream HTTP {status_code}"));
+    }
+
+    let mut stream = resp.bytes_stream();
+    let mut raw_buf: Vec<u8> = Vec::with_capacity(4096);
+    const MAX_FRAME_BYTES: usize = 262_144;
+
+    loop {
+        let next_chunk = tokio::time::timeout(Duration::from_secs(60), stream.next())
+            .await
+            .map_err(|_| "Conversation SSE read timeout (60s; reconnecting)".to_string())?;
+        let Some(chunk_res) = next_chunk else {
+            break;
+        };
+        let bytes = chunk_res.map_err(|e| e.to_string())?;
+        raw_buf.extend_from_slice(&bytes);
+        if raw_buf.len() > MAX_FRAME_BYTES {
+            return Err("Conversation SSE frame buffer exceeded 256 KB safety cap".to_string());
+        }
+        while let Some((pos, delim_len)) = find_sse_delimiter(&raw_buf) {
+            let block_bytes: Vec<u8> = raw_buf.drain(..pos).collect();
+            raw_buf.drain(..delim_len);
+            let block = String::from_utf8_lossy(&block_bytes);
+
+            let mut ev_name = String::from("message");
+            let mut ev_id: Option<u64> = None;
+            let mut data_lines: Vec<String> = Vec::new();
+            for line in block.lines() {
+                let clean_line = line.trim_end_matches('\r');
+                if let Some(rest) = clean_line.strip_prefix("id:") {
+                    if let Ok(parsed) = rest.trim().parse::<u64>() {
+                        ev_id = Some(parsed);
+                    }
+                } else if let Some(rest) = clean_line.strip_prefix("event:") {
+                    ev_name = rest.trim().to_string();
+                } else if let Some(rest) = clean_line.strip_prefix("data:") {
+                    data_lines.push(rest.trim().to_string());
+                }
+            }
+            if data_lines.is_empty() {
+                continue;
+            }
+            let Ok(payload) = serde_json::from_str::<Value>(&data_lines.join("\n")) else {
+                continue;
+            };
+            if ev_name == "conversation.snapshot" {
+                if let Some(seq) = payload.get("latest_seq").and_then(|v| v.as_u64()) {
+                    if seq > *last_seq {
+                        *last_seq = seq;
+                    }
+                }
+            } else if let Some(seq) = ev_id.or_else(|| payload.get("seq").and_then(|v| v.as_u64())) {
+                if seq > *last_seq {
+                    *last_seq = seq;
+                }
+            }
+            let _ = app.emit(
+                "aoi-conversation-event",
+                json!({
+                    "event": ev_name,
+                    "seq": ev_id.unwrap_or(*last_seq),
+                    "data": payload,
+                }),
+            );
+        }
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AoiTtsStreamChunk {

@@ -56,6 +56,7 @@ import {
   setSpiderCursorEnabled,
 } from "@/components/ui/SpiderCrawlerCursor";
 import { useFridayVoice } from "@/components/chat/useFridayVoice";
+import { useConversationSync } from "@/components/chat/useConversationSync";
 import { VoiceSessionOverlay } from "@/components/chat/VoiceSessionOverlay";
 import {
   AdvancedMediaLightbox,
@@ -389,9 +390,29 @@ export function FridayChatView({
 
   const voice = useFridayVoice({
     onFinalTranscript: (spokenText) => {
+      if (convSyncRef.current?.shouldRouteUtterance(spokenText)) {
+        void convSyncRef.current.submitUtterance(spokenText).then((res) => {
+          if (!res.ok) void sendMessageRef.current?.(spokenText, { fromVoice: true });
+        });
+        return;
+      }
       void sendMessageRef.current?.(spokenText, { fromVoice: true });
     },
   });
+
+  const convSync = useConversationSync({
+    enabled: !isJsdomEnv && !voiceOpen,
+    onSpokenDialogue: (dlg) => {
+      if (voice.autoSpeak && dlg.spoken_text) {
+        if (dlg.preempt_progress) {
+          voice.stopSpeaking("preempted");
+        }
+        voice.speak(dlg.spoken_text, undefined, { responseId: dlg.response_id });
+      }
+    },
+  });
+  const convSyncRef = React.useRef(convSync);
+  convSyncRef.current = convSync;
 
   // Isolate voice playback sessions across conversation switches
   const prevVoiceThreadRef = React.useRef(activeThreadId);
@@ -2304,6 +2325,81 @@ export function FridayChatView({
           </div>
         </ScrollArea>
         </div>
+
+        {/* Live Friday 3.0 Synchronized Task Strip (mirrors Desktop Notch active task state) */}
+        {convSync.activeTask &&
+          (["planned", "started", "running", "awaiting_approval"].includes(convSync.activeTask.status) ||
+            Date.now() - convSync.activeTask.updated_at_ms < 180_000) && (
+            <div className="mx-auto mb-2 w-full max-w-4xl px-3 sm:px-5">
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)]/95 px-3 py-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="truncate font-medium text-[var(--text-primary)]">
+                    Friday 3.0 · {convSync.activeTask.goal}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]">
+                      v{convSync.activeTask.plan_version} · {convSync.activeTask.status}
+                    </span>
+                    {convSync.activeTask.no_modify_constraint && (
+                      <span className="rounded bg-[var(--accent-muted)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--accent-soft)]">
+                        Read-only
+                      </span>
+                    )}
+                    {!convSync.playbackOwnedByWeb && (
+                      <button
+                        type="button"
+                        onClick={() => void convSync.claimWebPlayback()}
+                        className="rounded border border-[var(--border-default)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                      >
+                        Speak on Web
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {convSync.activeTask.steps.map((step) => (
+                    <span
+                      key={step.step_id}
+                      title={step.summary || step.error || step.title}
+                      className="rounded border border-[var(--border-subtle)] bg-[var(--surface-2)] px-1.5 py-0.5 text-[11px] text-[var(--text-secondary)]"
+                    >
+                      {step.status === "verified" ? "✓ " : step.status === "running" || step.status === "awaiting_client" ? "… " : step.status === "awaiting_approval" ? "! " : step.status === "failed" ? "✕ " : "· "}
+                      {step.title}
+                    </span>
+                  ))}
+                </div>
+                {convSync.activeTask.findings_summary && (
+                  <p className="mt-1.5 text-[11px] text-[var(--text-secondary)]">
+                    {convSync.activeTask.findings_summary}
+                  </p>
+                )}
+                {convSync.activeTask.steps.some((s) => s.status === "awaiting_approval") && (
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {convSync.activeTask.steps
+                      .filter((s) => s.status === "awaiting_approval")
+                      .map((step) => (
+                        <React.Fragment key={step.step_id}>
+                          <button
+                            type="button"
+                            onClick={() => void convSync.approveStep(step.step_id, true)}
+                            className="rounded border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] text-emerald-200 hover:bg-emerald-500/25"
+                          >
+                            Approve: {step.title}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void convSync.approveStep(step.step_id, false)}
+                            className="rounded border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[11px] text-rose-200 hover:bg-rose-500/25"
+                          >
+                            Skip
+                          </button>
+                        </React.Fragment>
+                      ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
 
         {/* Composer — isolated draft state prevents typing lag across chat history */}
         <ChatComposer
