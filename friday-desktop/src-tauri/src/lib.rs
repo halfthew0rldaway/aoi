@@ -1023,6 +1023,7 @@ async fn aoi_voice_tts(
     rate: Option<f32>,
     response_id: Option<String>,
     client_id: Option<String>,
+    conversation_id: Option<String>,
 ) -> Result<String, String> {
     let _ = (lang, voice_id);
     let (base, token, def_rate) = {
@@ -1042,6 +1043,7 @@ async fn aoi_voice_tts(
         rate.unwrap_or(def_rate),
         response_id.as_deref(),
         client_id.as_deref(),
+        conversation_id.as_deref(),
     )
     .await
 }
@@ -1055,6 +1057,7 @@ async fn aoi_voice_tts_stream(
     rate: Option<f32>,
     response_id: Option<String>,
     client_id: Option<String>,
+    conversation_id: Option<String>,
 ) -> Result<(), String> {
     let (base, token, def_rate) = {
         let cfg = state.settings.lock().unwrap();
@@ -1069,6 +1072,7 @@ async fn aoi_voice_tts_stream(
     let eff_rate = rate.unwrap_or(def_rate);
     let rid = response_id.unwrap_or_default();
     let cid = client_id.unwrap_or_else(|| "desktop-notch".to_string());
+    let conv_id = conversation_id.unwrap_or_default();
     tauri::async_runtime::spawn(async move {
         let _ = stream_aoi_tts_pcm(
             app,
@@ -1079,6 +1083,7 @@ async fn aoi_voice_tts_stream(
             eff_rate,
             rid,
             cid,
+            conv_id,
             cancel_gen,
             my_gen,
         )
@@ -1512,6 +1517,7 @@ async fn voice_daemon_tts(
         rate.unwrap_or(def_rate),
         None,
         Some("desktop-daemon"),
+        None,
     )
     .await
 }

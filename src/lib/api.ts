@@ -708,12 +708,15 @@ export const nexusApi = {
     };
     active_resource_id: string;
     active_resource_health: string;
+    last_success_at: string | null;
     selection_policy: string;
     quota_bypass_rotation_allowed: boolean;
     active_synthesis_sessions: number;
     max_concurrent_synthesis: number;
     requests_today_measured: number;
     quota_errors_today_measured: number;
+    tokens_today_measured: number;
+    error_rate_pct: number;
     remaining_quota: number | null;
     remaining_quota_status: string;
     resources: Array<{
@@ -809,7 +812,9 @@ export const nexusApi = {
       voice_id?: string;
       rate?: number;
       response_id?: string;
+      conversation_id?: string;
       client_id?: string;
+      priority?: "interactive" | "background";
       signal?: AbortSignal;
     },
   ): Promise<{
@@ -831,8 +836,10 @@ export const nexusApi = {
         voice_id: "gemini:Aoede",
         rate: opts?.rate ?? 1.0,
         response_id: opts?.response_id ?? "",
+        conversation_id: opts?.conversation_id ?? "",
         client_id: opts?.client_id ?? "",
         surface: "web_app",
+        priority: opts?.priority ?? "interactive",
       }),
     });
     if (!response.ok) {
@@ -871,7 +878,9 @@ export const nexusApi = {
       voice_id?: string;
       rate?: number;
       response_id?: string;
+      conversation_id?: string;
       client_id?: string;
+      priority?: "interactive" | "background";
       signal?: AbortSignal;
     },
   ): Promise<Blob> {
@@ -885,8 +894,10 @@ export const nexusApi = {
         voice_id: "gemini:Aoede",
         rate: opts?.rate ?? 1.0,
         response_id: opts?.response_id ?? "",
+        conversation_id: opts?.conversation_id ?? "",
         client_id: opts?.client_id ?? "",
         surface: "web_app",
+        priority: opts?.priority ?? "interactive",
       }),
     });
     if (!response.ok) {

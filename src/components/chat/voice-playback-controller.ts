@@ -90,7 +90,9 @@ export interface VoicePlaybackControllerDeps {
       voice_id: string;
       rate: number;
       response_id?: string;
+      conversation_id?: string;
       client_id?: string;
+      priority?: "interactive" | "background";
       signal: AbortSignal;
     },
   ) => Promise<SynthesizedAudioResult>;
@@ -101,7 +103,9 @@ export interface VoicePlaybackControllerDeps {
       voice_id: string;
       rate: number;
       response_id?: string;
+      conversation_id?: string;
       client_id?: string;
+      priority?: "interactive" | "background";
       signal: AbortSignal;
     },
   ) => Promise<SynthesizedStreamResult>;
@@ -472,7 +476,9 @@ export class VoicePlaybackController {
           voice_id: CANONICAL_VOICE_ID,
           rate,
           response_id: responseId,
+          conversation_id: this.sessionId,
           client_id: this.clientId,
+          priority: "interactive",
           signal: ac.signal,
         });
         if (this.activeTimeoutId !== null) {
@@ -548,7 +554,9 @@ export class VoicePlaybackController {
         voice_id: CANONICAL_VOICE_ID,
         rate,
         response_id: responseId,
+        conversation_id: this.sessionId,
         client_id: this.clientId,
+        priority: "interactive",
         signal: ac.signal,
       });
     } catch (err) {

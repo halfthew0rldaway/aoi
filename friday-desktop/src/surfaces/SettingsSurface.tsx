@@ -320,10 +320,14 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
   const [voiceDiag, setVoiceDiag] = React.useState<{
     active_resource_id?: string;
     active_resource_health?: string;
+    last_success_at?: string | null;
     selection_policy?: string;
     requests_today_measured?: number;
     quota_errors_today_measured?: number;
+    tokens_today_measured?: number;
+    error_rate_pct?: number;
     active_synthesis_sessions?: number;
+    max_concurrent_synthesis?: number;
     voice?: { model?: string; voice_id?: string; language?: string };
     resources?: Array<{
       resource_id: string;
@@ -343,6 +347,7 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
       disk_cap_mb?: number;
     };
     metrics?: { last_ttfa_ms?: number | null; last_error?: string | null };
+    recent_failures?: Array<{ failure_kind: string; status_code: number; model: string; timestamp: string }>;
   } | null>(null);
   const [voiceDiagBusy, setVoiceDiagBusy] = React.useState(false);
   const [overlayState, setOverlayState] = React.useState<OverlayPolicyState | null>(null);
@@ -1496,13 +1501,24 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
                       opacity: 0.82,
                     }}
                   >
-                    <span>Req today: {voiceDiag.requests_today_measured ?? 0}</span>
-                    <span>Cache hit: {voiceDiag.cache?.hit_rate_pct ?? 0}%</span>
+                    <span>Req: {voiceDiag.requests_today_measured ?? 0}</span>
+                    <span>Tokens: {voiceDiag.tokens_today_measured ?? 0}</span>
+                    <span>Cache: {voiceDiag.cache?.hit_rate_pct ?? 0}%</span>
                     <span>Disk: {voiceDiag.cache?.disk_kb ?? 0} KB</span>
+                    <span>Err: {voiceDiag.error_rate_pct ?? 0}%</span>
+                    <span>
+                      Active: {voiceDiag.active_synthesis_sessions ?? 0}/{voiceDiag.max_concurrent_synthesis ?? 2}
+                    </span>
                     <span>
                       TTFA: {voiceDiag.metrics?.last_ttfa_ms != null ? `${voiceDiag.metrics.last_ttfa_ms}ms` : "—"}
                     </span>
+                    <span>Quota: Unknown</span>
                   </div>
+                  {Array.isArray(voiceDiag.recent_failures) && voiceDiag.recent_failures.length > 0 && (
+                    <div style={{ fontSize: 10, fontFamily: "var(--font-mono)", color: "#fbbf24" }}>
+                      Last failure: {voiceDiag.recent_failures[0].failure_kind} ({voiceDiag.recent_failures[0].status_code}) · {voiceDiag.recent_failures[0].model}
+                    </div>
+                  )}
                   {Array.isArray(voiceDiag.resources) && voiceDiag.resources.length > 0 && (
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 6, fontSize: 10, fontFamily: "var(--font-mono)", opacity: 0.78 }}>
                       {voiceDiag.resources.map((r) => (

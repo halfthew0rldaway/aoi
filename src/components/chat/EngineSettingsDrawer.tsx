@@ -605,15 +605,28 @@ export function EngineSettingsDrawer({
                       <span>Policy: {voiceDiag.selection_policy}</span>
                       <span>Req today: {voiceDiag.requests_today_measured}</span>
                       <span>Quota errs: {voiceDiag.quota_errors_today_measured}</span>
+                      <span>Tokens today: {voiceDiag.tokens_today_measured ?? 0}</span>
+                      <span>Error rate: {voiceDiag.error_rate_pct ?? 0}%</span>
                       <span>Cache hit: {voiceDiag.cache.hit_rate_pct}%</span>
                       <span>
                         Cache: {voiceDiag.cache.disk_kb} KB / {voiceDiag.cache.disk_cap_mb} MB
                       </span>
                       <span>
+                        Active: {voiceDiag.active_synthesis_sessions}/{voiceDiag.max_concurrent_synthesis}
+                      </span>
+                      <span>
                         TTFA: {voiceDiag.metrics.last_ttfa_ms != null ? `${voiceDiag.metrics.last_ttfa_ms} ms` : "—"}
                       </span>
                       <span>Quota left: Unknown</span>
+                      <span className="truncate">
+                        Last ok: {voiceDiag.last_success_at ? voiceDiag.last_success_at.slice(11, 19) + "Z" : "—"}
+                      </span>
                     </div>
+                    {voiceDiag.recent_failures && voiceDiag.recent_failures.length > 0 && (
+                      <div className="truncate rounded bg-[var(--status-warning-bg)] px-2 py-1 font-mono text-[10px] text-[#fde047]">
+                        Last failure: {voiceDiag.recent_failures[0].failure_kind} ({voiceDiag.recent_failures[0].status_code}) on {voiceDiag.recent_failures[0].model}
+                      </div>
+                    )}
                     {voiceDiag.resources.length > 0 && (
                       <div className="space-y-1 border-t border-[var(--border-subtle)] pt-1.5">
                         {voiceDiag.resources.map((r) => (

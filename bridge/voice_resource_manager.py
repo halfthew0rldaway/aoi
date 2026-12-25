@@ -339,6 +339,7 @@ class VoiceResourceRecord:
     requests_today: int = 0
     requests_today_day: str = field(default_factory=_utc_day_key)
     quota_errors_today: int = 0
+    tokens_today: int = 0
     in_flight: int = 0
 
     def public_dict(self, bucket: ProjectQuotaBucket) -> dict[str, Any]:
@@ -364,6 +365,7 @@ class VoiceResourceRecord:
             "last_failure_detail": self.last_failure_detail,
             "requests_today_measured": self.requests_today,
             "quota_errors_today_measured": self.quota_errors_today,
+            "tokens_today_measured": self.tokens_today,
             "remaining_quota": None,  # Never fabricate provider quota; unknown until provider exposes headers
             "remaining_quota_status": "unknown",
             "project_requests_last_minute": bucket.count_last_minute(),
@@ -378,6 +380,7 @@ class VoiceResourceRecord:
             self.requests_today_day = today
             self.requests_today = 0
             self.quota_errors_today = 0
+            self.tokens_today = 0
 
 
 @dataclass
@@ -393,6 +396,7 @@ class ProjectQuotaBucket:
     requests_today: int = 0
     requests_today_day: str = field(default_factory=_utc_day_key)
     quota_errors_today: int = 0
+    tokens_today: int = 0
 
     def _roll_day(self) -> None:
         today = _utc_day_key()
@@ -400,6 +404,7 @@ class ProjectQuotaBucket:
             self.requests_today_day = today
             self.requests_today = 0
             self.quota_errors_today = 0
+            self.tokens_today = 0
 
     def record_dispatch(self) -> None:
         self._roll_day()
@@ -866,12 +871,63 @@ class MultiLayerVoiceCache:
 
 # ── 4. Centralized Voice Resource Manager ─────────────────────────────────────
 
+class PrioritySynthesisGate:
+    """Bounded concurrency gate prioritizing interactive speech ahead of background announcements."""
+
+    def __init__(self, max_concurrent: int = 2) -> None:
+        self.max_concurrent = max(1, max_concurrent)
+        self._active = 0
+        self._interactive_waiters: deque[asyncio.Future[None]] = deque()
+        self._background_waiters: deque[asyncio.Future[None]] = deque()
+
+    async def acquire(self, priority: str = "interactive") -> None:
+        is_bg = priority == "background"
+        # Reserve headroom for interactive speech when background traffic competes
+        limit = max(1, self.max_concurrent - 1) if (is_bg and self.max_concurrent > 1) else self.max_concurrent
+        if self._active < limit and (not is_bg or not self._interactive_waiters):
+            self._active += 1
+            return
+        fut: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+        if is_bg:
+            self._background_waiters.append(fut)
+        else:
+            self._interactive_waiters.append(fut)
+        try:
+            await fut
+        except BaseException:
+            if not fut.done():
+                try:
+                    (self._background_waiters if is_bg else self._interactive_waiters).remove(fut)
+                except ValueError:
+                    pass
+            else:
+                self.release()
+            raise
+
+    def release(self) -> None:
+        self._active = max(0, self._active - 1)
+        # Always wake interactive waiters before background waiters
+        while self._interactive_waiters and self._active < self.max_concurrent:
+            fut = self._interactive_waiters.popleft()
+            if not fut.done():
+                self._active += 1
+                fut.set_result(None)
+                return
+        bg_limit = max(1, self.max_concurrent - 1) if self.max_concurrent > 1 else self.max_concurrent
+        while self._background_waiters and self._active < bg_limit and not self._interactive_waiters:
+            fut = self._background_waiters.popleft()
+            if not fut.done():
+                self._active += 1
+                fut.set_result(None)
+                return
+
+
 class VoiceResourceManager:
     """
     Central authority coordinating:
     - Voice-exclusive Gemini credentials (`FRIDAY_VOICE_GEMINI_KEY_{A,B,C}`)
     - Project-level quota tracking & non-circumvention selection policy
-    - Backpressure & concurrency control
+    - Priority backpressure & concurrency control
     - ConversationSpeechComposer
     - MultiLayerVoiceCache + in-flight deduplication
     - Redacted non-secret usage analytics
@@ -885,7 +941,7 @@ class VoiceResourceManager:
         self._active_resource_id: str = "gemini_project_a"
         self._allow_quota_bypass_rotation: bool = False  # Strictly FALSE by policy
         self._recent_failures: deque[dict[str, Any]] = deque(maxlen=25)
-        self._concurrency_sem: asyncio.Semaphore | None = None
+        self._priority_gate: PrioritySynthesisGate | None = None
         self._active_synthesis_count = 0
         self._max_concurrency = 2
 
@@ -1119,17 +1175,36 @@ class VoiceResourceManager:
                 bucket.in_flight = max(0, bucket.in_flight - 1)
             self._active_synthesis_count = max(0, self._active_synthesis_count - 1)
 
-    def record_success(self, resource_id: str, model_name: str) -> None:
+    def record_success(self, resource_id: str, model_name: str, *, tokens_used: int = 0) -> None:
         with self._lock:
             rec = self._resources.get(resource_id)
             if not rec:
                 return
+            rec._roll_day()
             rec.health = "healthy"
             rec.last_success_at = _utc_iso_now()
             rec.last_failure_kind = None
             rec.last_failure_detail = None
+            if tokens_used > 0:
+                rec.tokens_today += tokens_used
+                bucket = self._projects[rec.project_id]
+                bucket._roll_day()
+                bucket.tokens_today += tokens_used
             if model_name and model_name not in rec.model_access:
                 rec.model_access.append(model_name)
+
+    def record_usage_tokens(self, resource_id: str, total_tokens: int) -> None:
+        if total_tokens <= 0:
+            return
+        with self._lock:
+            rec = self._resources.get(resource_id)
+            if not rec:
+                return
+            rec._roll_day()
+            rec.tokens_today += total_tokens
+            bucket = self._projects[rec.project_id]
+            bucket._roll_day()
+            bucket.tokens_today += total_tokens
 
     def record_failure(
         self,
@@ -1270,10 +1345,10 @@ class VoiceResourceManager:
                     results.append({"resource_id": rec.resource_id, "ok": False, "failure_kind": "network_timeout"})
         return {"ok": all(r.get("ok") for r in results) if results else False, "results": results}
 
-    def get_concurrency_semaphore(self) -> asyncio.Semaphore:
-        if self._concurrency_sem is None:
-            self._concurrency_sem = asyncio.Semaphore(self._max_concurrency)
-        return self._concurrency_sem
+    def get_priority_gate(self) -> PrioritySynthesisGate:
+        if self._priority_gate is None:
+            self._priority_gate = PrioritySynthesisGate(self._max_concurrency)
+        return self._priority_gate
 
     def diagnostics_snapshot(self, *, voice_config: dict[str, Any], metrics: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
@@ -1283,6 +1358,7 @@ class VoiceResourceManager:
             ]
             active_rec = self._resources.get(self._active_resource_id)
             active_health = active_rec.health if active_rec else "unconfigured"
+            last_success = active_rec.last_success_at if active_rec else None
             projects = []
             for pid, b in self._projects.items():
                 b._roll_day()
@@ -1293,6 +1369,7 @@ class VoiceResourceManager:
                         "requests_today_measured": b.requests_today,
                         "requests_last_minute": b.count_last_minute(),
                         "quota_errors_today_measured": b.quota_errors_today,
+                        "tokens_today_measured": b.tokens_today,
                         "in_flight": b.in_flight,
                         "quota_state": b.quota_state(),
                         "remaining_quota": None,
@@ -1302,21 +1379,29 @@ class VoiceResourceManager:
             recent_failures = list(self._recent_failures)
             total_today = sum(r["requests_today_measured"] for r in resources)
             quota_errs_today = sum(r["quota_errors_today_measured"] for r in resources)
+            tokens_today = sum(r["tokens_today_measured"] for r in resources)
             active_synth = self._active_synthesis_count
             policy = self._selection_policy
             active_id = self._active_resource_id
+
+        req_total = int(metrics.get("requests_total") or 0)
+        err_total = int(metrics.get("failed_requests") or 0) + int(metrics.get("rate_limited_requests") or 0)
+        error_rate_pct = round((err_total / req_total) * 100.0, 1) if req_total > 0 else 0.0
 
         return {
             "ok": True,
             "voice": voice_config,
             "active_resource_id": active_id,
             "active_resource_health": active_health,
+            "last_success_at": last_success,
             "selection_policy": policy,
             "quota_bypass_rotation_allowed": False,
             "active_synthesis_sessions": active_synth,
             "max_concurrent_synthesis": self._max_concurrency,
             "requests_today_measured": total_today,
             "quota_errors_today_measured": quota_errs_today,
+            "tokens_today_measured": tokens_today,
+            "error_rate_pct": error_rate_pct,
             "remaining_quota": None,
             "remaining_quota_status": "unknown",
             "resources": resources,

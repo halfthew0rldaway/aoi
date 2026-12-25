@@ -587,6 +587,7 @@ pub async fn fetch_aoi_tts(
     rate: f32,
     response_id: Option<&str>,
     client_id: Option<&str>,
+    conversation_id: Option<&str>,
 ) -> Result<String, String> {
     use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 
@@ -598,8 +599,10 @@ pub async fn fetch_aoi_tts(
         "voice_id": "gemini:Aoede",
         "rate": rate.clamp(0.75, 1.5),
         "response_id": response_id.unwrap_or(""),
+        "conversation_id": conversation_id.unwrap_or(""),
         "client_id": client_id.unwrap_or("desktop-notch"),
         "surface": "desktop_notch",
+        "priority": "interactive",
     }));
     if !bearer_token.trim().is_empty() {
         req = req.bearer_auth(bearer_token.trim());
@@ -646,6 +649,7 @@ pub async fn stream_aoi_tts_pcm(
     rate: f32,
     response_id: String,
     client_id: String,
+    conversation_id: String,
     cancel_gen: std::sync::Arc<std::sync::atomic::AtomicU64>,
     my_gen: u64,
 ) -> Result<(), String> {
@@ -664,8 +668,10 @@ pub async fn stream_aoi_tts_pcm(
         "voice_id": "gemini:Aoede",
         "rate": rate.clamp(0.75, 1.5),
         "response_id": response_id,
+        "conversation_id": conversation_id,
         "client_id": client_id,
         "surface": "desktop_notch",
+        "priority": "interactive",
     }));
     if !bearer_token.trim().is_empty() {
         req = req.bearer_auth(bearer_token.trim());

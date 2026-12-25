@@ -285,3 +285,66 @@ def test_voice_diagnostics_validate_select_and_clear_cache_endpoints(tmp_path: P
     clr = client.post("/api/voice/cache/clear", json={"namespace": "all"})
     assert clr.status_code == 200
     assert clr.json()["ok"] is True
+
+
+def test_all_ten_conversational_scenarios_and_priority_gate() -> None:
+    from voice_resource_manager import PrioritySynthesisGate
+
+    # 1. Short acknowledgement
+    c1 = ConversationSpeechComposer.compose("Done.", intent_kind="acknowledgement")
+    assert c1.speakable and c1.is_static_phrase and c1.cache_policy == "static"
+    # 2. Natural follow-up
+    c2 = ConversationSpeechComposer.compose("Would you like me to move that meeting to half past four?", intent_kind="answer")
+    assert c2.speakable and "half past four" in c2.spoken_text
+    # 3. Long explanation (trimmed cleanly at sentence boundary when exceeding max_chars)
+    long_txt = " ".join(f"Sentence number {i} explains a step cleanly." for i in range(60))
+    c3 = ConversationSpeechComposer.compose(long_txt, intent_kind="explanation", max_chars=260)
+    assert c3.speakable and len(c3.spoken_text) <= 260 and c3.spoken_text.endswith(".")
+    # 4. Technical names preserved cleanly
+    c4 = ConversationSpeechComposer.compose("Open VS Code and check the DNS and HTTPS routes on Tailscale.")
+    assert "VS Code" in c4.spoken_text and "DNS" in c4.spoken_text and "HTTPS" in c4.spoken_text
+    # 5. Numbers and units accurately spoken
+    c5 = ConversationSpeechComposer.compose("Latency is 8 ms, temp is 48°C, throughput is 120 Mbps.")
+    assert "8 milliseconds" in c5.spoken_text and "48 degrees Celsius" in c5.spoken_text and "120 megabits per second" in c5.spoken_text
+    # 6. Corrections
+    c6 = ConversationSpeechComposer.compose("No problem — switching to Visual Studio Code instead.", intent_kind="answer")
+    assert c6.speakable and "Visual Studio Code" in c6.spoken_text
+    # 7. Interruptions / cancellation
+    c7 = ConversationSpeechComposer.compose("Cancelled.", intent_kind="acknowledgement")
+    assert c7.speakable and c7.cache_policy == "static"
+    # 8. Internal tool progress filtered out (never spoken)
+    c8 = ConversationSpeechComposer.compose("Running tool get_local_device_metrics...", intent_kind="internal_status")
+    assert c8.speakable is False and c8.skip_reason == "internal_status_not_spoken"
+    # 9. Error messages spoken calmly
+    c9 = ConversationSpeechComposer.compose("I couldn't complete that.", intent_kind="error")
+    assert c9.speakable and c9.cache_policy == "static"
+    # 10. Conversation continuity (clean prose without synthetic greetings)
+    c10 = ConversationSpeechComposer.compose("And your evening remains free after seven.", intent_kind="answer")
+    assert c10.speakable and c10.spoken_text == "And your evening remains free after seven."
+
+    # Priority gate: interactive request jumps ahead of queued background announcement
+    async def _verify_priority() -> list[str]:
+        gate = PrioritySynthesisGate(max_concurrent=1)
+        order: list[str] = []
+        await gate.acquire("interactive")  # hold the 1 slot
+
+        async def _bg() -> None:
+            await gate.acquire("background")
+            order.append("background")
+            gate.release()
+
+        async def _inter() -> None:
+            await gate.acquire("interactive")
+            order.append("interactive")
+            gate.release()
+
+        t_bg = asyncio.create_task(_bg())
+        await asyncio.sleep(0.01)
+        t_in = asyncio.create_task(_inter())
+        await asyncio.sleep(0.01)
+        gate.release()  # MUST wake interactive before background!
+        await asyncio.gather(t_bg, t_in)
+        return order
+
+    assert asyncio.run(_verify_priority()) == ["interactive", "background"]
+

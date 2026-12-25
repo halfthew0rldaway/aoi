@@ -255,6 +255,7 @@ class VoiceMetricsSnapshot:
     last_total_ms: float | None = None
     last_model: str = CANONICAL_TTS_PRIMARY_MODEL
     last_resource_id: str = ""
+    tokens_total_measured: int = 0
     last_error: str | None = None
 
 
@@ -424,6 +425,7 @@ class VoicePlaybackCoordinator:
             "last_total_ms": self.metrics.last_total_ms,
             "last_model": self.metrics.last_model,
             "last_resource_id": self.metrics.last_resource_id,
+            "tokens_total_measured": self.metrics.tokens_total_measured,
             "last_error": self.metrics.last_error,
         }
 
@@ -479,6 +481,7 @@ async def stream_gemini_tts_pcm(
     response_id: str = "",
     conversation_id: str = "",
     intent_kind: str = "answer",
+    priority: str = "interactive",
 ) -> tuple[AsyncIterator[bytes], dict[str, str]]:
     """
     Open a live incremental Gemini TTS stream (24 kHz 16-bit mono PCM) using Aoede (en-GB).
@@ -603,8 +606,8 @@ async def stream_gemini_tts_pcm(
 
     payload = _build_gemini_tts_payload(spoken)
     t0 = time.perf_counter()
-    sem = VOICE_RESOURCE_MANAGER.get_concurrency_semaphore()
-    await sem.acquire()
+    gate = VOICE_RESOURCE_MANAGER.get_priority_gate()
+    await gate.acquire(priority if priority in {"interactive", "background"} else "interactive")
     VOICE_RESOURCE_MANAGER.mark_dispatch_start(resource.resource_id)
     sem_released = False
 
@@ -613,7 +616,7 @@ async def stream_gemini_tts_pcm(
         if not sem_released:
             sem_released = True
             VOICE_RESOURCE_MANAGER.mark_dispatch_end(resource.resource_id)
-            sem.release()
+            gate.release()
 
     last_err: VoiceTtsUnavailableError | None = None
     try:
@@ -687,9 +690,10 @@ async def stream_gemini_tts_pcm(
 
             line_iter = resp.aiter_lines()
             detected_rate = CANONICAL_TTS_SAMPLE_RATE
+            observed_tokens = 0
 
             async def _next_audio_chunk() -> bytes | None:
-                nonlocal detected_rate
+                nonlocal detected_rate, observed_tokens
                 async for raw_line in line_iter:
                     line = raw_line.strip()
                     if not line.startswith("data:"):
@@ -701,6 +705,11 @@ async def stream_gemini_tts_pcm(
                         obj = json.loads(data_str)
                     except json.JSONDecodeError:
                         continue
+                    usage = obj.get("usageMetadata")
+                    if isinstance(usage, dict):
+                        tot = int(usage.get("totalTokenCount") or 0)
+                        if tot > observed_tokens:
+                            observed_tokens = tot
                     for cand in obj.get("candidates") or []:
                         for part in (cand.get("content") or {}).get("parts") or []:
                             inline = part.get("inlineData")
@@ -817,6 +826,9 @@ async def stream_gemini_tts_pcm(
                     if completed_cleanly and len(collected) >= 64:
                         total_ms = round((time.perf_counter() - t0) * 1000.0, 1)
                         PLAYBACK_COORDINATOR.metrics.last_total_ms = total_ms
+                        if observed_tokens > 0:
+                            PLAYBACK_COORDINATOR.metrics.tokens_total_measured += observed_tokens
+                            VOICE_RESOURCE_MANAGER.record_usage_tokens(resource.resource_id, observed_tokens)
                         pcm_bytes = bytes(collected)
                         VOICE_RESOURCE_MANAGER.cache.store(
                             _ck,
@@ -864,6 +876,7 @@ async def synthesize_speech_with_meta(
     response_id: str = "",
     conversation_id: str = "",
     intent_kind: str = "answer",
+    priority: str = "interactive",
 ) -> tuple[bytes, str, dict[str, str]]:
     """
     Centralized Gemini Aoede TTS synthesis (returns RIFF/WAVE bytes + authoritative metadata).
@@ -944,6 +957,7 @@ async def synthesize_speech_with_meta(
             response_id=response_id,
             conversation_id=conversation_id,
             intent_kind=intent_kind,
+            priority=priority,
         )
         buf = bytearray()
         async for chunk in pcm_stream:

@@ -440,6 +440,7 @@ export const desktopBridge = {
     rate?: number,
     responseId?: string,
     clientId?: string,
+    conversationId?: string,
   ) =>
     invokeSafe<string>("aoi_voice_tts", {
       text,
@@ -448,6 +449,7 @@ export const desktopBridge = {
       rate: rate ?? null,
       responseId: responseId ?? null,
       clientId: clientId ?? null,
+      conversationId: conversationId ?? null,
     }),
   aoiVoiceTtsStream: (params: {
     streamId: string;
@@ -455,6 +457,7 @@ export const desktopBridge = {
     rate?: number;
     responseId?: string;
     clientId?: string;
+    conversationId?: string;
   }) =>
     invokeSafe<boolean>(
       "aoi_voice_tts_stream",
@@ -464,6 +467,7 @@ export const desktopBridge = {
         rate: params.rate ?? null,
         responseId: params.responseId ?? null,
         clientId: params.clientId ?? null,
+        conversationId: params.conversationId ?? null,
       },
       false,
     ),

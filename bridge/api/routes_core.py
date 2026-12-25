@@ -937,6 +937,7 @@ def build_router(ctx: AppContext) -> APIRouter:
                 response_id=body.response_id,
                 conversation_id=body.conversation_id,
                 intent_kind=body.intent_kind,
+                priority=body.priority,
             )
         except VoiceTtsUnavailableError as exc:
             return JSONResponse(status_code=exc.status_code, content=exc.to_payload())
@@ -961,6 +962,7 @@ def build_router(ctx: AppContext) -> APIRouter:
                 response_id=body.response_id,
                 conversation_id=body.conversation_id,
                 intent_kind=body.intent_kind,
+                priority=body.priority,
             )
         except VoiceTtsUnavailableError as exc:
             return JSONResponse(status_code=exc.status_code, content=exc.to_payload())

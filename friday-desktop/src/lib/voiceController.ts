@@ -2296,6 +2296,7 @@ export class FridayVoiceController {
             this.settings.voiceRate || 1.0,
             next.responseId,
             this.desktopClientId,
+            this.activeThreadId || "desktop-voice",
           );
           if (next.gen !== this.generation) {
             this.ttsQueue = [];
@@ -2525,6 +2526,7 @@ export class FridayVoiceController {
               rate: this.settings.voiceRate || 1.0,
               responseId,
               clientId: this.desktopClientId,
+              conversationId: this.activeThreadId || "desktop-voice",
             })
             .catch(() => {
               finish({ ok: false, fallbackToBatch: true });

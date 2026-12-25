@@ -267,6 +267,7 @@ class VoiceTtsRequest(BaseModel):
     client_id: str = Field(default="", max_length=96)
     surface: str = Field(default="", max_length=48)
     intent_kind: str = Field(default="answer", max_length=32)
+    priority: str = Field(default="interactive", max_length=24)
 
 
 class VoiceResourceSelectRequest(BaseModel):
