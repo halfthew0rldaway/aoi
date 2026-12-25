@@ -2689,7 +2689,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
     }
     // Inner scrollable lists only consume wheel if they actually overflow AND haven't hit their scroll boundary
     const scrollable = target?.closest(
-      ".fd-lyrics-scroll, .fd-shelf-list, .fd-todo-list, .fd-chat-scroll, .fd-nc-list",
+      ".fd-lyrics-scroll, .fd-shelf-list, .fd-todo-list, .fd-chat-scroll, .fd-nc-list, .fd-ql-scroll",
     ) as HTMLElement | null;
     if (scrollable) {
       const hasOverflow = scrollable.scrollHeight > scrollable.clientHeight + 2;

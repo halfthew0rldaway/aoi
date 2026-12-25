@@ -63,9 +63,9 @@ export function getTargetExpandedDimensions(
   if (activeTab === "todo" || activeTab === "calendar") {
     return { width: 668, height: 258 + extraH, radiusBottom: 20 };
   }
-  // Adaptive Application Launcher (spacious fluid grid + recent strip + all-apps category browser)
+  // Adaptive Application Launcher (slim borderless packed 5x2 grid + recent strip + all-apps browser)
   if (activeTab === "launcher") {
-    return { width: 648, height: 266 + extraH, radiusBottom: 20 };
+    return { width: 648, height: 262 + extraH, radiusBottom: 20 };
   }
   // Curved sine-wave celestial arc (Prayer) & living liquid vessel (Water)
   if (activeTab === "prayer") {

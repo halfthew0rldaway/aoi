@@ -4418,7 +4418,7 @@ textarea {
   color: #ffffff;
 }
 
-/* Adaptive Application Launcher Notch Section */
+/* Adaptive Application Launcher Notch Section — borderless, slim, tightly packed, zero-overflow */
 .fd-ql-wrap {
   flex: 1;
   width: 100%;
@@ -4426,26 +4426,26 @@ textarea {
   min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  padding: 2px 2px 0;
+  gap: 4px;
+  padding: 0;
+  overflow: hidden;
 }
 
 .fd-ql-search-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 32px;
-  padding: 0 10px;
-  border-radius: 10px;
-  background: #121419;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  transition: border-color 140ms ease, background 140ms ease;
+  gap: 6px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.055);
+  border: none;
+  transition: background 120ms ease;
   flex-shrink: 0;
 }
 
 .fd-ql-search-row:focus-within {
-  background: #151820;
-  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.095);
 }
 
 .fd-ql-search-icon {
@@ -4454,7 +4454,7 @@ textarea {
 }
 
 .fd-ql-search-row:focus-within .fd-ql-search-icon {
-  color: #d4d4d8;
+  color: #e4e4e7;
 }
 
 .fd-ql-input {
@@ -4464,7 +4464,7 @@ textarea {
   border: none;
   outline: none;
   color: #f4f4f5;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   letter-spacing: -0.01em;
 }
@@ -4475,8 +4475,8 @@ textarea {
 }
 
 .fd-ql-clear-btn {
-  width: 18px;
-  height: 18px;
+  width: 16px;
+  height: 16px;
   border-radius: 999px;
   border: none;
   background: rgba(255, 255, 255, 0.08);
@@ -4495,7 +4495,7 @@ textarea {
 }
 
 .fd-ql-status {
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 500;
   color: #34d399;
   max-width: 220px;
@@ -4509,32 +4509,32 @@ textarea {
 .fd-ql-ask-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(255, 255, 255, 0.03);
+  gap: 3px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: none;
+  background: rgba(255, 255, 255, 0.06);
   color: #a1a1aa;
   font-size: 10px;
   font-weight: 500;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: background 120ms ease, color 120ms ease;
 }
 
 .fd-ql-ask-btn:hover {
-  background: rgba(255, 255, 255, 0.09);
-  border-color: rgba(255, 255, 255, 0.16);
-  color: #f4f4f5;
+  background: rgba(255, 255, 255, 0.13);
+  color: #ffffff;
 }
 
 .fd-ql-rail {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  min-height: 22px;
+  gap: 6px;
+  height: 20px;
+  min-height: 20px;
   flex-shrink: 0;
 }
 
@@ -4542,16 +4542,16 @@ textarea {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  padding: 2px;
-  border-radius: 7px;
-  background: #111318;
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  padding: 0;
+  border-radius: 6px;
+  background: transparent;
+  border: none;
   flex-shrink: 0;
 }
 
 .fd-ql-tab {
   height: 19px;
-  padding: 0 8px;
+  padding: 0 7px;
   border: none;
   border-radius: 5px;
   background: transparent;
@@ -4563,6 +4563,7 @@ textarea {
 }
 
 .fd-ql-tab:hover {
+  background: rgba(255, 255, 255, 0.05);
   color: #e4e4e7;
 }
 
@@ -4575,31 +4576,30 @@ textarea {
 .fd-ql-workflow-chip {
   display: inline-flex;
   align-items: center;
-  max-width: 310px;
+  max-width: 290px;
   min-width: 0;
-  height: 22px;
-  border-radius: 7px;
-  background: rgba(255, 255, 255, 0.035);
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  height: 19px;
+  border-radius: 5px;
+  background: rgba(129, 140, 248, 0.085);
+  border: none;
   overflow: hidden;
-  transition: border-color 120ms ease, background 120ms ease;
+  transition: background 120ms ease;
 }
 
 .fd-ql-workflow-chip:hover {
-  background: rgba(255, 255, 255, 0.065);
-  border-color: rgba(255, 255, 255, 0.14);
+  background: rgba(129, 140, 248, 0.14);
 }
 
 .fd-ql-workflow-launch {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
   height: 100%;
-  padding: 0 7px;
+  padding: 0 6px;
   border: none;
   background: transparent;
-  color: #c4c8d4;
+  color: #c7cbda;
   font-size: 10px;
   font-weight: 500;
   cursor: pointer;
@@ -4615,10 +4615,9 @@ textarea {
 }
 
 .fd-ql-workflow-dismiss {
-  width: 20px;
+  width: 18px;
   height: 100%;
   border: none;
-  border-left: 1px solid rgba(255, 255, 255, 0.06);
   background: transparent;
   color: #71717a;
   display: inline-flex;
@@ -4629,14 +4628,14 @@ textarea {
 }
 
 .fd-ql-workflow-dismiss:hover {
-  color: #e4e4e7;
-  background: rgba(255, 255, 255, 0.06);
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.08);
 }
 
 .fd-ql-cat-strip {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 2px;
   overflow-x: auto;
   scrollbar-width: none;
   min-width: 0;
@@ -4647,10 +4646,10 @@ textarea {
 }
 
 .fd-ql-cat-pill {
-  height: 20px;
-  padding: 0 7px;
-  border-radius: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: none;
   background: transparent;
   color: #8b8f9a;
   font-size: 10px;
@@ -4658,17 +4657,16 @@ textarea {
   cursor: pointer;
   white-space: nowrap;
   flex-shrink: 0;
-  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+  transition: background 120ms ease, color 120ms ease;
 }
 
 .fd-ql-cat-pill:hover {
+  background: rgba(255, 255, 255, 0.06);
   color: #e4e4e7;
-  border-color: rgba(255, 255, 255, 0.14);
 }
 
 .fd-ql-cat-pill.active {
   background: rgba(255, 255, 255, 0.12);
-  border-color: rgba(255, 255, 255, 0.2);
   color: #ffffff;
 }
 
@@ -4678,10 +4676,11 @@ textarea {
   min-width: 0;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
 }
 
 .fd-ql-home {
-  gap: 7px;
+  gap: 4px;
   justify-content: space-between;
 }
 
@@ -4697,10 +4696,17 @@ textarea {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(108px, 1fr));
-  grid-auto-rows: minmax(52px, 1fr);
-  gap: 6px;
-  align-content: start;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-auto-rows: 47px;
+  gap: 2px 3px;
+  align-content: center;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: none;
+}
+
+.fd-ql-tile-grid::-webkit-scrollbar {
+  display: none;
 }
 
 .fd-ql-tile {
@@ -4709,27 +4715,28 @@ textarea {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  padding: 7px 6px 6px;
-  border-radius: 10px;
-  background: #13151b;
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  gap: 3px;
+  height: 47px;
+  padding: 4px 4px 3px;
+  border-radius: 7px;
+  background: transparent;
+  border: none;
   color: #d4d4d8;
   cursor: pointer;
   min-width: 0;
+  overflow: hidden;
   user-select: none;
-  transition: background 120ms ease, border-color 120ms ease, transform 90ms ease;
+  transition: background 110ms ease, color 110ms ease, transform 90ms ease;
 }
 
 .fd-ql-tile:hover,
 .fd-ql-tile.selected {
-  background: #1a1d26;
-  border-color: rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.085);
   color: #ffffff;
 }
 
 .fd-ql-tile:active {
-  transform: scale(0.975);
+  transform: scale(0.965);
 }
 
 .fd-ql-tile.busy {
@@ -4739,11 +4746,11 @@ textarea {
 
 .fd-ql-tile-pin {
   position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 16px;
-  height: 16px;
-  border-radius: 5px;
+  top: 2px;
+  right: 2px;
+  width: 15px;
+  height: 15px;
+  border-radius: 4px;
   border: none;
   background: transparent;
   color: #71717a;
@@ -4752,7 +4759,7 @@ textarea {
   justify-content: center;
   cursor: pointer;
   opacity: 0;
-  transition: opacity 120ms ease, color 120ms ease, background 120ms ease;
+  transition: opacity 110ms ease, color 110ms ease, background 110ms ease;
 }
 
 .fd-ql-tile:hover .fd-ql-tile-pin,
@@ -4766,17 +4773,20 @@ textarea {
 }
 
 .fd-ql-tile-pin:hover {
-  background: rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.12);
   color: #ffffff;
 }
 
 .fd-ql-tile-name {
+  display: block;
   width: 100%;
   text-align: center;
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 500;
-  line-height: 1.2;
-  letter-spacing: -0.005em;
+  line-height: 13px;
+  height: 13px;
+  letter-spacing: -0.01em;
+  flex-shrink: 0;
 }
 
 .fd-ql-icon-box {
@@ -4784,27 +4794,27 @@ textarea {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  border-radius: 7px;
+  border-radius: 6px;
   flex-shrink: 0;
 }
 
 .fd-ql-icon-box.tile {
-  width: 28px;
-  height: 28px;
-  background: rgba(255, 255, 255, 0.04);
+  width: 24px;
+  height: 24px;
+  background: transparent;
 }
 
 .fd-ql-icon-box.row {
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.04);
+  width: 20px;
+  height: 20px;
+  border-radius: 5px;
+  background: transparent;
 }
 
 .fd-ql-icon-box.chip {
-  width: 16px;
-  height: 16px;
-  border-radius: 4px;
+  width: 14px;
+  height: 14px;
+  border-radius: 3px;
 }
 
 .fd-ql-icon-box img {
@@ -4821,30 +4831,31 @@ textarea {
   position: absolute;
   right: -1px;
   bottom: -1px;
-  width: 6px;
-  height: 6px;
+  width: 5px;
+  height: 5px;
   border-radius: 999px;
   background: #22c55e;
-  border: 1.5px solid #13151b;
+  border: 1.5px solid #090a0d;
 }
 
 .fd-ql-recent-bar {
   display: flex;
   align-items: center;
-  gap: 7px;
-  min-height: 26px;
-  padding-top: 4px;
-  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  gap: 5px;
+  height: 22px;
+  min-height: 22px;
+  padding-top: 0;
+  border-top: none;
   flex-shrink: 0;
 }
 
 .fd-ql-recent-label {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  font-size: 10px;
+  gap: 3px;
+  font-size: 9.5px;
   font-weight: 500;
-  color: #71717a;
+  color: #6b7280;
   flex-shrink: 0;
 }
 
@@ -4853,7 +4864,7 @@ textarea {
   min-width: 0;
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 3px;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -4865,55 +4876,53 @@ textarea {
 .fd-ql-recent-chip {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  height: 23px;
-  max-width: 140px;
-  padding: 0 8px 0 5px;
-  border-radius: 7px;
-  background: #13151b;
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  gap: 4px;
+  height: 20px;
+  max-width: 132px;
+  padding: 0 6px 0 4px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.045);
+  border: none;
   color: #d4d4d8;
   font-size: 10px;
   font-weight: 500;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background 110ms ease, border-color 110ms ease, color 110ms ease;
+  transition: background 110ms ease, color 110ms ease;
 }
 
 .fd-ql-recent-chip:hover,
 .fd-ql-recent-chip.selected {
-  background: #1c202a;
-  border-color: rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.11);
   color: #ffffff;
 }
 
 .fd-ql-search-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(182px, 1fr));
-  gap: 5px;
+  grid-template-columns: repeat(auto-fill, minmax(174px, 1fr));
+  gap: 2px 4px;
   align-content: start;
 }
 
 .fd-ql-row-card {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 36px;
-  padding: 5px 8px;
-  border-radius: 9px;
-  background: #13151b;
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  gap: 7px;
+  min-height: 30px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  background: transparent;
+  border: none;
   color: #e4e4e7;
   cursor: pointer;
   min-width: 0;
   user-select: none;
-  transition: background 110ms ease, border-color 110ms ease;
+  transition: background 110ms ease, color 110ms ease;
 }
 
 .fd-ql-row-card:hover,
 .fd-ql-row-card.selected {
-  background: #1a1e28;
-  border-color: rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.085);
   color: #ffffff;
 }
 
@@ -4927,26 +4936,26 @@ textarea {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  gap: 1px;
+  gap: 0;
 }
 
 .fd-ql-row-name {
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 500;
   line-height: 1.2;
 }
 
 .fd-ql-row-sub {
-  font-size: 9.5px;
+  font-size: 9px;
   color: #71717a;
   text-transform: capitalize;
   line-height: 1.15;
 }
 
 .fd-ql-pin-btn {
-  width: 20px;
-  height: 20px;
-  border-radius: 5px;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
   border: none;
   background: transparent;
   color: #71717a;
@@ -4970,7 +4979,7 @@ textarea {
 }
 
 .fd-ql-pin-btn:hover {
-  background: rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.12);
   color: #ffffff;
 }
 
@@ -4982,23 +4991,23 @@ textarea {
 .fd-ql-more-row {
   display: flex;
   justify-content: center;
-  padding: 6px 0 2px;
+  padding: 4px 0 2px;
 }
 
 .fd-ql-more-btn {
-  height: 24px;
-  padding: 0 12px;
-  border-radius: 7px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(255, 255, 255, 0.04);
+  height: 22px;
+  padding: 0 10px;
+  border-radius: 5px;
+  border: none;
+  background: rgba(255, 255, 255, 0.06);
   color: #a1a1aa;
-  font-size: 10.5px;
+  font-size: 10px;
   font-weight: 500;
   cursor: pointer;
 }
 
 .fd-ql-more-btn:hover {
-  background: rgba(255, 255, 255, 0.09);
+  background: rgba(255, 255, 255, 0.12);
   color: #ffffff;
 }
 
@@ -5008,20 +5017,20 @@ textarea {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 6px;
   font-size: 11px;
-  padding: 16px 8px;
+  padding: 12px 8px;
 }
 
 .fd-ql-fallback-ask {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 26px;
-  padding: 0 10px;
-  border-radius: 7px;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  background: rgba(255, 255, 255, 0.06);
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: none;
+  background: rgba(255, 255, 255, 0.08);
   color: #e4e4e7;
   font-size: 10.5px;
   font-weight: 500;
@@ -5029,8 +5038,14 @@ textarea {
 }
 
 .fd-ql-fallback-ask:hover {
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.14);
   color: #ffffff;
+}
+
+@media (max-width: 520px) {
+  .fd-ql-tile-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

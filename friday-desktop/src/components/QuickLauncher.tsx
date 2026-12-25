@@ -454,13 +454,13 @@ export function QuickLauncher({
 
   const renderTileIcon = (app: RankedLauncherApp, size: "tile" | "row" | "chip" = "tile") => {
     const uri = iconDataCache.get(app.entry.id);
-    const px = size === "tile" ? 22 : size === "row" ? 18 : 14;
+    const px = size === "tile" ? 20 : size === "row" ? 16 : 13;
     return (
       <span className={`fd-ql-icon-box ${size}`}>
         {uri ? (
           <img src={uri} alt="" width={px} height={px} decoding="async" />
         ) : (
-          <AppWindow size={Math.max(12, px - 5)} className="fd-ql-icon-fallback" />
+          <AppWindow size={Math.max(11, px - 3)} className="fd-ql-icon-fallback" />
         )}
         {app.running && (
           <span
