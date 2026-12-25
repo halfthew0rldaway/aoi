@@ -854,3 +854,116 @@ export interface RegistryStatus {
   customDirs: string[];
   customEntries: CustomAppEntry[];
 }
+
+export type NetworkHealthState =
+  | "unknown"
+  | "healthy"
+  | "elevated_latency"
+  | "high_latency"
+  | "packet_loss"
+  | "intermittent"
+  | "dns_degraded"
+  | "gateway_unreachable"
+  | "external_unavailable"
+  | "https_unavailable"
+  | "recovering"
+  | "recovered";
+
+export interface TargetStats {
+  target: string;
+  sent: number;
+  succeeded: number;
+  failed: number;
+  consecutiveFailures: number;
+  consecutiveSuccesses: number;
+  recentRttMs?: number | null;
+  minRttMs?: number | null;
+  avgRttMs?: number | null;
+  maxRttMs?: number | null;
+  jitterMs?: number | null;
+  packetLossPct: number;
+  lastFailure?: string | null;
+  lastProbeMs: number;
+  lastSuccessMs: number;
+}
+
+export interface NetworkIncident {
+  id: string;
+  category: NetworkHealthState;
+  severity: "normal" | "important" | "critical" | "resolved";
+  firstObservedMs: number;
+  lastObservedMs: number;
+  detectedMs: number;
+  recoveredMs?: number | null;
+  affectedTarget: string;
+  gatewayStatus: string;
+  publicStatus: string;
+  dnsStatus: string;
+  httpsStatus: string;
+  avgRttMs?: number | null;
+  maxRttMs?: number | null;
+  packetLossPct: number;
+  consecutiveFailures: number;
+  durationSec: number;
+  recoveryResult?: string | null;
+  evidenceSummary: string;
+  active: boolean;
+}
+
+export interface NetworkRollupBucket {
+  bucketEpochMin: number;
+  avgRttMs?: number | null;
+  packetLossPct: number;
+  healthySamples: number;
+  totalSamples: number;
+}
+
+export interface NetworkHealthSnapshot {
+  state: NetworkHealthState;
+  stateLabel: string;
+  severity: "normal" | "important" | "critical" | "resolved";
+  gatewayIp?: string | null;
+  gateway: TargetStats;
+  publicTargets: TargetStats[];
+  dns: TargetStats;
+  https: TargetStats;
+  avgRttMs?: number | null;
+  jitterMs?: number | null;
+  packetLossPct: number;
+  icmpFiltered: boolean;
+  lastProbeMs: number;
+  lastSuccessMs: number;
+  stale: boolean;
+  dailyAvailabilityPct: number;
+  activeIncident?: NetworkIncident | null;
+  recentIncidents: NetworkIncident[];
+  rollups: NetworkRollupBucket[];
+  monitoringIntervalSec: number;
+}
+
+export interface SystemHealthEvent {
+  id: string;
+  eventType: string;
+  dedupKey: string;
+  severity: "normal" | "important" | "critical" | "resolved";
+  title: string;
+  body: string;
+  source: string;
+  timestampMs: number;
+  incidentId?: string | null;
+  targetTab: string;
+}
+
+export interface SystemHealthDiagnostics {
+  monitoringActive: boolean;
+  probeCount: number;
+  probeErrorCount: number;
+  lastProbeExecMs: number;
+  samplingIntervalSec: number;
+  activeIncidentCount: number;
+  totalIncidentCount: number;
+  fridayProcessRamMb: number;
+  storageTotalKb: number;
+  recentEvents: SystemHealthEvent[];
+  lastError?: string | null;
+}

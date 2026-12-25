@@ -9,6 +9,7 @@ mod gpu_resource_manager;
 mod local_actions;
 mod local_stt;
 mod lyrics;
+mod network_health;
 mod overlay_controller;
 mod quick_capture;
 mod quick_controls;
@@ -40,6 +41,9 @@ use local_actions::{
 };
 use local_stt::{LocalSttSupervisor, SttHealthStatus, SttTranscribeResult};
 use lyrics::{fetch_lyrics, LyricsResult};
+use network_health::{
+    sample_friday_footprint, NetworkHealthMonitor, NetworkHealthSnapshot, SystemHealthDiagnostics,
+};
 use overlay_controller::{OverlayController, OverlayPolicyState};
 use quick_capture::{QuickCaptureItem, QuickCaptureStore};
 use quick_controls::{
@@ -111,6 +115,7 @@ struct AppState {
     local_actions: LocalActionEngine,
     local_stt: LocalSttSupervisor,
     voice_daemon: VoiceDaemonBridge,
+    network_health: NetworkHealthMonitor,
     overlay: OverlayController,
     clipboard: ClipboardHistory,
     quick_captures: QuickCaptureStore,
@@ -1632,9 +1637,33 @@ async fn get_local_device_metrics(state: State<'_, AppState>) -> Result<LocalDev
     }
     let fs_active = is_fullscreen_app_active();
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        state.device_monitor.sample(fs_active)
+        state.device_monitor.sample_adaptive(fs_active, true)
     }))
     .map_err(|_| "Hardware monitor sample recovered safely".to_string())
+}
+
+#[tauri::command]
+fn get_network_health_snapshot(state: State<'_, AppState>) -> NetworkHealthSnapshot {
+    state.network_health.snapshot()
+}
+
+#[tauri::command]
+fn get_system_health_diagnostics(state: State<'_, AppState>) -> SystemHealthDiagnostics {
+    state.network_health.diagnostics()
+}
+
+#[tauri::command]
+async fn run_network_probe_now(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<NetworkHealthSnapshot, String> {
+    let events = state.network_health.run_probe_cycle(true, true, true).await;
+    let snap = state.network_health.snapshot();
+    let _ = app.emit("network-health-changed", &snap);
+    for ev in events {
+        let _ = app.emit("system-health-event", &ev);
+    }
+    Ok(snap)
 }
 
 #[tauri::command]
@@ -1918,6 +1947,7 @@ pub fn run() {
             local_actions: LocalActionEngine::new(),
             local_stt: LocalSttSupervisor::new(),
             voice_daemon: VoiceDaemonBridge::new(),
+            network_health: NetworkHealthMonitor::new(),
             overlay: OverlayController::new(),
             clipboard: ClipboardHistory::new(initial_settings.clipboard_remember_restart),
             quick_captures: QuickCaptureStore::new(),
@@ -2278,10 +2308,15 @@ pub fn run() {
                             let _ = w.set_ignore_cursor_events(true);
                         }
 
-                        // Update GPU Resource Coordinator every ~3s & yield CUDA VRAM automatically during Gaming/Thermal/VRAM pressure
-                        if tick % 4 == 2 {
+                        // Update GPU Resource Coordinator + Sustained System Resource Watchdog (adaptive: 3s gaming / 6s idle)
+                        let sample_due = if policy.game_mode_active {
+                            tick % 4 == 2
+                        } else {
+                            tick % 8 == 2
+                        };
+                        if sample_due {
                             if let Some(st) = handle.try_state::<AppState>() {
-                                let metrics = st.device_monitor.sample(policy.game_mode_active);
+                                let metrics = st.device_monitor.sample_adaptive(policy.game_mode_active, false);
                                 st.gaming_sessions.tick(
                                     policy.game_mode_active,
                                     &policy.foreground_exe,
@@ -2298,6 +2333,18 @@ pub fn run() {
                                             let _ = s.local_stt.unload_gpu(&why).await;
                                         }
                                     });
+                                }
+                                // Evaluate sustained resource thresholds every ~18s (zero spike spam)
+                                if tick % 24 == 2 {
+                                    let (friday_ram_mb, storage_kb) = sample_friday_footprint();
+                                    let sys_evs = st.network_health.evaluate_resource_alerts(
+                                        &metrics,
+                                        friday_ram_mb,
+                                        storage_kb,
+                                    );
+                                    for ev in sys_evs {
+                                        let _ = handle.emit("system-health-event", &ev);
+                                    }
                                 }
                             }
                         }
@@ -2427,10 +2474,10 @@ pub fn run() {
                 })
                 .ok();
 
-            // 5. Lightweight native Windows clipboard history watcher (1.2s interval)
+            // 5. Lightweight native Windows clipboard history watcher (1.5s interval)
             let cb_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
-                let mut interval = tokio::time::interval(std::time::Duration::from_millis(1200));
+                let mut interval = tokio::time::interval(std::time::Duration::from_millis(1500));
                 loop {
                     interval.tick().await;
                     let (enabled, policy, fg_exe) = match cb_handle.try_state::<AppState>() {
@@ -2468,18 +2515,19 @@ pub fn run() {
                 }
             });
 
-            // 6. 60Hz native Win32 cursor hit-tester -> click-through outside active pill, zero HWND resize!
+            // 6. Adaptive native Win32 cursor hit-tester (60Hz near top 140px / ~16Hz when cursor is far away -> ~73% fewer idle wakeups!)
             let hit_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let mut was_inside = false;
                 let mut tick_count: u64 = 0;
                 let mut cached_mon = (0i32, 0i32, 1920i32, 1.0f64);
                 let mut cached_mon_idx: usize = usize::MAX;
-                let mut interval = tokio::time::interval(std::time::Duration::from_millis(16));
+                let mut next_sleep_ms: u64 = 60;
                 loop {
-                    interval.tick().await;
+                    tokio::time::sleep(std::time::Duration::from_millis(next_sleep_ms)).await;
                     tick_count = tick_count.wrapping_add(1);
                     let Some(island) = hit_handle.get_webview_window("island") else {
+                        next_sleep_ms = 250;
                         continue;
                     };
                     let (mon_idx, (hit_w, hit_h), top_off, click_through_locked) = match hit_handle.try_state::<AppState>() {
@@ -2489,7 +2537,10 @@ pub fn run() {
                             *st.active_island_top_offset.lock().unwrap(),
                             st.overlay.get_state().click_through_locked,
                         ),
-                        None => continue,
+                        None => {
+                            next_sleep_ms = 250;
+                            continue;
+                        }
                     };
                     // In Game Mode (click_through_locked), NEVER capture mouse or trigger hover expansion!
                     if click_through_locked {
@@ -2498,10 +2549,11 @@ pub fn run() {
                             let _ = island.set_ignore_cursor_events(true);
                             let _ = hit_handle.emit("island-cursor-zone", false);
                         }
+                        next_sleep_ms = 120;
                         continue;
                     }
                     // Refresh monitor metrics on monitor switch or every ~5s
-                    if cached_mon_idx != mon_idx || tick_count % 300 == 1 {
+                    if cached_mon_idx != mon_idx || tick_count % 120 == 1 {
                         cached_mon = get_monitor_top_metrics(&island, mon_idx);
                         cached_mon_idx = mon_idx;
                     }
@@ -2512,6 +2564,8 @@ pub fn run() {
 
                     let pt = get_cursor_position();
                     let inside = pt.x >= left && pt.x <= right && pt.y >= top && pt.y <= bottom;
+                    let near_top = inside || was_inside || (pt.y >= top - 40 && pt.y <= bottom + 140);
+                    next_sleep_ms = if near_top { 16 } else { 60 };
 
                     if inside != was_inside {
                         was_inside = inside;
@@ -2639,6 +2693,42 @@ pub fn run() {
                 }
             });
 
+            // 7d. Adaptive native Windows Network Health Intelligence loop (zero ping.exe subprocesses!)
+            let net_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                // Brief startup settle so UI renders first without competing I/O
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                let mut cycle: u64 = 0;
+                let mut last_dns_at = Instant::now() - std::time::Duration::from_secs(60);
+                let mut last_https_at = Instant::now() - std::time::Duration::from_secs(60);
+                loop {
+                    let Some(st) = net_handle.try_state::<AppState>() else {
+                        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                        continue;
+                    };
+                    let rec_sec = st.network_health.recommended_interval_sec();
+                    let degraded = rec_sec <= 5;
+                    let run_public = cycle == 0 || degraded || (cycle % 2 == 0);
+                    let run_dns = cycle == 0 || last_dns_at.elapsed() >= std::time::Duration::from_secs(if degraded { 20 } else { 45 });
+                    let run_https = cycle == 0 || last_https_at.elapsed() >= std::time::Duration::from_secs(if degraded { 20 } else { 45 });
+                    if run_dns {
+                        last_dns_at = Instant::now();
+                    }
+                    if run_https {
+                        last_https_at = Instant::now();
+                    }
+                    let events = st.network_health.run_probe_cycle(run_public, run_dns, run_https).await;
+                    let snap = st.network_health.snapshot();
+                    let _ = net_handle.emit("network-health-changed", &snap);
+                    for ev in events {
+                        let _ = net_handle.emit("system-health-event", &ev);
+                    }
+                    cycle = cycle.wrapping_add(1);
+                    let sleep_s = st.network_health.recommended_interval_sec();
+                    tokio::time::sleep(std::time::Duration::from_secs(sleep_s)).await;
+                }
+            });
+
             let hud_handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let mut prev_caps = is_caps_lock_on();
@@ -2647,7 +2737,7 @@ pub fn run() {
                 let mut prev_win_title = String::new();
                 let mut low_batt_notified = false;
                 let mut tick: u64 = 0;
-                let mut interval = tokio::time::interval(std::time::Duration::from_millis(250));
+                let mut interval = tokio::time::interval(std::time::Duration::from_millis(350));
                 loop {
                     interval.tick().await;
                     tick = tick.wrapping_add(1);
@@ -2956,6 +3046,9 @@ pub fn run() {
             open_windows_settings,
             get_lyrics,
             get_local_device_metrics,
+            get_network_health_snapshot,
+            get_system_health_diagnostics,
+            run_network_probe_now,
             local_launch_app,
             local_open_url,
             local_open_folder,

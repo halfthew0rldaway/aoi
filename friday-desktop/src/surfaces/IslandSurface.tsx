@@ -20,6 +20,8 @@ import {
   Upload,
   Volume2,
   VolumeX,
+  Wifi,
+  WifiOff,
   X,
 } from "lucide-react";
 import { CompactChat } from "../components/CompactChat";
@@ -102,8 +104,10 @@ import type {
   LocalDeviceMetrics,
   MascotPose,
   MiniAppId,
+  NetworkHealthSnapshot,
   OverlayPolicyState,
   ProactiveSuggestion,
+  SystemHealthEvent,
   WorkspaceLifecycleEvent,
 } from "../types";
 
@@ -176,11 +180,91 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
     }
   });
   const [shelfBadgeCount, setShelfBadgeCount] = React.useState(0);
+  const [networkHealth, setNetworkHealth] = React.useState<NetworkHealthSnapshot | null>(null);
 
   React.useEffect(() => {
     return notificationHistory.subscribe(() => {
       setUnreadAlertCount(notificationHistory.list().filter((n) => !n.read).length);
     });
+  }, []);
+
+  // Event-driven Network & System Health subscription (zero frontend polling!)
+  React.useEffect(() => {
+    let alive = true;
+    void desktopBridge
+      .getNetworkHealthSnapshot()
+      .then((snap) => {
+        if (alive && snap) setNetworkHealth(snap);
+      })
+      .catch(() => {});
+
+    let unlistenNet = () => {};
+    let unlistenSys = () => {};
+    void desktopBridge
+      .listenNetworkHealthChanged((snap) => {
+        if (alive && snap) setNetworkHealth(snap);
+      })
+      .then((fn) => {
+        if (!alive) fn();
+        else unlistenNet = fn;
+      });
+
+    void desktopBridge
+      .listenSystemHealthEvent((ev: SystemHealthEvent) => {
+        if (!alive || !ev) return;
+        const isRecovered = ev.eventType === "network.recovered";
+        const isNet = ev.eventType.startsWith("network.");
+        const sev = ev.severity;
+        const urgency =
+          sev === "critical"
+            ? "critical"
+            : sev === "important"
+              ? "important"
+              : sev === "resolved"
+                ? "resolved"
+                : "unread";
+        const notifEv: FridayNotificationEvent = {
+          id: ev.id,
+          source: "system",
+          category: isRecovered
+            ? "network_recovered"
+            : isNet
+              ? "network_incident"
+              : "system_resource",
+          title: ev.title,
+          body: ev.body,
+          sourceApp: isNet ? "Network Monitor" : "System Health",
+          priority: sev === "critical" || sev === "important" ? "high" : "normal",
+          severity:
+            sev === "critical"
+              ? "critical"
+              : sev === "important"
+                ? "high"
+                : sev === "resolved"
+                  ? "informational"
+                  : "normal",
+          urgency,
+          incidentId: ev.incidentId ?? undefined,
+          dedupKey: ev.dedupKey || ev.id,
+          timestampMs: ev.timestampMs || Date.now(),
+          durationMs: sev === "critical" ? 7000 : isRecovered ? 4200 : 5200,
+          targetTab: "device",
+        };
+        notificationHistory.record(notifEv);
+        if (latestSettingsRef.current.showNotifications && !latestSettingsRef.current.notchLocked) {
+          window.dispatchEvent(new CustomEvent<FridayNotificationEvent>("friday-typed-notify", { detail: notifEv }));
+        }
+      })
+      .then((fn) => {
+        if (!alive) fn();
+        else unlistenSys = fn;
+      });
+
+    return () => {
+      alive = false;
+      unlistenNet();
+      unlistenSys();
+    };
   }, []);
 
   React.useEffect(() => {
@@ -1120,7 +1204,9 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
         .catch(() => {});
     };
     poll();
-    const id = window.setInterval(poll, 4000);
+    // Phase 9 optimization: halve idle poll cadence (8s vs 4s) when collapsed and break reminders are off
+    const pollMs = expanded || settings.mascotBreakRemindersEnabled ? 4000 : 8000;
+    const id = window.setInterval(poll, pollMs);
     return () => {
       alive = false;
       window.clearInterval(id);
@@ -1852,14 +1938,17 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
         // ignore transient GSMTC errors
       }
     };
+    // Phase 9 optimization: skip duplicate GSMTC polling while MediaPlayer tab is already open & polling,
+    // and relax collapsed background track-change cadence from 2.6s -> 4.5s.
+    if (expanded && activeTab === "media") return;
     void pollTrack();
-    const id = window.setInterval(pollTrack, 2600);
+    const id = window.setInterval(pollTrack, expanded ? 3000 : 4500);
     return () => {
       alive = false;
       window.clearInterval(id);
       if (mediaDebounceRef.current !== null) window.clearTimeout(mediaDebounceRef.current);
     };
-  }, [settings.showNotifications, settings.permissions.mediaSessions, enqueueNotification]);
+  }, [settings.showNotifications, settings.permissions.mediaSessions, enqueueNotification, expanded, activeTab]);
 
   // Global Canonical Reminder Sync (SSE real-time stream + resilient 30s fallback poll; NEVER auto-acks!)
   const shownRemRef = React.useRef<Set<string>>((() => {
@@ -2915,6 +3004,9 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                   className="fd-notif-pill-btn"
                   onClick={() => {
                     if (activeNotif.targetTab) setActiveTab(activeNotif.targetTab);
+                    if (activeNotif.targetTab === "device" || activeNotif.incidentId) {
+                      window.dispatchEvent(new Event("friday-open-health-inspector"));
+                    }
                     setActiveNotif(null);
                     setIslandState((s) => transitionIslandState(s, { type: "HOVER_TIMER_FIRED" }));
                   }}
@@ -3297,6 +3389,58 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
               )}
 
               <div className="fd-topbar-right">
+                {networkHealth &&
+                  (networkHealth.stale ||
+                    (networkHealth.state !== "healthy" && networkHealth.state !== "unknown")) && (() => {
+                    const st = networkHealth.state;
+                    const critical =
+                      st === "gateway_unreachable" ||
+                      st === "external_unavailable" ||
+                      st === "dns_degraded" ||
+                      st === "https_unavailable";
+                    const tone = networkHealth.stale
+                      ? "stale"
+                      : critical
+                        ? "critical"
+                        : st === "recovering"
+                          ? "recovering"
+                          : "degraded";
+                    const label = networkHealth.stale
+                      ? "Stale"
+                      : st === "gateway_unreachable"
+                        ? "No LAN"
+                        : st === "external_unavailable"
+                          ? "Offline"
+                          : st === "dns_degraded"
+                            ? "DNS"
+                            : st === "https_unavailable"
+                              ? "HTTPS"
+                              : st === "packet_loss" || st === "intermittent"
+                                ? `${Math.round(networkHealth.packetLossPct)}% loss`
+                                : st === "recovering"
+                                  ? "Recov."
+                                  : networkHealth.avgRttMs != null
+                                    ? `${Math.round(networkHealth.avgRttMs)}ms`
+                                    : "Slow";
+                    return (
+                      <button
+                        type="button"
+                        className={`fd-nh-topbar-btn ${tone}`}
+                        onClick={() => {
+                          setIslandState("expanded");
+                          selectTab("device");
+                          window.setTimeout(() => {
+                            window.dispatchEvent(new Event("friday-open-health-inspector"));
+                          }, 30);
+                        }}
+                        title={`Network: ${networkHealth.stateLabel} · Click to inspect diagnostics`}
+                        aria-label={`Network status: ${label}`}
+                      >
+                        {critical ? <WifiOff size={10} /> : <Wifi size={10} />}
+                        <span>{label}</span>
+                      </button>
+                    );
+                  })()}
                 <button
                   type="button"
                   className={`fd-icon-btn fd-voice-mic-btn ${

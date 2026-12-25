@@ -66,7 +66,9 @@ import type {
   GamingSessionSummary,
   LocalDeviceMetrics,
   MiniAppId,
+  NetworkHealthSnapshot,
   QuickControlsState,
+  SystemHealthDiagnostics,
 } from "../types";
 import { ActivityView } from "./ActivityView";
 import { GlanceAlertsView } from "./GlanceAlertsView";
@@ -235,6 +237,50 @@ export function MiniApps({
   const [deviceErr, setDeviceErr] = React.useState<string | null>(null);
   const [gamingSessionsOpen, setGamingSessionsOpen] = React.useState(false);
   const [gamingSessions, setGamingSessions] = React.useState<GamingSessionSummary[]>([]);
+  const [healthDrawer, setHealthDrawer] = React.useState<"none" | "network" | "diag">("none");
+  const [netHealth, setNetHealth] = React.useState<NetworkHealthSnapshot | null>(
+    () => notchDataCache.get<NetworkHealthSnapshot>("network:health"),
+  );
+  const [sysDiag, setSysDiag] = React.useState<SystemHealthDiagnostics | null>(null);
+  const [probingNet, setProbingNet] = React.useState(false);
+
+  // Event-driven Network Health subscription (zero frontend polling loop!)
+  React.useEffect(() => {
+    let alive = true;
+    void desktopBridge
+      .getNetworkHealthSnapshot()
+      .then((snap) => {
+        if (!alive) return;
+        notchDataCache.set("network:health", snap, { freshMs: 30_000, maxStaleMs: 120_000, source: "network_health" });
+        setNetHealth(snap);
+      })
+      .catch(() => {});
+    let unlisten: (() => void) | null = null;
+    void desktopBridge
+      .listenNetworkHealthChanged((snap) => {
+        if (!alive) return;
+        notchDataCache.set("network:health", snap, { freshMs: 30_000, maxStaleMs: 120_000, source: "network_health" });
+        setNetHealth(snap);
+      })
+      .then((fn) => {
+        if (alive) unlisten = fn;
+        else fn();
+      });
+    const onOpenInspector = () => {
+      setGamingSessionsOpen(false);
+      setHealthDrawer("network");
+      void desktopBridge.getSystemHealthDiagnostics().then((d) => {
+        if (alive) setSysDiag(d);
+      });
+    };
+    window.addEventListener("friday-open-health-inspector", onOpenInspector);
+    return () => {
+      alive = false;
+      unlisten?.();
+      window.removeEventListener("friday-open-health-inspector", onOpenInspector);
+    };
+  }, []);
+
   React.useEffect(() => {
     const needsDevice =
       activeTab === "device" ||
@@ -258,7 +304,7 @@ export function MiniApps({
         });
     };
     const cancel = runAfterSettle(() => poll(false), 180);
-    const id = window.setInterval(() => poll(true), 2500);
+    const id = window.setInterval(() => poll(true), activeTab === "device" ? 3000 : 12_000);
     return () => {
       alive = false;
       cancel();
@@ -978,9 +1024,149 @@ export function MiniApps({
         : 0;
     const cpuTempSev = getTempSeverity(device.cpuTempC);
     const gpuTempSev = getTempSeverity(device.gpu.temperatureC);
+    const formatWib = (ts: number) => {
+      try {
+        return new Intl.DateTimeFormat("en-GB", {
+          timeZone: "Asia/Jakarta",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+        }).format(new Date(ts));
+      } catch {
+        return "";
+      }
+    };
+    const netTone = !netHealth || netHealth.stale
+      ? "stale"
+      : netHealth.severity === "critical"
+        ? "critical"
+        : netHealth.severity === "important"
+          ? "warn"
+          : "healthy";
+    const netLabel = !netHealth
+      ? "Net —"
+      : netHealth.stale
+        ? "Stale"
+        : netHealth.state === "healthy" || netHealth.state === "recovered"
+          ? netHealth.avgRttMs != null
+            ? `${Math.round(netHealth.avgRttMs)}ms`
+            : "OK"
+          : netHealth.stateLabel;
+    const cacheDiag = notchDataCache.getDiagnostics();
+
     return (
       <div className="fd-hw-layout">
-        {gamingSessionsOpen ? (
+        {healthDrawer !== "none" ? (
+          <div className="fd-gs-popover fd-nh-drawer">
+            <div className="fd-row-between" style={{ marginBottom: 4, gap: 6 }}>
+              <div className="fd-row-gap" style={{ gap: 4 }}>
+                <button
+                  type="button"
+                  className={`fd-chip ${healthDrawer === "network" ? "active" : ""}`}
+                  style={{ padding: "1px 7px", fontSize: 9.5 }}
+                  onClick={() => setHealthDrawer("network")}
+                >
+                  Network{netHealth && netHealth.recentIncidents.length > 0 ? ` (${netHealth.recentIncidents.length})` : ""}
+                </button>
+                <button
+                  type="button"
+                  className={`fd-chip ${healthDrawer === "diag" ? "active" : ""}`}
+                  style={{ padding: "1px 7px", fontSize: 9.5 }}
+                  onClick={() => {
+                    setHealthDrawer("diag");
+                    void desktopBridge.getSystemHealthDiagnostics().then(setSysDiag).catch(() => {});
+                  }}
+                >
+                  Diagnostics
+                </button>
+                <button
+                  type="button"
+                  className="fd-chip"
+                  style={{ padding: "1px 7px", fontSize: 9.5 }}
+                  disabled={probingNet}
+                  onClick={() => {
+                    setProbingNet(true);
+                    void desktopBridge
+                      .runNetworkProbeNow()
+                      .then((snap) => {
+                        if (snap) setNetHealth(snap);
+                        return desktopBridge.getSystemHealthDiagnostics();
+                      })
+                      .then((d) => setSysDiag(d))
+                      .catch(() => {})
+                      .finally(() => setProbingNet(false));
+                  }}
+                >
+                  {probingNet ? "Probing…" : "Probe Now"}
+                </button>
+              </div>
+              <button
+                type="button"
+                className="fd-text-action dismiss"
+                onClick={() => setHealthDrawer("none")}
+              >
+                Back
+              </button>
+            </div>
+
+            {healthDrawer === "network" ? (
+              <div className="fd-nh-body fd-chat-scroll">
+                <div className="fd-nh-metrics-row">
+                  <span className={`fd-nh-badge tone-${netTone}`}>
+                    {netHealth?.stale ? "Stale" : netHealth?.stateLabel || "Checking"}
+                  </span>
+                  <span className="fd-nh-kv">GW {netHealth?.gatewayIp || "—"} ({netHealth?.gateway.avgRttMs != null ? `${netHealth.gateway.avgRttMs.toFixed(0)}ms` : "—"})</span>
+                  <span className="fd-nh-kv">RTT {netHealth?.avgRttMs != null ? `${netHealth.avgRttMs.toFixed(0)}ms` : "—"}</span>
+                  <span className="fd-nh-kv">Loss {netHealth ? `${netHealth.packetLossPct.toFixed(1)}%` : "—"}</span>
+                  <span className="fd-nh-kv">DNS {netHealth?.dns.sent ? (netHealth.dns.consecutiveFailures >= 2 ? "Fail" : `${Math.round(netHealth.dns.recentRttMs ?? 0)}ms`) : "—"}</span>
+                  <span className="fd-nh-kv">HTTPS {netHealth?.https.sent ? (netHealth.https.consecutiveFailures >= 2 ? "Fail" : `${Math.round(netHealth.https.recentRttMs ?? 0)}ms`) : "—"}</span>
+                  <span className="fd-nh-kv">Avail {netHealth ? `${netHealth.dailyAvailabilityPct.toFixed(1)}%` : "—"}</span>
+                </div>
+                {netHealth?.icmpFiltered && (
+                  <p className="fd-muted" style={{ fontSize: 9.5, margin: "2px 0" }}>
+                    ICMP filtered on this network; HTTPS health checks confirm internet connectivity.
+                  </p>
+                )}
+                {!netHealth || netHealth.recentIncidents.length === 0 ? (
+                  <p className="fd-hint" style={{ marginTop: 4 }}>No confirmed network incidents recorded.</p>
+                ) : (
+                  netHealth.recentIncidents.slice(0, 4).map((inc) => (
+                    <div key={inc.id} className={`fd-gs-row fd-nh-inc sev-${inc.severity}`}>
+                      <span className="fd-truncate" style={{ fontWeight: 600 }}>
+                        {inc.active ? "● " : "✓ "}
+                        {inc.evidenceSummary}
+                      </span>
+                      <span className="fd-muted" style={{ flexShrink: 0 }}>
+                        {formatWib(inc.detectedMs)} WIB · {inc.durationSec}s
+                      </span>
+                    </div>
+                  ))
+                )}
+              </div>
+            ) : (
+              <div className="fd-nh-body fd-chat-scroll">
+                <div className="fd-nh-metrics-row">
+                  <span className="fd-nh-kv">Probes {sysDiag?.probeCount ?? 0} ({sysDiag?.probeErrorCount ?? 0} err)</span>
+                  <span className="fd-nh-kv">Exec {sysDiag?.lastProbeExecMs ?? 0}ms</span>
+                  <span className="fd-nh-kv">Poll {sysDiag?.samplingIntervalSec ?? netHealth?.monitoringIntervalSec ?? 10}s</span>
+                  <span className="fd-nh-kv">Friday {sysDiag ? `${sysDiag.fridayProcessRamMb.toFixed(1)} MB` : "—"}</span>
+                  <span className="fd-nh-kv">Storage {sysDiag ? `${sysDiag.storageTotalKb.toFixed(0)} KB` : "—"}</span>
+                  <span className="fd-nh-kv">Cache {cacheDiag.hits}h/{cacheDiag.misses}m</span>
+                </div>
+                {sysDiag && sysDiag.recentEvents.length > 0 ? (
+                  sysDiag.recentEvents.slice(0, 4).map((ev) => (
+                    <div key={ev.id} className="fd-gs-row">
+                      <span className="fd-truncate">{ev.eventType}: {ev.title}</span>
+                      <span className="fd-muted">{formatWib(ev.timestampMs)} WIB</span>
+                    </div>
+                  ))
+                ) : (
+                  <p className="fd-hint" style={{ marginTop: 4 }}>System health nominal · zero recent warnings.</p>
+                )}
+              </div>
+            )}
+          </div>
+        ) : gamingSessionsOpen ? (
           <div className="fd-gs-popover">
             <div className="fd-row-between" style={{ marginBottom: 4 }}>
               <span className="fd-metric-label">RECENT GAMING SESSIONS</span>
@@ -1118,6 +1304,19 @@ export function MiniApps({
             ))}
           </div>
           <div className="fd-row-gap" style={{ gap: 4, flexShrink: 0 }}>
+            <button
+              type="button"
+              className={`fd-hw-pill fd-hw-pill-btn fd-nh-pill tone-${netTone}`}
+              onClick={() => {
+                setGamingSessionsOpen(false);
+                setHealthDrawer((prev) => (prev === "network" ? "none" : "network"));
+                void desktopBridge.getSystemHealthDiagnostics().then(setSysDiag).catch(() => {});
+              }}
+              title={`Network: ${netHealth?.stateLabel || "Checking"} · GW ${netHealth?.gatewayIp || "—"} · Loss ${netHealth ? `${netHealth.packetLossPct.toFixed(1)}%` : "—"} · Click for Incidents & Diagnostics`}
+            >
+              <span className={`fd-nh-dot tone-${netTone}`} aria-hidden="true" />
+              <span>{netLabel}</span>
+            </button>
             <span className="fd-hw-pill fd-net-pill" title="Live Download / Upload speed">
               <ArrowDown size={9} className="fd-ok" />
               <span>{formatNetSpeed(device.netRxKbps)}</span>

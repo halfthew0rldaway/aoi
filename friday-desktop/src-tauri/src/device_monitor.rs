@@ -363,18 +363,34 @@ impl DeviceMonitor {
         });
     }
 
-    /// Instant (< 0.1ms) non-blocking hardware snapshot with background TTL refreshes:
-    /// - CPU / RAM / Net: 2.5s TTL
-    /// - GPU (nvidia-smi): 10s TTL
-    /// - Disks: 30s TTL
-    /// - Thermal WMI: 30s TTL (120s when no sensor present)
+    /// Instant (< 0.1ms) non-blocking hardware snapshot with adaptive background TTL refreshes:
+    /// - High demand (Device tab open or active Gaming): CPU/RAM/Net 2.5s, GPU 10s, Disks 60s
+    /// - Idle desktop: CPU/RAM/Net 10s, GPU (`nvidia-smi`) 45s (78% fewer subprocesses!), Disks 90s
     pub fn sample(&self, fullscreen_active: bool) -> LocalDeviceMetrics {
+        self.sample_adaptive(fullscreen_active, fullscreen_active)
+    }
+
+    pub fn sample_adaptive(&self, fullscreen_active: bool, high_demand: bool) -> LocalDeviceMetrics {
+        let active = fullscreen_active || high_demand;
+        let snap_ttl = if active {
+            Duration::from_millis(2400)
+        } else {
+            Duration::from_secs(10)
+        };
+        let gpu_ttl = if active {
+            Duration::from_secs(10)
+        } else {
+            Duration::from_secs(45)
+        };
+        let disk_ttl = if active {
+            Duration::from_secs(60)
+        } else {
+            Duration::from_secs(90)
+        };
+
         let (need_snap, mut snap) = {
             let guard = self.snapshot_cache.lock().unwrap();
-            let stale = guard
-                .0
-                .map(|t| t.elapsed() >= Duration::from_millis(2400))
-                .unwrap_or(true);
+            let stale = guard.0.map(|t| t.elapsed() >= snap_ttl).unwrap_or(true);
             (stale, guard.1.clone())
         };
 
@@ -393,7 +409,7 @@ impl DeviceMonitor {
             .lock()
             .unwrap()
             .0
-            .map(|t| t.elapsed() >= Duration::from_secs(30))
+            .map(|t| t.elapsed() >= disk_ttl)
             .unwrap_or(true);
         if need_disks {
             self.trigger_disks_refresh_async();
@@ -404,7 +420,7 @@ impl DeviceMonitor {
             .lock()
             .unwrap()
             .0
-            .map(|t| t.elapsed() >= Duration::from_secs(10))
+            .map(|t| t.elapsed() >= gpu_ttl)
             .unwrap_or(true);
         if need_gpu {
             self.trigger_gpu_refresh_async();
@@ -413,9 +429,9 @@ impl DeviceMonitor {
         let need_temp = {
             let (ts, val) = *self.temp_cache.lock().unwrap();
             let ttl = if val.is_some() {
-                Duration::from_secs(30)
+                if active { Duration::from_secs(30) } else { Duration::from_secs(60) }
             } else {
-                Duration::from_secs(120)
+                Duration::from_secs(180)
             };
             ts.map(|t| t.elapsed() >= ttl).unwrap_or(true)
         };

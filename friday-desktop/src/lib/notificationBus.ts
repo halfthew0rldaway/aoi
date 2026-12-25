@@ -55,7 +55,12 @@ export type NotificationCategory =
   | "todo_done"
   | "todo_deadline"
   | "media_track"
+  | "network_incident"
+  | "network_recovered"
+  | "system_resource"
   | "system_hud";
+
+export type NotificationUrgency = "normal" | "unread" | "important" | "critical" | "resolved";
 
 export type NotificationPriority = "high" | "normal" | "low";
 
@@ -69,7 +74,9 @@ export interface FridayNotificationEvent {
   sourceApp?: string;
   artworkDataUrl?: string | null;
   priority: NotificationPriority;
+  urgency?: NotificationUrgency;
   severity?: CanonicalSeverity;
+  incidentId?: string;
   outlineHex?: string;
   motionProfile?: CanonicalMotionProfile;
   shakeRepeats?: number;
@@ -201,6 +208,7 @@ class NotificationHistoryStore {
   private listeners = new Set<() => void>();
 
   record(ev: FridayNotificationEvent): void {
+    // Deduplicate/update in place for same dedupKey or reminderId (prevents incident alert spam)
     this.items = [
       { ...ev, read: false },
       ...this.items.filter(
@@ -208,7 +216,7 @@ class NotificationHistoryStore {
           x.dedupKey !== ev.dedupKey &&
           (!ev.reminderId || x.reminderId !== ev.reminderId),
       ),
-    ].slice(0, 30);
+    ].slice(0, 40);
     this.notify();
   }
 
@@ -217,7 +225,20 @@ class NotificationHistoryStore {
   }
 
   markRead(id: string): void {
-    this.items = this.items.map((x) => (x.id === id ? { ...x, read: true } : x));
+    let changed = false;
+    this.items = this.items.map((x) => {
+      if (x.id === id && !x.read) {
+        changed = true;
+        return { ...x, read: true };
+      }
+      return x;
+    });
+    if (changed) this.notify();
+  }
+
+  markAllRead(): void {
+    if (!this.items.some((x) => !x.read)) return;
+    this.items = this.items.map((x) => (x.read ? x : { ...x, read: true }));
     this.notify();
   }
 
