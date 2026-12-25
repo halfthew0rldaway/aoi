@@ -16,7 +16,6 @@ import type {
   FridayVoiceControls,
   VoiceLanguage,
 } from "@/components/chat/useFridayVoice";
-import { VOICE_PRESETS } from "@/components/chat/useFridayVoice";
 
 import { Badge } from "@/components/ui/badge";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -513,24 +512,18 @@ export function EngineSettingsDrawer({
                 )}
 
                 <div>
-                  <label
-                    htmlFor="friday-default-voice"
-                    className="mb-1 block text-xs text-[var(--text-secondary)]"
-                  >
-                    Locked Voice (Chat Speak &amp; Live Voice)
-                  </label>
-                  <select
+                  <div className="mb-1 block text-xs text-[var(--text-secondary)]">
+                    Locked Canonical Voice (Desktop Notch &amp; Web App)
+                  </div>
+                  <div
                     id="friday-default-voice"
-                    value={voice.voicePreset}
-                    onChange={(e) => voice.setVoicePreset(e.target.value)}
-                    className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-2.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent-signal)] focus:outline-none"
+                    className="flex h-9 w-full items-center justify-between rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-2.5 text-xs text-[var(--text-primary)]"
                   >
-                    {VOICE_PRESETS.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.label}
-                      </option>
-                    ))}
-                  </select>
+                    <span className="truncate font-medium">Friday · Gemini Aoede</span>
+                    <span className="shrink-0 font-mono text-[10px] text-[var(--accent-soft)]">
+                      en-GB · British · No fallback
+                    </span>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2">
@@ -539,7 +532,7 @@ export function EngineSettingsDrawer({
                       htmlFor="friday-voice-lang"
                       className="mb-1 block text-xs text-[var(--text-secondary)]"
                     >
-                      Language Hint
+                      Voice Accent / STT Hint
                     </label>
                     <select
                       id="friday-voice-lang"
@@ -547,9 +540,10 @@ export function EngineSettingsDrawer({
                       onChange={(e) => voice.setLang(e.target.value as VoiceLanguage)}
                       className="h-9 w-full rounded-lg border border-[var(--border-default)] bg-[var(--bg-base)] px-2.5 text-xs text-[var(--text-primary)] focus:border-[var(--accent-signal)] focus:outline-none"
                     >
-                      <option value="auto">Auto (ID/EN)</option>
-                      <option value="id-ID">Indonesian</option>
-                      <option value="en-US">English</option>
+                      <option value="en-GB">English (UK · en-GB)</option>
+                      <option value="en-US">English (General)</option>
+                      <option value="auto">Auto</option>
+                      <option value="id-ID">Indonesian (STT)</option>
                     </select>
                   </div>
                   <div>

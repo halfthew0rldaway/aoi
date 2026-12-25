@@ -41,7 +41,15 @@ from intel_engine import check_resource_guard
 from live_telemetry import _now_wib_iso, _run_cli_path, probe_tailscale_nodes
 from pocketdock_repository import PocketDockRepository
 from runtime_resources import ResourceAdmissionDenied
-from voice_engine import VOICE_CATALOG, synthesize_speech_with_meta, transcribe_audio
+from voice_engine import (
+    PLAYBACK_COORDINATOR,
+    VOICE_CATALOG,
+    VoiceTtsUnavailableError,
+    get_canonical_voice_config,
+    stream_gemini_tts_pcm,
+    synthesize_speech_with_meta,
+    transcribe_audio,
+)
 from web_intelligence import route_research_mode
 
 
@@ -730,7 +738,41 @@ def build_router(ctx: AppContext) -> APIRouter:
 
     @router.get("/api/voice/voices")
     async def get_voice_catalog() -> dict[str, Any]:
-        return {"ok": True, "voices": VOICE_CATALOG}
+        return {
+            "ok": True,
+            "voices": VOICE_CATALOG,
+            "canonical": get_canonical_voice_config(),
+        }
+
+    @router.get("/api/voice/config")
+    async def get_voice_config() -> dict[str, Any]:
+        return {
+            "ok": True,
+            "config": get_canonical_voice_config(),
+            "voices": VOICE_CATALOG,
+        }
+
+    @router.post("/api/voice/playback/claim")
+    async def post_voice_playback_claim(body: VoicePlaybackClaimRequest) -> dict[str, Any]:
+        return PLAYBACK_COORDINATOR.claim_playback(
+            response_id=body.response_id,
+            client_id=body.client_id,
+            surface=body.surface,
+            multi_device=body.multi_device,
+        )
+
+    @router.post("/api/voice/playback/state")
+    async def post_voice_playback_state(body: VoicePlaybackStateRequest) -> dict[str, Any]:
+        return PLAYBACK_COORDINATOR.update_state(
+            response_id=body.response_id,
+            client_id=body.client_id,
+            state=body.state,
+            reason=body.reason,
+        )
+
+    @router.get("/api/voice/playback/state")
+    async def get_voice_playback_state() -> dict[str, Any]:
+        return PLAYBACK_COORDINATOR.snapshot()
 
     @router.get("/api/vector/status")
     async def get_vector_status() -> dict[str, Any]:
@@ -831,27 +873,65 @@ def build_router(ctx: AppContext) -> APIRouter:
         )
         return {"ok": True, "query": q, "mode": mode, "count": len(results), "results": results}
 
+    def _build_voice_headers(meta: dict[str, str]) -> dict[str, str]:
+        headers = {
+            "Cache-Control": "no-store",
+            "X-Friday-Voice-Provider": meta.get("provider", "gemini"),
+            "X-Friday-Voice-Engine": meta.get("engine", "gemini"),
+            "X-Friday-Voice-Id": meta.get("voice_id", "gemini:Aoede"),
+            "X-Friday-Voice-Name": meta.get("voice_name", "Aoede"),
+            "X-Friday-Voice-Language": meta.get("language", "en-GB"),
+            "X-Friday-Voice-Accent": meta.get("accent", "British English"),
+            "X-Friday-Voice-Model": meta.get("model", "gemini-3.8-flash-lite-tts"),
+            "X-Friday-Voice-Sample-Rate": meta.get("sample_rate", "24000"),
+            "X-Friday-Voice-Cached": meta.get("cached", "0"),
+            "X-Friday-Voice-Fallback": "none",
+        }
+        if meta.get("ttfa_ms"):
+            headers["X-Friday-Voice-TTFA-Ms"] = meta["ttfa_ms"]
+        if meta.get("response_id"):
+            headers["X-Friday-Response-Id"] = meta["response_id"]
+        return headers
+
     @router.post("/api/voice/tts")
     async def post_voice_tts(body: VoiceTtsRequest) -> Response:
-        audio_bytes, media_type, meta = await synthesize_speech_with_meta(
-            body.text,
-            lang=body.lang,
-            voice_id=body.voice_id,
-            rate=body.rate,
-        )
+        try:
+            audio_bytes, media_type, meta = await synthesize_speech_with_meta(
+                body.text,
+                lang=body.lang,
+                voice_id=body.voice_id,
+                rate=body.rate,
+                response_id=body.response_id,
+            )
+        except VoiceTtsUnavailableError as exc:
+            return JSONResponse(status_code=exc.status_code, content=exc.to_payload())
         if not audio_bytes:
-            raise HTTPException(status_code=503, detail="Speech synthesis engine unavailable")
-        resp_headers = {
-            "Cache-Control": "no-store",
-            "X-Friday-Voice-Engine": meta.get("engine", "unknown"),
-            "X-Friday-Voice-Id": meta.get("voice_id", "unknown"),
-        }
-        if meta.get("fallback_from"):
-            resp_headers["X-Friday-Voice-Fallback"] = meta["fallback_from"]
+            return JSONResponse(
+                status_code=503,
+                content=VoiceTtsUnavailableError(
+                    "Friday's Gemini Aoede voice service returned empty audio."
+                ).to_payload(),
+            )
         return Response(
             content=audio_bytes,
             media_type=media_type,
-            headers=resp_headers,
+            headers=_build_voice_headers(meta),
+        )
+
+    @router.post("/api/voice/tts/stream")
+    async def post_voice_tts_stream(body: VoiceTtsRequest) -> Response:
+        try:
+            pcm_stream, meta = await stream_gemini_tts_pcm(
+                body.text,
+                response_id=body.response_id,
+            )
+        except VoiceTtsUnavailableError as exc:
+            return JSONResponse(status_code=exc.status_code, content=exc.to_payload())
+        sr = meta.get("sample_rate", "24000")
+        return StreamingResponse(
+            pcm_stream,
+            media_type=f"audio/L16; rate={sr}; channels=1",
+            headers=_build_voice_headers(meta),
         )
 
     @router.get("/api/voice/stt/providers")

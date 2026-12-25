@@ -433,8 +433,56 @@ export const desktopBridge = {
   setSystemMute: (muted: boolean) => invokeSafe<boolean>("set_system_mute", { muted }, muted),
   localLockPc: () => invokeSafe<void>("local_lock_pc", undefined, undefined),
   localTakeScreenshot: () => invokeSafe<string>("local_take_screenshot", undefined, ""),
-  aoiVoiceTts: (text: string, lang?: string, voiceId?: string, rate?: number) =>
-    invokeSafe<string>("aoi_voice_tts", { text, lang: lang ?? null, voiceId: voiceId ?? null, rate: rate ?? null }),
+  aoiVoiceTts: (
+    text: string,
+    lang?: string,
+    voiceId?: string,
+    rate?: number,
+    responseId?: string,
+    clientId?: string,
+  ) =>
+    invokeSafe<string>("aoi_voice_tts", {
+      text,
+      lang: lang ?? "en-GB",
+      voiceId: voiceId ?? "gemini:Aoede",
+      rate: rate ?? null,
+      responseId: responseId ?? null,
+      clientId: clientId ?? null,
+    }),
+  aoiVoiceTtsStream: (params: {
+    streamId: string;
+    text: string;
+    rate?: number;
+    responseId?: string;
+    clientId?: string;
+  }) =>
+    invokeSafe<boolean>(
+      "aoi_voice_tts_stream",
+      {
+        streamId: params.streamId,
+        text: params.text,
+        rate: params.rate ?? null,
+        responseId: params.responseId ?? null,
+        clientId: params.clientId ?? null,
+      },
+      false,
+    ),
+  aoiVoiceTtsCancel: () => invokeSafe<boolean>("aoi_voice_tts_cancel", undefined, false),
+  listenTtsStreamChunk: (
+    cb: (chunk: {
+      streamId: string;
+      pcmB64: string;
+      sampleRate: number;
+      done: boolean;
+      cancelled: boolean;
+      error?: string | null;
+      voiceId: string;
+      provider: string;
+      model: string;
+      ttfaMs?: number | null;
+      httpStatus?: number | null;
+    }) => void,
+  ) => desktopBridge.listen("friday-tts-stream-chunk", cb),
   aoiVoiceStt: (audioBytes: number[], lang?: string) =>
     invokeSafe<string>("aoi_voice_stt", { audioBytes, lang: lang ?? null }),
   getOverlayState: () =>

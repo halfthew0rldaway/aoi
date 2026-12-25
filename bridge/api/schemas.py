@@ -259,9 +259,26 @@ class GoogleDocCreateRequest(BaseModel):
 
 class VoiceTtsRequest(BaseModel):
     text: str = Field(min_length=1, max_length=3000)
-    lang: str = "auto"
+    lang: str = "en-GB"
     voice_id: str | None = None
-    rate: float = Field(default=1.04, ge=0.75, le=1.5)
+    rate: float = Field(default=1.0, ge=0.75, le=1.5)
+    response_id: str = Field(default="", max_length=128)
+    client_id: str = Field(default="", max_length=96)
+    surface: str = Field(default="", max_length=48)
+
+
+class VoicePlaybackClaimRequest(BaseModel):
+    response_id: str = Field(min_length=1, max_length=128)
+    client_id: str = Field(min_length=1, max_length=96)
+    surface: str = Field(default="web_app", max_length=48)
+    multi_device: bool = False
+
+
+class VoicePlaybackStateRequest(BaseModel):
+    response_id: str = Field(default="", max_length=128)
+    client_id: str = Field(min_length=1, max_length=96)
+    state: str = Field(min_length=1, max_length=32)
+    reason: str = Field(default="", max_length=160)
 
 
 class ChatAttachmentItem(BaseModel):

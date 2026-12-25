@@ -9,19 +9,13 @@ import {
 } from "@/components/chat/voice-playback-controller";
 import { nexusApi } from "@/lib/api";
 
-export type VoiceLanguage = "auto" | "en-US" | "id-ID";
+export type VoiceLanguage = "en-GB" | "auto" | "en-US" | "id-ID";
+
+export const CANONICAL_FRIDAY_VOICE_ID = "gemini:Aoede";
+export const CANONICAL_FRIDAY_VOICE_LABEL = "Friday · Gemini Aoede (British English)";
 
 export const VOICE_PRESETS = [
-  { id: "gemini:Kore", label: "Gemini Kore (Warm & Sharp)" },
-  { id: "gemini:Aoede", label: "Gemini Aoede (Expressive Natural)" },
-  { id: "gemini:Puck", label: "Gemini Puck (Conversational Casual)" },
-  { id: "gemini:Fenrir", label: "Gemini Fenrir (Deep Male)" },
-  { id: "en-US-AvaMultilingualNeural", label: "Edge Ava Bilingual (ID/EN)" },
-  { id: "en-US-EmmaMultilingualNeural", label: "Edge Emma (Conversational)" },
-  { id: "en-US-AndrewMultilingualNeural", label: "Edge Andrew Bilingual (Male)" },
-  { id: "id-ID-GadisNeural", label: "Edge Gadis (Pure ID)" },
-  { id: "id-ID-ArdiNeural", label: "Edge Ardi (Pure ID Male)" },
-  { id: "en-US-JennyNeural", label: "Edge Jenny (EN)" },
+  { id: CANONICAL_FRIDAY_VOICE_ID, label: CANONICAL_FRIDAY_VOICE_LABEL },
 ] as const;
 
 const STORAGE_VOICE_PRESET_KEY = "nexus_friday_voice_v1";
@@ -34,15 +28,15 @@ export function getSavedVoiceConfig(): {
   lang: VoiceLanguage;
   rate: number;
 } {
-  const rawPreset = readStorageStr(STORAGE_VOICE_PRESET_KEY, "gemini:Kore");
-  const voiceId = VOICE_PRESETS.some((p) => p.id === rawPreset)
-    ? rawPreset
-    : "gemini:Kore";
-  const rawLang = readStorageStr(STORAGE_VOICE_LANG_KEY, "auto");
+  // Always enforce Friday's single canonical Gemini Aoede identity (never legacy Kore/Edge/browser)
+  const voiceId = CANONICAL_FRIDAY_VOICE_ID;
+  const rawLang = readStorageStr(STORAGE_VOICE_LANG_KEY, "en-GB");
   const lang: VoiceLanguage =
-    rawLang === "en-US" || rawLang === "id-ID" ? rawLang : "auto";
-  const n = Number(readStorageStr(STORAGE_VOICE_RATE_KEY, "1.06"));
-  const rate = Number.isFinite(n) && n >= 0.75 && n <= 1.5 ? n : 1.06;
+    rawLang === "en-GB" || rawLang === "en-US" || rawLang === "id-ID" || rawLang === "auto"
+      ? rawLang
+      : "en-GB";
+  const n = Number(readStorageStr(STORAGE_VOICE_RATE_KEY, "1.0"));
+  const rate = Number.isFinite(n) && n >= 0.75 && n <= 1.5 ? n : 1.0;
   return { voiceId, lang, rate };
 }
 
@@ -132,9 +126,11 @@ export interface FridayVoiceControls {
   isTranscribing: boolean;
   isSpeaking: boolean;
   playbackState: PlaybackState;
-  ttsBackend: "gemini" | "edge" | "espeak" | "browser";
+  ttsBackend: "gemini";
   activeVoiceLabel: string;
   voiceFallbackNotice: string | null;
+  canRetrySpeech: boolean;
+  retryLastSpeech: () => void;
   openclawSynced: boolean;
   interimTranscript: string;
   audioLevel: number;
@@ -176,50 +172,37 @@ export function useFridayVoice(
   const recorderSttAvailable = React.useMemo(() => canRecordMedia(), []);
   const sttSupported = browserSttAvailable || recorderSttAvailable;
 
-  const browserTtsAvailable = React.useMemo(
-    () =>
-      typeof window !== "undefined" &&
-      typeof window.speechSynthesis !== "undefined" &&
-      typeof window.SpeechSynthesisUtterance !== "undefined",
-    [],
-  );
   const ttsSupported = typeof window !== "undefined";
 
-  const initialVoicePreset = React.useMemo(() => getSavedVoiceConfig().voiceId, []);
+  const initialVoicePreset = CANONICAL_FRIDAY_VOICE_ID;
   const [isListening, setIsListening] = React.useState(false);
   const [isTranscribing, setIsTranscribing] = React.useState(false);
   const [isSpeaking, setIsSpeaking] = React.useState(false);
   const [playbackState, setPlaybackState] = React.useState<PlaybackState>("IDLE");
-  const [ttsBackend, setTtsBackend] = React.useState<
-    "gemini" | "edge" | "espeak" | "browser"
-  >(() => (initialVoicePreset.startsWith("gemini:") ? "gemini" : "edge"));
-  const [activeVoiceLabel, setActiveVoiceLabel] = React.useState(() => {
-    const preset = VOICE_PRESETS.find((v) => v.id === initialVoicePreset);
-    return preset?.label ?? initialVoicePreset;
-  });
-  const [voiceFallbackNotice, setVoiceFallbackNotice] = React.useState<string | null>(
-    null,
-  );
+  const [ttsBackend] = React.useState<"gemini">("gemini");
+  const [activeVoiceLabel, setActiveVoiceLabel] = React.useState(CANONICAL_FRIDAY_VOICE_LABEL);
+  const [voiceFallbackNotice] = React.useState<string | null>(null);
+  const [canRetrySpeech, setCanRetrySpeech] = React.useState(false);
   const [openclawSynced, setOpenclawSynced] = React.useState(false);
   const [interimTranscript, setInterimTranscript] = React.useState("");
   const [audioLevel, setAudioLevel] = React.useState(0);
 
   const [lang, setLangState] = React.useState<VoiceLanguage>(() => {
-    const saved = readStorageStr(STORAGE_VOICE_LANG_KEY, "auto");
-    return saved === "en-US" || saved === "id-ID" ? saved : "auto";
+    const saved = readStorageStr(STORAGE_VOICE_LANG_KEY, "en-GB");
+    return saved === "en-GB" || saved === "en-US" || saved === "id-ID" || saved === "auto"
+      ? saved
+      : "en-GB";
   });
-  const [voicePreset, setVoicePresetState] = React.useState<string>(
-    () => initialVoicePreset,
-  );
+  const [voicePreset, setVoicePresetState] = React.useState<string>(initialVoicePreset);
   const [autoSpeak, setAutoSpeakState] = React.useState<boolean>(() => {
     return readStorageStr(STORAGE_VOICE_AUTOSPEAK_KEY, "true") !== "false";
   });
   const [speechRate, setSpeechRateState] = React.useState<number>(() => {
-    const n = Number(readStorageStr(STORAGE_VOICE_RATE_KEY, "1.06"));
-    return Number.isFinite(n) && n >= 0.75 && n <= 1.5 ? n : 1.06;
+    const n = Number(readStorageStr(STORAGE_VOICE_RATE_KEY, "1.0"));
+    return Number.isFinite(n) && n >= 0.75 && n <= 1.5 ? n : 1.0;
   });
 
-  const [voices, setVoices] = React.useState<SpeechSynthesisVoice[]>([]);
+  const [voices] = React.useState<SpeechSynthesisVoice[]>([]);
   const [selectedVoiceUri, setSelectedVoiceUri] = React.useState("");
   const [voiceError, setVoiceError] = React.useState<string | null>(null);
 
@@ -254,15 +237,12 @@ export function useFridayVoice(
   );
 
   const setVoicePreset = React.useCallback(
-    (next: string) => {
+    (_next: string) => {
       controllerRef.current?.clearVoiceLock();
-      setVoicePresetState(next);
-      writeStorageStr(STORAGE_VOICE_PRESET_KEY, next);
-      const preset = VOICE_PRESETS.find((v) => v.id === next);
-      setActiveVoiceLabel(preset?.label ?? next);
-      setTtsBackend(next.startsWith("gemini:") ? "gemini" : "edge");
-      setVoiceFallbackNotice(null);
-      syncPrefsRemote({ voice_preset: next });
+      setVoicePresetState(CANONICAL_FRIDAY_VOICE_ID);
+      writeStorageStr(STORAGE_VOICE_PRESET_KEY, CANONICAL_FRIDAY_VOICE_ID);
+      setActiveVoiceLabel(CANONICAL_FRIDAY_VOICE_LABEL);
+      syncPrefsRemote({ voice_preset: CANONICAL_FRIDAY_VOICE_ID });
     },
     [syncPrefsRemote],
   );
@@ -299,43 +279,47 @@ export function useFridayVoice(
   const controllerRef = React.useRef<VoicePlaybackController | null>(null);
   if (!controllerRef.current) {
     controllerRef.current = new VoicePlaybackController({
+      synthesizeStream: async (spoken, opts) => {
+        return nexusApi.synthesizeSpeechStream(spoken, opts);
+      },
       synthesize: async (spoken, opts) => {
         const blob = await nexusApi.synthesizeSpeechBlob(spoken, opts);
         if (!blob) return { blob: null };
         const enriched = blob as Blob & {
           voiceEngine?: TtsProviderName;
           voiceId?: string;
-          voiceFallbackFrom?: string;
+          voiceModel?: string;
         };
         return {
           blob,
-          engine: enriched.voiceEngine,
-          voiceId: enriched.voiceId,
-          fallbackFrom: enriched.voiceFallbackFrom,
+          engine: "gemini",
+          voiceId: enriched.voiceId || CANONICAL_FRIDAY_VOICE_ID,
+          model: enriched.voiceModel,
         };
+      },
+      claimPlayback: async (payload) => {
+        return nexusApi.claimVoicePlayback(payload);
+      },
+      reportPlaybackState: async (payload) => {
+        return nexusApi.reportVoicePlaybackState(payload);
       },
       onStateChange: (nextState, speaking) => {
         setPlaybackState(nextState);
         setIsSpeaking(speaking);
-      },
-      onVoiceMeta: ({ provider, voiceId, fallbackFrom }) => {
-        if (provider === "gemini" || provider === "edge" || provider === "espeak" || provider === "browser") {
-          setTtsBackend(provider);
-        }
-        if (voiceId) {
-          const preset = VOICE_PRESETS.find((v) => v.id === voiceId);
-          setActiveVoiceLabel(preset?.label ?? voiceId);
-        }
-        if (fallbackFrom) {
-          const fromPreset = VOICE_PRESETS.find((v) => v.id === fallbackFrom);
-          setVoiceFallbackNotice(
-            `Session fallback from ${fromPreset?.label ?? fallbackFrom}`,
-          );
-        } else if (provider !== "browser") {
-          setVoiceFallbackNotice(null);
+        if (nextState === "PLAYING" || nextState === "COMPLETED") {
+          setCanRetrySpeech(false);
+          setVoiceError(null);
         }
       },
-      onError: (msg) => setVoiceError(msg),
+      onVoiceMeta: ({ voiceId }) => {
+        setActiveVoiceLabel(
+          voiceId === CANONICAL_FRIDAY_VOICE_ID ? CANONICAL_FRIDAY_VOICE_LABEL : CANONICAL_FRIDAY_VOICE_LABEL,
+        );
+      },
+      onError: (msg, canRetry) => {
+        setVoiceError(msg);
+        setCanRetrySpeech(Boolean(canRetry));
+      },
     });
   }
 
@@ -359,23 +343,6 @@ export function useFridayVoice(
       onFinalRef.current?.(cleaned);
     }
   }, []);
-
-  React.useEffect(() => {
-    if (!browserTtsAvailable) return;
-    const synth = window.speechSynthesis;
-    const loadVoices = () => {
-      try {
-        setVoices(synth.getVoices());
-      } catch {
-        setVoices([]);
-      }
-    };
-    loadVoices();
-    synth.addEventListener?.("voiceschanged", loadVoices);
-    return () => {
-      synth.removeEventListener?.("voiceschanged", loadVoices);
-    };
-  }, [browserTtsAvailable]);
 
   const stopMicMeter = React.useCallback(() => {
     if (rafRef.current !== null) {
@@ -779,20 +746,25 @@ export function useFridayVoice(
         return;
       }
       setVoiceError(null);
+      setCanRetrySpeech(false);
       void controllerRef.current?.playResponse({
         text: spoken,
         responseId: meta?.responseId,
         sessionId: meta?.sessionId,
-        lang,
-        voiceId: voicePreset,
+        lang: "en-GB",
+        voiceId: CANONICAL_FRIDAY_VOICE_ID,
         rate: speechRate,
-        selectedBrowserVoiceUri: selectedVoiceUri,
-        browserVoices: voices,
         onComplete,
       });
     },
-    [lang, selectedVoiceUri, speechRate, voicePreset, voices],
+    [speechRate],
   );
+
+  const retryLastSpeech = React.useCallback(() => {
+    setVoiceError(null);
+    setCanRetrySpeech(false);
+    void controllerRef.current?.retryLastFailed();
+  }, []);
 
   const beginSpeechStream = React.useCallback(() => {
     bufferedStreamChunksRef.current = [];
@@ -852,14 +824,10 @@ export function useFridayVoice(
         if (!active || !res?.ok || !res.preferences) return;
         setOpenclawSynced(Boolean(res.sync?.openclaw_reachable));
         const p = res.preferences;
-        if (p.voice_preset && VOICE_PRESETS.some((v) => v.id === p.voice_preset)) {
-          setVoicePresetState(p.voice_preset);
-          writeStorageStr(STORAGE_VOICE_PRESET_KEY, p.voice_preset);
-          const preset = VOICE_PRESETS.find((v) => v.id === p.voice_preset);
-          if (preset) setActiveVoiceLabel(preset.label);
-          setTtsBackend(p.voice_preset.startsWith("gemini:") ? "gemini" : "edge");
-        }
-        if (p.voice_lang === "auto" || p.voice_lang === "en-US" || p.voice_lang === "id-ID") {
+        setVoicePresetState(CANONICAL_FRIDAY_VOICE_ID);
+        writeStorageStr(STORAGE_VOICE_PRESET_KEY, CANONICAL_FRIDAY_VOICE_ID);
+        setActiveVoiceLabel(CANONICAL_FRIDAY_VOICE_LABEL);
+        if (p.voice_lang === "en-GB" || p.voice_lang === "auto" || p.voice_lang === "en-US" || p.voice_lang === "id-ID") {
           setLangState(p.voice_lang);
           writeStorageStr(STORAGE_VOICE_LANG_KEY, p.voice_lang);
         }
@@ -877,14 +845,10 @@ export function useFridayVoice(
       });
 
     const onStorage = (e: StorageEvent) => {
-      if (e.key === STORAGE_VOICE_PRESET_KEY && e.newValue) {
-        if (VOICE_PRESETS.some((v) => v.id === e.newValue)) {
-          controllerRef.current?.clearVoiceLock();
-          setVoicePresetState(e.newValue);
-          const preset = VOICE_PRESETS.find((v) => v.id === e.newValue);
-          if (preset) setActiveVoiceLabel(preset.label);
-          setTtsBackend(e.newValue.startsWith("gemini:") ? "gemini" : "edge");
-        }
+      if (e.key === STORAGE_VOICE_PRESET_KEY) {
+        controllerRef.current?.clearVoiceLock();
+        setVoicePresetState(CANONICAL_FRIDAY_VOICE_ID);
+        setActiveVoiceLabel(CANONICAL_FRIDAY_VOICE_LABEL);
       }
     };
     window.addEventListener("storage", onStorage);
@@ -904,6 +868,8 @@ export function useFridayVoice(
     ttsBackend,
     activeVoiceLabel,
     voiceFallbackNotice,
+    canRetrySpeech,
+    retryLastSpeech,
     openclawSynced,
     interimTranscript,
     audioLevel,

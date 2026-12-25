@@ -561,14 +561,32 @@ pub async fn run_reminder_sync_stream(
     Ok(())
 }
 
-/// Synthesize speech via existing AOI Bridge `/api/voice/tts` and return a data URL for zero-CORS playback.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AoiTtsStreamChunk {
+    pub stream_id: String,
+    pub pcm_b64: String,
+    pub sample_rate: u32,
+    pub done: bool,
+    pub cancelled: bool,
+    pub error: Option<String>,
+    pub voice_id: String,
+    pub provider: String,
+    pub model: String,
+    pub ttfa_ms: Option<u64>,
+    pub http_status: Option<u16>,
+}
+
+/// Synthesize speech via centralized AOI Bridge `/api/voice/tts` (strictly Gemini Aoede · en-GB).
 pub async fn fetch_aoi_tts(
     base_url: &str,
     bearer_token: &str,
     text: &str,
-    lang: &str,
-    voice_id: Option<&str>,
+    _lang: &str,
+    _voice_id: Option<&str>,
     rate: f32,
+    response_id: Option<&str>,
+    client_id: Option<&str>,
 ) -> Result<String, String> {
     use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 
@@ -576,33 +594,246 @@ pub async fn fetch_aoi_tts(
     let url = format!("{}/api/voice/tts", clean_base(base_url));
     let mut req = client.post(&url).json(&json!({
         "text": text,
-        "lang": if lang.trim().is_empty() { "auto" } else { lang.trim() },
-        "voice_id": voice_id.filter(|v| !v.trim().is_empty()),
+        "lang": "en-GB",
+        "voice_id": "gemini:Aoede",
         "rate": rate.clamp(0.75, 1.5),
+        "response_id": response_id.unwrap_or(""),
+        "client_id": client_id.unwrap_or("desktop-notch"),
+        "surface": "desktop_notch",
     }));
     if !bearer_token.trim().is_empty() {
         req = req.bearer_auth(bearer_token.trim());
     }
-    let resp = req.send().await.map_err(|e| e.to_string())?;
+    let resp = req.send().await.map_err(|e| format!("Gemini Aoede voice unreachable: {e}"))?;
     let status = resp.status();
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
-        return Err(format!("AOI TTS HTTP {}: {}", status.as_u16(), body.chars().take(180).collect::<String>()));
+        if let Ok(parsed) = serde_json::from_str::<Value>(&body) {
+            if let Some(msg) = parsed.get("message").and_then(|v| v.as_str()) {
+                return Err(msg.to_string());
+            }
+        }
+        return Err(format!(
+            "Gemini Aoede TTS HTTP {}: {}",
+            status.as_u16(),
+            body.chars().take(180).collect::<String>()
+        ));
     }
     let mime = resp
         .headers()
         .get("content-type")
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("audio/mpeg")
+        .unwrap_or("audio/wav")
         .split(';')
         .next()
-        .unwrap_or("audio/mpeg")
+        .unwrap_or("audio/wav")
         .to_string();
     let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
     if bytes.is_empty() {
-        return Err("Empty TTS audio returned".to_string());
+        return Err("Empty Gemini Aoede TTS audio returned".to_string());
     }
     Ok(format!("data:{mime};base64,{}", B64.encode(bytes)))
+}
+
+/// Stream low-latency 24 kHz 16-bit mono PCM chunks from AOI Bridge `/api/voice/tts/stream`
+/// (strictly Gemini Aoede · en-GB). Aborts immediately when `cancel_gen` advances (barge-in).
+pub async fn stream_aoi_tts_pcm(
+    app: AppHandle,
+    base_url: String,
+    bearer_token: String,
+    stream_id: String,
+    text: String,
+    rate: f32,
+    response_id: String,
+    client_id: String,
+    cancel_gen: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    my_gen: u64,
+) -> Result<(), String> {
+    use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+    use std::sync::atomic::Ordering;
+
+    let emit_chunk = |chunk: AoiTtsStreamChunk| {
+        let _ = app.emit("friday-tts-stream-chunk", chunk);
+    };
+
+    let client = build_client()?;
+    let url = format!("{}/api/voice/tts/stream", clean_base(&base_url));
+    let mut req = client.post(&url).json(&json!({
+        "text": text,
+        "lang": "en-GB",
+        "voice_id": "gemini:Aoede",
+        "rate": rate.clamp(0.75, 1.5),
+        "response_id": response_id,
+        "client_id": client_id,
+        "surface": "desktop_notch",
+    }));
+    if !bearer_token.trim().is_empty() {
+        req = req.bearer_auth(bearer_token.trim());
+    }
+
+    let t0 = std::time::Instant::now();
+    let resp = match req.send().await {
+        Ok(r) => r,
+        Err(e) => {
+            emit_chunk(AoiTtsStreamChunk {
+                stream_id,
+                pcm_b64: String::new(),
+                sample_rate: 24000,
+                done: true,
+                cancelled: false,
+                error: Some(format!("Gemini Aoede voice unreachable: {e}")),
+                voice_id: "gemini:Aoede".to_string(),
+                provider: "gemini".to_string(),
+                model: String::new(),
+                ttfa_ms: None,
+                http_status: None,
+            });
+            return Ok(());
+        }
+    };
+
+    if cancel_gen.load(Ordering::SeqCst) != my_gen {
+        emit_chunk(AoiTtsStreamChunk {
+            stream_id,
+            pcm_b64: String::new(),
+            sample_rate: 24000,
+            done: true,
+            cancelled: true,
+            error: None,
+            voice_id: "gemini:Aoede".to_string(),
+            provider: "gemini".to_string(),
+            model: String::new(),
+            ttfa_ms: None,
+            http_status: None,
+        });
+        return Ok(());
+    }
+
+    let status = resp.status();
+    if !status.is_success() {
+        let code = status.as_u16();
+        let body = resp.text().await.unwrap_or_default();
+        let msg = serde_json::from_str::<Value>(&body)
+            .ok()
+            .and_then(|v| v.get("message").and_then(|m| m.as_str()).map(|s| s.to_string()))
+            .unwrap_or_else(|| format!("Gemini Aoede voice service unavailable (HTTP {code})"));
+        emit_chunk(AoiTtsStreamChunk {
+            stream_id,
+            pcm_b64: String::new(),
+            sample_rate: 24000,
+            done: true,
+            cancelled: false,
+            error: Some(msg),
+            voice_id: "gemini:Aoede".to_string(),
+            provider: "gemini".to_string(),
+            model: String::new(),
+            ttfa_ms: None,
+            http_status: Some(code),
+        });
+        return Ok(());
+    }
+
+    let sample_rate: u32 = resp
+        .headers()
+        .get("X-Friday-Voice-Sample-Rate")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<u32>().ok())
+        .filter(|&sr| sr >= 8000)
+        .unwrap_or(24000);
+    let voice_id = resp
+        .headers()
+        .get("X-Friday-Voice-Id")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("gemini:Aoede")
+        .to_string();
+    let provider = resp
+        .headers()
+        .get("X-Friday-Voice-Provider")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("gemini")
+        .to_string();
+    let model = resp
+        .headers()
+        .get("X-Friday-Voice-Model")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("gemini-3.8-flash-lite-tts")
+        .to_string();
+
+    let mut stream = resp.bytes_stream();
+    let mut first = true;
+    while let Some(item) = stream.next().await {
+        if cancel_gen.load(Ordering::SeqCst) != my_gen {
+            emit_chunk(AoiTtsStreamChunk {
+                stream_id,
+                pcm_b64: String::new(),
+                sample_rate,
+                done: true,
+                cancelled: true,
+                error: None,
+                voice_id,
+                provider,
+                model,
+                ttfa_ms: None,
+                http_status: None,
+            });
+            return Ok(());
+        }
+        match item {
+            Ok(bytes) if !bytes.is_empty() => {
+                let ttfa = if first {
+                    first = false;
+                    Some(t0.elapsed().as_millis() as u64)
+                } else {
+                    None
+                };
+                emit_chunk(AoiTtsStreamChunk {
+                    stream_id: stream_id.clone(),
+                    pcm_b64: B64.encode(&bytes),
+                    sample_rate,
+                    done: false,
+                    cancelled: false,
+                    error: None,
+                    voice_id: voice_id.clone(),
+                    provider: provider.clone(),
+                    model: model.clone(),
+                    ttfa_ms: ttfa,
+                    http_status: None,
+                });
+            }
+            Ok(_) => {}
+            Err(e) => {
+                emit_chunk(AoiTtsStreamChunk {
+                    stream_id,
+                    pcm_b64: String::new(),
+                    sample_rate,
+                    done: true,
+                    cancelled: false,
+                    error: Some(format!("Gemini Aoede audio stream interrupted: {e}")),
+                    voice_id,
+                    provider,
+                    model,
+                    ttfa_ms: None,
+                    http_status: None,
+                });
+                return Ok(());
+            }
+        }
+    }
+
+    emit_chunk(AoiTtsStreamChunk {
+        stream_id,
+        pcm_b64: String::new(),
+        sample_rate,
+        done: true,
+        cancelled: cancel_gen.load(Ordering::SeqCst) != my_gen,
+        error: None,
+        voice_id,
+        provider,
+        model,
+        ttfa_ms: None,
+        http_status: None,
+    });
+    Ok(())
 }
 
 /// Transcribe recorded audio clip via existing AOI Bridge `/api/voice/stt` (supports ID, EN & code-switching).

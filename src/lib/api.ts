@@ -626,9 +626,145 @@ export const nexusApi = {
     });
   },
 
+  async getVoiceConfig(): Promise<{
+    ok: boolean;
+    config: {
+      provider: string;
+      voice: string;
+      voice_id: string;
+      language: string;
+      accent: string;
+      gender: string;
+      characteristic: string;
+      model: string;
+      streaming_supported: boolean;
+      sample_rate_hz: number;
+      enabled: boolean;
+      fallback_voice: string;
+      api_configured: boolean;
+      rate_limited: boolean;
+    };
+  }> {
+    return requestJson("/api/voice/config");
+  },
+
+  async claimVoicePlayback(payload: {
+    response_id: string;
+    client_id: string;
+    surface?: "web_app" | "desktop_notch";
+    multi_device?: boolean;
+  }): Promise<{
+    ok: boolean;
+    granted: boolean;
+    reason?: string;
+    owner_client_id?: string;
+    owner_surface?: string;
+    superseded_response_id?: string | null;
+  }> {
+    return requestJson("/api/voice/playback/claim", {
+      method: "POST",
+      body: JSON.stringify({
+        response_id: payload.response_id,
+        client_id: payload.client_id,
+        surface: payload.surface ?? "web_app",
+        multi_device: Boolean(payload.multi_device),
+      }),
+    });
+  },
+
+  async reportVoicePlaybackState(payload: {
+    response_id: string;
+    client_id: string;
+    state: "started" | "completed" | "cancelled" | "failed" | "barge_in";
+    reason?: string;
+  }): Promise<{ ok: boolean }> {
+    return requestJson("/api/voice/playback/state", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+  },
+
+  async getVoicePlaybackState(): Promise<{
+    ok: boolean;
+    speaking: boolean;
+    active: { response_id: string; client_id: string; surface: string; state: string } | null;
+    superseded_ids: string[];
+  }> {
+    return requestJson("/api/voice/playback/state");
+  },
+
+  async synthesizeSpeechStream(
+    text: string,
+    opts?: {
+      lang?: string;
+      voice_id?: string;
+      rate?: number;
+      response_id?: string;
+      client_id?: string;
+      signal?: AbortSignal;
+    },
+  ): Promise<{
+    reader: ReadableStreamDefaultReader<Uint8Array>;
+    sampleRate: number;
+    voiceEngine: string;
+    voiceId: string;
+    model: string;
+    ttfaMs?: number;
+    cached: boolean;
+  }> {
+    const response = await fetch("/api/voice/tts/stream", {
+      method: "POST",
+      headers: buildHeaders("POST", true),
+      signal: opts?.signal,
+      body: JSON.stringify({
+        text,
+        lang: "en-GB",
+        voice_id: "gemini:Aoede",
+        rate: opts?.rate ?? 1.0,
+        response_id: opts?.response_id ?? "",
+        client_id: opts?.client_id ?? "",
+        surface: "web_app",
+      }),
+    });
+    if (!response.ok) {
+      let detail = `Gemini Aoede voice service unavailable (HTTP ${response.status})`;
+      try {
+        const errJson = (await response.json()) as { message?: string; detail?: string };
+        if (errJson?.message) detail = errJson.message;
+        else if (errJson?.detail) detail = errJson.detail;
+      } catch {
+        // non-JSON error
+      }
+      const err = new Error(detail) as Error & { status?: number };
+      err.status = response.status;
+      throw err;
+    }
+    if (!response.body) {
+      throw new Error("Streaming body not supported in this browser");
+    }
+    const srRaw = Number(response.headers.get("X-Friday-Voice-Sample-Rate") || "24000");
+    const ttfaRaw = Number(response.headers.get("X-Friday-Voice-TTFA-Ms") || "");
+    return {
+      reader: response.body.getReader(),
+      sampleRate: Number.isFinite(srRaw) && srRaw >= 8000 ? srRaw : 24000,
+      voiceEngine: response.headers.get("X-Friday-Voice-Engine") ?? "gemini",
+      voiceId: response.headers.get("X-Friday-Voice-Id") ?? "gemini:Aoede",
+      model: response.headers.get("X-Friday-Voice-Model") ?? "gemini-3.8-flash-lite-tts",
+      ttfaMs: Number.isFinite(ttfaRaw) ? ttfaRaw : undefined,
+      cached: response.headers.get("X-Friday-Voice-Cached") === "1",
+    };
+  },
+
   async synthesizeSpeechBlob(
     text: string,
-    opts?: { lang?: string; voice_id?: string; rate?: number; signal?: AbortSignal },
+    opts?: {
+      lang?: string;
+      voice_id?: string;
+      rate?: number;
+      response_id?: string;
+      client_id?: string;
+      signal?: AbortSignal;
+    },
   ): Promise<Blob> {
     const response = await fetch("/api/voice/tts", {
       method: "POST",
@@ -636,21 +772,38 @@ export const nexusApi = {
       signal: opts?.signal,
       body: JSON.stringify({
         text,
-        lang: opts?.lang ?? "auto",
-        voice_id: opts?.voice_id || undefined,
-        rate: opts?.rate ?? 1.04,
+        lang: "en-GB",
+        voice_id: "gemini:Aoede",
+        rate: opts?.rate ?? 1.0,
+        response_id: opts?.response_id ?? "",
+        client_id: opts?.client_id ?? "",
+        surface: "web_app",
       }),
     });
-    await ensureOk(response);
+    if (!response.ok) {
+      let detail = `Gemini Aoede voice service unavailable (HTTP ${response.status})`;
+      try {
+        const errJson = (await response.json()) as { message?: string; detail?: string };
+        if (errJson?.message) detail = errJson.message;
+        else if (errJson?.detail) detail = errJson.detail;
+      } catch {
+        // non-JSON error
+      }
+      const err = new Error(detail) as Error & { status?: number };
+      err.status = response.status;
+      throw err;
+    }
     const blob = await response.blob();
     const enriched = blob as Blob & {
       voiceEngine?: string;
       voiceId?: string;
-      voiceFallbackFrom?: string;
+      voiceModel?: string;
+      voiceLanguage?: string;
     };
-    enriched.voiceEngine = response.headers.get("X-Friday-Voice-Engine") ?? undefined;
-    enriched.voiceId = response.headers.get("X-Friday-Voice-Id") ?? undefined;
-    enriched.voiceFallbackFrom = response.headers.get("X-Friday-Voice-Fallback") ?? undefined;
+    enriched.voiceEngine = response.headers.get("X-Friday-Voice-Engine") ?? "gemini";
+    enriched.voiceId = response.headers.get("X-Friday-Voice-Id") ?? "gemini:Aoede";
+    enriched.voiceModel = response.headers.get("X-Friday-Voice-Model") ?? undefined;
+    enriched.voiceLanguage = response.headers.get("X-Friday-Voice-Language") ?? "en-GB";
     return blob;
   },
 

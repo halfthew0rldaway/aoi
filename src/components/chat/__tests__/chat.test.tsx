@@ -619,21 +619,22 @@ describe("FridayChatView (Main Room, Live Preview, Voice & Fallbacks)", () => {
         expect(ttsSpy).toHaveBeenCalledTimes(1);
       });
 
-      // Open Voice Mode overlay and check AUTO -> ID -> EN cycle & neural voice preset
+      // Open Voice Mode overlay and check EN-GB -> EN -> AUTO -> ID cycle & locked Aoede voice badge
       fireEvent.click(screen.getByRole("button", { name: /Start Friday live voice mode/i }));
       const voiceDialog = screen.getByRole("dialog", { name: /Friday Voice Session/i });
       const langBtn = within(voiceDialog).getByRole("button", {
         name: /Switch speech language/i,
       });
+      expect(langBtn).toHaveTextContent("EN-GB");
+      fireEvent.click(langBtn);
+      expect(langBtn).toHaveTextContent("EN");
+      fireEvent.click(langBtn);
       expect(langBtn).toHaveTextContent("AUTO");
       fireEvent.click(langBtn);
       expect(langBtn).toHaveTextContent("ID");
-      fireEvent.click(langBtn);
-      expect(langBtn).toHaveTextContent("EN");
 
-      const presetSelect = within(voiceDialog).getByLabelText(/Select neural voice/i);
-      fireEvent.change(presetSelect, { target: { value: "en-US-AvaMultilingualNeural" } });
-      expect((presetSelect as HTMLSelectElement).value).toBe("en-US-AvaMultilingualNeural");
+      const lockedVoice = within(voiceDialog).getByLabelText(/Locked Friday Voice/i);
+      expect(lockedVoice).toHaveTextContent(/Aoede/i);
     } finally {
       (window as unknown as { Audio: unknown }).Audio = origAudio;
       URL.createObjectURL = origCreateUrl;
@@ -727,10 +728,12 @@ describe("FridayChatView (Main Room, Live Preview, Voice & Fallbacks)", () => {
     expect(docked).toBeInTheDocument();
   });
 
-  it("updates active voice badge and sends selected voice_id instead of sticking to default", async () => {
+  it("locks active voice identity to Friday Gemini Aoede (en-GB) without silent fallback", async () => {
     vi.spyOn(nexusApi, "fetchChatStatus").mockResolvedValue(SAMPLE_STATUS);
     vi.spyOn(nexusApi, "fetchPreferences").mockRejectedValue(new Error("offline"));
     vi.spyOn(nexusApi, "savePreferences").mockRejectedValue(new Error("offline"));
+    vi.spyOn(nexusApi, "claimVoicePlayback").mockResolvedValue({ ok: true, granted: true });
+    vi.spyOn(nexusApi, "reportVoicePlaybackState").mockResolvedValue({ ok: true });
     const ttsSpy = vi
       .spyOn(nexusApi, "synthesizeSpeechBlob")
       .mockResolvedValue(new Blob(["fake-wav"], { type: "audio/wav" }));
@@ -738,7 +741,7 @@ describe("FridayChatView (Main Room, Live Preview, Voice & Fallbacks)", () => {
       onEvent({
         type: "done",
         data: {
-          full_text: "Suara baru sudah aktif.",
+          full_text: "Good evening. Aoede voice is active.",
           engine: "local_brain",
           model: "friday-local-brain",
           fallback: false,
@@ -749,24 +752,24 @@ describe("FridayChatView (Main Room, Live Preview, Voice & Fallbacks)", () => {
 
     render(<FridayChatView pulse={SAMPLE_PULSE} onAuthRequired={vi.fn()} />);
 
-    // Open Live Voice overlay and change voice model from default Kore to Aoede
+    // Open Live Voice overlay and verify locked canonical Gemini Aoede badge
     fireEvent.click(screen.getByRole("button", { name: /Start Friday live voice mode/i }));
-    const voiceSelect = await screen.findByLabelText(/Select neural voice/i);
-    fireEvent.change(voiceSelect, { target: { value: "gemini:Aoede" } });
+    await screen.findByLabelText(/Locked Friday Voice/i);
 
     expect(
-      screen.getByText(/Active: Gemini Aoede \(Expressive Natural\)/i),
+      screen.getByText(/Active: Friday · Gemini Aoede \(British English\)/i),
     ).toBeInTheDocument();
 
-    // Send a fallback voice message and verify TTS uses gemini:Aoede
+    // Send a fallback voice message and verify TTS uses strictly gemini:Aoede + en-GB
     const voiceInput = screen.getByLabelText(/Voice mode fallback message input/i);
-    fireEvent.change(voiceInput, { target: { value: "Test suara Aoede" } });
+    fireEvent.change(voiceInput, { target: { value: "Test Aoede voice" } });
     fireEvent.submit(voiceInput.closest("form")!);
 
     await waitFor(() => {
       expect(ttsSpy).toHaveBeenCalled();
     });
     expect(ttsSpy.mock.calls[0]?.[1]?.voice_id).toBe("gemini:Aoede");
+    expect(ttsSpy.mock.calls[0]?.[1]?.lang).toBe("en-GB");
   });
 
   it("renders interactive Drive file, folder, and Gmail references, resolves them cleanly, and restores them from storage", async () => {

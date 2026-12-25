@@ -118,6 +118,16 @@ def test_voice_daemon_auth_privacy_mute_and_session_lifecycle() -> None:
         ptt = client.post("/control/start-listening", headers=hdr, json={"reason": "push_to_talk"})
         assert ptt.status_code == 200
         assert ptt.json()["ok"] is True
+
+        # Unified Voice Identity: MiniSkydive daemon locks strictly to Gemini Aoede (en-GB), zero SAPI/Edge fallback
+        tts_status = core.tts.status()
+        assert tts_status["primary"] == "gemini"
+        assert tts_status["voice_name"] == "Aoede"
+        assert tts_status["default_voice"] == "gemini:Aoede"
+        assert tts_status["language"] == "en-GB"
+        assert tts_status["fallback_voice"] == "none"
+        assert tts_status["edge_tts_installed"] is False
+        assert tts_status["sapi5_installed"] is False
         assert core._need_mic_open() is True
 
         # Resume after Discord voice ends

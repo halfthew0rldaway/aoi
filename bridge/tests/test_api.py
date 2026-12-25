@@ -1062,48 +1062,102 @@ def test_voice_endpoints_tts_and_stt(tmp_path: Path, monkeypatch: pytest.MonkeyP
     catalog = client.get("/api/voice/voices")
     assert catalog.status_code == 200
     assert catalog.json()["ok"] is True
-    assert any(v["id"] == "id-ID-GadisNeural" for v in catalog.json()["voices"])
-    assert any(v["id"] == "en-US-AvaMultilingualNeural" for v in catalog.json()["voices"])
-    assert any(v["id"] == "gemini:Kore" for v in catalog.json()["voices"])
+    assert len(catalog.json()["voices"]) == 1
+    assert catalog.json()["voices"][0]["id"] == "gemini:Aoede"
+    assert catalog.json()["voices"][0]["voice_name"] == "Aoede"
+    assert catalog.json()["voices"][0]["lang"] == "en-GB"
 
-    from voice_engine import _pcm_l16_to_wav, resolve_voice_and_lang
+    cfg_res = client.get("/api/voice/config")
+    assert cfg_res.status_code == 200
+    assert cfg_res.json()["config"]["provider"] == "gemini"
+    assert cfg_res.json()["config"]["voice"] == "Aoede"
+    assert cfg_res.json()["config"]["language"] == "en-GB"
+    assert cfg_res.json()["config"]["fallback_voice"] == "none"
+
+    from voice_engine import PLAYBACK_COORDINATOR, _pcm_l16_to_wav, resolve_voice_and_lang
 
     wav_pcm = _pcm_l16_to_wav(b"\x01\x00" * 160, sample_rate=24000)
     assert wav_pcm[:4] == b"RIFF" and len(wav_pcm) == 44 + 320
 
-    v_bi, l_bi = resolve_voice_and_lang("Hari ini ada meeting kampus jam 18:30 WIB", lang="auto")
-    assert v_bi == "en-US-AvaMultilingualNeural" and l_bi == "id-ID"
-    v_id, _ = resolve_voice_and_lang("Hari ini cuacanya cerah banget", lang="auto")
-    assert v_id == "en-US-AvaMultilingualNeural"
-    v_explicit_id, _ = resolve_voice_and_lang("Hari ini cuacanya cerah banget", lang="id-ID")
-    assert v_explicit_id == "id-ID-GadisNeural"
-    v_gem_fb, _ = resolve_voice_and_lang("Besok kuliah pagi", lang="auto", voice_id="gemini:Fenrir")
-    assert v_gem_fb == "id-ID-ArdiNeural"
-    v_gem_aoede, _ = resolve_voice_and_lang("Besok kuliah pagi", lang="auto", voice_id="gemini:Aoede")
-    assert v_gem_aoede == "en-US-EmmaMultilingualNeural"
+    # All legacy/alternate voice requests MUST resolve strictly to canonical Gemini Aoede (en-GB)
+    for req_v in (None, "gemini:Kore", "gemini:Puck", "gemini:Fenrir", "en-US-AvaMultilingualNeural", "gemini:Aoede"):
+        v_id, v_lang = resolve_voice_and_lang("Good evening, everything is running smoothly.", lang="auto", voice_id=req_v)
+        assert v_id == "gemini:Aoede" and v_lang == "en-GB"
 
     prefs_get = client.get("/api/ops/preferences")
     assert prefs_get.status_code == 200
     assert prefs_get.json()["ok"] is True
+    assert prefs_get.json()["preferences"]["voice_preset"] == "gemini:Aoede"
     assert "sync" in prefs_get.json()
 
+    # Even if a client attempts to switch to another voice, canonical Aoede remains locked
     prefs_put = client.put(
         "/api/ops/preferences",
-        json={"voice_preset": "gemini:Aoede", "voice_lang": "id-ID", "voice_rate": 1.12, "ai_model": "deepseek-v4.1-flash:fast"},
+        json={"voice_preset": "gemini:Puck", "voice_lang": "en-GB", "voice_rate": 1.05, "ai_model": "deepseek-v4.1-flash:fast"},
     )
     assert prefs_put.status_code == 200
     assert prefs_put.json()["preferences"]["voice_preset"] == "gemini:Aoede"
     assert prefs_put.json()["preferences"]["ai_model"] == "deepseek-v4.1-flash:fast"
-    v_en, _ = resolve_voice_and_lang("All systems are operating normally", lang="en-US")
-    assert v_en == "en-US-EmmaMultilingualNeural"
 
     tts = client.post(
         "/api/voice/tts",
-        json={"text": "Halo Bleu, jadwal kuliah hari ini aman.", "lang": "auto", "rate": 1.06},
+        json={"text": "Good evening. All systems are operating normally.", "lang": "en-GB", "voice_id": "gemini:Kore", "rate": 1.0},
     )
     assert tts.status_code == 200
     assert tts.headers["content-type"].startswith("audio/")
+    assert tts.headers["X-Friday-Voice-Provider"] == "gemini"
+    assert tts.headers["X-Friday-Voice-Id"] == "gemini:Aoede"
+    assert tts.headers["X-Friday-Voice-Name"] == "Aoede"
+    assert tts.headers["X-Friday-Voice-Language"] == "en-GB"
+    assert tts.headers["X-Friday-Voice-Fallback"] == "none"
     assert len(tts.content) > 100
+
+    # Streaming PCM endpoint returns 24 kHz PCM chunks with identical Aoede identity headers
+    tts_stream = client.post(
+        "/api/voice/tts/stream",
+        json={"text": "Good evening. Streaming audio check.", "response_id": "resp-stream-1"},
+    )
+    assert tts_stream.status_code == 200
+    assert "audio/l16" in tts_stream.headers["content-type"].lower()
+    assert tts_stream.headers["X-Friday-Voice-Id"] == "gemini:Aoede"
+    assert tts_stream.headers["X-Friday-Voice-Fallback"] == "none"
+    assert len(tts_stream.content) >= 2400
+
+    # Strict no-fallback contract: when Gemini TTS fails, return 503 JSON with fallback_used=False
+    import os as _os
+    _os.environ["FRIDAY_TTS_TEST_FORCE_FAIL"] = "1"
+    try:
+        tts_fail = client.post("/api/voice/tts", json={"text": "Failure contract test."})
+        assert tts_fail.status_code == 503
+        assert tts_fail.json()["fallback_used"] is False
+        assert tts_fail.json()["voice_id"] == "gemini:Aoede"
+        assert tts_fail.json()["retryable"] is True
+    finally:
+        _os.environ.pop("FRIDAY_TTS_TEST_FORCE_FAIL", None)
+
+    # Cross-client playback ownership: Desktop claims resp-sync-1 -> Web App is denied duplicate playback
+    PLAYBACK_COORDINATOR.reset()
+    c1 = client.post(
+        "/api/voice/playback/claim",
+        json={"response_id": "resp-sync-1", "client_id": "desktop-1", "surface": "desktop_notch"},
+    )
+    assert c1.status_code == 200 and c1.json()["granted"] is True
+    c2 = client.post(
+        "/api/voice/playback/claim",
+        json={"response_id": "resp-sync-1", "client_id": "web-1", "surface": "web_app"},
+    )
+    assert c2.status_code == 200 and c2.json()["granted"] is False
+    assert c2.json()["owner_surface"] == "desktop_notch"
+    # Claiming a newer response supersedes the previous one cleanly
+    c3 = client.post(
+        "/api/voice/playback/claim",
+        json={"response_id": "resp-sync-2", "client_id": "web-1", "surface": "web_app"},
+    )
+    assert c3.status_code == 200 and c3.json()["granted"] is True
+    assert c3.json()["superseded_response_id"] == "resp-sync-1"
+    st_res = client.get("/api/voice/playback/state")
+    assert st_res.status_code == 200 and st_res.json()["speaking"] is True
+    assert "resp-sync-1" in st_res.json()["superseded_ids"]
 
     # Empty audio should return clean 422 JSON error
     bad_stt = client.post("/api/voice/stt?lang=id-ID", content=b"short")

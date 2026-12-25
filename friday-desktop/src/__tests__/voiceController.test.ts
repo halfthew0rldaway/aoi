@@ -3,6 +3,7 @@ import { selectBestMicrophoneId, uint8ToBase64, type MicDeviceInfo } from "../li
 import { classifyIntent } from "../lib/capabilityRouter";
 import { buildContextualVocabulary, interpretTranscript } from "../lib/voiceContext";
 import {
+  createInitialVoiceSnapshot,
   encodePcm16Wav,
   extractReadySentences,
   matchWakePhrase,
@@ -145,5 +146,13 @@ describe("voiceController helpers", () => {
 
     const b64 = uint8ToBase64(new Uint8Array([82, 73, 70, 70]));
     expect(b64).toBe("UklGRg==");
+  });
+
+  it("initializes voice snapshot locked to Gemini Aoede with retry support and zero browser fallback", () => {
+    const snap = createInitialVoiceSnapshot();
+    expect(snap.voiceProvider).toBe("gemini");
+    expect(snap.voiceName).toBe("Aoede");
+    expect(snap.ttsError).toBeNull();
+    expect(snap.canRetryTts).toBe(false);
   });
 });

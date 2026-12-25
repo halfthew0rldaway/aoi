@@ -17,7 +17,6 @@ import type {
   FridayVoiceControls,
   VoiceLanguage,
 } from "@/components/chat/useFridayVoice";
-import { VOICE_PRESETS } from "@/components/chat/useFridayVoice";
 import { Badge } from "@/components/ui/badge";
 import {
   OrbComposing,
@@ -99,13 +98,19 @@ export function VoiceSessionOverlay({
             : "Voice input unavailable — type below to hear Friday";
 
   const cycleLang = () => {
-    const order: VoiceLanguage[] = ["auto", "id-ID", "en-US"];
+    const order: VoiceLanguage[] = ["en-GB", "en-US", "auto", "id-ID"];
     const next = order[(order.indexOf(voice.lang) + 1) % order.length];
     voice.setLang(next);
   };
 
   const langBadge =
-    voice.lang === "auto" ? "AUTO" : voice.lang === "id-ID" ? "ID" : "EN";
+    voice.lang === "en-GB"
+      ? "EN-GB"
+      : voice.lang === "auto"
+        ? "AUTO"
+        : voice.lang === "id-ID"
+          ? "ID"
+          : "EN";
 
   const handleOrbClick = () => {
     if (phase === "thinking") {
@@ -173,18 +178,12 @@ export function VoiceSessionOverlay({
         </div>
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <select
-            aria-label="Select neural voice"
-            value={voice.voicePreset}
-            onChange={(e) => voice.setVoicePreset(e.target.value)}
-            className="h-9 max-w-[180px] rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2 text-xs text-[var(--text-secondary)] focus:border-[var(--accent-signal)] focus:outline-none"
+          <div
+            aria-label="Locked Friday Voice"
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--surface-1)] px-2.5 text-xs font-medium text-[var(--text-secondary)]"
           >
-            {VOICE_PRESETS.map((v) => (
-              <option key={v.id || "auto"} value={v.id}>
-                {v.label}
-              </option>
-            ))}
-          </select>
+            <span className="font-mono text-[11px] text-[var(--accent-soft)]">Aoede · UK</span>
+          </div>
 
           <button
             type="button"
@@ -363,10 +362,19 @@ export function VoiceSessionOverlay({
           {voice.voiceError && (
             <div
               role="alert"
-              className="mx-auto flex max-w-md items-start gap-2 rounded-xl border border-[var(--status-warning)]/40 bg-[var(--status-warning-bg)] px-3.5 py-2.5 text-left text-xs text-[#fde047]"
+              className="mx-auto flex max-w-md items-center gap-2 rounded-xl border border-[var(--status-warning)]/40 bg-[var(--status-warning-bg)] px-3.5 py-2.5 text-left text-xs text-[#fde047]"
             >
-              <AlertTriangle className="mt-0.5 size-4 shrink-0" strokeWidth={1.5} />
+              <AlertTriangle className="size-4 shrink-0" strokeWidth={1.5} />
               <span className="flex-1">{voice.voiceError}</span>
+              {voice.canRetrySpeech && (
+                <button
+                  type="button"
+                  onClick={() => voice.retryLastSpeech()}
+                  className="shrink-0 rounded-md border border-[#fde047]/40 bg-black/20 px-2 py-1 text-[11px] font-medium text-[#fef08a] hover:bg-black/35"
+                >
+                  Retry Voice
+                </button>
+              )}
             </div>
           )}
         </div>

@@ -2770,9 +2770,9 @@ class OpsEngine:
     # ── AOI <-> Friday / OpenClaw Shared Preferences & Active State Sync ──────
 
     _DEFAULT_PREFS: dict[str, Any] = {
-        "voice_preset": "gemini:Kore",
-        "voice_lang": "auto",
-        "voice_rate": 1.06,
+        "voice_preset": "gemini:Aoede",
+        "voice_lang": "en-GB",
+        "voice_rate": 1.0,
         "auto_speak": True,
         "ai_model": "",
         "updated_at": "",
@@ -2798,14 +2798,17 @@ class OpsEngine:
                             prefs[k] = parsed[k]
             except json.JSONDecodeError:
                 pass
+        # Always enforce Friday's single canonical voice identity (Gemini Aoede)
+        prefs["voice_preset"] = "gemini:Aoede"
         return prefs
 
     def update_aoi_preferences(self, patch: dict[str, Any]) -> dict[str, Any]:
         self.ensure_schema()
         current = self.get_aoi_preferences()
         if "voice_preset" in patch and isinstance(patch["voice_preset"], str) and patch["voice_preset"].strip():
-            current["voice_preset"] = patch["voice_preset"].strip()[:80]
-        if "voice_lang" in patch and patch["voice_lang"] in {"auto", "en-US", "id-ID"}:
+            # Locked strictly to Friday's canonical Gemini Aoede identity
+            current["voice_preset"] = "gemini:Aoede"
+        if "voice_lang" in patch and patch["voice_lang"] in {"en-GB", "auto", "en-US", "id-ID"}:
             current["voice_lang"] = patch["voice_lang"]
         if "voice_rate" in patch and patch["voice_rate"] is not None:
             try:

@@ -1,15 +1,12 @@
 /**
- * Authoritative Single-Voice Playback Controller for AOI / Friday.
+ * Authoritative Single-Voice Playback Controller for AOI / Friday Web App.
  *
- * Enforces the strict invariant:
- *   One conversation session -> One playback controller -> At most ONE active audio output.
- *
- * Eliminates:
- *   - Duplicate playback from repeated SSE `done` events (responseId deduplication)
- *   - Browser SpeechSynthesis firing on `audio.onerror` during `src = ""` cleanup
- *   - Watchdog resolving without cancelling `window.speechSynthesis`
- *   - Late/stale TTS responses overriding newer turns or cancelled sessions
- *   - Voice flip-flopping mid-conversation when Gemini hits 429 cooldown
+ * Enforces Friday's unified voice identity & strict playback invariants:
+ *   - Exclusive provider: Google Gemini TTS (`Aoede`, `en-GB`, British English).
+ *   - ZERO silent fallbacks (never invokes browser SpeechSynthesis, Edge, or alternate voices).
+ *   - Low-latency incremental 24 kHz PCM streaming via WebAudio gapless buffer scheduling.
+ *   - Cross-client playback ownership (`claimPlayback`) so Desktop Notch and Web App never double-speak.
+ *   - Instant barge-in cancellation (< 10 ms) with deterministic resource cleanup and explicit Retry support.
  */
 
 export type PlaybackState =
@@ -23,17 +20,19 @@ export type PlaybackState =
   | "FAILED"
   | "CLEANING_UP";
 
-export type TtsProviderName = "gemini" | "edge" | "espeak" | "browser" | "none";
+export type TtsProviderName = "gemini" | "none";
 
 export type VoiceDiagnosticEventType =
   | "session_created"
+  | "playback_claimed"
+  | "playback_claim_denied"
   | "tts_requested"
+  | "tts_first_audio"
   | "tts_generation_completed"
   | "playback_started"
   | "playback_interrupted"
   | "playback_stopped"
   | "playback_completed"
-  | "fallback_activated"
   | "duplicate_playback_rejected"
   | "stale_event_ignored"
   | "resource_cleanup_completed"
@@ -50,6 +49,7 @@ export interface VoiceDiagnosticEvent {
   eventType: VoiceDiagnosticEventType;
   timestamp: number;
   state: PlaybackState;
+  ttfaMs?: number;
   reason?: string;
   error?: string;
 }
@@ -58,36 +58,77 @@ export interface SynthesizedAudioResult {
   blob: Blob | null;
   engine?: TtsProviderName;
   voiceId?: string;
-  fallbackFrom?: string;
+  model?: string;
+}
+
+export interface SynthesizedStreamResult {
+  reader: ReadableStreamDefaultReader<Uint8Array>;
+  sampleRate: number;
+  voiceEngine?: string;
+  voiceId?: string;
+  model?: string;
+  ttfaMs?: number;
+  cached?: boolean;
 }
 
 export interface PlaybackStartOptions {
   text: string;
   responseId?: string;
   sessionId?: string;
-  lang: string;
-  voiceId: string;
-  rate: number;
-  selectedBrowserVoiceUri?: string;
-  browserVoices?: SpeechSynthesisVoice[];
+  lang?: string;
+  voiceId?: string;
+  rate?: number;
+  multiDevice?: boolean;
   onComplete?: () => void;
 }
 
 export interface VoicePlaybackControllerDeps {
   synthesize: (
     text: string,
-    opts: { lang: string; voice_id?: string; rate: number; signal: AbortSignal },
+    opts: {
+      lang: string;
+      voice_id: string;
+      rate: number;
+      response_id?: string;
+      client_id?: string;
+      signal: AbortSignal;
+    },
   ) => Promise<SynthesizedAudioResult>;
+  synthesizeStream?: (
+    text: string,
+    opts: {
+      lang: string;
+      voice_id: string;
+      rate: number;
+      response_id?: string;
+      client_id?: string;
+      signal: AbortSignal;
+    },
+  ) => Promise<SynthesizedStreamResult>;
+  claimPlayback?: (payload: {
+    response_id: string;
+    client_id: string;
+    surface: "web_app";
+    multi_device?: boolean;
+  }) => Promise<{ granted: boolean; reason?: string; owner_surface?: string }>;
+  reportPlaybackState?: (payload: {
+    response_id: string;
+    client_id: string;
+    state: "started" | "completed" | "cancelled" | "failed" | "barge_in";
+    reason?: string;
+  }) => Promise<unknown>;
   onStateChange?: (state: PlaybackState, isSpeaking: boolean) => void;
   onVoiceMeta?: (meta: {
     provider: TtsProviderName;
-    voiceId?: string;
-    fallbackFrom?: string;
+    voiceId: string;
+    model?: string;
   }) => void;
-  onError?: (message: string) => void;
+  onError?: (message: string, canRetry: boolean) => void;
   ttsTimeoutMs?: number;
-  browserWatchdogMs?: number;
 }
+
+const CANONICAL_VOICE_ID = "gemini:Aoede";
+const CANONICAL_LANG = "en-GB";
 
 let globalControllerSeq = 0;
 
@@ -96,41 +137,26 @@ function nextId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${globalControllerSeq}`;
 }
 
-function splitSpeechChunks(text: string, maxLen = 220): string[] {
-  if (text.length <= maxLen) return [text];
-  const sentences = text.split(/(?<=[.!?])\s+/);
-  const chunks: string[] = [];
-  let buf = "";
-  for (const s of sentences) {
-    if ((buf + " " + s).trim().length <= maxLen) {
-      buf = (buf + " " + s).trim();
-    } else {
-      if (buf) chunks.push(buf);
-      buf = s.slice(0, maxLen);
-    }
-  }
-  if (buf) chunks.push(buf);
-  return chunks.length > 0 ? chunks : [text.slice(0, maxLen)];
-}
-
 export class VoicePlaybackController {
   readonly controllerId: string;
+  readonly clientId: string;
   private sessionId: string;
   private state: PlaybackState = "IDLE";
   private generationToken = 0;
   private activeResponseId: string | null = null;
   private activeTtsRequestId: string | null = null;
-  private activeProvider: TtsProviderName = "none";
-  private activeVoiceId = "";
-  /** Pinned fallback voice for the current session to prevent Gemini<->Edge flip-flopping. */
-  private sessionFallbackVoiceId: string | null = null;
+  private activeProvider: TtsProviderName = "gemini";
+  private activeVoiceId = CANONICAL_VOICE_ID;
   private handledResponseIds = new Set<string>();
+  private lastFailedRequest: PlaybackStartOptions | null = null;
 
   private activeAbort: AbortController | null = null;
   private activeTimeoutId: number | null = null;
-  private activeWatchdogId: number | null = null;
   private activeAudio: HTMLAudioElement | null = null;
   private activeObjectUrl: string | null = null;
+  private activeAudioCtx: AudioContext | null = null;
+  private activeStreamNodes: AudioBufferSourceNode[] = [];
+  private activeReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
   private activePlaybackCancel: (() => void) | null = null;
   private activeSourceCount = 0;
   private disposed = false;
@@ -142,6 +168,7 @@ export class VoicePlaybackController {
   constructor(deps: VoicePlaybackControllerDeps, initialSessionId?: string) {
     this.deps = deps;
     this.controllerId = nextId("vpc");
+    this.clientId = `web-${this.controllerId}`;
     this.sessionId = initialSessionId || nextId("vsess");
     this.log("session_created");
   }
@@ -162,18 +189,33 @@ export class VoicePlaybackController {
     return this.diagnostics;
   }
 
-  /** Reset session identity (e.g. when switching conversations or explicitly changing voice preset). */
+  hasRetryableFailure(): boolean {
+    return this.lastFailedRequest !== null;
+  }
+
+  async retryLastFailed(): Promise<void> {
+    if (!this.lastFailedRequest) return;
+    const req = { ...this.lastFailedRequest };
+    // Allow explicit retry even if responseId was previously attempted
+    if (req.responseId) {
+      this.handledResponseIds.delete(req.responseId);
+    }
+    this.lastFailedRequest = null;
+    await this.playResponse(req);
+  }
+
   resetSession(newSessionId?: string, reason = "session_reset"): void {
     this.stop(reason, "CANCELLED");
     this.sessionId = newSessionId || nextId("vsess");
-    this.sessionFallbackVoiceId = null;
     this.handledResponseIds.clear();
+    this.lastFailedRequest = null;
     this.log("session_created", { reason });
   }
 
-  /** Clear any session-pinned fallback voice (call when user manually picks a new voice preset). */
+  /** Kept for API compatibility; voice is permanently locked to Gemini Aoede. */
   clearVoiceLock(): void {
-    this.sessionFallbackVoiceId = null;
+    this.activeVoiceId = CANONICAL_VOICE_ID;
+    this.activeProvider = "gemini";
   }
 
   private setState(next: PlaybackState): void {
@@ -184,7 +226,7 @@ export class VoicePlaybackController {
 
   private log(
     eventType: VoiceDiagnosticEventType,
-    extra?: { reason?: string; error?: string },
+    extra?: { reason?: string; error?: string; ttfaMs?: number },
   ): void {
     const entry: VoiceDiagnosticEvent = {
       controllerId: this.controllerId,
@@ -196,6 +238,7 @@ export class VoicePlaybackController {
       eventType,
       timestamp: Date.now(),
       state: this.state,
+      ...(extra?.ttfaMs !== undefined ? { ttfaMs: extra.ttfaMs } : {}),
       ...(extra?.reason ? { reason: extra.reason } : {}),
       ...(extra?.error ? { error: extra.error } : {}),
     };
@@ -205,36 +248,32 @@ export class VoicePlaybackController {
     }
   }
 
-  private browserSynthAvailable(): boolean {
-    return (
-      typeof window !== "undefined" &&
-      typeof window.speechSynthesis !== "undefined" &&
-      typeof window.SpeechSynthesisUtterance !== "undefined"
-    );
-  }
-
-  private cancelBrowserSynth(): void {
-    if (!this.browserSynthAvailable()) return;
-    try {
-      window.speechSynthesis.cancel();
-    } catch {
-      // ignore
-    }
-  }
-
   private releaseAudioResources(): void {
     if (this.activeTimeoutId !== null) {
       window.clearTimeout(this.activeTimeoutId);
       this.activeTimeoutId = null;
     }
-    if (this.activeWatchdogId !== null) {
-      window.clearTimeout(this.activeWatchdogId);
-      this.activeWatchdogId = null;
+    if (this.activeReader) {
+      const reader = this.activeReader;
+      this.activeReader = null;
+      void reader.cancel().catch(() => {});
+    }
+    if (this.activeStreamNodes.length > 0) {
+      const nodes = this.activeStreamNodes;
+      this.activeStreamNodes = [];
+      for (const node of nodes) {
+        try {
+          node.onended = null;
+          node.stop();
+          node.disconnect();
+        } catch {
+          // already stopped
+        }
+      }
     }
     if (this.activeAudio) {
       const audio = this.activeAudio;
       this.activeAudio = null;
-      // CRITICAL: detach handlers BEFORE clearing src so browsers do NOT fire spurious onerror -> browser fallback!
       audio.onended = null;
       audio.onerror = null;
       audio.onpause = null;
@@ -255,7 +294,6 @@ export class VoicePlaybackController {
         // ignore
       }
     }
-    this.cancelBrowserSynth();
     this.activeSourceCount = 0;
     if (this.activePlaybackCancel) {
       const cancelPending = this.activePlaybackCancel;
@@ -264,9 +302,6 @@ export class VoicePlaybackController {
     }
   }
 
-  /**
-   * Immediately stop and invalidate any in-flight generation or active audio playback.
-   */
   stop(
     reason = "user_stopped",
     terminalState: "INTERRUPTED" | "CANCELLED" = "CANCELLED",
@@ -276,8 +311,11 @@ export class VoicePlaybackController {
       this.state === "READY" ||
       this.state === "PLAYING" ||
       this.activeAbort !== null ||
-      this.activeAudio !== null;
+      this.activeAudio !== null ||
+      this.activeStreamNodes.length > 0 ||
+      this.activeReader !== null;
 
+    const prevResponseId = this.activeResponseId;
     this.generationToken += 1;
 
     if (this.activeAbort) {
@@ -296,6 +334,16 @@ export class VoicePlaybackController {
         terminalState === "INTERRUPTED" ? "playback_interrupted" : "playback_stopped",
         { reason },
       );
+      if (prevResponseId && this.deps.reportPlaybackState) {
+        void this.deps
+          .reportPlaybackState({
+            response_id: prevResponseId,
+            client_id: this.clientId,
+            state: terminalState === "INTERRUPTED" ? "barge_in" : "cancelled",
+            reason,
+          })
+          .catch(() => {});
+      }
       this.setState("CLEANING_UP");
     }
 
@@ -309,22 +357,20 @@ export class VoicePlaybackController {
     this.setState("IDLE");
   }
 
-  /** Interrupt active playback (e.g. user starts speaking or sends a new message). */
   interrupt(reason = "user_interrupted"): void {
     this.stop(reason, "INTERRUPTED");
   }
 
-  /** Permanently dispose controller on unmount. */
   dispose(): void {
     this.disposed = true;
     this.stop("component_unmount", "CANCELLED");
+    if (this.activeAudioCtx) {
+      const ctx = this.activeAudioCtx;
+      this.activeAudioCtx = null;
+      void ctx.close().catch(() => {});
+    }
   }
 
-  /**
-   * Authoritative single-response playback entrypoint.
-   * Deduplicates by `responseId`, supersedes any older playback, generates audio once,
-   * and enforces at-most-one audible source.
-   */
   async playResponse(opts: PlaybackStartOptions): Promise<void> {
     if (this.disposed) return;
 
@@ -334,25 +380,25 @@ export class VoicePlaybackController {
       return;
     }
 
-    // If caller switched conversations, reset session cleanly
     if (opts.sessionId && opts.sessionId !== this.sessionId) {
       this.resetSession(opts.sessionId, "conversation_switched");
     }
 
     const responseId = opts.responseId || nextId("resp");
 
-    // Reject duplicate playback requests for the exact same responseId within this session
+    // Local dedup guard
     if (opts.responseId && this.handledResponseIds.has(opts.responseId)) {
       this.log("duplicate_playback_rejected", { reason: `duplicate_response:${opts.responseId}` });
       return;
     }
 
-    // Supersede any existing active/pending playback before starting the new response
+    // Supersede any existing playback cleanly
     if (
       this.state === "GENERATING" ||
       this.state === "READY" ||
       this.state === "PLAYING" ||
       this.activeAudio !== null ||
+      this.activeStreamNodes.length > 0 ||
       this.activeAbort !== null
     ) {
       this.stop("superseded_by_new_response", "INTERRUPTED");
@@ -368,12 +414,36 @@ export class VoicePlaybackController {
 
     const token = ++this.generationToken;
     const reqId = nextId("tts");
-    const effectiveVoiceId = this.sessionFallbackVoiceId || opts.voiceId || "";
+    const rate = typeof opts.rate === "number" ? opts.rate : 1.0;
 
     this.activeResponseId = responseId;
     this.activeTtsRequestId = reqId;
-    this.activeVoiceId = effectiveVoiceId;
-    this.activeProvider = effectiveVoiceId.startsWith("gemini:") ? "gemini" : "edge";
+    this.activeVoiceId = CANONICAL_VOICE_ID;
+    this.activeProvider = "gemini";
+
+    // Cross-client ownership check (prevents Desktop Notch + Web App double-speaking the same response)
+    if (opts.responseId && this.deps.claimPlayback) {
+      try {
+        const claim = await this.deps.claimPlayback({
+          response_id: responseId,
+          client_id: this.clientId,
+          surface: "web_app",
+          multi_device: opts.multiDevice,
+        });
+        if (this.isStale(token)) return;
+        if (claim && claim.granted === false) {
+          this.log("playback_claim_denied", {
+            reason: `${claim.reason || "already_claimed"}:${claim.owner_surface || "other_client"}`,
+          });
+          this.activeResponseId = null;
+          this.activeTtsRequestId = null;
+          return;
+        }
+        this.log("playback_claimed");
+      } catch {
+        // Offline/older backend: continue with local ownership
+      }
+    }
 
     const ac = new AbortController();
     this.activeAbort = ac;
@@ -386,13 +456,99 @@ export class VoicePlaybackController {
 
     this.setState("GENERATING");
     this.log("tts_requested");
+    const t0 = performance.now();
 
+    // 1. Prefer low-latency incremental PCM streaming from Gemini Aoede when WebAudio + stream dep available
+    const canStreamWebAudio =
+      Boolean(this.deps.synthesizeStream) &&
+      typeof window !== "undefined" &&
+      (typeof window.AudioContext !== "undefined" ||
+        typeof (window as unknown as { webkitAudioContext?: unknown }).webkitAudioContext !== "undefined");
+
+    if (canStreamWebAudio && this.deps.synthesizeStream) {
+      try {
+        const streamRes = await this.deps.synthesizeStream(spoken, {
+          lang: CANONICAL_LANG,
+          voice_id: CANONICAL_VOICE_ID,
+          rate,
+          response_id: responseId,
+          client_id: this.clientId,
+          signal: ac.signal,
+        });
+        if (this.activeTimeoutId !== null) {
+          window.clearTimeout(this.activeTimeoutId);
+          this.activeTimeoutId = null;
+        }
+        if (this.isStale(token, ac)) {
+          void streamRes.reader.cancel().catch(() => {});
+          this.log("stale_event_ignored", { reason: "late_stream_discarded" });
+          return;
+        }
+        this.deps.onVoiceMeta?.({
+          provider: "gemini",
+          voiceId: streamRes.voiceId || CANONICAL_VOICE_ID,
+          model: streamRes.model,
+        });
+        this.log("tts_first_audio", {
+          ttfaMs: streamRes.ttfaMs ?? Math.round(performance.now() - t0),
+        });
+        this.setState("READY");
+
+        const outcome = await this.playPcmStream(streamRes.reader, streamRes.sampleRate, token);
+        if (this.activeAbort === ac) this.activeAbort = null;
+        if (this.isStale(token)) return;
+        if (outcome === "ended") {
+          this.lastFailedRequest = null;
+          this.completeCleanly(responseId, opts.onComplete);
+          return;
+        }
+        if (outcome === "blocked") {
+          this.failWithoutFallback(
+            opts,
+            responseId,
+            "Browser blocked audio autoplay — tap Retry Voice to hear Friday (Gemini Aoede).",
+          );
+          return;
+        }
+        this.failWithoutFallback(
+          opts,
+          responseId,
+          "Friday's Gemini Aoede audio stream was interrupted. Text response preserved — tap Retry Voice.",
+        );
+        return;
+      } catch (err) {
+        if (this.isStale(token, ac)) {
+          this.log("stale_event_ignored", { reason: "stream_aborted" });
+          return;
+        }
+        const status = (err as { status?: number })?.status;
+        // Only fall back to same-provider `/api/voice/tts` WAV if `/stream` endpoint returned 404/405
+        if (status !== 404 && status !== 405) {
+          if (this.activeTimeoutId !== null) {
+            window.clearTimeout(this.activeTimeoutId);
+            this.activeTimeoutId = null;
+          }
+          if (this.activeAbort === ac) this.activeAbort = null;
+          const msg =
+            err instanceof Error && err.message
+              ? err.message
+              : "Friday's Gemini Aoede voice service is temporarily unavailable.";
+          this.failWithoutFallback(opts, responseId, msg);
+          return;
+        }
+      }
+    }
+
+    // 2. Canonical batch Gemini Aoede WAV playback (same provider, same Aoede voice, zero fallback)
     let synthResult: SynthesizedAudioResult = { blob: null };
+    let synthErrorMsg = "Friday's Gemini Aoede voice service is temporarily unavailable.";
     try {
       synthResult = await this.deps.synthesize(spoken, {
-        lang: opts.lang,
-        voice_id: effectiveVoiceId || undefined,
-        rate: opts.rate,
+        lang: CANONICAL_LANG,
+        voice_id: CANONICAL_VOICE_ID,
+        rate,
+        response_id: responseId,
+        client_id: this.clientId,
         signal: ac.signal,
       });
     } catch (err) {
@@ -400,11 +556,10 @@ export class VoicePlaybackController {
         this.log("stale_event_ignored", { reason: "synthesize_rejected_after_cancel" });
         return;
       }
+      if (err instanceof Error && err.message) {
+        synthErrorMsg = err.message;
+      }
       synthResult = { blob: null };
-      this.log("playback_failed", {
-        reason: "tts_request_error",
-        error: err instanceof Error ? err.message : "TTS synthesis failed",
-      });
     } finally {
       if (this.activeTimeoutId !== null) {
         window.clearTimeout(this.activeTimeoutId);
@@ -415,71 +570,102 @@ export class VoicePlaybackController {
       }
     }
 
-    // Re-check staleness after async TTS generation returns
     if (this.isStale(token, ac)) {
       this.log("stale_event_ignored", { reason: "late_tts_response_discarded" });
       return;
     }
 
-    this.log("tts_generation_completed");
+    this.log("tts_generation_completed", { ttfaMs: Math.round(performance.now() - t0) });
     this.setState("READY");
 
-    // Apply server-resolved voice metadata and pin fallback voice for the session
-    if (synthResult.engine) {
-      this.activeProvider = synthResult.engine;
-    }
-    if (synthResult.voiceId) {
-      this.activeVoiceId = synthResult.voiceId;
-    }
-    if (synthResult.fallbackFrom && synthResult.voiceId) {
-      this.sessionFallbackVoiceId = synthResult.voiceId;
-      this.log("fallback_activated", {
-        reason: `${synthResult.fallbackFrom} -> ${synthResult.voiceId}`,
-      });
-    }
-    if (synthResult.engine || synthResult.voiceId || synthResult.fallbackFrom) {
-      this.deps.onVoiceMeta?.({
-        provider: this.activeProvider,
-        voiceId: synthResult.voiceId,
-        fallbackFrom: synthResult.fallbackFrom,
-      });
-    }
+    this.deps.onVoiceMeta?.({
+      provider: "gemini",
+      voiceId: synthResult.voiceId || CANONICAL_VOICE_ID,
+      model: synthResult.model,
+    });
 
     const blob = synthResult.blob;
     const canPlayBlob =
       Boolean(blob && blob.size > 0) && typeof URL.createObjectURL === "function";
 
-    if (canPlayBlob && blob) {
-      const outcome = await this.playAudioBlob(blob, token);
-      if (this.isStale(token)) {
-        return;
-      }
-      if (outcome === "fallback") {
-        this.log("fallback_activated", { reason: "audio_element_failed_browser_fallback" });
-        await this.playBrowserSpeech(spoken, opts, token);
-      } else if (outcome === "blocked") {
-        this.setState("FAILED");
-        this.setState("IDLE");
-        return;
-      }
-    } else {
-      this.log("fallback_activated", { reason: "empty_or_failed_tts_blob_browser_fallback" });
-      await this.playBrowserSpeech(spoken, opts, token);
-    }
-
-    if (this.isStale(token)) {
+    if (!canPlayBlob || !blob) {
+      this.failWithoutFallback(opts, responseId, synthErrorMsg);
       return;
     }
 
+    const outcome = await this.playAudioBlob(blob, token, responseId);
+    if (this.isStale(token)) return;
+
+    if (outcome === "ended") {
+      this.lastFailedRequest = null;
+      this.completeCleanly(responseId, opts.onComplete);
+      return;
+    }
+
+    if (outcome === "blocked") {
+      this.failWithoutFallback(
+        opts,
+        responseId,
+        "Browser blocked audio autoplay — tap Retry Voice to hear Friday (Gemini Aoede).",
+      );
+      return;
+    }
+
+    this.failWithoutFallback(
+      opts,
+      responseId,
+      "Audio playback failed for Friday's Gemini Aoede response. Text response preserved — tap Retry Voice.",
+    );
+  }
+
+  private completeCleanly(responseId: string, onComplete?: () => void): void {
     this.setState("COMPLETED");
     this.log("playback_completed");
+    if (this.deps.reportPlaybackState) {
+      void this.deps
+        .reportPlaybackState({
+          response_id: responseId,
+          client_id: this.clientId,
+          state: "completed",
+        })
+        .catch(() => {});
+    }
     this.setState("CLEANING_UP");
     this.releaseAudioResources();
     this.log("resource_cleanup_completed", { reason: "completed" });
     this.activeResponseId = null;
     this.activeTtsRequestId = null;
     this.setState("IDLE");
-    opts.onComplete?.();
+    onComplete?.();
+  }
+
+  /**
+   * Explicit failure path: NEVER silently switches to browser SpeechSynthesis or another voice.
+   * Preserves the text response and exposes retry metadata.
+   */
+  private failWithoutFallback(
+    opts: PlaybackStartOptions,
+    responseId: string,
+    message: string,
+  ): void {
+    this.lastFailedRequest = { ...opts, responseId };
+    this.setState("FAILED");
+    this.log("playback_failed", { reason: "gemini_tts_unavailable_no_fallback", error: message });
+    if (this.deps.reportPlaybackState) {
+      void this.deps
+        .reportPlaybackState({
+          response_id: responseId,
+          client_id: this.clientId,
+          state: "failed",
+          reason: message.slice(0, 140),
+        })
+        .catch(() => {});
+    }
+    this.releaseAudioResources();
+    this.activeResponseId = null;
+    this.activeTtsRequestId = null;
+    this.setState("IDLE");
+    this.deps.onError?.(message, true);
   }
 
   private isStale(token: number, ac?: AbortController): boolean {
@@ -496,25 +682,179 @@ export class VoicePlaybackController {
     this.activeSourceCount = 1;
   }
 
+  private getOrCreateAudioContext(): AudioContext | null {
+    if (typeof window === "undefined") return null;
+    const Ctor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctor) return null;
+    if (!this.activeAudioCtx || this.activeAudioCtx.state === "closed") {
+      this.activeAudioCtx = new Ctor();
+    }
+    return this.activeAudioCtx;
+  }
+
+  private async playPcmStream(
+    reader: ReadableStreamDefaultReader<Uint8Array>,
+    sampleRate: number,
+    token: number,
+  ): Promise<"ended" | "failed" | "blocked" | "cancelled"> {
+    if (this.isStale(token)) {
+      void reader.cancel().catch(() => {});
+      return "cancelled";
+    }
+    const ctx = this.getOrCreateAudioContext();
+    if (!ctx) {
+      void reader.cancel().catch(() => {});
+      return "failed";
+    }
+    if (ctx.state === "suspended") {
+      try {
+        await ctx.resume();
+      } catch {
+        void reader.cancel().catch(() => {});
+        return "blocked";
+      }
+    }
+    if (this.isStale(token)) {
+      void reader.cancel().catch(() => {});
+      return "cancelled";
+    }
+
+    this.assertSingleAudioSource();
+    this.activeReader = reader;
+    this.setState("PLAYING");
+    this.log("playback_started");
+    if (this.activeResponseId && this.deps.reportPlaybackState) {
+      void this.deps
+        .reportPlaybackState({
+          response_id: this.activeResponseId,
+          client_id: this.clientId,
+          state: "started",
+        })
+        .catch(() => {});
+    }
+
+    let leftoverByte: number | null = null;
+    let nextStartTime = ctx.currentTime + 0.025;
+    let scheduledAny = false;
+    let lastNode: AudioBufferSourceNode | null = null;
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (this.isStale(token)) {
+          this.releaseAudioResources();
+          return "cancelled";
+        }
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+
+        // Combine any trailing odd byte from previous chunk so Int16 LE alignment stays exact
+        let bytes = value;
+        if (leftoverByte !== null) {
+          const merged = new Uint8Array(value.byteLength + 1);
+          merged[0] = leftoverByte;
+          merged.set(value, 1);
+          bytes = merged;
+          leftoverByte = null;
+        }
+        const usableLen = bytes.byteLength - (bytes.byteLength % 2);
+        if (bytes.byteLength % 2 === 1) {
+          leftoverByte = bytes[bytes.byteLength - 1];
+        }
+        if (usableLen < 2) continue;
+
+        const sampleCount = usableLen / 2;
+        const view = new DataView(bytes.buffer, bytes.byteOffset, usableLen);
+        const audioBuf = ctx.createBuffer(1, sampleCount, sampleRate);
+        const chan = audioBuf.getChannelData(0);
+        for (let i = 0; i < sampleCount; i++) {
+          chan[i] = view.getInt16(i * 2, true) / 32768;
+        }
+
+        const src = ctx.createBufferSource();
+        src.buffer = audioBuf;
+        src.connect(ctx.destination);
+        const startAt = Math.max(ctx.currentTime + 0.01, nextStartTime);
+        src.start(startAt);
+        nextStartTime = startAt + audioBuf.duration;
+        this.activeStreamNodes.push(src);
+        lastNode = src;
+        scheduledAny = true;
+        src.onended = () => {
+          const idx = this.activeStreamNodes.indexOf(src);
+          if (idx >= 0) this.activeStreamNodes.splice(idx, 1);
+          try {
+            src.disconnect();
+          } catch {}
+        };
+      }
+    } catch {
+      if (this.isStale(token)) {
+        this.releaseAudioResources();
+        return "cancelled";
+      }
+      this.releaseAudioResources();
+      return "failed";
+    } finally {
+      if (this.activeReader === reader) this.activeReader = null;
+    }
+
+    if (!scheduledAny || !lastNode) {
+      this.releaseAudioResources();
+      return "failed";
+    }
+
+    // Wait for final scheduled PCM buffer to finish playing (or cancel immediately on barge-in)
+    return new Promise((resolve) => {
+      if (this.isStale(token)) {
+        this.releaseAudioResources();
+        resolve("cancelled");
+        return;
+      }
+      let settled = false;
+      const doneWait = (res: "ended" | "cancelled") => {
+        if (settled) return;
+        settled = true;
+        if (this.activePlaybackCancel === cancelWait) this.activePlaybackCancel = null;
+        this.releaseAudioResources();
+        resolve(res);
+      };
+      const cancelWait = () => doneWait("cancelled");
+      this.activePlaybackCancel = cancelWait;
+
+      const remainingMs = Math.max(0, (nextStartTime - ctx.currentTime) * 1000);
+      if (remainingMs <= 12) {
+        doneWait("ended");
+        return;
+      }
+      const prevOnEnded = lastNode!.onended;
+      lastNode!.onended = (ev) => {
+        prevOnEnded?.call(lastNode!, ev);
+        doneWait("ended");
+      };
+    });
+  }
+
   private playAudioBlob(
     blob: Blob,
     token: number,
-  ): Promise<"ended" | "fallback" | "blocked" | "cancelled"> {
+    responseId: string,
+  ): Promise<"ended" | "failed" | "blocked" | "cancelled"> {
     return new Promise((resolve) => {
       if (this.isStale(token)) {
         resolve("cancelled");
         return;
       }
 
-      // Ensure browser speechSynthesis is silent before starting HTMLAudioElement
-      this.cancelBrowserSynth();
       this.assertSingleAudioSource();
 
       const url = URL.createObjectURL(blob);
       this.activeObjectUrl = url;
 
       let settled = false;
-      const done = (result: "ended" | "fallback" | "blocked" | "cancelled") => {
+      const done = (result: "ended" | "failed" | "blocked" | "cancelled") => {
         if (settled) return;
         settled = true;
         if (this.activePlaybackCancel === cancelPending) {
@@ -531,14 +871,19 @@ export class VoicePlaybackController {
         this.activeAudio = audio;
         this.setState("PLAYING");
         this.log("playback_started");
+        if (this.deps.reportPlaybackState) {
+          void this.deps
+            .reportPlaybackState({
+              response_id: responseId,
+              client_id: this.clientId,
+              state: "started",
+            })
+            .catch(() => {});
+        }
 
         audio.onended = () => done("ended");
         audio.onerror = () => {
-          if (this.isStale(token)) {
-            done("cancelled");
-          } else {
-            done("fallback");
-          }
+          done(this.isStale(token) ? "cancelled" : "failed");
         };
 
         Promise.resolve(audio.play()).catch((err: unknown) => {
@@ -547,112 +892,10 @@ export class VoicePlaybackController {
             return;
           }
           const name = err instanceof Error ? err.name : "";
-          if (name === "NotAllowedError") {
-            this.deps.onError?.(
-              "Browser blocked audio autoplay — tap Speak or the orb to play Friday's voice.",
-            );
-            done("blocked");
-            return;
-          }
-          done("fallback");
+          done(name === "NotAllowedError" ? "blocked" : "failed");
         });
       } catch {
-        done("fallback");
-      }
-    });
-  }
-
-  private playBrowserSpeech(
-    spoken: string,
-    opts: PlaybackStartOptions,
-    token: number,
-  ): Promise<void> {
-    return new Promise((resolve) => {
-      if (!this.browserSynthAvailable() || this.isStale(token)) {
-        resolve();
-        return;
-      }
-
-      this.releaseAudioResources();
-      this.assertSingleAudioSource();
-      this.activeProvider = "browser";
-      this.activeVoiceId = opts.selectedBrowserVoiceUri || "browser:default";
-      this.deps.onVoiceMeta?.({ provider: "browser", voiceId: "Browser Fallback Speech" });
-      this.setState("PLAYING");
-      this.log("playback_started");
-
-      const chunks = splitSpeechChunks(spoken);
-      let idx = 0;
-      let settled = false;
-
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        if (this.activePlaybackCancel === done) {
-          this.activePlaybackCancel = null;
-        }
-        if (this.activeWatchdogId !== null) {
-          window.clearTimeout(this.activeWatchdogId);
-          this.activeWatchdogId = null;
-        }
-        this.activeSourceCount = 0;
-        resolve();
-      };
-      this.activePlaybackCancel = done;
-
-      const speakNext = () => {
-        if (this.isStale(token) || idx >= chunks.length) {
-          done();
-          return;
-        }
-        const chunk = chunks[idx];
-        idx += 1;
-
-        try {
-          const utterance = new SpeechSynthesisUtterance(chunk);
-          utterance.lang = opts.lang === "auto" ? "id-ID" : opts.lang;
-          utterance.rate = opts.rate;
-          const chosen = opts.browserVoices?.find(
-            (v) => v.voiceURI === opts.selectedBrowserVoiceUri,
-          );
-          if (chosen) {
-            utterance.voice = chosen;
-          }
-
-          if (this.activeWatchdogId !== null) {
-            window.clearTimeout(this.activeWatchdogId);
-          }
-          this.activeWatchdogId = window.setTimeout(() => {
-            // CRITICAL: cancel browser speechSynthesis on watchdog timeout so it NEVER overlaps the next turn!
-            this.cancelBrowserSynth();
-            done();
-          }, this.deps.browserWatchdogMs ?? 22000);
-
-          utterance.onend = () => {
-            if (this.activeWatchdogId !== null) {
-              window.clearTimeout(this.activeWatchdogId);
-              this.activeWatchdogId = null;
-            }
-            speakNext();
-          };
-          utterance.onerror = () => {
-            if (this.activeWatchdogId !== null) {
-              window.clearTimeout(this.activeWatchdogId);
-              this.activeWatchdogId = null;
-            }
-            done();
-          };
-          window.speechSynthesis.speak(utterance);
-        } catch {
-          done();
-        }
-      };
-
-      try {
-        this.cancelBrowserSynth();
-        speakNext();
-      } catch {
-        done();
+        done("failed");
       }
     });
   }

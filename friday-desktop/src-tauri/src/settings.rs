@@ -511,10 +511,10 @@ fn default_wake_sensitivity() -> f32 {
     0.65
 }
 fn default_voice_id() -> String {
-    "en-US-AvaMultilingualNeural".to_string()
+    "gemini:Aoede".to_string()
 }
 fn default_voice_rate() -> f32 {
-    1.04
+    1.0
 }
 fn default_voice_volume() -> f32 {
     0.92

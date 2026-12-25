@@ -103,8 +103,8 @@ class VoiceDaemonConfig:
     barge_in_enabled: bool = True
     silence_timeout_s: float = 6.5
     listen_timeout_s: float = 24.0
-    voice_id: str = "en-US-EmmaMultilingualNeural"
-    voice_rate: float = 1.04
+    voice_id: str = "gemini:Aoede"
+    voice_rate: float = 1.0
     kws_model_dir: str = str(DEFAULT_KWS_MODEL_DIR)
 
 
@@ -965,12 +965,25 @@ def build_voice_daemon_app(
         rate = float(body.get("rate", daemon.cfg.voice_rate))
         res = await daemon.tts.synthesize(text, voice_id=voice_id, rate=rate)
         if not res.audio_bytes:
-            return JSONResponse({"ok": False, "engine": res.engine}, status_code=503)
+            return JSONResponse(
+                {
+                    "ok": False,
+                    "engine": res.engine,
+                    "provider": "gemini",
+                    "voice_id": "gemini:Aoede",
+                    "fallback_used": False,
+                    "error": res.error or "Gemini Aoede voice service unavailable.",
+                },
+                status_code=503,
+            )
         return Response(
             content=res.audio_bytes,
             media_type=res.media_type,
             headers={
                 "X-TTS-Engine": res.engine,
+                "X-Friday-Voice-Provider": "gemini",
+                "X-Friday-Voice-Id": "gemini:Aoede",
+                "X-Friday-Voice-Fallback": "none",
                 "X-TTS-Elapsed-Ms": str(res.elapsed_ms),
                 "X-TTS-Cached": "1" if res.cached else "0",
             },

@@ -47,7 +47,6 @@ class FakeAudioElement {
   removeAttribute(attr: string): void {
     if (attr === "src") {
       this.src = "";
-      // Simulate real browsers firing error on emptied src if handler wasn't detached!
       this.onerror?.();
     }
   }
@@ -67,23 +66,10 @@ class FakeAudioElement {
   }
 }
 
-class FakeUtterance {
-  text: string;
-  lang = "en-US";
-  rate = 1;
-  voice: unknown = null;
-  onend: (() => void) | null = null;
-  onerror: (() => void) | null = null;
-  constructor(text: string) {
-    this.text = text;
-  }
-}
-
-describe("VoicePlaybackController — single-voice concurrency & lifecycle invariants", () => {
+describe("VoicePlaybackController — Unified Gemini Aoede identity & zero-fallback invariants", () => {
   const createdUrls: string[] = [];
   const revokedUrls: string[] = [];
-  let synthSpoken: FakeUtterance[] = [];
-  let synthCancelCount = 0;
+  let synthSpokenCount = 0;
 
   beforeEach(() => {
     FakeAudioElement.instances = [];
@@ -91,20 +77,16 @@ describe("VoicePlaybackController — single-voice concurrency & lifecycle invar
     FakeAudioElement.maxConcurrentPlaying = 0;
     createdUrls.length = 0;
     revokedUrls.length = 0;
-    synthSpoken = [];
-    synthCancelCount = 0;
+    synthSpokenCount = 0;
 
     vi.stubGlobal("Audio", FakeAudioElement);
-    vi.stubGlobal("SpeechSynthesisUtterance", FakeUtterance);
     Object.defineProperty(window, "speechSynthesis", {
       configurable: true,
       value: {
-        speak: (u: FakeUtterance) => {
-          synthSpoken.push(u);
+        speak: () => {
+          synthSpokenCount += 1;
         },
-        cancel: () => {
-          synthCancelCount += 1;
-        },
+        cancel: () => {},
         getVoices: () => [],
       },
     });
@@ -123,26 +105,31 @@ describe("VoicePlaybackController — single-voice concurrency & lifecycle invar
     vi.unstubAllGlobals();
   });
 
-  const makeBlob = () => new Blob(["fake-audio-bytes"], { type: "audio/mpeg" });
+  const makeBlob = () => new Blob(["RIFFfake-aoede-wav"], { type: "audio/wav" });
 
-  it("1. plays one response cleanly with exact lifecycle and zero resource leaks", async () => {
+  it("1. always requests gemini:Aoede en-GB and completes cleanly with zero resource leaks", async () => {
     const states: string[] = [];
+    const requested: Array<{ voice_id: string; lang: string }> = [];
     const onComplete = vi.fn();
     const ctrl = new VoicePlaybackController({
-      synthesize: async () => ({ blob: makeBlob(), engine: "gemini", voiceId: "gemini:Kore" }),
+      synthesize: async (_text, opts) => {
+        requested.push({ voice_id: opts.voice_id, lang: opts.lang });
+        return { blob: makeBlob(), engine: "gemini", voiceId: "gemini:Aoede" };
+      },
       onStateChange: (s) => states.push(s),
     });
 
     const p = ctrl.playResponse({
-      text: "Hello Bleu, everything is green.",
+      text: "Good evening. Everything is running smoothly.",
       responseId: "resp-1",
       lang: "en-US",
       voiceId: "gemini:Kore",
-      rate: 1.06,
+      rate: 1.0,
       onComplete,
     });
 
     await vi.waitFor(() => expect(FakeAudioElement.instances).toHaveLength(1));
+    expect(requested).toEqual([{ voice_id: "gemini:Aoede", lang: "en-GB" }]);
     expect(ctrl.getState()).toBe("PLAYING");
     expect(FakeAudioElement.maxConcurrentPlaying).toBe(1);
 
@@ -153,13 +140,13 @@ describe("VoicePlaybackController — single-voice concurrency & lifecycle invar
     expect(ctrl.getState()).toBe("IDLE");
     expect(ctrl.getActiveSourceCount()).toBe(0);
     expect(revokedUrls).toEqual(createdUrls);
-    expect(synthSpoken).toHaveLength(0);
+    expect(synthSpokenCount).toBe(0);
     expect(states).toContain("GENERATING");
     expect(states).toContain("PLAYING");
     expect(states).toContain("COMPLETED");
   });
 
-  it("2. two rapid responses supersede cleanly and NEVER overlap or trigger spurious browser fallback", async () => {
+  it("2. two rapid responses supersede cleanly and never overlap", async () => {
     let resolveFirst!: (v: SynthesizedAudioResult) => void;
     let resolveSecond!: (v: SynthesizedAudioResult) => void;
     let callIdx = 0;
@@ -173,153 +160,118 @@ describe("VoicePlaybackController — single-voice concurrency & lifecycle invar
         }),
     });
 
-    const p1 = ctrl.playResponse({
-      text: "First response",
-      responseId: "resp-1",
-      lang: "en-US",
-      voiceId: "gemini:Kore",
-      rate: 1.06,
-    });
-    const p2 = ctrl.playResponse({
-      text: "Second response",
-      responseId: "resp-2",
-      lang: "en-US",
-      voiceId: "gemini:Kore",
-      rate: 1.06,
-    });
+    const p1 = ctrl.playResponse({ text: "First response", responseId: "resp-1" });
+    const p2 = ctrl.playResponse({ text: "Second response", responseId: "resp-2" });
 
-    // Late first response arrives AFTER second response superseded it
-    resolveFirst({ blob: makeBlob(), engine: "gemini", voiceId: "gemini:Kore" });
+    resolveFirst({ blob: makeBlob(), engine: "gemini", voiceId: "gemini:Aoede" });
     await p1;
     expect(FakeAudioElement.instances).toHaveLength(0);
 
-    // Second response arrives and plays exclusively
-    resolveSecond({ blob: makeBlob(), engine: "gemini", voiceId: "gemini:Kore" });
+    resolveSecond({ blob: makeBlob(), engine: "gemini", voiceId: "gemini:Aoede" });
     await vi.waitFor(() => expect(FakeAudioElement.instances).toHaveLength(1));
     FakeAudioElement.instances[0].finishNaturally();
     await p2;
 
     expect(FakeAudioElement.maxConcurrentPlaying).toBe(1);
-    expect(synthSpoken).toHaveLength(0);
+    expect(synthSpokenCount).toBe(0);
   });
 
-  it("3. duplicate responseId events are rejected and never play twice", async () => {
+  it("3. cross-client playback claim denial prevents duplicate speech when Desktop Notch owns responseId", async () => {
     const synthMock = vi.fn(async () => ({
       blob: makeBlob(),
-      engine: "edge" as const,
-      voiceId: "en-US-AvaMultilingualNeural",
+      engine: "gemini" as const,
+      voiceId: "gemini:Aoede",
     }));
-    const ctrl = new VoicePlaybackController({ synthesize: synthMock });
-
-    const p1 = ctrl.playResponse({
-      text: "Hello once",
-      responseId: "dup-resp-42",
-      lang: "auto",
-      voiceId: "en-US-AvaMultilingualNeural",
-      rate: 1.06,
+    const ctrl = new VoicePlaybackController({
+      synthesize: synthMock,
+      claimPlayback: async () => ({
+        granted: false,
+        reason: "already_claimed",
+        owner_surface: "desktop_notch",
+      }),
     });
-    await vi.waitFor(() => expect(FakeAudioElement.instances).toHaveLength(1));
-    FakeAudioElement.instances[0].finishNaturally();
-    await p1;
 
-    // Duplicate SSE done event for the same responseId
     await ctrl.playResponse({
-      text: "Hello once",
-      responseId: "dup-resp-42",
-      lang: "auto",
-      voiceId: "en-US-AvaMultilingualNeural",
-      rate: 1.06,
+      text: "Already spoken on Desktop Notch.",
+      responseId: "shared-resp-99",
     });
 
-    expect(synthMock).toHaveBeenCalledTimes(1);
+    expect(synthMock).not.toHaveBeenCalled();
+    expect(FakeAudioElement.instances).toHaveLength(0);
     expect(
-      ctrl.getDiagnostics().some((d) => d.eventType === "duplicate_playback_rejected"),
+      ctrl.getDiagnostics().some((d) => d.eventType === "playback_claim_denied"),
     ).toBe(true);
   });
 
-  it("4. interrupting active playback detaches onerror so browser SpeechSynthesis NEVER starts on cleanup", async () => {
+  it("4. barge-in interrupt cancels immediately and reports barge_in state", async () => {
+    const reported: string[] = [];
     const ctrl = new VoicePlaybackController({
-      synthesize: async () => ({ blob: makeBlob(), engine: "gemini", voiceId: "gemini:Kore" }),
+      synthesize: async () => ({ blob: makeBlob(), engine: "gemini", voiceId: "gemini:Aoede" }),
+      reportPlaybackState: async (p) => {
+        reported.push(p.state);
+      },
     });
 
-    const p = ctrl.playResponse({
-      text: "Long reply that gets interrupted",
-      responseId: "resp-int",
-      lang: "en-US",
-      voiceId: "gemini:Kore",
-      rate: 1.06,
-    });
+    const p = ctrl.playResponse({ text: "Long reply", responseId: "resp-int" });
     await vi.waitFor(() => expect(FakeAudioElement.instances).toHaveLength(1));
 
-    // User interrupts — removeAttribute("src") in FakeAudioElement would fire onerror if not detached!
     ctrl.interrupt("user_started_speaking");
     await p;
 
     expect(FakeAudioElement.activePlayingCount).toBe(0);
-    expect(synthSpoken).toHaveLength(0);
+    expect(synthSpokenCount).toBe(0);
     expect(ctrl.getState()).toBe("IDLE");
     expect(revokedUrls).toEqual(createdUrls);
+    expect(reported).toContain("barge_in");
   });
 
-  it("5. pins fallback voice for the session so Gemini 429 never flip-flops back and forth", async () => {
-    const requestedVoices: Array<string | undefined> = [];
+  it("5. Gemini TTS failure NEVER falls back to browser speechSynthesis and exposes explicit retry", async () => {
+    let attempt = 0;
+    const errors: Array<{ msg: string; canRetry: boolean }> = [];
     const ctrl = new VoicePlaybackController({
-      synthesize: async (_text, opts) => {
-        requestedVoices.push(opts.voice_id);
-        if (opts.voice_id === "gemini:Kore") {
-          return {
-            blob: makeBlob(),
-            engine: "edge",
-            voiceId: "en-US-AvaMultilingualNeural",
-            fallbackFrom: "gemini:Kore",
-          };
+      synthesize: async () => {
+        attempt += 1;
+        if (attempt === 1) {
+          throw new Error("Friday's Gemini Aoede voice service is temporarily rate-limited.");
         }
-        return {
-          blob: makeBlob(),
-          engine: "edge",
-          voiceId: "en-US-AvaMultilingualNeural",
-        };
+        return { blob: makeBlob(), engine: "gemini", voiceId: "gemini:Aoede" };
       },
+      onError: (msg, canRetry) => errors.push({ msg, canRetry }),
     });
 
-    const p1 = ctrl.playResponse({
-      text: "Turn one",
-      responseId: "t-1",
-      lang: "auto",
-      voiceId: "gemini:Kore",
-      rate: 1.06,
-    });
+    await ctrl.playResponse({ text: "Failure test", responseId: "fail-1" });
+
+    // CRITICAL: zero browser speech synthesis fallback!
+    expect(synthSpokenCount).toBe(0);
+    expect(FakeAudioElement.instances).toHaveLength(0);
+    expect(ctrl.getState()).toBe("IDLE");
+    expect(ctrl.hasRetryableFailure()).toBe(true);
+    expect(errors).toHaveLength(1);
+    expect(errors[0].canRetry).toBe(true);
+    expect(errors[0].msg).toContain("Aoede");
+
+    // Explicit retry succeeds with Gemini Aoede
+    const retryP = ctrl.retryLastFailed();
     await vi.waitFor(() => expect(FakeAudioElement.instances).toHaveLength(1));
     FakeAudioElement.instances[0].finishNaturally();
-    await p1;
+    await retryP;
 
-    // Turn two in the SAME session must stay pinned to Edge Ava instead of re-probing Gemini!
-    const p2 = ctrl.playResponse({
-      text: "Turn two",
-      responseId: "t-2",
-      lang: "auto",
-      voiceId: "gemini:Kore",
-      rate: 1.06,
-    });
-    await vi.waitFor(() => expect(FakeAudioElement.instances).toHaveLength(2));
-    FakeAudioElement.instances[1].finishNaturally();
-    await p2;
-
-    expect(requestedVoices).toEqual(["gemini:Kore", "en-US-AvaMultilingualNeural"]);
+    expect(ctrl.hasRetryableFailure()).toBe(false);
+    expect(synthSpokenCount).toBe(0);
   });
 
   it("6. switching conversations isolates sessions and stops previous audio", async () => {
-    const ctrl = new VoicePlaybackController({
-      synthesize: async () => ({ blob: makeBlob(), engine: "edge", voiceId: "en-US-AvaMultilingualNeural" }),
-    }, "thread-A");
+    const ctrl = new VoicePlaybackController(
+      {
+        synthesize: async () => ({ blob: makeBlob(), engine: "gemini", voiceId: "gemini:Aoede" }),
+      },
+      "thread-A",
+    );
 
     const pA = ctrl.playResponse({
       text: "Thread A speaking",
       responseId: "a-1",
       sessionId: "thread-A",
-      lang: "auto",
-      voiceId: "en-US-AvaMultilingualNeural",
-      rate: 1.06,
     });
     await vi.waitFor(() => expect(FakeAudioElement.instances).toHaveLength(1));
 
@@ -327,9 +279,6 @@ describe("VoicePlaybackController — single-voice concurrency & lifecycle invar
       text: "Thread B speaking",
       responseId: "b-1",
       sessionId: "thread-B",
-      lang: "auto",
-      voiceId: "en-US-AvaMultilingualNeural",
-      rate: 1.06,
     });
     await pA;
     await vi.waitFor(() => expect(FakeAudioElement.instances).toHaveLength(2));
@@ -339,28 +288,5 @@ describe("VoicePlaybackController — single-voice concurrency & lifecycle invar
     FakeAudioElement.instances[1].finishNaturally();
     await pB;
     expect(ctrl.getSessionId()).toBe("thread-B");
-  });
-
-  it("7. primary failure falls back to browser speechSynthesis once and cancels on dispose", async () => {
-    const ctrl = new VoicePlaybackController({
-      synthesize: async () => ({ blob: null }),
-    });
-
-    const p = ctrl.playResponse({
-      text: "Fallback test",
-      responseId: "fb-1",
-      lang: "en-US",
-      voiceId: "gemini:Kore",
-      rate: 1.06,
-    });
-
-    await vi.waitFor(() => expect(synthSpoken).toHaveLength(1));
-    expect(FakeAudioElement.instances).toHaveLength(0);
-
-    ctrl.dispose();
-    await p;
-
-    expect(synthCancelCount).toBeGreaterThanOrEqual(2);
-    expect(ctrl.getActiveSourceCount()).toBe(0);
   });
 });

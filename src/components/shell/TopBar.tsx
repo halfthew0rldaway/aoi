@@ -244,9 +244,10 @@ export function TopBar({
     try {
       const cfg = getSavedVoiceConfig();
       const blob = await nexusApi.synthesizeSpeechBlob(morningBrief.spoken_summary, {
-        lang: cfg.lang === "auto" ? "id-ID" : cfg.lang,
-        voice_id: cfg.voiceId,
+        lang: "en-GB",
+        voice_id: "gemini:Aoede",
         rate: cfg.rate,
+        response_id: `morning-brief-${morningBrief.generated_at || Date.now()}`,
       });
       const url = URL.createObjectURL(blob);
       const audio = new Audio(url);

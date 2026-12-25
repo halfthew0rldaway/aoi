@@ -1342,35 +1342,38 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
               </div>
               <div className="fd-sw-row">
                 <div>
-                  <div className="fd-sw-row-title">Voice</div>
-                  <div className="fd-sw-row-sub">Uses your AOI Bridge voice engine (with offline fallback)</div>
+                  <div className="fd-sw-row-title">Canonical Voice Identity</div>
+                  <div className="fd-sw-row-sub">
+                    Centralized Google Gemini TTS · Aoede · British English (en-GB) · No silent fallback
+                  </div>
                 </div>
-                <select
+                <div
                   className="fd-input"
-                  style={{ width: 195 }}
-                  value={settings.voiceId || "en-US-AvaMultilingualNeural"}
-                  onChange={(e) => patch({ voiceId: e.target.value })}
+                  style={{
+                    width: 195,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "space-between",
+                    fontSize: 11,
+                    opacity: 0.92,
+                  }}
                 >
-                  <option value="en-US-AvaMultilingualNeural">Ava Bilingual (ID/EN)</option>
-                  <option value="en-US-EmmaMultilingualNeural">Emma Conversational</option>
-                  <option value="en-US-AndrewMultilingualNeural">Andrew Bilingual (Male)</option>
-                  <option value="id-ID-GadisNeural">Gadis (Indonesian)</option>
-                  <option value="id-ID-ArdiNeural">Ardi (Indonesian Male)</option>
-                  <option value="gemini:Kore">Gemini Kore (Warm)</option>
-                  <option value="gemini:Aoede">Gemini Aoede (Natural)</option>
-                </select>
+                  <span>Gemini · Aoede</span>
+                  <span style={{ opacity: 0.65, fontFamily: "var(--font-mono)", fontSize: 10 }}>en-GB</span>
+                </div>
               </div>
               <div className="fd-sw-row">
                 <div>
                   <div className="fd-sw-row-title">Recognition language</div>
-                  <div className="fd-sw-row-sub">Supports Indonesian, English, and ID-EN code-switching</div>
+                  <div className="fd-sw-row-sub">Speech recognition hint (voice output stays locked to British English Aoede)</div>
                 </div>
                 <Segmented
-                  value={settings.voiceLang || "auto"}
+                  value={settings.voiceLang || "en-GB"}
                   options={[
+                    { value: "en-GB", label: "UK" },
+                    { value: "en-US", label: "EN" },
                     { value: "auto", label: "Auto" },
                     { value: "id-ID", label: "ID" },
-                    { value: "en-US", label: "EN" },
                   ]}
                   onChange={(v) => patch({ voiceLang: v })}
                 />

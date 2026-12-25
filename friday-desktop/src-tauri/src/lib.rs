@@ -24,8 +24,8 @@ use activity_tracker::{
 };
 use aoi_client::{
     delete_aoi_json, download_aoi_file, fetch_aoi_json, fetch_aoi_tts, post_aoi_json, post_aoi_stt,
-    run_desktop_command_stream, run_reminder_sync_stream, stream_aoi_chat, upload_aoi_bytes,
-    AoiChatAttachment, AoiChatMessage,
+    run_desktop_command_stream, run_reminder_sync_stream, stream_aoi_chat, stream_aoi_tts_pcm,
+    upload_aoi_bytes, AoiChatAttachment, AoiChatMessage,
 };
 use app_identity::AppIdentityMapping;
 use canonical_state::{
@@ -115,6 +115,7 @@ struct AppState {
     local_actions: LocalActionEngine,
     local_stt: LocalSttSupervisor,
     voice_daemon: VoiceDaemonBridge,
+    tts_stream_gen: std::sync::Arc<AtomicU64>,
     network_health: NetworkHealthMonitor,
     overlay: OverlayController,
     clipboard: ClipboardHistory,
@@ -1020,20 +1021,75 @@ async fn aoi_voice_tts(
     lang: Option<String>,
     voice_id: Option<String>,
     rate: Option<f32>,
+    response_id: Option<String>,
+    client_id: Option<String>,
 ) -> Result<String, String> {
-    let (base, token, def_lang, def_voice, def_rate) = {
+    let _ = (lang, voice_id);
+    let (base, token, def_rate) = {
         let cfg = state.settings.lock().unwrap();
         (
             cfg.aoi_base_url.clone(),
             cfg.aoi_bearer_token.clone(),
-            cfg.voice_lang.clone(),
-            cfg.voice_id.clone(),
             cfg.voice_rate,
         )
     };
-    let eff_lang = lang.unwrap_or(def_lang);
-    let eff_voice = voice_id.unwrap_or(def_voice);
-    fetch_aoi_tts(&base, &token, &text, &eff_lang, Some(&eff_voice), rate.unwrap_or(def_rate)).await
+    fetch_aoi_tts(
+        &base,
+        &token,
+        &text,
+        "en-GB",
+        Some("gemini:Aoede"),
+        rate.unwrap_or(def_rate),
+        response_id.as_deref(),
+        client_id.as_deref(),
+    )
+    .await
+}
+
+#[tauri::command]
+async fn aoi_voice_tts_stream(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    stream_id: String,
+    text: String,
+    rate: Option<f32>,
+    response_id: Option<String>,
+    client_id: Option<String>,
+) -> Result<(), String> {
+    let (base, token, def_rate) = {
+        let cfg = state.settings.lock().unwrap();
+        (
+            cfg.aoi_base_url.clone(),
+            cfg.aoi_bearer_token.clone(),
+            cfg.voice_rate,
+        )
+    };
+    let cancel_gen = state.tts_stream_gen.clone();
+    let my_gen = cancel_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let eff_rate = rate.unwrap_or(def_rate);
+    let rid = response_id.unwrap_or_default();
+    let cid = client_id.unwrap_or_else(|| "desktop-notch".to_string());
+    tauri::async_runtime::spawn(async move {
+        let _ = stream_aoi_tts_pcm(
+            app,
+            base,
+            token,
+            stream_id,
+            text,
+            eff_rate,
+            rid,
+            cid,
+            cancel_gen,
+            my_gen,
+        )
+        .await;
+    });
+    Ok(())
+}
+
+#[tauri::command]
+fn aoi_voice_tts_cancel(state: State<'_, AppState>) {
+    state.tts_stream_gen.fetch_add(1, Ordering::SeqCst);
 }
 
 #[tauri::command]
@@ -1437,10 +1493,27 @@ async fn voice_daemon_tts(
     voice_id: Option<String>,
     rate: Option<f32>,
 ) -> Result<String, String> {
-    state
-        .voice_daemon
-        .tts_data_url(&text, voice_id.as_deref(), rate)
-        .await
+    // Unified Voice Identity: route all TTS strictly through canonical AOI Gemini Aoede service
+    let _ = voice_id;
+    let (base, token, def_rate) = {
+        let cfg = state.settings.lock().unwrap();
+        (
+            cfg.aoi_base_url.clone(),
+            cfg.aoi_bearer_token.clone(),
+            cfg.voice_rate,
+        )
+    };
+    fetch_aoi_tts(
+        &base,
+        &token,
+        &text,
+        "en-GB",
+        Some("gemini:Aoede"),
+        rate.unwrap_or(def_rate),
+        None,
+        Some("desktop-daemon"),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -1947,6 +2020,7 @@ pub fn run() {
             local_actions: LocalActionEngine::new(),
             local_stt: LocalSttSupervisor::new(),
             voice_daemon: VoiceDaemonBridge::new(),
+            tts_stream_gen: std::sync::Arc::new(AtomicU64::new(0)),
             network_health: NetworkHealthMonitor::new(),
             overlay: OverlayController::new(),
             clipboard: ClipboardHistory::new(initial_settings.clipboard_remember_restart),
@@ -3003,6 +3077,8 @@ pub fn run() {
             local_lock_pc,
             local_take_screenshot,
             aoi_voice_tts,
+            aoi_voice_tts_stream,
+            aoi_voice_tts_cancel,
             aoi_voice_stt,
             get_overlay_state,
             set_game_mode_manual,

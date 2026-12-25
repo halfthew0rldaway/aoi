@@ -3839,6 +3839,23 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
                     {voiceSnap.audioWarning}
                   </p>
                 )}
+                {voiceSnap.ttsError && (
+                  <div className="fd-row-gap" style={{ justifyContent: "space-between", gap: 6, marginTop: 4 }}>
+                    <p className="fd-muted" style={{ fontSize: 9.5, color: "#fbbf24" }}>
+                      {voiceSnap.ttsError}
+                    </p>
+                    {voiceSnap.canRetryTts && (
+                      <button
+                        type="button"
+                        className="fd-action-step-chip pending"
+                        style={{ cursor: "pointer", flexShrink: 0 }}
+                        onClick={() => voiceCtrlRef.current?.retryLastSpeech()}
+                      >
+                        Retry voice
+                      </button>
+                    )}
+                  </div>
+                )}
                 {settings.voiceDiagnostics && voiceSnap.diagnostics && (
                   <p className="fd-muted" style={{ fontSize: 9, marginTop: 2 }}>
                     {voiceSnap.diagnostics.deviceLabel.slice(0, 22)} · {voiceSnap.diagnostics.rmsDb}dB · SNR{" "}

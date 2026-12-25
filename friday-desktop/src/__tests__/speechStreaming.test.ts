@@ -143,6 +143,8 @@ describe("Phase E: Streaming Playback Ordering, Fallback, Six-Clock & Cancellati
 
     vi.spyOn(desktopBridge, "listenChatStream").mockResolvedValue(() => {});
     vi.spyOn(desktopBridge, "localListApps").mockResolvedValue([]);
+    vi.spyOn(desktopBridge, "aoiPost").mockResolvedValue({ ok: true, granted: true });
+    vi.spyOn(desktopBridge, "aoiVoiceTtsCancel").mockResolvedValue(false);
   });
 
   afterEach(() => {
@@ -150,7 +152,7 @@ describe("Phase E: Streaming Playback Ordering, Fallback, Six-Clock & Cancellati
     vi.restoreAllMocks();
   });
 
-  it("preserves strict playback order even when chunk 2 resolves before chunk 1, and marks firstSpokenResponse ONLY on audio.onplaying", async () => {
+  it("preserves strict playback order with Gemini Aoede and marks firstSpokenResponse ONLY on audio.onplaying", async () => {
     let resolveChunk1!: (v: string) => void;
     let resolveChunk2!: (v: string) => void;
     const p1 = new Promise<string>((r) => {
@@ -171,64 +173,60 @@ describe("Phase E: Streaming Playback Ordering, Fallback, Six-Clock & Cancellati
     (ctrl as unknown as { pendingClockRoute: string | null }).pendingClockRoute = "llm_planner";
 
     // Queue two sentences in order
-    (ctrl as unknown as { enqueueSpeak: (s: string, g: number) => void }).enqueueSpeak("Kalimat pertama.", 0);
-    (ctrl as unknown as { enqueueSpeak: (s: string, g: number) => void }).enqueueSpeak("Kalimat kedua.", 0);
-    expect(ttsSpy).toHaveBeenCalledTimes(2);
+    (ctrl as unknown as { enqueueSpeak: (s: string, g: number) => void }).enqueueSpeak("First sentence.", 0);
+    (ctrl as unknown as { enqueueSpeak: (s: string, g: number) => void }).enqueueSpeak("Second sentence.", 0);
+    await new Promise((r) => setTimeout(r, 15));
+    expect(ttsSpy).toHaveBeenCalledTimes(1);
+    expect(ttsSpy.mock.calls[0]?.[1]).toBe("en-GB");
+    expect(ttsSpy.mock.calls[0]?.[2]).toBe("gemini:Aoede");
 
     // Before audio actually starts playing, firstSpokenResponse MUST still be null
     expect(clock.computeClocks().feedbackSpokenMs).toBeNull();
     expect(clock.computeClocks().ttsFirstAudibleMs).toBeNull();
 
-    // Chunk 2 arrives BEFORE Chunk 1 — playback must still wait for Chunk 1!
-    resolveChunk2("data:audio/mpeg;base64,CHUNK2");
-    await Promise.resolve();
-    expect(FakeAudio.instances.length).toBe(0);
-
-    // Now Chunk 1 arrives -> Audio #1 plays first
-    resolveChunk1("data:audio/mpeg;base64,CHUNK1");
-    await new Promise((r) => setTimeout(r, 10));
+    // Chunk 1 arrives -> Audio #1 plays first
+    resolveChunk1("data:audio/wav;base64,CHUNK1");
+    await new Promise((r) => setTimeout(r, 15));
     expect(FakeAudio.instances.length).toBe(1);
     expect(FakeAudio.instances[0].src).toContain("CHUNK1");
-    // Still null until onplaying fires
     expect(clock.computeClocks().feedbackSpokenMs).toBeNull();
 
     FakeAudio.instances[0].triggerPlaying();
     expect(clock.computeClocks().feedbackSpokenMs).not.toBeNull();
     expect(clock.computeClocks().ttsFirstAudibleMs).not.toBeNull();
 
-    // Chunk 1 ends -> Chunk 2 plays next in strict order
+    // Chunk 1 ends -> Chunk 2 requested and played next in strict order
     FakeAudio.instances[0].triggerEnded();
-    await new Promise((r) => setTimeout(r, 10));
+    resolveChunk2("data:audio/wav;base64,CHUNK2");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(ttsSpy).toHaveBeenCalledTimes(2);
     expect(FakeAudio.instances.length).toBe(2);
     expect(FakeAudio.instances[1].src).toContain("CHUNK2");
     FakeAudio.instances[1].triggerPlaying();
     FakeAudio.instances[1].triggerEnded();
-    await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => setTimeout(r, 15));
 
-    // Turn summary recorded with privacy invariant (no transcript/audio)
+    // Turn summary recorded with Gemini provider and privacy invariant (no transcript/audio)
     const summaries = voiceClockStore.list();
     expect(summaries.length).toBe(1);
-    expect(summaries[0].ttsProvider).toBe("edge");
+    expect(summaries[0].ttsProvider).toBe("gemini");
     expect(summaries[0].clocks.feedbackSpokenMs).not.toBeNull();
     expect(summaries[0].clocks.maxChunkGapMs).not.toBeNull();
-    expect(JSON.stringify(summaries[0])).not.toContain("Kalimat pertama");
+    expect(JSON.stringify(summaries[0])).not.toContain("First sentence");
   });
 
-  it("falls back cleanly to browser speechSynthesis when Edge-TTS fails", async () => {
-    vi.spyOn(desktopBridge, "aoiVoiceTts").mockRejectedValueOnce(new Error("network offline"));
+  it("NEVER falls back to browser speechSynthesis when Gemini TTS fails, and exposes explicit retry", async () => {
+    vi.spyOn(desktopBridge, "aoiVoiceTts").mockRejectedValueOnce(new Error("Gemini Aoede unavailable"));
     const ctrl = new FridayVoiceController(BASE_SETTINGS);
-    const clock = new VoiceTurnClock("turn-fallback");
-    clock.mark("speechEnd", 10);
-    (ctrl as unknown as { turnClock: VoiceTurnClock | null; pendingClockRoute: string | null }).turnClock = clock;
-    (ctrl as unknown as { pendingClockRoute: string | null }).pendingClockRoute = "native_local";
 
     (ctrl as unknown as { enqueueSpeak: (s: string, g: number) => void }).enqueueSpeak("Volume set to 40 percent.", 0);
-    await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 25));
 
-    expect(spokenFallbackTexts).toEqual(["Volume set to 40 percent."]);
-    const summaries = voiceClockStore.list();
-    expect(summaries[0]?.ttsProvider).toBe("browser_speech");
-    expect(summaries[0]?.clocks.feedbackSpokenMs).not.toBeNull();
+    // Strict zero-fallback guarantee: browser speechSynthesis MUST remain completely silent
+    expect(spokenFallbackTexts).toEqual([]);
+    expect(FakeAudio.instances.length).toBe(0);
+    expect(ctrl.getSnapshot().canRetryTts).toBe(true);
+    expect(ctrl.getSnapshot().ttsError).toContain("Aoede");
   });
 
   it("stops audio immediately on emergencyCancel, blocks late TTS chunks, and is idempotent", async () => {
@@ -236,8 +234,9 @@ describe("Phase E: Streaming Playback Ordering, Fallback, Six-Clock & Cancellati
     const latePromise = new Promise<string>((r) => {
       resolveLate = r;
     });
+    const cancelSpy = vi.spyOn(desktopBridge, "aoiVoiceTtsCancel").mockResolvedValue(false);
     vi.spyOn(desktopBridge, "aoiVoiceTts")
-      .mockResolvedValueOnce("data:audio/mpeg;base64,ACTIVE")
+      .mockResolvedValueOnce("data:audio/wav;base64,ACTIVE")
       .mockReturnValueOnce(latePromise);
 
     const ctrl = new FridayVoiceController(BASE_SETTINGS);
@@ -245,9 +244,9 @@ describe("Phase E: Streaming Playback Ordering, Fallback, Six-Clock & Cancellati
     clock.mark("speechEnd", 10);
     (ctrl as unknown as { turnClock: VoiceTurnClock | null }).turnClock = clock;
 
-    (ctrl as unknown as { enqueueSpeak: (s: string, g: number) => void }).enqueueSpeak("Kalimat aktif.", 0);
-    (ctrl as unknown as { enqueueSpeak: (s: string, g: number) => void }).enqueueSpeak("Kalimat telat.", 0);
-    await new Promise((r) => setTimeout(r, 15));
+    (ctrl as unknown as { enqueueSpeak: (s: string, g: number) => void }).enqueueSpeak("Active sentence.", 0);
+    (ctrl as unknown as { enqueueSpeak: (s: string, g: number) => void }).enqueueSpeak("Late sentence.", 0);
+    await new Promise((r) => setTimeout(r, 20));
     expect(FakeAudio.instances.length).toBe(1);
     FakeAudio.instances[0].triggerPlaying();
 
@@ -256,10 +255,10 @@ describe("Phase E: Streaming Playback Ordering, Fallback, Six-Clock & Cancellati
     expect(cancelled).toBe(true);
     expect(FakeAudio.instances[0].paused).toBe(true);
     expect(FakeAudio.instances[0].src).toBe("");
-    expect(speechCancelCount).toBeGreaterThanOrEqual(1);
+    expect(cancelSpy).toHaveBeenCalled();
 
     // Late TTS response arrives AFTER cancellation -> must NOT create or play a new Audio element
-    resolveLate("data:audio/mpeg;base64,LATE_STALE");
+    resolveLate("data:audio/wav;base64,LATE_STALE");
     await new Promise((r) => setTimeout(r, 20));
     expect(FakeAudio.instances.length).toBe(1);
 
@@ -275,12 +274,12 @@ describe("Phase E: Streaming Playback Ordering, Fallback, Six-Clock & Cancellati
 
   it("prevents overlapping playback when a new turn interrupts active TTS", async () => {
     vi.spyOn(desktopBridge, "aoiVoiceTts")
-      .mockResolvedValueOnce("data:audio/mpeg;base64,OLD_TURN")
-      .mockResolvedValueOnce("data:audio/mpeg;base64,NEW_TURN");
+      .mockResolvedValueOnce("data:audio/wav;base64,OLD_TURN")
+      .mockResolvedValueOnce("data:audio/wav;base64,NEW_TURN");
 
     const ctrl = new FridayVoiceController(BASE_SETTINGS);
-    (ctrl as unknown as { enqueueSpeak: (s: string, g: number) => void }).enqueueSpeak("Turn lama.", 0);
-    await new Promise((r) => setTimeout(r, 15));
+    (ctrl as unknown as { enqueueSpeak: (s: string, g: number) => void }).enqueueSpeak("Old turn.", 0);
+    await new Promise((r) => setTimeout(r, 20));
     expect(FakeAudio.instances.length).toBe(1);
     FakeAudio.instances[0].triggerPlaying();
 
@@ -288,8 +287,8 @@ describe("Phase E: Streaming Playback Ordering, Fallback, Six-Clock & Cancellati
     ctrl.interrupt(false);
     expect(FakeAudio.instances[0].paused).toBe(true);
 
-    (ctrl as unknown as { enqueueSpeak: (s: string, g: number) => void }).enqueueSpeak("Turn baru.", 1);
-    await new Promise((r) => setTimeout(r, 15));
+    (ctrl as unknown as { enqueueSpeak: (s: string, g: number) => void }).enqueueSpeak("New turn.", 1);
+    await new Promise((r) => setTimeout(r, 20));
     expect(FakeAudio.instances.length).toBe(2);
     expect(FakeAudio.instances[1].src).toContain("NEW_TURN");
     expect(FakeAudio.instances[1].paused).toBe(false);
