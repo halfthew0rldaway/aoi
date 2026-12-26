@@ -101,6 +101,124 @@ def probe_playwright_status() -> dict[str, Any]:
     }
 
 
+class PlaywrightSession:
+    """Scoped, reusable Chrome browser session for multi-page workflows (no permanent daemon).
+
+    Every page opened through this session installs the SSRF `page.route` guard so redirects
+    and subresource requests to loopback/private/link-local hosts are aborted before connecting.
+    """
+
+    def __init__(self, *, headless: bool = True, timeout_ms: int = 15000) -> None:
+        self._headless = headless
+        self._timeout_ms = timeout_ms
+        self._pw_cm: Any = None
+        self._browser: Any = None
+        self._owns_browser = True
+        self._adapter = "playwright_chrome"
+
+    async def __aenter__(self) -> "PlaywrightSession":
+        from playwright.async_api import async_playwright
+
+        status = probe_playwright_status()
+        if not status["playwright_installed"]:
+            raise RuntimeError("Playwright package is not installed in this environment.")
+        self._pw_cm = async_playwright()
+        p = await self._pw_cm.__aenter__()
+        cdp_url = (os.getenv("PLAYWRIGHT_CDP_URL") or "").strip()
+        if cdp_url:
+            self._browser = await p.chromium.connect_over_cdp(cdp_url, timeout=self._timeout_ms)
+            self._owns_browser = False
+            self._adapter = "playwright_cdp"
+        elif status["system_chrome_found"]:
+            self._browser = await p.chromium.launch(channel="chrome", headless=self._headless)
+            self._owns_browser = True
+            self._adapter = "playwright_chrome"
+        else:
+            self._browser = await p.chromium.launch(headless=self._headless)
+            self._owns_browser = True
+            self._adapter = "playwright_chromium"
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        if self._browser is not None and self._owns_browser:
+            try:
+                await self._browser.close()
+            except Exception:
+                pass
+        if self._pw_cm is not None:
+            try:
+                await self._pw_cm.__aexit__(None, None, None)
+            except Exception:
+                pass
+
+    async def navigate_and_extract(self, url: str, *, max_chars: int = 3000) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        safe, reason_or_url = _is_safe_http_url(url)
+        if not safe:
+            return {
+                "ok": False,
+                "adapter": self._adapter,
+                "status": "blocked_ssrf",
+                "error": reason_or_url,
+                "duration_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+            }
+        ctx = await self._browser.new_context()
+        page = await ctx.new_page()
+        blocked_redirect: list[str] = []
+        try:
+            async def _ssrf_route_guard(route: Any) -> None:
+                req_url = str(route.request.url or "")
+                if route.request.is_navigation_request() or req_url.startswith(
+                    ("http://", "https://", "file://", "ftp://")
+                ):
+                    ok_u, why = _is_safe_http_url(req_url)
+                    if not ok_u:
+                        if route.request.is_navigation_request():
+                            blocked_redirect.append(f"{req_url}: {why}")
+                        await route.abort("blockedbyclient")
+                        return
+                await route.continue_()
+
+            await page.route("**/*", _ssrf_route_guard)
+            await page.goto(reason_or_url, wait_until="domcontentloaded", timeout=self._timeout_ms)
+            final_url = page.url
+            final_ok, final_why = _is_safe_http_url(final_url)
+            if blocked_redirect or not final_ok:
+                return {
+                    "ok": False,
+                    "adapter": self._adapter,
+                    "status": "blocked_ssrf_redirect",
+                    "error": blocked_redirect[0] if blocked_redirect else final_why,
+                    "duration_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+                }
+            title = await page.title()
+            body_text = await page.evaluate(
+                "() => (document.body?.innerText || '').replace(/\\s+/g, ' ').trim()"
+            )
+            links = await page.evaluate(
+                "() => Array.from(document.querySelectorAll('a[href]')).slice(0, 12).map(a => ({text: (a.innerText||'').trim().slice(0,80), href: a.href}))"
+            )
+            return {
+                "ok": True,
+                "adapter": self._adapter,
+                "status": "verified",
+                "url": final_url,
+                "title": title,
+                "content_preview": str(body_text or "")[:max_chars],
+                "links": links,
+                "duration_ms": round((time.perf_counter() - t0) * 1000.0, 1),
+            }
+        finally:
+            try:
+                await page.close()
+            except Exception:
+                pass
+            try:
+                await ctx.close()
+            except Exception:
+                pass
+
+
 async def navigate_and_extract(
     url: str,
     *,
@@ -133,79 +251,9 @@ async def navigate_and_extract(
             "duration_ms": round((time.perf_counter() - t0) * 1000.0, 1),
         }
 
-    from playwright.async_api import async_playwright
-
-    cdp_url = (os.getenv("PLAYWRIGHT_CDP_URL") or "").strip()
     try:
-        async with async_playwright() as p:
-            owns_browser = True
-            if cdp_url:
-                browser = await p.chromium.connect_over_cdp(cdp_url, timeout=timeout_ms)
-                owns_browser = False
-                context = browser.contexts[0] if browser.contexts else await browser.new_context()
-                page = await context.new_page()
-            elif status["system_chrome_found"]:
-                browser = await p.chromium.launch(channel="chrome", headless=headless)
-                context = await browser.new_context()
-                page = await context.new_page()
-            else:
-                browser = await p.chromium.launch(headless=headless)
-                context = await browser.new_context()
-                page = await context.new_page()
-
-            try:
-                blocked_redirect: list[str] = []
-
-                async def _ssrf_route_guard(route: Any) -> None:
-                    req_url = str(route.request.url or "")
-                    if route.request.is_navigation_request() or req_url.startswith(("http://", "https://", "file://", "ftp://")):
-                        ok_u, why = _is_safe_http_url(req_url)
-                        if not ok_u:
-                            if route.request.is_navigation_request():
-                                blocked_redirect.append(f"{req_url}: {why}")
-                            await route.abort("blockedbyclient")
-                            return
-                    await route.continue_()
-
-                await page.route("**/*", _ssrf_route_guard)
-                await page.goto(reason_or_url, wait_until="domcontentloaded", timeout=timeout_ms)
-                final_url = page.url
-                final_ok, final_why = _is_safe_http_url(final_url)
-                if blocked_redirect or not final_ok:
-                    return {
-                        "ok": False,
-                        "adapter": "playwright",
-                        "status": "blocked_ssrf_redirect",
-                        "error": blocked_redirect[0] if blocked_redirect else final_why,
-                        "duration_ms": round((time.perf_counter() - t0) * 1000.0, 1),
-                    }
-                title = await page.title()
-                body_text = await page.evaluate(
-                    "() => (document.body?.innerText || '').replace(/\\s+/g, ' ').trim()"
-                )
-                links = await page.evaluate(
-                    "() => Array.from(document.querySelectorAll('a[href]')).slice(0, 12).map(a => ({text: (a.innerText||'').trim().slice(0,80), href: a.href}))"
-                )
-                return {
-                    "ok": True,
-                    "adapter": "playwright_cdp" if cdp_url else "playwright_chrome",
-                    "status": "verified",
-                    "url": final_url,
-                    "title": title,
-                    "content_preview": str(body_text or "")[:max_chars],
-                    "links": links,
-                    "duration_ms": round((time.perf_counter() - t0) * 1000.0, 1),
-                }
-            finally:
-                try:
-                    await page.close()
-                except Exception:
-                    pass
-                if owns_browser:
-                    try:
-                        await browser.close()
-                    except Exception:
-                        pass
+        async with PlaywrightSession(headless=headless, timeout_ms=timeout_ms) as session:
+            return await session.navigate_and_extract(reason_or_url, max_chars=max_chars)
     except Exception as exc:
         return {
             "ok": False,
