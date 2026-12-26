@@ -22,7 +22,14 @@ import {
   type StoredNotification,
 } from "../lib/notificationBus";
 import { resolveSourceAppIcons } from "../lib/sourceAppIcon";
-import { parseWeatherInspectResponse, type ParsedWeatherBrief } from "../lib/weatherFormat";
+import type { ParsedWeatherBrief } from "../lib/weatherFormat";
+import {
+  normalizeWeatherLocations,
+  resolveActiveWeatherLocation,
+  safeWeatherQueryLabel,
+  weatherCacheKeyForLocation,
+} from "../lib/weatherLocations";
+import { fetchWeatherForSavedLocation } from "../lib/weatherService";
 import { playFridaySfx, soundManager } from "../lib/sfx";
 import { getLocalDateKey } from "../lib/greetingMachine";
 import {
@@ -285,79 +292,162 @@ export function MiniApps({
     };
   }, [activeTab, settings.widgetLeft, settings.widgetRight]);
 
-  // ── 3. Weather (Persistent SWR + Location-Scoped Invalidation) ───────────
-  const weatherCacheKey = `weather:${settings.weatherLocation.trim().toLowerCase() || "default"}`;
-  const [weatherData, setWeatherData] = React.useState<ParsedWeatherBrief | null>(
-    () => notchDataCache.get<ParsedWeatherBrief>(weatherCacheKey),
+  // ── 3. Weather (Multi-Location Single Source of Truth + Coordinate SWR) ───
+  const weatherLocations = React.useMemo(
+    () => normalizeWeatherLocations(settings.weatherLocations),
+    [settings.weatherLocations],
+  );
+  const rememberLastWeather = settings.weatherRememberLastSelection !== false;
+  const [sessionWeatherLocId, setSessionWeatherLocId] = React.useState<string | null>(null);
+
+  // When Weather tab closes and "Remember last" is OFF, reset session override back to Primary default
+  React.useEffect(() => {
+    if (activeTab !== "weather" && !rememberLastWeather && sessionWeatherLocId !== null) {
+      setSessionWeatherLocId(null);
+    }
+  }, [activeTab, rememberLastWeather, sessionWeatherLocId]);
+
+  const activeWeatherLocation = React.useMemo(
+    () => resolveActiveWeatherLocation(settings, sessionWeatherLocId),
+    [settings, sessionWeatherLocId],
   );
 
+  const weatherCacheKey = React.useMemo(
+    () => weatherCacheKeyForLocation(activeWeatherLocation),
+    [activeWeatherLocation],
+  );
+
+  const [weatherData, setWeatherData] = React.useState<ParsedWeatherBrief | null>(() => {
+    const c = notchDataCache.get<ParsedWeatherBrief>(weatherCacheKey);
+    return c && (!c.locationId || c.locationId === activeWeatherLocation.id) ? c : null;
+  });
+  const [weatherLoading, setWeatherLoading] = React.useState(false);
+  const [weatherError, setWeatherError] = React.useState<string | null>(null);
+  const weatherReqSeqRef = React.useRef(0);
+
+  // Immediately hydrate cached data for the newly selected location or clear to prevent stale location bleed!
   React.useEffect(() => {
     const cached = notchDataCache.get<ParsedWeatherBrief>(weatherCacheKey);
-    if (cached) setWeatherData(cached);
+    if (cached && (!cached.locationId || cached.locationId === activeWeatherLocation.id)) {
+      setWeatherData(cached);
+    } else {
+      setWeatherData(null);
+    }
+    setWeatherError(null);
     return notchDataCache.subscribe(weatherCacheKey, (entry) => {
-      if (entry?.value) setWeatherData(entry.value as ParsedWeatherBrief);
+      const val = entry?.value as ParsedWeatherBrief | undefined;
+      if (val && (!val.locationId || val.locationId === activeWeatherLocation.id)) {
+        setWeatherData(entry?.stale && entry?.error ? { ...val, stale: true } : val);
+      }
     });
-  }, [weatherCacheKey]);
+  }, [weatherCacheKey, activeWeatherLocation.id]);
+
+  const cachedTempsById = React.useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const loc of weatherLocations) {
+      const entry = notchDataCache.get<ParsedWeatherBrief>(weatherCacheKeyForLocation(loc));
+      if (entry && entry.temp !== undefined) {
+        map[loc.id] = entry.temp;
+      }
+    }
+    if (weatherData && weatherData.temp !== undefined && weatherData.locationId) {
+      map[weatherData.locationId] = weatherData.temp;
+    }
+    return map;
+  }, [weatherLocations, weatherData]);
 
   const fetchWeather = React.useCallback(
     (force = false) => {
+      const locSnap = activeWeatherLocation;
+      const cacheKey = weatherCacheKey;
+      const reqSeq = ++weatherReqSeqRef.current;
+      setWeatherLoading(true);
+      setWeatherError(null);
       void notchDataCache
         .fetch(
-          weatherCacheKey,
-          async () => {
-            const res = await desktopBridge.aoiGet<Record<string, unknown>>(
-              `/api/weather/inspect?location=${encodeURIComponent(settings.weatherLocation)}`,
-            );
-            let nextWeather = parseWeatherInspectResponse(res, settings.weatherLocation);
-            if (nextWeather.daily.length < 5) {
-              const loc = (res?.location && typeof res.location === "object"
-                ? res.location
-                : {}) as Record<string, unknown>;
-              const lat = typeof loc.latitude === "number" ? loc.latitude : Number(loc.latitude);
-              const lon = typeof loc.longitude === "number" ? loc.longitude : Number(loc.longitude);
-              if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) {
-                const enriched = await desktopBridge.fetchOpenMeteoDaily(lat, lon);
-                if (enriched.ok && enriched.daily.length >= 3) {
-                  nextWeather = parseWeatherInspectResponse(
-                    { ...res, daily: enriched.daily },
-                    settings.weatherLocation,
-                  );
-                }
-              }
-            }
-            return nextWeather;
-          },
+          cacheKey,
+          () =>
+            fetchWeatherForSavedLocation(locSnap, {
+              aoiBaseUrl: settings.aoiBaseUrl,
+              force,
+            }),
           {
             ...NOTCH_CACHE_POLICIES.weather,
-            scope: settings.weatherLocation.trim().toLowerCase(),
+            scope: locSnap.id,
             force,
             validate: (w) => Boolean(w && (w.temp !== undefined || w.hourly.length > 0 || w.daily.length > 0)),
           },
         )
         .then(({ value, stale, error }) => {
+          if (reqSeq !== weatherReqSeqRef.current) return;
+          setWeatherLoading(false);
           if (value) {
             setWeatherData(stale && error ? { ...value, stale: true } : value);
+            setWeatherError(error ? String(error) : null);
           } else if (error) {
-            setWeatherData((prev) =>
-              prev ?? {
-                loc: settings.weatherLocation,
-                summary: "Offline",
-                icon: "cloudy",
-                hourly: [],
-                daily: [],
-                offline: true,
-              },
-            );
+            setWeatherError(String(error));
+            setWeatherData(null);
           }
         });
     },
-    [settings.weatherLocation, weatherCacheKey],
+    [activeWeatherLocation, weatherCacheKey, settings.aoiBaseUrl],
   );
 
   React.useEffect(() => {
     if (activeTab !== "weather") return;
-    return runAfterSettle(() => fetchWeather(false), 280);
+    return runAfterSettle(() => fetchWeather(false), 180);
   }, [activeTab, fetchWeather]);
+
+  const handleSelectWeatherLocation = React.useCallback(
+    (locationId: string) => {
+      const target = weatherLocations.find((l) => l.id === locationId);
+      if (!target) return;
+      setSessionWeatherLocId(target.id);
+      if (rememberLastWeather) {
+        onUpdateSettings({
+          ...settings,
+          weatherLocations,
+          weatherSelectedLocationId: target.id,
+          weatherLocation: safeWeatherQueryLabel(target),
+        });
+      }
+    },
+    [weatherLocations, rememberLastWeather, onUpdateSettings, settings],
+  );
+
+  const handleSaveWeatherLocations = React.useCallback(
+    (nextLocations: import("../types").SavedWeatherLocation[], selectId?: string) => {
+      const normalized = normalizeWeatherLocations(nextLocations);
+      const primary = normalized.find((l) => l.isPrimary) ?? normalized[0];
+      const nextSelectedId =
+        selectId && normalized.some((l) => l.id === selectId)
+          ? selectId
+          : sessionWeatherLocId && normalized.some((l) => l.id === sessionWeatherLocId)
+            ? sessionWeatherLocId
+            : primary.id;
+      const nextActive = normalized.find((l) => l.id === nextSelectedId) ?? primary;
+      setSessionWeatherLocId(nextSelectedId);
+      onUpdateSettings({
+        ...settings,
+        weatherLocations: normalized,
+        weatherSelectedLocationId: rememberLastWeather ? nextSelectedId : "",
+        weatherLocation: safeWeatherQueryLabel(nextActive),
+      });
+    },
+    [onUpdateSettings, settings, sessionWeatherLocId, rememberLastWeather],
+  );
+
+  const handleToggleRememberLastWeather = React.useCallback(
+    (remember: boolean) => {
+      onUpdateSettings({
+        ...settings,
+        weatherLocations,
+        weatherRememberLastSelection: remember,
+        weatherSelectedLocationId: remember ? activeWeatherLocation.id : "",
+      });
+    },
+    [onUpdateSettings, settings, weatherLocations, activeWeatherLocation.id],
+  );
 
   // ── 4. TodoList ↔ AOI PocketDock Live Sync (Persistent SWR + Optimistic) ─
   const [todos, setTodos] = React.useState<LocalTodo[]>(() => {
@@ -922,14 +1012,23 @@ export function MiniApps({
     );
   }
 
-  // ── RENDER: Glance-Inspired 3-Column Weather Briefing ─────────────────────
+  // ── RENDER: Personalized Multi-Location Weather Dashboard ────────────────
   if (activeTab === "weather") {
     return (
       <GlanceWeatherCard
         data={weatherData}
-        fallbackLocation={settings.weatherLocation}
+        locations={weatherLocations}
+        activeLocation={activeWeatherLocation}
+        rememberLastSelection={rememberLastWeather}
+        cachedTempsById={cachedTempsById}
+        loading={weatherLoading}
+        errorText={weatherError}
+        aoiBaseUrl={settings.aoiBaseUrl}
         reducedMotion={Boolean(settings.reducedMotion)}
         onRefresh={() => fetchWeather(true)}
+        onSelectLocation={handleSelectWeatherLocation}
+        onSaveLocations={handleSaveWeatherLocations}
+        onToggleRememberLast={handleToggleRememberLastWeather}
       />
     );
   }

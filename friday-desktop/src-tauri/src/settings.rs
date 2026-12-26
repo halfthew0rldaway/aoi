@@ -4,6 +4,51 @@ use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SavedWeatherLocation {
+    pub id: String,
+    pub label: String,
+    pub subtitle: String,
+    #[serde(default)]
+    pub address: String,
+    pub latitude: f64,
+    pub longitude: f64,
+    #[serde(default)]
+    pub timezone: Option<String>,
+    #[serde(default)]
+    pub is_primary: bool,
+    #[serde(default)]
+    pub is_sensitive: bool,
+}
+
+pub fn default_weather_locations() -> Vec<SavedWeatherLocation> {
+    vec![
+        SavedWeatherLocation {
+            id: "home".to_string(),
+            label: "Home".to_string(),
+            subtitle: "Cikarang Utara".to_string(),
+            address: "Perum BCL Blok A34 No. 28, Pandawa 7, Cikarang Utara, Indonesia".to_string(),
+            latitude: -6.2640,
+            longitude: 107.1858,
+            timezone: Some("Asia/Jakarta".to_string()),
+            is_primary: true,
+            is_sensitive: true,
+        },
+        SavedWeatherLocation {
+            id: "workplace".to_string(),
+            label: "Workplace".to_string(),
+            subtitle: "Pekayon Jaya, Bekasi Selatan".to_string(),
+            address: "Pekayon Jaya, Bekasi Selatan, Indonesia".to_string(),
+            latitude: -6.2650,
+            longitude: 106.9790,
+            timezone: Some("Asia/Jakarta".to_string()),
+            is_primary: false,
+            is_sensitive: false,
+        },
+    ]
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DesktopPermissions {
     pub media_sessions: bool,
     pub active_window_metadata: bool,
@@ -84,6 +129,12 @@ pub struct DesktopSettings {
     pub sound_media: bool,
     pub reduced_motion: bool,
     pub weather_location: String,
+    #[serde(default = "default_weather_locations")]
+    pub weather_locations: Vec<SavedWeatherLocation>,
+    #[serde(default)]
+    pub weather_selected_location_id: String,
+    #[serde(default = "default_true")]
+    pub weather_remember_last_selection: bool,
     pub prayer_city: String,
     pub water_goal_ml: u32,
     #[serde(default = "default_true")]
@@ -592,7 +643,10 @@ impl Default for DesktopSettings {
             sound_focus: true,
             sound_media: false,
             reduced_motion: false,
-            weather_location: "Pekayon".to_string(),
+            weather_location: "Cikarang Utara".to_string(),
+            weather_locations: default_weather_locations(),
+            weather_selected_location_id: String::new(),
+            weather_remember_last_selection: true,
             prayer_city: "Bekasi".to_string(),
             water_goal_ml: 2400,
             lyrics_enabled: true,
@@ -821,6 +875,13 @@ pub fn load_settings() -> DesktopSettings {
         cfg.activity_page_migrated = true;
         migrated = true;
     }
+    if cfg.weather_locations.is_empty() {
+        cfg.weather_locations = default_weather_locations();
+    } else if !cfg.weather_locations.iter().any(|l| l.is_primary) {
+        if let Some(first) = cfg.weather_locations.first_mut() {
+            first.is_primary = true;
+        }
+    }
     if migrated {
         let _ = save_settings(&cfg);
     }
@@ -834,4 +895,42 @@ pub fn save_settings(settings: &DesktopSettings) -> Result<(), String> {
     }
     let json = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
     fs::write(&path, json).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_weather_locations_set_home_primary_and_keep_workplace() {
+        let cfg = DesktopSettings::default();
+        assert_eq!(cfg.weather_locations.len(), 2);
+        let home = &cfg.weather_locations[0];
+        let work = &cfg.weather_locations[1];
+        assert_eq!(home.id, "home");
+        assert_eq!(home.label, "Home");
+        assert!(home.is_primary);
+        assert!(home.is_sensitive);
+        assert!((home.latitude - (-6.2640)).abs() < 0.01);
+        assert!((home.longitude - 107.1858).abs() < 0.01);
+        assert_eq!(work.id, "workplace");
+        assert_eq!(work.label, "Workplace");
+        assert!(!work.is_primary);
+        assert!((work.latitude - (-6.2650)).abs() < 0.01);
+        assert!((work.longitude - 106.9790).abs() < 0.01);
+    }
+
+    #[test]
+    fn legacy_settings_json_without_weather_locations_loads_defaults() {
+        let minimal = serde_json::to_value(DesktopSettings::default()).unwrap();
+        let mut obj = minimal.as_object().unwrap().clone();
+        obj.remove("weatherLocations");
+        obj.remove("weatherSelectedLocationId");
+        obj.remove("weatherRememberLastSelection");
+        let parsed: DesktopSettings = serde_json::from_value(serde_json::Value::Object(obj)).unwrap();
+        assert_eq!(parsed.weather_locations.len(), 2);
+        assert!(parsed.weather_locations[0].is_primary);
+        assert_eq!(parsed.weather_locations[0].label, "Home");
+        assert!(parsed.weather_remember_last_selection);
+    }
 }

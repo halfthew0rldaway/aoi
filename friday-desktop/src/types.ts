@@ -1,3 +1,27 @@
+export interface SavedWeatherLocation {
+  id: string;
+  label: string;
+  subtitle: string;
+  address: string;
+  latitude: number;
+  longitude: number;
+  timezone?: string;
+  isPrimary: boolean;
+  isSensitive?: boolean;
+}
+
+export interface GeocodedLocationCandidate {
+  name: string;
+  subtitle: string;
+  display: string;
+  country?: string;
+  admin1?: string;
+  latitude: number;
+  longitude: number;
+  timezone?: string;
+  source: string;
+}
+
 export interface DesktopPermissions {
   mediaSessions: boolean;
   activeWindowMetadata: boolean;
@@ -32,6 +56,9 @@ export interface DesktopSettings {
   soundMedia: boolean;
   reducedMotion: boolean;
   weatherLocation: string;
+  weatherLocations?: SavedWeatherLocation[];
+  weatherSelectedLocationId?: string;
+  weatherRememberLastSelection?: boolean;
   prayerCity: string;
   waterGoalMl: number;
   lyricsEnabled: boolean;

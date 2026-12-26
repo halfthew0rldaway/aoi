@@ -51,9 +51,9 @@ export function getTargetExpandedDimensions(
   if (activeTab === "media" && options.lyricsOpen) {
     return { width: 624, height: 172 + extraH, radiusBottom: 18 };
   }
-  // Glance-inspired spacious 3-column Weather briefing (12h sparkline + 7-day range)
+  // Personalized Multi-Location 3-Column Weather Dashboard (Header + 12h curve/rain bars + full 7-day outlook)
   if (activeTab === "weather") {
-    return { width: 708, height: 268 + extraH, radiusBottom: 20 };
+    return { width: 748, height: 316 + extraH, radiusBottom: 20 };
   }
   // Glance-inspired visual Shelf grid + AOI Beam dropzone (fits full 3x2 tiles cleanly)
   if (activeTab === "shelf") {

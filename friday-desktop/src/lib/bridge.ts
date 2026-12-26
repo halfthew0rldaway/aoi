@@ -14,6 +14,7 @@ import type {
   DesktopSettings,
   GameProfile,
   GamingSessionSummary,
+  GeocodedLocationCandidate,
   GpuResourceStatus,
   JournalAnnotation,
   LauncherIntelligenceSnapshot,
@@ -29,6 +30,7 @@ import type {
   QuickControlsState,
   RangeActivitySummary,
   RegistryStatus,
+  SavedWeatherLocation,
   SttHealthStatus,
   SttTranscribeResult,
   SystemHealthDiagnostics,
@@ -61,7 +63,33 @@ export const DEFAULT_SETTINGS: DesktopSettings = {
   soundFocus: true,
   soundMedia: false,
   reducedMotion: false,
-  weatherLocation: "Pekayon",
+  weatherLocation: "Cikarang Utara",
+  weatherLocations: [
+    {
+      id: "home",
+      label: "Home",
+      subtitle: "Cikarang Utara",
+      address: "Perum BCL Blok A34 No. 28, Pandawa 7, Cikarang Utara, Indonesia",
+      latitude: -6.264,
+      longitude: 107.1858,
+      timezone: "Asia/Jakarta",
+      isPrimary: true,
+      isSensitive: true,
+    },
+    {
+      id: "workplace",
+      label: "Workplace",
+      subtitle: "Pekayon Jaya, Bekasi Selatan",
+      address: "Pekayon Jaya, Bekasi Selatan, Indonesia",
+      latitude: -6.265,
+      longitude: 106.979,
+      timezone: "Asia/Jakarta",
+      isPrimary: false,
+      isSensitive: false,
+    },
+  ] as SavedWeatherLocation[],
+  weatherSelectedLocationId: "",
+  weatherRememberLastSelection: true,
   prayerCity: "Bekasi",
   waterGoalMl: 2400,
   lyricsEnabled: true,
@@ -309,11 +337,19 @@ export const desktopBridge = {
   openShelfPath: (path: string) =>
     invokeSafe<boolean>("open_shelf_path", { path }, false),
   fetchOpenMeteoDaily: (lat: number, lon: number) =>
-    invokeSafe<{ ok: boolean; daily: Array<Record<string, unknown>> }>(
+    invokeSafe<{ ok: boolean; timezone?: string | null; daily: Array<Record<string, unknown>> }>(
       "fetch_open_meteo_daily",
       { lat, lon },
       { ok: false, daily: [] },
     ),
+  fetchOpenMeteoForecast: (lat: number, lon: number, label?: string) =>
+    invokeSafe<Record<string, unknown>>(
+      "fetch_open_meteo_forecast",
+      { lat, lon, label: label ?? null },
+      { ok: false },
+    ),
+  geocodeWeatherLocation: (query: string) =>
+    invokeSafe<GeocodedLocationCandidate[]>("geocode_weather_location", { query }, []),
   shelfCollectPaths: (paths: string[]) =>
     invokeSafe<{
       entries: ClipboardEntry[];

@@ -54,7 +54,8 @@ import {
   resolveEffectiveMode,
   SuggestionThrottle,
 } from "../lib/adaptiveContext";
-import { parseWeatherInspectResponse } from "../lib/weatherFormat";
+import { resolveActiveWeatherLocation, weatherCacheKeyForLocation } from "../lib/weatherLocations";
+import { fetchWeatherForSavedLocation } from "../lib/weatherService";
 import { desktopBridge } from "../lib/bridge";
 import { notchDataCache, NOTCH_CACHE_POLICIES } from "../lib/notchDataCache";
 import { computeCelestialState, computeDailyPrayerSchedule } from "../lib/celestial";
@@ -1455,21 +1456,20 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
     const refreshIfStale = () => {
       if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
       if (typeof navigator !== "undefined" && navigator.onLine === false) return;
-      if (!settings.aoiBaseUrl) return;
-      const locKey = `weather:${settings.weatherLocation.trim().toLowerCase() || "default"}`;
+      const activeLoc = resolveActiveWeatherLocation(settings);
+      const locKey = weatherCacheKeyForLocation(activeLoc);
       if (!notchDataCache.getEntry(locKey) || notchDataCache.getEntry(locKey)?.stale) {
         void notchDataCache
           .fetch(
             locKey,
             () =>
-              desktopBridge
-                .aoiGet<Record<string, unknown>>(
-                  `/api/weather/inspect?location=${encodeURIComponent(settings.weatherLocation)}`,
-                )
-                .then((res) => parseWeatherInspectResponse(res, settings.weatherLocation)),
+              fetchWeatherForSavedLocation(activeLoc, {
+                aoiBaseUrl: settings.aoiBaseUrl,
+                force: false,
+              }),
             {
               ...NOTCH_CACHE_POLICIES.weather,
-              scope: settings.weatherLocation.trim().toLowerCase(),
+              scope: activeLoc.id,
               validate: (w) => Boolean(w && (w.temp !== undefined || w.hourly.length > 0 || w.daily.length > 0)),
             },
           )
@@ -1488,7 +1488,7 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
       window.removeEventListener("online", refreshIfStale);
       window.clearInterval(id);
     };
-  }, [settings.aoiBaseUrl, settings.weatherLocation]);
+  }, [settings.aoiBaseUrl, settings.weatherLocations, settings.weatherSelectedLocationId, settings.weatherRememberLastSelection]);
 
   // Privacy-gated Cross-Interface Desktop Context Provider heartbeat (every 30s, zero raw clipboard/file bytes)
   React.useEffect(() => {
@@ -1691,7 +1691,10 @@ export function IslandSurface({ settings, onUpdateSettings, canonicalOverlay }: 
             ...(typeof sp.waterReminders === "boolean" ? { waterReminders: sp.waterReminders } : {}),
             ...(typeof sp.prayerCity === "string" && sp.prayerCity ? { prayerCity: sp.prayerCity } : {}),
             ...(typeof sp.prayerShiftMin === "number" ? { prayerShiftMin: sp.prayerShiftMin } : {}),
-            ...(typeof sp.weatherLocation === "string" && sp.weatherLocation ? { weatherLocation: sp.weatherLocation } : {}),
+            // Preserve local multi-location weather preferences (never let legacy VPS weatherLocation override Home primary)
+            ...(!cur.weatherLocations?.length && typeof sp.weatherLocation === "string" && sp.weatherLocation
+              ? { weatherLocation: sp.weatherLocation }
+              : {}),
           };
           try {
             localStorage.setItem("friday.desktop.prefsUpdatedAt", String(sp.updatedAt));

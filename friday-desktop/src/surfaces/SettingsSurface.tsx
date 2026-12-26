@@ -40,6 +40,7 @@ import {
   MODE_THEMES,
 } from "../lib/adaptiveContext";
 import { desktopBridge } from "../lib/bridge";
+import { normalizeWeatherLocations, safeWeatherQueryLabel, setPrimaryWeatherLocation } from "../lib/weatherLocations";
 import { soundManager, type SoundEventId } from "../lib/sfx";
 import type {
   AdaptiveMode,
@@ -917,14 +918,46 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
             <div className="fd-sw-card">
               <div className="fd-sw-row">
                 <div>
-                  <div className="fd-sw-row-title">Weather location</div>
-                  <div className="fd-sw-row-sub">City or district shown in your Widgets card</div>
+                  <div className="fd-sw-row-title">Primary weather location</div>
+                  <div className="fd-sw-row-sub">Default location used in the Weather panel (manage addresses inside Weather)</div>
+                </div>
+                <select
+                  className="fd-sw-input"
+                  style={{ width: 185 }}
+                  value={normalizeWeatherLocations(settings.weatherLocations).find((l) => l.isPrimary)?.id ?? "home"}
+                  onChange={(e) => {
+                    const next = setPrimaryWeatherLocation(
+                      normalizeWeatherLocations(settings.weatherLocations),
+                      e.target.value,
+                    );
+                    const prim = next.find((l) => l.isPrimary) ?? next[0];
+                    patch({
+                      weatherLocations: next,
+                      weatherLocation: safeWeatherQueryLabel(prim),
+                    });
+                  }}
+                >
+                  {normalizeWeatherLocations(settings.weatherLocations).map((loc) => (
+                    <option key={loc.id} value={loc.id}>
+                      {loc.label} · {loc.subtitle}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="fd-sw-row">
+                <div>
+                  <div className="fd-sw-row-title">Remember last selected location</div>
+                  <div className="fd-sw-row-sub">When off, reopening Weather always resets to your Primary location</div>
                 </div>
                 <input
-                  className="fd-sw-input"
-                  style={{ width: 170 }}
-                  value={settings.weatherLocation}
-                  onChange={(e) => patch({ weatherLocation: e.target.value })}
+                  type="checkbox"
+                  checked={settings.weatherRememberLastSelection !== false}
+                  onChange={(e) =>
+                    patch({
+                      weatherRememberLastSelection: e.target.checked,
+                      weatherSelectedLocationId: e.target.checked ? settings.weatherSelectedLocationId ?? "" : "",
+                    })
+                  }
                 />
               </div>
               <div className="fd-sw-row">
@@ -2794,19 +2827,37 @@ export function SettingsSurface({ settings, onUpdateSettings, canonicalOverlay }
               </div>
             </div>
 
-            <div className="fd-sw-section-label">Weather Location</div>
+            <div className="fd-sw-section-label">Weather Locations</div>
             <div className="fd-sw-card">
               <div className="fd-sw-row">
                 <div>
-                  <div className="fd-sw-row-title">City / District</div>
-                  <div className="fd-sw-row-sub">Used by the AOI Weather Intelligence endpoint</div>
+                  <div className="fd-sw-row-title">Primary default</div>
+                  <div className="fd-sw-row-sub">
+                    {normalizeWeatherLocations(settings.weatherLocations).length} saved locations · add or edit inside the Weather Notch panel
+                  </div>
                 </div>
-                <input
+                <select
                   className="fd-sw-input"
-                  style={{ width: 180 }}
-                  value={settings.weatherLocation}
-                  onChange={(e) => patch({ weatherLocation: e.target.value })}
-                />
+                  style={{ width: 190 }}
+                  value={normalizeWeatherLocations(settings.weatherLocations).find((l) => l.isPrimary)?.id ?? "home"}
+                  onChange={(e) => {
+                    const next = setPrimaryWeatherLocation(
+                      normalizeWeatherLocations(settings.weatherLocations),
+                      e.target.value,
+                    );
+                    const prim = next.find((l) => l.isPrimary) ?? next[0];
+                    patch({
+                      weatherLocations: next,
+                      weatherLocation: safeWeatherQueryLabel(prim),
+                    });
+                  }}
+                >
+                  {normalizeWeatherLocations(settings.weatherLocations).map((loc) => (
+                    <option key={loc.id} value={loc.id}>
+                      {loc.label} · {loc.subtitle}
+                    </option>
+                  ))}
+                </select>
               </div>
             </div>
           </div>
