@@ -3041,8 +3041,17 @@ export class FridayVoiceController {
           this.lastTurnWasConversational = false;
           const timeoutMs = Math.max(4000, Math.round((this.settings.voiceSilenceTimeoutSec ?? 6.5) * 1000));
           void this.startListening(timeoutMs);
+        } else if (this.snapshot.state === "speaking") {
+          // Promptly leave "speaking" even when the daemon handles continuous wake listening
+          // or a background task is still running, so voice never looks stuck speaking.
+          this.emit({
+            state: this.conversationClient.hasLiveTask() ? "executing" : "idle",
+          });
+          if (!this.conversationClient.hasLiveTask() && !this.conversationClient.hasPendingApproval()) {
+            this.scheduleReturnToIdle(450, lastGen);
+          }
         } else if (!this.conversationClient.hasLiveTask() && !this.conversationClient.hasPendingApproval()) {
-          this.scheduleReturnToIdle(1800, lastGen);
+          this.scheduleReturnToIdle(450, lastGen);
         }
       }
     }

@@ -214,6 +214,41 @@ const TERMINAL_TASK_STATES = new Set<CoordinatorTaskStatus>([
   "superseded",
 ]);
 
+/**
+ * Normalize repeated/punctuated ASR prefixes like "Spotify. Open Spotify." or
+ * "Okay, open Chrome." so deterministic local actions never fall through to slow LLM calls.
+ */
+export function normalizeRepeatedCommand(raw: string): string {
+  let clean = (raw || "").trim().replace(/\s+/g, " ");
+  clean = clean.replace(
+    /^(?:okay|ok|hey|alright|well|um|uh)[,.\s—–-]+\s*(?=(?:open|launch|start|switch|focus|play|pause|stop|find|search|close|mute|unmute)\b)/i,
+    "",
+  );
+  const m = clean.match(
+    /^([a-zA-Z0-9 ]{2,24}?)\s*[.,:;!—–-]+\s+(?:(?:could|can|would)\s+you\s+|please\s+)?(open|launch|start|switch\s+to|focus)\s+(?:up\s+)?([a-zA-Z0-9 ._-]{2,32})[.!?]*$/i,
+  );
+  if (m) {
+    const lead = m[1].trim().toLowerCase();
+    const verb = m[2].trim();
+    const target = m[3].trim().replace(/[.!?\s]+$/, "");
+    if (
+      target.toLowerCase() === "it" ||
+      target.toLowerCase() === "that" ||
+      target.toLowerCase() === "this" ||
+      target.toLowerCase() === lead ||
+      lead.includes(target.toLowerCase()) ||
+      target.toLowerCase().includes(lead)
+    ) {
+      const resolved = ["it", "that", "this"].includes(target.toLowerCase()) ? m[1].trim() : target;
+      return `${verb} ${resolved}.`;
+    }
+  }
+  return clean;
+}
+
+const SIMPLE_OPEN_CMD_RE =
+  /^\s*(?:(?:could|can|would)\s+you\s+|please\s+)?(?:open|launch|start|switch\s+to|focus)\s+(?:up\s+)?([a-zA-Z0-9 ._-]{2,40}?)(?:\s+(?:please|now|for\s+me))?\s*[.!?]*$/i;
+
 const COORDINATOR_NEW_REQUEST_RE =
   /(?:\b(?:pc|computer|laptop|system|machine|windows)\b.*\b(?:slow(?:ly|ing|down|ness)?|sluggish|lag|laggy|lagging|freezing|heavy|high\s+(?:cpu|ram|memory|disk))\b|\bwhy\s+is\s+my\s+(?:pc|computer|system)\s+(?:running\s+)?slow(?:ly)?\b|\b(?:check|inspect|diagnose)\s+(?:my\s+)?(?:cpu|ram|memory|disk|startup|background\s+process|network(?:\s+status)?|internet|dns|wifi)\b|\b(?:dns|network|internet|wifi|wi-fi|router|gateway|packet\s+loss)\b.*\b(?:unstable|problem|issue|slow|dropping|check|diagnose|investigate|fix|responsible|status)\b|\b(?:continue|pick\s+up|resume)\s+(?:where\s+we\s+left\s+off|the\s+(?:previous|last)\s+(?:task|investigation|check))\b|^(?:(?:could|can|would)\s+you\s+|please\s+)?(?:open|launch|start|play|put\s+on)\s*(?:\.\.\.|…|[?!,])?$|^\s*(?:(?:yeah|yes|sure|ok(?:ay)?|now|actually|wait|please|can\s+you|could\s+you)[,.\s]+)*(?:play|put\s+on|listen\s+to)\s+.+|^\s*(?:open|launch|start)\s+spotify\s+and\s+(?:play|put\s+on)\s+.+|^\s*(?:open|launch|start)\s+(?:microsoft\s+)?word\s+and\s+(?:write|type|draft|create)\s+.+|^\s*(?:please\s+|now\s+)?(?:write|type|insert|put)\s+.+\b(?:in|into|on)\s+(?:microsoft\s+)?word\b|^\s*(?:please\s+|now\s+)?save\s+(?:the\s+|this\s+)?(?:document|file|summary)\b|^\s*(?:please\s+|now\s+)?(?:open|click)\s+(?:the\s+)?(?:first|second|third|1st|2nd|3rd)\s+(?:result|link)\b|^\s*(?:please\s+|now\s+)?(?:summarize\s+(?:this|the)\s+page|what\s+was\s+(?:the\s+)?.+\b(?:about|saying)\??)\s*$|^\s*(?:please\s+|now\s+)?(?:search(?:\s+for)?|look\s+up)\s+.+\b(?:documentation|docs|in\s+chrome|on\s+chrome)\b|^\s*(?:wait|actually|no|instead)[,.\s]+.*?\b(?:use|switch\s+to|play\s+(?:it|that)?\s*on)\s+(?:spotify|youtube|yt|chrome|edge|firefox|vlc)\b|^\s*(?:search(?:\s+for)?|look\s+up)\s+.*\b(?:lyrics|album|song|track|artist|music|playlist|podcast|it|that|them|their)\b|^\s*(?:skip(?:\s+(?:this|that|song|track))?|pause(?:\s+(?:it|this|the\s+music))?|resume(?:\s+(?:it|this|the\s+music))?|previous\s+(?:song|track|one))\s*[.!?]*$)/i;
 
@@ -467,8 +502,9 @@ export class DesktopConversationClient {
    * workflow follow-ups, OR multi-step investigation).
    */
   public shouldHandle(text: string): boolean {
-    const clean = (text || "").trim();
+    const clean = normalizeRepeatedCommand(text || "");
     if (!clean) return false;
+    if (SIMPLE_OPEN_CMD_RE.test(clean)) return true;
     if (this.slotState?.awaiting_continuation || this.slotState?.active_domain === "music") {
       return true;
     }
@@ -629,6 +665,10 @@ export class DesktopConversationClient {
     if (!taskId) return;
     if (!modificationsOnly) {
       this.cancelledTasks.add(taskId);
+      if (this.cancelledTasks.size > 80) {
+        const oldest = this.cancelledTasks.values().next().value;
+        if (oldest) this.cancelledTasks.delete(oldest);
+      }
     }
     try {
       const res = await desktopBridge.aoiPost<{ ok?: boolean; task?: CoordinatorTaskPlan }>(
@@ -1522,48 +1562,70 @@ export class DesktopConversationClient {
   }
 
   /**
-   * Honest local-only parallel diagnostic fallback if AOI Bridge is offline.
+   * Honest local-only fallback when AOI Bridge is offline.
+   * Executes deterministic "Open <app>" actions immediately without running CPU diagnostics,
+   * and NEVER mutates `this.lastRevision`/`this.lastSeq` (so real server SSE events stay valid).
    */
   private async runOfflineFallback(rawTranscript: string): Promise<CoordinatorUtteranceResult> {
     const taskId = `local-${Date.now().toString(36)}`;
-    const steps: CoordinatorPlanStep[] = [
-      {
-        step_id: "s-cpu-ram",
-        title: "Check CPU and memory",
-        capability: "local.diag.cpu_ram",
-        executor_target: "desktop_local",
-        args: {},
-        depends_on: [],
-        risk_class: "read_only",
-        requires_approval: false,
-        status: "running",
-        summary: "",
-      },
-      {
-        step_id: "s-processes",
-        title: "Inspect background processes",
-        capability: "local.diag.processes",
-        executor_target: "desktop_local",
-        args: { limit: 8 },
-        depends_on: [],
-        risk_class: "read_only",
-        requires_approval: false,
-        status: "running",
-        summary: "",
-      },
-    ];
+    const normalized = normalizeRepeatedCommand(rawTranscript);
+    const openMatch = normalized.match(SIMPLE_OPEN_CMD_RE);
+    const steps: CoordinatorPlanStep[] = openMatch
+      ? [
+          {
+            step_id: "s1",
+            title: `Open ${openMatch[1].trim()}`,
+            capability: "local.launch_app",
+            executor_target: "desktop_local",
+            args: { target: openMatch[1].trim() },
+            depends_on: [],
+            risk_class: "reversible_local",
+            requires_approval: false,
+            status: "running",
+            summary: "",
+          },
+        ]
+      : [
+          {
+            step_id: "s-cpu-ram",
+            title: "Check CPU and memory",
+            capability: "local.diag.cpu_ram",
+            executor_target: "desktop_local",
+            args: {},
+            depends_on: [],
+            risk_class: "read_only",
+            requires_approval: false,
+            status: "running",
+            summary: "",
+          },
+          {
+            step_id: "s-processes",
+            title: "Inspect background processes",
+            capability: "local.diag.processes",
+            executor_target: "desktop_local",
+            args: { limit: 8 },
+            depends_on: [],
+            risk_class: "read_only",
+            requires_approval: false,
+            status: "running",
+            summary: "",
+          },
+        ];
+    const targetApp = openMatch ? openMatch[1].trim() : null;
     const task: CoordinatorTaskPlan = {
       task_id: taskId,
+      target_app: targetApp,
       conversation_id: this.conversationId,
-      goal: rawTranscript,
-      required_outcome: "Local offline diagnostics",
-      domain: "pc_diagnostics",
+      goal: openMatch ? `Open ${openMatch[1].trim()}` : rawTranscript,
+      required_outcome: openMatch ? `${openMatch[1].trim()} is open` : "Local offline diagnostics",
+      domain: openMatch ? "simple_action" : "pc_diagnostics",
       plan_version: 1,
       status: "running",
-      no_modify_constraint: true,
+      no_modify_constraint: !openMatch,
       steps,
       findings_summary: "",
       recommended_next_step: "",
+      created_at_ms: Date.now(),
       updated_at_ms: Date.now(),
     };
     this.activeTask = task;
@@ -1576,15 +1638,18 @@ export class DesktopConversationClient {
         status: r.ok ? "verified" : "failed",
         summary: r.summary,
         verification_evidence: r.evidence,
+        completed_at_ms: Date.now(),
       };
     });
+    const allOk = steps.every((s) => s.status === "verified");
     const combined = steps.map((s) => s.summary).filter(Boolean).join(". ");
     const finished: CoordinatorTaskPlan = {
       ...task,
-      status: "verified",
+      status: allOk ? "verified" : "failed",
       steps,
-      findings_summary: combined || "Local checks complete.",
+      findings_summary: combined || (openMatch ? `Opened ${openMatch[1].trim()}.` : "Local checks complete."),
       updated_at_ms: Date.now(),
+      completed_at_ms: Date.now(),
     };
     this.activeTask = finished;
     this.callbacks.onTaskUpdated(finished);
@@ -1600,22 +1665,22 @@ export class DesktopConversationClient {
     };
     this.callbacks.onDialogue(dlg, finished);
     return {
-      ok: true,
+      ok: allOk,
       conversation_id: this.conversationId,
       turn_id: `local-turn-${Date.now()}`,
-      revision: ++this.lastRevision,
+      revision: this.lastRevision,
       interpreted: {
         raw_transcript: rawTranscript,
-        interpreted_intent: "local_offline_diagnostics",
+        interpreted_intent: openMatch ? `open_app:${openMatch[1].trim()}` : "local_offline_diagnostics",
         turn_kind: "new_request",
-        confidence: 0.9,
+        confidence: 0.92,
         resolved_references: {},
       },
       dialogue: dlg,
       task: finished,
       dispatch_to_client: [],
       pending_question: null,
-      latest_seq: this.lastRevision,
+      latest_seq: this.lastSeq,
     };
   }
 }

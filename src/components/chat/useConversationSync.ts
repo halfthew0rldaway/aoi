@@ -210,11 +210,18 @@ export function useConversationSync(
                 nextTask,
               ].slice(-8);
               const mergedActive = mergedRecent.filter((t) => !TERMINAL_STATUSES.has(t.status));
+              // Never let a late terminal event from an older task clobber a currently live active task.
+              const prevActiveLive = Boolean(prev.active_task && !TERMINAL_STATUSES.has(prev.active_task.status));
+              const nextIsTerminal = TERMINAL_STATUSES.has(nextTask.status);
+              const shouldReplaceActive =
+                !prevActiveLive ||
+                nextTask.task_id === prev.active_task_id ||
+                !nextIsTerminal;
               return {
                 ...prev,
                 revision: parsed.revision ?? prev.revision,
-                active_task_id: nextTask.task_id,
-                active_task: nextTask,
+                active_task_id: shouldReplaceActive ? nextTask.task_id : prev.active_task_id,
+                active_task: shouldReplaceActive ? nextTask : prev.active_task,
                 active_tasks: mergedActive,
                 recent_tasks: mergedRecent,
               };
