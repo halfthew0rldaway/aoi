@@ -326,7 +326,10 @@ try {{
     if ([string]::IsNullOrWhiteSpace($doc.Path)) {{
       $dir = [System.IO.Path]::GetDirectoryName($savePath)
       if ($dir -and -not (Test-Path $dir)) {{ New-Item -ItemType Directory -Path $dir -Force | Out-Null }}
-      $doc.SaveAs2($savePath, 16)
+      $word.DisplayAlerts = 0
+      $savePathRef = [string]$savePath
+      $saveFmtRef = [int]16
+      $doc.SaveAs2([ref]$savePathRef, [ref]$saveFmtRef)
       $targetPath = [string]$doc.FullName
     }} else {{
       $doc.Save()
@@ -634,8 +637,21 @@ pub fn trigger_spotify_uia_play(auto_trigger_play: bool) -> (bool, String) {
 $ErrorActionPreference = 'SilentlyContinue'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class SpWin {{
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+}}
+"@
 $sp = Get-Process -Name Spotify -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
 if ($null -eq $sp) { Write-Output 'NO_WINDOW'; exit 0 }
+# Unminimize Spotify first so Chromium/CEF exposes its full UI Automation tree.
+if ([SpWin]::IsIconic($sp.MainWindowHandle)) {
+  [SpWin]::ShowWindow($sp.MainWindowHandle, 9) | Out-Null
+  Start-Sleep -Milliseconds 350
+}
 $root = [System.Windows.Automation.AutomationElement]::FromHandle($sp.MainWindowHandle)
 if ($null -eq $root) { Write-Output 'NO_UIA'; exit 0 }
 $btnCond = New-Object System.Windows.Automation.PropertyCondition(
