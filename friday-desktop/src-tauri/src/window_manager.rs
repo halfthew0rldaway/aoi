@@ -145,9 +145,15 @@ pub struct UiInspectResult {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DirectInputRequest {
-    pub action: String, // "click" | "double_click" | "right_click" | "move" | "scroll" | "key_tap" | "hotkey" | "type_text"
+    pub action: String, // "click" | "double_click" | "right_click" | "move" | "drag" | "scroll" | "key_tap" | "hotkey" | "type_text"
     pub x: Option<i32>,
     pub y: Option<i32>,
+    #[serde(default)]
+    pub end_x: Option<i32>,
+    #[serde(default)]
+    pub end_y: Option<i32>,
+    #[serde(default)]
+    pub steps: Option<u32>,
     pub scroll_delta: Option<i32>,
     pub text: Option<String>,
     pub keys: Option<Vec<String>>,
@@ -1171,6 +1177,9 @@ pub fn click_ui_element(
                 action: "click".to_string(),
                 x: Some(cx),
                 y: Some(cy),
+                end_x: None,
+                end_y: None,
+                steps: None,
                 scroll_delta: None,
                 text: None,
                 keys: None,
@@ -1404,6 +1413,78 @@ pub fn dispatch_direct_input(req: DirectInputRequest) -> DirectInputResult {
                     duration_ms: t0.elapsed().as_millis() as u64,
                 }
             }
+            "drag" => {
+                let (Some(sx), Some(sy), Some(ex), Some(ey)) = (req.x, req.y, req.end_x, req.end_y) else {
+                    return DirectInputResult {
+                        ok: false,
+                        verified: false,
+                        status: "missing_coords".to_string(),
+                        message: "Drag requires x, y, endX, and endY coordinates.".to_string(),
+                        physical_x: req.x,
+                        physical_y: req.y,
+                        blocked_reason: None,
+                        duration_ms: t0.elapsed().as_millis() as u64,
+                    };
+                };
+                if !unsafe { SetCursorPos(sx, sy).is_ok() } {
+                    return DirectInputResult {
+                        ok: false,
+                        verified: false,
+                        status: "blocked_or_failed".to_string(),
+                        message: "Windows blocked pointer positioning at drag origin.".to_string(),
+                        physical_x: Some(sx),
+                        physical_y: Some(sy),
+                        blocked_reason: Some("set_cursor_failed".to_string()),
+                        duration_ms: t0.elapsed().as_millis() as u64,
+                    };
+                }
+                let down = [INPUT {
+                    r#type: INPUT_MOUSE,
+                    Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: MOUSEEVENTF_LEFTDOWN, ..Default::default() } },
+                }];
+                let sent_down = unsafe { SendInput(&down, std::mem::size_of::<INPUT>() as i32) };
+                if sent_down != 1 {
+                    return DirectInputResult {
+                        ok: false,
+                        verified: false,
+                        status: "blocked_or_failed".to_string(),
+                        message: "Windows blocked mouse-down for drag (window may be elevated).".to_string(),
+                        physical_x: Some(sx),
+                        physical_y: Some(sy),
+                        blocked_reason: Some("send_input_blocked".to_string()),
+                        duration_ms: t0.elapsed().as_millis() as u64,
+                    };
+                }
+                let steps = req.steps.unwrap_or(10).clamp(2, 32);
+                for i in 1..=steps {
+                    let t = (i as f64) / (steps as f64);
+                    let ix = sx + ((ex - sx) as f64 * t).round() as i32;
+                    let iy = sy + ((ey - sy) as f64 * t).round() as i32;
+                    let _ = unsafe { SetCursorPos(ix, iy) };
+                    std::thread::sleep(std::time::Duration::from_millis(8));
+                }
+                // Always emit LEFTUP so the button can never remain stuck down.
+                let up = [INPUT {
+                    r#type: INPUT_MOUSE,
+                    Anonymous: INPUT_0 { mi: MOUSEINPUT { dwFlags: MOUSEEVENTF_LEFTUP, ..Default::default() } },
+                }];
+                let sent_up = unsafe { SendInput(&up, std::mem::size_of::<INPUT>() as i32) };
+                let ok = sent_up == 1;
+                DirectInputResult {
+                    ok,
+                    verified: ok,
+                    status: if ok { "verified".to_string() } else { "blocked_or_failed".to_string() },
+                    message: if ok {
+                        format!("Dragged from ({sx}, {sy}) to ({ex}, {ey}).")
+                    } else {
+                        "Mouse-up event failed during drag.".to_string()
+                    },
+                    physical_x: Some(ex),
+                    physical_y: Some(ey),
+                    blocked_reason: if ok { None } else { Some("send_input_blocked".to_string()) },
+                    duration_ms: t0.elapsed().as_millis() as u64,
+                }
+            }
             "scroll" => {
                 let delta = req.scroll_delta.unwrap_or(-120);
                 if let (Some(x), Some(y)) = (req.x, req.y) {
@@ -1604,6 +1685,9 @@ mod tests {
             action: "click".to_string(),
             x: Some(100),
             y: Some(100),
+            end_x: None,
+            end_y: None,
+            steps: None,
             scroll_delta: None,
             text: None,
             keys: None,
@@ -1613,6 +1697,43 @@ mod tests {
         });
         assert!(!res.ok);
         assert_eq!(res.status, "blocked_unauthorized");
+    }
+
+    #[test]
+    fn direct_input_drag_validates_auth_and_endpoints() {
+        let unauth = dispatch_direct_input(DirectInputRequest {
+            action: "drag".to_string(),
+            x: Some(10),
+            y: Some(10),
+            end_x: Some(100),
+            end_y: Some(100),
+            steps: Some(4),
+            scroll_delta: None,
+            text: None,
+            keys: None,
+            expected_hwnd: None,
+            expected_fingerprint: None,
+            direct_control_authorized: false,
+        });
+        assert!(!unauth.ok);
+        assert_eq!(unauth.status, "blocked_unauthorized");
+
+        let missing = dispatch_direct_input(DirectInputRequest {
+            action: "drag".to_string(),
+            x: Some(10),
+            y: Some(10),
+            end_x: None,
+            end_y: Some(100),
+            steps: None,
+            scroll_delta: None,
+            text: None,
+            keys: None,
+            expected_hwnd: None,
+            expected_fingerprint: None,
+            direct_control_authorized: true,
+        });
+        assert!(!missing.ok);
+        assert_eq!(missing.status, "missing_coords");
     }
 
     #[test]

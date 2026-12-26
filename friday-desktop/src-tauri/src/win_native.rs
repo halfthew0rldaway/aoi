@@ -271,6 +271,27 @@ pub fn get_cursor_position() -> CursorPoint {
     CursorPoint { x: 240, y: 180 }
 }
 
+/// Milliseconds elapsed since the last physical keyboard/mouse input on Windows (`GetLastInputInfo`).
+#[allow(dead_code)]
+pub fn get_last_input_idle_ms() -> u64 {
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
+        extern "system" {
+            fn GetTickCount() -> u32;
+        }
+        let mut info = LASTINPUTINFO {
+            cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        if GetLastInputInfo(&mut info).as_bool() {
+            let now = GetTickCount();
+            return now.wrapping_sub(info.dwTime) as u64;
+        }
+    }
+    0
+}
+
 /// Toggle WS_EX_NOACTIVATE dynamically so intentional text input (Chat / Search / Todo)
 /// can receive keyboard focus, then restore non-activating overlay behavior immediately.
 pub fn set_window_no_activate(window: &WebviewWindow, no_activate: bool) {

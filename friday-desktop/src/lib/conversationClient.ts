@@ -1348,6 +1348,92 @@ export class DesktopConversationClient {
             },
           };
         }
+        case "local.desktop.capture_frame": {
+          const tkRaw = String(step.args?.target_kind || "monitor");
+          const targetKind: "monitor" | "all" | "window" =
+            tkRaw === "all" || tkRaw === "window" ? tkRaw : "monitor";
+          const targetId = typeof step.args?.target_id === "string" ? step.args.target_id : "primary";
+          const force = Boolean(step.args?.force);
+          const frame = await desktopBridge.desktopCaptureFrame({
+            overrideKind: targetKind,
+            overrideTarget: targetId,
+            force,
+          });
+          return {
+            ok: frame.ok,
+            summary: frame.ok
+              ? `Captured ${frame.targetLabel} (frame #${frame.frameId}, ${frame.captureMs}ms).`
+              : frame.error || "Desktop capture unavailable or unauthorized.",
+            error: frame.ok ? undefined : frame.blockedReason || frame.error || "capture_failed",
+            evidence: {
+              adapter: "win32_gdi_wic_capture",
+              frame_id: frame.frameId,
+              target_kind: frame.targetKind,
+              target_id: frame.targetId,
+              src_x: frame.srcX,
+              src_y: frame.srcY,
+              src_w: frame.srcW,
+              src_h: frame.srcH,
+              width: frame.width,
+              height: frame.height,
+              scale_factor: frame.scaleFactor,
+              changed: frame.changed,
+              change_ratio: frame.changeRatio,
+              cursor_x: frame.cursorX,
+              cursor_y: frame.cursorY,
+              blocked_reason: frame.blockedReason ?? null,
+              capture_ms: frame.captureMs,
+              encode_ms: frame.encodeMs,
+              verified: frame.ok,
+            },
+          };
+        }
+        case "local.desktop.dispatch_input": {
+          const actRaw = String(step.args?.action || "move");
+          const allowedActions = [
+            "click",
+            "double_click",
+            "right_click",
+            "move",
+            "drag",
+            "scroll",
+            "key_tap",
+            "hotkey",
+            "type_text",
+          ] as const;
+          type AllowedAct = (typeof allowedActions)[number];
+          const action: AllowedAct = (allowedActions as readonly string[]).includes(actRaw)
+            ? (actRaw as AllowedAct)
+            : "move";
+          const res = await desktopBridge.desktopDispatchInput({
+            action,
+            x: typeof step.args?.x === "number" ? step.args.x : undefined,
+            y: typeof step.args?.y === "number" ? step.args.y : undefined,
+            endX: typeof step.args?.end_x === "number" ? step.args.end_x : undefined,
+            endY: typeof step.args?.end_y === "number" ? step.args.end_y : undefined,
+            steps: typeof step.args?.steps === "number" ? step.args.steps : undefined,
+            scrollDelta: typeof step.args?.scroll_delta === "number" ? step.args.scroll_delta : undefined,
+            text: typeof step.args?.text === "string" ? step.args.text : undefined,
+            keys: Array.isArray(step.args?.keys) ? step.args.keys.map(String) : undefined,
+            expectedHwnd: typeof step.args?.expected_hwnd === "number" ? step.args.expected_hwnd : undefined,
+            expectedFingerprint: typeof step.args?.expected_fingerprint === "string" ? step.args.expected_fingerprint : undefined,
+            directControlAuthorized: step.args?.direct_control_authorized === true,
+          });
+          return {
+            ok: res.ok,
+            summary: res.message,
+            error: res.ok ? undefined : res.blockedReason || res.message,
+            evidence: {
+              adapter: "win32_send_input_guarded",
+              status: res.status,
+              verified: res.verified,
+              physical_x: res.physicalX,
+              physical_y: res.physicalY,
+              blocked_reason: res.blockedReason ?? null,
+              duration_ms: res.durationMs,
+            },
+          };
+        }
         case "local.open_url": {
           const url = String(step.args?.url || "");
           const targetApp = String(step.args?.target_app || "Browser");

@@ -1341,9 +1341,12 @@ export const desktopBridge = {
       force: params?.force ?? false,
     }),
   desktopDispatchInput: (request: {
-    action: "click" | "double_click" | "right_click" | "move" | "scroll" | "key_tap" | "hotkey" | "type_text";
+    action: "click" | "double_click" | "right_click" | "move" | "drag" | "scroll" | "key_tap" | "hotkey" | "type_text";
     x?: number;
     y?: number;
+    endX?: number;
+    endY?: number;
+    steps?: number;
     scrollDelta?: number;
     text?: string;
     keys?: string[];
@@ -1356,6 +1359,9 @@ export const desktopBridge = {
         action: request.action,
         x: request.x ?? null,
         y: request.y ?? null,
+        endX: request.endX ?? null,
+        endY: request.endY ?? null,
+        steps: request.steps ?? null,
         scrollDelta: request.scrollDelta ?? null,
         text: request.text ?? null,
         keys: request.keys ?? null,
