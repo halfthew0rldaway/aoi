@@ -65,6 +65,16 @@ COMPATIBILITY_MATRIX: dict[str, dict[str, Any]] = {
             "deterministic latency, with optional external MCP delegation via UFO2_MCP_ENDPOINT."
         ),
     },
+    "miniskydive": {
+        "license": "Apache-2.0",
+        "decision": "pattern_reuse_and_optional_loopback_integration",
+        "reason": (
+            "Upstream MiG-NJU/MiniSkydive v0.2.1 (Windows preview) informs Friday's System 1 "
+            "(fast deterministic) vs System 2 (selective visual reasoning) split, decoupled "
+            "perception-action loop, and barge-in interruption model. Existing Friday "
+            "ConversationCoordinator remains the single authoritative orchestrator."
+        ),
+    },
     "playwright": {
         "license": "Apache-2.0",
         "decision": "integrated_lazy_adapter",
